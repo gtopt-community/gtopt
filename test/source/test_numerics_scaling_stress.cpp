@@ -49,6 +49,8 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "solver_test_helpers.hpp"
+
 using namespace gtopt;
 
 namespace numerics_scaling_stress_ns
@@ -504,18 +506,10 @@ struct Measure
 
 [[nodiscard]] std::vector<std::string> solvers_to_test()
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-  std::vector<std::string> out;
-  for (const auto& name : reg.available_solvers()) {
-    // cuOpt is a first-order GPU solver (no exact vertex duals); MindOpt
-    // is excluded from degenerate-fixture sweeps elsewhere in the suite.
-    if (name == "cuopt" || name == "mindopt") {
-      continue;
-    }
-    out.push_back(name);
-  }
-  return out;
+  // cuOpt is a first-order GPU solver (no exact vertex duals); MindOpt
+  // is excluded from degenerate-fixture sweeps elsewhere in the suite.
+  // One solver by default; GTOPT_TEST_SOLVERS=all sweeps every backend.
+  return solver_test::sweep_solvers({"cuopt", "mindopt"});
 }
 
 [[nodiscard]] std::string fmt_kappa(const std::optional<double>& k)
@@ -640,7 +634,8 @@ namespace
 }  // namespace
 }  // namespace numerics_scaling_stress_ns
 
-TEST_CASE("numerics stress - scaling shrinks range and keeps solution")
+TEST_CASE("numerics stress - scaling shrinks range and keeps solution"
+          * doctest::test_suite("solver_matrix"))
 {
   const std::vector<int> bats = {1, 2, 3, 4, 5, 6};
   const std::vector<int> gens = {1, 2, 3, 4, 5, 6, 7};
@@ -816,7 +811,8 @@ struct Merit
 }  // namespace
 }  // namespace numerics_scaling_stress_ns
 
-TEST_CASE("numerics stress - input order with a thermal cost ladder")
+TEST_CASE("numerics stress - input order with a thermal cost ladder"
+          * doctest::test_suite("solver_matrix"))
 {
   // 8 reorderings of the 6 batteries and the 7 thermal units; the first is
   // the reference.

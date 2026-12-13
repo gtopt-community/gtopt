@@ -28,6 +28,10 @@
 # library files, but its test suite is a unity build: test files have
 # no entry there and are reported as "not in the compile DB".
 # Extra cmake arguments for --configure: $GTOPT_TIDY_CMAKE_ARGS.
+# Optional solver plugins enter the DB only when their SDK is found at
+# configure time: export GUROBI_HOME=$HOME/opt/gurobi1203/linux64 (headers
+# + lib, shared NFS home) before --configure so plugins/gurobi/*.cpp are
+# covered; otherwise they are reported as "not in the compile DB".
 # Creating ./build-tidy also adds a ./compile_commands.json symlink to it
 # (for clangd / IDEs) when the checkout has none; both are git-ignored.
 #

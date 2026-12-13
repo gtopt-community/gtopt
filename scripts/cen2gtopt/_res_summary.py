@@ -36,6 +36,7 @@ from typing import Any
 
 import pandas as pd
 from gtopt_shared import safe_archive
+from gtopt_shared.case_csv import store_csv
 
 SYSTEM_CLASS_ID = "1"
 ST_PHASE = "3"
@@ -242,3 +243,4 @@ def write_summary(
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     cmg.to_csv(out_dir / "plexos_cmg_by_bus.csv", index=False)
+    store_csv(out_dir / "plexos_cmg_by_bus.csv")  # --compress-csv

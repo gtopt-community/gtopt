@@ -27,6 +27,7 @@
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "require_value.hpp"
 
 using namespace gtopt;
@@ -351,8 +352,8 @@ TEST_CASE("--set solver_options.presolve via direct setter")
 
 TEST_CASE("--set solver_options.crossover=none actually lands")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      std::string_view {set_test_json}, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
   REQUIRE(planning.options.solver_options.crossover
           == CrossoverMode::automatic);  // default auto
   REQUIRE(apply_set_options(planning, {"solver_options.crossover=none"}));
@@ -361,8 +362,8 @@ TEST_CASE("--set solver_options.crossover=none actually lands")  // NOLINT
 
 TEST_CASE("--set solver_options: every settable field round-trips")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      std::string_view {set_test_json}, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
   REQUIRE(apply_set_options(planning,
                             {
                                 "solver_options.crossover=none",
@@ -390,8 +391,8 @@ TEST_CASE("--set solver_options: every settable field round-trips")  // NOLINT
 
 TEST_CASE("--set solver_options: barrier / MIP-root options land")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      std::string_view {set_test_json}, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
   const auto& so = planning.options.solver_options;
   // Unset by default: the backend keeps its own behaviour.
   CHECK_FALSE(so.barrier_solver.has_value());
@@ -458,8 +459,8 @@ TEST_CASE("--set solver_options: barrier / MIP-root options land")  // NOLINT
 
 TEST_CASE("--set barrier_solver per pass and per cascade level")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      std::string_view {set_test_json}, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
   REQUIRE(apply_set_options(
       planning,
       {
@@ -521,8 +522,8 @@ TEST_CASE(
 
 TEST_CASE("--set solver_options.crossover rejects an invalid value")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      std::string_view {set_test_json}, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
   // A typo must be a hard error (require_enum throws → apply returns false),
   // NOT a silent default-to-false from a hand-rolled `value == "true"`.
   CHECK_FALSE(apply_set_options(planning, {"solver_options.crossover=flase"}));
@@ -1040,8 +1041,8 @@ TEST_CASE(
     "--set cascade_options.level_array.0.sddp_options.max_iterations "
     "lands on level 0 without nuking siblings")
 {
-  Planning planning = daw::json::from_json<Planning>(
-      std::string_view {cascade_test_json}, StrictParsePolicy);
+  Planning planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {cascade_test_json});
   REQUIRE(planning.options.cascade_options.level_array.size() == 3);
 
   REQUIRE(apply_set_options(
@@ -1090,8 +1091,8 @@ TEST_CASE(
 
 TEST_CASE("--set cascade_options.level_array.N for middle/last index lands")
 {
-  Planning planning = daw::json::from_json<Planning>(
-      std::string_view {cascade_test_json}, StrictParsePolicy);
+  Planning planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {cascade_test_json});
   REQUIRE(planning.options.cascade_options.level_array.size() == 3);
 
   REQUIRE(apply_set_options(
@@ -1118,6 +1119,44 @@ TEST_CASE("--set cascade_options.level_array.N for middle/last index lands")
         == 1);
 }
 
+TEST_CASE(  // NOLINT
+    "--set cascade_options.level_array.N.sddp_options.cuts_input_file lands "
+    "on that level only")
+{
+  Planning planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {cascade_test_json});
+  REQUIRE(planning.options.cascade_options.level_array.size() == 3);
+
+  REQUIRE(apply_set_options(planning,
+                            {
+                                "cascade_options.level_array.2.sddp_options."
+                                "cuts_input_file=prev_run/sddp_cuts.parquet",
+                            }));
+
+  const auto& levels = planning.options.cascade_options.level_array;
+  REQUIRE(levels.size() == 3);
+  REQUIRE(levels[2].sddp_options.has_value());
+  CHECK(test_support::require_value(levels[2].sddp_options)
+            .cuts_input_file.value_or("")
+        == "prev_run/sddp_cuts.parquet");
+  // The other fields of level 2 and the other levels are untouched.
+  CHECK(test_support::require_value(levels[2].sddp_options)
+            .max_iterations.value_or(-1)
+        == 1);
+  for (const std::size_t i : {0UZ, 1UZ}) {
+    CAPTURE(i);
+    REQUIRE(levels[i].sddp_options.has_value());
+    CHECK_FALSE(test_support::require_value(levels[i].sddp_options)
+                    .cuts_input_file.has_value());
+  }
+  // The base sddp_options.cuts_input_file is not touched either.
+  CHECK_FALSE(planning.options.sddp_options.cuts_input_file.has_value());
+
+  // JSON round trip of the new level field.
+  const auto json = daw::json::to_json(planning.options.cascade_options);
+  CHECK(json.contains(R"("cuts_input_file":"prev_run/sddp_cuts.parquet")"));
+}
+
 TEST_CASE(
     "--set cascade_options.level_array.0/1/2 applied in sequence "
     "all stick")
@@ -1126,8 +1165,8 @@ TEST_CASE(
   // without clobbering the others.  This is the exact pattern the large case
   // uses: --set ...level_array.0... --set ...level_array.1... --set
   // ...level_array.2...
-  Planning planning = daw::json::from_json<Planning>(
-      std::string_view {cascade_test_json}, StrictParsePolicy);
+  Planning planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {cascade_test_json});
 
   REQUIRE(apply_set_options(
       planning,

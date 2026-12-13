@@ -5,6 +5,7 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
@@ -17,9 +18,10 @@
 #include <daw/daw_read_file.h>
 #include <daw/json/daw_json_link.h>
 #include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/names_builtin.hpp>
 #include <gtopt/names_registry.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::names_registry_detail
 {
@@ -52,6 +54,22 @@ struct NameAliasEntry
   std::optional<bool> deprecated;
 };
 
+/// One row of `share/gtopt/naming_dialects.json` -> `passthrough[]`:
+/// the fields of `class` that `dialect` spells exactly like gtopt (no
+/// alias), or `["*"]` when the dialect has no counterpart of the class
+/// at all.  Consumed only by `NamesRegistry::is_passthrough` (the
+/// dictionary-completeness check); the alias rewrite ignores it.
+//
+// external linkage is required so the daw::json::json_data_contract
+// specialization below can bind to it.
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+struct PassthroughEntry
+{
+  std::string dialect;
+  std::string klass;  // "class" field (renamed to avoid C++ keyword)
+  std::vector<std::string> fields;
+};
+
 /// The whole file. We consume `aliases` (global) and `class_aliases`
 /// (class-scoped); the `version` / `doc` / `_class_aliases_doc`
 /// fields are accepted (so strict parsing doesn't reject them) but
@@ -68,6 +86,8 @@ struct NamesFile
   std::vector<NameAliasEntry> aliases;
   std::string class_aliases_doc;
   std::vector<NameAliasEntry> class_aliases;
+  std::string passthrough_doc;
+  std::vector<PassthroughEntry> passthrough;
 };
 
 }  // namespace gtopt::names_registry_detail
@@ -95,6 +115,21 @@ struct json_data_contract<gtopt::names_registry_detail::NameAliasEntry>
 };
 
 template<>
+struct json_data_contract<gtopt::names_registry_detail::PassthroughEntry>
+{
+  using type = json_member_list<
+      json_string<"dialect", std::string>,
+      json_string<"class", std::string>,
+      json_array<"fields", std::string, std::vector<std::string>>>;
+
+  constexpr static auto to_json_data(
+      gtopt::names_registry_detail::PassthroughEntry const& e)
+  {
+    return std::forward_as_tuple(e.dialect, e.klass, e.fields);
+  }
+};
+
+template<>
 struct json_data_contract<gtopt::names_registry_detail::NamesFile>
 {
   using type = json_member_list<
@@ -106,13 +141,23 @@ struct json_data_contract<gtopt::names_registry_detail::NamesFile>
       json_string_null<"_class_aliases_doc", std::string>,
       json_array_null<"class_aliases",
                       std::vector<gtopt::names_registry_detail::NameAliasEntry>,
-                      gtopt::names_registry_detail::NameAliasEntry>>;
+                      gtopt::names_registry_detail::NameAliasEntry>,
+      json_string_null<"_passthrough_doc", std::string>,
+      json_array_null<
+          "passthrough",
+          std::vector<gtopt::names_registry_detail::PassthroughEntry>,
+          gtopt::names_registry_detail::PassthroughEntry>>;
 
   constexpr static auto to_json_data(
       gtopt::names_registry_detail::NamesFile const& f)
   {
-    return std::forward_as_tuple(
-        f.version, f.doc, f.aliases, f.class_aliases_doc, f.class_aliases);
+    return std::forward_as_tuple(f.version,
+                                 f.doc,
+                                 f.aliases,
+                                 f.class_aliases_doc,
+                                 f.class_aliases,
+                                 f.passthrough_doc,
+                                 f.passthrough);
   }
 };
 
@@ -149,6 +194,11 @@ void NamesRegistry::build_from_json(std::string_view json_content)
     // the end of a view that is not (audit D-02); json_document() adds the
     // comment sentinel (D-13) and keeps the bounded (runtime) scanner.
     std::string text {json_content};
+    // Raw invalid UTF-8 would make daw's writer over-read the string
+    // buffer (validate_json_utf8).
+    if (auto err = validate_json_utf8(text)) {
+      throw std::runtime_error(*err);
+    }
     file =
         daw::json::from_json<NamesFile>(json_document(text), StrictParsePolicy);
   } catch (const std::exception& ex) {
@@ -182,6 +232,7 @@ void NamesRegistry::build_from_json(std::string_view json_content)
       m_deprecated_aliases_.emplace(entry.alt, std::uint8_t {1});
     }
     if (!entry.dialect.empty()) {
+      m_dialects_.emplace(entry.dialect, std::uint8_t {1});
       m_alias_to_dialect_.emplace(entry.alt, entry.dialect);
       // First (canonical, dialect) pair wins.  Subsequent entries with
       // the same pair are dropped silently — they would represent two
@@ -220,10 +271,57 @@ void NamesRegistry::build_from_json(std::string_view json_content)
       ++class_skipped_dupes;
       continue;
     }
+    if (!entry.dialect.empty()) {
+      m_dialects_.emplace(entry.dialect, std::uint8_t {1});
+      m_class_alias_dialects_.emplace(
+          std::make_pair(entry.dialect,
+                         std::format("{}.{}", entry.klass, entry.canonical)),
+          std::uint8_t {1});
+    }
     m_class_alias_to_canonical_.emplace(std::move(key), entry.canonical);
   }
 
-  spdlog::debug(
+  for (const auto& entry : file.passthrough) {
+    if (entry.dialect.empty() || entry.klass.empty()) {
+      throw std::runtime_error(
+          "naming_dialects.json: passthrough entry needs 'dialect' and "
+          "'class'");
+    }
+    auto& fields = m_passthrough_[std::make_pair(entry.dialect, entry.klass)];
+    if (!fields.empty()) {
+      throw std::runtime_error(std::format(
+          "naming_dialects.json: passthrough ({}, {}) declared twice",
+          entry.dialect,
+          entry.klass));
+    }
+    if (entry.fields.empty()) {
+      throw std::runtime_error(std::format(
+          "naming_dialects.json: passthrough ({}, {}) lists no fields",
+          entry.dialect,
+          entry.klass));
+    }
+    for (const auto& field : entry.fields) {
+      if (field.empty() || std::ranges::contains(fields, field)) {
+        throw std::runtime_error(std::format(
+            "naming_dialects.json: passthrough ({}, {}) has an empty or "
+            "repeated field '{}'",
+            entry.dialect,
+            entry.klass,
+            field));
+      }
+      fields.push_back(field);
+    }
+    if (std::ranges::contains(fields, kPassthroughAll) && fields.size() > 1) {
+      throw std::runtime_error(std::format(
+          "naming_dialects.json: passthrough ({}, {}) mixes '*' with field "
+          "names",
+          entry.dialect,
+          entry.klass));
+    }
+    m_dialects_.emplace(entry.dialect, std::uint8_t {1});
+  }
+
+  SPDLOG_DEBUG(
       "names_registry: loaded {} global aliases (skipped {} dupes) + "
       "{} class-scoped aliases (skipped {} dupes)",
       m_alias_to_canonical_.size(),
@@ -239,6 +337,19 @@ NamesRegistry::NamesRegistry(std::string_view json_content)
 
 NamesRegistry::NamesRegistry(const std::filesystem::path& json_path)
 {
+  // An operator dialects override is a small JSON; the cap stops a
+  // pathological ${GTOPT_NAMING_DIALECTS_FILE} target before the slurp.
+  constexpr std::uintmax_t max_dialects_file_bytes = std::uintmax_t {8} << 20;
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(json_path, ec);
+  if (!ec && size > max_dialects_file_bytes) {
+    throw std::runtime_error(std::format(
+        "names_registry: naming-dialects file '{}' is {} bytes, over the "
+        "{}-byte limit",
+        json_path.string(),
+        size,
+        max_dialects_file_bytes));
+  }
   const auto result = daw::read_file(json_path.string());
   if (!result) {
     throw std::runtime_error(
@@ -276,6 +387,46 @@ std::optional<std::string_view> NamesRegistry::canonical_for(
   return canonical_for(alias);
 }
 
+std::vector<std::string_view> NamesRegistry::dialects() const
+{
+  std::vector<std::string_view> out;
+  out.reserve(m_dialects_.size());
+  for (const auto& [dialect, _] : m_dialects_) {
+    out.emplace_back(dialect);
+  }
+  return out;
+}
+
+bool NamesRegistry::has_dialect(std::string_view dialect) const noexcept
+{
+  return m_dialects_.contains(std::string {dialect});
+}
+
+bool NamesRegistry::has_class_alias(std::string_view dialect,
+                                    std::string_view class_name,
+                                    std::string_view canonical) const noexcept
+{
+  std::string key {class_name};
+  key += '.';
+  key += canonical;
+  return m_class_alias_dialects_.contains(
+      std::make_pair(std::string {dialect}, std::move(key)));
+}
+
+bool NamesRegistry::is_passthrough(std::string_view dialect,
+                                   std::string_view class_name,
+                                   std::string_view field) const noexcept
+{
+  const auto it = m_passthrough_.find(
+      std::make_pair(std::string {dialect}, std::string {class_name}));
+  if (it == m_passthrough_.end()) {
+    return false;
+  }
+  return std::ranges::any_of(it->second,
+                             [field](const std::string& f)
+                             { return f == field || f == kPassthroughAll; });
+}
+
 bool NamesRegistry::is_deprecated(std::string_view alias) const noexcept
 {
   return m_deprecated_aliases_.contains(std::string {alias});
@@ -302,6 +453,30 @@ std::optional<std::string_view> NamesRegistry::alias_for(
   return std::string_view {it->second};
 }
 
+std::optional<std::string> unknown_naming_dialect_error(
+    std::string_view dialect, const NamesRegistry& registry)
+{
+  if (dialect.empty() || registry.has_dialect(dialect)) {
+    return std::nullopt;
+  }
+  std::string known;
+  for (const auto d : registry.dialects()) {
+    known += known.empty() ? "" : ", ";
+    known += d;
+  }
+  return std::format(
+      "unknown naming dialect '{}' (model_options.naming_dialect / "
+      "--naming-dialect); known dialects: {}",
+      dialect,
+      known);
+}
+
+std::optional<std::string> unknown_naming_dialect_error(
+    std::string_view dialect)
+{
+  return unknown_naming_dialect_error(dialect, NamesRegistry::instance());
+}
+
 std::optional<std::filesystem::path> find_names_file()
 {
   namespace fs = std::filesystem;
@@ -317,7 +492,7 @@ std::optional<std::filesystem::path> find_names_file()
     if (fs::exists(p)) {
       return p;
     }
-    spdlog::warn(
+    SPDLOG_WARN(
         "names_registry: $GTOPT_NAMING_DIALECTS_FILE='{}' set but path does "
         "not exist; using the compiled-in dictionary",
         env);
@@ -329,10 +504,10 @@ NamesRegistry load_names_registry()
 {
   std::optional<NamesRegistry> builtin;
   try {
-    builtin.emplace(kBuiltinNamesJson);
+    builtin.emplace(std::string_view {builtin_names_json()});
   } catch (const std::exception& ex) {
-    spdlog::error("names_registry: compiled-in dictionary failed to parse: {}",
-                  ex.what());
+    SPDLOG_ERROR("names_registry: compiled-in dictionary failed to parse: {}",
+                 ex.what());
   }
 
   if (const auto path = find_names_file(); path.has_value()) {
@@ -355,12 +530,12 @@ NamesRegistry load_names_registry()
           }
         }
       }
-      spdlog::info(
+      SPDLOG_INFO(
           "names_registry: loaded override '{}' "
           "($GTOPT_NAMING_DIALECTS_FILE)",
           path->string());
       if (missing > 0) {
-        spdlog::warn(
+        SPDLOG_WARN(
             "names_registry: override '{}' lacks {} alias(es) of this "
             "binary's dictionary (e.g. '{}') — probably a stale copy; "
             "unset $GTOPT_NAMING_DIALECTS_FILE to use the compiled-in one",
@@ -370,7 +545,7 @@ NamesRegistry load_names_registry()
       }
       return r;
     } catch (const std::exception& ex) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "names_registry: failed to load '{}': {} — using the "
           "compiled-in dictionary",
           path->string(),
@@ -379,13 +554,13 @@ NamesRegistry load_names_registry()
   }
 
   if (builtin.has_value()) {
-    spdlog::debug("names_registry: using the compiled-in dictionary");
+    SPDLOG_DEBUG("names_registry: using the compiled-in dictionary");
     return std::move(*builtin);
   }
   // Empty registry: canonicalize_json_keys becomes a verbatim copy.
   // This makes the system degrade gracefully to the pre-feature
   // behaviour (no alias support) rather than aborting startup.
-  spdlog::error("names_registry: disabling JSON key canonicalisation");
+  SPDLOG_ERROR("names_registry: disabling JSON key canonicalisation");
   return NamesRegistry {std::string_view {R"({"version": 1, "aliases": []})"}};
 }
 

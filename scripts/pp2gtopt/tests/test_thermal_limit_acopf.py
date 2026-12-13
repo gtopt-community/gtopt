@@ -23,6 +23,7 @@ from types import ModuleType
 
 import pytest
 
+from gtopt_shared import output_reader
 from gtopt_shared.gtopt_binary import find_gtopt_binary
 
 pytest.importorskip("pandapower")
@@ -63,27 +64,20 @@ def acopf(case_mod: ModuleType) -> dict[str, float]:
     return case_mod.run_acopf(case_mod.build_net())
 
 
-def _csv(out: Path, stem: str) -> Path:
-    """``<stem>.csv`` or its single (scene, phase) shard ``<stem>_s0_p0.csv``."""
-    flat = out / f"{stem}.csv"
-    return flat if flat.exists() else out / f"{stem}_s0_p0.csv"
-
-
-def _values(path: Path) -> dict[int, float]:
-    """``uid -> value`` of a single-block long-form or wide CSV output."""
-    if not path.exists():
+def _values(out: Path, stem: str) -> dict[int, float]:
+    """``uid -> value`` of the single-block long-form or wide output stream
+    @p stem (any layout, through gtopt_shared.output_reader)."""
+    df = output_reader.read_stream_pandas(out, stem)
+    if df is None:
         return {}
-    with path.open(encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
-    out: dict[int, float] = {}
-    for row in rows:
-        if "uid" in row and "value" in row:
-            out[int(float(row["uid"]))] = float(row["value"])
-            continue
-        for key, val in row.items():
-            if key.startswith("uid:"):
-                out[int(key.split(":", 1)[1])] = float(val)
-    return out
+    if "uid" in df.columns and "value" in df.columns:
+        return {int(u): float(v) for u, v in zip(df["uid"], df["value"], strict=True)}
+    res: dict[int, float] = {}
+    for key in df.columns:
+        if str(key).startswith("uid:"):
+            for val in df[key]:
+                res[int(str(key).split(":", 1)[1])] = float(val)
+    return res
 
 
 def _solve(
@@ -117,9 +111,9 @@ def _solve(
     )
     uid = int(line["uid"])
     out = work / "out"
-    flow = _values(_csv(out, "Line/flow_sol"))[uid]
-    loss = _values(_csv(out, "Line/loss_sol")).get(uid, 0.0)
-    duals = _values(_csv(out, "Bus/balance_dual"))
+    flow = _values(out, "Line/flow_sol")[uid]
+    loss = _values(out, "Line/loss_sol").get(uid, 0.0)
+    duals = _values(out, "Bus/balance_dual")
     # line runs bus_a=5 -> bus_b=6; power flows 6 -> 5 (negative f).
     assert int(line["bus_a"]) == _RECV
     a = 0.5 if loss_mode == "tangent_signed_flow" or allocation == "split" else 0.0

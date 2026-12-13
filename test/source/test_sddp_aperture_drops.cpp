@@ -217,13 +217,28 @@ auto run_4aperture_fixture(bool soft_efin,
   PlanningLP plp(std::move(planning));
   SDDPOptions sddp_opts;
   sddp_opts.max_iterations = max_iterations;
+  // Vertex forward trial states, as these fixtures were designed under
+  // (made the training forward interior by default).
+  sddp_opts.forward_crossover_with_simulation = true;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::nullopt;  // per-phase aperture lists
   sddp_opts.aperture_solve_mode = ApertureSolveMode::warm;
+  // Pin the basis reuse these fixtures were designed under (the
+  // pre-1.3 default full_cross): with basis_cross_mode off the forward
+  // trial states, and so whether apertures turn infeasible, depend on
+  // the forward crossover policy, and the fixture reaches no infeasible
+  // aperture at all.
+  sddp_opts.basis_cross_mode = BasisCrossMode::full_cross;
+  // ... and the seeded forward re-solved warm (dual simplex off the
+  // seed), the previous behaviour of a seeded forward.
+  sddp_opts.forward_param_profile = ForwardParamProfile::warm;
   // These tests cover the drop-and-renormalise bookkeeping, which
   // is no longer the default since feasibility cuts took over.
   sddp_opts.aperture_infeasibility = ApertureInfeasibilityMode::drop;
+  // Pinned to the pre-1.4 `aperture_failure_value` (the default is now
+  // `wettest`): these fixtures assert the drop accounting.
+  sddp_opts.aperture_failure_value = ApertureFailureValue::drop_weighting;
   if (max_async_spread > 0) {
     sddp_opts.cut_sharing = CutSharingMode::none;
     sddp_opts.max_async_spread = max_async_spread;

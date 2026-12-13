@@ -18,11 +18,28 @@
  * During SDDP forward-pass iterations, `update_conversion_coeff()`
  * recomputes the conversion rate from the current reservoir volume and
  * calls `LinearInterface::set_coeff()` to update the LP matrix in-place.
+ *
+ * `model_options.production_factor_mode` (`ProductionFactorMode`):
+ *   * `fixed`: `update_lp` is a no-op (the turbine's `production_factor`).
+ *   * `iterative` (default): the coefficient above.
+ *   * `taylor`: `add_to_lp` turns the conversion row into `gen ≤ …` and
+ *     adds the guard row `gen ≤ eff·pf_cap·q`; `update_taylor_plane()`
+ *     writes the first-order plane of `pf(V)·q` at `(V0, q0)` into the
+ *     conversion row on the reservoir's own `eini` / `efin` columns
+ *     (`V = (eini + efin) / 2`, the volume the iterative mode evaluates):
+ *     ```text
+ *     gen − eff·pf(V0)·q − ½·eff·pf'(V0)·q0·(eini + efin)
+ *         ≤ −eff·pf'(V0)·q0·V0
+ *     ```
+ *     In SDDP the `eini` column of a phase's first stage is the incoming
+ *     state column, so the head term is part of its reduced cost and the
+ *     existing cut code carries it into the cut coefficient.
  */
 
 #pragma once
 
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/reservoir_enums.hpp>
 #include <gtopt/reservoir_lp.hpp>
 #include <gtopt/reservoir_production_factor.hpp>
 #include <gtopt/sddp_common.hpp>
@@ -77,7 +94,7 @@ public:
   /// Return the mean (fallback) production factor value
   [[nodiscard]] constexpr auto mean_production_factor() const noexcept -> Real
   {
-    return production_factor().mean_production_factor;
+    return production_factor().mean_production_factor_or_default();
   }
 
   /**
@@ -109,7 +126,7 @@ public:
    */
   [[nodiscard]] int update_lp(SystemLP& sys,
                               const ScenarioLP& scenario,
-                              const StageLP& stage) const;
+                              const StageLP& stage);
 
   /**
    * @brief Update the conversion-rate LP coefficient for a given volume
@@ -131,13 +148,39 @@ public:
                                StageUid tuid,
                                Real volume) const -> int;
 
+  /**
+   * @brief Write the Taylor plane of `pf(V)·q` at `(volume, q0)` (taylor
+   *        mode)
+   *
+   * `q0` per block is the turbine flow of the last optimal solve of
+   * @p li (kept from the previous update when no solution is available;
+   * 0 before the first solve, i.e. the plane starts as `pf(V0)·q`).
+   * Sets, for every block of the (scenario, stage):
+   * `coef(q) = −eff·pf(V0)`, `coef(eini) = coef(efin) = −½·eff·pf'(V0)·q0`
+   * and the row upper bound `−eff·pf'(V0)·q0·V0`.
+   *
+   * @return Number of blocks updated
+   */
+  auto update_taylor_plane(LinearInterface& li,
+                           ScenarioUid suid,
+                           StageUid tuid,
+                           Real volume,
+                           const ReservoirRefCache& rc) -> int;
+
   /// Per-block conversion row and flow column indices for coefficient updates
   struct CoeffIndex
   {
     RowIndex row;  ///< Conversion-rate constraint row
     ColIndex col;  ///< Waterway flow column
     Real efficiency {};  ///< Turbine efficiency [p.u.] for this stage
+    /// Guard row `gen ≤ eff·pf_cap·q` (taylor mode only).
+    std::optional<RowIndex> cap_row {};
+    /// Operating-point flow `q0` [m³/s] of the Taylor plane (taylor mode).
+    Real flow0 {0.0};
   };
+
+  /// Name of the taylor-mode guard row `gen ≤ eff·pf_cap·q`.
+  static constexpr std::string_view HeadCapName {"head_cap"};
 
   using BCoeffMap = flat_map<BlockUid, CoeffIndex>;
 
@@ -158,6 +201,9 @@ public:
 private:
   /// Stored row/column indices indexed by (scenario, stage) → block
   IndexHolder2<ScenarioUid, StageUid, BCoeffMap> m_coeff_indices_;
+
+  /// `model_options.production_factor_mode`, captured in `add_to_lp`.
+  ProductionFactorMode m_mode_ {ProductionFactorMode::iterative};
 
   /// Cached reservoir refs for `update_lp` — populated in `add_to_lp` so
   /// `update_lp` no longer reads `sys.element<ReservoirLP>(...)`.  Only

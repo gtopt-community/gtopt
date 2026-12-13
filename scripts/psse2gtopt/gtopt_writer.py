@@ -33,10 +33,11 @@ from gtopt_shared.json_planning import (  # noqa: F401  pylint: disable=unused-i
     write_planning,  # re-exported for back-compat
 )
 
+from gtopt_shared.ratings import log_ratings
 from gtopt_shared.system_builder import demand, element, generator
 from gtopt_shared.time_grid import TimeGrid
 
-from .entities import BusSpec, PsseCase
+from .entities import BUS_TYPE_SLACK, BusSpec, PsseCase
 from .overlay import GenCost, GenKey, LineKey, split_segments
 from .raw_parser import floor_reactance, rating_to_tmax
 
@@ -48,6 +49,8 @@ logger = logging.getLogger(__name__)
 # PSS/E bus numbers top out well below this offset, so star buses never
 # collide with them.
 _STAR_BUS_OFFSET = 9_000_000
+#: Public name (the stability network case numbers stars the same way).
+STAR_BUS_OFFSET = _STAR_BUS_OFFSET
 
 # Single-snapshot block duration [h].  With one block, ``lmax`` in MW
 # equals the energy over the block and the objective is $/h.
@@ -129,14 +132,25 @@ def build_buses(
     Returns ``(bus_array, live_bus_numbers)`` where ``live_bus_numbers``
     is the set of bus numbers that survived (isolated buses dropped) —
     used to filter dangling generator / load / line references.
+
+    Every swing bus (``IDE = 3``) is a gtopt reference bus
+    (``reference_theta = 0``; PSS/E has one per island), so the DC
+    angles are anchored as in the pp2gtopt output.
     """
     bus_array: list[dict[str, Any]] = []
     live: set[int] = set()
     for bus in buses:
         if bus.is_isolated:
             continue
-        bus_array.append({"uid": bus.number, "name": _ref(names, bus.number)})
+        entry: dict[str, Any] = {"uid": bus.number, "name": _ref(names, bus.number)}
+        if bus.ide == BUS_TYPE_SLACK:
+            entry["reference_theta"] = 0
+        bus_array.append(entry)
         live.add(bus.number)
+    if not any("reference_theta" in b for b in bus_array) and bus_array:
+        logger.warning(
+            "PSS/E case has no swing bus (IDE = 3): no reference bus written"
+        )
     return bus_array, live
 
 
@@ -206,6 +220,9 @@ def build_generators(
             )
         pmin = max(0.0, min(gen.pmin, pmax))
         base = f"g{gen.bus}_{gen.ident}".strip()
+        # the RAW machine base [MVA] is the unit's rated power (the
+        # planning-side source of truth; the DYR-sidecar H pairs with it)
+        rated = gen.mbase if gen.mbase > 0.0 else None
         for k, (width, cost) in enumerate(blocks):
             out.append(
                 generator(
@@ -216,6 +233,7 @@ def build_generators(
                     pmax=width,
                     gcost=cost,
                     capacity=width,
+                    rated_power=rated if k == 0 else None,
                 )
             )
             uid += 1
@@ -299,10 +317,10 @@ def _line(
     bus_a: int,
     bus_b: int,
     reactance: float,
-    tmax: float,
+    tmax: float | None,
     names: dict[int, str],
 ) -> dict[str, Any]:
-    """Build one gtopt ``line_array`` entry (symmetric tmax)."""
+    """Build one gtopt ``line_array`` entry (symmetric tmax; ``None`` = none)."""
     return element(
         "line_array",
         uid,
@@ -337,7 +355,7 @@ def build_lines(
     """
     limits = line_limits or {}
 
-    def _rate(a: int, b: int, ckt: str, raw_rating: float) -> float:
+    def _rate(a: int, b: int, ckt: str, raw_rating: float) -> float | None:
         return rating_to_tmax(limits.get((a, b, ckt.strip()), raw_rating))
 
     lines: list[dict[str, Any]] = []
@@ -408,6 +426,7 @@ def build_lines(
             )
             uid += 1
 
+    log_ratings(logger, "psse2gtopt", (ln.get("tmax_ab") for ln in lines))
     return lines, extra_buses
 
 

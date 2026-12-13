@@ -67,8 +67,11 @@ TEST_CASE(  // NOLINT
   SUBCASE("forward duals feed the cut ⇒ crossover")
   {
     for (const auto mode : {BasisCrossMode::off, BasisCrossMode::full_cross}) {
-      CHECK(resolve_forward_solver_options(
-                def, false, /*duals_feed_cuts=*/true, mode)
+      CHECK(resolve_forward_solver_options(def,
+                                           false,
+                                           /*duals_feed_cuts=*/true,
+                                           mode,
+                                           /*simulation_pass=*/false)
                 .crossover
             == CrossoverMode::automatic);
     }
@@ -78,8 +81,11 @@ TEST_CASE(  // NOLINT
     for (const auto mode :
          {BasisCrossMode::off, BasisCrossMode::backward_to_forward})
     {
-      CHECK(resolve_forward_solver_options(
-                bar, false, /*duals_feed_cuts=*/false, mode)
+      CHECK(resolve_forward_solver_options(bar,
+                                           false,
+                                           /*duals_feed_cuts=*/false,
+                                           mode,
+                                           /*simulation_pass=*/false)
                 .crossover
             == CrossoverMode::none);
     }
@@ -90,8 +96,11 @@ TEST_CASE(  // NOLINT
                             BasisCrossMode::forward_to_backward,
                             BasisCrossMode::full_cross})
     {
-      CHECK(resolve_forward_solver_options(
-                def, false, /*duals_feed_cuts=*/false, mode)
+      CHECK(resolve_forward_solver_options(def,
+                                           false,
+                                           /*duals_feed_cuts=*/false,
+                                           mode,
+                                           /*simulation_pass=*/false)
                 .crossover
             == CrossoverMode::automatic);
     }
@@ -104,13 +113,42 @@ TEST_CASE(  // NOLINT
       CHECK(resolve_forward_solver_options(with(LPAlgo::barrier, x),
                                            /*explicit_options=*/true,
                                            /*duals_feed_cuts=*/true,
-                                           BasisCrossMode::full_cross)
+                                           BasisCrossMode::full_cross,
+                                           /*simulation_pass=*/false)
                 .crossover
             == x);
     }
     // explicit "auto" is resolved like the default
+    CHECK(resolve_forward_solver_options(bar,
+                                         true,
+                                         /*duals_feed_cuts=*/false,
+                                         BasisCrossMode::off,
+                                         /*simulation_pass=*/false)
+              .crossover
+          == CrossoverMode::none);
+  }
+  SUBCASE("a simulation pass after training ⇒ crossover")
+  {
+    // The simulation pass crosses over; an interior training forward
+    // would walk a different trajectory (gtopt2sddp round trip).
+    for (const auto mode :
+         {BasisCrossMode::off, BasisCrossMode::backward_to_forward})
+    {
+      CHECK(resolve_forward_solver_options(bar,
+                                           false,
+                                           /*duals_feed_cuts=*/false,
+                                           mode,
+                                           /*simulation_pass=*/true)
+                .crossover
+            == CrossoverMode::automatic);
+    }
+    // explicit none still wins
     CHECK(resolve_forward_solver_options(
-              bar, true, /*duals_feed_cuts=*/false, BasisCrossMode::off)
+              with(LPAlgo::barrier, CrossoverMode::none),
+              /*explicit_options=*/true,
+              /*duals_feed_cuts=*/false,
+              BasisCrossMode::off,
+              /*simulation_pass=*/true)
               .crossover
           == CrossoverMode::none);
   }
@@ -118,8 +156,11 @@ TEST_CASE(  // NOLINT
   {
     for (const auto algo : {LPAlgo::primal, LPAlgo::dual}) {
       const auto o = with(algo, CrossoverMode::automatic);
-      CHECK(resolve_forward_solver_options(
-                o, false, /*duals_feed_cuts=*/false, BasisCrossMode::off)
+      CHECK(resolve_forward_solver_options(o,
+                                           false,
+                                           /*duals_feed_cuts=*/false,
+                                           BasisCrossMode::off,
+                                           /*simulation_pass=*/false)
                 .crossover
             == CrossoverMode::automatic);
       CHECK_FALSE(is_interior_solve(with(algo, CrossoverMode::none)));
@@ -144,6 +185,37 @@ TEST_CASE(  // NOLINT
   // |z| < 1: absolute shift of the gap itself
   CHECK(guarded_cut_intercept(0.0, true)
         == doctest::Approx(-interior_cut_rel_gap));
+}
+
+TEST_CASE(  // NOLINT
+    "Forward crossover - best never remembers interior or bootstrap noise")
+{
+  // The values of the failing run: interior training iterations reported
+  // 316350.000001028 USD, the final vertex iteration LB = UB = 316350 USD.
+  constexpr double vertex = 316350.0;
+  constexpr double interior_value = 316350.000001028;
+
+  // A vertex master value is remembered as it is.
+  CHECK(remembered_lower_bound(vertex, false, false).value_or(0.0) == vertex);
+
+  // An interior master value is remembered below the vertex optimum, so
+  // the running maximum cannot put the later vertex LB above the UB.
+  const auto kept = remembered_lower_bound(
+      interior_value, /*interior=*/true, /*bootstrap_unproven=*/false);
+  REQUIRE(kept.has_value());
+  CHECK(kept.value_or(vertex) < vertex);
+  CHECK(kept.value_or(0.0)
+        == doctest::Approx(interior_value
+                           - (interior_value * interior_cut_rel_gap)));
+  CHECK(reported_lower_bound(vertex, kept, LowerBoundMode::best) <= vertex);
+  // Without the guard the reported LB would exceed the vertex UB.
+  CHECK(reported_lower_bound(vertex, interior_value, LowerBoundMode::best)
+        > vertex);
+
+  // α still at the bootstrap pin and no non-negativity proof: nothing is
+  // remembered; neither is a non-finite value.
+  CHECK_FALSE(remembered_lower_bound(3.75e6, false, true).has_value());
+  CHECK_FALSE(remembered_lower_bound(std::nan(""), false, false).has_value());
 }
 
 TEST_CASE(  // NOLINT
@@ -178,15 +250,16 @@ TEST_CASE(  // NOLINT
 {
   using namespace forward_crossover_test;
   // Synthetic apertures from the two scenarios (cuts from aperture
-  // clones), basis reuse off ⇒
-  // the forward pass resolves to crossover none; same bounds as with an
-  // explicit vertex forward pass.
+  // clones), basis reuse off, no simulation pass (a cascade
+  // intermediate level) ⇒ the forward pass resolves to crossover none;
+  // same bounds as with an explicit vertex forward pass.
   SDDPOptions base;
   base.max_iterations = 15;
   base.convergence_tol = 1e-3;
   base.apertures = std::vector<Uid> {Uid {1}, Uid {2}};  // synthetic
   base.enable_api = false;
   base.basis_cross_mode = BasisCrossMode::off;
+  base.skip_simulation_pass = true;
 
   const auto none = run(make_2phase_2scenario_planning(), base);
   SDDPOptions vertex_opts = base;

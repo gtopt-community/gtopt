@@ -1,0 +1,1 @@
+reservoir('Río Malleco').efin >= 0.5 * reservoir('Los Ángeles').emax

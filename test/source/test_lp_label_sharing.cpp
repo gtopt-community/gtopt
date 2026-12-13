@@ -30,6 +30,7 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/solver_options.hpp>
 
+#include "lp_file_helpers.hpp"
 #include "lp_names_helpers.hpp"
 #include "sddp_helpers.hpp"
 
@@ -181,6 +182,7 @@ TEST_CASE("off mode, names on: labels aliased with the snapshot")  // NOLINT
 
 TEST_CASE("aliased labels: write_lp equals a deep clone's")  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   auto plp = make_lp(/*names=*/true);
   register_alpha_variables(*plp, first_scene_index(), 1.0);
   auto& li =
@@ -214,6 +216,7 @@ TEST_CASE("aliased labels: write_lp equals a deep clone's")  // NOLINT
 
 TEST_CASE("names off: write_lp falls back to generic column names")  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   auto plp = make_lp(/*names=*/false);
   const auto& li =
       plp->system(first_scene_index(), first_phase_index()).linear_interface();

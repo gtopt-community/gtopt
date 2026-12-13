@@ -30,7 +30,7 @@ gtopt_timeseries_export output -o results.xlsx  # Overview + one sheet per table
 ```
 
 Or read the Parquet files with pandas (installed in the tools venv:
-`~/.local/share/gtopt/venv/bin/python`).
+`~/opt/gtopt/share/gtopt/venv/bin/python`).
 
 ## Compare two runs
 

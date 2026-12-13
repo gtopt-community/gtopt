@@ -901,3 +901,145 @@ TEST_CASE(  // NOLINT
 
   std::filesystem::remove(cuts_file);
 }
+
+// ═════════════════════════════════════════════════════════════════════════
+// `lp_matrix_options.aperture_resident_collections`: under compress the
+// aperture-updatable types (FlowLP with its AR rows, the profiles) stay
+// resident, so the backward aperture pass rebuilds no collections.  The
+// cuts, the bounds and therefore every aperture LP solution must be the
+// same as with the per-visit rebuild, on two scenes with AR inflows and
+// synthetic apertures — also when every cell was evicted first (the
+// rebuild fallback).
+// ═════════════════════════════════════════════════════════════════════════
+
+namespace
+{
+
+struct ArResidentRun
+{
+  std::vector<double> lb {};
+  std::vector<double> ub {};
+  std::vector<StoredCut> cuts {};
+  std::size_t rebuilds {0};
+  std::size_t resident_cells {0};
+  bool flows_resident_after {false};
+};
+
+[[nodiscard]] ArResidentRun ar_resident_run(bool resident, bool evict)
+{
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  ar_set_scenario_inflows(planning, kArWetInflow, kArDryInflow);
+  ar_attach_inflow_model(planning, kArPhi);
+  planning.options.method = MethodType::sddp;
+  planning.options.sddp_options.low_memory_mode = LowMemoryMode::compress;
+  planning.options.lp_matrix_options.aperture_resident_collections = resident;
+  const auto stats0 = SystemLP::collection_stats();
+  PlanningLP plp(std::move(planning));
+  const auto stats1 = SystemLP::collection_stats();
+
+  if (evict) {
+    for (auto& scene_systems : plp.systems()) {
+      for (auto& sys : scene_systems) {
+        sys.clear_collections_for_eviction();
+        CHECK_FALSE(sys.aperture_collections_resident());
+      }
+    }
+  } else {
+    const auto& sys = plp.system(first_scene_index(), PhaseIndex {1});
+    CHECK_FALSE(sys.disposable_collections_resident());
+    CHECK(sys.aperture_collections_resident() == resident);
+    CHECK((sys.elements<FlowLP>().empty()) == !resident);
+    if (resident) {
+      CHECK(sys.aperture_resident_bytes() > 0);
+    }
+  }
+
+  auto opts = ar_sddp_opts(4, 1.0e-12, /*synthetic_apertures=*/true);
+  opts.min_iterations = 4;
+  opts.low_memory_mode = LowMemoryMode::compress;
+  SDDPMethod sddp(plp, opts);
+  const auto before = SystemLP::collection_stats().rebuilds;
+  auto results = sddp.solve();
+  REQUIRE(results.has_value());
+  REQUIRE_FALSE(results->empty());
+
+  ArResidentRun run;
+  for (const auto& r : *results) {
+    run.lb.push_back(r.lower_bound);
+    run.ub.push_back(r.upper_bound);
+  }
+  run.cuts = sddp.stored_cuts();
+  run.rebuilds = SystemLP::collection_stats().rebuilds - before;
+  run.resident_cells =
+      stats1.aperture_resident_cells - stats0.aperture_resident_cells;
+  if (const auto& sys = plp.system(first_scene_index(), PhaseIndex {1});
+      sys.collections_resident())
+  {
+    run.flows_resident_after = !sys.elements<FlowLP>().empty();
+  }
+  return run;
+}
+
+void ar_resident_check_same(const ArResidentRun& a, const ArResidentRun& b)
+{
+  REQUIRE(a.lb.size() == b.lb.size());
+  for (std::size_t i = 0; i < a.lb.size(); ++i) {
+    CHECK(a.lb[i] == doctest::Approx(b.lb[i]).epsilon(1.0e-12));
+    CHECK(a.ub[i] == doctest::Approx(b.ub[i]).epsilon(1.0e-12));
+  }
+  REQUIRE(a.cuts.size() == b.cuts.size());
+  CHECK_FALSE(a.cuts.empty());
+  for (std::size_t i = 0; i < a.cuts.size(); ++i) {
+    const auto& x = a.cuts[i];
+    const auto& y = b.cuts[i];
+    CHECK(x.type == y.type);
+    CHECK(x.scene_uid == y.scene_uid);
+    CHECK(x.phase_uid == y.phase_uid);
+    CHECK(x.rhs == doctest::Approx(y.rhs).epsilon(1.0e-12));
+    REQUIRE(x.coefficients.size() == y.coefficients.size());
+    for (std::size_t j = 0; j < x.coefficients.size(); ++j) {
+      CHECK(x.coefficients[j].first == y.coefficients[j].first);
+      CHECK(x.coefficients[j].second
+            == doctest::Approx(y.coefficients[j].second).epsilon(1.0e-12));
+    }
+  }
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "AR inflow — aperture-resident collections match the per-visit rebuild")
+{
+  const auto off = ar_resident_run(/*resident=*/false, /*evict=*/false);
+  const auto on = ar_resident_run(/*resident=*/true, /*evict=*/false);
+
+  // The per-visit path rebuilds on every backward aperture step; the
+  // resident path never does.
+  CHECK(off.rebuilds > 0);
+  CHECK(on.rebuilds == 0);
+  CHECK(off.resident_cells == 0);
+  CHECK(on.resident_cells > 0);
+  CHECK_FALSE(off.flows_resident_after);
+  CHECK(on.flows_resident_after);
+  ar_resident_check_same(on, off);
+
+  SUBCASE("evicted cells fall back to the rebuild")
+  {
+    const auto evicted = ar_resident_run(/*resident=*/true, /*evict=*/true);
+    CHECK(evicted.rebuilds > 0);
+    ar_resident_check_same(evicted, off);
+  }
+}
+
+TEST_CASE("aperture_resident_collections option defaults and merges")  // NOLINT
+{
+  PlanningOptions popts;
+  CHECK(PlanningOptionsLP(popts).aperture_resident_collections());
+  popts.lp_matrix_options.aperture_resident_collections = false;
+  CHECK_FALSE(PlanningOptionsLP(popts).aperture_resident_collections());
+  LpMatrixOptions a;
+  LpMatrixOptions b;
+  b.aperture_resident_collections = false;
+  a.merge(b);
+  CHECK_FALSE(a.aperture_resident_collections.value_or(true));
+}

@@ -21,10 +21,17 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from pathlib import Path
 
 from gtopt_shared.status import STATUS_FILE, STOP_REQUEST_FILE
+from gtopt_shared.status import write_stop_request as shared_write_stop_request
+from gtopt_shared.json_input import (
+    find_json_file,
+    is_json_name,
+    json_files_in,
+    load_json,
+    logical_json_path,
+)
 
 log = logging.getLogger(__name__)
 
@@ -45,15 +52,18 @@ STALE_RUN_FILES = (STATUS_FILE, STOP_REQUEST_FILE)
 def find_planning_json(case: Path) -> Path | None:
     """Return the planning JSON for *case* (a JSON file or a case dir)."""
     if case.is_file():
-        return case if case.suffix == ".json" else None
+        return case if is_json_name(case) else None
     if not case.is_dir():
         return None
-    canonical = case / f"{case.name}.json"
-    if canonical.is_file():
+    # <dir>/<dir>.json, else its .json.gz / .json.zst variant.
+    canonical = find_json_file(case / f"{case.name}.json")
+    if canonical is not None:
         return canonical
-    candidates = sorted(
-        p for p in case.glob("*.json") if not p.stem.endswith("_sanitized")
-    )
+    candidates = [
+        p
+        for p in json_files_in(case)
+        if not logical_json_path(p).stem.endswith("_sanitized")
+    ]
     return candidates[0] if candidates else None
 
 
@@ -87,8 +97,7 @@ def _json_output_directory(json_path: Path | None) -> str | None:
     if json_path is None:
         return None
     try:
-        with open(json_path, encoding="utf-8") as fh:
-            data = json.load(fh)
+        data = load_json(json_path)
     except (OSError, json.JSONDecodeError):
         return None
     opts = data.get("options") if isinstance(data, dict) else None
@@ -167,17 +176,18 @@ def remove_stale_run_files(output_dir: Path) -> list[Path]:
 
 
 def write_stop_request(output_dir: Path, source: str = "run_gtopt") -> Path | None:
-    """Ask a running SDDP/cascade gtopt to stop after this iteration.
+    """Ask a running gtopt (SDDP / cascade / monolithic) to stop gracefully.
 
-    Returns the written file, or ``None`` when it could not be written.
+    :func:`gtopt_shared.status.write_stop_request`: atomic, mode 0600,
+    never through a symlink.  Returns the written file, or ``None`` when
+    it could not be written.
     """
-    path = output_dir / STOP_REQUEST_FILE
-    try:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        payload = {"requested_at": time.time(), "source": source}
-        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    except OSError as exc:
-        log.warning("failed to create stop request file: %s", exc)
+    path = shared_write_stop_request(output_dir, source=source)
+    if path is None:
+        log.warning(
+            "failed to create stop request file in %s",
+            output_dir,
+        )
         return None
     log.info("created stop request: %s", path)
     return path

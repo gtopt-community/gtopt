@@ -224,9 +224,13 @@ TEST_CASE(  // NOLINT
   // Build a tiny PlanningLP under LowMemoryMode::compress.  The PlanningLP
   // ctor invokes `clear_disposable_collections()` after
   // `tighten_scene_phase_links` finishes, dropping every collection
-  // whose element type does NOT satisfy HasUpdateLP.
+  // whose element type does NOT satisfy HasUpdateLP.  Pins the plain
+  // drop: no output plan (a captured plan keeps the types it cannot
+  // replay) and no aperture residency (keeps FlowLP / profiles).
   LpMatrixOptions flat_opts;
   flat_opts.low_memory_mode = LowMemoryMode::compress;
+  flat_opts.output_plan = OutputPlanMode::rebuild;
+  flat_opts.aperture_resident_collections = OptBool {false};
 
   PlanningLP planning_lp(make_single_phase_reservoir_planning(), flat_opts);
 
@@ -271,8 +275,12 @@ TEST_CASE(  // NOLINT
     "SystemLP under compress: update_lp does NOT rehydrate disposable "
     "collections, rebuild_collections_if_needed does")
 {
+  // Plain drop (see the ctor test above): no output plan, no aperture
+  // residency.
   LpMatrixOptions flat_opts;
   flat_opts.low_memory_mode = LowMemoryMode::compress;
+  flat_opts.output_plan = OutputPlanMode::rebuild;
+  flat_opts.aperture_resident_collections = OptBool {false};
 
   PlanningLP planning_lp(make_single_phase_reservoir_planning(), flat_opts);
 
@@ -315,5 +323,61 @@ TEST_CASE(  // NOLINT
     sys.rebuild_collections_if_needed();
     CHECK(sys.elements<GeneratorLP>().size() == gen_count);
     CHECK(sys.elements<ReservoirLP>().size() == rsv_count);
+  }
+}
+
+// ─── F. Default drop: output plan capture + aperture residency ─────────────
+
+TEST_CASE(  // NOLINT
+    "SystemLP under compress: default drop keeps unplanned and "
+    "aperture-updatable types resident")
+{
+  // Defaults: `output_plan = capture` and `aperture_resident_collections
+  // = true`.  The drop frees only the types the captured plan replays
+  // (GeneratorLP here); a type whose output reads solution values
+  // (ReservoirLP) is not planned and stays resident, so write-out
+  // visits it live.  The aperture-updatable types (FlowLP, profiles)
+  // stay too, so the aperture pass needs no rebuild.
+  LpMatrixOptions flat_opts;
+  flat_opts.low_memory_mode = LowMemoryMode::compress;
+
+  SUBCASE("defaults")
+  {
+    PlanningLP planning_lp(make_single_phase_reservoir_planning(), flat_opts);
+    auto& sys = planning_lp.system(first_scene_index(), first_phase_index());
+
+    CHECK(sys.elements<GeneratorLP>().empty());
+    CHECK(sys.elements<ReservoirLP>().size() == 1);
+    CHECK(sys.aperture_collections_resident());
+
+    // update_lp touches only resident types: no rehydration.
+    CHECK(sys.update_lp() >= 0);
+    CHECK(sys.elements<GeneratorLP>().empty());
+    CHECK(sys.aperture_collections_resident());
+  }
+
+  SUBCASE("aperture residency off: aperture pass must rebuild")
+  {
+    flat_opts.aperture_resident_collections = OptBool {false};
+    PlanningLP planning_lp(make_single_phase_reservoir_planning(), flat_opts);
+    auto& sys = planning_lp.system(first_scene_index(), first_phase_index());
+
+    CHECK(sys.elements<GeneratorLP>().empty());
+    CHECK_FALSE(sys.aperture_collections_resident());
+
+    sys.rebuild_collections_if_needed();
+    CHECK(sys.elements<GeneratorLP>().size() == 1);
+    CHECK(sys.aperture_collections_resident());
+  }
+
+  SUBCASE("rebuild plan: every disposable type is dropped")
+  {
+    flat_opts.output_plan = OutputPlanMode::rebuild;
+    PlanningLP planning_lp(make_single_phase_reservoir_planning(), flat_opts);
+    auto& sys = planning_lp.system(first_scene_index(), first_phase_index());
+
+    CHECK(sys.elements<GeneratorLP>().empty());
+    CHECK(sys.elements<ReservoirLP>().empty());
+    CHECK(sys.aperture_collections_resident());
   }
 }

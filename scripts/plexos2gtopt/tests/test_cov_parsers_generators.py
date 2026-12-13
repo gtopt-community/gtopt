@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Branch coverage of :func:`plexos2gtopt.parsers.extract_generators`.
 
-Covers the opt-in aux-use CSV, the env-gated PLEXOS-solution overrides
+Covers the env-gated PLEXOS-solution overrides
 (``GTOPT_USE_PLEXOS_COMMIT`` / ``GTOPT_USE_PLEXOS_GEN_CAP`` — the accdb
 cache readers are mocked), the degenerate-pmax floor, the materialised
 heat-rate profile and the per-generator fuel-transport fallback.
@@ -40,27 +40,6 @@ def _two_gen_db() -> tuple[DbKit, dict[str, int]]:
     kit.mem("Generator", "Node", ids["HYD"], n1, coll_name="Nodes")
     kit.mem("Generator", "Node", ids["THERM"], n1, coll_name="Nodes")
     return kit, ids
-
-
-def test_aux_use_csv_edges(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Bad / empty / zero / over-cap rows are skipped; sample capped at 5."""
-    monkeypatch.setenv("GTOPT_APPLY_GENERATION_AUX_USE", "1")
-    kit, _ = _two_gen_db()
-    aux = "Name,Value\nTHERM,abc\n,5\nHYD,0\nTHERM,4\n" + "".join(
-        f"X{i},80\n" for i in range(6)
-    )
-    b = bundle(
-        tmp_path,
-        {"Gen_AuxUse.csv": aux, "Gen_Rating.csv": _rating({"THERM": [10.0]})},
-    )
-    with caplog.at_level(logging.WARNING, logger=P.logger.name):
-        gens = {g.name: g for g in P.extract_generators(kit.db, b)}
-    assert "6 rows had Value" in caplog.text
-    assert ", ..." in caplog.text
-    assert "ORPHAN" not in gens  # no node attachment -> dropped
-    assert gens["THERM"].pmax == pytest.approx(10.0)
 
 
 def test_nameplate_skips_nonpositive(tmp_path: Path) -> None:

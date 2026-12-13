@@ -8,6 +8,7 @@
 #include <gtopt/json/json_emission_source.hpp>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_single_id.hpp>
+#include <gtopt/json/json_write.hpp>
 
 namespace daw::json
 {
@@ -60,7 +61,7 @@ struct json_data_contract<GeneratorAttrs>
     return std::tuple_cat(
         std::forward_as_tuple(
             attrs.bus, attrs.pmin, attrs.pmax, attrs.lossfactor),
-        std::make_tuple(to_tbstb_json(attrs.gcost)),
+        gtopt::json_tuple(to_tbstb_json(attrs.gcost)),
         std::forward_as_tuple(attrs.pmin_fcost,
                               attrs.fuel,
                               attrs.fuel_per_block,
@@ -170,7 +171,11 @@ struct json_data_contract<Generator>
       json_number_null<"vset", OptReal>,
       json_number_null<"smax", OptReal>,
       json_number_null<"vmin_pu", OptReal>,
-      json_number_null<"vmax_pu", OptReal>>;
+      json_number_null<"vmax_pu", OptReal>,
+      json_number_null<"inertia_constant", OptReal>,
+      json_number_null<"rated_power", OptReal>,
+      json_number_null<"lat", OptReal>,
+      json_number_null<"lon", OptReal>>;
 
   constexpr static auto to_json_data(Generator const& generator)
   {
@@ -185,7 +190,7 @@ struct json_data_contract<Generator>
                                                 generator.pmin,
                                                 generator.pmax,
                                                 generator.lossfactor),
-                          std::make_tuple(to_tbstb_json(generator.gcost)),
+                          gtopt::json_tuple(to_tbstb_json(generator.gcost)),
                           std::forward_as_tuple(generator.pmin_fcost,
                                                 generator.fuel,
                                                 generator.fuel_per_block,
@@ -219,7 +224,11 @@ struct json_data_contract<Generator>
                                                 generator.vset,
                                                 generator.smax,
                                                 generator.vmin_pu,
-                                                generator.vmax_pu));
+                                                generator.vmax_pu,
+                                                generator.inertia_constant,
+                                                generator.rated_power,
+                                                generator.lat,
+                                                generator.lon));
   }
 };
 

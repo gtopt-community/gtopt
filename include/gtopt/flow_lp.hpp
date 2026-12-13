@@ -14,14 +14,17 @@
 
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <optional>
 
+#include <gtopt/approx_bytes.hpp>
 #include <gtopt/basic_types.hpp>
 #include <gtopt/flow.hpp>
 #include <gtopt/junction_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/scenario.hpp>
+#include <gtopt/state_codec.hpp>
 #include <gtopt/std_compat.hpp>
 #include <gtopt/utils.hpp>
 
@@ -72,6 +75,21 @@ public:
   {
     return flow().is_input();
   }
+
+  /// @return Whether the backward apertures re-draw this inflow in a
+  /// stage with `Stage.dependent_hydrology` (`Flow.independent_hydrology`).
+  [[nodiscard]] constexpr bool is_independent_hydrology() const noexcept
+  {
+    return flow().independent_hydrology.value_or(false);
+  }
+
+  /// Active in @p stage AND every part the element needs to build is
+  /// active (its bus / junction / node ends).  `add_to_lp` builds
+  /// nothing when this is false, and the UserConstraint resolver's
+  /// activity probe reads it, so a term on such an element is an
+  /// implicit 0 (active audit; ).
+  [[nodiscard]] bool is_built(const SystemContext& sc,
+                              const StageLP& stage) const;
 
   [[nodiscard]] bool add_to_lp(SystemContext& sc,
                                const ScenarioLP& scenario,
@@ -147,6 +165,33 @@ public:
     return ar_info.contains(std::tuple {scenario_uid, stage_uid});
   }
 
+  /// Approximate bytes of the state `update_aperture` reads (the object
+  /// plus its column / AR-row index maps; the resolved schedules are not
+  /// counted).  For the aperture-resident accounting log.
+  [[nodiscard]] std::size_t aperture_state_bytes() const noexcept
+  {
+    return sizeof(*this) + gtopt::approx_heap_bytes(flow_cols)
+        + gtopt::approx_heap_bytes(ar_info);
+  }
+
+  /// `aperture_resident_storage = compressed | disk`: write / read back /
+  /// free the index state `update_aperture` and `add_to_output` read.
+  void write_aperture_state(StateWriter& w) const
+  {
+    w.put(flow_cols);
+    w.put(ar_info);
+  }
+  void read_aperture_state(StateReader& r)
+  {
+    r.get(flow_cols);
+    r.get(ar_info);
+  }
+  void free_aperture_state() noexcept
+  {
+    flow_cols = decltype(flow_cols) {};
+    ar_info = decltype(ar_info) {};
+  }
+
 private:
   /// Per-(scenario, stage) AR(1) bookkeeping, populated only when
   /// ``Flow.inflow_model`` is set AND the stage has a usable lag (a
@@ -166,6 +211,32 @@ private:
     /// column (pinned by trial propagation); false when it is the
     /// previous stage's in-LP flow column (same-phase chaining).
     bool cross_phase {false};
+
+    [[nodiscard]] std::size_t approx_heap_bytes() const noexcept
+    {
+      return gtopt::approx_heap_bytes(rows);
+    }
+
+    void write_state(StateWriter& w) const
+    {
+      w.put(rows);
+      w.put(lag_col);
+      w.put(phi);
+      w.put(mu_prev_ref);
+      w.put(prev_stage_uid);
+      w.put(prev_ref_block_uid);
+      w.put(cross_phase);
+    }
+    void read_state(StateReader& r)
+    {
+      r.get(rows);
+      r.get(lag_col);
+      r.get(phi);
+      r.get(mu_prev_ref);
+      r.get(prev_stage_uid);
+      r.get(prev_ref_block_uid);
+      r.get(cross_phase);
+    }
   };
 
   /// Resolved per-(scene, stage, block) discharge schedule.  Now
@@ -174,6 +245,10 @@ private:
   /// (unbounded above) so non-physical inflow slacks need only
   /// provide the penalty cost, not a cap.
   OptSTBRealSched discharge;
+  /// Cached: a flow-mode Turbine converts this flow (resolved once on the
+  /// first `add_to_lp`).  Such a flow is never folded by `lp_reduction`:
+  /// the turbine's conversion row needs the column.
+  std::optional<bool> m_feeds_turbine_ {};
   /// Resolved per-(stage, block) flow penalty schedule.  Empty when
   /// ``Flow.fcost`` is unset — the LP then keeps the legacy hard
   /// ``lowb = uppb = discharge`` semantics.  When populated, the LP

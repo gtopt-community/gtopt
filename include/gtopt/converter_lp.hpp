@@ -20,7 +20,7 @@
 #include <gtopt/converter.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/generator_lp.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/logging.hpp>
 
 namespace gtopt
 {

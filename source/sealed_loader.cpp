@@ -19,12 +19,13 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/closed_runtime.hpp>
 #include <gtopt/install_manifest.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sha256.hpp>
-#include <spdlog/spdlog.h>
 
 #if GTOPT_PLATFORM_POSIX
 #  include <dlfcn.h>
@@ -291,7 +292,7 @@ const std::expected<TrustedFiles, std::string>& running_trusted_files()
                                 install_manifest::release_trust_dir(),
                                 env_flag(require_signature_env));
     if (t && !t->signature.starts_with("verified")) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "sealed: install manifest {} signature: {} (set {}=1 to require a "
           "trusted one)",
           manifest.string(),
@@ -502,7 +503,7 @@ std::expected<VerifiedFile, std::string> open_verified(
 #endif
 }
 
-std::expected<void*, std::string> dlopen_fd(const VerifiedFile& file, int flags)
+std::expected<void*, std::string> dlopen_fd(VerifiedFile& file, int flags)
 {
 #if GTOPT_PLATFORM_WINDOWS
   std::ignore = flags;
@@ -518,6 +519,12 @@ std::expected<void*, std::string> dlopen_fd(const VerifiedFile& file, int flags)
                                        file.path().string(),
                                        err != nullptr ? err : "unknown"));
   }
+  // Same contract as the standard loader's race-free open
+  // (plugin_loader.cpp): the mapping's link-map name is
+  // "/proc/self/fd/<n>", which the identity checks resolve through the
+  // descriptor — the descriptor must stay open for the process
+  // lifetime (deliberately leaked, like plugin handles).
+  platform::keep_fd_open(file.release());
   return handle;
 #endif
 }
@@ -541,7 +548,7 @@ std::vector<fs::path> plugin_search_dirs(std::string_view env_dir,
     if (trusted != nullptr && !ec && trusted->inside_prefix(dir)) {
       dirs.push_back(dir);
     } else {
-      spdlog::warn(
+      SPDLOG_WARN(
           "sealed: ignoring $GTOPT_PLUGIN_DIR={}: not inside the install "
           "described by the signed install manifest",
           env_dir);

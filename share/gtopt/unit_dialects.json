@@ -158,6 +158,15 @@
     {"class": "reservoir", "canonical": "efin",           "dialect": "plp",    "unit": "hm3"},
     {"class": "reservoir", "canonical": "efin",           "dialect": "sddp",   "unit": "hm3"},
 
+    {"class": "generator", "canonical": "inertia_constant", "dialect": "gtopt", "unit": "s"},
+    {"class": "generator", "canonical": "rated_power",      "dialect": "gtopt", "unit": "MVA"},
+    {"class": "inertia_provision", "canonical": "inertia_constant", "dialect": "gtopt", "unit": "s"},
+    {"class": "inertia_provision", "canonical": "rated_power",      "dialect": "gtopt", "unit": "MVA"},
+    {"class": "bus",     "canonical": "shunt_p",    "dialect": "gtopt", "unit": "MW"},
+    {"class": "bus",     "canonical": "shunt_q",    "dialect": "gtopt", "unit": "Mvar"},
+    {"class": "demand",  "canonical": "zip",        "dialect": "gtopt", "unit": "p.u."},
+    {"class": "model_options", "canonical": "f_base", "dialect": "gtopt", "unit": "Hz"},
+
     {"class": "generator",     "canonical": "generation",  "dialect": "lp",     "unit": "MW"},
     {"class": "demand",        "canonical": "load",        "dialect": "lp",     "unit": "MW"},
     {"class": "demand",        "canonical": "fail",        "dialect": "lp",     "unit": "MW"},

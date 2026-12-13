@@ -25,7 +25,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
 {
   const auto file = gtopt::fuzz::write_input("plugin.so", data, size);
   try {
-    (void)gtopt::read_elf_identity(file);
+    [[maybe_unused]] const auto result = gtopt::read_elf_identity(file);
   } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
   }
   return 0;

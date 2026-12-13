@@ -644,6 +644,19 @@ class BatteryWriter(BaseWriter):
             to_hm3 = self._regulation_mwh_to_hm3(name, cenpc_central, bat_central)
             self._reg_to_hm3[name] = to_hm3
             vmax = emax * to_hm3
+            # Signed extraction column (charge < 0, discharge > 0) bounded
+            # by the tank's flow capacity: DCMax [MW] at the paired pf,
+            # Qmax = DCMax · (hm³ per MWh) / 0.0036 m³/s.
+            dcmax = float(item.get("dcmax", 0.0) or 0.0)
+            qmax = dcmax * to_hm3 / _M3S_H_TO_HM3 if dcmax > 0.0 else None
+            bounds: Dict[str, float] = (
+                {"fmin": -qmax, "fmax": qmax} if qmax is not None else {}
+            )
+            if qmax is None:
+                _logger.warning(
+                    "DCMod=2 ESS '%s': no DCMax, the tank extraction stays unbounded",
+                    name,
+                )
 
             reservoirs.append(
                 {
@@ -657,6 +670,9 @@ class BatteryWriter(BaseWriter):
                     # default — emit the PLP loss explicitly, 0 if none.
                     "annual_standing_loss": mloss_to_annual_standing_loss(mloss) or 0.0,
                     "daily_cycle": True,
+                    # a daily-cyclic tank carries no state between phases
+                    "use_state_variable": False,
+                    **bounds,
                 }
             )
 

@@ -17,10 +17,11 @@
 #include <daw/json/daw_json_link.h>
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/unit_registry.hpp>
 #include <gtopt/units.hpp>
 #include <gtopt/units_builtin.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::unit_registry_detail
 {
@@ -100,6 +101,11 @@ void UnitRegistry::build_from_json(std::string_view json_content)
     // the end of a view that is not (audit D-02); json_document() adds the
     // comment sentinel (D-13) and keeps the bounded (runtime) scanner.
     std::string text {json_content};
+    // Raw invalid UTF-8 would make daw's writer over-read the string
+    // buffer (validate_json_utf8).
+    if (auto err = validate_json_utf8(text)) {
+      throw std::runtime_error(*err);
+    }
     file =
         daw::json::from_json<UnitsFile>(json_document(text), StrictParsePolicy);
   } catch (const std::exception& ex) {
@@ -130,7 +136,7 @@ void UnitRegistry::build_from_json(std::string_view json_content)
     }
   }
 
-  spdlog::debug(
+  SPDLOG_DEBUG(
       "unit_registry: loaded {} (class, canonical, dialect) entries "
       "(skipped {} dupes)",
       m_units_.size(),
@@ -144,6 +150,18 @@ UnitRegistry::UnitRegistry(std::string_view json_content)
 
 UnitRegistry::UnitRegistry(const std::filesystem::path& json_path)
 {
+  // An operator units override is a small JSON; the cap stops a
+  // pathological ${GTOPT_UNITS_CATALOG_FILE} target before the slurp.
+  constexpr std::uintmax_t max_units_file_bytes = std::uintmax_t {8} << 20;
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(json_path, ec);
+  if (!ec && size > max_units_file_bytes) {
+    throw std::runtime_error(std::format(
+        "unit_registry: units file '{}' is {} bytes, over the {}-byte limit",
+        json_path.string(),
+        size,
+        max_units_file_bytes));
+  }
   const auto result = daw::read_file(json_path.string());
   if (!result) {
     throw std::runtime_error(std::format(
@@ -239,7 +257,7 @@ std::optional<std::filesystem::path> find_units_file()
     if (fs::exists(p)) {
       return p;
     }
-    spdlog::warn(
+    SPDLOG_WARN(
         "unit_registry: $GTOPT_UNIT_DIALECTS_FILE='{}' set but path does "
         "not exist; using the compiled-in dictionary",
         env);
@@ -253,23 +271,23 @@ UnitRegistry load_unit_registry()
   try {
     builtin.emplace(kBuiltinUnitsJson);
   } catch (const std::exception& ex) {
-    spdlog::error("unit_registry: compiled-in dictionary failed to parse: {}",
-                  ex.what());
+    SPDLOG_ERROR("unit_registry: compiled-in dictionary failed to parse: {}",
+                 ex.what());
   }
 
   if (const auto path = find_units_file(); path.has_value()) {
     try {
       UnitRegistry r {*path};
       for (const auto& err : r.validate(units::UnitCatalog::instance())) {
-        spdlog::warn("unit_registry: override '{}': {}", path->string(), err);
+        SPDLOG_WARN("unit_registry: override '{}': {}", path->string(), err);
       }
-      spdlog::info(
+      SPDLOG_INFO(
           "unit_registry: loaded override '{}' ($GTOPT_UNIT_DIALECTS_FILE, "
           "{} entries)",
           path->string(),
           r.size());
       if (builtin.has_value() && r.size() < builtin->size()) {
-        spdlog::warn(
+        SPDLOG_WARN(
             "unit_registry: override '{}' has {} entries, fewer than the "
             "{} of this binary's dictionary — probably a stale copy; unset "
             "$GTOPT_UNIT_DIALECTS_FILE to use the compiled-in one",
@@ -279,7 +297,7 @@ UnitRegistry load_unit_registry()
       }
       return r;
     } catch (const std::exception& ex) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "unit_registry: failed to load '{}': {} — using the compiled-in "
           "dictionary",
           path->string(),
@@ -288,13 +306,13 @@ UnitRegistry load_unit_registry()
   }
 
   if (builtin.has_value()) {
-    spdlog::debug("unit_registry: using the compiled-in dictionary");
+    SPDLOG_DEBUG("unit_registry: using the compiled-in dictionary");
     return std::move(*builtin);
   }
   // Empty registry: every unit_for() returns nullopt and no
   // unit-driven behaviour fires (graceful degradation to the
   // pre-feature behaviour).
-  spdlog::error("unit_registry: disabling unit-aware diagnostics");
+  SPDLOG_ERROR("unit_registry: disabling unit-aware diagnostics");
   return UnitRegistry {std::string_view {R"({"version": 1, "units": []})"}};
 }
 

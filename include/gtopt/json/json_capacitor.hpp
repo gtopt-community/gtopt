@@ -43,7 +43,9 @@ struct json_data_contract<Capacitor>
       json_variant_null<"annual_derating",
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>,
-      json_bool_null<"integer_expmod", OptBool>>;
+      json_bool_null<"integer_expmod", OptBool>,
+      json_number_null<"lat", OptReal>,
+      json_number_null<"lon", OptReal>>;
 
   [[nodiscard]] constexpr static auto to_json_data(Capacitor const& c) noexcept
   {
@@ -63,7 +65,9 @@ struct json_data_contract<Capacitor>
                                  c.capmax,
                                  c.annual_capcost,
                                  c.annual_derating,
-                                 c.integer_expmod);
+                                 c.integer_expmod,
+                                 c.lat,
+                                 c.lon);
   }
 };
 }  // namespace daw::json

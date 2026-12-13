@@ -485,8 +485,9 @@ def test_reservoir_cascade_variants():
     }
     out = an._collect_reservoir_cascade_issues(plan)
     got = [(i.name, i.issue) for i in out]
+    # waterway 9 has no junction_b: a valid outflow of the system (j1 ->
+    # out), so r_up is not stranded and 9 is not an issue.
     assert got == [
-        ("9", "waterway missing junction_a/junction_b"),
         ("w1", "waterway references unknown junction"),
         ("w1", "waterway references unknown junction"),
         ("r_nojunc", "reservoir missing junction reference"),

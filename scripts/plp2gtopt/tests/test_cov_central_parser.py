@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from plp2gtopt.central_parser import CentralParser
+from plp2gtopt.falla_segments import falla_cost_floor
 
 _HEADER = (
     "# counts\n     3            0           0         2          0\n"
@@ -41,7 +42,8 @@ def test_falla_costs(tmp_path: Path) -> None:
         + _central(3, "FALLA_2", 300.0, 0),
     )
     assert [c["type"] for c in parser.centrals] == ["termica", "falla", "falla"]
-    assert parser.max_falla_cost() == pytest.approx(500.0)
+    # The VOLL floor and the average ignore the bus-0 rung alike.
+    assert falla_cost_floor(parser.centrals) == pytest.approx(500.0)
     # Only bus > 0 rungs count for the average.
     assert parser.avg_falla_cost() == pytest.approx(500.0)
     assert parser.get_central_type(99) == "unknown"
@@ -49,10 +51,9 @@ def test_falla_costs(tmp_path: Path) -> None:
 
 def test_falla_costs_absent_or_bad(tmp_path: Path) -> None:
     parser = _parser(tmp_path, _central(1, "TERM", 10.0, 1))
-    assert parser.max_falla_cost() == 0.0
+    assert falla_cost_floor(parser.centrals) is None
     assert parser.avg_falla_cost() == 0.0
     parser.centrals.append({"type": "falla", "gcost": "x", "bus": "y"})
-    assert parser.max_falla_cost() == 0.0
     assert parser.avg_falla_cost() == 0.0
 
 

@@ -71,6 +71,8 @@
 
 #include "config_test_helpers.hpp"
 #include "log_capture.hpp"
+#include "output_stream_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -858,7 +860,8 @@ struct ForcedBailEnv
 };
 
 /// Long-form leaf value for element `uid` in a hive-partitioned output
-/// stem (`<dir>/scene=0/phase=0/part.parquet`); `std::nullopt` when the
+/// stem (scene 0, phase 0 leaf of either `output_partition` layout,
+/// output_stream_paths.hpp); `std::nullopt` when the
 /// stem, the leaf, or the uid row is missing.  Schema is
 /// `(scenario, stage, block, uid, value)` with float32 values under
 /// `output_round_decimals = 5`.
@@ -866,11 +869,11 @@ struct ForcedBailEnv
                                       int32_t uid) -> std::optional<double>
 {
   auto table_res =
-      parquet_read_table(dataset_dir / "scene=0" / "phase=0" / "part");
+      parquet_read_table(gtopt::test::osp_parquet_leaf_stem(dataset_dir));
   if (!table_res.has_value() || *table_res == nullptr) {
     return std::nullopt;
   }
-  const auto& table = *table_res;
+  const auto table = gtopt::test::osp_phase_rows(*table_res, 0);
   if (table->num_rows() < 1 || table->num_columns() < 5) {
     return std::nullopt;
   }
@@ -1023,7 +1026,7 @@ TEST_CASE(
   }
 
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_forced_bail_portable";
+      gtopt::test::unique_test_path("gtopt_forced_bail_portable");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -1094,8 +1097,7 @@ TEST_CASE(
     return;
   }
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_forced_bail_cplex";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_forced_bail_cplex");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 

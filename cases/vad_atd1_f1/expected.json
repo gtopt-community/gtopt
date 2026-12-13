@@ -1,0 +1,43 @@
+{
+  "vad_atd1_f1": {
+    "description": "synthetic \u00e1rea-t\u00edpica feeder atd1_f1 (opendss2gtopt-atd, VAD 2020-2024 public data), MIP on the LP shortlist at mip_gap 1 %: objective [USD/year] within 0.1 % (HiGHS and CPLEX pick different near-tie plans, 0.03 % apart), substation energy, served demand, voltage band",
+    "objective": 2144161.5393067547,
+    "rtol": 0.001,
+    "atol": 1e-06,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 40.970239,
+        "rtol": 0.002,
+        "note": "substation import [MW], sum of the 14 blocks (load + losses)"
+      },
+      {
+        "file": "Demand/load_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 1.811481648,
+        "rtol": 1e-06,
+        "atol": 1e-06,
+        "note": "largest load mvc0: hard demand fully served"
+      },
+      {
+        "file": "Bus/vsq_sol",
+        "uid": 89,
+        "stage": 1,
+        "min": 11.978750000000002,
+        "max": 16.178749999999997,
+        "note": "farthest LV bus t9_lv2 inside its NTD band in every block (sum of v^2 over the 14 blocks)"
+      },
+      {
+        "file": "Bus/vsq_sol",
+        "uid": 89,
+        "stage": 1,
+        "value": 13.498377499999998,
+        "rtol": 0.002,
+        "note": "farthest LV bus t9_lv2, sum of v^2 [p.u.^2] over the 14 blocks"
+      }
+    ]
+  }
+}

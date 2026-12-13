@@ -256,7 +256,7 @@ TEST_CASE(
 // dual of the cut constraint, even when row-max equilibration was active
 // at insertion time.  This is the path SDDP's feasibility-cut builder
 // reads (`benders_cut.cpp:229` → `get_row_dual()`); without this pin,
-// equilibration could silently break the feasibility-cut Farkas-ray
+// equilibration could silently break the feasibility-cut elastic-dual
 // arithmetic.
 TEST_CASE(
     "LinearInterface cut row_max equilibration: dual round-trip")  // NOLINT

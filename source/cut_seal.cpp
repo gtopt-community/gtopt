@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/cut_seal.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <sodium.h>
@@ -49,23 +50,14 @@ namespace
   return s;
 }
 
-[[nodiscard]] std::string errno_text()
+/// The text of @p err.  Callers read errno into a local right after the
+/// failing call: in a std::format argument list, errno could be read
+/// after another argument's allocation changed it.
+[[nodiscard]] std::string errno_text(int err)
 {
   // Thread-safe (strerror_r), unlike std::strerror: seals are written
   // from worker threads.
-  return std::error_code {errno, std::generic_category()}.message();
-}
-
-void fsync_dir(const std::filesystem::path& dir)
-{
-  // Windows: a directory cannot be opened (open_fd fails) and needs no
-  // sync: the MoveFileExW rename already wrote through.
-  const int fd = platform::open_fd(
-      dir, platform::o_rdonly | platform::o_directory | platform::o_cloexec);
-  if (fd >= 0) {
-    std::ignore = platform::fsync_fd(fd);
-    platform::close_fd(fd);
-  }
+  return std::error_code {err, std::generic_category()}.message();
 }
 
 /// Sidecars are a handful of short lines; anything larger is refused.
@@ -336,8 +328,9 @@ auto CutSealKey::file_mac_hex(const std::filesystem::path& path,
   const int fd = platform::open_fd(
       path, platform::o_rdonly | platform::o_cloexec | platform::o_nofollow);
   if (fd < 0) {
+    const int err = errno;
     return std::unexpected(
-        std::format("cannot open {}: {}", path.string(), errno_text()));
+        std::format("cannot open {}: {}", path.string(), errno_text(err)));
   }
   if (!platform::fd_is_regular_file(fd)) {
     platform::close_fd(fd);
@@ -354,7 +347,7 @@ auto CutSealKey::file_mac_hex(const std::filesystem::path& path,
       if (errno == EINTR) {
         continue;
       }
-      const auto msg = errno_text();
+      const auto msg = errno_text(errno);
       platform::close_fd(fd);
       return std::unexpected(std::format("read {}: {}", path.string(), msg));
     }
@@ -515,81 +508,48 @@ std::expected<void, std::string> atomic_private_write(
     return std::unexpected(std::format(
         "refusing to write {}: it is a symbolic link", final_path.string()));
   }
-  const auto dir = final_path.has_parent_path() ? final_path.parent_path()
-                                                : std::filesystem::path {"."};
-  // A private temporary next to the target: O_EXCL with mode 0600 and a
-  // random suffix (mkstemp semantics, portable through the platform
-  // layer; Windows has no mkstemp).
-  constexpr int max_tries = 100;
-  std::filesystem::path tmp;
-  int fd = -1;
-  for (int i = 0; i < max_tries && fd < 0; ++i) {
-    std::array<unsigned char, 6> rnd {};
-    randombytes_buf(rnd.data(), rnd.size());
-    tmp = dir
-        / (final_path.filename().string() + ".tmp-"
-           + to_hex(rnd.data(), rnd.size()));
-    fd = platform::open_fd(tmp,
-                           platform::o_wronly | platform::o_creat
-                               | platform::o_excl | platform::o_cloexec
-                               | platform::o_nofollow,
-                           0600U);
-    if (fd < 0 && errno != EEXIST) {
-      break;
-    }
-  }
-  if (fd < 0) {
-    return std::unexpected(
-        std::format("cannot create a private temporary for {}: {}",
-                    final_path.string(),
-                    errno_text()));
-  }
-  std::ignore = platform::fchmod_fd(fd, 0600U);
-  platform::close_fd(fd);
-  const auto cleanup = [&]
-  {
-    std::error_code rm_ec;
-    std::filesystem::remove(tmp, rm_ec);
-  };
-  if (auto r = writer(tmp); !r) {
-    cleanup();
-    return r;
-  }
-  // flush the data before the rename makes it visible
-  const int wfd = platform::open_fd(
-      tmp, platform::o_rdonly | platform::o_cloexec | platform::o_nofollow);
-  if (wfd < 0) {
-    const auto msg = errno_text();
-    cleanup();
-    return std::unexpected(
-        std::format("cannot reopen {}: {}", tmp.string(), msg));
-  }
-  if (!platform::fd_is_private_regular_file(wfd)) {
-    platform::close_fd(wfd);
-    cleanup();
-    return std::unexpected(std::format(
-        "{}: not a private regular file after writing", tmp.string()));
-  }
-  if (platform::fsync_fd(wfd) != 0) {
-    const auto msg = errno_text();
-    platform::close_fd(wfd);
-    cleanup();
-    return std::unexpected(std::format("fsync {}: {}", tmp.string(), msg));
-  }
-  platform::close_fd(wfd);
-  if (std::filesystem::is_symlink(final_path, ec)) {
-    cleanup();
-    return std::unexpected(std::format(
-        "refusing to write {}: it is a symbolic link", final_path.string()));
-  }
-  if (platform::rename_path(tmp, final_path) != 0) {
-    const auto msg = errno_text();
-    cleanup();
-    return std::unexpected(std::format(
-        "cannot rename {} to {}: {}", tmp.string(), final_path.string(), msg));
-  }
-  fsync_dir(dir);
-  return {};
+  // The shared atomic writer, private flavour: a named mode-0600
+  // temporary (`mkostemps`, the writer opens it by name), fsync, rename,
+  // directory fsync.  Not confined: the hand-off directory is the
+  // cascade's private `mkdtemp` directory under $TMPDIR, which gtopt owns.
+  return with_atomic_file(
+      final_path,
+      [&](const AtomicTempFile& tmp) -> std::expected<void, std::string>
+      {
+        if (auto r = writer(tmp.path); !r) {
+          return r;
+        }
+        // The writer opened the temporary by name: it must still be a
+        // private regular file (no symlink swapped in, no mode loosened).
+        const int wfd = platform::open_fd(
+            tmp.path,
+            platform::o_rdonly | platform::o_cloexec | platform::o_nofollow);
+        if (wfd < 0) {
+          const int err = errno;
+          return std::unexpected(std::format(
+              "cannot reopen {}: {}", tmp.path.string(), errno_text(err)));
+        }
+        const bool ok = platform::fd_is_private_regular_file(wfd);
+        platform::close_fd(wfd);
+        if (!ok) {
+          return std::unexpected(
+              std::format("{}: not a private regular file after writing",
+                          tmp.path.string()));
+        }
+        std::error_code lec;
+        if (std::filesystem::is_symlink(final_path, lec)) {
+          return std::unexpected(
+              std::format("refusing to write {}: it is a symbolic link",
+                          final_path.string()));
+        }
+        return {};
+      },
+      AtomicFileOptions {
+          .create_parents = false,
+          .confine = false,
+          .mode = 0600U,
+          .sync_directory = true,
+      });
 }
 
 std::expected<void, std::string> sealed_private_write(

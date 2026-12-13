@@ -10,11 +10,21 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from gtopt_shared.cli_flags import add_social_cost_arguments
+from gtopt_shared.cli_flags import (
+    LegacyToggle,
+    add_legacy_profile_argument,
+    add_social_cost_arguments,
+    add_spill_om_cost_argument,
+    apply_legacy_profile,
+)
 
-from gtopt_daily.builder import METHODS, BuildOptions, build_case
+from gtopt_daily.builder import METHODS, SDDP_LEVELS, BuildOptions, build_case
 from gtopt_daily.calendar import LayoutOptions
+from gtopt_daily.pcp_base import BASE_MODES, HYDRO_UNIT_MODES
+from gtopt_daily.snowmelt import DEFAULT_SNOWMELT_APERTURES
 from gtopt_daily.pcp_overlay import (
+    VOLUME_FRAMES,
+    load_volume_offsets,
     PHASE0_DEMAND_MODES,
     PHASE0_INFLOW_MODES,
     PHASE0_PMAX_MODES,
@@ -22,6 +32,22 @@ from gtopt_daily.pcp_overlay import (
 )
 
 DEFAULT_ROOT = Path.home() / "data" / "fuentes" / "cen"
+
+#: ``--legacy-profile`` toggle sets of ``gtopt-daily build``.  The default
+#: is the clean model; the profile restores the operator's (PLP / CEN)
+#: quirks.  ``snowmelt_apertures`` has no CLI flag of its own: keeping
+#: PLP's repeated snowmelt apertures is reachable only through the profile.
+DAILY_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
+    "cen": (
+        LegacyToggle(
+            "snowmelt_apertures",
+            "keep",
+            "PLP snowmelt (FDesh) phases keep PLP's apertures "
+            "(Phase.hydro_dependent: each scene's own hydrology repeated); "
+            "default rebuild = stagewise-independent apertures",
+        ),
+    ),
+}
 
 
 def _day(text: str) -> date:
@@ -95,13 +121,89 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--chronological-weeks", action="store_true")
     b.add_argument("--phase0-demand", choices=PHASE0_DEMAND_MODES, default="pcp-shape")
     b.add_argument("--phase0-inflows", choices=PHASE0_INFLOW_MODES, default="plp")
+    b.set_defaults(snowmelt_apertures=DEFAULT_SNOWMELT_APERTURES)
+    add_legacy_profile_argument(
+        b, profiles=DAILY_LEGACY_PROFILES, alias=None, alias_dest=None
+    )
     b.add_argument("--phase0-pmax", choices=PHASE0_PMAX_MODES, default="pcp")
     b.add_argument("--no-commitments", action="store_true")
     b.add_argument("--no-initial-states", action="store_true")
     b.add_argument("--method", choices=METHODS, default="cascade")
-    b.add_argument("--lp-iterations", type=int, default=30)
-    b.add_argument("--mip-iterations", type=int, default=3)
+    # Explicit flag > the base case's value > the converter default 0.1.
+    add_spill_om_cost_argument(b, default=None)
+    b.add_argument(
+        "--lp-iterations",
+        type=int,
+        default=None,
+        help="fixed max_iterations of every LP level (or the plain SDDP); "
+        "default: none, the level stops on gtopt's convergence criteria and "
+        "the base's sddp_options.max_iterations is dropped",
+    )
+    b.add_argument(
+        "--mip-iterations",
+        type=int,
+        default=None,
+        help="fixed max_iterations of the MIP level (L1); default: none, "
+        "stop on gtopt's convergence criteria",
+    )
+    b.add_argument(
+        "--sddp-levels",
+        choices=SDDP_LEVELS,
+        default="plp",
+        help="LP cascade levels ahead of the week MIP level: 'plp' = "
+        "plp2gtopt's default cascade (warmup 1 aperture, uninodal 4, "
+        "transport 8, full_network all), 'single' = one L0_lp level (the "
+        "old layout); default: %(default)s",
+    )
     b.add_argument("--aliases", type=Path, help="JSON {class: {pcp name: plp name}}")
+    b.add_argument(
+        "--base",
+        choices=BASE_MODES,
+        default="plp",
+        help="electrical base of every phase: plp (default; the PCP overlaid on "
+        "phase 0) or pcp (the PCP network and fleet in every phase, the PLP "
+        "hydro model, calendar and scenarios)",
+    )
+    b.add_argument(
+        "--hydro-map",
+        type=Path,
+        help="plexos_hydro_map.csv (PCP unit -> plant) for --base pcp "
+        "(default: the packaged table when present, else the _U<n> rule)",
+    )
+    b.add_argument(
+        "--hydro-units",
+        choices=HYDRO_UNIT_MODES,
+        default="units",
+        help="--base pcp: 'units' keeps the PCP hydro units (commitments, "
+        "reserves, inertia, constraints) and splits each PLP turbine into one "
+        "turbine per unit; 'absorb' merges the units into the PLP turbine "
+        "generator (drops their commitments). Default: units",
+    )
+    b.add_argument(
+        "--uc-grid",
+        help="commitment grid of the PCP week, e.g. '1h:2d,2h:1d,cne:rest' "
+        "(dispatch stays hourly; sets Stage.commitment_breaks per day). Grids: "
+        "'<p>h' (p divides 24) or 'cne' = the CNE supply-tender blocks "
+        "A 23-08 / B 08-18 / C 18-23 (Licitacion de Suministro bases 2023/01, "
+        "2025/01, 2026/01, cne.cl), A split at midnight: breaks [0, 8, 18, 23]; "
+        "'cne5' = A and B split in two (23-03, 03-08, 08-13, 13-18, 18-23): "
+        "breaks [0, 3, 8, 13, 18, 23]. "
+        "Default: one commitment per block",
+    )
+    b.add_argument(
+        "--volume-frame",
+        choices=VOLUME_FRAMES,
+        default="auto",
+        help="PCP -> base reservoir eini: auto (useful-band bases take eini_total "
+        "- the --volume-offsets floor), plexos-band (offset = PCP emin, "
+        "comparison only) or total (PCP volume as is)",
+    )
+    b.add_argument(
+        "--volume-offsets",
+        type=Path,
+        help="CSV reservoir,vmin_total[,source]: total volume [base units] at the "
+        "floor of each useful-band reservoir (operator / Infotecnica data)",
+    )
     b.add_argument(
         "--no-emissions",
         action="store_true",
@@ -130,7 +232,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="zero the standing loss of a battery in stages where it cannot "
         "charge (stop-gap for the infeasible daily close; default: report only)",
     )
-    add_social_cost_arguments(b)
+    add_social_cost_arguments(b, price_flag="--emission-price", emissions_mode=False)
+
+    r = sub.add_parser(
+        "run",
+        help="run a built case through run_gtopt --stage all|sddp|mip",
+        description=(
+            "Thin wrapper of run_gtopt: 'all' runs the coupled SDDP + week MIP "
+            "case, 'sddp' only the LP levels (cuts to results_sddp/), 'mip' "
+            "only the PCP week MIP with those cuts as boundary (results_mip/). "
+            "Arguments after a '--' go to run_gtopt unchanged "
+            "(e.g. -- --plain -- --solver cplex)."
+        ),
+    )
+    r.add_argument("case", type=Path, help="case directory or planning JSON")
+    r.add_argument("--stage", choices=("all", "sddp", "mip"), default="all")
+    r.add_argument("--cuts-from", type=Path, help="--stage mip: sddp stage output")
+    r.add_argument("--level", help="--stage mip: cuts of this cascade level")
 
     c = sub.add_parser("compare", help="consistent model vs operator chain")
     c.add_argument("--daily-case", type=Path, required=True)
@@ -164,6 +282,9 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
+    apply_legacy_profile(
+        args, DAILY_LEGACY_PROFILES, alias_dest=None, alias_flag=None, argv=[]
+    )
     opts = BuildOptions(
         layout=LayoutOptions(
             mode=args.layout,
@@ -181,12 +302,21 @@ def _cmd_build(args: argparse.Namespace) -> int:
             pmax=args.phase0_pmax,
             commitments=not args.no_commitments,
             initial_states=not args.no_initial_states,
+            volume_frame=args.volume_frame,
+            volume_offsets=load_volume_offsets(args.volume_offsets),
         ),
         method=args.method,
+        snowmelt_apertures=args.snowmelt_apertures,
+        legacy_profile=args.legacy_profile,
         lp_iterations=args.lp_iterations,
         mip_iterations=args.mip_iterations,
+        sddp_levels=args.sddp_levels,
         name=args.name,
         aliases_file=args.aliases,
+        base=args.base,
+        hydro_map_file=args.hydro_map,
+        uc_grid=args.uc_grid,
+        hydro_units=args.hydro_units,
         force=args.force,
         emissions=not args.no_emissions,
         emission_price=args.emission_price,
@@ -198,6 +328,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         commune_map=args.commune_map,
         social_costs_file=args.social_costs_file,
         price_start_year=args.price_start_year,
+        spill_om_cost=args.spill_om_cost,
     )
     report = build_case(args.plp_case, args.output_dir, args.date, args.pcp_case, opts)
     for row in report["layout"]:
@@ -210,6 +341,52 @@ def _cmd_build(args: argparse.Namespace) -> int:
     for note in report["notes"]:
         print(f"note: {note}")
     print(f"report: {args.output_dir / 'daily_build_report.json'}")
+    if opts.method == "cascade":
+        print(
+            f"run: gtopt-daily run {args.output_dir} --stage all  "
+            "(or --stage sddp, then --stage mip)"
+        )
+    return 0
+
+
+def case_json(case: Path) -> Path:
+    """The planning JSON of a built case directory (or *case* itself)."""
+    if case.is_file():
+        return case
+    report = case / "daily_build_report.json"
+    if report.is_file():
+        name = json.loads(report.read_text(encoding="utf-8")).get("case_json")
+        if name and (case / Path(name).name).is_file():
+            return case / Path(name).name
+    found = sorted(
+        j
+        for j in case.glob("*.json")
+        if ".stage_" not in j.name
+        and j.name != "daily_build_report.json"
+        and not j.name.endswith("_sanitized.json")
+    )
+    if len(found) != 1:
+        raise FileNotFoundError(f"{case}: expected one planning JSON, found {found}")
+    return found[0]
+
+
+def run_stage_argv(args: argparse.Namespace) -> list[str]:
+    """The run_gtopt argv of ``gtopt-daily run``."""
+    argv = [str(case_json(args.case)), "--stage", args.stage]
+    if args.cuts_from is not None:
+        argv += ["--cuts-from", str(args.cuts_from)]
+    if args.level:
+        argv += ["--level", args.level]
+    return argv + list(getattr(args, "run_gtopt_args", None) or [])
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    from run_gtopt.main import main as run_main  # pylint: disable=import-outside-toplevel
+
+    try:
+        run_main(run_stage_argv(args))
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
     return 0
 
 
@@ -232,12 +409,24 @@ def _cmd_compare(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
+    argv = sys.argv[1:] if argv is None else list(argv)
+    rest: list[str] = []
+    if "--" in argv and "run" in argv[: argv.index("--")]:
+        # ``gtopt-daily run CASE ... -- <run_gtopt args>``
+        cut = argv.index("--")
+        argv, rest = argv[:cut], argv[cut + 1 :]
     args = build_parser().parse_args(argv)
+    args.run_gtopt_args = rest
     logging.basicConfig(
         level=getattr(logging, str(args.log_level).upper(), logging.INFO),
         format="%(levelname)s %(name)s: %(message)s",
     )
-    handlers = {"fetch": _cmd_fetch, "build": _cmd_build, "compare": _cmd_compare}
+    handlers = {
+        "fetch": _cmd_fetch,
+        "build": _cmd_build,
+        "run": _cmd_run,
+        "compare": _cmd_compare,
+    }
     try:
         return handlers[args.cmd](args)
     except (ValueError, FileNotFoundError, FileExistsError) as exc:

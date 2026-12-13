@@ -14,6 +14,7 @@
 
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_enum_option.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/stage.hpp>
 
 namespace daw::json
@@ -33,6 +34,7 @@ struct StageConstructor
       OptReal discount_factor,
       OptName month_str,
       OptBool chronological,
+      OptBool dependent_hydrology,
       OptInt cycle_group,
       OptReal cycle_weight,
       OptReal period_hours,
@@ -52,6 +54,7 @@ struct StageConstructor
       s.month = gtopt::require_enum<MonthType>("month", *month_str);
     }
     s.chronological = chronological;
+    s.dependent_hydrology = dependent_hydrology;
     s.cycle_group = cycle_group;
     s.cycle_weight = cycle_weight;
     s.period_hours = period_hours;
@@ -77,6 +80,7 @@ struct json_data_contract<Stage>
                        json_number_null<"discount_factor", OptReal>,
                        json_string_null<"month", OptName>,
                        json_bool_null<"chronological", OptBool>,
+                       json_bool_null<"dependent_hydrology", OptBool>,
                        json_number_null<"cycle_group", OptInt>,
                        json_number_null<"cycle_weight", OptReal>,
                        json_number_null<"period_hours", OptReal>,
@@ -89,21 +93,22 @@ struct json_data_contract<Stage>
 
   static auto to_json_data(Stage const& stage)
   {
-    return std::make_tuple(stage.uid,
-                           stage.name,
-                           stage.active,
-                           stage.first_block,
-                           stage.count_block,
-                           stage.discount_factor,
-                           detail::enum_to_opt_name(stage.month),
-                           stage.chronological,
-                           stage.cycle_group,
-                           stage.cycle_weight,
-                           stage.period_hours,
-                           stage.sampling,
-                           stage.periodic,
-                           stage.start_hour,
-                           stage.commitment_breaks);
+    return gtopt::json_tuple(stage.uid,
+                             stage.name,
+                             stage.active,
+                             stage.first_block,
+                             stage.count_block,
+                             stage.discount_factor,
+                             detail::enum_to_opt_name(stage.month),
+                             stage.chronological,
+                             stage.dependent_hydrology,
+                             stage.cycle_group,
+                             stage.cycle_weight,
+                             stage.period_hours,
+                             stage.sampling,
+                             stage.periodic,
+                             stage.start_hour,
+                             stage.commitment_breaks);
   }
 };
 }  // namespace daw::json

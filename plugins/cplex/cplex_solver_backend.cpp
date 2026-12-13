@@ -14,7 +14,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <map>
@@ -32,11 +34,12 @@
 
 #include "cplex_solver_backend.hpp"
 
+#include <gtopt/hardware_info.hpp>
 #include <gtopt/log_and_throw.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_options.hpp>
 #include <ilcplex/cplex.h>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -145,8 +148,8 @@ using CplexParams = std::vector<CplexParam>;
 /// parameter to its default before applying the file — verified on CPLEX
 /// 22.1.1: Threads 1→0, EpOpt 1e-7→1e-6, PreInd 0→1, TiLim 123→1e75 after
 /// reading a file containing only `CPXPARAM_LPMethod 1`.
-[[nodiscard]] const CplexParams* cached_cplex_params(const cpxenv* env,
-                                                     const std::string& path)
+[[nodiscard]] const CplexParams* cached_cplex_params(
+    const cpxenv* env, const std::string& path, std::string_view solve_class)
 {
   static std::mutex mutex;
   static std::map<std::string, std::optional<CplexParams>, std::less<>> cache;
@@ -157,7 +160,7 @@ using CplexParams = std::vector<CplexParam>;
   auto& slot = cache[path];
   const auto* pairs = cached_solver_param_file(path);
   if (pairs == nullptr) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "CPLEX: CANNOT READ parameter file '{}' — solving with CPLEX/gtopt "
         "DEFAULT parameters, NOT the case's tuning",
         path);
@@ -171,7 +174,7 @@ using CplexParams = std::vector<CplexParam>;
     if (CPXgetparamnum(env, name.c_str(), &num) != 0
         || CPXgetparamtype(env, num, &type) != 0)
     {
-      spdlog::warn(
+      SPDLOG_WARN(
           "CPLEX: unknown parameter '{}' in '{}' — ignored", name, path);
       continue;
     }
@@ -207,7 +210,7 @@ using CplexParams = std::vector<CplexParam>;
     if (param.has_value()) {
       params.push_back(std::move(*param));
     } else {
-      spdlog::warn(
+      SPDLOG_WARN(
           "CPLEX: invalid value '{}' for parameter '{}' in '{}' — ignored",
           text,
           name,
@@ -215,8 +218,10 @@ using CplexParams = std::vector<CplexParam>;
     }
   }
   slot = std::move(params);
-  spdlog::info(
-      "CPLEX: loaded parameter file '{}' ({} parameters)", path, slot->size());
+  SPDLOG_INFO("CPLEX: loaded parameter file '{}' ({} parameters) for {}",
+              path,
+              slot->size(),
+              solve_class);
   return &*slot;
 }
 
@@ -241,6 +246,23 @@ void apply_cplex_params(cpxenv* env, const CplexParams& params)
         },
         p.value);
   }
+}
+
+/// CPLEX `CPX_PARAM_DPRIIND` (`CPXPARAM_Simplex_DGradient`) of a
+/// `DualPricing`.
+[[nodiscard]] constexpr int cplex_dual_pricing(DualPricing dp) noexcept
+{
+  switch (dp) {
+    case DualPricing::dantzig:
+      return CPX_DPRIIND_FULL;
+    case DualPricing::devex:
+      return CPX_DPRIIND_DEVEX;
+    case DualPricing::steepest:
+      return CPX_DPRIIND_STEEP;
+    case DualPricing::automatic:
+      break;
+  }
+  return CPX_DPRIIND_AUTO;
 }
 
 /// Configure a warm (advanced-basis) simplex re-solve on `env`.  Shared by
@@ -298,11 +320,25 @@ void apply_cplex_warmstart(cpxenv* env, const SolverOptions& opts)
       // A pinned LPMethod overrides the typed algorithm: say so.
       warn_warm_start_method_conflict_once(
           "cplex", *pairs, opts.algorithm, warm_path);
-      if (const auto* params = cached_cplex_params(env, warm_path)) {
+      if (const auto* params = cached_cplex_params(
+              env, warm_path, "warm (advanced-basis) re-solves, applied last"))
+      {
         apply_cplex_params(env, *params);
       }
     }
   }
+}
+
+/// Restore every CPLEX parameter to its default, keeping the env plumbing
+/// that is not tuning: the screen indicator (owned by the log setters) and
+/// the disabled clone log.
+void reset_cplex_params(cpxenv* env)
+{
+  int scrind = CPX_OFF;
+  CPXgetintparam(env, CPX_PARAM_SCRIND, &scrind);
+  CPXsetdefaults(env);
+  CPXsetintparam(env, CPX_PARAM_SCRIND, scrind);
+  CPXsetintparam(env, CPX_PARAM_CLONELOG, -1);
 }
 
 /// Apply a SolverOptions bundle onto a CPLEX env.  Pure env-level mutation
@@ -330,19 +366,49 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
   // an unreadable file must not leave a reused env with the residual
   // settings of an earlier bundle (warm-start LPMethod / ADVIND, a
   // previous .prm's cuts, ...) that the typed path below does not touch.
-  if (opts.param_file.has_value() && !opts.param_file->empty()) {
-    int scrind = CPX_OFF;
-    CPXgetintparam(env, CPX_PARAM_SCRIND, &scrind);
-    CPXsetdefaults(env);
-    CPXsetintparam(env, CPX_PARAM_SCRIND, scrind);
-    CPXsetintparam(env, CPX_PARAM_CLONELOG, -1);
-    if (const auto* params = cached_cplex_params(env, *opts.param_file)) {
+  // Without a param_file it runs too unless `reset_native_params = false`
+  //: the typed path writes only the fields a bundle
+  // sets, so a MIP gap, time limit, BarEpComp, scaling, memory emphasis
+  // or MIP StartAlg of an earlier bundle on this env would otherwise
+  // reach every later solve of the same backend.
+  const bool has_param_file =
+      opts.param_file.has_value() && !opts.param_file->empty();
+  if (has_param_file || opts.reset_native_params_enabled()) {
+    reset_cplex_params(env);
+  }
+  if (has_param_file) {
+    if (const auto* params = cached_cplex_params(
+            env, *opts.param_file, "every solve (cold base, under warm)"))
+    {
       apply_cplex_params(env, *params);
+    }
+    // The typed fields below are written on top of the file, so a `.prm`
+    // line for the same parameter is dead: PREIND is always written from
+    // the `presolve` bool, LPMETHOD whenever the algorithm is not `default`
+    // (the SDDP passes never are, `apply_sddp_pass_defaults`).  Say so once
+    // per file and key instead of letting the line look effective.
+    if (const auto* pairs = cached_solver_param_file(*opts.param_file)) {
+      warn_cplex_param_file_overrides_once(
+          *opts.param_file,
+          *pairs,
+          CplexTypedParams {
+              .algorithm = opts.algorithm,
+              .presolve = opts.presolve,
+              .threads = opts.threads,
+              .parallel_mode = opts.deterministic_parallel_enabled()
+                  ? CPX_PARALLEL_DETERMINISTIC
+                  : CPX_PARALLEL_OPPORTUNISTIC,
+              .crossover = opts.crossover,
+          });
     }
   }
 
   if (opts.threads > 0) {
     CPXsetintparam(env, CPX_PARAM_THREADS, opts.threads);
+  } else if (const auto cap = thread_cap(); cap > 0) {
+    // $GTOPT_TEST_THREADS (test runners): bound CPLEX's "every core"
+    // default so concurrent test processes do not oversubscribe the host.
+    CPXsetintparam(env, CPX_PARAM_THREADS, static_cast<int>(cap));
   }
 
   // Force opportunistic parallel mode (-1, ``CPX_PARALLEL_OPPORTUNISTIC``)
@@ -521,6 +587,19 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
   // `clone2.log` after `CPXcloneprob`) in the cwd of any caller that
   // bumps log_level without configuring a destination.
 
+  // Dual simplex pricing (`dual_pricing`).  Typed field: after the main
+  // .prm, before the warm sibling (which still wins for the keys it
+  // lists).  Unset with a .prm: CPXsetdefaults + the file above already
+  // set DGradient.  Unset without a .prm: write CPLEX's default so a
+  // reused env never keeps a previous bundle's rule (same value as a
+  // fresh env, so the solve is unchanged).
+  if (opts.dual_pricing.has_value()) {
+    CPXsetintparam(
+        env, CPX_PARAM_DPRIIND, cplex_dual_pricing(*opts.dual_pricing));
+  } else if (!opts.param_file.has_value() || opts.param_file->empty()) {
+    CPXsetintparam(env, CPX_PARAM_DPRIIND, CPX_DPRIIND_AUTO);
+  }
+
   // Advanced (warm) basis start — applied LAST (after the main .prm) via
   // the shared helper, so it wins over any LPMethod the .prm pins (the
   // bundled cplex.prm forces barrier, which cannot warm-start).  Reuses
@@ -576,6 +655,16 @@ CplexEnvLp::CplexEnvLp()
   // process cwd whenever SCRIND happens to be on without a configured
   // logfile.  -1 = clone log disabled.
   CPXsetintparam(m_env_, CPX_PARAM_CLONELOG, -1);
+  // Signal manager: CPLEX polls the host's interrupt word during every
+  // optimisation and returns CPX_STAT_ABORT_USER / CPXMIP_ABORT_FEAS
+  // (incumbent kept) once it is non-zero.  The word only turns non-zero
+  // on a stop request during an interruptible (monolithic) solve.
+  if (int* word =
+          gtopt::plugin_interrupt_slot().load(std::memory_order_acquire);
+      word != nullptr)
+  {
+    (void)CPXsetterminate(m_env_, word);
+  }
 
   m_lp_ = CPXcreateprob(m_env_, &status, "gtopt");
   if (m_lp_ == nullptr) {
@@ -643,11 +732,70 @@ void CplexEnvLp::reset_lp(cpxlp* new_lp) noexcept
 CplexSolverBackend::CplexSolverBackend() = default;
 CplexSolverBackend::~CplexSolverBackend() = default;
 
+namespace
+{
+/// Process-wide env / parameter bookkeeping of the CPLEX plugin: every
+/// clone, low_memory reload and `load_problem` opens a fresh env, which
+/// pays CPXopenCPLEX + the full parameter application (the `.prm` text is
+/// parsed once per process, `cached_cplex_params`).  Reported every
+/// `kReportEvery` envs when `GTOPT_CPLEX_PARAM_STATS` is set.
+struct CplexProcessStats
+{
+  std::atomic<std::uint64_t> envs {0};
+  std::atomic<std::uint64_t> applies {0};
+  std::atomic<std::uint64_t> resets {0};
+  std::atomic<double> env_seconds {0.0};
+  std::atomic<double> apply_seconds {0.0};
+};
+
+CplexProcessStats& cplex_process_stats() noexcept
+{
+  static CplexProcessStats stats;
+  return stats;
+}
+
+void note_cplex_param_apply(double seconds, bool reset) noexcept
+{
+  auto& st = cplex_process_stats();
+  st.applies.fetch_add(1, std::memory_order_relaxed);
+  if (reset) {
+    st.resets.fetch_add(1, std::memory_order_relaxed);
+  }
+  st.apply_seconds.fetch_add(seconds, std::memory_order_relaxed);
+}
+
+void note_cplex_env_open(double seconds)
+{
+  constexpr std::uint64_t kReportEvery = 500;
+  static const bool report = std::getenv("GTOPT_CPLEX_PARAM_STATS") != nullptr;
+  auto& st = cplex_process_stats();
+  st.env_seconds.fetch_add(seconds, std::memory_order_relaxed);
+  const auto n = st.envs.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (report && n % kReportEvery == 0) {
+    SPDLOG_INFO(
+        "CPLEX param stats: {} envs opened ({:.3f} s, {:.3f} ms each, "
+        "params included), {} param applies on live envs ({} resets, "
+        "{:.3f} s)",
+        n,
+        st.env_seconds.load(std::memory_order_relaxed),
+        1e3 * st.env_seconds.load(std::memory_order_relaxed)
+            / static_cast<double>(n),
+        st.applies.load(std::memory_order_relaxed),
+        st.resets.load(std::memory_order_relaxed),
+        st.apply_seconds.load(std::memory_order_relaxed));
+  }
+}
+}  // namespace
+
 void CplexSolverBackend::reset_env_lp()
 {
+  const auto t0 = std::chrono::steady_clock::now();
   m_env_lp_ = CplexEnvLp {m_prep_};
   // The ctor applied `*m_prep_.options` to the fresh env.
   m_env_options_current_ = m_prep_.options.has_value();
+  note_cplex_env_open(
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count());
 }
 
 std::string_view CplexSolverBackend::solver_name() const noexcept
@@ -721,6 +869,7 @@ void CplexSolverBackend::load_problem(int ncols,
   // is re-prepared (options, log filename, prob name) via m_prep_ inside
   // CplexEnvLp's constructor — one centralized place for env/lp setup.
   reset_env_lp();
+  restore_session_state();
 
   if (ncols == 0 && nrows == 0) {
     return;
@@ -1237,6 +1386,44 @@ double CplexSolverBackend::get_coeff(int row, int col) const
   double value = 0.0;
   CPXgetcoef(m_env_lp_.env(), m_env_lp_.lp(), row, col, &value);
   return value;
+}
+
+void CplexSolverBackend::get_row_coeffs(int row,
+                                        std::vector<int>& cols,
+                                        std::vector<double>& vals) const
+{
+  // First call sizes the row (CPXERR_NEGATIVE_SURPLUS, surplus = -nnz).
+  int nzcnt = 0;
+  int beg = 0;
+  int surplus = 0;
+  CPXgetrows(m_env_lp_.env(),
+             m_env_lp_.lp(),
+             &nzcnt,
+             &beg,
+             nullptr,
+             nullptr,
+             0,
+             &surplus,
+             row,
+             row);
+  const int space = surplus < 0 ? -surplus : 0;
+  cols.assign(static_cast<std::size_t>(space), 0);
+  vals.assign(static_cast<std::size_t>(space), 0.0);
+  nzcnt = 0;
+  if (space > 0) {
+    CPXgetrows(m_env_lp_.env(),
+               m_env_lp_.lp(),
+               &nzcnt,
+               &beg,
+               cols.data(),
+               vals.data(),
+               space,
+               &surplus,
+               row,
+               row);
+  }
+  cols.resize(static_cast<std::size_t>(std::max(nzcnt, 0)));
+  vals.resize(static_cast<std::size_t>(std::max(nzcnt, 0)));
 }
 
 void CplexSolverBackend::set_coeff(int row, int col, double value)
@@ -2465,6 +2652,40 @@ CplexSolverBackend::diagnose_infeasibility(int max_items)
 
 namespace
 {
+// Iterations of the last optimization, read without tripping a CPLEX
+// error.  `CPXgetitcnt` / `CPXgetbaritcnt` count LP iterations only and
+// fail with CPXERR_NO_SOLN (1217) -- printed as "CPLEX Error  1217: No
+// solution exists." on the error channel -- after ANY MIP solve (even an
+// optimal one) and after an LP that stopped without a solution
+// (presolve-detected infeasibility, a limit before the first iterate).
+// The pair followed every PCP MIP time-limit stop and every infeasible
+// MIP-start probe and read like a failed solution query.  MIP: the
+// branch-and-cut simplex iteration count (`CPXgetmipitcnt`, always
+// valid).  LP: only when CPLEX holds a solution (`CPXsolninfo`); simplex
+// iterations (phase I + II), else barrier iterations when the barrier
+// ran without crossover pivots.
+[[nodiscard]] long cplex_solve_iterations(const cpxenv* env, const cpxlp* lp)
+{
+  const int type = CPXgetprobtype(env, lp);
+  if (type == CPXPROB_MILP || type == CPXPROB_MIQP || type == CPXPROB_MIQCP) {
+    return std::max(static_cast<long>(CPXgetmipitcnt(env, lp)), 0L);
+  }
+  int method = 0;
+  int soln_type = CPX_NO_SOLN;
+  int primal_feas = 0;
+  int dual_feas = 0;
+  if (CPXsolninfo(env, lp, &method, &soln_type, &primal_feas, &dual_feas) != 0
+      || soln_type == CPX_NO_SOLN)
+  {
+    return 0;
+  }
+  long iterations = CPXgetitcnt(env, lp);
+  if (iterations == 0) {
+    iterations = CPXgetbaritcnt(env, lp);
+  }
+  return iterations;
+}
+
 // Capture a solve's solver-reported wall time (CPXgettime) + deterministic
 // ticks (CPXgetdettime) as a per-solve delta on the env.  The generic
 // SolveEffort accounting (SolveEffortTotals, accumulated in LinearInterface)
@@ -2475,12 +2696,7 @@ namespace
                                                double t0_secs)
 {
   SolveEffort e;
-  // Simplex iterations (phase I + II) of the last optimization; barrier
-  // iterations when the barrier ran without crossover pivots.
-  e.iterations = CPXgetitcnt(env, lp);
-  if (e.iterations == 0) {
-    e.iterations = CPXgetbaritcnt(env, lp);
-  }
+  e.iterations = cplex_solve_iterations(env, lp);
   double t1 = 0.0;
   if (CPXgetdettime(env, &t1) == 0) {
     e.ticks = t1 - t0_ticks;
@@ -2553,6 +2769,8 @@ void CplexSolverBackend::engage_robust_solve()
     CPXgetintparam(env, CPX_PARAM_NUMERICALEMPHASIS, &saved.numerical_emphasis);
     CPXgetintparam(env, CPX_PARAM_PERIND, &saved.perind);
     CPXgetintparam(env, CPX_PARAM_REPEATPRESOLVE, &saved.repeat_presolve);
+    CPXgetintparam(env, CPX_PARAM_SCAIND, &saved.scaind);
+    CPXgetdblparam(env, CPX_PARAM_EPMRK, &saved.epmrk);
     saved.engage_count = 0;
     m_saved_robust_state_ = saved;
   }
@@ -2571,13 +2789,24 @@ void CplexSolverBackend::engage_robust_solve()
   // CPLEX caps EPOPT/EPRHS at 1e-1 — clamp to the documented upper bound.
   constexpr double k_max_simplex_tol = 1e-1;
   constexpr double k_max_barrier_tol = 1e-1;
-  CPXsetdblparam(
-      env, CPX_PARAM_EPOPT, std::min(cur_epopt * 10.0, k_max_simplex_tol));
-  CPXsetdblparam(
-      env, CPX_PARAM_EPRHS, std::min(cur_eprhs * 10.0, k_max_simplex_tol));
-  CPXsetdblparam(env,
-                 CPX_PARAM_BAREPCOMP,
-                 std::min(cur_barepcomp * 10.0, k_max_barrier_tol));
+  auto& rs = *m_saved_robust_state_;
+  rs.active_epopt = std::min(cur_epopt * 10.0, k_max_simplex_tol);
+  rs.active_eprhs = std::min(cur_eprhs * 10.0, k_max_simplex_tol);
+  rs.active_barepcomp = std::min(cur_barepcomp * 10.0, k_max_barrier_tol);
+  reapply_robust_state();
+}
+
+void CplexSolverBackend::reapply_robust_state()
+{
+  auto* env = m_env_lp_.env();
+  if (env == nullptr || !m_saved_robust_state_.has_value()) {
+    return;
+  }
+  m_env_options_current_ = false;
+  const auto& rs = *m_saved_robust_state_;
+  CPXsetdblparam(env, CPX_PARAM_EPOPT, rs.active_epopt);
+  CPXsetdblparam(env, CPX_PARAM_EPRHS, rs.active_eprhs);
+  CPXsetdblparam(env, CPX_PARAM_BAREPCOMP, rs.active_barepcomp);
 
   // Numerical emphasis: trade speed for stability.  Perturbation index
   // forces simplex to perturb bounds preemptively (helps degenerate LPs).
@@ -2585,6 +2814,24 @@ void CplexSolverBackend::engage_robust_solve()
   CPXsetintparam(env, CPX_PARAM_NUMERICALEMPHASIS, CPX_ON);
   CPXsetintparam(env, CPX_PARAM_PERIND, CPX_ON);
   CPXsetintparam(env, CPX_PARAM_REPEATPRESOLVE, 3);
+  // Aggressive scaling and a high Markowitz tolerance (more stable LU
+  // pivots, CPLEX documents 0.9 for numerically difficult LPs).
+  constexpr double k_robust_markowitz = 0.9;
+  CPXsetintparam(env, CPX_PARAM_SCAIND, 1);
+  CPXsetdblparam(env, CPX_PARAM_EPMRK, k_robust_markowitz);
+}
+
+void CplexSolverBackend::restore_session_state()
+{
+  // The fresh env holds the caller's options, log file and prob name
+  // (`m_prep_`, CplexEnvLp ctor); an engaged robust solve and an open log
+  // are session state on top of them.  clone() does not call this: a
+  // clone starts from the caller's options, never mid robust retry.
+  reapply_robust_state();
+  if (m_open_log_level_ > 0) {
+    m_env_options_current_ = false;
+    CPXsetintparam(m_env_lp_.env(), CPX_PARAM_SCRIND, CPX_ON);
+  }
 }
 
 void CplexSolverBackend::disengage_robust_solve() noexcept
@@ -2606,6 +2853,8 @@ void CplexSolverBackend::disengage_robust_solve() noexcept
   CPXsetintparam(env, CPX_PARAM_NUMERICALEMPHASIS, s.numerical_emphasis);
   CPXsetintparam(env, CPX_PARAM_PERIND, s.perind);
   CPXsetintparam(env, CPX_PARAM_REPEATPRESOLVE, s.repeat_presolve);
+  CPXsetintparam(env, CPX_PARAM_SCAIND, s.scaind);
+  CPXsetdblparam(env, CPX_PARAM_EPMRK, s.epmrk);
   m_saved_robust_state_.reset();
 }
 
@@ -2629,7 +2878,7 @@ bool CplexSolverBackend::is_proven_optimal() const
           m_env_lp_.env(), m_env_lp_.lp(), &max_primal, CPX_MAX_PRIMAL_INFEAS);
       (void)CPXgetdblquality(
           m_env_lp_.env(), m_env_lp_.lp(), &max_dual, CPX_MAX_DUAL_INFEAS);
-      spdlog::warn(
+      SPDLOG_WARN(
           "CPLEX: CPX_STAT_OPTIMAL_INFEAS (optimal with unscaled "
           "infeasibilities) accepted as optimal (accept_optimal_infeas): "
           "max unscaled primal infeasibility {:.3g}, dual {:.3g}",
@@ -2776,15 +3025,85 @@ SolverOptions CplexSolverBackend::optimal_options() const
 void CplexSolverBackend::apply_options(const SolverOptions& opts)
 {
   if (m_env_options_current_ && m_prep_.options == opts) {
+    ++m_param_stats_.skips;
     return;  // env already holds exactly these parameters
   }
+  const auto t0 = std::chrono::steady_clock::now();
   m_prep_.options = opts;
   m_algorithm_ = opts.algorithm;
   m_threads_ = opts.threads;
   m_presolve_ = opts.presolve;
   m_log_level_ = opts.log_level;
   apply_options_to_env(m_env_lp_.env(), opts);
+  const bool reset = opts.reset_native_params_enabled()
+      || (opts.param_file.has_value() && !opts.param_file->empty());
+  if (reset) {
+    // The reset cleared an engaged robust solve's tolerances: it is
+    // session state on top of the options (as after a reload).
+    reapply_robust_state();
+  }
   m_env_options_current_ = true;
+  ++m_param_stats_.applies;
+  if (reset) {
+    ++m_param_stats_.resets;  // apply_options_to_env: CPXsetdefaults
+  }
+  const double dt =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  m_param_stats_.apply_seconds += dt;
+  note_cplex_param_apply(dt, reset);
+}
+
+auto CplexSolverBackend::get_native_option(std::string_view name) const
+    -> std::optional<NativeOptionValue>
+{
+  // CPXgetparamnum takes both spellings: `CPXPARAM_Threads` (V12.6+) and
+  // `CPX_PARAM_THREADS`.
+  auto* const env = m_env_lp_.env();
+  if (env == nullptr) {
+    return std::nullopt;
+  }
+  const std::string key {name};
+  int num = 0;
+  int type = CPX_PARAMTYPE_NONE;
+  if (CPXgetparamnum(env, key.c_str(), &num) != 0
+      || CPXgetparamtype(env, num, &type) != 0)
+  {
+    return std::nullopt;
+  }
+  switch (type) {
+    case CPX_PARAMTYPE_INT: {
+      int v = 0;
+      if (CPXgetintparam(env, num, &v) == 0) {
+        return NativeOptionValue {static_cast<std::int64_t>(v)};
+      }
+      break;
+    }
+    case CPX_PARAMTYPE_LONG: {
+      CPXLONG v = 0;
+      if (CPXgetlongparam(env, num, &v) == 0) {
+        return NativeOptionValue {static_cast<std::int64_t>(v)};
+      }
+      break;
+    }
+    case CPX_PARAMTYPE_DOUBLE: {
+      double v = 0.0;
+      if (CPXgetdblparam(env, num, &v) == 0) {
+        return NativeOptionValue {v};
+      }
+      break;
+    }
+    case CPX_PARAMTYPE_STRING: {
+      std::array<char, CPX_STR_PARAM_MAX> buf {};
+      if (CPXgetstrparam(env, num, buf.data()) == 0) {
+        return NativeOptionValue {std::string {buf.data()}};
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return std::nullopt;
 }
 
 std::optional<double> CplexSolverBackend::get_kappa() const
@@ -2813,7 +3132,7 @@ std::optional<double> CplexSolverBackend::get_kappa() const
   if (is_infinite_kappa(kappa)) {
     static std::atomic_flag warned = ATOMIC_FLAG_INIT;
     if (!warned.test_and_set(std::memory_order_relaxed)) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "CPLEX: {} returned its infinity sentinel {:g}: the final basis "
           "is numerically singular (no finite condition estimate); kappa "
           "is reported as unavailable (logged once)",
@@ -2828,6 +3147,7 @@ std::optional<double> CplexSolverBackend::get_kappa() const
 void CplexSolverBackend::open_log(FILE* /*file*/, int level)
 {
   m_env_options_current_ = false;
+  m_open_log_level_ = std::max(level, 0);
   CPXsetintparam(
       m_env_lp_.env(), CPX_PARAM_SCRIND, level > 0 ? CPX_ON : CPX_OFF);
 }
@@ -2835,6 +3155,7 @@ void CplexSolverBackend::open_log(FILE* /*file*/, int level)
 void CplexSolverBackend::close_log()
 {
   m_env_options_current_ = false;
+  m_open_log_level_ = 0;
   CPXsetintparam(m_env_lp_.env(), CPX_PARAM_SCRIND, CPX_OFF);
 }
 
@@ -2900,7 +3221,7 @@ void CplexSolverBackend::push_names(const std::vector<std::string>& col_names,
                               indices.data(),
                               name_ptrs.data());
     if (status != 0) {
-      spdlog::warn("CPLEX: bulk {} rename failed with status {}", kind, status);
+      SPDLOG_WARN("CPLEX: bulk {} rename failed with status {}", kind, status);
     }
   };
 

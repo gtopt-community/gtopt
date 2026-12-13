@@ -310,13 +310,24 @@ def test_laja_pinned_costs_ignore_active_resolver():
 
 def test_laja_without_resolver_preserves_legacy_costs():
     """No resolver → cfg values flow into the entities unchanged."""
-    cfg = _minimal_laja_config()
+    cfg = {**_minimal_laja_config(), "rules_mode": "legacy"}
     agreement = LajaAgreement(cfg)  # water_value_resolver=None by default
 
     fr_d1 = _flow_right(agreement, "D1_1o_reg")
     assert _scalar_from_sched(fr_d1["fcost"]) == cfg["cost_irr_ns"]
     fr_electrico = _flow_right(agreement, "laja_der_electrico")
     assert _scalar_from_sched(fr_electrico["uvalue"]) == -cfg["cost_elec_uso"]
+
+
+def test_laja_hard_first_drops_the_electric_usage_cost():
+    """hard_first (default): CQVar(IQDE) is PLP steering -> no uvalue."""
+    cfg = _minimal_laja_config()
+    agreement = LajaAgreement(cfg)
+    fr_d1 = _flow_right(agreement, "D1_1o_reg")
+    assert _scalar_from_sched(fr_d1["fcost"]) == cfg["cost_irr_ns"]
+    assert "uvalue" not in _flow_right(agreement, "laja_der_electrico")
+    kinds = {r["kind"]: r for r in agreement.rules_report}
+    assert kinds["laja_electric_use_cost"]["action"] == "dropped"
 
 
 def test_laja_resolver_inactive_preserves_legacy_costs():
@@ -383,7 +394,7 @@ def test_laja_use_values_unchanged():
     auto-water-fail-cost pipeline must leave them untouched regardless
     of resolver state — pin this in both directions.
     """
-    cfg = _minimal_laja_config()
+    cfg = {**_minimal_laja_config(), "rules_mode": "legacy"}
     resolver_off = _MockWaterValueResolver(is_active=False)
     resolver_on = _MockWaterValueResolver(
         is_active=True,

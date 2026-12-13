@@ -27,7 +27,8 @@ Field definitions:
   num_segments – Number of piecewise-linear segments
   volume_Mm3   – Volume breakpoint [Mm³]
   slope        – Piecewise slope [MW/Mm³]
-  constant     – Pmax at the breakpoint [MW]
+  constant     – Pmax line intercept at V = 0 [MW] (NOT the value at the
+                 breakpoint)
 
 Optional unit conversions (matching PLP Fortran ``plp-leecenpmax.f``):
   volume_dam3 = volume_Mm3 × 1000    (1 Mm³ = 1000 dam³)
@@ -42,9 +43,13 @@ Note: In PLP, the Pmax curve bounds are applied to the *flow* variable
 (divided by efficiency), not directly to generator power.  This data may be
 redundant with generator maintenance Pmax (plpmance.dat).
 
-The turbine Pmax at reservoir volume V is:
-  Pmax(V) = constant_i + slope_i × (V − volume_i)
-where segment i is the active segment for volume V.
+The turbine Pmax at reservoir volume V is (``FPmaxvol``, plp-fpmaxvol.f):
+  Pmax(V) = constant_i + slope_i × V
+where segment i is the range segment ``volume_i <= V < volume_{i+1}``
+(intercept form, range selection; the last segment extends to +inf and
+PLP applies no curve cap below the first breakpoint).  Example
+(CANUTILLAR, plp_2y): ``89.94 0.81529 -23.333`` gives 50.0 MW at
+89.94 hm³ and reaches the next row's 160 MW at 224.9 hm³.
 """
 
 from typing import Any, Dict, List, Optional

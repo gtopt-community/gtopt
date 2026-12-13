@@ -11,7 +11,8 @@
  * reject a case: they only warn about data that is legal but almost
  * certainly wrong (rewards above the deficit cost, profiles outside
  * [0, 1], committed units with zero capacity, implausible line
- * impedances, agreement reserve levels without a reservoir floor).
+ * impedances, agreement reserve levels without a reservoir floor,
+ * volume-driven `bound_rule`s under SDDP / cascade).
  * It also selects the mode of the bound-consistency check
  * (`bound_check`), which CAN reject a case.
  * This struct holds the tunable thresholds.  Every field is optional;
@@ -62,8 +63,16 @@ struct SanityOptions
   OptReal line_x_pu_max {};
 
   /// `|X| / R` above this value is flagged (lines with `R > 0`).
+  /// Applies to same-kV branches; transformers use `transformer_xr_max`.
   /// Default 100.
   OptReal line_xr_max {};
+
+  /// `|X| / R` ceiling of transformer branches (both bus voltages known
+  /// and different by more than 5 %).  A transformer's `R` carries only
+  /// its copper loss, so large units routinely exceed the line ceiling
+  /// (500/220 kV autotransformers at X/R 100-130); a value far above
+  /// this still points at an `R` in the wrong unit.  Default 300.
+  OptReal transformer_xr_max {};
 
   /// Number of top offenders named in each summary line.  Default 5.
   OptInt max_offenders {};
@@ -91,6 +100,21 @@ struct SanityOptions
   /// is summarised as a count.  Default 20.
   OptInt bound_check_max_lines {};
 
+  /// Warn (one summary line) when `method` is `sddp` or `cascade` and a
+  /// FlowRight / VolumeRight `bound_rule` is driven by a reservoir volume:
+  /// `update_lp` sets those bounds from the stage-start volume, which the
+  /// Benders cuts never see, so LB > UB can appear.  Default true; set
+  /// false for cases that rely on such rules on purpose (Laja / Maule).
+  /// Also silenced by `enable = false`.
+  OptBool state_bound_rule_check {};
+
+  /// Worker threads of the validation passes (`validate_planning`, the
+  /// bound check): 0 (default) = the work pool's physical-core target,
+  /// 1 = serial (the historical path), N = at most N.  The findings and
+  /// their order are identical for every value; cases below a size
+  /// threshold stay serial.  Independent of `enable`.
+  OptInt validation_threads {};
+
   /// Input limits and validation switches of the PAMPL and user
   /// constraint parsers (untrusted input).  Independent of `enable`:
   /// the limits default ON.  See `pampl_limits.hpp`.
@@ -105,11 +129,14 @@ struct SanityOptions
     merge_opt(line_x_min_class_size, other.line_x_min_class_size);
     merge_opt(line_x_pu_max, other.line_x_pu_max);
     merge_opt(line_xr_max, other.line_xr_max);
+    merge_opt(transformer_xr_max, other.transformer_xr_max);
     merge_opt(max_offenders, other.max_offenders);
     merge_opt(seepage_check, other.seepage_check);
     merge_opt(seepage_tolerance, other.seepage_tolerance);
     merge_opt(bound_check, other.bound_check);
     merge_opt(bound_check_max_lines, other.bound_check_max_lines);
+    merge_opt(state_bound_rule_check, other.state_bound_rule_check);
+    merge_opt(validation_threads, other.validation_threads);
     pampl_limits.merge(other.pampl_limits);
   }
 
@@ -119,6 +146,7 @@ struct SanityOptions
   static constexpr Int default_line_x_min_class_size = 5;
   static constexpr Real default_line_x_pu_max = 5.0;
   static constexpr Real default_line_xr_max = 100.0;
+  static constexpr Real default_transformer_xr_max = 300.0;
   static constexpr Int default_max_offenders = 5;
 
   [[nodiscard]] constexpr bool effective_enable() const noexcept
@@ -149,9 +177,23 @@ struct SanityOptions
   {
     return line_xr_max.value_or(default_line_xr_max);
   }
+  [[nodiscard]] constexpr Real effective_transformer_xr_max() const noexcept
+  {
+    return transformer_xr_max.value_or(default_transformer_xr_max);
+  }
   [[nodiscard]] constexpr Int effective_max_offenders() const noexcept
   {
     return max_offenders.value_or(default_max_offenders);
+  }
+  [[nodiscard]] constexpr bool effective_state_bound_rule_check() const noexcept
+  {
+    return state_bound_rule_check.value_or(true);
+  }
+  static constexpr Int default_validation_threads = 0;
+  [[nodiscard]] constexpr int effective_validation_threads() const noexcept
+  {
+    return static_cast<int>(
+        validation_threads.value_or(default_validation_threads));
   }
   [[nodiscard]] constexpr SeepageCheckMode effective_seepage_check()
       const noexcept

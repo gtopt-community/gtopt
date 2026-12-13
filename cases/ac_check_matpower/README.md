@@ -19,6 +19,13 @@ gtopt ac_check_case_ACTIVSg2000.json --set model_options.ac_check_linear_solver=
 external sparse LU backends are opt-in; BUILDING.md); the default
 `auto` (builtin LU) needs nothing.
 
-Ratings are MATPOWER `RATE_A` (110 % of the base flow when it is 0),
-costs a linear function of the unit size, no unit commitment: the case
-measures the AC check, not a market outcome.
+Ratings are MATPOWER `RATE_A` (110 % of the base flow when it is 0).
+Every in-service MATPOWER generator (`mpc.gen` row) is one unit with its
+`PMAX`, Q range and the average incremental cost of its `mpc.gencost`
+curve over [`PMIN`, `PMAX`] as a linear cost; units on PQ buses are kept
+(pandapower turns them into static generators) and the slack unit keeps
+its real limits.  No unit commitment: `PMIN` is 0 by default because the
+RTS load shape runs the loads at 30-50 % of the MATPOWER peak, below the
+sum of the units' `PMIN`; `--pmin mpc` keeps it.  A bus with a negative
+load is a fixed injection.  The case measures the AC check, not a market
+outcome.

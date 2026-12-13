@@ -36,6 +36,9 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "output_stream_paths.hpp"
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace test_line_thermal_limit_ns
@@ -420,12 +423,16 @@ struct Result
 [[nodiscard]] std::optional<double> read_single_value(
     const std::filesystem::path& dataset)
 {
-  auto table = parquet_read_table(dataset / "scene=0" / "phase=0" / "part");
-  if (!table.has_value() || (*table)->num_rows() != 1) {
+  auto read = parquet_read_table(gtopt::test::osp_parquet_leaf_stem(dataset));
+  if (!read.has_value()) {
+    return std::nullopt;
+  }
+  const auto table = gtopt::test::osp_phase_rows(*read, 0);
+  if (!table || table->num_rows() != 1) {
     return std::nullopt;
   }
   const auto col = std::static_pointer_cast<arrow::DoubleArray>(
-      (*table)->GetColumnByName("value")->chunk(0));
+      table->GetColumnByName("value")->chunk(0));
   return col->Value(0);
 }
 
@@ -857,8 +864,7 @@ TEST_CASE("line_thermal_limit duals: LMP decomposition and tolls")  // NOLINT
 
 TEST_CASE("line_thermal_limit duals are written to the Line output")  // NOLINT
 {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "gtopt_thermal_limit_out";
+  const auto dir = gtopt::test::unique_test_path("gtopt_thermal_limit_out");
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
 

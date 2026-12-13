@@ -120,8 +120,14 @@ arbitrarily large time-series via columnar Parquet storage.  Elements
 can be referenced by name or by numeric identifier.  The command
 \texttt{gtopt --json-schema} prints the JSON Schema of the input,
 generated from the C++ types, for editor completion and validation.
-Results are written per (scene, phase) as Parquet files (snappy or zstd)
-or CSV, readable by pandas, DuckDB, Spark or Power BI.
+Results are written one file per scene and result stream by default
+(the per-scene layout, `<field>.parquet/scene=<S>/part.parquet`; the
+per-(scene, phase) layout remains selectable), as Parquet files (zstd
+by default) or CSV, readable by pandas, DuckDB, Spark or Power BI.
+Every result, cut and state file is written atomically---staged under a
+hidden name and renamed only once complete---and the output directory
+is probe-written before the LP is built, so a full disk never leaves a
+truncated file under a final name.
 
 \subsection{User Constraints: PAMPL}
 
@@ -248,6 +254,16 @@ are sealed as well, while the awards, requirements and energy prices
 remain public.  In the clear, the same pipeline and every diagnostic
 remain available, which is the mode used for validation.
 
+\paragraph{Closed by default.}
+The binary, the Python tools and the installed launchers are closed by
+default: solver plugins are loaded only from the installation's own
+plugin directory, the Python launchers run the virtual-env interpreter
+isolated, the tools invoke the executables of their own install rather
+than searching the \texttt{PATH}, and dynamic-loader hooks such as
+\texttt{LD\_PRELOAD} are warned about.  Every opening to code outside
+the install or the checkout is an explicit, warned opt-in, so on shared
+hosts a case cannot reach outside the verified tree.
+
 \subsection{Solver Plugins and Reproducibility}
 \label{sec:plugins}
 
@@ -295,7 +311,11 @@ systems (\texttt{tcheby2gtopt}), distribution feeders in OpenDSS format
 direction), the MATPOWER distribution benchmarks
 (\texttt{mpdist2gtopt}) and the AC network of the Chilean system from
 the operator's public technical-information interface
-(\texttt{infotec2gtopt}); they are described in the repository
+(\texttt{infotec2gtopt}); the OSeMOSYS energy-system model
+(\texttt{osemosys2gtopt}), the LEAP energy-platform databases
+(\texttt{leap2gtopt}) and the OSE2000 databases of the Chilean energy
+regulator, whose converter reduces the network and can write a cascade
+of network fidelities (\texttt{ose2gtopt}), extend the set; they are described in the repository
 documentation.  The PLEXOS converter resolves the period-dependent
 right-hand sides of user constraints (daily, hourly and custom rows)
 by their scenario and data-file tags, as PLEXOS does, so that a row
@@ -312,7 +332,8 @@ and the market of a unit added to a solved case.  A terminal dashboard follows a
 (Fig.~\ref{fig:tui}): stage progress, SDDP bounds and gap per iteration,
 per-scene costs, solver statistics and resource use.  A browser
 application creates and edits cases, draws the electrical and hydro
-topology, submits runs and plots the results (Fig.~\ref{fig:gui}), and
+topology, optionally on a geographic map built from the element
+coordinates, submits runs and plots the results (Fig.~\ref{fig:gui}), and
 a web service exposes the same functions as a REST API for batch use.
 A Model Context Protocol server gives AI assistants typed access to the
 same tools (case validation, runs as background jobs, result summaries

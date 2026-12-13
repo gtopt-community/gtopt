@@ -13,9 +13,9 @@
 #include <string>
 #include <variant>
 
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/system.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {

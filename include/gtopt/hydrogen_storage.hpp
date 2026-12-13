@@ -105,6 +105,12 @@ struct HydrogenStorage
   OptBool daily_cycle {};  ///< PLP-style daily-cycle scaling.  Default
                            ///< false for H₂: hydrogen storage is the
                            ///< canonical seasonal / multi-week store.
+
+  /// Energy-equivalent factor [MWh/MWh_LHV]: deliverable MWh per stored unit.
+  /// Prices the SDDP elastic slack (VOLL =
+  /// `demand_fail_cost` × factor) and picks the LP energy scale.  Unset:
+  /// validation fills it with the discharge (output) efficiency.
+  OptReal energy_equivalent_factor {};
 };
 
 }  // namespace gtopt

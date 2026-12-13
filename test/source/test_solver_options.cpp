@@ -10,6 +10,7 @@
  * functionality.
  */
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -17,6 +18,7 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/as_label.hpp>
+#include <gtopt/hardware_info.hpp>
 #include <gtopt/json/json_solver_options.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning_options.hpp>
@@ -961,6 +963,22 @@ TEST_CASE("SolverOptions - log_mode detailed writes log file")  // NOLINT
   }
 }
 
+// Thread count the solver backend will actually report for a request.
+// The HiGHS backend clamps a request to physical_concurrency()
+// (highs_solver_backend.cpp effective_options, issue #1079), further
+// capped in tests by $GTOPT_TEST_THREADS (ctest sets it — see
+// test/CMakeLists.txt).  Other backends pass the requested count through.
+[[nodiscard]] auto expected_threads(std::string_view solver_name, int requested)
+    -> int
+{
+  if (solver_name != "highs") {
+    return requested;
+  }
+  const auto physical = gtopt::physical_concurrency();
+  return physical > 0 ? std::min(requested, static_cast<int>(physical))
+                      : requested;
+}
+
 TEST_CASE("SolverOptions - query methods reflect applied options")  // NOLINT
 {
   using namespace gtopt;
@@ -995,7 +1013,7 @@ TEST_CASE("SolverOptions - query methods reflect applied options")  // NOLINT
         CHECK(lp.is_optimal());
 
         CHECK(lp.get_algorithm() == LPAlgo::barrier);
-        CHECK(lp.get_threads() == 4);
+        CHECK(lp.get_threads() == expected_threads(solver_name, 4));
         CHECK(lp.get_presolve() == false);
         CHECK(lp.get_log_level() == 2);
       }
@@ -1044,7 +1062,7 @@ TEST_CASE("SolverOptions - query methods reflect applied options")  // NOLINT
         CHECK(r1.has_value());
 
         CHECK(lp.get_algorithm() == LPAlgo::barrier);
-        CHECK(lp.get_threads() == 4);
+        CHECK(lp.get_threads() == expected_threads(solver_name, 4));
         CHECK(lp.get_presolve() == false);
         CHECK(lp.get_log_level() == 1);
 

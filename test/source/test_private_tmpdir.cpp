@@ -98,7 +98,13 @@ TEST_CASE("unique_test_dir - distinct per call, inside TMPDIR")  // NOLINT
 
   const auto p = gtopt::test::unique_test_path("ptd_path");
   CHECK_FALSE(fs::exists(p));
-  CHECK(p.parent_path() == fs::temp_directory_path());
+  // equivalent, not ==: on Windows temp_directory_path() ends in a "\\".
+  CHECK(fs::equivalent(p.parent_path(), fs::temp_directory_path()));
+
+  // A tag's extension stays last, so format detection by extension works.
+  const auto csv = gtopt::test::unique_test_path("ptd_cuts.csv");
+  CHECK(csv.extension() == ".csv");
+  CHECK(csv.filename().string().starts_with("gtopt_ptd_cuts_"));
 
   fs::remove_all(a);
   fs::remove_all(b);

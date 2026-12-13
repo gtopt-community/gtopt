@@ -38,9 +38,9 @@
       {"uid": 2, "name": "g4_uc", "generator": "g4", "pmin": 100, "noload_cost": 0, "startup_cost": 100, "initial_status": 0, "initial_hours": 10}
     ],
     "line_array": [
-      {"uid": 1, "name": "l12", "bus_a": "b1", "bus_b": "b2", "reactance": 0.1, "tmax_ab": 9999, "tmax_ba": 9999},
+      {"uid": 1, "name": "l12", "bus_a": "b1", "bus_b": "b2", "reactance": 0.1},
       {"uid": 2, "name": "l13", "bus_a": "b1", "bus_b": "b3", "reactance": 0.1, "tmax_ab": 50, "tmax_ba": 50},
-      {"uid": 3, "name": "l23", "bus_a": "b2", "bus_b": "b3", "reactance": 0.1, "tmax_ab": 9999, "tmax_ba": 9999}
+      {"uid": 3, "name": "l23", "bus_a": "b2", "bus_b": "b3", "reactance": 0.1}
     ],
     "fuel_array": [
       {"uid": 1, "name": "unit_fuel", "price": 1}

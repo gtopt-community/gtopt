@@ -6,14 +6,17 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- * Implements `write_solver_status()`: serialises solver iteration
- * history and real-time workpool statistics into a JSON status file
- * for external monitoring tools.
+ * Implements `write_solver_status()`: builds the solver iteration
+ * history and real-time workpool statistics as a `SolverStatusDocument`
+ * and writes it as JSON (daw_json_link, `json_solver_status.hpp`) for
+ * external monitoring tools.
  *
  * Extracted from SDDPMethod::write_api_status().
  */
 
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -21,15 +24,20 @@
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/build_info.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/solver_monitor.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/solver_status.hpp>
+#include <gtopt/solver_status_document.hpp>
 #include <gtopt/utils.hpp>
 #include <unistd.h>
 
@@ -64,50 +72,88 @@ namespace
   return base / "gtopt" / "runs";
 }
 
+/// The host name as a file-name component: `[A-Za-z0-9._-]` kept, any
+/// other byte replaced by `_`; "" when unknown.  Mirrors
+/// `gtopt_shared.status.registry_host()`.
+[[nodiscard]] std::string registry_host()
+{
+  std::string host;
+#if GTOPT_PLATFORM_WINDOWS
+  if (const char* name = std::getenv("COMPUTERNAME"); name != nullptr) {
+    host = name;
+  }
+#else
+  std::array<char, 256> buf {};
+  if (::gethostname(buf.data(), buf.size() - 1) == 0) {
+    host = buf.data();
+  }
+#endif
+  for (auto& c : host) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+    if (!ok) {
+      c = '_';
+    }
+  }
+  return host;
+}
+
 void register_run_once(const std::string& filepath)
 {
   static std::once_flag once;
-  std::call_once(once,
-                 [&filepath] noexcept
-                 {
-                   try {
-                     const auto dir = runs_registry_dir();
-                     if (dir.empty()) {
-                       return;
-                     }
-                     std::error_code ec;
-                     sandbox_create_directories(dir, ec);
-                     if (ec) {
-                       return;
-                     }
-                     const auto entry = dir / std::to_string(::getpid());
-                     auto out = sandbox_ofstream(entry, std::ios::trunc);
-                     if (!out) {
-                       return;
-                     }
-                     // Absolute path to the output directory (parent of the
-                     // status file) — readers attach to the case via this
-                     // directory.
-                     const auto out_dir = std::filesystem::absolute(
-                                              std::filesystem::path {filepath})
-                                              .parent_path();
-                     out << out_dir.string() << '\n';
-                     out.close();
-                     // Best-effort cleanup on normal exit.
-                     static std::filesystem::path entry_to_remove;
-                     entry_to_remove = entry;
-                     // atexit returning non-zero just means "could not
-                     // register" — registry cleanup is best-effort.
-                     static_cast<void>(std::atexit(
-                         [] noexcept
-                         {
-                           std::error_code ec;
-                           std::filesystem::remove(entry_to_remove, ec);
-                         }));
-                   } catch (...) {
-                     // Registry is monitoring-only; never propagate.
-                   }
-                 });
+  std::call_once(
+      once,
+      [&filepath] noexcept
+      {
+        try {
+          const auto dir = runs_registry_dir();
+          if (dir.empty()) {
+            return;
+          }
+          std::error_code ec;
+          sandbox_create_directories(dir, ec);
+          if (ec) {
+            return;
+          }
+          // `<pid>@<host>`: the registry lives under $HOME,
+          // which may be shared (NFS) by several hosts; the
+          // pid alone collided across hosts and let a reader
+          // on one host prune another host's live run.
+          const auto host = registry_host();
+          const auto entry = dir
+              / (host.empty() ? std::to_string(::getpid())
+                              : std::format("{}@{}", ::getpid(), host));
+          // Absolute path to the output directory (parent of the
+          // status file) — readers attach to the case via this
+          // directory.  Atomic, mode 0600, never through a
+          // symlink planted at the entry name.
+          const auto out_dir =
+              std::filesystem::absolute(std::filesystem::path {filepath})
+                  .parent_path();
+          if (!write_file_atomic(entry,
+                                 out_dir.string() + "\n",
+                                 AtomicFileOptions {
+                                     .mode = mode_t {0600},
+                                     .sync_data = false,
+                                 }))
+          {
+            return;
+          }
+          // Best-effort cleanup on normal exit.
+          static std::filesystem::path entry_to_remove;
+          entry_to_remove = entry;
+          // atexit returning non-zero just means "could not
+          // register" — registry cleanup is best-effort.
+          static_cast<void>(std::atexit(
+              [] noexcept
+              {
+                std::error_code ec;
+                std::filesystem::remove(entry_to_remove, ec);
+              }));
+        } catch (...) {
+          // Registry is monitoring-only; never propagate.
+        }
+      });
 }
 
 }  // namespace
@@ -117,287 +163,212 @@ void register_solver_run(const std::string& filepath)
   register_run_once(filepath);
 }
 
-std::string solver_plugins_status_json()
+std::vector<StatusPluginReport> solver_plugins_status()
 {
-  std::string json;
-  if (const auto plugins = SolverRegistry::instance().plugin_reports();
-      !plugins.empty())
-  {
-    const auto quote = [](std::string_view text)
-    {
-      std::string q;
-      q.reserve(text.size() + 2);
-      q.push_back('"');
-      for (const char c : text) {
-        if (c == '"' || c == '\\') {
-          q.push_back('\\');
-          q.push_back(c);
-        } else if (static_cast<unsigned char>(c) < 0x20) {
-          q += std::format("\\u{:04x}", static_cast<unsigned>(c));
-        } else {
-          q.push_back(c);
-        }
-      }
-      q.push_back('"');
-      return q;
-    };
-    json += "  \"solver_plugins\": [";
-    for (const auto& [i, rep] : enumerate(plugins)) {
-      json += std::format(
-          R"({}{{"name": {}, "path": {}, "sha256": {}, "build_id": {}}})",
-          i > 0 ? ", " : "",
-          quote(rep.plugin_name),
-          quote(rep.path.string()),
-          quote(rep.sha256),
-          quote(rep.build_id));
-    }
-    json += "],\n";
+  std::vector<StatusPluginReport> out;
+  for (const auto& rep : SolverRegistry::instance().plugin_reports()) {
+    out.push_back(StatusPluginReport {
+        .name = rep.plugin_name,
+        .path = rep.path.string(),
+        .sha256 = rep.sha256,
+        .build_id = rep.build_id,
+    });
   }
-  return json;
+  return out;
 }
 
-std::string build_iteration_status_json(
+void fill_status_header(SolverStatusDocument& doc)
+{
+  const auto build = build_info();
+  doc.gtopt_version = std::string {build.version};
+  doc.gtopt_revision = std::string {build.git_revision};
+  doc.audit = RunManifest::instance().audit_ref();
+  if (auto plugins = solver_plugins_status(); !plugins.empty()) {
+    doc.solver_plugins = std::move(plugins);
+  }
+}
+
+namespace
+{
+
+[[nodiscard]] StatusHistoryEntry history_entry(const SDDPIterationResult& r)
+{
+  constexpr int bound_digits = 6;
+  constexpr int time_digits = 4;
+  StatusHistoryEntry e {
+      .iteration = r.iteration_index.value_of(),
+      .lower_bound = status_number(r.lower_bound, bound_digits),
+      .lower_bound_raw = status_number(r.lower_bound_raw, bound_digits),
+      .upper_bound = status_number(r.upper_bound, bound_digits),
+      .agreement_rewards = status_number(r.agreement_rewards, bound_digits),
+      .upper_bound_net = status_number(r.upper_bound_net, bound_digits),
+      .gap = status_number(r.gap, bound_digits),
+      .converged = r.converged,
+      .cuts_added = r.cuts_added,
+      .infeasible_cuts_added = r.infeasible_cuts_added,
+      .apertures_dropped = r.apertures_dropped,
+      .aperture_fcuts = r.aperture_fcuts,
+      .forward_pass_s = status_rounded(r.forward_pass_s, time_digits),
+      .backward_pass_s = status_rounded(r.backward_pass_s, time_digits),
+      .iteration_s = status_rounded(r.iteration_s, time_digits),
+  };
+  // Boundary-cut gap accounting (only with boundary cuts loaded):
+  // LB - UB -> E[Phi'(v_T)] + over-estimation; `corrected_gap` is the gap
+  // the convergence tests read.
+  if (const auto& bd = r.boundary; bd.active) {
+    e.boundary = StatusBoundary {
+        .terminal_future_cost =
+            status_number(bd.terminal_future_cost, bound_digits),
+        .alpha_offset = status_number(bd.alpha_offset, bound_digits),
+        .expected_opex = status_number(bd.expected_opex, bound_digits),
+        .expected_abs_opex = status_number(bd.expected_abs_opex, bound_digits),
+        .corrected_upper_bound =
+            status_number(bd.corrected_upper_bound, bound_digits),
+        .corrected_gap = status_number(bd.corrected_gap, bound_digits),
+        .overestimation = status_number(bd.overestimation, bound_digits),
+        .terminal_in_ub = bd.terminal_in_ub,
+    };
+  }
+  e.scene_upper_bounds.reserve(r.scene_upper_bounds.size());
+  for (const auto ub : r.scene_upper_bounds) {
+    e.scene_upper_bounds.push_back(status_number(ub, bound_digits));
+  }
+  e.scene_lower_bounds.reserve(r.scene_lower_bounds.size());
+  for (const auto lb : r.scene_lower_bounds) {
+    e.scene_lower_bounds.push_back(status_number(lb, bound_digits));
+  }
+  // Per-scene iteration snapshot (async mode only)
+  if (!r.scene_iterations.empty()) {
+    e.scene_iterations = r.scene_iterations;
+  }
+  return e;
+}
+
+}  // namespace
+
+SolverStatusDocument build_iteration_status(
     const std::vector<SDDPIterationResult>& results,
     double elapsed_seconds,
     const SolverStatusSnapshot& snapshot)
 {
-  // Build JSON manually using std::format to avoid adding a new
-  // dependency.  This is monitoring output only — correctness over
-  // aesthetics.
-  //
-  // This produces the ITERATION portion only: it omits both the
-  // `pool_*` scalars and the trailing `realtime` block (and the closing
-  // `}`).  Those are appended fresh by the SolverMonitor on its own
-  // sampling cadence so the CPU/MEM/Workers numbers stay live between
-  // iterations.  Key order within a JSON object is not significant for
-  // the Python readers (`json.load`), so moving `pool_*` to the tail
-  // alongside `realtime` keeps the schema (set of keys) byte-identical.
-
-  std::string json;
-  json.reserve(4096);
+  // The ITERATION portion only: the `pool_*` scalars and the `realtime`
+  // block stay empty; the SolverMonitor fills them on its own sampling
+  // cadence so the CPU/MEM/Workers numbers stay live between iterations.
+  constexpr int bound_digits = 6;
+  constexpr int time_digits = 3;
+  constexpr int load_digits = 1;
 
   const auto now_ts = std::chrono::duration<double>(
                           std::chrono::system_clock::now().time_since_epoch())
                           .count();
 
   // Determine current state label
-  const char* status_str = nullptr;
+  std::string status;
   if (!snapshot.final_status.empty()) {
-    status_str = snapshot.final_status.c_str();
+    status = snapshot.final_status;
   } else if (snapshot.converged) {
-    status_str = "converged";
+    status = "converged";
   } else if (snapshot.iteration_index == IterationIndex {0}) {
-    status_str = "initializing";
+    status = "initializing";
   } else {
-    status_str = "running";
+    status = "running";
   }
 
-  json += "{\n";
-  json += std::format("  \"version\": 1,\n");
-  // Which gtopt produced this run (`version` above is the file schema).
-  const auto build = build_info();
-  json += std::format("  \"gtopt_version\": \"{}\",\n", build.version);
-  json += std::format("  \"gtopt_revision\": \"{}\",\n", build.git_revision);
-  // Run-manifest audit block (empty unless the manifest is on).
-  if (const auto audit = RunManifest::instance().audit_json_member("  ");
-      !audit.empty())
-  {
-    json += audit;
-    json += ",\n";
-  }
-  json += std::format("  \"timestamp\": {:.3f},\n", now_ts);
-  json += std::format("  \"elapsed_s\": {:.3f},\n", elapsed_seconds);
-  // PID lets external tools (run_gtopt --attach, --list) verify the
-  // owning process is still alive via `kill(pid, 0)` before trusting
-  // any of the bounds / iteration counters below.  Cheap; no I/O.
-  json +=
-      std::format("  \"pid\": {},\n", static_cast<std::int64_t>(::getpid()));
-  json += std::format("  \"status\": \"{}\",\n", status_str);
-  json += std::format("  \"iteration\": {},\n", snapshot.iteration_index);
-  json += std::format("  \"lower_bound\": {:.6f},\n", snapshot.lower_bound);
-  json += std::format("  \"upper_bound\": {:.6f},\n", snapshot.upper_bound);
+  SolverStatusDocument doc {
+      .timestamp = status_rounded(now_ts, time_digits),
+      .elapsed_s = status_rounded(elapsed_seconds, time_digits),
+      // PID lets external tools (run_gtopt --attach, --list) verify the
+      // owning process is still alive via `kill(pid, 0)` before trusting
+      // any of the bounds / iteration counters below.
+      .pid = ::getpid(),
+      .status = std::move(status),
+      .iteration = snapshot.iteration_index.value_of(),
+      .lower_bound = status_number(snapshot.lower_bound, bound_digits),
+      .upper_bound = status_number(snapshot.upper_bound, bound_digits),
+      .gap = status_number(snapshot.gap, bound_digits),
+      .converged = snapshot.converged,
+      .simulation_ub_mismatch = snapshot.simulation_ub_mismatch,
+      .max_iterations = snapshot.max_iterations,
+      .min_iterations = snapshot.min_iterations,
+      .current_pass = snapshot.current_pass,
+      .scenes_done = snapshot.scenes_done,
+  };
+  fill_status_header(doc);
+
   // UB net of the water-rights agreement rewards (latest iteration;
   // 0 / = upper_bound when no right is rewarded).
   if (!results.empty()) {
-    json += std::format("  \"agreement_rewards\": {:.6f},\n",
-                        results.back().agreement_rewards);
-    json += std::format("  \"upper_bound_net\": {:.6f},\n",
-                        results.back().upper_bound_net);
+    doc.lower_bound_raw =
+        status_number(results.back().lower_bound_raw, bound_digits);
+    doc.agreement_rewards =
+        status_number(results.back().agreement_rewards, bound_digits);
+    doc.upper_bound_net =
+        status_number(results.back().upper_bound_net, bound_digits);
   }
-  json += std::format("  \"gap\": {:.6f},\n", snapshot.gap);
-  json += std::format("  \"converged\": {},\n",
-                      snapshot.converged ? "true" : "false");
-  json += std::format("  \"max_iterations\": {},\n", snapshot.max_iterations);
-  json += std::format("  \"min_iterations\": {},\n", snapshot.min_iterations);
-  json += std::format("  \"current_pass\": {},\n", snapshot.current_pass);
-  json += std::format("  \"scenes_done\": {},\n", snapshot.scenes_done);
   if (!snapshot.solver.empty()) {
-    json += std::format("  \"solver\": \"{}\",\n", snapshot.solver);
+    doc.solver = snapshot.solver;
   }
   if (!snapshot.method.empty()) {
-    json += std::format("  \"method\": \"{}\",\n", snapshot.method);
+    doc.method = snapshot.method;
   }
 
-  json += solver_plugins_status_json();
-
-  // ── Async scene execution state (only when max_async_spread > 0) ──
+  // Async scene execution state (only when max_async_spread > 0)
   if (snapshot.max_async_spread > 0) {
-    json += "  \"async\": {\n";
-    json += std::format("    \"max_async_spread\": {},\n",
-                        snapshot.max_async_spread);
-    json += std::format("    \"converged_scenes\": {},\n",
-                        snapshot.converged_scenes);
-    json += std::format("    \"spread\": {},\n", snapshot.spread);
-    json += std::format("    \"pool_tasks_pending\": {},\n",
-                        snapshot.pool_tasks_pending);
-    json += std::format("    \"pool_tasks_active\": {},\n",
-                        snapshot.pool_tasks_active);
-    json +=
-        std::format("    \"pool_cpu_load\": {:.1f},\n", snapshot.pool_cpu_load);
-
-    // Per-scene iterations
-    json += "    \"scene_iterations\": [";
-    for (const auto& [si, iters] : enumerate(snapshot.scene_iterations)) {
-      if (si > 0) {
-        json += ", ";
-      }
-      json += std::format("{}", iters);
-    }
-    json += "],\n";
-
-    // Per-scene states
-    json += "    \"scene_states\": [";
-    for (const auto& [si, st] : enumerate(snapshot.scene_states)) {
-      if (si > 0) {
-        json += ", ";
-      }
-      json += std::format("\"{}\"", st);
-    }
-    json += "]\n";
-    json += "  },\n";
+    doc.async = StatusAsync {
+        .max_async_spread = snapshot.max_async_spread,
+        .converged_scenes = snapshot.converged_scenes,
+        .spread = snapshot.spread,
+        .pool_tasks_pending = snapshot.pool_tasks_pending,
+        .pool_tasks_active = snapshot.pool_tasks_active,
+        .pool_cpu_load = status_rounded(snapshot.pool_cpu_load, load_digits),
+        .scene_iterations = snapshot.scene_iterations,
+        .scene_states = snapshot.scene_states,
+    };
   }
 
-  // ── LP task stats ──
-  //
-  // NOTE: the `pool_memory_percent` / `pool_process_rss_mb` /
-  // `pool_available_memory_mb` scalars are NOT emitted here — they are
-  // appended fresh by the monitor's realtime block (see
-  // `SolverMonitor::build_realtime_status_json`) so they stay live
+  // LP task stats.  The `pool_memory_percent` / `pool_process_rss_mb` /
+  // `pool_available_memory_mb` scalars are NOT set here — the monitor
+  // fills them (`SolverMonitor::fill_realtime`) so they stay live
   // between iterations.
   if (snapshot.lp_tasks_dispatched > 0) {
-    json += "  \"lp_task_stats\": {\n";
-    json +=
-        std::format("    \"dispatched\": {},\n", snapshot.lp_tasks_dispatched);
-    json += std::format("    \"avg_cpu_pct\": {:.1f},\n",
-                        snapshot.avg_lp_task_cpu_pct);
-    json += std::format("    \"avg_rss_delta_mb\": {:.1f}\n",
-                        snapshot.avg_lp_task_rss_delta_mb);
-    json += "  },\n";
+    doc.lp_task_stats = StatusLpTaskStats {
+        .dispatched = snapshot.lp_tasks_dispatched,
+        .avg_cpu_pct =
+            status_rounded(snapshot.avg_lp_task_cpu_pct, load_digits),
+        .avg_rss_delta_mb =
+            status_rounded(snapshot.avg_lp_task_rss_delta_mb, load_digits),
+    };
   }
 
-  // ── Backward-pass aperture totals (SDDP with apertures only) ──
+  // Backward-pass aperture totals (SDDP with apertures only)
   if (snapshot.aperture_solves > 0) {
-    json += "  \"aperture_summary\": {";
-    json += std::format("\"solves\": {}, ", snapshot.aperture_solves);
-    json += std::format("\"infeasible\": {}, ", snapshot.aperture_infeasible);
-    json += std::format("\"failed\": {}, ", snapshot.aperture_failed);
-    json += std::format("\"dropped_last_iteration\": {}, ",
-                        snapshot.aperture_dropped_last_iteration);
-    json += std::format("\"fcuts\": {}, ", snapshot.aperture_fcuts);
-    json += std::format("\"fcut_fallbacks\": {}, ",
-                        snapshot.aperture_fcut_fallbacks);
-    json +=
-        std::format("\"fcut_switched\": {}", snapshot.aperture_fcut_switched);
-    json += "},\n";
+    doc.aperture_summary = StatusApertureSummary {
+        .solves = snapshot.aperture_solves,
+        .infeasible = snapshot.aperture_infeasible,
+        .failed = snapshot.aperture_failed,
+        .dropped_last_iteration = snapshot.aperture_dropped_last_iteration,
+        .fcuts = snapshot.aperture_fcuts,
+        .fcut_fallbacks = snapshot.aperture_fcut_fallbacks,
+        .fcut_switched = snapshot.aperture_fcut_switched,
+        .lb_cuts = snapshot.aperture_lb_cuts,
+        .skipped_cuts = snapshot.aperture_skipped_cuts,
+        .renormalised_cuts = snapshot.aperture_renormalised_cuts,
+    };
   }
 
-  // ── Iteration history ──
-  json += "  \"history\": [\n";
-  for (const auto& [i, r] : enumerate(results)) {
-    json += "    {\n";
-    json += std::format("      \"iteration\": {},\n", r.iteration_index);
-    json += std::format("      \"lower_bound\": {:.6f},\n", r.lower_bound);
-    json += std::format("      \"upper_bound\": {:.6f},\n", r.upper_bound);
-    json += std::format("      \"agreement_rewards\": {:.6f},\n",
-                        r.agreement_rewards);
-    json +=
-        std::format("      \"upper_bound_net\": {:.6f},\n", r.upper_bound_net);
-    json += std::format("      \"gap\": {:.6f},\n", r.gap);
-    json += std::format("      \"converged\": {},\n",
-                        r.converged ? "true" : "false");
-    json += std::format("      \"cuts_added\": {},\n", r.cuts_added);
-    json += std::format("      \"infeasible_cuts_added\": {},\n",
-                        r.infeasible_cuts_added);
-    json +=
-        std::format("      \"apertures_dropped\": {},\n", r.apertures_dropped);
-    json += std::format("      \"aperture_fcuts\": {},\n", r.aperture_fcuts);
-    json +=
-        std::format("      \"forward_pass_s\": {:.4f},\n", r.forward_pass_s);
-    json +=
-        std::format("      \"backward_pass_s\": {:.4f},\n", r.backward_pass_s);
-    json += std::format("      \"iteration_s\": {:.4f},\n", r.iteration_s);
-
-    // Boundary-cut gap accounting (only with boundary cuts loaded):
-    // LB − UB → E[Φ'(v_T)] + over-estimation; `corrected_gap` is the gap
-    // the convergence tests read.
-    if (const auto& bd = r.boundary; bd.active) {
-      json += "      \"boundary\": {";
-      json += std::format("\"terminal_future_cost\": {:.6f}, ",
-                          bd.terminal_future_cost);
-      json += std::format("\"alpha_offset\": {:.6f}, ", bd.alpha_offset);
-      json += std::format("\"expected_opex\": {:.6f}, ", bd.expected_opex);
-      json +=
-          std::format("\"expected_abs_opex\": {:.6f}, ", bd.expected_abs_opex);
-      json += std::format("\"corrected_upper_bound\": {:.6f}, ",
-                          bd.corrected_upper_bound);
-      json += std::format("\"corrected_gap\": {:.6f}, ", bd.corrected_gap);
-      json += std::format("\"overestimation\": {:.6f}, ", bd.overestimation);
-      json += std::format("\"terminal_in_ub\": {}",
-                          bd.terminal_in_ub ? "true" : "false");
-      json += "},\n";
-    }
-
-    // Per-scene upper bounds
-    json += "      \"scene_upper_bounds\": [";
-    for (const auto& [si, ub] : enumerate(r.scene_upper_bounds)) {
-      json += (si > 0) ? ", " : "";
-      json += std::format("{:.6f}", ub);
-    }
-    json += "],\n";
-
-    // Per-scene lower bounds
-    json += "      \"scene_lower_bounds\": [";
-    for (const auto& [si, lb] : enumerate(r.scene_lower_bounds)) {
-      json += (si > 0) ? ", " : "";
-      json += std::format("{:.6f}", lb);
-    }
-    json += ']';
-
-    // Per-scene iteration snapshot (async mode only)
-    if (!r.scene_iterations.empty()) {
-      json += ",\n      \"scene_iterations\": [";
-      for (const auto& [si, it] : enumerate(r.scene_iterations)) {
-        json += (si > 0) ? ", " : "";
-        json += std::format("{}", it);
-      }
-      json += ']';
-    }
-    json += '\n';
-
-    const bool is_last = i + 1 == results.size();
-    json += is_last ? "    }\n" : "    },\n";
+  // Iteration history
+  std::vector<StatusHistoryEntry> history;
+  history.reserve(results.size());
+  for (const auto& r : results) {
+    history.push_back(history_entry(r));
   }
-  json += "  ],\n";
+  doc.history = std::move(history);
 
-  // ── Phase grid (per-iteration/scene/phase activity) ──
+  // Phase grid (per-iteration/scene/phase activity)
   if (snapshot.phase_grid != nullptr && !snapshot.phase_grid->empty()) {
-    json += snapshot.phase_grid->to_json();
-    json += ",\n";
+    doc.phase_grid = snapshot.phase_grid->to_status();
   }
-
-  // Intentionally NO closing `}` — the caller appends the fresh
-  // pool/realtime block via SolverMonitor::build_realtime_status_json().
-  return json;
+  return doc;
 }
 
 void write_solver_status(const std::string& filepath,
@@ -412,27 +383,29 @@ void write_solver_status(const std::string& filepath,
 
   // Build the iteration portion on the SOLVER thread (where `results`
   // and `phase_grid` are stable).
-  std::string iteration_json =
-      build_iteration_status_json(results, elapsed_seconds, snapshot);
+  auto iteration_doc =
+      build_iteration_status(results, elapsed_seconds, snapshot);
 
   // Terminal write: serialised against (and disabling) the monitor's
   // periodic refresh so a stale "running" document can never be renamed
   // over the final status afterwards.
   if (!snapshot.final_status.empty()) {
-    monitor.write_final_status(std::move(iteration_json), filepath);
+    monitor.write_final_status(std::move(iteration_doc), filepath);
     return;
   }
 
-  // Hand the prebuilt iteration string + path to the monitor so its
+  // Hand the prebuilt iteration document + path to the monitor so its
   // background thread keeps refreshing the realtime/pool block every
-  // tick between iterations (it copies the string under its own mutex —
-  // cheap, and it never touches live solver state).
-  monitor.update_status(iteration_json, filepath);
+  // tick between iterations (it copies the document under its own mutex
+  // and never touches live solver state).
+  monitor.update_status(iteration_doc, filepath);
 
   // Do one immediate fresh write at the iteration boundary so the file
-  // is current the instant the iteration finishes.
-  monitor.build_realtime_status_json(iteration_json);
-  SolverMonitor::write_status(iteration_json, filepath);
+  // is current the instant the iteration finishes.  It goes through the
+  // monitor's write lock: an unserialised write here raced the periodic
+  // refresh on the shared `<path>.tmp` file and could leave the status
+  // file empty.
+  monitor.write_iteration_status(std::move(iteration_doc), filepath);
 }
 
 }  // namespace gtopt

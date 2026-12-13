@@ -57,6 +57,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import re
 import sys
 from pathlib import Path
 from typing import NoReturn
@@ -143,10 +144,27 @@ def _validate_expected_files(output_dir: Path, expected_dir: Path) -> None:
     by the separate ``compare_csv`` test step."""
     for expected in sorted(expected_dir.rglob("*.csv")):
         rel = expected.relative_to(expected_dir)
-        actual = output_dir / rel
+        actual = _actual_file(output_dir / rel)
         if not actual.is_file():
             _die(f"Expected output file missing: {rel}")
-        print(f"  Found: {rel}")
+        print(f"  Found: {actual.relative_to(output_dir)}")
+
+
+_PHASE_SHARD = re.compile(r"(.*_s\d+)_p\d+\.csv")
+
+
+def _actual_file(path: Path) -> Path:
+    """@p path, or for a per-(scene, phase) golden name
+    ``<field>_s<S>_p<P>.csv`` that the run did not write, the per_scene
+    shard ``<field>_s<S>.csv`` holding the same cell (``output_partition =
+    per_scene``, the default) -- as ``compare_csv.cmake`` does."""
+    if path.is_file():
+        return path
+    match = _PHASE_SHARD.fullmatch(path.name)
+    if match is None:
+        return path
+    shard = path.with_name(f"{match.group(1)}.csv")
+    return shard if shard.is_file() else path
 
 
 def main(argv: list[str] | None = None) -> int:

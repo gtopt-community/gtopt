@@ -9,10 +9,19 @@
  *
  * GPU-side member of the work-pool monitor family.  Mirrors CPUMonitor /
  * MemoryMonitor: a background jthread on the same cadence with cheap cached
- * getters.  The concrete monitor loads NVML at runtime via
- * ``dlopen("libnvidia-ml.so.1")`` — NEVER a link-time dependency — so a
- * GPU-less host or build behaves exactly as before (``has_gpu() == false``,
- * ``device_count() == 0``, no admission tokens minted).
+ * getters.  The concrete monitor loads NVML at runtime — NEVER a link-time
+ * dependency — so a GPU-less host or build behaves exactly as before
+ * (``has_gpu() == false``, ``device_count() == 0``, no admission tokens
+ * minted).
+ *
+ * The NVML load is hardened (audit 2026-12, P1): never a bare-soname
+ * ``dlopen`` (that resolves through ``LD_LIBRARY_PATH`` — env-controlled
+ * code injection at every startup), but absolute candidates in system
+ * directories only, root-owned and not group/other-writable, verified by
+ * a canary symbol and a parsed ``nvmlSystemGetNVMLVersion`` string.  A
+ * host whose driver libraries live elsewhere (NixOS, odd containers — see
+ * ``docs/security.md``) degrades to "no GPU" instead of loading an
+ * unverifiable library; ``GpuMonitor`` is advisory, solves are unaffected.
  *
  * The abstract @ref GpuMonitorBase lets tests inject a scripted fake with no
  * NVML and no device (see test_gpu_monitor / test_resource_governor).
@@ -23,14 +32,43 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 namespace gtopt
 {
+
+/// Is @p version the kind of string `nvmlSystemGetNVMLVersion` reports —
+/// 2..4 dot-separated all-decimal components ("535.129.03",
+/// "12.535.129.03"), at most 16 chars?  The canary check of the hardened
+/// NVML load (audit 2026-12, P1): a library that cannot produce a parseable
+/// version is not NVML and is never used.
+[[nodiscard]] bool nvml_version_string_sane(std::string_view version) noexcept;
+
+/// Absolute candidate paths of a SYSTEM NVML library, searched in order.
+/// System directories only: `LD_LIBRARY_PATH` / `LD_PRELOAD` are
+/// deliberately never consulted for this library.  The entries may not
+/// exist; `nvml_candidate_problem` says which one may be dlopen'd.
+[[nodiscard]] std::vector<std::filesystem::path> nvml_system_candidates();
+
+/// Why the NVML candidate @p path must not be dlopen'd (it does not
+/// resolve inside an allowed system root, is not a regular file,
+/// root-owned and not group/other-writable), or "" when it passes the
+/// file-level gate.  The dlopen-canary check happens after this.
+[[nodiscard]] std::string nvml_candidate_problem(
+    const std::filesystem::path& path);
+
+/// The permission/ownership gate alone, for a @p resolved path already
+/// known to lie inside an allowed system root: a regular file, owned by
+/// root, not writable by group or others.  "" when it passes.
+[[nodiscard]] std::string nvml_resolved_file_problem(
+    const std::filesystem::path& resolved);
 
 /// Immutable snapshot of one GPU device's live state (NVML units normalised
 /// to MiB / percent).

@@ -19,6 +19,10 @@
 
 #pragma once
 
+#include <span>
+#include <tuple>
+#include <vector>
+
 #include <gtopt/right_bound_rule.hpp>
 #include <gtopt/storage_lp.hpp>
 #include <gtopt/update_context.hpp>
@@ -166,6 +170,20 @@ private:
   /// consumes reservoir state (`axis_uses_reservoir(rule.axis)`).
   using BoundState = RuleBoundState;
   IndexHolder2<ScenarioUid, StageUid, BoundState> m_bound_states_;
+  /// Further reservoirs of a `bound_rule.reservoirs` sum (all but the
+  /// first, whose cache is `BoundState::reservoir_cache`); empty / absent
+  /// for single-reservoir rules.
+  STIndexHolder<std::vector<ReservoirRefCache>> m_bound_extra_caches_;
+
+  [[nodiscard]] auto extra_bound_caches(
+      const std::tuple<ScenarioUid, StageUid>& st_key) const noexcept
+      -> std::span<const ReservoirRefCache>
+  {
+    const auto it = m_bound_extra_caches_.find(st_key);
+    return it != m_bound_extra_caches_.end()
+        ? std::span<const ReservoirRefCache> {it->second}
+        : std::span<const ReservoirRefCache> {};
+  }
 
   /// Reset-debit rows (``eini + debit_eini = provision``) per
   /// (scenario, stage) — present only when ``reset_debit_right`` is

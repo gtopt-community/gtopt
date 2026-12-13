@@ -4,6 +4,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("ReservoirSeepage construction and default values")
@@ -862,7 +864,7 @@ TEST_CASE("ReservoirSeepageLP - add_to_output via write_out")
   // Solve then call write_out() which exercises
   // ReservoirSeepageLP::add_to_output.
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "test_reservoir_seepage_output";
+      gtopt::test::unique_test_path("test_reservoir_seepage_output");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -1834,7 +1836,7 @@ TEST_CASE("ReservoirSeepageLP - multi-stage segments with output")
   // Two stages with piecewise segments -- exercises add_to_lp across stages,
   // seepage_cols_at for multiple keys, and add_to_output.
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "test_filt_multi_stage_out";
+      gtopt::test::unique_test_path("test_filt_multi_stage_out");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 

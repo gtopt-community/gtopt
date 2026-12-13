@@ -126,8 +126,13 @@ def _split_top_level(args: str) -> list[str]:
 
 
 #: gtopt-defined member aliases and the daw kind they expand to
-#: (``json_tbstb_null`` = nullable variant, see json_field_sched.hpp).
-_ALIAS_KINDS = {"tbstb": "variant"}
+#: (``json_tbstb_null`` = nullable variant, see json_field_sched.hpp;
+#: ``json_pass_solver_options_null`` = nullable ``SolverOptions`` class parsed
+#: with the per-pass constructor, see json_solver_options.hpp).
+_ALIAS_KINDS = {"tbstb": "variant", "pass_solver_options": "class"}
+
+#: Aliases whose value type is fixed by the alias itself (no type argument).
+_ALIAS_NESTED = {"json_pass_solver_options_null": "SolverOptions"}
 
 
 def _member_kind(kind: str) -> str:
@@ -212,6 +217,10 @@ def parse_contract_headers(json_dir: Path) -> dict[str, dict[str, Any]]:
     for info in raw.values():
         nested: dict[str, str] = {}
         for key, (kind, args) in info.pop("_type_args").items():
+            fixed = _ALIAS_NESTED.get(kind)
+            if fixed is not None and fixed in known:
+                nested[key] = fixed
+                continue
             if not args or not kind.startswith(("json_class", "json_array")):
                 continue
             ordered = [args[-1], args[0]] if kind.startswith("json_array") else args
@@ -235,6 +244,20 @@ def parse_dialect_aliases(dialects_file: Path) -> list[str]:
     return sorted({str(row["alt"]) for row in raw.get("aliases", []) if row.get("alt")})
 
 
+def parse_foreign_sections(header: Path) -> list[str]:
+    """Top-level planning keys owned by other tools (gtopt-stability).
+
+    The single source is ``k_foreign_planning_sections`` in
+    ``include/gtopt/json/json_foreign_sections.hpp``: gtopt skips these
+    top-level members with a warning, so the key walker must accept them
+    at the root (and only there).
+    """
+    if not header.is_file():
+        return []
+    text = header.read_text(encoding="utf-8")
+    return sorted(set(re.findall(r'\.key\s*=\s*"([A-Za-z0-9_]+)"', text)))
+
+
 def build_snapshot(repo_root: Path) -> dict[str, Any]:
     """Build the snapshot dict from a source checkout."""
     json_dir = repo_root / "include" / "gtopt" / "json"
@@ -248,6 +271,9 @@ def build_snapshot(repo_root: Path) -> dict[str, Any]:
         "root": ROOT_TYPE,
         "types": parse_contract_headers(json_dir),
         "dialect_aliases": parse_dialect_aliases(dialects),
+        "foreign_sections": parse_foreign_sections(
+            json_dir / "json_foreign_sections.hpp"
+        ),
     }
 
 
@@ -473,6 +499,8 @@ def find_schema_problems(
     snap = snapshot if snapshot is not None else load_snapshot()
     types: dict[str, Any] = snap["types"]
     aliases = set(snap.get("dialect_aliases", ()))
+    root = root_type or snap.get("root", ROOT_TYPE)
+    foreign = set(snap.get("foreign_sections", ())) if root == ROOT_TYPE else set()
     issues: list[SchemaIssue] = []
 
     def walk(obj: Any, contract: str, path: str) -> None:
@@ -490,6 +518,8 @@ def find_schema_problems(
         removed = REMOVED_KEYS.get(contract, {})
         for key, value in obj.items():
             kpath = f"{path}.{key}" if path else key
+            if not path and key in foreign:
+                continue  # another tool's section (gtopt skips it, warns)
             if key in removed:
                 issues.append(
                     SchemaIssue(
@@ -538,7 +568,7 @@ def find_schema_problems(
             if sub is not None:
                 walk(value, sub, kpath)
 
-    walk(planning, root_type or snap.get("root", ROOT_TYPE), "")
+    walk(planning, root, "")
     return issues
 
 

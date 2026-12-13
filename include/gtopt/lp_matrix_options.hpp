@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -32,6 +34,7 @@ namespace gtopt
 
 class FlatLpDedupRegistry;
 
+class SpillStore;  // fwd-decl: non-owning back-pointer carried below
 class LpNameSpillStore;  // fwd-decl: non-owning back-pointer carried below
 
 // ─── LpMatrixOptions struct ──────────────────────────────────────────────────
@@ -66,12 +69,72 @@ struct LpMatrixOptions
   /// retained flat-LP snapshot (one copy).  Default true; false restores
   /// the previous per-LinearInterface deep copy.
   OptBool share_label_meta {};
+  /// Duplicate-label check of the LP build, run once at `flatten()`
+  /// (default true): one 64-bit hash per column / row, radix-sorted with
+  /// its index, exact label comparison inside equal-hash runs.  false
+  /// restores the eager check (one label hash-map insert per
+  /// `add_col` / `add_row`, raised at the offending call).  Same detected
+  /// set and message either way.
+  OptBool deferred_label_check {};
+
+  /// Threads of the CSC passes of `flatten()` and of the Ruiz
+  /// equilibration of one LP cell.  1 = the serial loops (the previous
+  /// behaviour); N > 1 splits them into N fixed chunks with bit-identical
+  /// results; <= 0 = auto.  Unset: `PlanningLP` resolves it to the
+  /// physical cores divided by the cells it builds at once (all cores for
+  /// a single-cell run, 1 when there are more cells than cores); a direct
+  /// `LinearProblem::flatten` call without it stays serial.  A loop only
+  /// goes parallel with at least `lp_build_min_nnz_per_thread` nonzeros
+  /// per thread.
+  OptInt lp_build_threads {};
+  /// Minimum nonzeros per thread before a flatten / Ruiz loop is split
+  /// (see `lp_build_threads`).  Build-control field, not JSON-bound;
+  /// tests lower it to exercise the chunked path on small LPs.
+  static constexpr std::size_t default_lp_build_min_nnz_per_thread = 1U << 18U;
+  std::size_t lp_build_min_nnz_per_thread {
+      default_lp_build_min_nnz_per_thread,
+  };
   /// Drop the disposable (non-`HasUpdateLP`) element collections after the
   /// build under `low_memory = off` for SDDP / cascade, rebuilding them for
   /// `write_out` as `compress` does.  Default true; false keeps them
   /// resident for the whole run (the previous behaviour).  Ignored by
   /// monolithic (always keeps them) and by `compress` (always drops them).
   OptBool drop_element_collections {};
+  /// Write-out source of a cell whose collections were dropped:
+  /// `capture` (default: replay the output plan recorded at the first
+  /// build) or `rebuild` (throw-away re-flatten at write-out).  See
+  /// `OutputPlanMode`.
+  std::optional<OutputPlanMode> output_plan {};
+  /// `output_plan = capture` only for runs with at most this many
+  /// (scene, phase) cells; above it every cell uses `rebuild`.  A captured
+  /// cell keeps the element types its plan cannot replay (those whose
+  /// output reads the solution: generators, demands, lines, ...) resident
+  /// until write-out, so the resident memory grows with the cell count.
+  /// Unset = `PlanningOptionsLP::output_plan_max_cells()` (default 1024);
+  /// 0 = no cap (capture on every cell, the previous behaviour).
+  OptInt output_plan_max_cells {};
+  /// Where a captured output plan waits for its write-out: `memory` (as
+  /// before), `compressed` (whole plan packed in RAM) or `disk` (packed,
+  /// spilled to the run's `SpillStore`).  See `ResidentStorage`.
+  std::optional<ResidentStorage> output_plan_storage {};
+  /// Where the aperture state of the aperture-resident element types
+  /// (`aperture_resident_collections`) waits between aperture visits:
+  /// `memory` (element objects resident, as before), `compressed` or
+  /// `disk` (their index state packed; the objects are re-created from
+  /// the system on the visit).  See `ResidentStorage`.
+  std::optional<ResidentStorage> aperture_resident_storage {};
+  /// Where a released cell's solution cache (col_sol, col_cost,
+  /// row_dual and the clamp bounds, kept under `low_memory` for the
+  /// readers that run while the backend is gone) waits: `memory` (as
+  /// before), `compressed` (packed in RAM) or `disk` (packed, spilled
+  /// to the run's `SpillStore`); the first read restores it.
+  std::optional<ResidentStorage> solution_cache_storage {};
+  /// Keep the element types an SDDP aperture step updates (Flow and the
+  /// generator / demand / capacity profiles, `HasUpdateAperture`)
+  /// resident when the other disposable collections are dropped, so the
+  /// backward aperture pass needs no per-visit collection rebuild
+  /// (default true).  false: drop them too and rebuild per visit.
+  OptBool aperture_resident_collections {};
   std::optional<LpEquilibrationMethod>
       equilibration_method {};  ///< Matrix equilibration method.
                                 ///< See LpEquilibrationMethod for options.
@@ -119,6 +182,20 @@ struct LpMatrixOptions
   static constexpr bool default_pin_logic_rows = false;
   OptBool pin_logic_rows {};
 
+  /// Post-build cut rows (SDDP / boundary cuts: rows with a
+  /// `SparseRow::pivot_col`): drop a non-pivot coefficient whose LP-space
+  /// magnitude, after the α-pivot normalisation, is below the LP
+  /// validator's tiny threshold (`validation.coeff_warn_min`, 1e-10), and
+  /// relax the row's finite side by `|a| · max(|lb|, |ub|)` of that
+  /// column so the installed row stays implied by the original (valid,
+  /// marginally weaker).  Such a coefficient is dual noise below the
+  /// solver tolerance (e.g. a 3e-6 $/hm³ water value under an α scale of
+  /// 1e5).  Kept when the column has an infinite bound or the row is
+  /// ranged / equality.  Unset = `default_drop_tiny_cut_coeffs` (true);
+  /// `false` installs every coefficient as before.
+  static constexpr bool default_drop_tiny_cut_coeffs = true;
+  OptBool drop_tiny_cut_coeffs {};
+
   /// Target magnitude of the LP-space dual of rows that carry a
   /// `SparseRow::dual_hint` (reservoir energy balances).  Unset / <= 0 = off
   /// (bit-identical LP).  Rows are multiplied AFTER equilibration by
@@ -143,6 +220,18 @@ struct LpMatrixOptions
   /// median(X/V^2) when `kvl_row_scale` is true.  An explicit value (also
   /// enables the scaling) overrides the median.
   OptReal kvl_x_ref {};
+  /// Row scale of the KVL rows (node_angle and cycle_basis): true stores
+  /// each row in rad with `SparseRow::scale = 1/scale_theta`, so its LP
+  /// coefficients are ±1 on θ_LP and `x_tau·scale_theta` ≈ 1/3 on the
+  /// median flow whatever the impedance base. false
+  /// keeps the natural rad row of the node_angle rows (coefficients of
+  /// size x_tau, 1/S_base below the bus balance rows on per-unit data);
+  /// cycle_basis rows always carry the scale.  Numerics only: optimum,
+  /// physical duals and outputs are the same, but a degenerate LP may
+  /// land on another optimal vertex.  Unset: true only under
+  /// `model_options.line_impedance_units = "pu"`
+  /// (`PlanningOptionsLP::kvl_theta_row_scale`), else false.
+  OptBool kvl_theta_row_scale {};
 
   /// Effective symmetric clamp `k` of `water_dual_clamp` /
   /// `kvl_row_clamp`: @p def when unset.  `validate_planning` rejects a
@@ -249,6 +338,12 @@ struct LpMatrixOptions
   /// Build-control carrier only — NOT merged, serialised, or compared.
   LpNameSpillStore* name_store {nullptr};
 
+  /// Non-owning back-pointer to the run-lifetime spill store of the
+  /// `disk` resident storages (`PlanningLP::m_spill_store_`).  Null: a
+  /// `disk` storage falls back to `compressed`.  Build-control carrier
+  /// only — NOT merged, serialised, or compared.
+  SpillStore* spill_store {nullptr};
+
   /// Shared cross-cell snapshot dedup registry (see
   /// `FlatLpDedupRegistry` in memory_compress.hpp).  Installed by
   /// `PlanningLP::create_systems` under `low_memory = compress`; each
@@ -285,16 +380,27 @@ struct LpMatrixOptions
     merge_opt(fast_sqrt_method, other.fast_sqrt_method);
     merge_opt(compute_stats, other.compute_stats);
     merge_opt(drop_element_collections, other.drop_element_collections);
+    merge_opt(output_plan, other.output_plan);
+    merge_opt(output_plan_max_cells, other.output_plan_max_cells);
+    merge_opt(output_plan_storage, other.output_plan_storage);
+    merge_opt(aperture_resident_storage, other.aperture_resident_storage);
+    merge_opt(solution_cache_storage, other.solution_cache_storage);
+    merge_opt(aperture_resident_collections,
+              other.aperture_resident_collections);
     merge_opt(share_label_meta, other.share_label_meta);
+    merge_opt(deferred_label_check, other.deferred_label_check);
+    merge_opt(lp_build_threads, other.lp_build_threads);
     merge_opt(label_meta_without_names, other.label_meta_without_names);
     merge_opt(ruiz_max_iterations, other.ruiz_max_iterations);
     merge_opt(ruiz_tolerance, other.ruiz_tolerance);
     merge_opt(pin_logic_rows, other.pin_logic_rows);
+    merge_opt(drop_tiny_cut_coeffs, other.drop_tiny_cut_coeffs);
     merge_opt(water_dual_target, other.water_dual_target);
     merge_opt(water_dual_clamp, other.water_dual_clamp);
     merge_opt(kvl_row_scale, other.kvl_row_scale);
     merge_opt(kvl_row_clamp, other.kvl_row_clamp);
     merge_opt(kvl_x_ref, other.kvl_x_ref);
+    merge_opt(kvl_theta_row_scale, other.kvl_theta_row_scale);
     validation.merge(other.validation);
     if (!other.solver_name.empty()) {
       solver_name = other.solver_name;
@@ -315,18 +421,38 @@ struct LpMatrixOptions
     fast_sqrt_method = merged.fast_sqrt_method;
     compute_stats = merged.compute_stats;
     drop_element_collections = merged.drop_element_collections;
+    output_plan = merged.output_plan;
+    output_plan_max_cells = merged.output_plan_max_cells;
+    output_plan_storage = merged.output_plan_storage;
+    aperture_resident_storage = merged.aperture_resident_storage;
+    solution_cache_storage = merged.solution_cache_storage;
+    aperture_resident_collections = merged.aperture_resident_collections;
     share_label_meta = merged.share_label_meta;
+    deferred_label_check = merged.deferred_label_check;
+    lp_build_threads = merged.lp_build_threads;
     label_meta_without_names = merged.label_meta_without_names;
     ruiz_max_iterations = merged.ruiz_max_iterations;
     ruiz_tolerance = merged.ruiz_tolerance;
     pin_logic_rows = merged.pin_logic_rows;
+    drop_tiny_cut_coeffs = merged.drop_tiny_cut_coeffs;
     water_dual_target = merged.water_dual_target;
     water_dual_clamp = merged.water_dual_clamp;
     kvl_row_scale = merged.kvl_row_scale;
     kvl_row_clamp = merged.kvl_row_clamp;
     kvl_x_ref = merged.kvl_x_ref;
+    kvl_theta_row_scale = merged.kvl_theta_row_scale;
     validation = merged.validation;
   }
 };
+
+/// True when `lp_matrix_options.output_plan_max_cells` turns
+/// `output_plan = capture` into `rebuild` for a run of @p num_cells
+/// (scene, phase) cells: a positive cap below the cell count.  A cap
+/// <= 0 never applies (capture on every cell).
+[[nodiscard]] constexpr bool output_plan_capped(std::int64_t num_cells,
+                                                std::int64_t max_cells) noexcept
+{
+  return max_cells > 0 && num_cells > max_cells;
+}
 
 }  // namespace gtopt

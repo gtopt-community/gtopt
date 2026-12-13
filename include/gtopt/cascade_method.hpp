@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,6 +33,7 @@
 #include <vector>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/cascade_progress.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/cut_seal.hpp>
 #include <gtopt/lp_context.hpp>
@@ -63,6 +65,9 @@ struct InheritedCutStats
   int coeffs_unmapped {};
   int alpha_remapped {};
   int key_mismatches {};
+  /// Inherited rows not installed: the level's hot start had already
+  /// installed the same cut from the same base `cuts_input_file`.
+  int duplicates_skipped {};
   /// Inherited-bound check after the level's first iteration.
   double first_lower_bound {};
   double first_upper_bound {};
@@ -108,6 +113,9 @@ struct CascadeLevelStats
   ApertureSummary apertures {};
   /// Transfer accounting of the cuts this level inherited.
   InheritedCutStats inherited {};
+  /// Cuts installed from the level's own `sddp_options.cuts_input_file`
+  /// (0 when the level names none).
+  int input_cuts {};
 };
 
 /// `cascade_levels.csv` (one row per finished level, written through
@@ -128,6 +136,16 @@ struct CascadeLevelStats
     const ModelOptions& level_options,
     const ModelOptions& effective,
     std::string_view source);
+
+/// Why the caller's base LP of a cascade would never be solved, so
+/// `build_solve_and_output()` may build a `PlanningLP::DeferCells` shell
+/// instead (`cascade_options.lazy_base_build`, default `true`): level 0
+/// swaps in its own `system_file`, or level 0 is inactive.  Only level 0
+/// can reuse the caller's LP.  Empty when the options are not a cascade,
+/// `lazy_base_build = false`, there are no levels, or level 0 may reuse
+/// the base LP.
+[[nodiscard]] std::optional<std::string> cascade_deferred_base_reason(
+    const PlanningOptions& options);
 
 /**
  * @class CascadePlanningMethod
@@ -173,6 +191,19 @@ public:
     return m_owned_lps_.size();
   }
 
+  /// Observer installed on every level's SDDP solver: called after each
+  /// training iteration with the level index and the iteration result.
+  /// Returning `true` asks that level's solver to stop (the same
+  /// cooperative stop as a signal): the level ends at its safe point and
+  /// stays `in_progress` in `cascade_progress.json`, so `--hot-start`
+  /// resumes it.  Used by tests to stop a level at a deterministic point.
+  using LevelIterationCallback =
+      std::function<bool(std::size_t level_idx, const SDDPIterationResult&)>;
+  void set_level_iteration_callback(LevelIterationCallback cb) noexcept
+  {
+    m_level_iteration_callback_ = std::move(cb);
+  }
+
 protected:
   /// Audit every active level against a nonanticipative scene merge of
   /// @p sim: the level's effective SDDP options
@@ -185,6 +216,9 @@ protected:
   /// Build SDDPOptions for a level, overriding base with level solver opts.
   /// @param level_solver      Per-level solver configuration (may be absent).
   /// @param remaining_budget  Global iteration budget remaining (-1 = no cap).
+  /// @param level_index       Index of the level within `level_array`
+  ///                          (0 = first level; the level-0 iteration
+  ///                          default applies only at index 0).
   ///
   /// ``protected`` (not ``private``) so unit-test subclasses can wrap
   /// it via a public ``test_build_level_sddp_opts`` shim and pin the
@@ -192,7 +226,16 @@ protected:
   /// see ``test/source/test_cascade_method.cpp::TestableCascade``.
   [[nodiscard]] auto build_level_sddp_opts(
       const std::optional<CascadeLevelMethod>& level_solver,
-      int remaining_budget) const -> SDDPOptions;
+      int remaining_budget,
+      std::size_t level_index = 0) const -> SDDPOptions;
+
+  /// The stopping options of @p level as stored in the checkpoint
+  /// (`cascade_progress.json`): uncapped by the budget.
+  /// @param level_index  Index of @p level within `level_array`, so the
+  ///                     level-0 iteration default is fingerprinted too.
+  [[nodiscard]] auto level_fingerprint(const CascadeLevel& level,
+                                       std::size_t level_index = 0) const
+      -> CascadeLevelFingerprint;
 
 private:
   /// Clone Planning data with model option overrides applied.
@@ -220,6 +263,8 @@ private:
   /// (`integrity_options.cascade_cut_seal`, default on); created when
   /// solve() starts, wiped when it returns.
   std::optional<CutSealKey> m_seal_key_ {};
+  /// See set_level_iteration_callback().
+  LevelIterationCallback m_level_iteration_callback_ {};
 
   /// True when @p path lives directly in m_tmp_dir_, i.e. it is a
   /// level-to-level hand-off file this run created (and may delete).

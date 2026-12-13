@@ -32,7 +32,9 @@
 #include <gtopt/build_info.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/enum_option.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/json/json_lp_scales.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/lp_debug_writer.hpp>
@@ -186,7 +188,6 @@ template<typename Builder, typename T>
 [[nodiscard]] auto write_parquet(const arrow::Table& table,
                                  const std::string& path) -> arrow::Status
 {
-  ARROW_ASSIGN_OR_RAISE(const auto out, sandbox_open_output(path));
   parquet::WriterProperties::Builder props;
   props.compression(parquet::Compression::ZSTD);
   props.disable_statistics();
@@ -194,12 +195,14 @@ template<typename Builder, typename T>
   props.disable_dictionary("index");
   props.disable_dictionary("name");  // unique: a dictionary only adds
   props.encoding("index", parquet::Encoding::DELTA_BINARY_PACKED);
-  ARROW_RETURN_NOT_OK(parquet::arrow::WriteTable(table,
-                                                 arrow::default_memory_pool(),
-                                                 out,
-                                                 /*chunk_size=*/1024UL * 1024UL,
-                                                 props.build()));
-  return out->Close();
+  // Atomic: never a truncated sidecar under its name.
+  if (auto w = fio::write_parquet_atomic(
+          path, table, props.build(), nullptr, fio::FileClass::bulk);
+      !w)
+  {
+    return arrow::Status::IOError(w.error().message());
+  }
+  return arrow::Status::OK();
 }
 
 [[nodiscard]] auto columns_table(const std::vector<LpScaledColumn>& columns,
@@ -614,7 +617,7 @@ std::expected<void, Error> write_lp_scales_tables(const LpScalesDetail& detail,
 
 std::string lp_scales_to_json(const LpScales& scales)
 {
-  return daw::json::to_json(scales);
+  return to_json_text(scales, "lp scales");
 }
 
 std::expected<std::string, Error> write_lp_scales(const SystemLP& system,
@@ -645,22 +648,11 @@ std::expected<std::string, Error> write_lp_scales(const SystemLP& system,
       return std::unexpected(std::move(dir.error()));
     }
 
-    bool written = false;
-    {
-      auto out = sandbox_ofstream(fs_path, std::ios::binary | std::ios::trunc);
-      if (out) {
-        out.write(json.data(), static_cast<std::streamsize>(json.size()));
-        out.close();
-        written = !out.fail();
-      }
-    }
-    if (!written) {
-      std::error_code rm_ec;
-      std::filesystem::remove(fs_path, rm_ec);
-      return std::unexpected(file_io_error(
-          std::format("lp_scales: cannot write '{}' (check that the "
-                      "directory is writable and the disk is not full)",
-                      path)));
+    // Atomic: a full disk keeps the previous sidecar;
+    // the error names the path and the errno.
+    if (auto w = fio::write_atomic(fs_path, json, fio::FileClass::bulk); !w) {
+      return std::unexpected(
+          file_io_error(std::format("lp_scales: {}", w.error().message())));
     }
     if (compression.empty() || compression == "none"
         || compression == "uncompressed")

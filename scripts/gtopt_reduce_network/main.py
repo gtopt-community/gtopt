@@ -8,6 +8,22 @@ Subcommands:
 * ``project-results``      map reduced dispatch parquets back to nodal
 * ``project-investment``   map per-cluster expansion deltas back to nodal
 * ``cascade-run``          orchestrate reduce → run gtopt → project
+* ``loop-shifts``          calibrate per-stage loop shifts of a solved
+  reduced case against the full network 
+* ``leaf-eliminate``       exact leaf elimination of a radial LinDistFlow
+  network (``leaf_elimination`` pass; kept rows as user constraints)
+* ``recover-leaves``       leaf voltages / flows + loss certificate from a
+  solved leaf-reduced run
+* ``exact-reduce``         EXACT reduction of a DC / transport case
+  (parallel merge, series merge, dead ends, never-binding antennas)
+* ``exact-recover``        per-circuit line flows of a solved exact-reduced
+  run
+* ``hydro-check``          hydro-network hygiene checks (cycles, free exits,
+  spill routes, dangling elements, direction, fictitious spill, chains)
+* ``hydro-reduce``         exact hydro reductions (pass-through junctions,
+  run-of-river series) + opt-in reported model changes
+* ``hydro-recover``        removed flows / per-plant generation of a solved
+  hydro-reduced run
 """
 
 from __future__ import annotations
@@ -19,6 +35,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.hydro_graph import build_hydro_graph
+
 from gtopt_reduce_network._busmap import (
     save_aggregator,
     save_busmap,
@@ -27,7 +45,47 @@ from gtopt_reduce_network._busmap import (
     save_state_map,
 )
 from gtopt_reduce_network._cascade_run import cascade_run
-from gtopt_reduce_network._io import load_case, save_case
+from gtopt_reduce_network._exact_reduce import ExactConfig, exact_reduce
+from gtopt_reduce_network._exact_reduce import load_mapping as load_exact_mapping
+from gtopt_reduce_network._exact_reduce import save_mapping as save_exact_mapping
+from gtopt_reduce_network._exact_recover import recover_exact_flows
+from gtopt_reduce_network._hydro_check import CHECKS as HYDRO_CHECKS
+from gtopt_reduce_network._hydro_check import run_checks as run_hydro_checks
+from gtopt_reduce_network._hydro_recover import recover_hydro
+from gtopt_reduce_network._hydro_recover import save_recovery as save_hydro_recovery
+from gtopt_reduce_network._hydro_reduce import (
+    ROR_MODES,
+    HydroReduceConfig,
+    reduce_hydro,
+)
+from gtopt_reduce_network._hydro_reduce import describe as describe_hydro
+from gtopt_reduce_network._hydro_reduce import load_mapping as load_hydro_mapping
+from gtopt_reduce_network._hydro_reduce import save_mapping as save_hydro_mapping
+from gtopt_reduce_network._io import Case, load_case, save_case
+from gtopt_reduce_network._leaf_elimination import (
+    LOSS_POLICIES,
+    LeafConfig,
+    eliminate_leaves,
+)
+from gtopt_reduce_network._leaf_recover import (
+    load_mapping,
+    recover_leaves,
+    save_mapping,
+    save_recovery,
+)
+from gtopt_reduce_network._loop_shifts import (
+    DEFAULT_TAG,
+    apply_loop_shifts,
+    calibrate_loop_shifts,
+    shift_report,
+)
+from gtopt_reduce_network._ptdf_fit import FIT_WEIGHTS, parse_block_list
+from gtopt_reduce_network._network_map import errors as map_errors
+from gtopt_reduce_network._network_map import (
+    network_map_document,
+    save_network_map,
+    verify_network_map,
+)
 from gtopt_reduce_network._project_dispatch import project_results
 from gtopt_reduce_network._project_investment import (
     ProjectInvestmentConfig,
@@ -37,6 +95,7 @@ from gtopt_reduce_network._project_investment import (
 )
 from gtopt_reduce_network._protected_lines import collect_protected_lines
 from gtopt_reduce_network._reduce import (
+    ReduceResult,
     ReduceConfig,
     bus_groups_from_csv,
     bus_groups_from_regex,
@@ -81,6 +140,59 @@ def main(argv: list[str] | None = None) -> None:
             help="reduce → run gtopt on reduced → project results",
         )
     )
+    _add_loop_shifts_parser(
+        sub.add_parser(
+            "loop-shifts",
+            help="calibrate per-stage loop shifts of a solved reduced case",
+        )
+    )
+    _add_leaf_eliminate_parser(
+        sub.add_parser(
+            "leaf-eliminate",
+            help="exact leaf elimination of a radial LinDistFlow network",
+        )
+    )
+    _add_recover_leaves_parser(
+        sub.add_parser(
+            "recover-leaves",
+            help="leaf voltages / flows and the loss certificate of a "
+            "solved leaf-reduced run",
+        )
+    )
+    _add_exact_reduce_parser(
+        sub.add_parser(
+            "exact-reduce",
+            help="exact reduction of a DC / transport case (dispatch and "
+            "kept-bus prices unchanged)",
+        )
+    )
+    _add_exact_recover_parser(
+        sub.add_parser(
+            "exact-recover",
+            help="per-circuit line flows of a solved exact-reduced run",
+        )
+    )
+    _add_hydro_check_parser(
+        sub.add_parser(
+            "hydro-check",
+            help="hydro-network hygiene checks (cycles, free exits, spill, "
+            "dangling, direction, fictitious spill, run-of-river chains)",
+        )
+    )
+    _add_hydro_reduce_parser(
+        sub.add_parser(
+            "hydro-reduce",
+            help="exact hydro-network reductions (pass-through junctions, "
+            "run-of-river series) and opt-in reported model changes",
+        )
+    )
+    _add_hydro_recover_parser(
+        sub.add_parser(
+            "hydro-recover",
+            help="removed waterway / turbine flows and per-plant generation "
+            "of a solved hydro-reduced run",
+        )
+    )
 
     # Everything after the first bare ``--`` is forwarded verbatim to gtopt
     # (cascade-run only).  Split it off BEFORE argparse sees it: an
@@ -108,6 +220,14 @@ def main(argv: list[str] | None = None) -> None:
         "project-results": _cmd_project_results,
         "project-investment": _cmd_project_investment,
         "cascade-run": _cmd_cascade_run,
+        "loop-shifts": _cmd_loop_shifts,
+        "leaf-eliminate": _cmd_leaf_eliminate,
+        "recover-leaves": _cmd_recover_leaves,
+        "exact-reduce": _cmd_exact_reduce,
+        "exact-recover": _cmd_exact_recover,
+        "hydro-check": _cmd_hydro_check,
+        "hydro-reduce": _cmd_hydro_reduce,
+        "hydro-recover": _cmd_hydro_recover,
     }
     try:
         handlers[args.cmd](args)
@@ -205,9 +325,66 @@ def _add_reduce_parser(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--reactance-rule",
-        choices=["series-parallel"],
+        choices=["series-parallel", "ptdf-fit"],
         default="series-parallel",
-        help="equivalent-reactance rule for aggregated lines",
+        help=(
+            "equivalent-reactance rule for aggregated lines: "
+            "'series-parallel' (default) or 'ptdf-fit' (fit the AC corridor "
+            "reactances to the full case's own corridor flows, from a gtopt "
+            "solution given by --fit-flows; writes <out>.ptdf_fit.json)"
+        ),
+    )
+    p.add_argument(
+        "--corridor-capacity",
+        choices=["share", "sum"],
+        default="share",
+        help=(
+            "capacity of an AC inter-cluster equivalent: 'share' (default; "
+            "the flow splits over the members by susceptance, the first "
+            "member to reach its limit caps the corridor) or 'sum' (the "
+            "members' capacities added; optimistic)"
+        ),
+    )
+    p.add_argument(
+        "--fit-flows",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help=(
+            "ptdf-fit: gtopt output directory of the FULL case "
+            "(Line/flow_sol.parquet): every (scenario, stage, block) is a "
+            "fit sample"
+        ),
+    )
+    p.add_argument(
+        "--fit-blocks",
+        type=parse_block_list,
+        default=None,
+        metavar="LIST",
+        help="ptdf-fit: block uids of the samples, e.g. '1-12,20' (default: all)",
+    )
+    p.add_argument(
+        "--fit-regularization",
+        type=float,
+        default=30.0,
+        metavar="MW",
+        help=(
+            "ptdf-fit: pull toward the series-parallel reactance, in MW of "
+            "flow error per decade of reactance change (default: 30)"
+        ),
+    )
+    p.add_argument(
+        "--fit-max-decades",
+        type=float,
+        default=1.0,
+        metavar="D",
+        help="ptdf-fit: bound |log10(x / x_series_parallel)| <= D (default: 1)",
+    )
+    p.add_argument(
+        "--fit-weight",
+        choices=list(FIT_WEIGHTS),
+        default="duration",
+        help="ptdf-fit: sample weights, block duration (default) or uniform",
     )
     p.add_argument(
         "--dc-reactance-threshold",
@@ -366,6 +543,40 @@ def _add_reduce_parser(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="print before/after bus and line counts",
     )
+    p.add_argument(
+        "--verify-map",
+        choices=("warn", "strict", "off"),
+        default="warn",
+        help=(
+            "verify the full <-> reduced map: every bus / "
+            "line / component maps to exactly one reduced element or is "
+            "dropped with a reason, and the aggregated capacities, demands "
+            "and corridor reactances match.  warn (default) logs the "
+            "findings, strict also exits 1 on an error, off skips it"
+        ),
+    )
+
+
+def _verify_map(case: Case, result: ReduceResult, *, strict: bool) -> None:
+    """Log the :func:`verify_network_map` findings; exit 1 on an error
+    when *strict*."""
+    log = logging.getLogger(__name__)
+    issues = verify_network_map(
+        case,
+        result.case,
+        result.busmap,
+        result.linemap,
+        result.aggregator,
+        check_reactance=result.ptdf_fit_report is None,
+        corridor_capacity=result.corridor_capacity,
+    )
+    for issue in issues:
+        emit = log.error if issue.severity == "error" else log.warning
+        emit("network map %s: %s", issue.rule, issue.message)
+    n_err = len(map_errors(issues))
+    log.info("network map: %d error(s), %d warning(s)", n_err, len(issues) - n_err)
+    if strict and n_err:
+        raise SystemExit(1)
 
 
 def _cmd_reduce(args: argparse.Namespace) -> None:
@@ -404,6 +615,12 @@ def _cmd_reduce(args: argparse.Namespace) -> None:
         target_buses=target_buses,
         distance=args.distance,
         reactance_rule=args.reactance_rule,
+        corridor_capacity=args.corridor_capacity,
+        fit_flows_dir=None if args.fit_flows is None else str(args.fit_flows),
+        fit_blocks=tuple(args.fit_blocks or ()),
+        fit_regularization_mw=args.fit_regularization,
+        fit_max_decades=args.fit_max_decades,
+        fit_weight=args.fit_weight,
         user_anchor_uids=tuple(args.anchor_uid),
         min_load_mw=args.min_load_mw,
         min_gen_capacity_mw=args.min_gen_capacity_mw,
@@ -448,6 +665,8 @@ def _cmd_reduce(args: argparse.Namespace) -> None:
             "(per-line Tx rows are not representable after aggregation)",
             n_uc_dropped,
         )
+    if args.verify_map != "off":
+        _verify_map(case, result, strict=args.verify_map == "strict")
     base = out_path.with_suffix("")
     save_case(result.case, out_path)
     save_busmap(result.busmap, base.with_name(base.name + ".busmap.csv"))
@@ -456,9 +675,25 @@ def _cmd_reduce(args: argparse.Namespace) -> None:
     # (`transition.inherit_cuts_state_map_file`).
     save_state_map(result.linemap, base.with_name(base.name + ".state_map.csv"))
     save_aggregator(result.aggregator, base.with_name(base.name + ".aggregator.csv"))
+    # gtopt-stability's reduced -> full projection reads this one map
+    try:
+        netmap = network_map_document(
+            case, result.case, result.busmap, result.linemap, name=base.name
+        )
+    except ValueError as exc:
+        logging.getLogger(__name__).warning(
+            "network_map.json not written: %s (see --verify-map)", exc
+        )
+    else:
+        save_network_map(netmap, base.with_name(base.name + ".network_map.json"))
     save_reducer_config(
         config.as_dict(), base.with_name(base.name + ".reducer_config.json")
     )
+    if result.ptdf_fit_report is not None:
+        fit_path = base.with_name(base.name + ".ptdf_fit.json")
+        fit_path.write_text(
+            json.dumps(result.ptdf_fit_report, indent=2) + "\n", encoding="utf-8"
+        )
 
     if args.summary:
         n_orig_buses = len(case.array("bus_array"))
@@ -471,6 +706,12 @@ def _cmd_reduce(args: argparse.Namespace) -> None:
             f"anchors: {len(result.anchor_uids)}",
             file=sys.stderr,
         )
+        if result.skipped_parallel:
+            print(
+                f"parallel groups left unmerged (LinDistFlow, r/x differ): "
+                f"{len(result.skipped_parallel)} {result.skipped_parallel}",
+                file=sys.stderr,
+            )
     print(str(out_path))
 
 
@@ -596,6 +837,24 @@ def _add_cascade_run_parser(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="also run gtopt on the original full case for comparison",
     )
+    p.add_argument(
+        "--loop-shift-iterations",
+        type=int,
+        default=0,
+        metavar="N",
+        help=(
+            "after the reduced run, N times: calibrate loop shifts against "
+            "the full network (see loop-shifts) and re-solve (default: 0, "
+            "no shifts)"
+        ),
+    )
+    p.add_argument(
+        "--loop-shift-damping",
+        type=float,
+        default=1.0,
+        metavar="A",
+        help="fraction of each shift correction applied, in (0, 1] (default: 1)",
+    )
     p.epilog = "Arguments after a bare '--' are forwarded verbatim to gtopt."
 
 
@@ -609,9 +868,454 @@ def _cmd_cascade_run(args: argparse.Namespace) -> None:
         distance=args.distance,
         extra_gtopt_args=extras,
         skip_full=not args.also_run_full,
+        loop_shift_iterations=args.loop_shift_iterations,
+        loop_shift_damping=args.loop_shift_damping,
     )
     for k, v in paths.items():
         print(f"{k}: {v}")
+
+
+# ---------------------------------------------------------------------------
+# loop-shifts
+# ---------------------------------------------------------------------------
+
+
+def _add_loop_shifts_parser(p: argparse.ArgumentParser) -> None:
+    p.add_argument("full", type=Path, help="the FULL gtopt JSON case")
+    p.add_argument(
+        "reduced", type=Path, help="the reduced JSON case (gtopt-net reduce)"
+    )
+    p.add_argument(
+        "--busmap",
+        type=Path,
+        required=True,
+        help="the reduction's <reduced>.busmap.csv",
+    )
+    p.add_argument(
+        "--solution",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help="gtopt output directory of the REDUCED case",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="shifted reduced case (default: overwrite the reduced case)",
+    )
+    p.add_argument(
+        "--tag",
+        default=DEFAULT_TAG,
+        help=f"schedule stem suffix: phase_shift_deg_<tag> (default: {DEFAULT_TAG})",
+    )
+    p.add_argument(
+        "--damping",
+        type=float,
+        default=1.0,
+        metavar="A",
+        help="fraction of the shift correction applied, in (0, 1] (default: 1)",
+    )
+
+
+def _cmd_loop_shifts(args: argparse.Namespace) -> None:
+    from gtopt_reduce_network._busmap import load_busmap  # noqa: PLC0415
+
+    full = load_case(args.full)
+    reduced = load_case(args.reduced)
+    busmap = {r.original_bus_uid: r.cluster_bus_uid for r in load_busmap(args.busmap)}
+    out: Path = args.output or args.reduced
+    case_dir = out.resolve().parent
+    result = calibrate_loop_shifts(
+        full,
+        reduced,
+        busmap,
+        args.solution,
+        tag=args.tag,
+        damping=args.damping,
+        case_dir=args.reduced.resolve().parent,
+    )
+    sched = apply_loop_shifts(reduced, result, case_dir, tag=args.tag)
+    save_case(reduced, out)
+    report = out.with_suffix("").with_name(out.stem + f".{args.tag}.json")
+    report.write_text(
+        json.dumps(shift_report(result, args.tag, args.damping), indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        f"loop shifts: DC corridor error RMS {result.rms_before_mw:.3f} -> "
+        f"{result.rms_after_mw:.3f} MW, max {result.max_before_mw:.3f} -> "
+        f"{result.max_after_mw:.3f} MW; {sched}",
+        file=sys.stderr,
+    )
+    print(str(out))
+
+
+# ---------------------------------------------------------------------------
+# leaf-eliminate / recover-leaves
+# ---------------------------------------------------------------------------
+
+
+def _add_leaf_eliminate_parser(p: argparse.ArgumentParser) -> None:
+    p.add_argument("input", type=Path, help="input gtopt JSON case (LinDistFlow)")
+    p.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="reduced case JSON (default: <input>.leaves.json)",
+    )
+    p.add_argument(
+        "--leaf-loss-policy",
+        required=True,
+        choices=LOSS_POLICIES,
+        help=(
+            "losses of the eliminated branches: keep_lossy = eliminate only "
+            "lossless branches (exact); booked_expected = book the loss at the "
+            "expected net flow as a constant withdrawal at the junction (see "
+            "recover-leaves for the certificate); drop = no losses on the "
+            "eliminated branches (MODEL CHANGE)"
+        ),
+    )
+    p.add_argument(
+        "--protect-bus",
+        action="append",
+        default=[],
+        metavar="NAME_OR_UID",
+        help="never eliminate this bus (repeatable)",
+    )
+    p.add_argument(
+        "--hv-kv",
+        type=float,
+        default=60.0,
+        help="buses at or above this voltage [kV] are never eliminated (default 60)",
+    )
+    p.add_argument(
+        "--max-row-terms",
+        type=int,
+        default=32,
+        help=(
+            "largest kept row (variables) a leaf may produce; a bigger row "
+            "keeps the leaf (default 32)"
+        ),
+    )
+    p.add_argument(
+        "--max-rounds",
+        type=int,
+        default=None,
+        help="stop the subtree collapse after this many rounds (default: none)",
+    )
+    p.add_argument(
+        "--mapping",
+        type=Path,
+        default=None,
+        help="leaf mapping JSON (default: <output>.leafmap.json)",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the counts (and write the mapping) without writing the case",
+    )
+
+
+def _cmd_leaf_eliminate(args: argparse.Namespace) -> None:
+    case = load_case(args.input)
+    cfg = LeafConfig(
+        loss_policy=args.leaf_loss_policy,
+        protected_buses=frozenset(str(b) for b in args.protect_bus),
+        hv_kv=args.hv_kv,
+        max_row_terms=args.max_row_terms,
+        max_rounds=args.max_rounds,
+    )
+    n_buses = len(case.array("bus_array"))
+    n_lines = len(case.array("line_array"))
+    result = eliminate_leaves(case, cfg, dry_run=args.dry_run)
+    out_path: Path = args.output or args.input.with_suffix(".leaves.json")
+    map_path: Path = args.mapping or out_path.with_suffix(".leafmap.json")
+    save_mapping(result.mapping(cfg.loss_policy), map_path)
+    summary = result.summary()
+    summary["buses"] = f"{n_buses} -> {n_buses - summary['eliminated_buses']}"
+    summary["lines"] = f"{n_lines} -> {n_lines - summary['eliminated_lines']}"
+    print(json.dumps(summary, indent=1), file=sys.stderr)
+    if not args.dry_run:
+        save_case(result.case, out_path)
+        print(str(out_path))
+    print(str(map_path))
+
+
+def _add_recover_leaves_parser(p: argparse.ArgumentParser) -> None:
+    p.add_argument("reduced_dir", type=Path, help="output directory of the reduced run")
+    p.add_argument("--mapping", type=Path, required=True, help="leaf mapping JSON")
+    p.add_argument("-o", "--output-dir", type=Path, required=True)
+
+
+def _cmd_recover_leaves(args: argparse.Namespace) -> None:
+    rec = recover_leaves(load_mapping(args.mapping), args.reduced_dir)
+    paths = save_recovery(rec, args.output_dir)
+    print(json.dumps(rec.certificate, indent=1), file=sys.stderr)
+    for path in paths.values():
+        print(str(path))
+
+
+# ---------------------------------------------------------------------------
+# exact-reduce / exact-recover
+# ---------------------------------------------------------------------------
+
+
+def _add_exact_reduce_parser(p: argparse.ArgumentParser) -> None:
+    p.add_argument("input", type=Path, help="input gtopt JSON case")
+    p.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="reduced case JSON (default: <input>.exact.json)",
+    )
+    for rule, what in (
+        ("parallel", "parallel-circuit merge"),
+        ("series", "series merge of bare degree-2 buses"),
+        ("dead-ends", "removal of bare dead-end buses"),
+        ("antennas", "collapse of never-binding antennas"),
+    ):
+        p.add_argument(
+            f"--no-{rule}",
+            dest=rule.replace("-", "_"),
+            action="store_false",
+            help=f"skip the {what}",
+        )
+    p.add_argument(
+        "--protect-line",
+        type=int,
+        action="append",
+        default=[],
+        metavar="UID",
+        help="keep this line unchanged (repeatable)",
+    )
+    p.add_argument(
+        "--protect-bus",
+        action="append",
+        default=[],
+        metavar="NAME_OR_UID",
+        help="never eliminate this bus (repeatable)",
+    )
+
+
+def _cmd_exact_reduce(args: argparse.Namespace) -> None:
+    case = load_case(args.input)
+    cfg = ExactConfig(
+        parallel=args.parallel,
+        series=args.series,
+        dead_ends=args.dead_ends,
+        antennas=args.antennas,
+        protected_line_uids=tuple(args.protect_line),
+        protected_buses=tuple(str(b) for b in args.protect_bus),
+        input_dir=str(args.input.resolve().parent),
+    )
+    result = exact_reduce(case, cfg)
+    out_path: Path = args.output or args.input.with_suffix(".exact.json")
+    base = out_path.with_suffix("")
+    save_case(result.case, out_path)
+    save_busmap(result.busmap, base.with_name(base.name + ".busmap.csv"))
+    save_linemap(result.linemap, base.with_name(base.name + ".linemap.csv"))
+    save_aggregator(result.aggregator, base.with_name(base.name + ".aggregator.csv"))
+    save_reducer_config(
+        cfg.as_dict(), base.with_name(base.name + ".reducer_config.json")
+    )
+    save_exact_mapping(result.mapping, base.with_name(base.name + ".exactmap.json"))
+    print(json.dumps(result.summary, indent=1), file=sys.stderr)
+    print(str(out_path))
+
+
+def _add_exact_recover_parser(p: argparse.ArgumentParser) -> None:
+    p.add_argument("reduced_dir", type=Path, help="output directory of the reduced run")
+    p.add_argument(
+        "--mapping", type=Path, required=True, help="the .exactmap.json file"
+    )
+    p.add_argument("-o", "--output-dir", type=Path, required=True)
+
+
+def _cmd_exact_recover(args: argparse.Namespace) -> None:
+    path = recover_exact_flows(
+        load_exact_mapping(args.mapping), args.reduced_dir, args.output_dir
+    )
+    print(str(path))
+
+
+# ---------------------------------------------------------------------------
+# hydro network hygiene
+# ---------------------------------------------------------------------------
+
+
+def _add_hydro_check_parser(p: argparse.ArgumentParser) -> None:
+    p.add_argument("input", type=Path, help="input gtopt JSON case")
+    p.add_argument(
+        "--skip",
+        action="append",
+        default=[],
+        choices=HYDRO_CHECKS,
+        help="skip this check (repeatable; default: all checks run)",
+    )
+    p.add_argument(
+        "--no-schedules",
+        action="store_true",
+        help="do not read file-backed schedules (fmin / fmax / fcost tables); "
+        "their values count as unset",
+    )
+    p.add_argument(
+        "--json", type=Path, default=None, help="write the full report as JSON"
+    )
+    p.add_argument(
+        "--fail-on",
+        choices=("never", "error", "warning"),
+        default="never",
+        help="exit 1 when a finding of this severity or worse exists (default: never)",
+    )
+    p.add_argument(
+        "--show",
+        choices=("warning", "info", "none"),
+        default="warning",
+        help="print the findings of this severity or worse (default: warning)",
+    )
+
+
+def _cmd_hydro_check(args: argparse.Namespace) -> None:
+    case = load_case(args.input)
+    graph = build_hydro_graph(
+        case.raw, args.input.parent, read_schedules=not args.no_schedules
+    )
+    report = run_hydro_checks(graph, skip=args.skip)
+    preview = reduce_hydro(
+        case.raw, HydroReduceConfig(pass_through=True, ror_series=True)
+    )
+    data = report.as_dict()
+    data["reduction_preview"] = preview.summary()
+    order = {"error": 0, "warning": 1, "info": 2, "none": -1}
+    for f in report.findings:
+        if order[f.severity] <= order[args.show]:
+            print(f"[{f.severity}] {f.check}/{f.kind}: {f.message}", file=sys.stderr)
+    summary = {
+        "severity": data["severity"],
+        "counts": {k: v for k, v in data["counts"].items() if v},
+        "reduction_preview": data["reduction_preview"],
+    }
+    print(json.dumps(summary, indent=1))
+    if args.json is not None:
+        args.json.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    sev = data["severity"]
+    if (args.fail_on == "error" and sev["error"]) or (
+        args.fail_on == "warning" and (sev["error"] or sev["warning"])
+    ):
+        sys.exit(1)
+
+
+def _add_hydro_reduce_parser(p: argparse.ArgumentParser) -> None:
+    p.add_argument("input", type=Path, help="input gtopt JSON case")
+    p.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="reduced case JSON (default: <input>.hydro.json)",
+    )
+    p.add_argument(
+        "--mapping",
+        type=Path,
+        default=None,
+        help="hydro mapping JSON (default: <output>.hydromap.json)",
+    )
+    p.add_argument(
+        "--pass-through",
+        action="store_true",
+        help="EXACT: fold pass-through junctions (one inlet, one plain outlet, "
+        "or a lone drain) into the adjacent waterway / turbine",
+    )
+    p.add_argument(
+        "--ror-series",
+        action="store_true",
+        help="EXACT: collapse run-of-river series turbine -> junction -> "
+        "turbine (see --ror-mode)",
+    )
+    p.add_argument(
+        "--ror-mode",
+        choices=ROR_MODES,
+        default="coupled",
+        help="coupled = keep the downstream generator, tied by a user "
+        "constraint g2 = r g1 (exact on any network); merged = one turbine "
+        "with the cumulative production factor and one generator (exact "
+        "only on one bus; pairs on different buses are skipped) "
+        "(default: coupled)",
+    )
+    p.add_argument(
+        "--fix-direction",
+        action="store_true",
+        help="MODEL CHANGE (reported): clip a negative fmin of physically "
+        "one-way waterways at 0",
+    )
+    p.add_argument(
+        "--cut-arc",
+        action="append",
+        default=[],
+        metavar="WATERWAY",
+        help="MODEL CHANGE (reported): remove this waterway, e.g. to break a "
+        "cycle (repeatable)",
+    )
+    p.add_argument(
+        "--protect-junction",
+        action="append",
+        default=[],
+        metavar="NAME_OR_UID",
+        help="never remove this junction (repeatable)",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the counts (and write the mapping) without writing the case",
+    )
+
+
+def _cmd_hydro_reduce(args: argparse.Namespace) -> None:
+    if not (args.pass_through or args.ror_series or args.fix_direction or args.cut_arc):
+        raise ValueError(
+            "hydro-reduce: nothing to do; choose --pass-through, --ror-series, "
+            "--fix-direction and/or --cut-arc"
+        )
+    case = load_case(args.input)
+    cfg = HydroReduceConfig(
+        pass_through=args.pass_through,
+        ror_series=args.ror_series,
+        ror_mode=args.ror_mode,
+        fix_direction=args.fix_direction,
+        cut_arcs=tuple(args.cut_arc),
+        protect=frozenset(str(j) for j in args.protect_junction),
+    )
+    result = reduce_hydro(case.raw, cfg)
+    out_path: Path = args.output or args.input.with_suffix(".hydro.json")
+    map_path: Path = args.mapping or out_path.with_suffix(".hydromap.json")
+    save_hydro_mapping(result.mapping(), map_path)
+    for line in describe_hydro(result.actions):
+        logging.info("%s", line)
+    for change in result.model_changes:
+        logging.warning("MODEL CHANGE %s", json.dumps(change))
+    print(json.dumps(result.summary(), indent=1), file=sys.stderr)
+    if not args.dry_run:
+        case.raw = result.planning
+        save_case(case, out_path)
+        print(str(out_path))
+    print(str(map_path))
+
+
+def _add_hydro_recover_parser(p: argparse.ArgumentParser) -> None:
+    p.add_argument("reduced_dir", type=Path, help="output directory of the reduced run")
+    p.add_argument("--mapping", type=Path, required=True, help="hydro mapping JSON")
+    p.add_argument("-o", "--output-dir", type=Path, required=True)
+
+
+def _cmd_hydro_recover(args: argparse.Namespace) -> None:
+    rec = recover_hydro(load_hydro_mapping(args.mapping), args.reduced_dir)
+    path = save_hydro_recovery(rec, args.output_dir)
+    print(json.dumps(rec.certificate, indent=1), file=sys.stderr)
+    print(str(path))
 
 
 if __name__ == "__main__":

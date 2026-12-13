@@ -9,6 +9,7 @@
 
 #include <gtopt/ammonia_node_lp.hpp>
 #include <gtopt/carrier_node_lp.hpp>
+#include <gtopt/commodity_node_lp.hpp>
 #include <gtopt/hydrogen_node_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/output_context.hpp>
@@ -65,5 +66,6 @@ bool CarrierNodeLP<Node>::add_to_output(OutputContext& out) const
 template class CarrierNodeLP<ThermalNode>;
 template class CarrierNodeLP<HydrogenNode>;
 template class CarrierNodeLP<AmmoniaNode>;
+template class CarrierNodeLP<CommodityNode>;
 
 }  // namespace gtopt

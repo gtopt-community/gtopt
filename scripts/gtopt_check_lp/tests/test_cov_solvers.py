@@ -167,6 +167,17 @@ class TestHighsPython:
         assert "• row5" in out
         assert "IIS sub-model" not in out
 
+    def test_iis_without_write_iis_model(
+        self, lp: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # a highspy without writeIisModel still reports the IIS members
+        cls = _install_highspy(monkeypatch, iis=SimpleNamespace(row_index_=[7]))
+        monkeypatch.setattr(cls, "writeIisModel", None)
+        ok, out = sv.run_local_highs_python(lp)
+        assert ok
+        assert "• row7" in out
+        assert "IIS sub-model" not in out
+
     def test_iis_cols_only(self, lp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_highspy(monkeypatch, iis=SimpleNamespace(col_index_=[4]))
         _ok, out = sv.run_local_highs_python(lp)

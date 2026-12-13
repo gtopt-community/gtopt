@@ -24,7 +24,7 @@ from gtopt_sced.snapshot import Snapshot
 
 CASE_DIR = Path(__file__).resolve().parents[3] / "cases" / "sced_3b_solar"
 CASE = CASE_DIR / "sced_3b_solar.json"
-SNAPSHOTS = CASE_DIR / "snapshots_1min.csv"
+SNAPSHOTS = CASE_DIR / "snapshots_1min.csv.zst"
 UNITS = CASE_DIR / "agc_units.csv"
 START, SPAN = 390, 30  # 06:30 .. 07:00, the solar ramp + replayed load
 RAMP_MW_MIN = {"coal": 1.5, "ccgt": 4.0, "peaker": 8.0}  # case commitments / 60

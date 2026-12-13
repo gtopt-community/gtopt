@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.json_input import load_json
+
 from .canonical import CutTable, parse_state_header
 
 DEFAULT_TOL = 1e-6
@@ -82,7 +84,7 @@ def validate_cuts(
     extra_args: list[str] | None = None,
 ) -> ValidationResult:
     """Solve the tail case at sampled states and check every cut."""
-    case = json.loads(tail_case.read_text(encoding="utf-8"))
+    case = load_json(tail_case)
     rsv = _reservoirs(case)
     cols: list[tuple[int, str]] = []
     for i, h in enumerate(table.states):

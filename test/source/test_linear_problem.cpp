@@ -1,4 +1,10 @@
 
+#include <numeric>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include <doctest/doctest.h>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
@@ -1010,6 +1016,39 @@ TEST_CASE("flatten per-row-type coefficient stats")  // NOLINT
   CHECK(flat.row_type_stats[0].count == 3);
 }
 
+TEST_CASE("compute_row_type_stats orders equal-ratio types by name")
+{
+  // Every row type below has the same coefficient ratio (1), so only the
+  // tie-break decides their order.  The per-type accumulator is a hash
+  // map: the order must come from an explicit sort (by type name), never
+  // from the hash iteration order.
+  const std::vector<std::string> rownm = {
+      "r_zeta_1",
+      "r_alpha_1",
+      "r_mid_1",
+      "r_beta_1",
+      "r_omega_1",
+      "r_alpha_2",
+  };
+  const std::vector<double> matval(rownm.size(), 1.0);
+  std::vector<FlatLinearProblem::index_t> matind(rownm.size());
+  std::ranges::iota(matind, FlatLinearProblem::index_t {0});
+
+  const auto stats =
+      compute_row_type_stats(matval, matind, rownm, rownm.size());
+  REQUIRE(stats.size() == 5);
+  std::vector<std::string> got;
+  std::string joined;
+  for (const auto& e : stats) {
+    got.push_back(e.type);
+    joined += e.type + " ";
+  }
+  CAPTURE(joined);
+  CHECK(std::ranges::is_sorted(got));
+  CHECK(got.front() == "alpha");
+  CHECK(stats.front().count == 2);
+}
+
 TEST_CASE("flatten per-row-type stats empty without row names")  // NOLINT
 {
   using namespace gtopt;
@@ -1503,6 +1542,62 @@ TEST_CASE("LinearProblem - duplicate row metadata throws at add_row")
   CHECK_THROWS_AS(std::ignore = lp.add_row(std::move(dup)), std::runtime_error);
 }
 
+TEST_CASE("LinearProblem - duplicate-label check off: same indices, no throw")
+{
+  // The throw-away re-flatten (`skip_matrix_build`) turns the check off;
+  // it must not change the columns, rows or indices produced.
+  const auto ctx =
+      make_stage_context(make_uid<Scenario>(0), make_uid<Stage>(0));
+  const auto build = [&](bool check)
+  {
+    LinearProblem lp;
+    lp.set_check_duplicate_labels(check);
+    CHECK(lp.check_duplicate_labels() == check);
+    const auto c0 = lp.add_col(SparseCol {
+        .uppb = 10.0,
+        .class_name = "X",
+        .variable_name = "v",
+        .variable_uid = Uid {1},
+        .context = ctx,
+    });
+    const auto c1 = lp.add_col(SparseCol {
+        .uppb = 20.0,
+        .class_name = "X",
+        .variable_name = "v",
+        .variable_uid = Uid {2},
+        .context = ctx,
+    });
+    SparseRow row;
+    row[c0] = 1.0;
+    row[c1] = 2.0;
+    row.uppb = 5.0;
+    row.class_name = "R";
+    row.constraint_name = "bal";
+    row.variable_uid = Uid {1};
+    row.context = ctx;
+    const auto r0 = lp.add_row(std::move(row));
+    CHECK(c0 == ColIndex {0});
+    CHECK(c1 == ColIndex {1});
+    CHECK(r0 == RowIndex {0});
+    CHECK(lp.get_numcols() == 2);
+    CHECK(lp.get_numrows() == 1);
+    return lp;
+  };
+  (void)build(/*check=*/true);
+  auto lp = build(/*check=*/false);
+
+  // With the check off a repeated label is accepted (the caller
+  // guarantees it was checked on the first build of the same cell).
+  const auto dup = lp.add_col(SparseCol {
+      .uppb = 1.0,
+      .class_name = "X",
+      .variable_name = "v",
+      .variable_uid = Uid {1},
+      .context = ctx,
+  });
+  CHECK(dup == ColIndex {2});
+}
+
 TEST_CASE("LinearProblem - empty metadata rows/cols skip uniqueness check")
 {
   // Structural cells with no identity must all succeed — the dup
@@ -1616,5 +1711,44 @@ TEST_CASE("scan_bound_envelope flags free and large-but-finite bounds")
         scan_bound_envelope(collb, colub, rowlb, rowub, inf, big);
     CHECK_FALSE(report.any());
     CHECK(report.first_free_col == BoundEnvelopeReport::npos);
+  }
+}
+
+TEST_CASE(
+    "LinearProblem - eps filter tests the scaled coefficient in both "
+    "CSC passes")  // NOLINT
+{
+  // Pass 1 (count) used to test the raw physical coefficient and Pass 2
+  // (fill) the scaled LP one: with eps > 0 and a non-unit scale an entry
+  // was counted but not written (or written past its column), leaving
+  // stale / unsorted entries in matind.  Column 0 has scale 1e-6: raw 1.0
+  // passes eps = 1e-3, scaled 1e-6 must be dropped.  Column 1 has scale
+  // 1e6: raw 1e-5 fails eps, scaled 10 must be kept.
+  LinearProblem lp;
+  const auto c0 = lp.add_col(SparseCol {.uppb = 1.0, .scale = 1e-6});
+  const auto c1 = lp.add_col(SparseCol {.uppb = 1.0, .scale = 1e6});
+  const auto c2 = lp.add_col(SparseCol {.uppb = 1.0});
+  for (int r = 0; r < 3; ++r) {
+    SparseRow row;
+    row[c0] = 1.0;
+    row[c1] = 1e-5;
+    row[c2] = 2.0;
+    row.less_equal(10.0);
+    std::ignore = lp.add_row(std::move(row));
+  }
+  LpMatrixOptions opts;
+  opts.eps = 1e-3;
+  opts.equilibration_method = LpEquilibrationMethod::none;
+  const auto flat = lp.flatten(opts);
+  REQUIRE(flat.matbeg.size() == 4);
+  CHECK(flat.matbeg[0] == 0);
+  CHECK(flat.matbeg[1] == 0);  // column 0: every entry dropped
+  CHECK(flat.matbeg[2] == 3);  // column 1: every entry kept
+  CHECK(flat.matbeg[3] == 6);
+  REQUIRE(flat.matind.size() == 6);
+  CHECK(flat.matind == std::vector<int> {0, 1, 2, 0, 1, 2});
+  for (int k = 0; k < 3; ++k) {
+    CHECK(flat.matval[k] == doctest::Approx(10.0));
+    CHECK(flat.matval[k + 3] == doctest::Approx(2.0));
   }
 }

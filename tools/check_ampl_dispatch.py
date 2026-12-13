@@ -104,6 +104,16 @@ _RE_PARAM_TABLE = re.compile(
     re.DOTALL,
 )
 _RE_PARAM_TABLE_ATTR = re.compile(r"\{\s*\"([^\"]+)\"\s*,")
+# Shared per-family tables:
+#   template<typename LP> void register_carrier_storage_params(SimulationLP& sim)
+#   { register_params<LP>(sim, {{"emin", ...}, ...}); }
+# called as `register_carrier_storage_params<ThermalStorageLP>(sim);`.
+_RE_PARAM_HELPER = re.compile(
+    r"template\s*<\s*typename\s+LP\s*>\s*void\s+(\w+)\s*\(\s*SimulationLP&\s*sim\s*\)"
+    r"\s*\{\s*register_params<LP>\((.*?)\);",
+    re.DOTALL,
+)
+_RE_PARAM_HELPER_CALL = re.compile(r"\b(\w+)<\s*(\w+?)LP\s*>\(\s*sim\s*\);")
 _RE_REGISTER_ITER_CLASS = re.compile(
     r"register_ampl_iter\(\s*(\w+)::class_name\.snake_case\(\)"
 )
@@ -175,6 +185,14 @@ def parse_cpp_registry(
     for pascal, body in _RE_PARAM_TABLE.findall(text):
         snake = pascal_to_snake(pascal)
         params_by_class[snake].update(_RE_PARAM_TABLE_ATTR.findall(body))
+
+    helpers = {
+        name: set(_RE_PARAM_TABLE_ATTR.findall(body))
+        for name, body in _RE_PARAM_HELPER.findall(text)
+    }
+    for name, pascal in _RE_PARAM_HELPER_CALL.findall(text):
+        if name in helpers:
+            params_by_class[pascal_to_snake(pascal)].update(helpers[name])
 
     iter_classes: set[str] = set()
     info_findings: list[Finding] = []

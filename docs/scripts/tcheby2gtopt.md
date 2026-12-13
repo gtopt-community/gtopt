@@ -1,5 +1,9 @@
 # tcheby2gtopt — Chebyshev scheduling test systems → GTOpt (block and point stages)
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 Converts the small validation systems of a Chebyshev short-term
 hydrothermal scheduling research code (SQLite *system* and *simulation*
 databases) into GTOpt plannings, each in **two time representations**:
@@ -81,6 +85,7 @@ python -m tcheby2gtopt convert SYSTEM_DB --name NAME --out-dir DIR [options]
 | `--start-hour H` | `0` | hours from the time zero where the case window starts |
 | `--point-values {wcell,interp}` | `wcell` | node values of hourly series on point stages, see below |
 | `--drop-hydro-pmin` | off | drop `pmin` of hydro generators (water-short horizons) |
+| `--spill-om-cost USD_PER_HM3` | `0.1` | `model_options.spill_om_cost`, the reservoir-gate spill O&M tie-break; `0` writes `0` (off). The `library` cases are written with `0.1`; the hand-built `mini` cases keep gtopt's default. See [usage](../usage.md#reservoir-spill-om-cost) |
 | `--pmin {hard,drop}` | `hard` | keep generator `pmin` as a floor, or drop it |
 | `--line-losses` | off | emit line `resistance`, so GTOpt models losses (off by default so objectives stay hand-checkable) |
 | `--point-storage-integration RULE` | `cc` | `battery_storage_integration` and `reservoir_storage_integration` written for point stages: `cc` (Clenshaw–Curtis, the sparsest), `lg4_pos`, `trapezoid`, or any other rule GTOpt accepts; `none` writes nothing (GTOpt's per-type defaults) |

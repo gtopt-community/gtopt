@@ -14,6 +14,7 @@
  *  | lp_matrix_options.share_label_meta          | true    | false: copy   |
  *  | lp_matrix_options.drop_element_collections  | true    | false: keep   |
  *  | sddp_options.release_after_alpha            | true    | false: live   |
+ *  | sddp_options.share_cell_scales              | true    | false: copy   |
  *  | sddp_options.free_solver_scratch            | true    | false: keep   |
  *  | sddp_options.release_backends               | true    | false: live   |
  *
@@ -128,35 +129,41 @@ TEST_CASE("memory options - JSON parsing and defaults")  // NOLINT
   {
     const auto unset = daw::json::from_json<SddpOptions>("{}");
     CHECK_FALSE(unset.release_after_alpha.has_value());
+    CHECK_FALSE(unset.share_cell_scales.has_value());
     CHECK_FALSE(unset.free_solver_scratch.has_value());
     CHECK_FALSE(unset.release_backends.has_value());
 
     const auto set = daw::json::from_json<SddpOptions>(
         R"({"release_after_alpha": false, "free_solver_scratch": false,
-            "release_backends": true})");
+            "release_backends": true, "share_cell_scales": false})");
     CHECK_FALSE(set.release_after_alpha.value_or(true));
+    CHECK_FALSE(set.share_cell_scales.value_or(true));
     CHECK_FALSE(set.free_solver_scratch.value_or(true));
     CHECK(set.release_backends.value_or(false));
 
     const auto rt = daw::json::from_json<SddpOptions>(daw::json::to_json(set));
     CHECK(rt.release_after_alpha == set.release_after_alpha);
+    CHECK(rt.share_cell_scales == set.share_cell_scales);
     CHECK(rt.free_solver_scratch == set.free_solver_scratch);
     CHECK(rt.release_backends == set.release_backends);
 
     SddpOptions merged;
     merged.merge(SddpOptions {set});
     CHECK(merged.release_after_alpha == set.release_after_alpha);
+    CHECK(merged.share_cell_scales == set.share_cell_scales);
     CHECK(merged.free_solver_scratch == set.free_solver_scratch);
     CHECK(merged.release_backends == set.release_backends);
 
     const auto defaults = options_with({});
     CHECK(defaults.sddp_release_after_alpha());
+    CHECK(defaults.sddp_share_cell_scales());
     CHECK(defaults.sddp_free_solver_scratch());
     CHECK(defaults.sddp_release_backends());
 
     // The SDDPOptions struct defaults match the resolved defaults.
     const SDDPOptions sddp_defaults;
     CHECK(sddp_defaults.release_after_alpha);
+    CHECK(sddp_defaults.share_cell_scales);
     CHECK(sddp_defaults.free_solver_scratch);
     CHECK(sddp_defaults.release_backends);
   }

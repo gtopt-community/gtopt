@@ -1,0 +1,4 @@
+SecNum,SecAnoIni,SecAnoFin,SecTip,SecISim,SecNEta,1,2,3,4,5,6,7,8,9,10,11,12
+1,1,*,SimEta,*,12,MesAbr,MesMay,MesJun,MesJul,MesAgo,MesSep,MesOct,MesNov,MesDic,MesEne,MesFeb,MesMar
+2,1,1,SimSec,1,12,1,1,1,1,1,1,1,1,1,1,1,1
+3,1,1,SimSec,2,12,2,2,2,2,2,2,2,2,2,2,2,2

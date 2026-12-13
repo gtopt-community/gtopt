@@ -253,7 +253,8 @@ compare_csv_one() {
 }
 
 # Compare an expected golden against either the legacy un-suffixed actual
-# path or every ``*_s<N>_p<M>.csv`` per-(scene, phase) shard that gtopt
+# path or every ``*_s<N>.csv`` (per_scene, the default) or
+# ``*_s<N>_p<M>.csv`` (per_phase) shard that gtopt
 # now emits (see commit fc005441). In the single-(scene, phase) cases
 # used by the e2e tests the shard content is identical to the legacy file.
 compare_csv() {
@@ -269,7 +270,7 @@ compare_csv() {
   local actual_dir actual_stem glob
   actual_dir="$(dirname "$actual")"
   actual_stem="$(basename "$actual" .csv)"
-  glob="$actual_dir/${actual_stem}_s*_p*.csv"
+  glob="$actual_dir/${actual_stem}_s[0-9]*.csv"
 
   # shellcheck disable=SC2207
   local variants=()
@@ -278,7 +279,7 @@ compare_csv() {
   fi
 
   if [ "${#variants[@]}" -eq 0 ]; then
-    fail "Missing output file: $rel_path (no $actual_stem or ${actual_stem}_s*_p*.csv shards)"
+    fail "Missing output file: $rel_path (no $actual_stem or ${actual_stem}_s<N>[_p<M>].csv shards)"
     return
   fi
 

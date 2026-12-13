@@ -55,6 +55,11 @@ Date = tuple[int, int, int]  # (year, month, day)
 # ─────────────────────────────── basic helpers ──────────────────────────────
 
 
+def _csv_fields(line: str) -> list[str]:
+    """The stripped fields of one comma-separated line (``csv`` module)."""
+    return [c.strip() for c in next(csv.reader([line]), [])]
+
+
 def read_lines(path: str | Path) -> list[str]:
     """Read a (possibly compressed) Latin-1 ``.dat`` as rstripped lines."""
     text = read_text(Path(path), encoding="latin-1", errors="replace")
@@ -175,7 +180,17 @@ class SddpControl:
     deficit_cost: float = 1000.0
     deficit_segments: list[tuple[float, float]] = field(default_factory=list)
     spill_penalty: float = 0.0  # k$/hm³ (``vert``)
+    # ``NUMERO DE ANOS ADICIONAL``: buffer years PSR appends to the horizon
+    # so the end of the study does not see stored water as worthless.
+    additional_years: int = 0
     selected_series: list[int] = field(default_factory=list)
+    # ``AVRS`` (Forward file block): risk-aversion curve (CAR, ``cari*.dat``)
+    # represented when != 0.
+    risk_aversion: int = 0
+    # ``USA CRON. MANTENIMIENTO``: 1 = derate by the maintenance schedule
+    # (``pm*`` files) times (1 - ICP) in the years it covers, (1 - IH)
+    # elsewhere; 0 = always (1 - IH) (User Manual §5.1.3 k-l, §7.1.1 d-e).
+    use_maintenance_schedule: bool = True
 
 
 def parse_sddp_control(path: str | Path) -> SddpControl:
@@ -206,9 +221,13 @@ def parse_sddp_control(path: str | Path) -> SddpControl:
     set_int("num_stages", "NUMERO DE ETAPAS")
     set_int("num_blocks", "NUMERO DE BLOQUES DEMANDA")
     set_int("num_series", "NUMERO DE SERIES")
+    set_int("additional_years", "NUMERO DE ANOS ADICIONAL", "NUMERO DE A~NOS ADICIONAL")
     set_int("inflow_type", "CAUDALES")
     set_int("hydro_initial_month", "MES  COND. INIC. HIDRO", "MES COND. INIC. HIDRO")
     set_int("hydro_initial_year", "ANO COND. INIC. HIDRO", "A~NO COND. INIC. HIDRO")
+    set_int("risk_aversion", "AVRS")
+    cron = kv("USA CRON. MANTENIMIENTO", "USA CRONOGRAMA")
+    ctl.use_maintenance_schedule = cron is None or cron > 0
     net = kv("REPRESENTACION DE LA RED")
     ctl.use_network = bool(net and net > 0)
     loss = kv("PERDAS TRANSMISION", "PERDIDAS TRANSMISION")
@@ -235,7 +254,11 @@ def parse_sddp_control(path: str | Path) -> SddpControl:
                         if pct is not None and cost is not None and pct > 0
                     ]
                     if segs:
-                        ctl.deficit_cost = segs[0][1]
+                        # VOLL = the cheapest deficit segment (owner
+                        # decision 2026-12-09: the minimum, whatever the
+                        # segment order); the full curve stays in
+                        # ``deficit_segments``.
+                        ctl.deficit_cost = min(cost for _pct, cost in segs)
                         ctl.deficit_segments = segs
                     break
         if "SERIES A SIMULAR" in up and "---" in ln:
@@ -352,7 +375,7 @@ def parse_csv_dat(path: str | Path) -> list[dict[str, str]]:
     hdr_i = next((i for i, ln in enumerate(lines) if ln.startswith("!")), None)
     if hdr_i is None:
         return []
-    names = [h.strip() for h in lines[hdr_i].lstrip("!").split(",")]
+    names = _csv_fields(lines[hdr_i].lstrip("!"))
     out: list[dict[str, str]] = []
     for row in csv.reader(io.StringIO("\n".join(lines[hdr_i + 1 :]))):
         if not row or not "".join(row).strip():
@@ -386,9 +409,13 @@ class MonthlyTable:
     values: dict[tuple[int, int], list[float | None]] = field(default_factory=dict)
 
     def get(self, year: int, month: int, block: int = 0) -> float | None:
-        """Value for (year, month[1-12], block); ``None`` when absent/blank."""
+        """Value for (year, period, block); ``None`` when absent/blank.
+
+        ``period`` is the month (1-12), or the week (1-52) of a weekly
+        study.
+        """
         row = self.values.get((year, block))
-        if row is None:
+        if row is None or not 1 <= month <= len(row):
             return None
         return row[month - 1]
 
@@ -434,8 +461,10 @@ def _parse_table_header(line: str) -> MonthlyTable:
         ]
         penalty = dotted[0] if dotted else (pen_vals[0] if pen_vals else None)
         body = body[: m_pen.start()]
-    # Drop the leading label ("Planta:", "Load  :", "Res ger").
-    body = re.sub(r"^(Planta|Load|Fuel|Res\s+ger)\s*:?\s*", "", body.strip())
+    # Drop the leading label ("Planta:", "Load  :", "Res ger", "Sistem:").
+    body = re.sub(
+        r"^(Planta|Load|Fuel|Res\s+ger|Sistema?|System)\s*:?\s*", "", body.strip()
+    )
     code = 0
     name = ""
     toks = body.split()
@@ -518,7 +547,8 @@ def parse_monthly_file(path: str | Path) -> MonthlyFile:
         first = 2 if has_blk else 1
         blk = to_int(ln[spans[0].end : spans[1].end]) if has_blk else 0
         vals: list[float | None] = []
-        for sp in spans[first : first + 12]:
+        # 12 monthly columns, or 52 weekly ones (``dese``/``combse`` …).
+        for sp in spans[first:]:
             vals.append(to_float(ln[sp.num_start : sp.end]))
         while len(vals) < 12:
             vals.append(None)
@@ -567,6 +597,27 @@ def parse_load_classes(path: str | Path) -> dict[int, str]:
             assert code is not None  # noqa: S101 - invariant / type narrowing
             out[code] = toks[1]
     return out
+
+
+def parse_demand_durations(path: str | Path) -> list[float]:
+    """Block durations [% of the stage] from a ``deme`` header, if present.
+
+    Legacy SDDP demand files carry the fixed block durations above the
+    load tables::
+
+        BLOCK        1     2     3     4     5
+        DURAT(%)  2.42 29.17  37.5    25  5.91
+
+    Returns ``[]`` when the file has no ``DURAT`` line.
+    """
+    for ln in read_lines(path):
+        if ln.lstrip().upper().startswith("DURAT"):
+            toks = ln.split()[1:]
+            vals = [to_float(t) for t in toks]
+            return [v for v in vals if v is not None]
+        if ln.lstrip().startswith("****"):
+            break
+    return []
 
 
 def parse_fixed_durations(path: str | Path) -> list[float]:
@@ -630,12 +681,12 @@ def parse_block_profiles(
     hdr_i = next((i for i, ln in enumerate(lines) if ln.startswith("!")), None)
     if hdr_i is None:
         return [], {}
-    names = [h.strip() for h in lines[hdr_i].lstrip("!").split(",")][4:]
+    names = _csv_fields(lines[hdr_i].lstrip("!"))[4:]
     out: dict[tuple[int, int, int, int], list[float]] = {}
     for ln in lines[hdr_i + 1 :]:
         if not ln or ln.startswith(("!", "$")):
             continue
-        head = ln.split(",", 4)
+        head = _csv_fields(ln)
         if len(head) < 5:
             continue
         try:
@@ -644,7 +695,7 @@ def parse_block_profiles(
             continue
         if years is not None and yr not in years:
             continue
-        vals = [to_float(x) or 0.0 for x in head[4].split(",")]
+        vals = [to_float(x) or 0.0 for x in head[4:]]
         out[(scn, yr, mo, blk)] = vals
     return names, out
 
@@ -751,6 +802,26 @@ def parse_dbus(path: str | Path) -> tuple[dict[int, str], dict[tuple[int, int], 
         if tg is not None and plnt is not None:
             gens[(tg, plnt)] = num
     return buses, gens
+
+
+def parse_dbus_areas(path: str | Path) -> dict[int, int]:
+    """``{bus: area}`` from the ``Gener.Area`` column of a fixed-width
+    ``dbus.dat`` (empty for the SDDP >= 17 CSV layout)."""
+    lines = read_lines(path)
+    if not lines or any(ln.startswith("!Code,") for ln in lines[:3]):
+        return {}
+    spans = header_spans(lines[0])
+    key = next((sp.label for sp in spans if "area" in sp.label.lower()), None)
+    out: dict[int, int] = {}
+    if key is None:
+        return out
+    for ln in lines[1:]:
+        rec = fw_record(ln, spans)
+        num = to_int(rec.get("NUM"))
+        area = to_int(rec.get(key))
+        if num is not None and area is not None:
+            out.setdefault(num, area)
+    return out
 
 
 PLANT_TYPE_CODE = {"H": 1, "T": 2, "R": 3, "B": 4}
@@ -987,6 +1058,79 @@ def _circuits_from_csv(path: str | Path) -> list[tuple[Date, SddpCircuit]]:
                 ),
             )
         )
+    return out
+
+
+@dataclass
+class SddpSumCircuit:
+    """A ``csumcirc`` sum-of-circuit-flows limit (transmission cut).
+
+    ``LB <= sum(coef * flow(circuit)) <= UB`` with the circuits named by
+    their 12-character ``dcirc`` name.
+    """
+
+    code: int
+    name: str
+    lb: float
+    ub: float
+    terms: list[tuple[float, str]] = field(default_factory=list)
+
+
+def parse_sum_circuits(path: str | Path) -> list[SddpSumCircuit]:
+    """Parse ``csumcirc.dat`` (fixed width).
+
+    Columns: ``Res`` [0:5], name [6:18], ``LB`` [19:29], ``UB`` [30:40],
+    then repeated 20-character groups ``..coef`` [41:47] + circuit name
+    [48:60], [61:67] + [68:80], …
+    """
+    out: list[SddpSumCircuit] = []
+    for ln in read_lines(path):
+        if not ln.strip() or ln.lstrip().startswith(("!", "$")):
+            continue
+        code = to_int(ln[0:5])
+        if code is None:
+            continue
+        lb = to_float(ln[19:29])
+        ub = to_float(ln[30:40])
+        rec = SddpSumCircuit(
+            code=code,
+            name=ln[6:18].strip(),
+            lb=lb if lb is not None else -9999.0,
+            ub=ub if ub is not None else 9999.0,
+        )
+        pos = 41
+        while pos + 6 <= len(ln):
+            coef = to_float(ln[pos : pos + 6])
+            cname = ln[pos + 7 : pos + 19].strip()
+            if coef is not None and cname:
+                rec.terms.append((coef, cname))
+            pos += 20
+        out.append(rec)
+    return out
+
+
+def parse_sum_circuit_mods(
+    path: str | Path,
+) -> list[tuple[Date, int, str, float]]:
+    """Parse ``msumcirc*.dat`` → ``[(date, code, 'LB'|'UB', value)]``.
+
+    Layout ``D/MM/YYYY .Num ....Name.... KeyWord Blck .....Value``; the
+    block column is ``*`` (all blocks) in every known case and is ignored.
+    """
+    out: list[tuple[Date, int, str, float]] = []
+    for ln in read_lines(path):
+        if not ln.strip() or ln.lstrip().startswith(("!", "$")):
+            continue
+        date = parse_date(ln[:10])
+        toks = ln[10:].split()
+        if date is None or len(toks) < 3:
+            continue
+        code = to_int(toks[0])
+        key = next((t.upper() for t in toks if t.upper() in ("LB", "UB")), None)
+        val = to_float(toks[-1])
+        if code is None or key is None or val is None:
+            continue
+        out.append((date, code, key, val))
     return out
 
 

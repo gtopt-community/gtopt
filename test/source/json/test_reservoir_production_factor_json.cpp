@@ -59,7 +59,7 @@ TEST_CASE("ReservoirProductionFactor daw json test 1")
   REQUIRE(re.name == "eff_colbun");
   REQUIRE(std::get<Uid>(re.turbine) == Uid {10});
   REQUIRE(std::get<Uid>(re.reservoir) == Uid {20});
-  REQUIRE(re.mean_production_factor == doctest::Approx(1.53));
+  REQUIRE(re.mean_production_factor.value_or(-1.0) == doctest::Approx(1.53));
   REQUIRE(re.segments.size() == 1);
   REQUIRE(re.segments[0].volume == doctest::Approx(0.0));
   REQUIRE(re.segments[0].slope == doctest::Approx(0.0002294));
@@ -85,7 +85,7 @@ TEST_CASE("ReservoirProductionFactor daw json test - multiple segments")
 
   REQUIRE(re.uid == 2);
   REQUIRE(re.name == "eff_eltoro");
-  REQUIRE(re.mean_production_factor == doctest::Approx(4.8));
+  REQUIRE(re.mean_production_factor.value_or(-1.0) == doctest::Approx(4.8));
   REQUIRE(re.segments.size() == 2);
   REQUIRE(re.segments[1].volume == doctest::Approx(500.0));
   REQUIRE(re.segments[1].constant == doctest::Approx(4.8));
@@ -106,7 +106,7 @@ TEST_CASE("ReservoirProductionFactor daw json test - empty segments")
       daw::json::from_json<ReservoirProductionFactor>(json_data);
 
   REQUIRE(re.uid == 3);
-  REQUIRE(re.mean_production_factor == doctest::Approx(2.0));
+  REQUIRE(re.mean_production_factor.value_or(-1.0) == doctest::Approx(2.0));
   REQUIRE(re.segments.empty());
 }
 
@@ -171,8 +171,43 @@ TEST_CASE("ReservoirProductionFactor to_json and from_json round-trip")
   CHECK(roundtrip.name == "eff_roundtrip");
   CHECK(std::get<Uid>(roundtrip.turbine) == Uid {101});
   CHECK(std::get<Uid>(roundtrip.reservoir) == Uid {201});
-  CHECK(roundtrip.mean_production_factor == doctest::Approx(1.75));
+  CHECK(roundtrip.mean_production_factor.value_or(-1.0)
+        == doctest::Approx(1.75));
   REQUIRE(roundtrip.segments.size() == 2);
   CHECK(roundtrip.segments[0].slope == doctest::Approx(0.0005));
   CHECK(roundtrip.segments[1].volume == doctest::Approx(800.0));
+}
+
+TEST_CASE(
+    "ReservoirProductionFactor JSON - unset mean_production_factor round-trip")
+{
+  constexpr std::string_view json_data = R"({
+    "uid": 3,
+    "name": "eff_nomean",
+    "turbine": 1,
+    "reservoir": 1,
+    "segments": [{"volume": 224.9, "slope": 0.0, "constant": 1.88}]
+  })";
+  const auto re = daw::json::from_json<ReservoirProductionFactor>(json_data);
+  // Absent key: unset, distinct from an explicit 1.0; consumers see 1.0.
+  CHECK_FALSE(re.mean_production_factor.has_value());
+  CHECK(re.mean_production_factor_or_default() == doctest::Approx(1.0));
+
+  const auto roundtrip =
+      daw::json::from_json<ReservoirProductionFactor>(daw::json::to_json(re));
+  CHECK_FALSE(roundtrip.mean_production_factor.has_value());
+  REQUIRE(roundtrip.segments.size() == 1);
+
+  const auto with_null = daw::json::from_json<ReservoirProductionFactor>(
+      R"({"uid": 4, "name": "n4", "turbine": 1, "reservoir": 1,
+          "mean_production_factor": null})");
+  CHECK_FALSE(with_null.mean_production_factor.has_value());
+
+  const auto explicit_one = daw::json::from_json<ReservoirProductionFactor>(
+      R"({"uid": 5, "name": "n5", "turbine": 1, "reservoir": 1,
+          "mean_production_factor": 1.0})");
+  CHECK(explicit_one.mean_production_factor.has_value());
+  const auto rt_one = daw::json::from_json<ReservoirProductionFactor>(
+      daw::json::to_json(explicit_one));
+  CHECK(rt_one.mean_production_factor.value_or(-1.0) == doctest::Approx(1.0));
 }

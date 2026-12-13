@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <format>
+#include <string>
+#include <utility>
 
 #include <gtopt/sddp_common.hpp>
 
@@ -42,46 +44,28 @@ void PhaseGridRecorder::record(IterationUid iteration_uid,
   }
 }
 
-std::string PhaseGridRecorder::to_json() const
+StatusPhaseGrid PhaseGridRecorder::to_status() const
 {
   const std::scoped_lock lock(m_mutex_);
-  std::string json;
-  json += R"(  "phase_grid": {)"
-          "\n";
-  json += R"(    "rows": [)"
-          "\n";
-  bool first = true;
+  StatusPhaseGrid grid;
+  grid.rows.reserve(m_rows_.size());
   for (const auto& [key, cells] : m_rows_) {
-    if (!first) {
-      json += ",\n";
-    }
-    first = false;
-    // Emit `cells` as a UID-keyed JSON object — one entry per recorded
-    // PhaseUid, no UID arithmetic anywhere.  The inner `std::map<
-    // PhaseUid, char>` already iterates in sorted-UID order, so the
-    // resulting JSON object preserves a stable column ordering for
-    // any downstream consumer that wants to render the row positionally.
-    // The TUI consumer (`scripts/run_gtopt/_tui.py::load_from_status`)
-    // is updated in lock-step to read this object form.  Treating the
-    // cells as a map (rather than a packed positional string) is what
-    // a `PhaseUid` is meant for: an opaque identifier you look up,
-    // never index-arithmetic into.
-    json += std::format(R"(      {{"i": {}, "s": {}, "cells": {{)",
-                        key.iteration_uid,
-                        key.scene_uid);
-    bool first_cell = true;
+    // `cells` is a UID-keyed object — one entry per recorded PhaseUid, no
+    // UID arithmetic anywhere.  The inner `std::map<PhaseUid, char>`
+    // iterates in sorted-UID order, so the object keeps a stable column
+    // ordering for any consumer that renders the row positionally (the
+    // TUI, `scripts/run_gtopt/_tui.py::load_from_status`).
+    StatusPhaseGridRow row {
+        .i = value_of(key.iteration_uid),
+        .s = value_of(key.scene_uid),
+    };
+    row.cells.reserve(cells.size());
     for (const auto& [uid, ch] : cells) {
-      if (!first_cell) {
-        json += ", ";
-      }
-      first_cell = false;
-      json += std::format(R"("{}": "{}")", value_of(uid), std::string(1, ch));
+      row.cells.emplace_back(std::to_string(value_of(uid)), std::string(1, ch));
     }
-    json += "}}";
+    grid.rows.push_back(std::move(row));
   }
-  json += "\n    ]\n";
-  json += "  }\n";
-  return json;
+  return grid;
 }
 
 bool PhaseGridRecorder::empty() const

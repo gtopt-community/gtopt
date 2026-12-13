@@ -257,7 +257,10 @@ Model build_model(const acpf::Network& net,
   for (std::size_t i = 0; i < un; ++i) {
     m.pd[i] = net.s_load[i].real() / sigma;
     m.qd[i] = net.s_load[i].imag() / sigma;
-    m.gs[i] = at_or(data.g_shunt, i, 0.0) / sigma;
+    // the OPF data's conductance, else the network's (one source each)
+    m.gs[i] = (data.g_shunt.empty() ? at_or(net.g_shunt, i, 0.0)
+                                    : at_or(data.g_shunt, i, 0.0))
+        / sigma;
     m.bs[i] = at_or(net.b_shunt, i, 0.0) / sigma;
     m.vmin[i] = at_or(data.vmin, i, opts.vmin);
     m.vmax[i] = std::max(at_or(data.vmax, i, opts.vmax), m.vmin[i]);
@@ -273,16 +276,24 @@ Model build_model(const acpf::Network& net,
     {
       continue;
     }
-    // per unit on the network base → scaled: z·σ, y/σ, b/σ
-    const Complex z {b.r * sigma, b.x * sigma};
-    const Complex ys = std::abs(z) > 0.0 ? 1.0 / z : Complex {0.0, 0.0};
-    const double bc = b.b / sigma;
-    const double tau = b.tap > 0.0 ? b.tap : 1.0;
-    const Complex t = std::polar(tau, b.shift);
-    const Complex yff = (ys + Complex {0.0, bc / 2.0}) / (tau * tau);
-    const Complex yft = -ys / std::conj(t);
-    const Complex ytf = -ys / t;
-    const Complex ytt = ys + Complex {0.0, bc / 2.0};
+    // per unit on the network base → scaled: z·σ, y/σ, b/σ; the π
+    // stamp shared with the power flow (a zero impedance stays an open
+    // series element here, floored to a near short in the power flow)
+    const auto bb = acpf::branch_blocks(
+        acpf::Branch {
+            .from = b.from,
+            .to = b.to,
+            .r = b.r * sigma,
+            .x = b.x * sigma,
+            .tap = b.tap,
+            .b = b.b / sigma,
+            .shift = b.shift,
+        },
+        acpf::ZeroImpedanceMode::open);
+    const Complex yff = bb.yff;
+    const Complex yft = bb.yft;
+    const Complex ytf = bb.ytf;
+    const Complex ytt = bb.ytt;
     Branch br {
         .f = b.from,
         .t = b.to,

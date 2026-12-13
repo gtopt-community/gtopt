@@ -175,7 +175,8 @@ template<typename T>
   const PlanningOptionsLP options {opts};
   const auto simulation = gsc_sim();
   SimulationLP simulation_lp(simulation, options);
-  const SystemLP system_lp(gsc_system(std::move(gcost)), simulation_lp);
+  const auto system = gsc_system(std::move(gcost));
+  const SystemLP system_lp(system, simulation_lp);
   const auto obj = system_lp.linear_interface().get_obj_coeff();
   return {obj.begin(), obj.end()};
 }
@@ -186,7 +187,8 @@ template<typename T>
   const PlanningOptionsLP options {opts};
   const auto simulation = gsc_sim();
   SimulationLP simulation_lp(simulation, options);
-  const SystemLP system_lp(gsc_system(std::move(gcost)), simulation_lp);
+  const auto system = gsc_system(std::move(gcost));
+  const SystemLP system_lp(system, simulation_lp);
   return gsc_effective_gcost(system_lp);
 }
 
@@ -368,8 +370,8 @@ TEST_CASE("Generator.gcost LP — objective coefficient per scenario")  // NOLIN
     const PlanningOptionsLP options {opts};
     const auto simulation = gsc_sim();
     SimulationLP simulation_lp(simulation, options);
-    const SystemLP system_lp(gsc_system(Vec3 {{{10.0, 20.0}}, {{30.0, 40.0}}}),
-                             simulation_lp);
+    const auto system = gsc_system(Vec3 {{{10.0, 20.0}}, {{30.0, 40.0}}});
+    const SystemLP system_lp(system, simulation_lp);
     const auto& g1 = system_lp.elements<GeneratorLP>().front();
     REQUIRE(g1.generator().uid == Uid {1});
     const auto& stage = system_lp.phase().stages().front();
@@ -497,8 +499,8 @@ TEST_CASE("Generator.gcost AMPL param — per scenario")  // NOLINT
   const PlanningOptionsLP options {gsc_opts()};
   const auto simulation = gsc_sim();
   SimulationLP simulation_lp(simulation, options);
-  const SystemLP system_lp(gsc_system(Vec3 {{{10.0, 20.0}}, {{30.0, 40.0}}}),
-                           simulation_lp);
+  const auto system = gsc_system(Vec3 {{{10.0, 20.0}}, {{30.0, 40.0}}});
+  const SystemLP system_lp(system, simulation_lp);
   const auto& sc = system_lp.system_context();
   const auto fn = sc.find_ampl_param("generator", "gcost");
   REQUIRE(fn != nullptr);

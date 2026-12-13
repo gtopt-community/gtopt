@@ -34,9 +34,9 @@ namespace uc_sum_pred_test
 namespace
 {
 
-[[nodiscard]] double solve_obj(std::string_view pred)
+[[nodiscard]] std::string case_json(std::string_view pred)
 {
-  const auto json = std::format(
+  return std::format(
       R"({{
     "options": {{"annual_discount_rate": 0.0, "output_format": "csv",
                 "model_options": {{"use_single_bus": false,
@@ -68,8 +68,12 @@ namespace
         "expression": "sum(generator(all : {}).generation) <= 0"}}]}}
   }})",
       pred);
+}
+
+[[nodiscard]] double solve_obj(std::string_view pred)
+{
   Planning base;
-  base.merge(parse_planning_json(json));
+  base.merge(parse_planning_json(case_json(pred)));
   PlanningLP plp(std::move(base));
   auto res = plp.resolve();
   REQUIRE(res.has_value());
@@ -118,6 +122,25 @@ TEST_CASE(
   // selected, so the cheapest one (g1) serves the load.
   CHECK(solve_obj("type = 5") == doctest::Approx(1000.0));
   CHECK(solve_obj("bus = 'b2'") == doctest::Approx(1000.0));
-  // Unknown attribute: no metadata entry, predicate fails.
-  CHECK(solve_obj("color = 'red'") == doctest::Approx(1000.0));
+}
+
+TEST_CASE("UserConstraint sum filter - an unknown key is an error")  // NOLINT
+{
+  using namespace uc_sum_pred_test;
+  // `color` is no generator filter key: a build error naming the key and
+  // the valid keys, never a silently empty sum.
+  std::string msg;
+  try {
+    Planning base;
+    base.merge(parse_planning_json(case_json("color = 'red'")));
+    PlanningLP plp(std::move(base));
+    const auto res = plp.resolve();
+    REQUIRE_FALSE(res.has_value());
+    msg = res.error().message;
+  } catch (const std::exception& e) {
+    msg = e.what();
+  }
+  INFO(msg);
+  CHECK(msg.contains("'color' is not a filter key of generator"));
+  CHECK(msg.contains("valid keys: bus, fuel, type"));
 }

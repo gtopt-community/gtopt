@@ -10,12 +10,15 @@
  * name / cuts path, including characters that need escaping, (b) ignore
  * keys written by a newer schema whatever their JSON type, and (c) turn
  * every malformed token into an InvalidInput error instead of a bogus
- * restart state.  Helpers are prefixed `cpp_` for unity builds.
+ * restart state.  The reader is daw_json_link after the strict RFC 8259
+ * check (`JsonStrictRoot::syntax`).  Helpers are prefixed `cpp_` for
+ * unity builds.
  */
 
-#include <cstdint>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <string>
 #include <string_view>
@@ -30,15 +33,12 @@ namespace
 
 struct CppTempDir
 {
-  std::filesystem::path path;
+  std::filesystem::path path {
+      std::filesystem::temp_directory_path() / "gtopt_cascade_progress_parser"
+          / std::to_string(std::random_device {}()),
+  };
 
-  CppTempDir()
-  {
-    namespace fs = std::filesystem;
-    path = fs::temp_directory_path() / "gtopt_cascade_progress_parser"
-        / std::to_string(static_cast<std::int64_t>(std::random_device {}()));
-    fs::create_directories(path);
-  }
+  CppTempDir() { std::filesystem::create_directories(path); }
 
   ~CppTempDir()
   {
@@ -106,8 +106,8 @@ TEST_CASE("CascadeProgress reader decodes hand-written escapes")  // NOLINT
     "levels": []
   })");
   REQUIRE(res.has_value());
-  // '/' unescaped, \u0041 -> 'A', non-ASCII code points become '?'.
-  CHECK(res->run_id == "a/bA?");
+  // '/' unescaped, \u0041 -> 'A', \u00e9 -> UTF-8 "\xc3\xa9".
+  CHECK(res->run_id == "a/bA\xc3\xa9");
 }
 
 TEST_CASE("CascadeProgress reader skips unknown keys of any type")  // NOLINT
@@ -215,6 +215,119 @@ TEST_CASE("CascadeProgress reader rejects malformed tokens")  // NOLINT
   {
     rejected("[]");
   }
+  SUBCASE("empty file")
+  {
+    rejected("");
+  }
+  SUBCASE("whitespace only")
+  {
+    rejected(" \n");
+  }
+  SUBCASE("UTF-8 byte order mark")
+  {
+    rejected("\xEF\xBB\xBF{ \"run_id\": \"r\" }");
+  }
+  SUBCASE("duplicate key")
+  {
+    rejected(R"({ "run_id": "a", "run_id": "b" })");
+  }
+  SUBCASE("duplicate key inside a level")
+  {
+    rejected(R"({ "levels": [ { "index": 1, "index": 2 } ] })");
+  }
+  SUBCASE("lone surrogate escape")
+  {
+    rejected(R"({ "run_id": "\ud800" })");
+  }
+}
+
+TEST_CASE("CascadeProgress reader rejects out-of-range integers")  // NOLINT
+{
+  // daw_json_link alone wraps these (4294967303 -> 7, 2147483648 ->
+  // INT_MIN, 2^64 -> 0, -1 -> SIZE_MAX through a cast): each must be
+  // InvalidInput, never a bogus resume state.
+  CppTempDir tmp;
+  const auto rejected = [&](std::string_view text)
+  {
+    const auto res = cpp_load_text(tmp, text);
+    CAPTURE(text);
+    REQUIRE_FALSE(res.has_value());
+    CHECK(res.error().code == ErrorCode::InvalidInput);
+    CHECK(res.error().message.find("CascadeProgress") != std::string::npos);
+  };
+
+  SUBCASE("negative index")
+  {
+    rejected(R"({ "levels": [ { "index": -1 } ] })");
+  }
+  SUBCASE("index above 2^64")
+  {
+    rejected(R"({ "levels": [ { "index": 18446744073709551616 } ] })");
+  }
+  SUBCASE("fractional index")
+  {
+    rejected(R"({ "levels": [ { "index": 1.5 } ] })");
+  }
+  SUBCASE("index with an exponent")
+  {
+    rejected(R"({ "levels": [ { "index": 1e2 } ] })");
+  }
+  SUBCASE("index as a string")
+  {
+    rejected(R"({ "levels": [ { "index": "1" } ] })");
+  }
+  SUBCASE("iters above the 32-bit range")
+  {
+    rejected(R"({ "levels": [ { "iters": 4294967303 } ] })");
+  }
+  SUBCASE("iters just above INT_MAX")
+  {
+    rejected(R"({ "levels": [ { "iters": 2147483648 } ] })");
+  }
+  SUBCASE("iters below INT_MIN")
+  {
+    rejected(R"({ "levels": [ { "iters": -2147483649 } ] })");
+  }
+  SUBCASE("global_iter_after just above INT_MAX")
+  {
+    rejected(R"({ "levels": [ { "global_iter_after": 2147483648 } ] })");
+  }
+  SUBCASE("fractional schema_version")
+  {
+    rejected(R"({ "schema_version": 1.5 })");
+  }
+  SUBCASE("schema_version just above INT_MAX")
+  {
+    rejected(R"({ "schema_version": 2147483648 })");
+  }
+  SUBCASE("converged is a number")
+  {
+    rejected(R"({ "levels": [ { "converged": 1 } ] })");
+  }
+}
+
+TEST_CASE("CascadeProgress reader accepts the integer limits")  // NOLINT
+{
+  CppTempDir tmp;
+  const auto res = cpp_load_text(tmp, R"({
+    "schema_version": 1,
+    "levels": [
+      { "index": 18446744073709551615, "iters": -2147483648,
+        "global_iter_after": 2147483647 },
+      { "index": 0, "iters": 2147483647, "global_iter_after": -1,
+        "name": null, "converged": null }
+    ]
+  })");
+  REQUIRE(res.has_value());
+  REQUIRE(res->levels.size() == 2);
+  CHECK(res->levels[0].index == std::numeric_limits<std::size_t>::max());
+  CHECK(res->levels[0].iters == std::numeric_limits<int>::min());
+  CHECK(res->levels[0].global_iter_after == std::numeric_limits<Index>::max());
+  CHECK(res->levels[1].index == 0);
+  CHECK(res->levels[1].iters == std::numeric_limits<int>::max());
+  CHECK(res->levels[1].global_iter_after == -1);
+  CHECK(res->levels[1].name.empty());
+  CHECK_FALSE(res->levels[1].converged);
 }
 
 TEST_CASE("save_cascade_progress reports an uncreatable directory")  // NOLINT
@@ -231,16 +344,16 @@ TEST_CASE("save_cascade_progress reports an uncreatable directory")  // NOLINT
   const auto res = save_cascade_progress(p, blocker / "progress.json");
   REQUIRE_FALSE(res.has_value());
   CHECK(res.error().code == ErrorCode::FileIOError);
-  CHECK(res.error().message.find("create_directories") != std::string::npos);
+  CHECK(res.error().message.contains("cannot create the directory"));
 }
 
 TEST_CASE(  // NOLINT
     "save_cascade_progress onto a directory fails instead of faking success")
 {
   CppTempDir tmp;
-  // The target path is an existing, non-empty directory: rename() fails,
-  // the copy_file() fallback fails too, and the temp-file cleanup
-  // succeeds.  The error must survive the cleanup.
+  // The target path is an existing, non-empty directory: rename() fails
+  // and the temp-file cleanup succeeds.  The error must survive the
+  // cleanup.
   const auto target = tmp.path / "progress.json";
   std::filesystem::create_directories(target / "occupied");
   CascadeProgress p;
@@ -248,7 +361,9 @@ TEST_CASE(  // NOLINT
   const auto res = save_cascade_progress(p, target);
   REQUIRE_FALSE(res.has_value());
   CHECK(res.error().code == ErrorCode::FileIOError);
-  CHECK(res.error().message.find("copy fallback failed") != std::string::npos);
+  CHECK(res.error().message.contains("cannot rename"));
   CHECK(std::filesystem::is_directory(target));
-  CHECK_FALSE(std::filesystem::exists(tmp.path / "progress.json.tmp"));
+  for (const auto& e : std::filesystem::directory_iterator(tmp.path)) {
+    CHECK(e.path().extension() != ".tmp");
+  }
 }

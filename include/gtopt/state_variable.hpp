@@ -187,19 +187,27 @@ public:
 
   constexpr explicit StateVariable(LPKey lp_key,
                                    ColIndex col,
-                                   double scost,
                                    double var_scale,
-                                   LpContext context)
+                                   LpContext context,
+                                   double energy_equivalent_factor = 0.0)
       : LPVariable(lp_key, col)
-      , m_scost_(scost)
+      , m_energy_equivalent_factor_(energy_equivalent_factor)
       , m_var_scale_(var_scale)
       , m_context_(std::move(context))
   {
   }
 
-  /// State cost for elastic penalty [$/physical_unit].
-  /// When > 0, overrides the global elastic_penalty for this variable.
-  [[nodiscard]] constexpr auto scost() const noexcept { return m_scost_; }
+  /// Energy-equivalent factor [MWh per physical state unit] of the
+  /// element that registered this state (`energy_equivalent_factor`
+  /// filled by validation).  0 = not an energy state (AllowancePool,
+  /// VolumeRight, CapacityObject, FlowLP, EmissionZone, DecisionVariable).
+  /// The elastic slacks of the state are priced at VOLL
+  /// (`demand_fail_cost`) × this factor (`StateVarLink::value_cost`); a
+  /// state with factor 0 takes the phase's mean energy price.
+  [[nodiscard]] constexpr auto energy_equivalent_factor() const noexcept
+  {
+    return m_energy_equivalent_factor_;
+  }
 
   /// Physical-to-LP scale: physical = LP × var_scale.
   ///
@@ -397,7 +405,7 @@ public:
   }
 
 private:
-  double m_scost_ {0.0};
+  double m_energy_equivalent_factor_ {0.0};
   // mutable: synced post-flatten from `LinearInterface::get_col_scale`
   // (see `set_var_scale`).
   mutable double m_var_scale_ {1.0};

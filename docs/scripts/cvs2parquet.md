@@ -81,6 +81,7 @@ cvs2parquet -v input.csv
 | `--schema` | off | Use an explicit PyArrow schema instead of pandas dtype casting |
 | `-v, --verbose` | off | Print column dtype information after each conversion |
 | `-V, --version` | — | Print version and exit |
+| `--no-color` | off | Disable coloured output |
 
 > **Note**: The `-o` flag can only be used when converting a single input file.
 > When converting multiple files, each CSV gets a `.parquet` file in the same
@@ -182,7 +183,7 @@ cvs2parquet input/Demand/*.csv input/Generator/*.csv input/Line/*.csv -v
 
 ## See Also
 
-- [SCRIPTS.md](../scripts-guide.md) — Overview of all GTOpt Python scripts
-- [INPUT\_DATA.md](../input-data.md) — GTOpt input file format reference
-- [ts2gtopt](ts2gtopt.md) — Project hourly time-series onto GTOpt horizons
+- [SCRIPTS.md](../scripts-guide.md) — Overview of all gtopt Python scripts
+- [INPUT\_DATA.md](../input-data.md) — gtopt input file format reference
+- [ts2gtopt](ts2gtopt.md) — Project hourly time-series onto gtopt horizons
 - [plp2gtopt](plp2gtopt.md) — Convert PLP cases (produces Parquet directly)

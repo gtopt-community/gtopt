@@ -16,6 +16,7 @@
 #include <gtopt/commitment.hpp>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_single_id.hpp>
+#include <gtopt/json/json_write.hpp>
 
 namespace daw::json
 {
@@ -166,8 +167,8 @@ struct json_data_contract<Commitment>
     return std::tuple_cat(
         std::forward_as_tuple(
             obj.uid, obj.name, obj.active, obj.type, obj.description),
-        std::make_tuple(has_gen ? gtopt::OptSingleId {obj.generator}
-                                : gtopt::OptSingleId {}),
+        gtopt::json_tuple(has_gen ? gtopt::OptSingleId {obj.generator}
+                                  : gtopt::OptSingleId {}),
         std::forward_as_tuple(obj.demand,
                               obj.battery,
                               obj.mode,

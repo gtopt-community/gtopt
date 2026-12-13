@@ -1,5 +1,9 @@
 # sienna2gtopt — NREL-Sienna PowerSimulations.jl test cases → GTOpt
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 Ports small test cases of NREL-Sienna
 [PowerSimulations.jl](https://github.com/NREL-Sienna/PowerSimulations.jl)
 (systems of PowerSystemCaseBuilder.jl) to GTOpt planning JSON, for
@@ -44,6 +48,7 @@ sienna2gtopt VARIANT [-o FILE] [--bundle 5bus] [--subcase b]
 | `-o, --output FILE` | `<variant>.json` (`battery_degeneracy_<subcase>.json`; `reserves`: the golden's slug) | output JSON |
 | `--bundle {5bus,14bus}` | `5bus` | Sienna data bundle; every variant reads the 5-bus CSV files, so only `5bus` converts today (`14bus` downloads but stops on the missing `bus.csv`) |
 | `--subcase {b,c,d,e,f}` | `b` | `battery_degeneracy` only |
+| `--spill-om-cost USD_PER_HM3` | `0.1` | `cascading_hydro` only (the variant with reservoirs): `model_options.spill_om_cost`, the reservoir-gate spill O&M tie-break; `0` writes `0` (off). See [usage](../usage.md#reservoir-spill-om-cost) |
 | `--golden FILE` | — | `reserves` only (required there): a reserve golden written by `tools/sienna_solve_golden.jl` |
 | `--ordc {auto,stacked,omit}` | `auto` | `reserves` only: ORDC as stacked priced reserve zones, omitted, or `auto` (stacked when the golden modelled it) |
 | `--source-version X` | detected | PowerSystemsTestData commit to assume (supported and tested: `a2ecae9…`) |

@@ -12,15 +12,18 @@
 #include <algorithm>
 #include <format>
 #include <set>
+#include <span>
 #include <unordered_map>
 
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
 #include <gtopt/as_label.hpp>
 #include <gtopt/cost_helper.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/cut_audit.hpp>
 #include <gtopt/fmap.hpp>
 #include <gtopt/future_cost_lp.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/run_manifest.hpp>
@@ -30,12 +33,6 @@
 #include <gtopt/strong_index_vector.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -88,7 +85,12 @@ using namespace gtopt::detail;
     // — same column layout either way, so the loader below is
     // format-independent.
     const bool parquet = cuts::is_parquet_file(filepath);
-    auto maybe_table = read_boundary_cuts_table(filepath);
+    // `FutureCost.load_feasibility_cuts` (default false): feasibility rows
+    // (no α) are installed as state constraints, else skipped.
+    const auto* fc_opts = gtopt::active_future_cost(planning_lp);
+    const bool load_feas =
+        (fc_opts != nullptr) && fc_opts->load_feasibility_cuts.value_or(false);
+    auto maybe_table = read_boundary_cuts_table(filepath, load_feas);
     if (!maybe_table) {
       return std::unexpected(Error {
           .code = ErrorCode::FileIOError,
@@ -97,8 +99,10 @@ using namespace gtopt::detail;
                                  maybe_table.error()),
       });
     }
-    record_input_file(
-        manifest_role::boundary_cuts, filepath, parquet ? "parquet" : "csv");
+    // The file actually read: `x.csv` may resolve to `x.csv.zst`.
+    record_input_file(manifest_role::boundary_cuts,
+                      parquet ? filepath : resolve_csv_file(filepath).string(),
+                      parquet ? "parquet" : "csv");
     const auto& table = *maybe_table;
     const auto schema = table->schema();
 
@@ -112,19 +116,46 @@ using namespace gtopt::detail;
       headers.push_back(schema->field(i)->name());
     }
 
-    // Detect whether the CSV has the `iteration` column.
-    const bool has_iteration_col =
-        !headers.empty() && headers[0] == "iteration";
-    const int state_var_start = has_iteration_col ? 3 : 2;
+    // Leading metadata columns: `[phase,][iteration,]scene,[type,]rhs`.
+    const int state_var_start = boundary_cut_state_start(*schema);
+    const bool has_iteration_col = std::ranges::contains(
+        std::span(headers).first(static_cast<std::size_t>(state_var_start)),
+        std::string {"iteration"});
 
-    if (std::cmp_less(headers.size(), state_var_start + 1)) {
+    if (state_var_start < 2
+        || std::cmp_less(headers.size(), state_var_start + 1))
+    {
+      return std::unexpected(Error {
+          .code = ErrorCode::InvalidInput,
+          .message = std::format(
+              "Boundary cuts CSV must have at least {} columns "
+              "([name,][iteration,]scene,[type,]rhs,<state_vars>); got {}",
+              std::max(state_var_start, 2) + 1,
+              headers.size()),
+      });
+    }
+    // Input-bomb guard (audit 2026-12, P1): the file CONTENT is already
+    // capped by the reader, but a small file of tiny rows still
+    // materialises one heap-allocated coefficient vector per row below —
+    // refuse with a clean error instead of OOM-ing the planner.
+    if (auto why = boundary_cut_table_problem(
+            table->num_rows(),
+            static_cast<std::size_t>(std::ssize(headers) - state_var_start));
+        !why.empty())
+    {
+      return std::unexpected(Error {
+          .code = ErrorCode::InvalidInput,
+          .message = std::format("Boundary cuts CSV {}: {}", filepath, why),
+      });
+    }
+
+    // Per-row feasibility flags from the optional `type` column.
+    auto feas_flags = boundary_cut_feasibility_flags(*table);
+    if (!feas_flags) {
       return std::unexpected(Error {
           .code = ErrorCode::InvalidInput,
           .message =
-              std::format("Boundary cuts CSV must have at least {} columns "
-                          "([iteration,]scene,rhs,<state_vars>); got {}",
-                          state_var_start + 1,
-                          headers.size()),
+              std::format("Boundary cuts {}: {}", filepath, feas_flags.error()),
       });
     }
 
@@ -269,6 +300,8 @@ using namespace gtopt::detail;
       // columns).  Missing / null cells appear as NaN to mark
       // "absent" for the downstream missing-cut-var handling.
       std::vector<double> coeffs;
+      /// Feasibility row (no α): `Σ −coeffᵣ·xᵣ ≥ rhs`.
+      bool feasibility {false};
     };
 
     const auto iteration_col =
@@ -389,16 +422,33 @@ using namespace gtopt::detail;
           }
         }
 
+        const auto ridx = static_cast<std::size_t>(row_global);
         raw_cuts.push_back(RawBoundaryCut {
             .iteration_index = iteration_index,
             .scene_uid = scene_uid,
             .rhs = rhs,
             .coeffs = std::move(coeffs),
+            .feasibility = ridx < feas_flags->size() && (*feas_flags)[ridx],
         });
         ++row_global;
       }
     }
     (void)row_global;
+
+    // Feasibility rows: installed only under
+    // `FutureCost.load_feasibility_cuts`; otherwise dropped here, so the
+    // LP is the one without them (the behaviour before the option).
+    const auto n_feas_rows = std::ranges::count_if(
+        raw_cuts, [](const RawBoundaryCut& rc) { return rc.feasibility; });
+    if (n_feas_rows > 0 && !load_feas) {
+      std::erase_if(raw_cuts,
+                    [](const RawBoundaryCut& rc) { return rc.feasibility; });
+      SPDLOG_WARN(
+          "Boundary cuts {}: {} feasibility row(s) skipped "
+          "(FutureCost.load_feasibility_cuts = false)",
+          filepath,
+          n_feas_rows);
+    }
 
     // ── φ-expectation: plane-hydrology → column-rank map ──────────
     // Built from the FULL row set (before the max_iterations filter
@@ -413,7 +463,9 @@ using namespace gtopt::detail;
     if (phi) {
       std::set<SceneUid> plane_uids;
       for (const auto& rc : raw_cuts) {
-        plane_uids.insert(rc.scene_uid);
+        if (!rc.feasibility) {
+          plane_uids.insert(rc.scene_uid);
+        }
       }
       map_reserve(plane_rank, plane_uids.size());
       std::size_t rank = 0;
@@ -505,6 +557,11 @@ using namespace gtopt::detail;
     // collect-then-bulk pattern below.
     StrongIndexVector<SceneIndex, std::vector<SparseRow>> scene_cuts(
         static_cast<size_t>(num_scenes));
+    // Feasibility rows per scene (no α; installed as CutType::Feasibility,
+    // never mean-shifted, never part of the single-cut equality).
+    StrongIndexVector<SceneIndex, std::vector<SparseRow>> scene_fcuts(
+        static_cast<size_t>(num_scenes));
+    int fcuts_loaded = 0;
     for (const auto& rc : raw_cuts) {
       // Pre-scan: check for missing state variables with non-zero
       // coefficients.  Reads from the pre-decoded ``rc.coeffs`` vector
@@ -531,6 +588,50 @@ using namespace gtopt::detail;
       }
       if (has_missing && missing_mode == MissingCutVarMode::skip_cut) {
         ++cuts_skipped;
+        continue;
+      }
+
+      // ── Feasibility row: `Σ −coeffᵣ·xᵣ ≥ rhs` on the last phase's
+      //    state columns, no α.  `separated`: the cut's own scene; every
+      //    other mode: every scene (the future must be feasible for each
+      //    scenario the shared / φ expectation averages).
+      if (rc.feasibility) {
+        SceneIndex f_start {0};
+        SceneIndex f_end {num_scenes};
+        if (separated) {
+          const auto it = scene_uid_to_index.find(rc.scene_uid);
+          if (it == scene_uid_to_index.end()) {
+            continue;
+          }
+          f_start = it->second;
+          f_end = next(it->second);
+        }
+        for (const auto scene_index : iota_range(f_start, f_end)) {
+          auto row = SparseRow {
+              .lowb = rc.rhs,
+              .uppb = LinearProblem::DblMax,
+              .variable_uid = sim.uid_of(last_phase),
+              .context = make_iteration_context(sim.uid_of(scene_index),
+                                                sim.uid_of(last_phase),
+                                                uid_of(rc.iteration_index),
+                                                cuts_loaded + fcuts_loaded),
+          };
+          sddp_boundary_fcut_tag.apply_to(row);
+          const auto ncoeffs =
+              std::min(header_col_map.size(), rc.coeffs.size());
+          for (std::size_t ci = 0; ci < ncoeffs; ++ci) {
+            if (const auto& col_opt = header_col_map[ci];
+                col_opt.has_value() && rc.coeffs[ci] != 0.0)
+            {
+              row[*col_opt] = -rc.coeffs[ci];
+            }
+          }
+          if (!row.cmap.empty()) {
+            scene_fcuts[scene_index].push_back(std::move(row));
+          }
+        }
+        max_iteration = std::max(max_iteration, rc.iteration_index);
+        ++fcuts_loaded;
         continue;
       }
 
@@ -955,17 +1056,21 @@ using namespace gtopt::detail;
       // Benders form.
       const bool as_equality =
           (cuts.size() == 1) && single_cut_equality_opt && !phi;
-      for (auto& cut : cuts) {
-        if (as_equality) {
+      if (as_equality) {
+        for (auto& cut : cuts) {
           cut.uppb = cut.lowb;  // ``≥``  →  ``=``
         }
-        (void)gtopt::add_cut_row(planning_lp,
-                                 si,
-                                 last_phase,
-                                 CutType::Optimality,
-                                 cut,
-                                 options.cut_coeff_eps);
       }
+      // Batch install: same rows in the same order as one `add_cut_row`
+      // per cut, with a single α re-floor for the scene instead of one
+      // full rescan of `active_cuts()` per cut (quadratic in the number
+      // of boundary cuts; `GTOPT_ALPHA_FLOOR_PER_CUT=1` restores it).
+      std::ignore = gtopt::add_cut_rows(planning_lp,
+                                        si,
+                                        last_phase,
+                                        CutType::Optimality,
+                                        cuts,
+                                        options.cut_coeff_eps);
       if (as_equality) {
         // Free α (override the cut-derived floor `bound_alpha_for_cut`
         // installs) so the equality is feasible when Σ wvᵣ·efinᵣ > FCF —
@@ -1002,6 +1107,25 @@ using namespace gtopt::detail;
       // resurfaces at the terminal phase under aperture perturbations.
     }
 
+    // Feasibility rows: plain state constraints (no α to release).
+    for (auto&& [si, fcuts] : enumerate<SceneIndex>(scene_fcuts)) {
+      if (!fcuts.empty()) {
+        std::ignore = gtopt::add_cut_rows(planning_lp,
+                                          si,
+                                          last_phase,
+                                          CutType::Feasibility,
+                                          fcuts,
+                                          options.cut_coeff_eps);
+      }
+    }
+    if (fcuts_loaded > 0) {
+      SPDLOG_INFO(
+          "SDDP: loaded {} boundary feasibility cut(s) from {} (state "
+          "constraints, no α)",
+          fcuts_loaded,
+          filepath);
+    }
+
     if (cuts_skipped > 0) {
       SPDLOG_WARN(
           "Boundary cuts: skipped {} cut(s) referencing "
@@ -1028,7 +1152,7 @@ using namespace gtopt::detail;
         enum_name(mode),
         max_iters);
     return CutLoadResult {
-        .count = cuts_loaded,
+        .count = cuts_loaded + fcuts_loaded,
         .max_iteration = max_iteration,
         // Return the per-scene α-rebase offsets (zero-filled when the
         // shift is disabled).  SDDPMethod folds these into the first-phase

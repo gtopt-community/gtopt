@@ -45,7 +45,7 @@
     "cca": {"saturated": 1.2, "latent": 1.1, "none": 1.0},
     "cca_rules": "A zone that covers part of a commune covers the whole commune; a commune in both a saturated and a latent zone takes the saturated value.  The coefficient is per pollutant: the commune must be declared for the respective pollutant (MP10/MP2.5 -> pm, NO2 -> nox, SO2 -> so2).",
     "population": {
-      "file": "chile_population_ine2017.csv",
+      "file": "chile_population_ine2017.csv.zst",
       "source": "INE, Estimaciones y proyecciones de la poblacion de Chile, comunas 2002-2035 (base Censo 2017), https://www.ine.gob.cl/docs/default-source/proyecciones-de-poblacion/cuadros-estadisticos/base-2017/estimaciones-y-proyecciones-2002-2035-comunas.xlsx",
       "outside_range": "Years outside the file take the nearest year."
     },

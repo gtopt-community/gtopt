@@ -114,6 +114,23 @@ def test_input_files_absolute_dir_and_reference_kinds(tmp_path: Path) -> None:
     ]
 
 
+def test_input_files_missing_class_dir_warns(tmp_path: Path) -> None:
+    """No ``input/Demand/`` at all must still flag ``lmax`` (#873)."""
+    (tmp_path / "input").mkdir()
+    plan = _plan(
+        tmp_path,
+        {
+            "options": {"input_format": "parquet"},
+            "system": {"demand_array": [{"uid": 1, "lmax": "lmax"}]},
+        },
+    )
+    res = check_input_files(plan)
+    assert res.warnings == [
+        "missing input file: Demand/lmax.parquet "
+        f"(in {tmp_path / 'input' / 'Demand'}: directory does not exist)"
+    ]
+
+
 def test_input_files_unreadable_dir(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -188,7 +205,7 @@ class _FakeSubprocess:
 def test_check_json_tool_missing_binary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(_checks.shutil, "which", lambda _n: None)
+    monkeypatch.setattr(_checks, "find_gtopt_tool", lambda _n: None)
     res = check_json_tool(tmp_path / "p.json")
     assert res.passed
     assert not res.warnings
@@ -203,7 +220,7 @@ def test_check_json_tool_reports_issues(
             SimpleNamespace(returncode=1, stdout="  bad uid\n\n", stderr="oops\n"),
         ]
     )
-    monkeypatch.setattr(_checks.shutil, "which", lambda _n: "/bin/gtopt_check_json")
+    monkeypatch.setattr(_checks, "find_gtopt_tool", lambda _n: "/bin/gtopt_check_json")
     monkeypatch.setattr(_checks, "subprocess", fake)
     res = check_json_tool(tmp_path / "p.json")
     assert res.warnings == [
@@ -222,7 +239,7 @@ def test_check_json_tool_clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
             SimpleNamespace(returncode=0, stdout="", stderr=""),
         ]
     )
-    monkeypatch.setattr(_checks.shutil, "which", lambda _n: "/bin/gtopt_check_json")
+    monkeypatch.setattr(_checks, "find_gtopt_tool", lambda _n: "/bin/gtopt_check_json")
     monkeypatch.setattr(_checks, "subprocess", fake)
     assert not check_json_tool(tmp_path / "p.json").warnings
 
@@ -262,7 +279,9 @@ def _fake_check_output(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "key_files": [],
     }
 
-    def _analysis(_r: Path, _c: list[Path], key_file: str | None = None) -> Any:
+    def _analysis(
+        _r: Path, _c: list[Path], key_file: str | None = None, **_kw: Any
+    ) -> Any:
         state["key_files"].append(key_file)
         return SimpleNamespace(report=state["report"])
 
@@ -272,6 +291,7 @@ def _fake_check_output(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(co_main, "run_analysis", _analysis)
     monkeypatch.setattr(co_main, "write_summary", _summary)
+    monkeypatch.setattr(co_main, "summary_dict", lambda _report: {})
     monkeypatch.setattr(
         co_main,
         "_print_finding",

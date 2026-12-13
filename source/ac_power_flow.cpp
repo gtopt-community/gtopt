@@ -26,7 +26,8 @@ namespace
 {
 
 constexpr double nan_v = std::numeric_limits<double>::quiet_NaN();
-constexpr double min_z = 1e-9;  // |z| floor of a zero-impedance branch
+constexpr double min_z =
+    k_min_branch_z;  // |z| floor of a zero-impedance branch
 
 [[nodiscard]] Complex impedance(const Branch& b) noexcept
 {
@@ -43,6 +44,32 @@ constexpr double min_z = 1e-9;  // |z| floor of a zero-impedance branch
   return b.shift == 0.0 ? Complex {b.tap, 0.0} : std::polar(b.tap, b.shift);
 }
 
+/// Shunt admittance g + jb of bus `i` (g = 0 without `g_shunt`).
+[[nodiscard]] Complex shunt_y(const Network& net, std::size_t i) noexcept
+{
+  const double g = i < net.g_shunt.size() ? net.g_shunt[i] : 0.0;
+  return Complex {g, net.b_shunt[i]};
+}
+
+/// Fold the line charging into the end-bus shunts (series side of the
+/// tap): the solver's network has `b = 0` on every branch.
+void fold_charging(Network& net)
+{
+  const auto n = static_cast<std::size_t>(net.num_buses());
+  net.b_shunt.resize(n, 0.0);
+  if (!net.g_shunt.empty()) {
+    net.g_shunt.resize(n, 0.0);
+  }
+  for (auto& br : net.branches) {
+    if (br.b != 0.0) {
+      const auto bb = branch_blocks(br);
+      net.b_shunt[static_cast<std::size_t>(br.from)] += bb.b_from;
+      net.b_shunt[static_cast<std::size_t>(br.to)] += bb.b_to;
+      br.b = 0.0;
+    }
+  }
+}
+
 /// Spanning tree from the slack: tree edges (parallel circuits of equal
 /// tap merged) and the non-tree (loop) branches.
 struct Tree
@@ -54,6 +81,19 @@ struct Tree
   std::vector<std::vector<int>> members;  ///< branches of the parent edge
   std::vector<int> loops;  ///< non-tree branches
   std::vector<bool> reached;
+};
+
+/// Reused buffers of a solve outside the Newton linear algebra
+/// (`Workspace` keeps one; the one-shot API uses a fresh one, so both
+/// run the same arithmetic): the solver's network copy, the charging,
+/// the injection currents and the sweep / compensation arrays.
+struct Scratch
+{
+  Network net;  ///< the input with the charging folded into the shunts
+  std::vector<double> charging;
+  std::vector<Complex> cur;  ///< bus_injections
+  std::vector<Complex> sj;  ///< sweep_once's subtree currents
+  std::vector<Complex> edge_i, j_extra, dmat, pat, dv, ei, iloop, f, a;
 };
 
 [[nodiscard]] Tree build_tree(const Network& net)
@@ -157,17 +197,17 @@ double sweep_once(const Network& net,
                   std::vector<Complex>& v,
                   const std::vector<Complex>& j_extra,
                   std::vector<Complex>& edge_i,
-                  bool linear)
+                  bool linear,
+                  std::vector<Complex>& j)
 {
   const auto n = static_cast<std::size_t>(net.num_buses());
-  std::vector<Complex> j(n, Complex {});
+  j.assign(n, Complex {});
   for (std::size_t q = t.order.size(); q-- > 1;) {
     const auto c = static_cast<std::size_t>(t.order[q]);
     Complex cur = j[c] + j_extra[c];
     if (!linear) {
       // load current + the shunt's current jb·V (b > 0 capacitive)
-      cur += std::conj(net.s_load[c] / v[c])
-          + Complex {0.0, net.b_shunt[c]} * v[c];
+      cur += std::conj(net.s_load[c] / v[c]) + shunt_y(net, c) * v[c];
     }
     // current through the series impedance (child side) and the parent
     // side of the ideal transformer
@@ -388,8 +428,29 @@ bool dc_start(const Network& net, const Tree& t, std::vector<Complex>& v)
   return true;
 }
 
+/// The phase shifts summed along the tree from the slack on the flat
+/// magnitudes (`ColdStart::shifted`): θ_child = θ_parent − shift when
+/// the parent edge runs parent → child, + shift the other way (the
+/// first branch of a parallel edge).
+void shifted_start(const Network& net, const Tree& t, std::vector<Complex>& v)
+{
+  std::vector<double> theta(v.size(), 0.0);
+  theta[static_cast<std::size_t>(net.slack)] =
+      std::arg(v[static_cast<std::size_t>(net.slack)]);
+  for (std::size_t q = 1; q < t.order.size(); ++q) {
+    const auto c = static_cast<std::size_t>(t.order[q]);
+    const auto p = static_cast<std::size_t>(t.parent[c]);
+    const auto& br =
+        net.branches[static_cast<std::size_t>(t.members[c].front())];
+    const bool fwd = std::cmp_equal(br.from, p);
+    theta[c] = theta[p] + (fwd ? -br.shift : br.shift);
+    v[c] = std::polar(std::abs(v[c]), theta[c]);
+  }
+}
+
 /// Warm start from `opts.v_start` when usable, else the cold start
-/// (`opts.cold_start`: flat, or DC angles on the flat magnitudes).
+/// (`opts.cold_start`: flat, DC angles, or the summed phase shifts on
+/// the flat magnitudes).
 void start(const Network& net,
            const Tree& t,
            const Options& opts,
@@ -414,6 +475,18 @@ void start(const Network& net,
   flat_start(net, t, v);
   if (opts.cold_start == ColdStart::dc) {
     (void)dc_start(net, t, v);
+  } else if (opts.cold_start == ColdStart::shifted) {
+    shifted_start(net, t, v);
+  }
+  if (opts.vm_start.size() == v.size()) {
+    for (const int q : t.order) {
+      const double vm = opts.vm_start[static_cast<std::size_t>(q)];
+      if (q == net.slack || net.is_pv(q) || !std::isfinite(vm) || !(vm > 0.3)) {
+        continue;
+      }
+      auto& vq = v[static_cast<std::size_t>(q)];
+      vq = std::polar(vm, std::arg(vq));
+    }
   }
 }
 
@@ -509,25 +582,32 @@ void branch_flows(const Network& net,
 bool solve_sweep(const Network& net,
                  const Tree& t,
                  const Options& opts,
-                 Result& res)
+                 Result& res,
+                 Scratch& sc)
 {
   const auto n = static_cast<std::size_t>(net.num_buses());
   const auto nl = t.loops.size();
-  std::vector<Complex> edge_i(n, Complex {});
-  std::vector<Complex> j_extra(n, Complex {});
+  auto& edge_i = sc.edge_i;
+  auto& j_extra = sc.j_extra;
+  edge_i.assign(n, Complex {});
+  j_extra.assign(n, Complex {});
   auto& v = res.v;
   start(net, t, opts, v);
 
   // Breakpoint matrix D[k][m] = ∂f_k/∂I_m (one linear sweep per loop).
-  std::vector<Complex> dmat(nl * nl, Complex {});
+  auto& dmat = sc.dmat;
+  dmat.assign(nl * nl, Complex {});
   for (std::size_t m = 0; m < nl; ++m) {
     const auto& br = net.branches[static_cast<std::size_t>(t.loops[m])];
-    std::vector<Complex> pat(n, Complex {});
+    auto& pat = sc.pat;
+    pat.assign(n, Complex {});
     pat[static_cast<std::size_t>(br.from)] += 1.0 / br.tap;
     pat[static_cast<std::size_t>(br.to)] -= 1.0;
-    std::vector<Complex> dv(n, Complex {});
-    std::vector<Complex> ei(n, Complex {});
-    std::ignore = sweep_once(net, t, dv, pat, ei, /*linear=*/true);
+    auto& dv = sc.dv;
+    auto& ei = sc.ei;
+    dv.assign(n, Complex {});
+    ei.assign(n, Complex {});
+    std::ignore = sweep_once(net, t, dv, pat, ei, /*linear=*/true, sc.sj);
     for (std::size_t k = 0; k < nl; ++k) {
       const auto& bk = net.branches[static_cast<std::size_t>(t.loops[k])];
       dmat[(k * nl) + m] = (dv[static_cast<std::size_t>(bk.from)] / bk.tap)
@@ -535,7 +615,8 @@ bool solve_sweep(const Network& net,
     }
     dmat[(m * nl) + m] -= impedance(br);
   }
-  std::vector<Complex> iloop(nl, Complex {});
+  auto& iloop = sc.iloop;
+  iloop.assign(nl, Complex {});
   for (int it = 1; it <= opts.max_iterations; ++it) {
     std::ranges::fill(j_extra, Complex {});
     for (std::size_t k = 0; k < nl; ++k) {
@@ -543,10 +624,12 @@ bool solve_sweep(const Network& net,
       j_extra[static_cast<std::size_t>(br.from)] += iloop[k] / br.tap;
       j_extra[static_cast<std::size_t>(br.to)] -= iloop[k];
     }
-    const double dv = sweep_once(net, t, v, j_extra, edge_i, /*linear=*/false);
+    const double dv =
+        sweep_once(net, t, v, j_extra, edge_i, /*linear=*/false, sc.sj);
     double fmax = 0.0;
     if (nl > 0) {
-      std::vector<Complex> f(nl);
+      auto& f = sc.f;
+      f.resize(nl);
       for (std::size_t k = 0; k < nl; ++k) {
         const auto& br = net.branches[static_cast<std::size_t>(t.loops[k])];
         f[k] = (v[static_cast<std::size_t>(br.from)] / br.tap)
@@ -557,7 +640,8 @@ bool solve_sweep(const Network& net,
           fmax = a;
         }
       }
-      auto a = dmat;
+      auto& a = sc.a;
+      a.assign(dmat.begin(), dmat.end());
       for (auto& x : f) {
         x = -x;
       }
@@ -710,6 +794,134 @@ bool newton_step(NewtonWorkspace& ws,
   return true;
 }
 
+/// The bus admittance structure of `t.order` in `ws.buf`: rebuilt only
+/// when the reached buses or a branch end point changed.  CSR rows of
+/// the off-diagonal entries, columns ascending (the order the former
+/// per-row std::map gave), one slot pair per branch.
+void ybus_structure(const Network& net, const Tree& t, NewtonWorkspace& ws)
+{
+  auto& b = ws.buf;
+  const int n = net.num_buses();
+  const auto m = net.branches.size();
+  bool same = b.y_valid && b.y_n == n && b.y_order == t.order
+      && b.y_ends.size() == 2 * m;
+  for (std::size_t k = 0; same && k < m; ++k) {
+    same = b.y_ends[2 * k] == net.branches[k].from
+        && b.y_ends[(2 * k) + 1] == net.branches[k].to;
+  }
+  if (same) {
+    return;
+  }
+  const auto nb = t.order.size();
+  b.y_valid = false;
+  b.y_n = n;
+  b.y_order = t.order;
+  b.y_ends.resize(2 * m);
+  b.pos.assign(static_cast<std::size_t>(n), -1);
+  for (std::size_t q = 0; q < nb; ++q) {
+    b.pos[static_cast<std::size_t>(t.order[q])] = static_cast<int>(q);
+  }
+  std::vector<std::vector<int>> cols(nb);
+  for (std::size_t k = 0; k < m; ++k) {
+    const auto& br = net.branches[k];
+    b.y_ends[2 * k] = br.from;
+    b.y_ends[(2 * k) + 1] = br.to;
+    const int a = b.pos[static_cast<std::size_t>(br.from)];
+    const int c = b.pos[static_cast<std::size_t>(br.to)];
+    if (a < 0 || c < 0 || a == c) {
+      continue;
+    }
+    cols[static_cast<std::size_t>(a)].push_back(c);
+    cols[static_cast<std::size_t>(c)].push_back(a);
+  }
+  b.y_ptr.assign(nb + 1, 0);
+  b.y_col.clear();
+  for (std::size_t q = 0; q < nb; ++q) {
+    auto& cq = cols[q];
+    std::ranges::sort(cq);
+    const auto [first, last] = std::ranges::unique(cq);
+    cq.erase(first, last);
+    b.y_col.insert(b.y_col.end(), cq.begin(), cq.end());
+    b.y_ptr[q + 1] = static_cast<int>(b.y_col.size());
+  }
+  const auto entry = [&](int row, int col)
+  {
+    const auto r = static_cast<std::size_t>(row);
+    const auto lo = b.y_col.begin() + b.y_ptr[r];
+    const auto hi = b.y_col.begin() + b.y_ptr[r + 1];
+    return static_cast<int>(std::lower_bound(lo, hi, col) - b.y_col.begin());
+  };
+  b.y_mirror.assign(b.y_col.size(), -1);
+  for (std::size_t q = 0; q < nb; ++q) {
+    for (int e = b.y_ptr[q]; e < b.y_ptr[q + 1]; ++e) {
+      b.y_mirror[static_cast<std::size_t>(e)] =
+          entry(b.y_col[static_cast<std::size_t>(e)], static_cast<int>(q));
+    }
+  }
+  b.y_slot.assign(2 * m, -1);
+  for (std::size_t k = 0; k < m; ++k) {
+    const auto& br = net.branches[k];
+    const int a = b.pos[static_cast<std::size_t>(br.from)];
+    const int c = b.pos[static_cast<std::size_t>(br.to)];
+    if (a < 0 || c < 0 || a == c) {
+      continue;
+    }
+    b.y_slot[2 * k] = entry(a, c);
+    b.y_slot[(2 * k) + 1] = entry(c, a);
+  }
+  b.y_valid = true;
+}
+
+/// Swap the current Jacobian structure of @p ws with @p sv (all of it:
+/// order, scatter map, analysis, LU storage).
+void swap_structure(NewtonWorkspace& ws, NewtonWorkspace::SavedStructure& sv)
+{
+  std::swap(ws.key, sv.key);
+  std::swap(ws.ct, sv.ct);
+  std::swap(ws.cv, sv.cv);
+  std::swap(ws.cl, sv.cl);
+  std::swap(ws.nu, sv.nu);
+  std::swap(ws.slot, sv.slot);
+  std::swap(ws.symbolic, sv.symbolic);
+  std::swap(ws.numeric, sv.numeric);
+  std::swap(ws.fallback_pattern, sv.fallback_pattern);
+  std::swap(ws.values, sv.values);
+  std::swap(ws.lu_error, sv.lu_error);
+  std::swap(ws.jac_nnz, sv.jac_nnz);
+}
+
+/// The structure @p key from `ws.saved` made current (the current one
+/// saved in its place); false when it was never seen.  Otherwise the
+/// current structure (if any) is saved before the caller rebuilds.
+[[nodiscard]] bool restore_structure(NewtonWorkspace& ws,
+                                     const std::vector<int>& key)
+{
+  for (auto& sv : ws.saved) {
+    if (sv.key == key) {
+      swap_structure(ws, sv);
+      ++ws.structure_hits;
+      return true;
+    }
+  }
+  if (ws.key.empty()) {
+    return false;
+  }
+  if (ws.saved.size() >= NewtonWorkspace::k_saved_structures) {
+    // drop the oldest (front), keeping its LU time
+    auto& old = ws.saved.front();
+    if (old.numeric) {
+      ws.factor_seconds += old.numeric->stats().factor_seconds;
+      ws.solve_seconds += old.numeric->stats().solve_seconds;
+    }
+    std::ranges::rotate(ws.saved, ws.saved.begin() + 1);
+    ws.saved.back() = {};
+  } else {
+    ws.saved.emplace_back();
+  }
+  swap_structure(ws, ws.saved.back());
+  return false;
+}
+
 /// Polar Newton–Raphson on the reached buses; `res.v` is the start.
 /// Unknowns: θ of every non-slack bus, |V| of every PQ bus (and λ of a
 /// distributed slack); equations: P of every non-slack bus (and of the
@@ -717,7 +929,9 @@ bool newton_step(NewtonWorkspace& ws,
 /// paired with one equation (θ_i ↔ P_i, |V|_i ↔ Q_i, λ ↔ P_slack), the
 /// buses taken in minimum-degree order (λ last), so the Jacobian is
 /// factored by a sparse LU on its diagonal; a dense LU with partial
-/// pivoting takes over when a pivot vanishes.
+/// pivoting takes over when a pivot vanishes.  Every buffer lives in the
+/// workspace (`NewtonWorkspace::Buffers`): a re-solve of a cached
+/// structure allocates nothing.
 bool solve_newton(const Network& net,
                   const Tree& t,
                   const Options& opts,
@@ -726,73 +940,82 @@ bool solve_newton(const Network& net,
   res.max_mismatch = std::numeric_limits<double>::infinity();
   res.mismatch_bus = -1;
   res.best_v.clear();
-  // reached buses → compact index; slack first
-  const auto& order = t.order;
-  const auto nb = order.size();
-  std::vector<int> pos(static_cast<std::size_t>(net.num_buses()), -1);
-  for (std::size_t q = 0; q < nb; ++q) {
-    pos[static_cast<std::size_t>(order[q])] = static_cast<int>(q);
-  }
-  // sparse bus admittance matrix: diagonal + merged off-diagonals
-  std::vector<Complex> ydiag(nb, Complex {});
-  std::vector<std::map<int, Complex>> yoff_map(nb);
-  for (const auto& br : net.branches) {
-    const int a = pos[static_cast<std::size_t>(br.from)];
-    const int b = pos[static_cast<std::size_t>(br.to)];
-    if (a < 0 || b < 0 || a == b) {
-      continue;
-    }
-    const Complex ys = 1.0 / impedance(br);
-    const Complex r = ratio(br);
-    const auto ua = static_cast<std::size_t>(a);
-    const auto ub = static_cast<std::size_t>(b);
-    ydiag[ua] += ys / std::norm(r);
-    ydiag[ub] += ys;
-    yoff_map[ua][b] -= ys / std::conj(r);
-    yoff_map[ub][a] -= ys / r;
-  }
-  for (std::size_t q = 0; q < nb; ++q) {
-    ydiag[q] += Complex {0.0, net.b_shunt[static_cast<std::size_t>(order[q])]};
-  }
-  std::vector<std::vector<std::pair<int, Complex>>> yoff(nb);
-  std::vector<std::vector<int>> adj(nb);
-  for (std::size_t q = 0; q < nb; ++q) {
-    for (const auto& [k, y] : yoff_map[q]) {
-      yoff[q].emplace_back(k, y);
-      adj[q].push_back(k);
-    }
-  }
-  yoff_map.clear();
-  // distributed slack: normalised factors over the reached buses
-  const bool dist = net.distributed();
-  std::vector<double> kf(nb, 0.0);
-  if (dist) {
-    auto k = detail::normalised_participation(net, order);
-    if (!k) {
-      res.message = "no participation factor on the slack island";
-      return false;
-    }
-    kf = std::move(*k);
-  }
   // the Newton linear algebra: cached per structure in the workspace
   NewtonWorkspace local_ws {opts.linear_solver};
   NewtonWorkspace& ws = opts.workspace != nullptr ? *opts.workspace : local_ws;
-  std::vector<int> key;
-  key.reserve(3 + (2 * nb));
+  auto& b = ws.buf;
+  // reached buses → compact index (slack first); sparse bus admittance
+  // matrix: diagonal + merged off-diagonals
+  const auto& order = t.order;
+  const auto nb = order.size();
+  ybus_structure(net, t, ws);
+  const auto& y_ptr = b.y_ptr;
+  const auto& y_col = b.y_col;
+  auto& ydiag = b.y_diag;
+  auto& yval = b.y_val;
+  ydiag.assign(nb, Complex {});
+  yval.assign(y_col.size(), Complex {});
+  for (std::size_t k = 0; k < net.branches.size(); ++k) {
+    const int sab = b.y_slot[2 * k];
+    if (sab < 0) {
+      continue;
+    }
+    const auto& br = net.branches[k];
+    const auto bb = branch_blocks(br);
+    const auto ua =
+        static_cast<std::size_t>(b.pos[static_cast<std::size_t>(br.from)]);
+    const auto ub =
+        static_cast<std::size_t>(b.pos[static_cast<std::size_t>(br.to)]);
+    ydiag[ua] += bb.yff_series;
+    ydiag[ub] += bb.ys;
+    yval[static_cast<std::size_t>(sab)] += bb.yft;
+    yval[static_cast<std::size_t>(b.y_slot[(2 * k) + 1])] += bb.ytf;
+  }
+  for (std::size_t q = 0; q < nb; ++q) {
+    ydiag[q] += shunt_y(net, static_cast<std::size_t>(order[q]));
+  }
+  // distributed slack: normalised factors over the reached buses
+  const bool dist = net.distributed();
+  auto& kf = b.kf;
+  kf.assign(nb, 0.0);
+  if (dist) {
+    double sum = 0.0;
+    for (std::size_t q = 0; q < nb; ++q) {
+      const auto i = static_cast<std::size_t>(order[q]);
+      kf[q] = i < net.participation.size() ? std::max(0.0, net.participation[i])
+                                           : 0.0;
+      sum += kf[q];
+    }
+    // as detail::normalised_participation, without its vector
+    if (!(sum > 0.0) || !std::isfinite(sum)) {
+      res.message = "no participation factor on the slack island";
+      return false;
+    }
+    for (auto& k : kf) {
+      k /= sum;
+    }
+  }
+  auto& key = b.key;
+  key.clear();
   key.push_back(static_cast<int>(nb));
   key.push_back(dist ? 1 : 0);
   for (std::size_t q = 0; q < nb; ++q) {
     key.push_back(net.is_pv(order[q]) ? 1 : 0);
   }
   for (std::size_t q = 0; q < nb; ++q) {
-    key.push_back(-1 - static_cast<int>(adj[q].size()));
-    key.insert(key.end(), adj[q].begin(), adj[q].end());
+    key.push_back(-1 - (y_ptr[q + 1] - y_ptr[q]));
+    key.insert(
+        key.end(), y_col.begin() + y_ptr[q], y_col.begin() + y_ptr[q + 1]);
   }
-  const bool rebuild = key != ws.key;
+  const bool rebuild = key != ws.key && !restore_structure(ws, key);
   if (rebuild) {
     // unknown / equation slots: θ_i ↔ P_i (ct = rp), |V|_i ↔ Q_i
     // (cv = rq) in minimum-degree bus order, λ ↔ P_slack last
-    ws.key = std::move(key);
+    ws.key.swap(key);
+    std::vector<std::vector<int>> adj(nb);
+    for (std::size_t q = 0; q < nb; ++q) {
+      adj[q].assign(y_col.begin() + y_ptr[q], y_col.begin() + y_ptr[q + 1]);
+    }
     ws.ct.assign(nb, -1);
     ws.cv.assign(nb, -1);
     ws.nu = 0;
@@ -812,8 +1035,10 @@ bool solve_newton(const Network& net,
   const auto& rp = ct;
   const auto& rq = cv;
   const auto rp_of = [&](std::size_t i) { return i == 0 ? cl : rp[i]; };
-  std::vector<double> vm(nb);
-  std::vector<double> th(nb);
+  auto& vm = b.vm;
+  auto& th = b.th;
+  vm.resize(nb);
+  th.resize(nb);
   for (std::size_t q = 0; q < nb; ++q) {
     auto vq = res.v[static_cast<std::size_t>(order[q])];
     if (!std::isfinite(vq.real()) || std::abs(vq) < 0.5) {
@@ -828,9 +1053,38 @@ bool solve_newton(const Network& net,
   vm[0] = net.v_slack;
   th[0] = 0.0;
   double lambda = 0.0;
-  std::vector<Complex> vv(nb);
-  std::vector<Complex> s(nb);
-  std::vector<double> f(nu);
+  auto& vv = b.vv;
+  auto& s = b.s;
+  auto& f = b.f;
+  auto& cs = b.cs;
+  auto& sn = b.sn;
+  vv.resize(nb);
+  s.resize(nb);
+  f.resize(nu);
+  cs.resize(y_col.size());
+  sn.resize(y_col.size());
+  // sin / cos of θ_i − θ_k once per branch (entry pair) and iteration:
+  // the entry (k, i) takes cos and −sin of (i, k) (θ_k − θ_i is exactly
+  // −(θ_i − θ_k), and cos / sin are even / odd bit for bit)
+  const auto trig = [&]
+  {
+    for (std::size_t i = 0; i < nb; ++i) {
+      for (int e = y_ptr[i]; e < y_ptr[i + 1]; ++e) {
+        const auto ue = static_cast<std::size_t>(e);
+        const auto mir = static_cast<std::size_t>(b.y_mirror[ue]);
+        if (mir < ue) {
+          continue;
+        }
+        const double tij = th[i] - th[static_cast<std::size_t>(y_col[ue])];
+        const double c = std::cos(tij);
+        const double sv = std::sin(tij);
+        cs[ue] = c;
+        sn[ue] = sv;
+        cs[mir] = c;
+        sn[mir] = -sv;
+      }
+    }
+  };
   // jac = ∂(s − k λ)/∂x, so that jac·Δx = f; `put` sees the entries in
   // an order fixed by the structure (the CSC scatter map relies on it)
   const auto assemble = [&](auto&& put)
@@ -844,28 +1098,28 @@ bool solve_newton(const Network& net,
       put(pr, cl, -kf[i]);
       if (i > 0) {
         const double g = ydiag[i].real();
-        const double b = ydiag[i].imag();
+        const double bi = ydiag[i].imag();
         const double pi = s[i].real();
         const double qi = s[i].imag();
-        put(pr, ct[i], -qi - (b * vm[i] * vm[i]));
+        put(pr, ct[i], -qi - (bi * vm[i] * vm[i]));
         put(pr, cv[i], (pi / vm[i]) + (g * vm[i]));
         put(qr, ct[i], pi - (g * vm[i] * vm[i]));
-        put(qr, cv[i], (qi / vm[i]) - (b * vm[i]));
+        put(qr, cv[i], (qi / vm[i]) - (bi * vm[i]));
       }
-      for (const auto& [kk, y] : yoff[i]) {
-        const auto k = static_cast<std::size_t>(kk);
+      for (int e = y_ptr[i]; e < y_ptr[i + 1]; ++e) {
+        const auto ue = static_cast<std::size_t>(e);
+        const auto k = static_cast<std::size_t>(y_col[ue]);
         if (k == 0) {
           continue;
         }
-        const double g = y.real();
-        const double b = y.imag();
-        const double tij = th[i] - th[k];
-        const double cs = std::cos(tij);
-        const double sn = std::sin(tij);
-        put(pr, ct[k], vm[i] * vm[k] * ((g * sn) - (b * cs)));
-        put(pr, cv[k], vm[i] * ((g * cs) + (b * sn)));
-        put(qr, ct[k], -vm[i] * vm[k] * ((g * cs) + (b * sn)));
-        put(qr, cv[k], vm[i] * ((g * sn) - (b * cs)));
+        const double g = yval[ue].real();
+        const double bk = yval[ue].imag();
+        const double c = cs[ue];
+        const double sv = sn[ue];
+        put(pr, ct[k], vm[i] * vm[k] * ((g * sv) - (bk * c)));
+        put(pr, cv[k], vm[i] * ((g * c) + (bk * sv)));
+        put(qr, ct[k], -vm[i] * vm[k] * ((g * c) + (bk * sv)));
+        put(qr, cv[k], vm[i] * ((g * sv) - (bk * c)));
       }
     }
   };
@@ -901,16 +1155,41 @@ bool solve_newton(const Network& net,
       ws.fallback_pattern = std::move(pattern);  // the dense LU only
     }
   }
-  for (int it = 1; it <= opts.max_iterations; ++it) {
-    for (std::size_t q = 0; q < nb; ++q) {
-      vv[q] = std::polar(vm[q], th[q]);
-    }
-    for (std::size_t i = 0; i < nb; ++i) {
-      Complex acc = ydiag[i] * vv[i];
-      for (const auto& [k, y] : yoff[i]) {
-        acc += y * vv[static_cast<std::size_t>(k)];
+  // S = V·conj(Y V) and the mismatch f of the current iterate; returns
+  // the NaN-propagating max |f| and its reached-bus index
+  const bool polar = opts.polar_mismatch;
+  const auto mismatch = [&] -> std::pair<double, std::size_t>
+  {
+    if (polar) {
+      // S_i = |V_i|² conj(Y_ii) + |V_i| Σ_k |V_k| conj(Y_ik) e^{jθ_ik},
+      // with the branch cos / sin the Jacobian reuses
+      trig();
+      for (std::size_t i = 0; i < nb; ++i) {
+        double p = vm[i] * vm[i] * ydiag[i].real();
+        double q = -vm[i] * vm[i] * ydiag[i].imag();
+        for (int e = y_ptr[i]; e < y_ptr[i + 1]; ++e) {
+          const auto ue = static_cast<std::size_t>(e);
+          const double vk = vm[static_cast<std::size_t>(y_col[ue])];
+          const double g = yval[ue].real();
+          const double bk = yval[ue].imag();
+          p += vm[i] * vk * ((g * cs[ue]) + (bk * sn[ue]));
+          q += vm[i] * vk * ((g * sn[ue]) - (bk * cs[ue]));
+        }
+        s[i] = Complex {p, q};
       }
-      s[i] = vv[i] * std::conj(acc);
+    } else {
+      for (std::size_t q = 0; q < nb; ++q) {
+        vv[q] = std::polar(vm[q], th[q]);
+      }
+      for (std::size_t i = 0; i < nb; ++i) {
+        Complex acc = ydiag[i] * vv[i];
+        for (int e = y_ptr[i]; e < y_ptr[i + 1]; ++e) {
+          acc += yval[static_cast<std::size_t>(e)]
+              * vv[static_cast<std::size_t>(
+                  y_col[static_cast<std::size_t>(e)])];
+        }
+        s[i] = vv[i] * std::conj(acc);
+      }
     }
     double fmax = 0.0;
     std::size_t fmax_at = 0;
@@ -936,6 +1215,69 @@ bool solve_newton(const Network& net,
         track(std::abs(f[ur]), i);
       }
     }
+    return {fmax, fmax_at};
+  };
+  const auto apply_step = [&]
+  {
+    for (std::size_t i = 1; i < nb; ++i) {
+      th[i] += f[static_cast<std::size_t>(ct[i])];
+      if (cv[i] >= 0) {
+        vm[i] += f[static_cast<std::size_t>(cv[i])];
+      }
+    }
+    if (cl >= 0) {
+      lambda += f[static_cast<std::size_t>(cl)];
+    }
+  };
+  const auto polar_v = [&]
+  {
+    if (polar) {
+      for (std::size_t q = 0; q < nb; ++q) {
+        vv[q] = std::polar(vm[q], th[q]);
+      }
+    }
+  };
+  const auto accept = [&]
+  {
+    polar_v();
+    for (std::size_t q = 0; q < nb; ++q) {
+      res.v[static_cast<std::size_t>(order[q])] = vv[q];
+    }
+    res.slack_p = lambda;
+  };
+  // TRIAL: chord iterations with the factored Jacobian of the previous
+  // solve of this structure (Options::fixed_jacobian)
+  if (opts.fixed_jacobian && !rebuild && ws.numeric && ws.numeric->factored()) {
+    b.vm0.assign(vm.begin(), vm.end());
+    b.th0.assign(th.begin(), th.end());
+    const double tol = std::min(opts.tolerance, opts.fixed_jacobian_tolerance);
+    bool done = false;
+    for (int it = 1; it <= opts.max_fixed_jacobian_iterations; ++it) {
+      const auto [fmax, at] = mismatch();
+      if (fmax < tol) {
+        res.iterations = it;
+        res.max_mismatch = fmax;
+        res.mismatch_bus = order[at];
+        accept();
+        done = true;
+        break;
+      }
+      if (!std::isfinite(fmax) || !ws.numeric->solve(f)) {
+        break;
+      }
+      apply_step();
+    }
+    if (done) {
+      ++ws.fixed_jacobian_accepted;
+      return true;
+    }
+    ++ws.fixed_jacobian_rejected;
+    std::ranges::copy(b.vm0, vm.begin());
+    std::ranges::copy(b.th0, th.begin());
+    lambda = 0.0;
+  }
+  for (int it = 1; it <= opts.max_iterations; ++it) {
+    const auto [fmax, fmax_at] = mismatch();
     res.iterations = it;
     // diagnostics: the best iterate so far (kept when Newton fails)
     if (std::isfinite(fmax) && fmax < res.max_mismatch) {
@@ -944,22 +1286,24 @@ bool solve_newton(const Network& net,
       // indexed by bus: one entry per bus (NaN off the slack island),
       // not per reached bus
       res.best_v.assign(res.v.size(), Complex {nan_v, nan_v});
+      polar_v();
       for (std::size_t q = 0; q < nb; ++q) {
         res.best_v[static_cast<std::size_t>(order[q])] = vv[q];
       }
     }
     if (fmax < opts.tolerance) {
-      for (std::size_t q = 0; q < nb; ++q) {
-        res.v[static_cast<std::size_t>(order[q])] = vv[q];
-      }
-      res.slack_p = lambda;
+      accept();
       return true;
     }
     if (!std::isfinite(fmax)) {
       res.message = std::format("Newton diverged at iteration {}", it);
       return false;
     }
-    // the Jacobian, written straight into the LU's CSC values
+    // the Jacobian, written straight into the LU's CSC values (the
+    // polar mismatch already took this iterate's cos / sin)
+    if (!polar) {
+      trig();
+    }
     std::ranges::fill(ws.values, 0.0);
     Index at = 0;
     assemble(
@@ -973,15 +1317,7 @@ bool solve_newton(const Network& net,
       res.message = std::format("singular Newton Jacobian ({})", why);
       return false;
     }
-    for (std::size_t i = 1; i < nb; ++i) {
-      th[i] += f[static_cast<std::size_t>(ct[i])];
-      if (cv[i] >= 0) {
-        vm[i] += f[static_cast<std::size_t>(cv[i])];
-      }
-    }
-    if (cl >= 0) {
-      lambda += f[static_cast<std::size_t>(cl)];
-    }
+    apply_step();
     for (std::size_t i = 1; i < nb; ++i) {
       if (!(vm[i] > 1e-6) || !std::isfinite(th[i])) {
         res.message = std::format(
@@ -996,26 +1332,53 @@ bool solve_newton(const Network& net,
 }
 
 /// Net injection V·conj(I) per bus from the branch list and shunts.
-void bus_injections(const Network& net, Result& res)
+void bus_injections(const Network& net, Result& res, std::vector<Complex>& cur)
 {
   const auto n = res.v.size();
-  std::vector<Complex> cur(n, Complex {});
+  cur.assign(n, Complex {});
   for (const auto& br : net.branches) {
     const auto f = static_cast<std::size_t>(br.from);
     const auto to = static_cast<std::size_t>(br.to);
-    const Complex ys = 1.0 / impedance(br);
-    const Complex a = ratio(br);
-    cur[f] += (ys / std::norm(a) * res.v[f]) - (ys / std::conj(a) * res.v[to]);
-    cur[to] += (ys * res.v[to]) - (ys / a * res.v[f]);
+    const auto bb = branch_blocks(br);
+    cur[f] += (bb.yff_series * res.v[f]) + (bb.yft * res.v[to]);
+    cur[to] += (bb.ys * res.v[to]) + (bb.ytf * res.v[f]);
   }
   res.s_bus.assign(n, Complex {});
   for (std::size_t i = 0; i < n; ++i) {
-    cur[i] += Complex {0.0, net.b_shunt[i]} * res.v[i];
+    cur[i] += shunt_y(net, i) * res.v[i];
     res.s_bus[i] = res.v[i] * std::conj(cur[i]);
   }
 }
 
 }  // namespace
+
+Complex stamped_impedance(const Branch& br, ZeroImpedanceMode zero) noexcept
+{
+  if (zero == ZeroImpedanceMode::open) {
+    // the AC-OPF's historical rule, bit for bit: only r = x = 0 is open
+    return Complex {br.r, br.x};
+  }
+  return impedance(br);
+}
+
+BranchBlocks branch_blocks(const Branch& br, ZeroImpedanceMode zero) noexcept
+{
+  const double tau = br.tap > 0.0 ? br.tap : 1.0;
+  Branch b = br;
+  b.tap = tau;
+  BranchBlocks bb;
+  const auto z = stamped_impedance(b, zero);
+  bb.ys = std::abs(z) > 0.0 ? 1.0 / z : Complex {0.0, 0.0};
+  bb.t = ratio(b);
+  bb.yff_series = bb.ys / std::norm(bb.t);
+  bb.yft = -bb.ys / std::conj(bb.t);
+  bb.ytf = -bb.ys / bb.t;
+  bb.b_to = 0.5 * br.b;
+  bb.b_from = bb.b_to / (tau * tau);
+  bb.yff = (bb.ys + Complex {0.0, bb.b_to}) / (tau * tau);
+  bb.ytt = bb.ys + Complex {0.0, bb.b_to};
+  return bb;
+}
 
 Complex Result::total_loss() const
 {
@@ -1038,16 +1401,18 @@ namespace
 bool enforce_q_limits(Network& net,
                       const Tree& t,
                       const Options& opts,
-                      Result& res)
+                      Result& res,
+                      std::vector<Complex>& cur)
 {
   const auto n = static_cast<std::size_t>(net.num_buses());
   const auto limit = [](const std::vector<double>& v, std::size_t i, double d)
   { return i < v.size() && !std::isnan(v[i]) ? v[i] : d; };
   constexpr double inf = std::numeric_limits<double>::infinity();
-  res.q_limited.assign(n, 0);
+  // keeps the switches of `relieve_q_limits` (empty: none yet)
+  res.q_limited.resize(n, 0);
   int total = res.iterations;
   for (int round = 1; round <= opts.max_q_switches; ++round) {
-    bus_injections(net, res);
+    bus_injections(net, res, cur);
     bool any = false;
     for (std::size_t i = 0; i < n; ++i) {
       if (!net.is_pv(static_cast<int>(i)) || !t.reached[i]) {
@@ -1089,60 +1454,134 @@ bool enforce_q_limits(Network& net,
   return false;
 }
 
-Result solve_with(const Network& input,
-                  const Tree* pre,
-                  const Network* pre_net,
-                  const Options& opts)
+/// `Options::q_limits_retry`: a Newton with PV buses that failed is
+/// re-solved with the PV buses beyond their reactive range at the best
+/// iterate held at that limit as PQ buses, from the cold start, until it
+/// converges or no PV bus of the best iterate is beyond its range.
+bool relieve_q_limits(Network& net,
+                      const Tree& t,
+                      const Options& opts,
+                      Result& res,
+                      std::vector<Complex>& cur)
 {
-  Result res;
+  const auto n = static_cast<std::size_t>(net.num_buses());
+  const auto limit = [](const std::vector<double>& v, std::size_t i, double d)
+  { return i < v.size() && !std::isnan(v[i]) ? v[i] : d; };
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  res.q_limited.assign(n, 0);
+  for (int round = 1; round <= opts.max_q_switches; ++round) {
+    if (res.best_v.size() != n) {
+      return false;
+    }
+    Result probe;
+    probe.v = res.best_v;
+    for (std::size_t i = 0; i < n; ++i) {
+      if (!t.reached[i]) {
+        probe.v[i] = Complex {};
+      }
+    }
+    bus_injections(net, probe, cur);
+    bool any = false;
+    for (std::size_t i = 0; i < n; ++i) {
+      if (!net.is_pv(static_cast<int>(i)) || !t.reached[i]) {
+        continue;
+      }
+      const double qg = probe.s_bus[i].imag() + net.s_load[i].imag();
+      if (!std::isfinite(qg)) {
+        continue;
+      }
+      const double qmax = limit(net.q_max, i, inf);
+      const double qmin = limit(net.q_min, i, -inf);
+      double held = 0.0;
+      if (qg > qmax) {
+        held = qmax;
+        res.q_limited[i] = 1;
+      } else if (qg < qmin) {
+        held = qmin;
+        res.q_limited[i] = -1;
+      } else {
+        continue;
+      }
+      any = true;
+      net.v_set[i] = nan_v;
+      net.s_load[i] -= Complex {0.0, held};
+    }
+    if (!any) {
+      return false;
+    }
+    res.q_switch_rounds = round;
+    const auto why = res.message;
+    res.max_mismatch = inf;
+    res.mismatch_bus = -1;
+    res.best_v.clear();
+    start(net, t, opts, res.v);
+    if (solve_newton(net, t, opts, res)) {
+      return true;
+    }
+    res.message = std::format(
+        "{}; after PV -> PQ switching from the best iterate (round {}): {}",
+        why,
+        round,
+        res.message);
+  }
+  return false;
+}
+
+/// A default `Result`: copy-assigned over a reused one, it resets every
+/// field while the vectors and the message keep their capacity.
+[[nodiscard]] const Result& empty_result()
+{
+  static const Result empty {};
+  return empty;
+}
+
+/// Solve `input` into `res` (reset first, capacities kept) on the
+/// buffers `sc`; `tree_of(net)` gives the spanning tree of the solver's
+/// network copy (charging folded).
+template<typename TreeOf>
+void solve_into(const Network& input,
+                const Options& opts,
+                Scratch& sc,
+                Result& res,
+                const TreeOf& tree_of)
+{
+  res = empty_result();
   const auto n = static_cast<std::size_t>(input.num_buses());
   res.v.assign(n, Complex {nan_v, nan_v});
   if (n == 0 || input.slack < 0 || std::cmp_greater_equal(input.slack, n)) {
     res.message = "no slack bus";
-    return res;
+    return;
   }
   if (auto err = validate(input)) {
     res.message = std::move(*err);
-    return res;
+    return;
   }
   // line charging → end-bus shunts (series side of the tap)
-  Network net = input;
-  net.b_shunt.resize(n, 0.0);
-  std::vector<double> charging;
+  Network& net = sc.net;
+  net = input;
+  auto& charging = sc.charging;
+  charging.clear();
   charging.reserve(net.branches.size());
   bool shifted = false;
-  for (auto& br : net.branches) {
+  for (const auto& br : net.branches) {
     charging.push_back(br.b);
     shifted = shifted || br.shift != 0.0;
-    if (br.b != 0.0) {
-      net.b_shunt[static_cast<std::size_t>(br.from)] +=
-          0.5 * br.b / (br.tap * br.tap);
-      net.b_shunt[static_cast<std::size_t>(br.to)] += 0.5 * br.b;
-      br.b = 0.0;
-    }
   }
+  fold_charging(net);
   bool has_pv = net.distributed();
   for (int i = 0; std::cmp_less(i, n); ++i) {
     has_pv = has_pv || net.is_pv(i);
   }
   if (has_pv && opts.method == Method::sweep) {
     res.message = "PV buses / a distributed slack need the Newton method";
-    return res;
+    return;
   }
   if (shifted && opts.method == Method::sweep) {
     res.message = "phase-shifting branches need the Newton method";
-    return res;
+    return;
   }
   has_pv = has_pv || shifted;
-  Tree t;
-  if (pre != nullptr && pre_net != nullptr && same_topology(net, *pre_net)) {
-    t = *pre;
-    if (!refresh(t, net)) {
-      t = build_tree(net);
-    }
-  } else {
-    t = build_tree(net);
-  }
+  const Tree& t = tree_of(net);
   res.loops = static_cast<int>(t.loops.size());
   const auto unreached = std::ranges::count(t.reached, false);
   if (unreached > 0) {
@@ -1157,7 +1596,7 @@ Result solve_with(const Network& input,
   bool ok = false;
   if (opts.method != Method::newton && !has_pv) {
     res.used = Method::sweep;
-    ok = solve_sweep(net, t, opts, res);
+    ok = solve_sweep(net, t, opts, res, sc);
   }
   if (!ok && opts.method != Method::sweep) {
     if (opts.method == Method::newton || has_pv) {
@@ -1172,12 +1611,17 @@ Result solve_with(const Network& input,
       res.message = std::format("{}; then {}", why, res.message);
     }
   }
+  if (!ok && opts.q_limits && opts.q_limits_retry && res.used == Method::newton
+      && has_pv)
+  {
+    ok = relieve_q_limits(net, t, opts, res, sc.cur);
+  }
   if (ok && opts.q_limits && res.used == Method::newton) {
-    ok = enforce_q_limits(net, t, opts, res);
+    ok = enforce_q_limits(net, t, opts, res, sc.cur);
   }
   res.converged = ok;
   if (!ok) {
-    return res;
+    return;
   }
   for (std::size_t q = 0; q < n; ++q) {
     if (!t.reached[q]) {
@@ -1185,12 +1629,39 @@ Result solve_with(const Network& input,
     }
   }
   branch_flows(net, charging, res, res.used == Method::sweep);
-  bus_injections(net, res);
+  bus_injections(net, res, sc.cur);
   for (std::size_t q = 0; q < n; ++q) {
     if (!t.reached[q]) {
       res.s_bus[q] = Complex {nan_v, nan_v};
     }
   }
+}
+
+Result solve_with(const Network& input,
+                  const Tree* pre,
+                  const Network* pre_net,
+                  const Options& opts)
+{
+  Scratch sc;
+  Result res;
+  Tree t;
+  solve_into(input,
+             opts,
+             sc,
+             res,
+             [&](const Network& net) -> const Tree&
+             {
+               if (pre != nullptr && pre_net != nullptr
+                   && same_topology(net, *pre_net)) {
+                 t = *pre;
+                 if (!refresh(t, net)) {
+                   t = build_tree(net);
+                 }
+               } else {
+                 t = build_tree(net);
+               }
+               return t;
+             });
   return res;
 }
 
@@ -1229,6 +1700,13 @@ std::optional<std::string> validate(const Network& net)
                          br.to,
                          n);
     }
+    if (!(br.tap > 0.0) || !std::isfinite(br.tap)) {
+      return std::format("branch {}: tap {} is not positive", k, br.tap);
+    }
+  }
+  if (!net.g_shunt.empty() && std::cmp_not_equal(net.g_shunt.size(), n)) {
+    return std::format(
+        "g_shunt has {} entries for {} buses", net.g_shunt.size(), n);
   }
   return std::nullopt;
 }
@@ -1257,15 +1735,7 @@ std::vector<VoltageSensitivity> voltage_sensitivities(
   }
   // the solver's network: charging folded into the end-bus shunts
   Network net = net_in;
-  net.b_shunt.resize(n, 0.0);
-  for (auto& br : net.branches) {
-    if (br.b != 0.0) {
-      net.b_shunt[static_cast<std::size_t>(br.from)] +=
-          0.5 * br.b / (br.tap * br.tap);
-      net.b_shunt[static_cast<std::size_t>(br.to)] += 0.5 * br.b;
-      br.b = 0.0;
-    }
-  }
+  fold_charging(net);
   const auto t = build_tree(net);
   const auto& order = t.order;
   const auto nb = order.size();
@@ -1281,17 +1751,16 @@ std::vector<VoltageSensitivity> voltage_sensitivities(
     if (a < 0 || b < 0 || a == b) {
       continue;
     }
-    const Complex ys = 1.0 / impedance(br);
-    const Complex r = ratio(br);
+    const auto bb = branch_blocks(br);
     const auto ua = static_cast<std::size_t>(a);
     const auto ub = static_cast<std::size_t>(b);
-    ydiag[ua] += ys / std::norm(r);
-    ydiag[ub] += ys;
-    yoff[ua][b] -= ys / std::conj(r);
-    yoff[ub][a] -= ys / r;
+    ydiag[ua] += bb.yff_series;
+    ydiag[ub] += bb.ys;
+    yoff[ua][b] += bb.yft;
+    yoff[ub][a] += bb.ytf;
   }
   for (std::size_t q = 0; q < nb; ++q) {
-    ydiag[q] += Complex {0.0, net.b_shunt[static_cast<std::size_t>(order[q])]};
+    ydiag[q] += shunt_y(net, static_cast<std::size_t>(order[q]));
   }
   // final bus types: a PV bus held at a Q limit is PQ
   const auto pv = [&](std::size_t q)
@@ -1456,6 +1925,109 @@ Result Solver::solve(const Network& net, const Options& opts) const
 int Solver::loops() const noexcept
 {
   return static_cast<int>(m_impl_->tree.loops.size());
+}
+
+struct Workspace::Impl
+{
+  explicit Impl(sparse_lu::Backend backend)
+      : newton(backend)
+  {
+  }
+  Scratch sc;
+  NewtonWorkspace newton;
+  Result res;
+  std::vector<Complex> v_start;  ///< a copy of a `v_start` in `res.v`
+  // the cached spanning tree and what it was built from
+  Tree tree;
+  bool tree_ok {false};
+  int tree_n {0};
+  int tree_slack {-1};
+  std::vector<int> tree_ends;
+  std::vector<double> tree_taps;
+
+  /// The tree of `net` (the solver's folded copy): reused, with its
+  /// impedances re-read, while the buses, slack, branch end points and
+  /// taps are the ones it was built from (equal taps keep build_tree's
+  /// parallel-circuit grouping, so the result is bit-identical to a
+  /// fresh tree); rebuilt otherwise.
+  const Tree& tree_of(const Network& net)
+  {
+    const auto m = net.branches.size();
+    bool same = tree_ok && tree_n == net.num_buses() && tree_slack == net.slack
+        && tree_ends.size() == 2 * m;
+    for (std::size_t k = 0; same && k < m; ++k) {
+      const auto& br = net.branches[k];
+      same = tree_ends[2 * k] == br.from && tree_ends[(2 * k) + 1] == br.to
+          && tree_taps[k] == br.tap;
+    }
+    if (same && refresh(tree, net)) {
+      return tree;
+    }
+    tree = build_tree(net);
+    tree_ok = true;
+    tree_n = net.num_buses();
+    tree_slack = net.slack;
+    tree_ends.resize(2 * m);
+    tree_taps.resize(m);
+    for (std::size_t k = 0; k < m; ++k) {
+      tree_ends[2 * k] = net.branches[k].from;
+      tree_ends[(2 * k) + 1] = net.branches[k].to;
+      tree_taps[k] = net.branches[k].tap;
+    }
+    return tree;
+  }
+};
+
+Workspace::Workspace(sparse_lu::Backend linear_solver)
+    : m_impl_(std::make_unique<Impl>(linear_solver))
+{
+}
+
+Workspace::~Workspace() = default;
+Workspace::Workspace(Workspace&&) noexcept = default;
+Workspace& Workspace::operator=(Workspace&&) noexcept = default;
+
+const Result& Workspace::solve(const Network& net, const Options& opts)
+{
+  auto& im = *m_impl_;
+  Options o = opts;
+  if (o.workspace == nullptr) {
+    o.workspace = &im.newton;
+  }
+  // a warm start taken from this workspace's own result: `solve_into`
+  // resets that result first, so start from a copy
+  const std::less<const Complex*> before {};
+  const auto* rb = im.res.v.data();
+  const auto* re = rb + im.res.v.size();
+  const auto* sb = o.v_start.data();
+  const auto* se = sb + o.v_start.size();
+  if (!o.v_start.empty() && before(sb, re) && before(rb, se)) {
+    im.v_start.assign(o.v_start.begin(), o.v_start.end());
+    o.v_start = im.v_start;
+  }
+  solve_into(net,
+             o,
+             im.sc,
+             im.res,
+             [&](const Network& folded) -> const Tree&
+             { return im.tree_of(folded); });
+  return im.res;
+}
+
+NewtonWorkspace& Workspace::newton() noexcept
+{
+  return m_impl_->newton;
+}
+
+const NewtonWorkspace& Workspace::newton() const noexcept
+{
+  return m_impl_->newton;
+}
+
+void Workspace::clear()
+{
+  const auto backend = m_impl_->newton.backend;
+  m_impl_ = std::make_unique<Impl>(backend);
 }
 
 }  // namespace gtopt::acpf

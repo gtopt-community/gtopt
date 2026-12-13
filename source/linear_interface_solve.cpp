@@ -38,10 +38,12 @@
 #include <gtopt/error.hpp>
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/pricing_mode.hpp>
+#include <gtopt/signal_manager.hpp>
 #include <gtopt/solver_options.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/whole_number.hpp>
 
 namespace gtopt
 {
@@ -100,10 +102,9 @@ namespace
         || lower == "optimality_tolerance"
         || lower == "dual_feasibility_tolerance")
     {
-      try {
-        found = std::stod(value);
-      } catch (const std::exception&) {
-        continue;
+      // The whole value: `std::stod` read "1e-6x" as 1e-6.
+      if (const auto v = parse_whole_number<double>(value)) {
+        found = v;
       }
     }
   }
@@ -144,7 +145,7 @@ void scale_optimality_tol_for_objective(SolverOptions& opts,
     static std::unordered_set<std::string> seen;
     const std::scoped_lock lock {mutex};
     if (seen.insert(msg).second) {
-      spdlog::info("{}", msg);
+      SPDLOG_INFO("{}", msg);
     }
   };
 
@@ -199,6 +200,23 @@ void scale_mip_gap_abs_for_objective(SolverOptions& opts,
   }
 }
 
+/// True (and logged once per cycle) when the solve was interrupted on
+/// request (signal manager: the solver interrupt word is raised).  An
+/// algorithm fallback would be interrupted at once too: each attempt of
+/// the cycle only burned a solver start-up and logged another
+/// "Interrupted by user", so the cycle ends here, keeping the status and
+/// incumbent of the interrupted attempt.
+[[nodiscard]] bool stop_fallbacks_on_interrupt(std::string_view tag)
+{
+  if (!solver_interrupt_requested()) {
+    return false;
+  }
+  SPDLOG_INFO(
+      "{}: solve interrupted on request — skipping the algorithm fallbacks",
+      tag);
+  return true;
+}
+
 /// Clamp the next fallback attempt to what is left of the solve's
 /// wall-clock `time_limit` budget (started at @p solve_t0).
 ///
@@ -211,18 +229,19 @@ void scale_mip_gap_abs_for_objective(SolverOptions& opts,
 [[nodiscard]] bool clamp_retry_to_budget(
     SolverOptions& retry_opts,
     const std::optional<double>& time_limit,
-    std::chrono::steady_clock::time_point solve_t0,
+    ActiveClock::time_point solve_t0,
     std::string_view tag)
 {
-  const double elapsed =
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - solve_t0)
-          .count();
+  // `solve_t0` is an ActiveClock time point (a distinct type): the budget
+  // does not count the time the process spent suspended (Ctrl-Z) unless
+  // `time_limits_count_suspended` is set.
+  const double elapsed = ActiveClock::seconds_since(solve_t0);
   const auto remaining = remaining_time_limit(time_limit, elapsed);
   if (!remaining.has_value()) {
     return true;
   }
   if (*remaining < min_retry_time_slice_s) {
-    spdlog::info(
+    SPDLOG_INFO(
         "{}: time_limit budget of {:.1f}s exhausted after {:.1f}s — "
         "skipping the remaining algorithm fallbacks (keeping the last "
         "solver status / incumbent)",
@@ -341,7 +360,8 @@ std::expected<int, Error> LinearInterface::initial_solve(
 
     // Wall-clock origin of the time_limit budget shared by the first
     // attempt and every fallback below.
-    const auto solve_t0 = Clock::now();
+    // ActiveClock: excludes Ctrl-Z suspensions (time_limits_count_suspended).
+    const auto solve_t0 = ActiveClock::now();
     timed_solve();
     // Native status of every attempt, for the cycle's warn line.
     std::vector<std::string> attempts;
@@ -363,11 +383,22 @@ std::expected<int, Error> LinearInterface::initial_solve(
     if (!is_optimal() && effective.max_fallbacks > 0) {
       // Algorithm fallback cycle: try alternative algorithms
       auto fallback_opts = effective;
+      // The fallback cycle is a cold algorithm sweep (barrier -> dual ->
+      // primal): never the warm profile, which would pin a simplex method
+      // and the warm-start sibling on every attempt.  (Before
+      // `overlay` dropped `advanced_basis`, so `effective`
+      // never carried it.)
+      fallback_opts.advanced_basis = false;
       auto current_algo = effective.algorithm;
 
       for (int attempt = 0; attempt < effective.max_fallbacks && !is_optimal();
            ++attempt)
       {
+        if (stop_fallbacks_on_interrupt(m_log_tag_.empty() ? get_prob_name()
+                                                           : m_log_tag_))
+        {
+          break;
+        }
         if (!clamp_retry_to_budget(
                 fallback_opts,
                 effective.time_limit,
@@ -377,7 +408,7 @@ std::expected<int, Error> LinearInterface::initial_solve(
           break;
         }
         const auto next_algo = next_fallback_algo(current_algo);
-        spdlog::warn(
+        SPDLOG_WARN(
             "{}: initial_solve non-optimal with {} (backend {}), fallback to "
             "{}",
             m_log_tag_.empty() ? get_prob_name() : m_log_tag_,
@@ -422,10 +453,10 @@ std::expected<int, Error> LinearInterface::initial_solve(
     // per-attempt resolve lines stay DEBUG: SDDP's infeasible clones
     // would print 2-3 lines each).
     if (attempts.size() > 1) {
-      spdlog::warn("{}: initial_solve fallback cycle: {}; final: {}",
-                   m_log_tag_.empty() ? get_prob_name() : m_log_tag_,
-                   join_attempts(attempts),
-                   is_optimal() ? "optimal" : "non-optimal");
+      SPDLOG_WARN("{}: initial_solve fallback cycle: {}; final: {}",
+                  m_log_tag_.empty() ? get_prob_name() : m_log_tag_,
+                  join_attempts(attempts),
+                  is_optimal() ? "optimal" : "non-optimal");
     }
 
     if (!is_optimal()) {
@@ -450,6 +481,7 @@ std::expected<int, Error> LinearInterface::initial_solve(
       });
     }
 
+    ++m_own_optimal_solves_;
     query_solve_kappa();
 
     const auto status = get_status();
@@ -463,6 +495,14 @@ std::expected<int, Error> LinearInterface::initial_solve(
             std::format("Unexpected error in initial_solve: {}", e.what()),
     });
   }
+}
+
+std::expected<int, Error> LinearInterface::resolve_robust(
+    const SolverOptions& solver_options)
+{
+  ensure_backend();
+  const RobustSolveGuard robust {*m_backend_};
+  return resolve(solver_options);
 }
 
 std::expected<int, Error> LinearInterface::resolve(
@@ -538,7 +578,8 @@ std::expected<int, Error> LinearInterface::resolve(
 
     // Wall-clock origin of the time_limit budget shared by the first
     // attempt and every fallback below.
-    const auto solve_t0 = Clock::now();
+    // ActiveClock: excludes Ctrl-Z suspensions (time_limits_count_suspended).
+    const auto solve_t0 = ActiveClock::now();
     timed_solve();
     // Native status of every attempt, for the cycle's warn line.
     std::vector<std::string> attempts;
@@ -560,11 +601,22 @@ std::expected<int, Error> LinearInterface::resolve(
     if (!is_optimal() && effective.max_fallbacks > 0) {
       // Algorithm fallback cycle: try alternative algorithms
       auto fallback_opts = effective;
+      // The fallback cycle is a cold algorithm sweep (barrier -> dual ->
+      // primal): never the warm profile, which would pin a simplex method
+      // and the warm-start sibling on every attempt.  (Before
+      // `overlay` dropped `advanced_basis`, so `effective`
+      // never carried it.)
+      fallback_opts.advanced_basis = false;
       auto current_algo = effective.algorithm;
 
       for (int attempt = 0; attempt < effective.max_fallbacks && !is_optimal();
            ++attempt)
       {
+        if (stop_fallbacks_on_interrupt(m_log_tag_.empty() ? get_prob_name()
+                                                           : m_log_tag_))
+        {
+          break;
+        }
         if (!clamp_retry_to_budget(
                 fallback_opts,
                 effective.time_limit,
@@ -625,10 +677,10 @@ std::expected<int, Error> LinearInterface::resolve(
     // per-attempt resolve lines stay DEBUG: SDDP's infeasible clones
     // would print 2-3 lines each).
     if (attempts.size() > 1) {
-      spdlog::warn("{}: resolve fallback cycle: {}; final: {}",
-                   m_log_tag_.empty() ? get_prob_name() : m_log_tag_,
-                   join_attempts(attempts),
-                   is_optimal() ? "optimal" : "non-optimal");
+      SPDLOG_WARN("{}: resolve fallback cycle: {}; final: {}",
+                  m_log_tag_.empty() ? get_prob_name() : m_log_tag_,
+                  join_attempts(attempts),
+                  is_optimal() ? "optimal" : "non-optimal");
     }
 
     if (!is_optimal()) {
@@ -651,6 +703,7 @@ std::expected<int, Error> LinearInterface::resolve(
       });
     }
 
+    ++m_own_optimal_solves_;
     query_solve_kappa();
 
     const auto status = get_status();
@@ -756,6 +809,7 @@ LinearInterface::fix_integers_and_resolve(const SolverOptions& opts)
   // same way `resolve()` does post-solve so downstream dual / reduced-cost
   // readers see the committed-solution values, not stale MIP data.
   ++m_solver_stats_.resolve_calls;
+  ++m_own_optimal_solves_;
   m_cache_.mark_solution_fresh(/*v=*/true);
   populate_solution_cache_post_solve();
 
@@ -775,6 +829,11 @@ bool LinearInterface::has_mip_incumbent() const
   } catch (...) {
     return false;
   }
+}
+
+bool LinearInterface::has_usable_solution() const
+{
+  return is_optimal() || last_mip_polish().polished || has_mip_incumbent();
 }
 
 std::expected<LinearInterface::MipPolishOutcome, Error>
@@ -923,7 +982,7 @@ LinearInterface::PricingDuals LinearInterface::solve_pricing_lp(
 
     out.outcome.relaxed_columns = static_cast<Index>(n_relaxed);
     out.outcome.pinned_columns = static_cast<Index>(idx.size());
-    spdlog::debug(
+    SPDLOG_DEBUG(
         "pricing LP [{}]: mode={} relaxed={} pinned_int={} pinned_sos={}",
         get_prob_name(),
         enum_name(mode),

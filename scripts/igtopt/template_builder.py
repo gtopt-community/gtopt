@@ -16,8 +16,8 @@ introduction-sheet content) lives in sibling modules:
 
 * :mod:`igtopt._field_meta`    — ``FIELD_META`` dict keyed by array name.
 * :mod:`igtopt._options_meta`  — ``*_OPTION_KEYS`` frozensets and ``_OPTIONS_FIELDS``.
-* :mod:`igtopt._intro_sheet`   — ``_INTRO_LINES``, ``_EXAMPLES`` and the two
-  static-content sheet builders.
+* :mod:`igtopt._intro_sheet`   — the ``.introduction`` rows (Sheet Guide from
+  the contract), ``_EXAMPLES`` and the two static-content sheet builders.
 
 Public names are re-exported from this module for back-compat with
 :mod:`igtopt.igtopt` and :mod:`igtopt.tests.test_template_builder`.
@@ -35,6 +35,7 @@ from gtopt_shared.json_contracts import load_contract_types
 
 from igtopt._field_meta import FIELD_META
 from igtopt._intro_sheet import (
+    SHEET_DESCRIPTIONS,
     _EXAMPLES,
     _build_boundary_cuts_sheet,
     _build_introduction_sheet,
@@ -58,6 +59,7 @@ __all__ = [
     "SOLVER_OPTION_KEYS",
     "MODEL_OPTION_KEYS",
     "SIMULATION_OPTION_KEYS",
+    "SHEET_DESCRIPTIONS",
     # Public API
     "TEMPLATE_EXCLUDED_ARRAYS",
     "TemplateContract",
@@ -66,8 +68,17 @@ __all__ = [
 
 #: System arrays deliberately absent from the Excel template: nested
 #: ``variable_array`` / ``constraint_array`` blocks that do not flatten
-#: into one sheet — author them in JSON.
-TEMPLATE_EXCLUDED_ARRAYS = frozenset({"user_model_array", "reserve_market_array"})
+#: into one sheet, and the ``inputs`` / ``outputs`` flow lists of a
+#: ``carrier_process_array`` row and the GPU cohorts / token tranches of a
+#: ``datacenter_array`` row — author them in JSON.
+TEMPLATE_EXCLUDED_ARRAYS = frozenset(
+    {
+        "user_model_array",
+        "reserve_market_array",
+        "carrier_process_array",
+        "datacenter_array",
+    }
+)
 
 #: FIELD_META entries that describe an ``options`` sub-object, not a sheet
 #: of the contract (rendered by their own handlers).
@@ -395,7 +406,12 @@ def _build_workbook(
 
     default_sheet = wb.active
     default_sheet.title = ".introduction"
-    _build_introduction_sheet(default_sheet, styles)
+    _build_introduction_sheet(
+        default_sheet,
+        styles,
+        contract.arrays("Simulation"),
+        contract.arrays("System"),
+    )
 
     _build_options_sheet(wb, styles)
     _build_array_sheets(wb, styles, contract.arrays("Simulation"), contract)

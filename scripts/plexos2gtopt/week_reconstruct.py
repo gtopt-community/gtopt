@@ -512,8 +512,8 @@ def level_check(
     below = np.maximum(lo - lv, 0.0)
     scale = max(abs(hi), 1.0) * tol
     return LevelCheck(
-        float(above.max(initial=0.0)),
-        float(below.max(initial=0.0)),
+        float(np.max(above, initial=0.0)),
+        float(np.max(below, initial=0.0)),
         int(np.sum((above > scale) | (below > scale))),
     )
 

@@ -5,6 +5,8 @@
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_planning.hpp>
 
+#include "../json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("Planning daw json test 1 - basic parsing")
@@ -40,7 +42,7 @@ TEST_CASE("Planning daw json test 1 - basic parsing")
     }
   )";
 
-  gtopt::Planning plan = daw::json::from_json<gtopt::Planning>(json_data);
+  gtopt::Planning plan = gtopt::test_json::planning_from_json(json_data);
 
   if (plan.options.input_directory) {
     CHECK(plan.options.input_directory.value() == "data");
@@ -98,8 +100,7 @@ TEST_CASE("Planning daw json test 2 - large scale")
   };
 
   auto json_data = daw::json::to_json(planning);
-  gtopt::Planning parsed_plan =
-      daw::json::from_json<gtopt::Planning>(json_data);
+  gtopt::Planning parsed_plan = gtopt::test_json::planning_from_json(json_data);
 
   if (parsed_plan.options.input_directory) {
     REQUIRE(parsed_plan.options.input_directory.value() == "large_test");
@@ -226,16 +227,14 @@ static constexpr std::string_view planning_json = R"(
 
 TEST_CASE("Planning JSON round-trip serialization")
 {
-  auto planning =
-      daw::json::from_json<Planning>(planning_json, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(planning_json);
 
   // Serialize back to JSON
   auto json_output = daw::json::to_json(planning);
   CHECK(!json_output.empty());
 
   // Parse the output back
-  auto planning2 =
-      daw::json::from_json<Planning>(json_output, StrictParsePolicy);
+  auto planning2 = gtopt::test_json::planning_from_json_strict(json_output);
   CHECK(planning2.system.name == planning.system.name);
   CHECK(planning2.system.bus_array.size() == planning.system.bus_array.size());
   CHECK(planning2.system.generator_array.size()

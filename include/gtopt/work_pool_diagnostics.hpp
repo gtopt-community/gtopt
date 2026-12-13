@@ -15,7 +15,10 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 
 namespace gtopt
@@ -27,6 +30,38 @@ struct StallTracker
 {
   std::size_t last_completed {0};
   int intervals {0};
+  /// `ProcessControl::suspend_epoch()` at the last observation.
+  std::uint64_t suspend_epoch {0};
+  /// Time of the last observation (none before the first).
+  std::optional<std::chrono::steady_clock::time_point> last_observed {};
+
+  /// Cadence of the pool's periodic stats log (the observations).
+  static constexpr auto observe_interval = std::chrono::seconds {30};
+  /// A gap between two observations longer than this means every thread
+  /// was frozen (Ctrl-Z / SIGSTOP): 1.5 observation intervals.
+  static constexpr auto max_gap = observe_interval * 3 / 2;
+
+  /// True when the process was suspended since the last observation
+  /// (a recorded suspension, or an observation gap above `max_gap`).
+  /// Updates the bookkeeping; call once per periodic observation.
+  [[nodiscard]] bool resumed_since_last(
+      std::uint64_t epoch, std::chrono::steady_clock::time_point now) noexcept
+  {
+    const bool gap =
+        last_observed.has_value() && now - *last_observed > max_gap;
+    const bool resumed = gap || epoch != suspend_epoch;
+    suspend_epoch = epoch;
+    last_observed = now;
+    return resumed;
+  }
+
+  /// Restart the count after a suspension: no work could progress while
+  /// the process was stopped, so the dispatch gates are not to blame.
+  void restart(std::size_t completed) noexcept
+  {
+    intervals = 0;
+    last_completed = completed;
+  }
 
   /// Record one periodic observation and return the updated number of
   /// consecutive no-progress intervals (0 when progress was made or

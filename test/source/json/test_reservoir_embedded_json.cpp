@@ -113,7 +113,7 @@ TEST_CASE("Reservoir with embedded production_factor JSON")
   CHECK(res.production_factor[0].uid == 1);
   CHECK(res.production_factor[0].name == "eff1");
   CHECK(std::get<Uid>(res.production_factor[0].turbine) == Uid {10});
-  CHECK(res.production_factor[0].mean_production_factor
+  CHECK(res.production_factor[0].mean_production_factor.value_or(-1.0)
         == doctest::Approx(1.53));
   REQUIRE(res.production_factor[0].segments.size() == 2);
   CHECK(res.production_factor[0].segments[0].slope
@@ -248,6 +248,6 @@ TEST_CASE("Reservoir embedded constraints roundtrip")
 
   REQUIRE(roundtrip.production_factor.size() == 1);
   CHECK(roundtrip.production_factor[0].name == "eff1");
-  CHECK(roundtrip.production_factor[0].mean_production_factor
+  CHECK(roundtrip.production_factor[0].mean_production_factor.value_or(-1.0)
         == doctest::Approx(1.5));
 }

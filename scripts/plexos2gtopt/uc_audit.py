@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_shared.case_credential import CREDENTIAL_FILE_NAME
+from gtopt_shared.lp_files import glob_model_files, open_model_text
 from gtopt_shared.pampl_ident import pampl_ident_collisions, unique_pampl_idents
 from gtopt_shared.resources import package_data_path
 
@@ -519,7 +520,7 @@ def parse_lp_native_constraints(
     zone_names = _reserve_zone_uid_to_name(planning_json)
     series: dict[NativeKey, list[float]] = defaultdict(list)
     cur: NativeKey | None = None  # row being accumulated across continuations
-    with lp_path.open() as f:
+    with open_model_text(lp_path) as f:
         for line in f:
             mz = _LP_RESERVEZONE_RE.match(line)
             if mz:
@@ -540,8 +541,12 @@ def parse_lp_native_constraints(
 
 
 def discover_gtopt_lp(gtopt_dir: Path) -> Path | None:
-    """Return the first ``*.lp`` in ``gtopt_dir`` (None when none exists)."""
-    for p in sorted(gtopt_dir.glob("*.lp")):
+    """Return the first LP file in ``gtopt_dir`` (None when none exists).
+
+    gtopt writes ``<stem>.lp.zst`` by default; ``.lp.gz`` and plain ``.lp``
+    are found as well.
+    """
+    for p in glob_model_files(gtopt_dir):
         return p
     return None
 
@@ -1151,7 +1156,7 @@ def build_b14_reservoir_bounds(
 # PLEXOS sol .accdb cache loaders
 # ---------------------------------------------------------------------------
 def _read_csv(path: Path) -> list[dict[str, Any]]:
-    with path.open() as f:
+    with path.open(encoding="utf-8-sig", newline="") as f:
         return list(csv.DictReader(f))
 
 
@@ -3138,8 +3143,9 @@ def make_parser() -> argparse.ArgumentParser:
         "--gtopt-lp",
         type=Path,
         default=None,
-        help="explicit path to the GTOpt .lp enabling the B11 native-RHS check "
-        "(defaults to the first *.lp in --gtopt-dir; the check is skipped "
+        help="explicit path to the gtopt .lp enabling the B11 native-RHS check "
+        "(.lp, .lp.zst or .lp.gz; defaults to the first such file in "
+        "--gtopt-dir; the check is skipped "
         "gracefully when no .lp is available)",
     )
     parser.add_argument(
@@ -3233,7 +3239,10 @@ def main(argv: list[str] | None = None) -> int:
     _print_summary(result)
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(result.to_dict(), indent=1, default=float))
+        args.output.write_text(
+            json.dumps(result.to_dict(), indent=1, default=float),
+            encoding="utf-8",
+        )
         print(f"\nwrote audit JSON: {args.output}")
     if args.strict:
         n_b2 = len(result.buckets.get("B2_rhs_mismatch", ()))

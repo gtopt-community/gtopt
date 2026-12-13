@@ -17,6 +17,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <format>
+#include <string>
+#include <string_view>
 
 namespace gtopt
 {
@@ -155,6 +158,16 @@ struct SolverStats
     return total_solve_calls() + fallback_solves + crossover_solves;
   }
 
+  /// Non-optimal solves that were NOT proven infeasible: limit stops
+  /// (time / node / solution limit, with or without a MIP incumbent),
+  /// aborts and numerical failures.  `infeasible_count` counts every
+  /// non-optimal solve, so it is not an infeasibility count by itself.
+  [[nodiscard]] constexpr std::size_t other_non_optimal() const noexcept
+  {
+    const auto proven = primal_infeasible + dual_infeasible;
+    return infeasible_count > proven ? infeasible_count - proven : 0;
+  }
+
   constexpr SolverStats& operator+=(const SolverStats& rhs) noexcept
   {
     load_problem_calls += rhs.load_problem_calls;
@@ -241,5 +254,29 @@ struct SolverStats
 
   constexpr void reset() noexcept { *this = {}; }
 };
+
+/// End-of-run breakdown of `SolverStats::infeasible_count` (every
+/// non-optimal solve) by cause, e.g. `2 (primal infeasible=1,
+/// limit/other=1)`.  Only the non-zero causes are listed.
+[[nodiscard]] inline std::string format_non_optimal_breakdown(
+    const SolverStats& s)
+{
+  std::string parts;
+  const auto add = [&parts](std::string_view label, std::size_t n)
+  {
+    if (n == 0) {
+      return;
+    }
+    if (!parts.empty()) {
+      parts += ", ";
+    }
+    parts += std::format("{}={}", label, n);
+  };
+  add("primal infeasible", s.primal_infeasible);
+  add("dual infeasible", s.dual_infeasible);
+  add("limit/other", s.other_non_optimal());
+  return parts.empty() ? std::format("{}", s.infeasible_count)
+                       : std::format("{} ({})", s.infeasible_count, parts);
+}
 
 }  // namespace gtopt

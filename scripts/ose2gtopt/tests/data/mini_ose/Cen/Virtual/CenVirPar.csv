@@ -1,0 +1,3 @@
+CenINum,CenNom,CenFOpe,CenFecOpeIni,CenFecOpeFin,CenTip,CenConQGen,CenConQVer,CenPotMax,CenPotMin,CenTurRen,CenDisEne,CenConPro%,CenFInv,CenVI,CenCOMA,CenVidUti,CenEmp,CenGrp,CenSis
+1,Boc. Riego,T,*,*,BocCap,Serie Baja,Riego Valle,40,0,1,1,0,F,0,0,0,X,X,SIC
+2,Riego Valle,T,*,*,RieDem,NoCon,Serie Baja,10,10,1,1,0,F,0,0,0,X,X,SIC

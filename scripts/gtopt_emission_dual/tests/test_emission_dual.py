@@ -284,3 +284,53 @@ def test_end_to_end_carbon_value_of_water(tmp_path: Path) -> None:
     # (5 + 0.5 · 35 $/MWh); tCO2-eq duals.
     ratio = (last["value"] / last["cost_value"]).abs()
     assert ratio.tolist() == pytest.approx([0.5 / (5.0 + 0.5 * 35.0)], rel=1e-6)
+
+
+def test_run_emissions_solve_forwards_input_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case input_directory is resolved against the planning JSON."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], check: bool) -> None:
+        assert check
+        calls.append(cmd)
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    case = tmp_path / "case"
+    case.mkdir()
+    (case / "case.json").write_text(
+        json.dumps({"options": {"input_directory": "input"}})
+    )
+    out = tmp_path / "run"
+    run_emissions_solve(case / "case.json", out, gtopt_bin="gtopt", slack_zone=None)
+    assert calls[0][:4] == ["gtopt", str(case / "case.json"), "-d", str(out)]
+    assert calls[0][4:6] == [
+        "--set",
+        f"input_directory={case / 'input'}",
+    ]
+
+
+def test_run_emissions_solve_without_input_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No input_directory in the case: no extra --set, command unchanged."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], check: bool) -> None:
+        assert check
+        calls.append(cmd)
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    case = tmp_path / "case"
+    case.mkdir()
+    (case / "case.json").write_text(json.dumps({"options": {}}))
+    run_emissions_solve(case / "case.json", tmp_path / "run", gtopt_bin="gtopt")
+    assert calls[0] == [
+        "gtopt",
+        str(case / "case.json"),
+        "-d",
+        str(tmp_path / "run"),
+        "--set",
+        "model_options.objective_mode=emissions",
+    ]

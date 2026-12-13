@@ -87,6 +87,7 @@ static constexpr std::string_view demand_emin_json = R"(
             ]
           ],
           "emin": 500,
+          "emin_mode": "lman",
           "ecost": 500
         }
       ]
@@ -205,6 +206,7 @@ static constexpr std::string_view demand_emin_2scene_json = R"(
             ]
           ],
           "emin": 500,
+          "emin_mode": "lman",
           "ecost": 500
         }
       ]

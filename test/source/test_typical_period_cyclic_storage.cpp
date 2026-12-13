@@ -191,19 +191,43 @@ TEST_CASE(  // NOLINT
     Planning p;
     p.merge(parse_planning_json(json));
     const auto res = validate_planning(p);
-    return std::ranges::any_of(res.warnings,
+    const auto hit = [](const std::string& w)
+    { return w.contains("contradict"); };
+    return std::ranges::any_of(res.warnings, hit)
+        || std::ranges::any_of(res.errors, hit);
+  };
+  const auto rejected = [](const std::string& json)
+  {
+    Planning p;
+    p.merge(parse_planning_json(json));
+    const auto res = validate_planning(p);
+    return std::ranges::any_of(res.errors,
                                [](const std::string& w)
                                { return w.contains("contradict"); });
   };
-  // Reservoir: explicit daily_cycle + use_state_variable
-  CHECK(warned(reservoir_json(
+  // Reservoir: explicit daily_cycle + use_state_variable is an error
+  CHECK(rejected(reservoir_json(
       c, R"(, "daily_cycle": true, "use_state_variable": true)")));
+  CHECK_FALSE(rejected(reservoir_json(
+      c, R"(, "daily_cycle": true, "use_state_variable": false)")));
+  // explicit daily_cycle with the class-default state (a
+  // --ror-as-reservoirs promotion, a DCMod=2 tank): no request for a
+  // state, nothing to warn (master warned spuriously)
+  CHECK_FALSE(warned(reservoir_json(c, R"(, "daily_cycle": true)")));
+  // cycle_window on an explicit state storage: error; on the default
+  // state: warning; without a state: accepted
+  CHECK(rejected(reservoir_json(
+      c, R"(, "cycle_window": 24, "use_state_variable": true)")));
+  CHECK_FALSE(rejected(reservoir_json(c, R"(, "cycle_window": 24)")));
+  CHECK(warned(reservoir_json(c, R"(, "cycle_window": 24)")));
+  CHECK_FALSE(warned(reservoir_json(
+      c, R"(, "cycle_window": 24, "use_state_variable": false)")));
   CHECK_FALSE(warned(reservoir_json(c, "")));
   // Battery: daily_cycle defaults to true, so use_state_variable alone
   // is void (the battery stays cyclic) — warned; explicit
   // daily_cycle = false makes it a state storage — not warned.
   CHECK(warned(battery_json(c, R"(, "use_state_variable": true)")));
-  CHECK(warned(
+  CHECK(rejected(
       battery_json(c, R"(, "daily_cycle": true, "use_state_variable": true)")));
   CHECK_FALSE(warned(battery_json(
       c, R"(, "daily_cycle": false, "use_state_variable": true)")));

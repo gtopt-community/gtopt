@@ -19,7 +19,9 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/work_pool.hpp>
 
+#include "lp_file_helpers.hpp"
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -138,6 +140,7 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "write_lp with missing row names falls back to generic c/r labels")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Previously `write_lp` refused to emit when flatten ran without
   // `LpMatrixOptions::{col,row}_with_names`; the SDDP error-LP dump
   // path (`sddp_forward_pass.cpp`) consequently produced no file on
@@ -614,6 +617,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE("write_lp succeeds with full names enabled")  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   auto planning = make_3phase_hydro_planning();
   planning.options.model_options.use_single_bus = OptBool {true};
   planning.options.model_options.scale_objective = OptReal {1.0};
@@ -696,7 +700,7 @@ TEST_CASE(  // NOLINT
     "PlanningLP low-memory spill: write_lp reloads real names from the store")
 {
   const auto log_dir =
-      std::filesystem::temp_directory_path() / "gtopt_lp_name_spill_reload";
+      gtopt::test::unique_test_path("gtopt_lp_name_spill_reload");
   std::error_code ec;
   std::filesystem::remove_all(log_dir, ec);
 
@@ -773,6 +777,7 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "write_lp with names disabled falls back to generic c/r labels")
 {
+  const test::PlainLpFiles plain_lp_files;
   // `write_lp` no longer refuses when flatten ran without names.
   // The SDDP error-LP dump path relies on an always-succeeds write,
   // so `push_names_to_solver` fills gaps with generic `c<index>` /

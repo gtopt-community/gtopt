@@ -37,6 +37,7 @@ TEST_CASE("SddpOptions - Default construction")
   CHECK_FALSE(opts.save_per_iteration.has_value());
   CHECK_FALSE(opts.cuts_input_file.has_value());
   CHECK_FALSE(opts.sentinel_file.has_value());
+  CHECK_FALSE(opts.setup_honours_stop.has_value());
   CHECK_FALSE(opts.elastic_mode.has_value());
   CHECK_FALSE(opts.multi_cut_threshold.has_value());
   CHECK_FALSE(opts.apertures.has_value());
@@ -352,9 +353,11 @@ TEST_CASE("SddpOptions - Merge forward/backward solver_options")
 
     base.merge(std::move(overlay));
 
+    // merge_pass: an explicit (non-default_algo) per-pass
+    // algorithm in the overlay wins; base-only optional fields are kept.
     REQUIRE(base.forward_solver_options.has_value());
     CHECK(test_support::require_value(base.forward_solver_options).algorithm
-          == LPAlgo::barrier);
+          == LPAlgo::dual);
     REQUIRE(test_support::require_value(base.forward_solver_options)
                 .optimal_eps.has_value());
     CHECK(test_support::require_value(base.forward_solver_options)
@@ -362,6 +365,33 @@ TEST_CASE("SddpOptions - Merge forward/backward solver_options")
           == doctest::Approx(1e-8));
     REQUIRE(test_support::require_value(base.forward_solver_options)
                 .feasible_eps.has_value());
+    CHECK(test_support::require_value(base.forward_solver_options)
+              .feasible_eps.value_or(0.0)
+          == doctest::Approx(1e-7));
+  }
+
+  SUBCASE("overlay algorithm default_algo (unset): base algorithm kept")
+  {
+    SddpOptions base {
+        .forward_solver_options =
+            SolverOptions {
+                .algorithm = LPAlgo::barrier,
+            },
+    };
+
+    SddpOptions overlay {
+        .forward_solver_options =
+            SolverOptions {
+                .algorithm = LPAlgo::default_algo,
+                .feasible_eps = 1e-7,
+            },
+    };
+
+    base.merge(std::move(overlay));
+
+    REQUIRE(base.forward_solver_options.has_value());
+    CHECK(test_support::require_value(base.forward_solver_options).algorithm
+          == LPAlgo::barrier);
     CHECK(test_support::require_value(base.forward_solver_options)
               .feasible_eps.value_or(0.0)
           == doctest::Approx(1e-7));
@@ -540,6 +570,33 @@ TEST_CASE("SddpOptions - aperture_seed_basis merge")  // NOLINT
   }
 }
 
+TEST_CASE("SddpOptions - aperture_warm_presolve merge and default")  // NOLINT
+{
+  SUBCASE("unset by default")
+  {
+    const SddpOptions opts;
+    CHECK_FALSE(opts.aperture_warm_presolve.has_value());
+  }
+
+  SUBCASE("overlay wins when set")
+  {
+    SddpOptions base {};
+    SddpOptions overlay {.aperture_warm_presolve = true};
+    base.merge(std::move(overlay));
+    REQUIRE(base.aperture_warm_presolve.has_value());
+    CHECK(test_support::require_value(base.aperture_warm_presolve));
+  }
+
+  SUBCASE("base kept when overlay absent")
+  {
+    SddpOptions base {.aperture_warm_presolve = true};
+    SddpOptions overlay {};
+    base.merge(std::move(overlay));
+    REQUIRE(base.aperture_warm_presolve.has_value());
+    CHECK(test_support::require_value(base.aperture_warm_presolve));
+  }
+}
+
 // ═════════════════════════════════════════════════════════════════════════
 // JSON ingestion: removed cut-sharing modes hard-error with the directed
 // message (T6 / coverage-audit G6).  The runtime helper
@@ -608,11 +665,15 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   opts.save_per_iteration = false;
   opts.cuts_input_file = "cuts_in.parquet";
   opts.sentinel_file = "stop.now";
+  opts.setup_honours_stop = false;
   opts.elastic_mode = ElasticFilterMode::multi_cut;
   opts.multi_cut_threshold = 9;
   opts.apertures = Array<Uid> {Uid {3}, Uid {5}};
   opts.num_apertures = 4;
   opts.aperture_selection_mode = "stride";
+  opts.aperture_solve_order = "reverse";
+  opts.dependent_hydrology_mode = "off";
+  opts.aperture_dedup = false;
   opts.aperture_directory = "apdir";
   opts.aperture_system_file = "apsys.json";
   opts.aperture_timeout = 12.5;
@@ -622,15 +683,18 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   opts.release_backends = true;
   opts.free_solver_scratch = false;
   opts.release_after_alpha = true;
+  opts.share_cell_scales = false;
   opts.aperture_drop_fcuts = true;
   opts.aperture_chunk_mode = ApertureChunkMode::chunked;
   opts.aperture_chunk_size = 6;
   opts.aperture_solve_mode = ApertureSolveMode::screened;
   opts.aperture_screen_count = 5;
   opts.aperture_seed_basis = true;
+  opts.aperture_warm_presolve = true;
   opts.aperture_infeasibility = ApertureInfeasibilityMode::feasibility_cut;
   opts.aperture_fcut_sharing = true;
   opts.aperture_fcut_after_drops = 5;
+  opts.aperture_drop_weighting = ApertureDropWeighting::skip_cut;
   opts.basis_cross_mode = BasisCrossMode::forward_to_backward;
   opts.boundary_cuts_file = "bcuts.csv";
   opts.boundary_cuts_mode = BoundaryCutsMode::combined;
@@ -694,11 +758,15 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   CHECK(rt.save_per_iteration == opts.save_per_iteration);
   CHECK(rt.cuts_input_file == opts.cuts_input_file);
   CHECK(rt.sentinel_file == opts.sentinel_file);
+  CHECK(rt.setup_honours_stop == opts.setup_honours_stop);
   CHECK(rt.elastic_mode == opts.elastic_mode);
   CHECK(rt.multi_cut_threshold == opts.multi_cut_threshold);
   CHECK(rt.apertures == opts.apertures);
   CHECK(rt.num_apertures == opts.num_apertures);
   CHECK(rt.aperture_selection_mode == opts.aperture_selection_mode);
+  CHECK(rt.aperture_solve_order == opts.aperture_solve_order);
+  CHECK(rt.dependent_hydrology_mode == opts.dependent_hydrology_mode);
+  CHECK(rt.aperture_dedup == opts.aperture_dedup);
   CHECK(rt.aperture_directory == opts.aperture_directory);
   CHECK(rt.aperture_system_file == opts.aperture_system_file);
   CHECK(rt.aperture_timeout == opts.aperture_timeout);
@@ -708,15 +776,18 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   CHECK(rt.release_backends == opts.release_backends);
   CHECK(rt.free_solver_scratch == opts.free_solver_scratch);
   CHECK(rt.release_after_alpha == opts.release_after_alpha);
+  CHECK(rt.share_cell_scales == opts.share_cell_scales);
   CHECK(rt.aperture_drop_fcuts == opts.aperture_drop_fcuts);
   CHECK(rt.aperture_chunk_mode == opts.aperture_chunk_mode);
   CHECK(rt.aperture_chunk_size == opts.aperture_chunk_size);
   CHECK(rt.aperture_solve_mode == opts.aperture_solve_mode);
   CHECK(rt.aperture_screen_count == opts.aperture_screen_count);
   CHECK(rt.aperture_seed_basis == opts.aperture_seed_basis);
+  CHECK(rt.aperture_warm_presolve == opts.aperture_warm_presolve);
   CHECK(rt.aperture_infeasibility == opts.aperture_infeasibility);
   CHECK(rt.aperture_fcut_sharing == opts.aperture_fcut_sharing);
   CHECK(rt.aperture_fcut_after_drops == opts.aperture_fcut_after_drops);
+  CHECK(rt.aperture_drop_weighting == opts.aperture_drop_weighting);
   CHECK(rt.basis_cross_mode == opts.basis_cross_mode);
   CHECK(rt.boundary_cuts_file == opts.boundary_cuts_file);
   CHECK(rt.boundary_cuts_mode == opts.boundary_cuts_mode);

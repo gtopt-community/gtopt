@@ -145,9 +145,12 @@ private:
     const TrustedFiles& trusted,
     unsigned euid);
 
-/// `dlopen` of an already verified file through its descriptor.
-[[nodiscard]] std::expected<void*, std::string> dlopen_fd(
-    const VerifiedFile& file, int flags);
+/// `dlopen` of an already verified file through its descriptor.  The
+/// descriptor is kept open for the process lifetime (the mapping's
+/// link-map name is `/proc/self/fd/<n>`, resolved later by the identity
+/// checks), so @p file gives up ownership of it on success.
+[[nodiscard]] std::expected<void*, std::string> dlopen_fd(VerifiedFile& file,
+                                                          int flags);
 
 /// Steps 1–5: verify @p path and its manifest-listed dependencies and
 /// load it.  Returns the `dlopen` handle or why it was refused.

@@ -16,6 +16,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -23,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <vector>
 
 #include <gtopt/cli_options.hpp>
@@ -31,16 +33,12 @@
 #include <gtopt/hardware_info.hpp>
 #include <gtopt/label_maker.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/memory_monitor.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/solver_options.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -103,7 +101,8 @@ template<typename T>
 /**
  * @brief Parse an aperture-chunk-size value from a string.
  *
- * Accepts either an integer literal (parsed via @c std::stoi) or the
+ * Accepts either a whole integer literal (`std::from_chars`; a leading
+ * `+` allowed) or the
  * case-insensitive string @c "auto" — mapped to 0 ("unset"): under
  * @c aperture_chunk_mode = chunked that picks K via
  * @c compute_auto_aperture_chunk_size; with no mode it keeps the default
@@ -132,17 +131,11 @@ template<typename T>
   if (lower == "auto") {
     return 0;
   }
-  // Strict integer parse: require the WHOLE string be consumed so
-  // "7auto" / "1.5" / "4 " do not silently truncate to 7 / 1 / 4.
+  // Strict integer parse: the WHOLE string, so "7auto" / "1.5" / "4 "
+  // do not silently truncate to 7 / 1 / 4.
   try {
-    const std::string str(s);
-    std::size_t consumed = 0;
-    const int v = std::stoi(str, &consumed);
-    if (consumed != str.size()) {
-      return std::nullopt;
-    }
-    return v;
-  } catch (...) {
+    return cli::parse_number_value<int>(s);
+  } catch (const std::exception&) {
     return std::nullopt;
   }
 }
@@ -151,32 +144,51 @@ template<typename T>
  * @brief Parse a memory size string into megabytes.
  *
  * Accepts a plain number (interpreted as MB) or a number with suffix:
- * "M"/"MB" for megabytes, "G"/"GB" for gigabytes.
- * Examples: "4096", "300M", "5G", "1.5GB".
+ * "M"/"MB" for megabytes, "G"/"GB" for gigabytes, blanks allowed around
+ * the number.  Examples: "4096", "300M", "5G", "1.5GB", "300 M".  The
+ * number is a whole decimal literal (`std::from_chars`): `std::stod`
+ * also took hexadecimal ("0x10M" = 16 MB).
  *
  * @param s The string to parse.
+ * @param option The option it came from (`memory-limit`), named in the
+ *        error message; empty for none.
  * @return Size in megabytes.
  * @throws cli::parse_error on unrecognised input.
  */
-[[nodiscard]] inline double parse_memory_size(const std::string& s)
+[[nodiscard]] inline double parse_memory_size(const std::string& s,
+                                              std::string_view option = {})
 {
-  if (s.empty()) {
+  const auto bad = [&](std::string_view why)
+  {
+    return cli::parse_error(
+        option.empty()
+            ? std::format("invalid memory size: '{}' ({})", s, why)
+            : std::format(
+                  "invalid value '{}' for option '--{}' ({})", s, option, why));
+  };
+  std::string_view text {s};
+  while (!text.empty() && text.front() == ' ') {
+    text.remove_prefix(1);
+  }
+  if (text.empty()) {
     return 0.0;
   }
-  double value = 0.0;
-  size_t pos = 0;
-  try {
-    value = std::stod(s, &pos);
-  } catch (...) {
-    throw cli::parse_error(
-        std::format("invalid memory size: '{}' (expected number with optional "
-                    "M/G suffix)",
-                    s));
+  if (text.size() > 1 && text.front() == '+' && text[1] != '-') {
+    text.remove_prefix(1);
   }
-  auto suffix = s.substr(pos);
-  // Strip leading whitespace
+  double value = 0.0;
+  const auto* const first = std::to_address(text.begin());
+  const auto* const last = std::to_address(text.end());
+  const auto [ptr, ec] = std::from_chars(first, last, value);
+  if (ec != std::errc {} || ptr == first) {
+    throw bad("expected a number with an optional M/G suffix");
+  }
+  auto suffix = text.substr(static_cast<std::size_t>(ptr - first));
   while (!suffix.empty() && suffix.front() == ' ') {
-    suffix.erase(suffix.begin());
+    suffix.remove_prefix(1);
+  }
+  while (!suffix.empty() && suffix.back() == ' ') {
+    suffix.remove_suffix(1);
   }
   if (suffix.empty() || suffix == "M" || suffix == "MB" || suffix == "m"
       || suffix == "mb")
@@ -186,8 +198,47 @@ template<typename T>
   if (suffix == "G" || suffix == "GB" || suffix == "g" || suffix == "gb") {
     return value * 1024.0;
   }
-  throw cli::parse_error(std::format(
-      "invalid memory size suffix: '{}' (expected M, MB, G, or GB)", suffix));
+  throw bad(
+      std::format("unknown suffix '{}': expected M, MB, G, or GB", suffix));
+}
+
+/**
+ * @brief Check the string-typed CLI options that hold numbers.
+ *
+ * `--aperture-chunk-size`, `--memory-limit`, `--swap-limit`,
+ * `--swap-growth` and `--algorithm` are declared as strings (an `auto`
+ * alias, a unit suffix, a name) and were parsed only after the command
+ * line was accepted: an invalid `--aperture-chunk-size 7x` was silently
+ * dropped and the others failed as internal errors without the option
+ * name.  Called with the parsed command line, it throws
+ * `cli::parse_error` naming the option and the value, so the usual usage
+ * error (exit 2, option table) results.
+ */
+inline void check_cli_string_numbers(const po::variables_map& vm)
+{
+  if (const auto s = get_opt<std::string>(vm, "aperture-chunk-size");
+      s && !parse_aperture_chunk_size(*s))
+  {
+    throw cli::parse_error(
+        std::format("invalid value '{}' for option '--aperture-chunk-size' "
+                    "(expected auto or an integer)",
+                    *s));
+  }
+  for (const auto* const name : {"memory-limit", "swap-limit", "swap-growth"}) {
+    if (const auto s = get_opt<std::string>(vm, name)) {
+      std::ignore = parse_memory_size(*s, name);
+    }
+  }
+  if (const auto s = get_opt<std::string>(vm, "algorithm")) {
+    try {
+      std::ignore = parse_lp_algorithm(*s);
+    } catch (const cli::parse_error&) {
+      throw cli::parse_error(
+          std::format("invalid value '{}' for option '--algorithm' (expected "
+                      "0-3 or default/primal/dual/barrier)",
+                      *s));
+    }
+  }
 }
 
 /**
@@ -254,7 +305,10 @@ template<typename T>
            "plugin files not owned by root or this user or writable by "
            "group/others, drop solver parameters that name files; every "
            "failed plugin check is a hard error, exit code 2, and forces "
-           "--plugin-check=error).  "
+           "--plugin-check=error).  'permissive' (like 'standard' for plugin "
+           "loading) also keeps file-naming solver parameters in CASE "
+           "parameter files, which the default mode drops (see security.md, "
+           "Solver parameter files).  "
            "Overrides $GTOPT_PLUGIN_TRUST.  Default: '")
            + std::string(to_string(k_default_plugin_trust_mode))
            + "' (CMake GTOPT_PLUGIN_TRUST_DEFAULT).")
@@ -282,6 +336,17 @@ template<typename T>
        "and parse planning / user-constraint JSON as before.  Same as "
        "GTOPT_JSON_LENIENT=1.  Default: strict")
       //
+      ("allow-external-plugins",
+       "closed by default: solver / NLP / sparse-LU plugins load only from "
+       "this gtopt's own tree (<prefix>/lib/gtopt/plugins of an install, "
+       "the plugin dirs of a build tree); a $GTOPT_PLUGIN_DIR outside it is "
+       "ignored with a warning.  This flag (or "
+       "GTOPT_ALLOW_EXTERNAL_PLUGINS=1) searches it anyway, with a "
+       "warning.  No effect on a sealed gtopt or --plugin-trust strict")  //
+      ("strict-loader",
+       "refuse to run (exit 2) when LD_PRELOAD, LD_AUDIT or "
+       "LD_LIBRARY_PATH is set (default: a warning for an installed gtopt, "
+       "a debug log in a build tree).  Same as GTOPT_STRICT_LOADER=1")  //
       ("plugin-allowlist",
        po::value<std::string>(),
        "load only solver plugins whose SHA-256 is listed in this file "
@@ -375,16 +440,26 @@ template<typename T>
        po::value<bool>().implicit_value(/*v=*/true),
        "enable (default) or disable the spdlog async logger wrapper.  "
        "Pass `--async-logger=false` (or `--no-async-logger` shorthand) "
-       "to keep the synchronous default logger.  Async mode isolates "
-       "solver threads from sink I/O via a bounded queue + overrun_oldest "
-       "policy + 2 worker threads; sync mode takes a sink mutex on every "
-       "log call from every thread.  Disable only as a diagnostic fallback "
-       "when async-related symptoms (silent log drops under -T, drain "
-       "stalls during signal handling) are suspected.  Implicitly forced "
-       "to false when `--trace-log`/`-T` is set, to guarantee every trace "
-       "line lands on disk (the bounded async queue's overrun_oldest "
-       "policy would silently drop trace bursts).")  //
+       "to keep the synchronous default logger (same as "
+       "`--log-async-policy sync`).  Async mode isolates solver threads "
+       "from sink I/O via one bounded queue drained by one worker thread "
+       "(overflow behaviour: `--log-async-policy`); sync mode takes a "
+       "sink mutex on every log call from every thread.  Implicitly "
+       "forced to false when `--trace-log`/`-T` is set, to guarantee "
+       "every trace line lands on disk.")  //
       ("no-async-logger", "shorthand for `--async-logger=false`.")
+      //
+      ("log-async-policy",
+       po::value<std::string>(),
+       "what the async logger does when its queue (65536 lines) is full: "
+       "`nonblocking` (default: no thread ever waits more than a few ms; "
+       "lines below warn are dropped and counted, warnings / errors go "
+       "to stderr instead), `block` (every line waits: CAN HANG the run "
+       "when the log sink stalls), `overrun_oldest` (the oldest queued "
+       "line is evicted, warnings included: the behaviour before "
+       "2026-12) or `sync` (no queue, like `--no-async-logger`: a "
+       "stalled sink stalls the logging thread).  Dropped lines and log "
+       "errors are reported at the end of the run.")
       //
       ("log-flush-interval",
        po::value<double>(),
@@ -503,6 +578,31 @@ template<typename T>
        "or 0 = formula `A_max × S / (2 × cores)`).  Deprecated as a "
        "mode selector when --aperture-chunk-mode is not given: "
        "-1=per_scene, 1=per_aperture, K>1=chunked K")  //
+      ("aperture-failure-dump",
+       po::value<std::string>(),
+       "save the LP of failed SDDP backward apertures to "
+       "<log_directory>/aperture_failures/ (zstd + JSON sidecar): none, "
+       "no_cut (default; apertures that left no valid cut: timed out, "
+       "abandoned, non-optimal, infeasible without a feasibility cut), all "
+       "(also proven-infeasible apertures); shorthand for --set "
+       "sddp_options.aperture_failure_dump=<name>")  //
+      ("aperture-failure-dump-max",
+       po::value<int>(),
+       "cap of failed-aperture dumps per run (default 20); shorthand for "
+       "--set sddp_options.aperture_failure_dump_max=<n>")  //
+      ("aperture-rescue",
+       po::value<std::string>(),
+       "retry of an abandoned / non-optimal aperture solve: numerics "
+       "(default; presolve off, numerical emphasis, other algorithm, "
+       "within half the aperture timeout) or none (legacy cold barrier "
+       "retry); shorthand for --set sddp_options.aperture_rescue=<name>")  //
+      ("infeasibility-dump-after",
+       po::value<int>(),
+       "dump the LP, trial state and installed feasibility cuts of a "
+       "(scene, phase[, aperture]) every N infeasibilities to "
+       "<log_directory>/infeasibility_loops/ (-1 = auto, the default: N = "
+       "ceil(infeasibility_dump_factor x state variables); 0 = off); "
+       "shorthand for --set sddp_options.infeasibility_dump_after=<n>")  //
       ("hot-start",
        po::value<bool>().implicit_value(/*v=*/true),
        "SDDP hot start: load saved cuts (sddp_options.cuts_input_file, "
@@ -574,6 +674,19 @@ template<typename T>
        "Atoms: solution (alias: sol), dual, reduced_cost (aliases: cost, "
        "rcost, rc), all, none.  Example: --write-out sol,dual to skip "
        "reduced costs, or --write-out sol to skip duals as well.")  //
+      ("signal-handling",
+       po::value<std::string>(),
+       "signal handling: graceful (default: SIGTERM / SIGINT / SIGHUP save "
+       "cuts and outputs, then stop; SIGUSR1 checkpoint; SIGUSR2 status "
+       "line; Ctrl-Z suspends) or os (operating-system defaults, no "
+       "signal manager).  Also $GTOPT_SIGNAL_HANDLING")  //
+      ("malloc-thp",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "ask jemalloc for transparent huge pages "
+       "(thp:always,metadata_thp:always in front of $MALLOC_CONF; the "
+       "binary executes itself once more to apply it).  Fewer page "
+       "faults and less kernel time for a larger resident set; default "
+       "off.  Also $GTOPT_MALLOC_THP=1.  Linux + jemalloc builds only")  //
       ("build-mode",
        po::value<std::string>(),
        "LP build parallelism: serial, scene-parallel, full-parallel, "
@@ -612,6 +725,12 @@ template<typename T>
        "already `≥ requirement`.  Shorthand for "
        "`--set model_options.allow_oversupply=true`.  Note: changes the "
        "reported LMPs (over-supplied buses price at 0).")  //
+      ("no-line-losses",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "run without line losses on EVERY line: the global off beats the "
+       "per-line `use_line_losses` / `line_losses_mode` values.  Shorthand "
+       "for `--set model_options.use_line_losses=false --set "
+       "model_options.line_losses_override=true`.")  //
       // `--no-presolve` and `--no-crossover` removed (2026-05-21):
       // too solver-specific for the top-level CLI surface.  The
       // generic `--set solver_options.presolve=false` and
@@ -641,6 +760,15 @@ template<typename T>
        "(see naming_dialects.json for the authoritative list).  "
        "Shorthand for --set model_options.naming_dialect=<name>.")
       //
+      ("lp-label-style",
+       po::value<std::string>(),
+       "LP column / row label style: `compact` (default; element UID, "
+       "the labels of earlier versions) or `extended` (ASCII-fied "
+       "element name, e.g. `line_flowp_Jadresic220_II___MonteMina220_...`). "
+       " Only affects rendered labels (--lp-file, --lp-debug, LP names); "
+       "a run that writes none pays nothing.  Shorthand for --set "
+       "model_options.lp_label_style=<style>.")
+      //
       ("pricing-mode",
        po::value<std::string>(),
        "Post-MIP pricing method for unit-commitment runs: `fixed` "
@@ -651,6 +779,16 @@ template<typename T>
        "the duals (LMPs) change.  A failed pricing LP falls back to "
        "`fixed` (recorded in pricing.csv).  Shorthand for "
        "--set model_options.pricing_mode=<name>.")
+      //
+      ("price-convention",
+       po::value<std::string>(),
+       "Market price convention preset: `default`, `cl` (Chile, CEN), "
+       "`pe` (Peru, COES), `bo` (Bolivia, CNDC), `pjm`, `nyiso`, `ercot`.  "
+       "Selects the existing pricing settings of that market (pjm / nyiso: "
+       "fast-start pricing; the others: fixed / restricted pricing); an "
+       "explicit --pricing-mode or model_options.pricing_mode wins.  "
+       "Sources: docs/market-price-conventions.md.  Shorthand for "
+       "--set model_options.price_convention=<name>.")
       //
       ("mip-gap",
        po::value<double>(),
@@ -747,6 +885,16 @@ template<typename T>
        po::value<double>(),
        "deprecated alias for --cpu-factor (SDDP work-pool over-commit "
        "factor); kept for backward compatibility")  //
+      ("merge-rule",
+       po::value<std::string>(),
+       "how several planning files are merged: 'legacy' (default; arrays "
+       "appended, any repeated uid is an error) or 'by-uid' (the "
+       "gtopt::merge_by_uid rule: an identical repeat of an element is "
+       "accepted, a different one is an error naming both files)")  //
+      ("dump-case",
+       "merge the given case files with the merge_by_uid rule, print the "
+       "result as one RFC 8785 JSON object (ok, merged, issues, elements) "
+       "and exit: 0 when they merge, 2 on a conflict")  //
       ("input-directory,D",
        po::value<std::string>(),
        "directory holding input time-series files (default: 'input'); "
@@ -837,15 +985,15 @@ template<typename T>
       ("sddp-elastic-mode",
        po::value<std::string>(),
        "elastic-filter mode: chinneck | iis | single_cut | cut | multi_cut "
-       "| state_repair (alias plp) | farkas_recursive (default: chinneck). "
+       "| state_repair (alias plp) | elastic_recursive (default: chinneck). "
        "chinneck/iis: IIS-filtered per-bound cuts; single_cut/cut: one "
        "aggregated Benders fcut from the elastic clone's fixing-row duals; "
        "multi_cut: one signed bound cut per activated slack; state_repair "
        "(alias plp): PLP-exact per-reservoir minimal-repair cuts "
-       "(AgrElastici parity); farkas_recursive: Fullner-Rebennack "
+       "(AgrElastici parity); elastic_recursive: Fullner-Rebennack "
        "SIAM-Rev-2023 recursive aggregated cut that also relaxes installed "
        "fcut rows (+z) and folds their intercepts.  state_repair/"
-       "farkas_recursive tune via --set sddp_options.fact_eps=<eps> and "
+       "elastic_recursive tune via --set sddp_options.fact_eps=<eps> and "
        "--set sddp_options.fact_max_cycles=<n>; shorthand for --set "
        "sddp_options.elastic_mode=<mode>")  //
       ("constraint-mode",
@@ -1011,7 +1159,7 @@ void warn_deprecated_cli(const std::optional<T>& opt,
                          std::string_view set_path)
 {
   if (opt.has_value()) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "--{} is deprecated, use: --set {}={}", cli_flag, set_path, *opt);
   }
 }
@@ -1022,10 +1170,10 @@ inline void warn_deprecated_cli(const std::optional<bool>& opt,
                                 std::string_view set_path)
 {
   if (opt.has_value()) {
-    spdlog::warn("--{} is deprecated, use: --set {}={}",
-                 cli_flag,
-                 set_path,
-                 *opt ? "true" : "false");
+    SPDLOG_WARN("--{} is deprecated, use: --set {}={}",
+                cli_flag,
+                set_path,
+                *opt ? "true" : "false");
   }
 }
 
@@ -1035,7 +1183,7 @@ inline void warn_deprecated_cli(const std::optional<std::string>& opt,
                                 std::string_view set_path)
 {
   if (opt.has_value()) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "--{} is deprecated, use: --set {}={}", cli_flag, set_path, *opt);
   }
 }
@@ -1074,7 +1222,7 @@ inline void warn_deprecated_cli_flags(const MainOptions& opts)
   warn_deprecated_cli(
       opts.sddp_elastic_mode, "sddp-elastic-mode", "sddp_options.elastic_mode");
   if (opts.algorithm.has_value()) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "--algorithm is deprecated, use: --set solver_options"
         ".algorithm={}",
         enum_name(*opts.algorithm));
@@ -1147,6 +1295,24 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
   if (opts.sddp_aperture_chunk_size) {
     planning.options.sddp_options.aperture_chunk_size =
         opts.sddp_aperture_chunk_size;
+  }
+  if (opts.sddp_aperture_failure_dump) {
+    planning.options.sddp_options.aperture_failure_dump =
+        require_enum<ApertureFailureDump>("aperture-failure-dump",
+                                          *opts.sddp_aperture_failure_dump);
+  }
+  if (opts.sddp_aperture_failure_dump_max) {
+    planning.options.sddp_options.aperture_failure_dump_max =
+        opts.sddp_aperture_failure_dump_max;
+  }
+  if (opts.sddp_aperture_rescue) {
+    planning.options.sddp_options.aperture_rescue =
+        require_enum<ApertureRescueMode>("aperture-rescue",
+                                         *opts.sddp_aperture_rescue);
+  }
+  if (opts.sddp_infeasibility_dump_after) {
+    planning.options.sddp_options.infeasibility_dump_after =
+        opts.sddp_infeasibility_dump_after;
   }
   // Translation shim: `--lp-dump-backward <dir>` (and the legacy
   // `GTOPT_DUMP_BACKWARD_LP=<dir>` env var) map onto the unified
@@ -1273,20 +1439,27 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
   // cut-only recovery (`recovery_mode = cuts`, no state variables).
   // `--hot-start --recover=false` keeps the old no-load behaviour.  A hot
   // start that ends up with recovery off is never silent: it warns.
-  if (!opts.recover.value_or(false)) {
+  //
+  // Not for the config-file layer (`from_config_file`): it is applied
+  // BELOW the CLI (`apply_config_file_defaults`, always present, empty
+  // when no config file is loaded) and never carries `recover`, so the
+  // gate would force `recovery_mode = none` into the planning before the
+  // real CLI flags run, and a later `--recover` then kept that `none`
+  // (`--recover` alone restarted every cascade level cold).
+  if (!opts.from_config_file && !opts.recover.value_or(false)) {
     auto& sddp = planning.options.sddp_options;
     const bool hot = sddp.cut_recovery_mode.value_or(HotStartMode::none)
         != HotStartMode::none;
     if (hot && opts.sddp_hot_start.value_or(false) && !opts.recover) {
       sddp.recovery_mode = RecoveryMode::cuts;
-      spdlog::info(
+      SPDLOG_INFO(
           "--hot-start: loading cuts (cut_recovery_mode = {}, "
           "recovery_mode = cuts)",
           enum_name(sddp.cut_recovery_mode.value_or(HotStartMode::none)));
     } else {
       sddp.recovery_mode = RecoveryMode::none;
       if (hot || sddp.cuts_input_file.has_value()) {
-        spdlog::warn(
+        SPDLOG_WARN(
             "SDDP hot start requested (cut_recovery_mode = {}{}) but "
             "recovery is off, so NO cut is loaded: pass --hot-start "
             "(cut-only recovery) or --recover",
@@ -1311,12 +1484,26 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     planning.options.model_options.naming_dialect = opts.naming_dialect;
   }
 
+  if (opts.lp_label_style.has_value()) {
+    // CLI > JSON > default `compact` (see the LP extended-labels design note
+    // §7.4).  Validated eagerly; the canonical name is stored.
+    planning.options.model_options.lp_label_style =
+        OptName {std::string {enum_name(require_enum<LpLabelStyle>(
+            "lp-label-style", *opts.lp_label_style))}};
+  }
+
   if (opts.pricing_mode.has_value()) {
     // Validate eagerly (a typo must not silently run `fixed`) and store
     // the canonical name.
     planning.options.model_options.pricing_mode =
         OptName {std::string {enum_name(
             require_enum<PricingMode>("pricing-mode", *opts.pricing_mode))}};
+  }
+
+  if (opts.price_convention.has_value()) {
+    planning.options.model_options.price_convention =
+        OptName {std::string {enum_name(require_enum<PriceConvention>(
+            "price-convention", *opts.price_convention))}};
   }
 
   if (opts.mip_gap.has_value()) {
@@ -1394,6 +1581,12 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     // both flags are passed.
     planning.options.model_options.lp_reduction = false;
   }
+  if (opts.no_line_losses.value_or(false)) {
+    // `--no-line-losses`: global losses off AND forced on every line
+    // (per-line `use_line_losses = true` would otherwise keep them).
+    planning.options.model_options.use_line_losses = false;
+    planning.options.model_options.line_losses_override = true;
+  }
   if (opts.allow_oversupply.value_or(false)) {
     // `--allow-oversupply` relaxes the bus balance to `generation ≥
     // demand` (free disposal of surplus).
@@ -1421,12 +1614,12 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
   if (opts.cpu_quota) {
     set_cpu_quota_pct(*opts.cpu_quota);
     if (get_cpu_quota_pct() > 0.0) {
-      spdlog::info("cpu-quota={:.0f}% → effective physical cores: {} of {}",
-                   *opts.cpu_quota,
-                   physical_concurrency(),
-                   detected_physical_concurrency());
+      SPDLOG_INFO("cpu-quota={:.0f}% → effective physical cores: {} of {}",
+                  *opts.cpu_quota,
+                  physical_concurrency(),
+                  detected_physical_concurrency());
     } else {
-      spdlog::warn(
+      SPDLOG_WARN(
           "cpu-quota={} is outside (0, 100) — ignored; "
           "physical_concurrency()={}",
           *opts.cpu_quota,
@@ -1444,19 +1637,19 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     const auto snap = MemoryMonitor::get_system_memory_snapshot();
     if (snap.total_mb > 0.0) {
       resolved_memory_limit_mb = snap.total_mb * (*opts.memory_quota) / 100.0;
-      spdlog::info("memory-quota={:.0f}% of {:.0f} MB → memory_limit={:.0f} MB",
-                   *opts.memory_quota,
-                   snap.total_mb,
-                   *resolved_memory_limit_mb);
+      SPDLOG_INFO("memory-quota={:.0f}% of {:.0f} MB → memory_limit={:.0f} MB",
+                  *opts.memory_quota,
+                  snap.total_mb,
+                  *resolved_memory_limit_mb);
     } else {
-      spdlog::warn(
+      SPDLOG_WARN(
           "memory-quota={}% requested but MemTotal could not be read; "
           "ignoring",
           *opts.memory_quota);
     }
   } else if (opts.memory_quota) {
-    spdlog::warn("memory-quota={} is outside (0, 100) — ignored",
-                 *opts.memory_quota);
+    SPDLOG_WARN("memory-quota={} is outside (0, 100) — ignored",
+                *opts.memory_quota);
   }
 
   if (resolved_memory_limit_mb) {
@@ -1464,16 +1657,16 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
         resolved_memory_limit_mb;
   } else if (opts.memory_limit) {
     planning.options.sddp_options.pool_memory_limit_mb =
-        parse_memory_size(*opts.memory_limit);
+        parse_memory_size(*opts.memory_limit, "memory-limit");
   }
 
   if (opts.swap_limit) {
     planning.options.sddp_options.pool_max_process_swap_mb =
-        parse_memory_size(*opts.swap_limit);
+        parse_memory_size(*opts.swap_limit, "swap-limit");
   }
   if (opts.swap_growth) {
     planning.options.sddp_options.pool_swap_growth_mb =
-        parse_memory_size(*opts.swap_growth);
+        parse_memory_size(*opts.swap_growth, "swap-growth");
   }
 
   if (opts.sddp_cpu_factor) {
@@ -1487,6 +1680,11 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
 
   if (opts.write_out) {
     planning.options.write_out = parse_output_selection(*opts.write_out);
+  }
+
+  if (opts.signal_handling) {
+    planning.options.signal_handling =
+        require_enum<SignalHandling>("signal-handling", *opts.signal_handling);
   }
 
   // CLI solver shortcuts → solver_options
@@ -1546,6 +1744,7 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
 {
   return MainOptions {
       .planning_files = std::move(system_files),
+      .merge_rule = get_opt<std::string>(vm, "merge-rule"),
       .input_directory = get_opt<std::string>(vm, "input-directory"),
       .input_format = get_opt<std::string>(vm, "input-format"),
       .output_directory = get_opt<std::string>(vm, "output-directory"),
@@ -1574,6 +1773,7 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
         }
         return get_opt<bool>(vm, "async-logger");
       }(),
+      .log_async_policy = get_opt<std::string>(vm, "log-async-policy"),
       .log_flush_interval = get_opt<double>(vm, "log-flush-interval"),
       .lp_dump_backward = get_opt<std::string>(vm, "lp-dump-backward"),
       .fcut_log = get_opt<bool>(vm, "fcut-log"),
@@ -1600,6 +1800,13 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
           get_opt<std::string>(vm, "aperture-chunk-size")
               .and_then([](const std::string& s)
                         { return parse_aperture_chunk_size(s); }),
+      .sddp_aperture_failure_dump =
+          get_opt<std::string>(vm, "aperture-failure-dump"),
+      .sddp_aperture_failure_dump_max =
+          get_opt<int>(vm, "aperture-failure-dump-max"),
+      .sddp_aperture_rescue = get_opt<std::string>(vm, "aperture-rescue"),
+      .sddp_infeasibility_dump_after =
+          get_opt<int>(vm, "infeasibility-dump-after"),
       .sddp_hot_start = get_opt<bool>(vm, "hot-start"),
       .recover = get_opt<bool>(vm, "recover"),
       // Prefer the new `--memory-saving` name; fall back to the
@@ -1618,6 +1825,7 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
       .cpu_quota = get_opt<double>(vm, "cpu-quota"),
       .build_mode = get_opt<std::string>(vm, "build-mode"),
       .write_out = get_opt<std::string>(vm, "write-out"),
+      .signal_handling = get_opt<std::string>(vm, "signal-handling"),
       .solver = get_opt<std::string>(vm, "solver"),
       .algorithm = [&]() -> std::optional<LPAlgo>
       {
@@ -1631,9 +1839,12 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
       .lp_reduction = get_opt<bool>(vm, "lp-reduction"),
       .no_lp_reduction = get_opt<bool>(vm, "no-lp-reduction"),
       .allow_oversupply = get_opt<bool>(vm, "allow-oversupply"),
+      .no_line_losses = get_opt<bool>(vm, "no-line-losses"),
       .no_mip = get_opt<bool>(vm, "no-mip"),
       .naming_dialect = get_opt<std::string>(vm, "naming-dialect"),
+      .lp_label_style = get_opt<std::string>(vm, "lp-label-style"),
       .pricing_mode = get_opt<std::string>(vm, "pricing-mode"),
+      .price_convention = get_opt<std::string>(vm, "price-convention"),
       .mip_gap = get_opt<double>(vm, "mip-gap"),
       .time_limit = get_opt<double>(vm, "time-limit"),
       .mip_start_enable = get_opt<bool>(vm, "mip-start"),
@@ -1712,12 +1923,12 @@ template<typename T>
                                  std::string_view value,
                                  std::string_view what)
   {
-    spdlog::warn("{}: [{}] {} = '{}' is not a valid {} (ignored)",
-                 file,
-                 sec,
-                 key,
-                 value,
-                 what);
+    SPDLOG_WARN("{}: [{}] {} = '{}' is not a valid {} (ignored)",
+                file,
+                sec,
+                key,
+                value,
+                what);
   };
 
   // Helper: get string value if present
@@ -1802,6 +2013,7 @@ template<typename T>
   opts.print_stats = get_bool("stats");
   opts.trace_log = get_str("trace-log");
   opts.async_logger = get_bool("async-logger");
+  opts.log_async_policy = get_str("log-async-policy");
   opts.log_flush_interval = get_dbl("log-flush-interval");
   opts.lp_dump_backward = get_str("lp-dump-backward");
   opts.fcut_log = get_bool("fcut-log");
@@ -1822,7 +2034,14 @@ template<typename T>
   // aperture-chunk-size accepts "auto" (→0) or an integer literal.
   if (const auto s = get_str("aperture-chunk-size")) {
     opts.sddp_aperture_chunk_size = parse_aperture_chunk_size(*s);
+    if (!opts.sddp_aperture_chunk_size) {
+      bad_value("gtopt", "aperture-chunk-size", *s, "integer or auto");
+    }
   }
+  opts.sddp_aperture_failure_dump = get_str("aperture-failure-dump");
+  opts.sddp_aperture_failure_dump_max = get_int("aperture-failure-dump-max");
+  opts.sddp_aperture_rescue = get_str("aperture-rescue");
+  opts.sddp_infeasibility_dump_after = get_int("infeasibility-dump-after");
   // Prefer the new key; fall back to the deprecated `low-memory` alias.
   opts.memory_saving = get_str("memory-saving");
   seen.insert("low-memory");
@@ -1842,6 +2061,7 @@ template<typename T>
   opts.cpu_quota = get_dbl("cpu-quota");
   opts.build_mode = get_str("build-mode");
   opts.write_out = get_str("write-out");
+  opts.signal_handling = get_str("signal-handling");
 
   // Solver
   opts.solver = get_str("solver");
@@ -1856,7 +2076,7 @@ template<typename T>
 
   for (const auto& [key, value] : section) {
     if (!seen.contains(key)) {
-      spdlog::warn("{}: [gtopt] unknown key '{}' (ignored)", file, key);
+      SPDLOG_WARN("{}: [gtopt] unknown key '{}' (ignored)", file, key);
     }
   }
 
@@ -1950,8 +2170,7 @@ template<typename T>
 
     for (const auto& [key, value] : sec_map) {
       if (!sv_seen.contains(key)) {
-        spdlog::warn(
-            "{}: [{}] unknown key '{}' (ignored)", file, sec_name, key);
+        SPDLOG_WARN("{}: [{}] unknown key '{}' (ignored)", file, sec_name, key);
       }
     }
 
@@ -2013,6 +2232,7 @@ inline void merge_config_defaults(MainOptions& opts,
   merge(opts.print_stats, defaults.print_stats);
   merge(opts.trace_log, defaults.trace_log);
   merge(opts.async_logger, defaults.async_logger);
+  merge(opts.log_async_policy, defaults.log_async_policy);
   merge(opts.log_flush_interval, defaults.log_flush_interval);
   merge(opts.lp_dump_backward, defaults.lp_dump_backward);
   merge(opts.fcut_log, defaults.fcut_log);
@@ -2027,15 +2247,24 @@ inline void merge_config_defaults(MainOptions& opts,
   merge(opts.sddp_num_apertures, defaults.sddp_num_apertures);
   merge(opts.sddp_aperture_chunk_mode, defaults.sddp_aperture_chunk_mode);
   merge(opts.sddp_aperture_chunk_size, defaults.sddp_aperture_chunk_size);
+  merge(opts.sddp_aperture_failure_dump, defaults.sddp_aperture_failure_dump);
+  merge(opts.sddp_aperture_failure_dump_max,
+        defaults.sddp_aperture_failure_dump_max);
+  merge(opts.sddp_aperture_rescue, defaults.sddp_aperture_rescue);
+  merge(opts.sddp_infeasibility_dump_after,
+        defaults.sddp_infeasibility_dump_after);
   merge(opts.memory_saving, defaults.memory_saving);
   merge(opts.memory_checksum, defaults.memory_checksum);
   merge(opts.no_scale, defaults.no_scale);
   merge(opts.lp_reduction, defaults.lp_reduction);
   merge(opts.no_lp_reduction, defaults.no_lp_reduction);
   merge(opts.allow_oversupply, defaults.allow_oversupply);
+  merge(opts.no_line_losses, defaults.no_line_losses);
   merge(opts.no_mip, defaults.no_mip);
   merge(opts.naming_dialect, defaults.naming_dialect);
+  merge(opts.lp_label_style, defaults.lp_label_style);
   merge(opts.pricing_mode, defaults.pricing_mode);
+  merge(opts.price_convention, defaults.price_convention);
   merge(opts.mip_gap, defaults.mip_gap);
   merge(opts.time_limit, defaults.time_limit);
   merge(opts.memory_limit, defaults.memory_limit);
@@ -2046,6 +2275,7 @@ inline void merge_config_defaults(MainOptions& opts,
   merge(opts.cpu_quota, defaults.cpu_quota);
   merge(opts.build_mode, defaults.build_mode);
   merge(opts.write_out, defaults.write_out);
+  merge(opts.signal_handling, defaults.signal_handling);
   merge(opts.solver, defaults.solver);
   merge(opts.algorithm, defaults.algorithm);
   merge(opts.threads, defaults.threads);
@@ -2067,7 +2297,8 @@ inline void merge_config_defaults(MainOptions& opts,
  *
  * - keys with no planning-JSON counterpart (`lp-file`,
  *   `lp-format`, `matrix-eps`, `json-file`, `stats`, `trace-log`,
- *   `async-logger`, `log-flush-interval`) and the `[solver.<name>]`
+ *   `async-logger`, `log-async-policy`, `log-flush-interval`) and the
+ *   `[solver.<name>]`
  *   sections are merged into @p opts only where the CLI left them unset
  *   (`merge_config_defaults` semantics; the `[solver.<name>]` values are
  *   later overlaid UNDER the planning `solver_options`, see
@@ -2092,6 +2323,7 @@ inline void split_config_defaults(MainOptions& opts, const MainOptions& conf)
   merge(opts.print_stats, conf.print_stats);
   merge(opts.trace_log, conf.trace_log);
   merge(opts.async_logger, conf.async_logger);
+  merge(opts.log_async_policy, conf.log_async_policy);
   merge(opts.log_flush_interval, conf.log_flush_interval);
   for (const auto& [name, sopts] : conf.solver_configs) {
     if (!opts.solver_configs.contains(name)) {
@@ -2108,6 +2340,7 @@ inline void split_config_defaults(MainOptions& opts, const MainOptions& conf)
   layer.print_stats.reset();
   layer.trace_log.reset();
   layer.async_logger.reset();
+  layer.log_async_policy.reset();
   layer.log_flush_interval.reset();
   layer.solver_configs.clear();
   layer.config_defaults.reset();
@@ -2156,6 +2389,7 @@ inline void apply_config_file_defaults(Planning& planning,
   drop_if_set(c.constraint_mode, po.constraint_mode);
   drop_if_set(c.build_mode, po.build_mode);
   drop_if_set(c.write_out, po.write_out);
+  drop_if_set(c.signal_handling, po.signal_handling);
   drop_if_set(c.cut_directory, so.cut_directory);
   drop_if_set(c.fcut_log, so.fcut_log);
   drop_if_set(c.sddp_max_iterations, so.max_iterations);
@@ -2166,6 +2400,10 @@ inline void apply_config_file_defaults(Planning& planning,
   drop_if_set(c.sddp_num_apertures, so.num_apertures);
   drop_if_set(c.sddp_aperture_chunk_mode, so.aperture_chunk_mode);
   drop_if_set(c.sddp_aperture_chunk_size, so.aperture_chunk_size);
+  drop_if_set(c.sddp_aperture_failure_dump, so.aperture_failure_dump);
+  drop_if_set(c.sddp_aperture_failure_dump_max, so.aperture_failure_dump_max);
+  drop_if_set(c.sddp_aperture_rescue, so.aperture_rescue);
+  drop_if_set(c.sddp_infeasibility_dump_after, so.infeasibility_dump_after);
   drop_if_set(c.memory_saving, so.low_memory_mode);
   drop_if_set(c.memory_checksum, so.memory_checksum);
   drop_if_set(c.memory_limit, so.pool_memory_limit_mb);

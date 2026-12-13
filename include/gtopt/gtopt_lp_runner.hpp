@@ -12,10 +12,13 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <string>
 
 #include <gtopt/planning.hpp>
+#include <gtopt/sddp_enums.hpp>
 
 namespace gtopt
 {
@@ -32,6 +35,39 @@ struct MainOptions;
 /// before writing the pre-solve snapshot (gtopt_state.json) so the
 /// snapshot records the solver and the resolved parameter file.
 void resolve_solver_setup(Planning& planning, const MainOptions& opts);
+
+/// Verdict of the post-solve `low_memory` usage check.
+enum class LowMemoryUsageVerdict : std::uint8_t
+{
+  ok = 0,  ///< Counts consistent with the mode
+  /// `low_memory = off` but a backend was loaded more than once (WARN)
+  unexpected_rebuild,
+  /// `low_memory != off` but no backend was ever reconstructed (WARN)
+  not_effective,
+};
+
+/// Result of `classify_low_memory_usage`.
+struct LowMemoryUsageCheck
+{
+  LowMemoryUsageVerdict verdict {LowMemoryUsageVerdict::ok};
+  /// Backend solves that ran on an already-loaded backend
+  /// (`backend_solves - load_calls`, 0 when not positive).  Not a fault
+  /// under `low_memory != off`: the synchronized backward pass keeps cell
+  /// (s, k) live from its use as cut source at phase k+1 to its use as
+  /// target at phase k, and solver fallbacks / MIP fix-and-resolve
+  /// re-solve the loaded backend.  Reported at INFO.
+  std::size_t reused_solves {0};
+};
+
+/// Pure classification behind the end-of-run `low_memory` line: the
+/// counts summed over every (scene, phase) cell of the run.
+/// `backend_solves == 0` (nothing solved in the counted window, e.g. a
+/// cascade final-level write-out LP) is always `ok`: no usage to judge.
+[[nodiscard]] LowMemoryUsageCheck classify_low_memory_usage(
+    LowMemoryMode mode,
+    std::size_t num_cells,
+    std::size_t load_calls,
+    std::size_t backend_solves) noexcept;
 
 /// Build the LP model, solve it, and write output.
 ///

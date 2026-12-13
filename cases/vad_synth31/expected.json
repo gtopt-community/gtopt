@@ -1,0 +1,151 @@
+{
+  "vad_synth31": {
+    "description": "opendss2gtopt --study vad (LP) on the synthetic 31-bus radial feeder: objective [USD per peak day], built fractions and annuities of the parallel-circuit candidates, substation energy, loss-price structure",
+    "objective": 21432.614506952148,
+    "rtol": 1e-06,
+    "atol": 1e-06,
+    "checks": [
+      {
+        "file": "Line/expmod_sol",
+        "uid": 39,
+        "stage": 1,
+        "value": 0.3601679,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "l8_x2: built fraction of the parallel circuit (LP)"
+      },
+      {
+        "file": "Line/capacost_sol",
+        "uid": 39,
+        "stage": 1,
+        "value": 0.0424656,
+        "rtol": 0.0001,
+        "atol": 1e-07,
+        "note": "l8_x2: annuity + fixed O&M of the built fraction"
+      },
+      {
+        "file": "Line/expmod_sol",
+        "uid": 47,
+        "stage": 1,
+        "value": 0.1795321,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "l16_x2: built fraction of the parallel circuit (LP)"
+      },
+      {
+        "file": "Line/capacost_sol",
+        "uid": 47,
+        "stage": 1,
+        "value": 0.021112,
+        "rtol": 0.0001,
+        "atol": 1e-07,
+        "note": "l16_x2: annuity + fixed O&M of the built fraction"
+      },
+      {
+        "file": "Line/expmod_sol",
+        "uid": 40,
+        "stage": 1,
+        "value": 0.3125,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "l9_x2: built fraction of the parallel circuit (LP)"
+      },
+      {
+        "file": "Line/capacost_sol",
+        "uid": 40,
+        "stage": 1,
+        "value": 0.020121,
+        "rtol": 0.0001,
+        "atol": 1e-07,
+        "note": "l9_x2: annuity + fixed O&M of the built fraction"
+      },
+      {
+        "file": "Line/expmod_sol",
+        "uid": 41,
+        "stage": 1,
+        "value": 0.25,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "l10_x2: built fraction of the parallel circuit (LP)"
+      },
+      {
+        "file": "Line/capacost_sol",
+        "uid": 41,
+        "stage": 1,
+        "value": 0.0165109,
+        "rtol": 0.0001,
+        "atol": 1e-07,
+        "note": "l10_x2: annuity + fixed O&M of the built fraction"
+      },
+      {
+        "file": "Line/expmod_sol",
+        "uid": 45,
+        "stage": 1,
+        "value": 0.1197233,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "l14_x2: built fraction of the parallel circuit (LP)"
+      },
+      {
+        "file": "Line/capacost_sol",
+        "uid": 45,
+        "stage": 1,
+        "value": 0.0147852,
+        "rtol": 0.0001,
+        "atol": 1e-07,
+        "note": "l14_x2: annuity + fixed O&M of the built fraction"
+      },
+      {
+        "file": "Line/expmod_sol",
+        "uid": 49,
+        "stage": 1,
+        "value": 0.1195902,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "l18_x2: built fraction of the parallel circuit (LP)"
+      },
+      {
+        "file": "Line/capacost_sol",
+        "uid": 49,
+        "stage": 1,
+        "value": 0.0133947,
+        "rtol": 0.0001,
+        "atol": 1e-07,
+        "note": "l18_x2: annuity + fixed O&M of the built fraction"
+      },
+      {
+        "file": "Line/expmod_sol",
+        "uid": 63,
+        "stage": 1,
+        "max": 1e-06,
+        "min": 0.0,
+        "note": "l19_reg: not built"
+      },
+      {
+        "file": "Line/expmod_sol",
+        "uid": 62,
+        "stage": 1,
+        "max": 1e-06,
+        "min": 0.0,
+        "note": "l8_reg: not built"
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 218.8913280000001,
+        "rtol": 1e-05,
+        "note": "substation import [MW], sum of the 24 hourly blocks"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 31,
+        "stage": 1,
+        "ratio_to_uid": 2,
+        "value": 1.008362862571144,
+        "rtol": 0.0001,
+        "note": "far bus n29 / substation bus: marginal losses and congestion over the feeder"
+      }
+    ]
+  }
+}

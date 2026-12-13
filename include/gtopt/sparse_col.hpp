@@ -101,6 +101,15 @@ struct SparseCol
                            ///< columns and to never-integer-declared
                            ///< [0, 1] variables (startup/shutdown).
                            ///< See task #50 for rationale.
+  bool structural_free {false};  ///< The column is free (±inf bounds) on
+                                 ///< purpose: its rows bound it implicitly
+                                 ///< (e.g. ``Reservoir.extraction`` with
+                                 ///< ``fmin`` / ``fmax`` unset is fixed by
+                                 ///< the junction balance).  Diagnostic
+                                 ///< only — the LP_QUALITY FREE-column
+                                 ///< check skips it unless
+                                 ///< ``validation.warn_structural_free``.
+                                 ///< No effect on the LP itself.
   /// Time-basis of this column's objective coefficient, used to choose the
   /// inverse factor family when the LP reduced cost is read back to physical
   /// units in `OutputContext`.  Primal-in and dual-out are inverse by

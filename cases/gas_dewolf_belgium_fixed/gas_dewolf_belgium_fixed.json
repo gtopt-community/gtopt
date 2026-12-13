@@ -1,0 +1,539 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": true,
+   "scale_objective": 1
+  },
+  "gas_options": {
+   "slp_iterations": 100,
+   "slp_tolerance": 1e-07,
+   "slp_damping": 0.5
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 24
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "dewolf_belgium_fixed",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "B"
+   }
+  ],
+  "gas_node_array": [
+   {
+    "uid": 1,
+    "name": "Anderlues",
+    "pmin": 0.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 2,
+    "name": "Antwerpen",
+    "pmin": 30.0,
+    "pmax": 80.0
+   },
+   {
+    "uid": 3,
+    "name": "Arlon",
+    "pmin": 0.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 4,
+    "name": "Berneau",
+    "pmin": 0.0,
+    "pmax": 66.2,
+    "pressure_cost": -1.9344e-05
+   },
+   {
+    "uid": 5,
+    "name": "Blaregnies",
+    "pmin": 50.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 6,
+    "name": "Brugge",
+    "pmin": 30.0,
+    "pmax": 80.0
+   },
+   {
+    "uid": 7,
+    "name": "Dudzele",
+    "pmin": 0.0,
+    "pmax": 77.0
+   },
+   {
+    "uid": 8,
+    "name": "Gent",
+    "pmin": 30.0,
+    "pmax": 80.0
+   },
+   {
+    "uid": 9,
+    "name": "Liege",
+    "pmin": 30.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 10,
+    "name": "Loenhout",
+    "pmin": 0.0,
+    "pmax": 77.0
+   },
+   {
+    "uid": 11,
+    "name": "Mons",
+    "pmin": 0.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 12,
+    "name": "Namur",
+    "pmin": 0.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 13,
+    "name": "Petange",
+    "pmin": 25.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 14,
+    "name": "Peronnes",
+    "pmin": 0.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 15,
+    "name": "Sinsin",
+    "pmin": 0.0,
+    "pmax": 63.0,
+    "pressure_cost": -2.141e-06
+   },
+   {
+    "uid": 16,
+    "name": "Voeren",
+    "pmin": 50.0,
+    "pmax": 50.0
+   },
+   {
+    "uid": 17,
+    "name": "Wanze",
+    "pmin": 0.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 18,
+    "name": "Warnand",
+    "pmin": 0.0,
+    "pmax": 66.2
+   },
+   {
+    "uid": 19,
+    "name": "Zeebrugge",
+    "pmin": 0.0,
+    "pmax": 77.0
+   },
+   {
+    "uid": 20,
+    "name": "Zomergem",
+    "pmin": 0.0,
+    "pmax": 80.0
+   },
+   {
+    "uid": 21,
+    "name": "Berneau_out",
+    "pmin": 0.0,
+    "pmax": 66.2,
+    "pressure_cost": 1.9344e-05
+   },
+   {
+    "uid": 22,
+    "name": "Sinsin_out",
+    "pmin": 0.0,
+    "pmax": 66.2,
+    "pressure_cost": 2.141e-06
+   }
+  ],
+  "gas_supply_array": [
+   {
+    "uid": 1,
+    "name": "S_Anderlues",
+    "gas_node": "Anderlues",
+    "fmin": 49.99999999999999,
+    "fmax": 49.99999999999999,
+    "cost": 0.0
+   },
+   {
+    "uid": 2,
+    "name": "S_Dudzele",
+    "gas_node": "Dudzele",
+    "fmin": 350.0,
+    "fmax": 350.0,
+    "cost": 0.00228
+   },
+   {
+    "uid": 3,
+    "name": "S_Loenhout",
+    "gas_node": "Loenhout",
+    "fmin": 199.99999999999997,
+    "fmax": 199.99999999999997,
+    "cost": 0.00228
+   },
+   {
+    "uid": 4,
+    "name": "S_Peronnes",
+    "gas_node": "Peronnes",
+    "fmin": 39.99999999999999,
+    "fmax": 39.99999999999999,
+    "cost": 0.0016799999999999999
+   },
+   {
+    "uid": 5,
+    "name": "S_Voeren",
+    "gas_node": "Voeren",
+    "fmin": 847.6666666666666,
+    "fmax": 847.6666666666666,
+    "cost": 0.0016799999999999999
+   },
+   {
+    "uid": 6,
+    "name": "S_Zeebrugge",
+    "gas_node": "Zeebrugge",
+    "fmin": 483.08333333333326,
+    "fmax": 483.08333333333326,
+    "cost": 0.00228
+   }
+  ],
+  "gas_demand_array": [
+   {
+    "uid": 1,
+    "name": "D_Brugge",
+    "gas_node": "Brugge",
+    "load": 163.25,
+    "fail_cost": 1.0
+   },
+   {
+    "uid": 2,
+    "name": "D_Antwerpen",
+    "gas_node": "Antwerpen",
+    "load": 168.08333333333331,
+    "fail_cost": 1.0
+   },
+   {
+    "uid": 3,
+    "name": "D_Gent",
+    "gas_node": "Gent",
+    "load": 219.0,
+    "fail_cost": 1.0
+   },
+   {
+    "uid": 4,
+    "name": "D_Voeren",
+    "gas_node": "Voeren",
+    "load": 41.666666666666664,
+    "fail_cost": 1.0
+   },
+   {
+    "uid": 5,
+    "name": "D_Liege",
+    "gas_node": "Liege",
+    "load": 265.2083333333333,
+    "fail_cost": 1.0
+   },
+   {
+    "uid": 6,
+    "name": "D_Namur",
+    "gas_node": "Namur",
+    "load": 88.33333333333333,
+    "fail_cost": 1.0
+   },
+   {
+    "uid": 7,
+    "name": "D_Mons",
+    "gas_node": "Mons",
+    "load": 285.3333333333333,
+    "fail_cost": 1.0
+   },
+   {
+    "uid": 8,
+    "name": "D_Blaregnies",
+    "gas_node": "Blaregnies",
+    "load": 650.6666666666666,
+    "fail_cost": 1.0
+   },
+   {
+    "uid": 9,
+    "name": "D_Arlon",
+    "gas_node": "Arlon",
+    "load": 9.25,
+    "fail_cost": 1.0
+   },
+   {
+    "uid": 10,
+    "name": "D_Petange",
+    "gas_node": "Petange",
+    "load": 79.95833333333333,
+    "fail_cost": 1.0
+   }
+  ],
+  "gas_pipe_array": [
+   {
+    "uid": 1,
+    "name": "Zeebrugge-Dudzele",
+    "gas_node_a": "Zeebrugge",
+    "gas_node_b": "Dudzele",
+    "weymouth_k": 1.601643856711254e-05,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 483.08333333333326
+   },
+   {
+    "uid": 2,
+    "name": "Dudzele-Brugge",
+    "gas_node_a": "Dudzele",
+    "gas_node_b": "Brugge",
+    "weymouth_k": 2.4024657850668815e-05,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 833.0833333333333
+   },
+   {
+    "uid": 3,
+    "name": "Brugge-Zomergem",
+    "gas_node_a": "Brugge",
+    "gas_node_b": "Zomergem",
+    "weymouth_k": 0.00041642740274492614,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 669.8333333333334
+   },
+   {
+    "uid": 4,
+    "name": "Loenhout-Antwerpen",
+    "gas_node_a": "Loenhout",
+    "gas_node_b": "Antwerpen",
+    "weymouth_k": 0.0057961100643938645,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 199.99999999999997
+   },
+   {
+    "uid": 5,
+    "name": "Antwerpen-Gent",
+    "gas_node_a": "Antwerpen",
+    "gas_node_b": "Gent",
+    "weymouth_k": 0.003909004462033072,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 31.916666666666664
+   },
+   {
+    "uid": 6,
+    "name": "Gent-Zomergem",
+    "gas_node_a": "Gent",
+    "gas_node_b": "Zomergem",
+    "weymouth_k": 0.0025610718889182197,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": -187.08333333333334
+   },
+   {
+    "uid": 7,
+    "name": "Zomergem-Peronnes",
+    "gas_node_a": "Zomergem",
+    "gas_node_b": "Peronnes",
+    "weymouth_k": 0.0008809041211911898,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 482.75
+   },
+   {
+    "uid": 8,
+    "name": "Voeren-Berneau",
+    "gas_node_a": "Voeren",
+    "gas_node_b": "Berneau",
+    "weymouth_k": 6.365700631171365e-05,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 806.0
+   },
+   {
+    "uid": 9,
+    "name": "Berneau-Liege",
+    "gas_node_a": "Berneau_out",
+    "gas_node_b": "Liege",
+    "weymouth_k": 0.0002546280252468546,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 806.0
+   },
+   {
+    "uid": 10,
+    "name": "Liege-Warnand",
+    "gas_node_a": "Liege",
+    "gas_node_b": "Warnand",
+    "weymouth_k": 0.0003182850315585681,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 540.7916666666666
+   },
+   {
+    "uid": 11,
+    "name": "Warnand-Namur",
+    "gas_node_a": "Warnand",
+    "gas_node_b": "Namur",
+    "weymouth_k": 0.0006726904198187269,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 451.58333333333337
+   },
+   {
+    "uid": 12,
+    "name": "Namur-Anderlues",
+    "gas_node_a": "Namur",
+    "gas_node_b": "Anderlues",
+    "weymouth_k": 0.0006406575426845018,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 363.25
+   },
+   {
+    "uid": 13,
+    "name": "Anderlues-Peronnes",
+    "gas_node_a": "Anderlues",
+    "gas_node_b": "Peronnes",
+    "weymouth_k": 8.008219283556274e-05,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 413.24999999999994
+   },
+   {
+    "uid": 14,
+    "name": "Peronnes-Mons",
+    "gas_node_a": "Peronnes",
+    "gas_node_b": "Mons",
+    "weymouth_k": 0.00016016438567112545,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 935.9999999999999
+   },
+   {
+    "uid": 15,
+    "name": "Mons-Blaregnies",
+    "gas_node_a": "Mons",
+    "gas_node_b": "Blaregnies",
+    "weymouth_k": 0.00040041096417781357,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 650.6666666666666
+   },
+   {
+    "uid": 16,
+    "name": "Warnand-Wanze",
+    "gas_node_a": "Warnand",
+    "gas_node_b": "Wanze",
+    "weymouth_k": 0.011295553650099086,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 89.20833333333333
+   },
+   {
+    "uid": 17,
+    "name": "Wanze-Sinsin",
+    "gas_node_a": "Wanze",
+    "gas_node_b": "Sinsin",
+    "weymouth_k": 0.09051633784922823,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 89.20833333333333
+   },
+   {
+    "uid": 18,
+    "name": "Sinsin-Arlon",
+    "gas_node_a": "Sinsin_out",
+    "gas_node_b": "Arlon",
+    "weymouth_k": 0.3411769657393987,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 89.20833333333333
+   },
+   {
+    "uid": 19,
+    "name": "Arlon-Petange",
+    "gas_node_a": "Arlon",
+    "gas_node_b": "Petange",
+    "weymouth_k": 0.020888385657514212,
+    "fmax": 2500.0,
+    "weymouth_mode": "linearized",
+    "linearization": "tangent",
+    "reference_flow": 79.95833333333333
+   }
+  ],
+  "gas_compressor_array": [
+   {
+    "uid": 1,
+    "name": "C_Berneau",
+    "gas_node_in": "Berneau",
+    "gas_node_out": "Berneau_out",
+    "fmax": 2500.0,
+    "max_ratio": 1.6,
+    "fuel_model": "none",
+    "allow_bypass": false
+   },
+   {
+    "uid": 2,
+    "name": "C_Sinsin",
+    "gas_node_in": "Sinsin",
+    "gas_node_out": "Sinsin_out",
+    "fmax": 2500.0,
+    "max_ratio": 1.6,
+    "fuel_model": "none",
+    "allow_bypass": false
+   }
+  ]
+ }
+}

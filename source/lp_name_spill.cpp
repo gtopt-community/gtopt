@@ -28,11 +28,12 @@
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <gtopt/array_index_traits.hpp>  // parquet_read_table
+#include <gtopt/file_io.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>  // LpContext
 #include <gtopt/lp_name_spill.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
 #include <parquet/arrow/writer.h>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -176,29 +177,22 @@ void copy_bytes(void* dst, const void* src, std::size_t n) noexcept
 ///   * zstd codec — the decomposed pointer / context columns are highly
 ///     redundant (few distinct class pointers), so a fast codec shrinks the
 ///     spilled bytes for free.
-void write_table(const std::filesystem::path& path,
-                 const std::shared_ptr<arrow::Table>& table)
+void spill_write_table(const std::filesystem::path& path,
+                       const std::shared_ptr<arrow::Table>& table)
 {
-  auto open_result = sandbox_open_output(path.string());
-  if (!open_result.ok()) {
-    throw std::runtime_error("open " + path.string() + ": "
-                             + open_result.status().ToString());
-  }
-  const auto& out = *open_result;
-
   parquet::WriterProperties::Builder props_builder;
   props_builder.compression(parquet::Compression::ZSTD);
   props_builder.disable_statistics();
   props_builder.disable_write_page_index();
-  const auto props = props_builder.build();
 
-  check_status(parquet::arrow::WriteTable(*table,
-                                          arrow::default_memory_pool(),
-                                          out,
-                                          /*chunk_size=*/1024UL * 1024UL,
-                                          props),
-               "write table");
-  check_status(out->Close(), "close");
+  // Atomic: a spill file cut short by a full disk is never
+  // left under its name to be read back as a valid table.
+  if (auto w = fio::write_parquet_atomic(
+          path, *table, props_builder.build(), nullptr, fio::FileClass::bulk);
+      !w)
+  {
+    throw std::runtime_error("spill " + w.error().message());
+  }
 }
 
 /// Split a long-format label-metadata table back into col/row label vectors.
@@ -276,93 +270,47 @@ void write_table(const std::filesystem::path& path,
 }  // namespace
 
 LpNameSpillStore::LpNameSpillStore(std::filesystem::path dir)
-    : m_dir_(std::move(dir))
+    : m_store_(std::move(dir))
 {
-  std::error_code ec;
-  sandbox_create_directories(m_dir_, ec);
-
-  m_worker_ =
-      std::jthread([this](const std::stop_token& stop) { worker_loop(stop); });
 }
 
-LpNameSpillStore::~LpNameSpillStore()
-{
-  {
-    // Request the stop under the mutex the worker's predicate is evaluated
-    // with: otherwise the worker can test the predicate (false), lose the
-    // notify sent before it blocks, and sleep forever, deadlocking join().
-    const std::scoped_lock lock(m_mtx_);
-    m_worker_.request_stop();
-  }
-  m_cv_.notify_all();
-  if (m_worker_.joinable()) {
-    m_worker_.join();  // no in-flight write survives this point
-  }
-  std::error_code ec;
-  std::filesystem::remove_all(m_dir_, ec);
-}
+LpNameSpillStore::~LpNameSpillStore() = default;
 
 std::filesystem::path LpNameSpillStore::stem_for(const std::string& key) const
 {
-  return m_dir_ / key;  // parquet_read_table appends ".parquet"
+  return m_store_.dir() / key;  // parquet_read_table appends ".parquet"
 }
 
 void LpNameSpillStore::spill(std::string key, LpLabelMeta meta)
 {
+  // Heavy work (build Arrow table + Parquet encode + disk write) on the
+  // spill manager's worker thread.
+  auto writer = [key, meta = std::move(meta)](const std::filesystem::path& stem)
   {
-    const std::scoped_lock lock(m_mtx_);
-    m_pending_.insert(key);
-    m_known_.insert(key);
-    m_queue_.emplace_back(std::move(key), std::move(meta));
-  }
-  m_cv_.notify_all();
-}
-
-void LpNameSpillStore::worker_loop(const std::stop_token& stop)
-{
-  while (true) {
-    std::pair<std::string, LpLabelMeta> task;
-    {
-      std::unique_lock lock(m_mtx_);
-      m_cv_.wait(lock,
-                 [&] { return !m_queue_.empty() || stop.stop_requested(); });
-      if (m_queue_.empty()) {
-        return;  // stop requested and nothing left to flush
-      }
-      task = std::move(m_queue_.front());
-      m_queue_.pop_front();
-    }
-
-    // Heavy work (build Arrow table + Parquet encode + disk write) OFF the
-    // lock.
     try {
-      const auto table = meta_to_table(task.second);
-      write_table(stem_for(task.first).replace_extension(".parquet"), table);
+      const auto table = meta_to_table(meta);
+      auto path = stem;
+      path.replace_extension(".parquet");
+      spill_write_table(path, table);
     } catch (const std::exception& e) {
-      spdlog::warn("lp_name_spill: failed to write metadata for '{}': {}",
-                   task.first,
-                   e.what());
+      SPDLOG_WARN("lp_name_spill: failed to write metadata for '{}': {}",
+                  key,
+                  e.what());
     }
-
-    {
-      const std::scoped_lock lock(m_mtx_);
-      m_pending_.erase(task.first);
-    }
-    m_cv_.notify_all();
-  }
+  };
+  m_store_.submit(std::move(key), std::move(writer));
 }
 
 const LpLabelMeta* LpNameSpillStore::load(const std::string& key)
 {
-  std::unique_lock lock(m_mtx_);
+  const std::scoped_lock lock(m_mtx_);
   if (const auto it = m_cache_.find(key); it != m_cache_.end()) {
     return &it->second;
   }
-  if (!m_known_.contains(key)) {
+  // Wait for the worker to flush this key to disk, then read it back.
+  if (!m_store_.wait(key)) {
     return nullptr;  // never spilled
   }
-  // Wait for the worker to flush this key to disk, then read it back.
-  m_cv_.wait(lock, [&] { return !m_pending_.contains(key); });
 
   LpLabelMeta meta;
   try {
@@ -372,7 +320,7 @@ const LpLabelMeta* LpNameSpillStore::load(const std::string& key)
     }
     meta = table_to_meta(**table_result);
   } catch (const std::exception& e) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "lp_name_spill: failed to load metadata for '{}': {}", key, e.what());
     return nullptr;
   }
@@ -382,8 +330,7 @@ const LpLabelMeta* LpNameSpillStore::load(const std::string& key)
 
 void LpNameSpillStore::drain()
 {
-  std::unique_lock lock(m_mtx_);
-  m_cv_.wait(lock, [&] { return m_pending_.empty(); });
+  m_store_.drain();
 }
 
 }  // namespace gtopt

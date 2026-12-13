@@ -7,7 +7,9 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
 #include <limits>
+#include <string>
 #include <tuple>
 
 #include <doctest/doctest.h>
@@ -278,10 +280,13 @@ TEST_CASE("LP validation: post-equilibration verdict on conditioned LP")
 TEST_CASE("LP validation: post-equilibration verdict escalates on huge max")
 {  // NOLINT
   test::LogCapture logs;
+  auto& tally = LpDiagTally::instance();
+  tally.reset();
 
   // No equilibration → the raw 1e15 coefficient lands as the matrix
-  // max, which exceeds the 1e10 default threshold and must produce
-  // an EXCEEDS WARN.
+  // max, which exceeds the 1e10 default threshold and must escalate.
+  // With `aggregate_warnings` (default) the per-cell line is DEBUG and
+  // the escalation is the per-run summary WARN of `LpDiagTally`.
   LinearProblem lp("verdict_warn");
 
   const auto x = lp.add_col(SparseCol {
@@ -303,8 +308,31 @@ TEST_CASE("LP validation: post-equilibration verdict escalates on huge max")
   const auto flat = lp.flatten(opts);
   CHECK(flat.stats_max_abs >= 1e15);
 
-  CHECK(logs.contains("LP_QUALITY"));
-  CHECK(logs.contains("EXCEEDS threshold"));
+  // Escalated: the finding is in the tally, not in a per-cell WARN.
+  const auto entries = tally.snapshot();
+  const auto it = std::ranges::find(
+      entries,
+      std::string {"LP_QUALITY max |coeff| EXCEEDS threshold"},
+      &LpDiagTally::Entry::kind);
+  REQUIRE(it != entries.end());
+  CHECK(it->cells == 1);
+  CHECK(it->total == 1);
+  CHECK_FALSE(it->informational);
+  CHECK(it->first_example.contains("1.00e+15"));
+  CHECK_FALSE(logs.contains("EXCEEDS threshold"));
+
+  // The per-run summary carries the escalation at WARN.
+  CHECK(tally.flush("build") >= 1);
+  CHECK(logs.contains("LP_QUALITY max |coeff| EXCEEDS threshold"));
+  CHECK(tally.snapshot().empty());
+
+  // `aggregate_warnings = false`: the per-cell WARN line is back.
+  test::LogCapture direct;
+  opts.validation.aggregate_warnings = false;
+  const auto flat2 = lp.flatten(opts);
+  CHECK(flat2.stats_max_abs >= 1e15);
+  CHECK(direct.contains("EXCEEDS threshold"));
+  CHECK(tally.snapshot().empty());
 }
 
 TEST_CASE("LP validation: disabled options short-circuit hooks")  // NOLINT

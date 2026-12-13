@@ -29,6 +29,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from gtopt_shared.json_input import load_json
 
 IndexTable = dict[str, dict[str, dict[int, float]]]
 
@@ -269,7 +270,7 @@ _ATB_SELECTION = {
 
 def _load_table(args: argparse.Namespace) -> IndexTable | None:
     if args.index_json is not None:
-        raw = json.loads(args.index_json.read_text(encoding="utf-8"))
+        raw = load_json(args.index_json)
         return {
             t: {s: {int(y): float(v) for y, v in pts.items()} for s, pts in sc.items()}
             for t, sc in raw.items()
@@ -288,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.stage_years:
             print("capex-trajectory: --stage-years is required", file=sys.stderr)
             return 2
-        planning = json.loads(args.planning.read_text(encoding="utf-8"))
+        planning = load_json(args.planning)
         mapping = dict(m.split("=", 1) for m in args.map)
         changed = apply_to_planning(
             planning, mapping, args.stage_years, scenarios[0], base, table

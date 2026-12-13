@@ -12,7 +12,7 @@ from gtopt_shared.demand_tiers import fail_segments, tier_name, tier_uid
 from .base_writer import BaseWriter
 from .demand_parser import DemandParser
 from .block_parser import BlockParser
-from .falla_segments import FallaTier
+from .falla_segments import FallaTier, falla_cost_series
 
 _logger = logging.getLogger(__name__)
 
@@ -24,7 +24,8 @@ class Demand(TypedDict, total=False):
     name: str
     bus: int | str
     lmax: str
-    emin: float
+    emin: float | str
+    emin_mode: str
 
 
 class DemandWriter(BaseWriter):
@@ -85,7 +86,14 @@ class DemandWriter(BaseWriter):
                 "name": demand["name"],
                 "bus": demand.get("bus", demand["name"]),
                 "lmax": "lmax",
-                **({"emin": demand["emin"]} if "emin" in demand else {}),
+                # PLP parity: PLP's managed demand (management_factor) is
+                # the extra stage-level load ``lman`` — pin it, since the
+                # gtopt default ``emin_mode`` is "served".
+                **(
+                    {"emin": demand["emin"], "emin_mode": "lman"}
+                    if "emin" in demand
+                    else {}
+                ),
             }
             total_energy += demand["energy"]
 
@@ -235,8 +243,12 @@ class DemandWriter(BaseWriter):
         When multiple falla centrals sit on the same bus and have cost
         schedules, the **minimum** cost per stage across all of them is
         used.  The base gcost from plpcnfce.dat fills stages not covered
-        by the schedule.  Tier demands emitted by ``--falla-segments all``
+        by the schedule.  Tier demands emitted by ``--falla-segments split``
         (see :attr:`tier_centrals`) use the schedule of their own tier.
+
+        A demand whose schedule is the constant cheapest base gcost of
+        its fallas gets no column: the caller sets it as a scalar (or
+        leaves it to the global ``demand_fail_cost`` when equal).
 
         Returns ``(df, filed_uids)`` where *df* has columns
         ``stage, uid:<N>, …`` and *filed_uids* is the set of demand uids
@@ -248,7 +260,49 @@ class DemandWriter(BaseWriter):
         if not cost_parser or not stage_parser or not central_parser:
             return empty
 
-        # Group all falla centrals by bus
+        groups = self._falla_groups(demand_array, falla_by_bus, central_parser)
+        if not groups:
+            return empty
+
+        stages = [s["number"] for s in stage_parser.items]
+
+        series_list: List[pd.Series] = []
+        filed_uids: set[Any] = set()
+
+        for dem_uid, fallas in groups.items():
+            # Element-wise minimum across all fallas of this demand
+            per_falla = [falla_cost_series(f, cost_parser, stages) for f in fallas]
+            min_costs = [min(vals) for vals in zip(*per_falla)]
+            min_base_gcost = min(float(f.get("gcost", 0.0)) for f in fallas)
+            if all(c == min_base_gcost for c in min_costs):
+                continue  # constant base gcost: scalar fcost (caller)
+            series_list.append(
+                pd.Series(
+                    min_costs, index=stages, dtype="float64", name=f"uid:{dem_uid}"
+                )
+            )
+            filed_uids.add(dem_uid)
+
+        if not series_list:
+            return empty
+
+        df = pd.concat(series_list, axis=1)
+        df = df.reset_index().rename(columns={"index": "stage"})
+        df["stage"] = df["stage"].astype("int32")
+
+        return df, filed_uids
+
+    def _falla_groups(
+        self,
+        demand_array: List[Dict[str, Any]],
+        falla_by_bus: Dict[int, Dict[str, Any]],
+        central_parser: Any,
+    ) -> Dict[Any, List[Dict[str, Any]]]:
+        """Demand uid → falla centrals whose cost it follows.
+
+        Untiered demands follow every falla of their bus (bus order of
+        the central list); tier demands follow their own tier only.
+        """
         fallas_per_bus: Dict[int, List[Dict[str, Any]]] = {}
         for central in central_parser.centrals:
             if central.get("type") != "falla":
@@ -258,9 +312,6 @@ class DemandWriter(BaseWriter):
                 continue
             fallas_per_bus.setdefault(bus, []).append(central)
 
-        # Demand uid → falla centrals whose cost schedule it follows.
-        # Untiered demands follow every falla of their bus (bus order of
-        # the central list); tier demands follow their own tier only.
         bus_to_uid: Dict[int, Any] = {}
         tier_groups: Dict[Any, List[Dict[str, Any]]] = {}
         for dem in demand_array:
@@ -275,79 +326,7 @@ class DemandWriter(BaseWriter):
             if bus in bus_to_uid
         }
         groups.update(tier_groups)
-
-        if not groups:
-            return empty
-
-        stages = [s["number"] for s in stage_parser.items]
-
-        series_list: List[pd.Series] = []
-        filed_uids: set[Any] = set()
-
-        for dem_uid, fallas in groups.items():
-            # Collect cost schedules from all fallas of this demand
-            bus_schedules: List[pd.Series] = []
-            min_base_gcost = min(f.get("gcost", 0.0) for f in fallas)
-            for falla in fallas:
-                cost_entry = cost_parser.get_cost_by_name(falla.get("name", ""))
-                if cost_entry is None:
-                    # No schedule — use constant base gcost
-                    bus_schedules.append(
-                        pd.Series(
-                            falla.get("gcost", 0.0),
-                            index=stages,
-                            dtype="float64",
-                        )
-                    )
-                else:
-                    s = pd.Series(
-                        data=cost_entry["cost"],
-                        index=cost_entry["stage"].tolist(),
-                        dtype="float64",
-                    )
-                    s = s[~s.index.duplicated(keep="last")]
-                    # Reindex to all stages, fill with base gcost
-                    s = s.reindex(stages).fillna(falla.get("gcost", 0.0))
-                    bus_schedules.append(s)
-
-            # Element-wise minimum across all fallas of this demand
-            min_series = bus_schedules[0]
-            for s in bus_schedules[1:]:
-                min_series = min_series.combine(s, min)
-
-            # Skip writing if the schedule is constant and equals min base gcost
-            if (min_series == min_base_gcost).all():
-                continue
-
-            min_series.name = f"uid:{dem_uid}"
-            series_list.append(min_series)
-            filed_uids.add(dem_uid)
-
-        if not series_list:
-            return empty
-
-        df = pd.concat(series_list, axis=1)
-        df = df.reset_index().rename(columns={"index": "stage"})
-        df["stage"] = df["stage"].astype("int32")
-
-        return df, filed_uids
-
-    @staticmethod
-    def _falla_cost_series(
-        falla: Dict[str, Any], cost_parser: Any, stages: List[int]
-    ) -> pd.Series:
-        """Per-stage cost of one falla central (base gcost where no schedule)."""
-        base = float(falla.get("gcost", 0.0))
-        entry = (
-            cost_parser.get_cost_by_name(falla.get("name", "")) if cost_parser else None
-        )
-        if entry is None:
-            return pd.Series(base, index=stages, dtype="float64")
-        s = pd.Series(
-            data=entry["cost"], index=entry["stage"].tolist(), dtype="float64"
-        )
-        s = s[~s.index.duplicated(keep="last")]
-        return s.reindex(stages).fillna(base)
+        return groups
 
     def apply_fail_segments(
         self,
@@ -375,7 +354,11 @@ class DemandWriter(BaseWriter):
                 base = float(tier.central.get("gcost", 0.0))
                 cost: Any = base
                 if stages:
-                    series = self._falla_cost_series(tier.central, cost_parser, stages)
+                    series = pd.Series(
+                        falla_cost_series(tier.central, cost_parser, stages),
+                        index=stages,
+                        dtype="float64",
+                    )
                     if not (series == base).all():
                         per_k.setdefault(tier.k, []).append(
                             series.rename(f"uid:{dem['uid']}")

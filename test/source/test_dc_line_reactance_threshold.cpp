@@ -31,6 +31,7 @@
 #include <gtopt/planning_options.hpp>
 #include <gtopt/planning_options_lp.hpp>
 
+#include "log_capture.hpp"
 #include "require_value.hpp"
 
 using namespace gtopt;
@@ -394,4 +395,66 @@ TEST_CASE(
   // Consistent pins (both 0) → the tie is kept.
   CHECK(reactance_scalar(planning.system.line_array[1])
         == doctest::Approx(1e-8));
+}
+
+TEST_CASE(
+    "validate_line_reactance — a declared tie (X = 0) logs info, a tiny "
+    "nonzero X warns")
+{
+  Array<Line> lines = {
+      {
+          .uid = Uid {1},
+          .name = "declared_coupler",
+          .bus_a = Uid {1},
+          .bus_b = Uid {2},
+          .voltage = 220.0,
+          .reactance = 0.0,
+      },
+      {
+          .uid = Uid {2},
+          .name = "declared_schedule",
+          .bus_a = Uid {2},
+          .bus_b = Uid {3},
+          .voltage = 220.0,
+          .reactance = std::vector<Real> {0.0, 0.0},
+      },
+      {
+          .uid = Uid {3},
+          .name = "token_impedance",
+          .bus_a = Uid {1},
+          .bus_b = Uid {3},
+          .voltage = 220.0,
+          .reactance = 0.1,  // |X/V²| ≈ 2.07e-6: a token impedance
+      },
+      {
+          .uid = Uid {4},
+          .name = "regular",
+          .bus_a = Uid {3},
+          .bus_b = Uid {4},
+          .voltage = 220.0,
+          .reactance = 40.0,
+      },
+  };
+  PlanningOptions opts;
+  // Absolute floor above the token impedance (2.07e-6), below the
+  // regular line (8.3e-4); relative floor off.
+  opts.model_options.dc_line_reactance_threshold = 1e-5;
+  opts.model_options.tiny_reactance_rel_threshold = 0.0;
+  auto planning = make_planning_with_lines(std::move(lines), opts);
+
+  gtopt::test::LogCapture logs;
+  PlanningLP::validate_line_reactance(planning);
+
+  // Declared ties: no per-line warning, one info line naming them.
+  CHECK_FALSE(logs.contains("Line 'declared_coupler' (uid=1): |X/V"));
+  CHECK_FALSE(logs.contains("Line 'declared_schedule' (uid=2): |X/V"));
+  CHECK(logs.contains("2 declared zero-impedance tie(s)"));
+  CHECK(logs.contains("'declared_coupler', 'declared_schedule'"));
+  // Ambiguous nonzero sub-threshold reactance keeps its warning.
+  CHECK(logs.contains("Line 'token_impedance' (uid=3): |X/V"));
+  CHECK_FALSE(logs.contains("'regular'"));
+  // The values are kept either way: both are ties on the LP.
+  CHECK(reactance_scalar(planning.system.line_array[0]) == 0.0);
+  CHECK(reactance_scalar(planning.system.line_array[2])
+        == doctest::Approx(0.1));
 }

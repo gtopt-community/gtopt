@@ -21,6 +21,8 @@
 #include <gtopt/turbine_lp.hpp>
 #include <gtopt/update_context.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 // ─── evaluate_production_factor tests
@@ -102,7 +104,8 @@ TEST_CASE("ReservoirProductionFactor default construction")
   CHECK_FALSE(re.active.has_value());
   CHECK(re.turbine == SingleId {unknown_uid});
   CHECK(re.reservoir == SingleId {unknown_uid});
-  CHECK(re.mean_production_factor == doctest::Approx(1.0));
+  CHECK_FALSE(re.mean_production_factor.has_value());
+  CHECK(re.mean_production_factor_or_default() == doctest::Approx(1.0));
   CHECK(re.segments.empty());
 }
 
@@ -125,7 +128,7 @@ TEST_CASE("ReservoirProductionFactor attribute assignment")
   CHECK(re.name == "eff_colbun");
   CHECK(std::get<Uid>(re.turbine) == Uid {101});
   CHECK(std::get<Uid>(re.reservoir) == Uid {201});
-  CHECK(re.mean_production_factor == doctest::Approx(1.53));
+  CHECK(re.mean_production_factor.value_or(-1.0) == doctest::Approx(1.53));
   CHECK(re.segments.size() == 2);
   CHECK(re.segments[0].constant == doctest::Approx(1.2558));
   CHECK(re.segments[1].slope == doctest::Approx(0.0001));
@@ -762,7 +765,7 @@ TEST_CASE(  // NOLINT
           .name = "eff1",
           .turbine = Uid {1},
           .reservoir = Uid {1},
-          .mean_production_factor = 1.5,
+          // mean_production_factor unset: every LP consumer reads 1.0.
           .segments =
               {
                   {.volume = 0.0, .slope = 0.001, .constant = 1.0},
@@ -786,8 +789,7 @@ TEST_CASE(  // NOLINT
           },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_pf_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_pf_out");
   std::filesystem::create_directories(tmpdir);
 
   const System system = {
@@ -832,6 +834,10 @@ TEST_CASE(  // NOLINT
   // → min(1.5, 1.47) = 1.47
   const auto pf = rpf_lp.compute_production_factor(500.0);
   CHECK(pf == doctest::Approx(1.47).epsilon(0.01));
+
+  // Unset mean_production_factor: the LP accessor sees the 1.0 default.
+  CHECK_FALSE(rpf_lp.production_factor().mean_production_factor.has_value());
+  CHECK(rpf_lp.mean_production_factor() == doctest::Approx(1.0));
 
   // Exercises ReservoirProductionFactorLP::add_to_output (no-op, always true)
   CHECK_NOTHROW(system_lp.write_out());
@@ -1179,4 +1185,144 @@ TEST_CASE(
   auto result = lp.resolve();
   REQUIRE(result.has_value());
   CHECK(result.value() == 0);
+}
+
+TEST_CASE(  // NOLINT
+    "ReservoirProductionFactorLP - waterway-coupled turbine is updated")
+{
+  // A curve on a classic Turbine → Waterway coupling turbine (no built-in
+  // junction arc) used to find no flow column and was never applied: the
+  // conversion coefficient stayed at the turbine's production_factor.
+  const Array<Bus> bus_array = {
+      {
+          .uid = Uid {1},
+          .name = "b1",
+      },
+  };
+  const Array<Generator> generator_array = {
+      {
+          .uid = Uid {1},
+          .name = "hydro_gen",
+          .bus = Uid {1},
+          .gcost = 5.0,
+          .capacity = 200.0,
+      },
+  };
+  const Array<Demand> demand_array = {
+      {
+          .uid = Uid {1},
+          .name = "d1",
+          .bus = Uid {1},
+          .capacity = 50.0,
+      },
+  };
+  const Array<Junction> junction_array = {
+      {
+          .uid = Uid {1},
+          .name = "j_up",
+      },
+      {
+          .uid = Uid {2},
+          .name = "j_down",
+          .drain = true,
+      },
+  };
+  const Array<Waterway> waterway_array = {
+      {
+          .uid = Uid {1},
+          .name = "ww1",
+          .junction_a = Uid {1},
+          .junction_b = Uid {2},
+          .fmin = 0.0,
+          .fmax = 100.0,
+      },
+  };
+  const Array<Reservoir> reservoir_array = {
+      {
+          .uid = Uid {1},
+          .name = "rsv1",
+          .junction = Uid {1},
+          .capacity = 1000.0,
+          .emin = 0.0,
+          .emax = 1000.0,
+          .eini = 100.0,
+      },
+  };
+  const Array<Turbine> turbine_array = {
+      {
+          .uid = Uid {1},
+          .name = "tur1",
+          .waterway = Uid {1},
+          .generator = Uid {1},
+          .production_factor = 1.0,
+          .main_reservoir = Uid {1},
+      },
+  };
+  const Array<ReservoirProductionFactor> reservoir_production_factor_array = {
+      {
+          .uid = Uid {1},
+          .name = "eff1",
+          .turbine = Uid {1},
+          .reservoir = Uid {1},
+          .mean_production_factor = 1.5,
+          .segments =
+              {
+                  {.volume = 0.0, .slope = 0.001, .constant = 1.0},
+              },
+      },
+  };
+  const Simulation simulation = {
+      .block_array =
+          {
+              {
+                  .uid = Uid {1},
+                  .duration = 1,
+              },
+          },
+      .stage_array =
+          {
+              {
+                  .uid = Uid {1},
+                  .first_block = 0,
+                  .count_block = 1,
+              },
+          },
+      .scenario_array =
+          {
+              {
+                  .uid = Uid {0},
+              },
+          },
+  };
+  const System system = {
+      .name = "PFWaterwayTurbine",
+      .bus_array = bus_array,
+      .demand_array = demand_array,
+      .generator_array = generator_array,
+      .junction_array = junction_array,
+      .waterway_array = waterway_array,
+      .reservoir_array = reservoir_array,
+      .turbine_array = turbine_array,
+      .reservoir_production_factor_array = reservoir_production_factor_array,
+  };
+
+  const PlanningOptionsLP options;
+  SimulationLP simulation_lp(simulation, options);
+  SystemLP system_lp(system, simulation_lp);
+  auto& lp = system_lp.linear_interface();
+  REQUIRE(lp.resolve().has_value());
+
+  auto& eff = system_lp.elements<ReservoirProductionFactorLP>().front();
+  const auto suid = make_uid<Scenario>(0);
+  const auto tuid = make_uid<Stage>(1);
+  REQUIRE(eff.has_coeff_indices(suid, tuid));
+  const auto& bmap = eff.coeff_indices_at(suid, tuid);
+  REQUIRE(bmap.size() == 1);
+
+  CHECK(system_lp.update_lp() > 0);
+  for (const auto& [buid, ci] : bmap) {
+    // pf((eini + efin) / 2) with eini = 100: 1.0 + 0.001·V ≈ 1.1, not the
+    // turbine's 1.0.
+    CHECK(lp.get_coeff(ci.row, ci.col) == doctest::Approx(-1.1).epsilon(0.01));
+  }
 }

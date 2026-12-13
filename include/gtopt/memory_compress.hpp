@@ -23,8 +23,12 @@
 
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -208,10 +212,145 @@ public:
   /// Number of keys currently holding a live base.
   [[nodiscard]] std::size_t live_bases() const;
 
+  /// Cross-cell interning of per-cell scale metadata
+  /// (`sddp_options.share_cell_scales`).
+  ///
+  /// The (scene, phase) cells of one (kind, phase) carry bit-identical
+  /// column / row scale vectors and objective scale-type vectors (one
+  /// matrix, one equilibration).  Each cell materialises its own copy in
+  /// `load_flat`, and the copy survives `release_backend()` — `ncols +
+  /// nrows` doubles plus bytes per cell, the dominant per-cell residue of
+  /// a released low-memory cell.  `intern(key, slot, own)` returns the
+  /// one canonical copy of @p slot under @p key when @p own holds the same
+  /// bytes, else @p own unchanged.
+  ///
+  /// The registry holds every canonical copy strongly, so a cell holding
+  /// it sees `use_count() > 1` and the copy-on-write `detach_for_write`
+  /// copies before any in-place write: a canonical vector is never
+  /// mutated.  Thread-safe.
+  ///
+  /// A (key, slot) keeps up to `kMaxInternVariants` canonical copies:
+  ///  - the first caller publishes the **base**: the vector the cells
+  ///    share after the setup.  It is never evicted, even while no cell
+  ///    references it: a cell may hold a private copy equal to it for a
+  ///    while (between the restore of a visit and its release).  Evicting
+  /// it then (an async scene adding cuts while a sibling
+  ///    scene was mid-visit) left the sibling unable to share again;
+  ///  - a differing vector stays private (a miss) while some canonical is
+  ///    in use.  When none is (every cell moved to other values, e.g.
+  ///    identical boundary cuts on every scene), it becomes an extra
+  ///    variant, replacing an unused non-base variant once the slot is
+  ///    full.
+  static constexpr std::size_t kMaxInternVariants = 4;
+
+  template<class V>
+  [[nodiscard]] std::shared_ptr<V> intern(const std::string& key,
+                                          std::string_view slot,
+                                          std::shared_ptr<V> own)
+  {
+    if (own == nullptr || own->size() == 0) {
+      return own;
+    }
+    const auto full_key = std::format("{}#{}", key, slot);
+    const auto same_bytes = [&own](const std::shared_ptr<V>& canon)
+    {
+      using value_type = V::value_type;
+      return canon->size() == own->size()
+          && std::memcmp(
+                 canon->data(), own->data(), own->size() * sizeof(value_type))
+          == 0;
+    };
+    std::size_t num_seen = 0;
+    {
+      std::vector<std::shared_ptr<V>> seen;
+      {
+        const std::scoped_lock lock(m_mutex_);
+        auto& variants = m_interned_[full_key];
+        if (variants.empty()) {
+          variants.push_back(own);
+          m_interned_published_.fetch_add(1, std::memory_order_relaxed);
+          return own;
+        }
+        seen.reserve(variants.size());
+        for (const auto& v : variants) {
+          seen.push_back(std::static_pointer_cast<V>(v));
+        }
+      }
+      num_seen = seen.size();
+      // Already holding a canonical: nothing to do, no counter moves.
+      for (const auto& canon : seen) {
+        if (canon == own) {
+          return own;
+        }
+      }
+      // The canonicals are immutable (see above): compare outside the
+      // lock.
+      for (const auto& canon : seen) {
+        if (same_bytes(canon)) {
+          m_interned_hits_.fetch_add(1, std::memory_order_relaxed);
+          return canon;
+        }
+      }
+    }  // `seen` dropped: its references must not count as users below.
+    const std::scoped_lock lock(m_mutex_);
+    auto& variants = m_interned_[full_key];
+    // Variants published since the snapshot above (rare): compare them
+    // under the lock so two callers never publish the same bytes twice.
+    for (std::size_t i = num_seen; i < variants.size(); ++i) {
+      auto canon = std::static_pointer_cast<V>(variants[i]);
+      if (canon == own) {
+        return own;
+      }
+      if (same_bytes(canon)) {
+        m_interned_hits_.fetch_add(1, std::memory_order_relaxed);
+        return canon;
+      }
+    }
+    // A canonical is unused when only this map holds it (cells take
+    // references under this lock only).
+    const bool any_in_use = std::ranges::any_of(
+        variants, [](const auto& v) { return v.use_count() > 1; });
+    if (!any_in_use) {
+      if (variants.size() < kMaxInternVariants) {
+        variants.push_back(own);
+        m_interned_published_.fetch_add(1, std::memory_order_relaxed);
+        return own;
+      }
+      // Full: replace the last non-base variant, never the base.
+      variants.back() = own;
+      m_interned_published_.fetch_add(1, std::memory_order_relaxed);
+      return own;
+    }
+    m_interned_misses_.fetch_add(1, std::memory_order_relaxed);
+    return own;
+  }
+
+  /// `intern` calls that returned the canonical copy (a private copy
+  /// freed), published a new canonical, or kept a differing private copy.
+  [[nodiscard]] std::size_t interned_hits() const noexcept
+  {
+    return m_interned_hits_.load(std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::size_t interned_published() const noexcept
+  {
+    return m_interned_published_.load(std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::size_t interned_misses() const noexcept
+  {
+    return m_interned_misses_.load(std::memory_order_relaxed);
+  }
+
 private:
   mutable std::mutex m_mutex_;
   std::unordered_map<std::string, std::weak_ptr<const CompressedBuffer>>
       m_bases_;
+  /// Canonical scale vectors per (key, slot), type-erased; [0] is the
+  /// base (see `intern`).
+  std::unordered_map<std::string, std::vector<std::shared_ptr<void>>>
+      m_interned_;
+  std::atomic<std::size_t> m_interned_hits_ {0};
+  std::atomic<std::size_t> m_interned_published_ {0};
+  std::atomic<std::size_t> m_interned_misses_ {0};
 };
 
 /// Compress a byte span into a CompressedBuffer.  With @p checksum the

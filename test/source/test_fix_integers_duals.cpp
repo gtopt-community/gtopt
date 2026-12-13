@@ -35,6 +35,8 @@
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "solver_test_helpers.hpp"
+
 using namespace gtopt;
 // NOLINTBEGIN(bugprone-throwing-static-initialization,
 // bugprone-unchecked-optional-access,cert-err58-cpp)
@@ -475,21 +477,17 @@ struct CommitMip
 /// `mip_solver_recovers_duals`).
 [[nodiscard]] std::vector<std::string> mip_solvers_for_contract()
 {
+  // One solver by default; GTOPT_TEST_SOLVERS=all sweeps every backend.
   auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-  std::vector<std::string> out;
-  for (const auto& name : reg.available_solvers()) {
-    if (reg.supports_mip(name) && name != "gurobi") {
-      out.push_back(name);
-    }
-  }
-  return out;
+  return solver_test::select_sweep_solvers(
+      [&](const std::string& name)
+      { return reg.supports_mip(name) && name != "gurobi"; });
 }
 
 }  // namespace
 
-TEST_CASE(
-    "fix-integers post-fix contract: edits keep the plan frozen")  // NOLINT
+TEST_CASE("fix-integers post-fix contract: edits keep the plan frozen"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   const auto solvers = mip_solvers_for_contract();
   if (solvers.empty()) {
@@ -565,7 +563,8 @@ TEST_CASE(
   }
 }
 
-TEST_CASE("fix-integers post-fix contract: unfix without edits")  // NOLINT
+TEST_CASE("fix-integers post-fix contract: unfix without edits"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   const auto solvers = mip_solvers_for_contract();
   for (const auto& solver : solvers) {

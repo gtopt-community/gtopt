@@ -219,6 +219,17 @@ def power_system(
     return psys
 
 
+#: Gas volume of one m³ of LNG regasified [km³/m³]: 1 m³ LNG ≈ 600 Sm³
+#: (gtopt's ``LngTerminal::default_regas_factor``).
+LNG_REGAS_FACTOR = 0.6
+
+
+def is_lng_tank(s: dict[str, Any]) -> bool:
+    """A ``lng_regas`` source with tank data (``tank``): a managed LNG
+    terminal, emitted as an ``LngTerminal`` attached to its node."""
+    return s.get("type") == "lng_regas" and isinstance(s.get("tank"), dict)
+
+
 def source_rate(
     s: dict[str, Any], prof: dict[str, Any], opts: BuildOptions
 ) -> tuple[float, list[float] | None]:

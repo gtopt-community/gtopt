@@ -11,14 +11,6 @@
  * These methods are member functions of SDDPMethod defined in sddp_method.hpp.
  */
 
-// SPDLOG_ACTIVE_LEVEL must be set BEFORE any header that transitively
-// includes <spdlog/spdlog.h> — otherwise the SPDLOG_TRACE macro is
-// baked to `(void)0` for this whole translation unit and runtime
-// `set_level(trace)` cannot recover the compiled-out calls.
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
 #include <algorithm>
 #include <chrono>
 #include <format>
@@ -33,19 +25,19 @@
 #include <vector>
 
 #include <gtopt/benders_cut.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_aperture.hpp>
 #include <gtopt/sddp_forward_crossover.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_pool.hpp>
-#include <spdlog/spdlog.h>
 
 namespace
 {
 
 /// Format a range of formattable values as a comma-separated string.
 template<typename Range>
-[[nodiscard]] std::string join_values(const Range& values)
+[[nodiscard]] std::string aperture_join_values(const Range& values)
 {
   std::string result;
   bool first = true;
@@ -256,6 +248,22 @@ auto SDDPMethod::install_aperture_backward_cut(
   // Try the aperture-built cut first when available.  If the post-cut
   // resolve leaves src_li non-optimal, back it out and fall through to
   // the bcut path.  `expected_cut` is consumed on the success path.
+  // A cut equal to one this scene already installed on the phase is
+  // not added twice (`is_duplicate_optimality_cut`).
+  if (expected_cut.has_value()
+      && is_duplicate_optimality_cut(
+          scene_index, src_phase_index, *expected_cut))
+  {
+    SPDLOG_DEBUG(
+        "{}: expected cut equals an installed cut of p{}: not added "
+        "again",
+        sddp_log("Aperture",
+                 gtopt::uid_of(iteration_index),
+                 uid_of(scene_index),
+                 uid_of(phase_index)),
+        uid_of(src_phase_index));
+    return 0;
+  }
   if (expected_cut.has_value()) {
     // Unified SDDP-level `add_cut_row`: releases α on `src_phase_index`
     // (the phase where the cut lives — not the target phase) iff the
@@ -433,6 +441,16 @@ auto SDDPMethod::install_aperture_backward_cut(
                                                 cut_offset);
   dt_cut_build += elapsed_s(t_build);
 
+  if (is_duplicate_optimality_cut(scene_index, src_phase_index, fallback_cut)) {
+    SPDLOG_DEBUG("{}: bcut equals an installed cut of p{}: not added again",
+                 sddp_log("Aperture",
+                          gtopt::uid_of(iteration_index),
+                          uid_of(scene_index),
+                          uid_of(phase_index)),
+                 uid_of(src_phase_index));
+    return 0;
+  }
+
   // Unified `add_cut_row`: releases α on `src_phase_index` iff the
   // cut references α, then adds + records the row for low-memory
   // replay.  Idempotent α release if the expected_cut path already
@@ -470,6 +488,106 @@ auto SDDPMethod::install_aperture_backward_cut(
 }
 
 // ── Helper: build the ApertureChunkSubmitFunc callback ─────────────────────
+
+auto SDDPMethod::make_aperture_failure_hooks(SceneIndex scene_index,
+                                             PhaseIndex phase_index,
+                                             IterationIndex iteration_index)
+    -> ApertureFailureHooks
+{
+  // Rescue mode, per-iteration counters and the failure callback: the
+  // aperture-failure dump (`aperture_failure_dump`) and, for a proven-
+  // infeasible aperture, the infeasibility-loop count of its (scene,
+  // phase, aperture).  Runs inside the chunk tasks (thread-safe writer).
+  return ApertureFailureHooks {
+      .rescue = m_options_.aperture_rescue,
+      .stats = m_aperture_failure_stats_.get(),
+      .on_failure =
+          [this, scene_index, phase_index, iteration_index](
+              LinearInterface& clone,
+              const ApertureFailureEvent& ev,
+              std::span<const StateVarLink> links)
+      {
+        // `aperture_fcut_eps > 0`: the n-th proven infeasibility of the
+        // triple (n = earlier ones + 1; the tracker is updated after the
+        // cell) is dumped from `aperture_fcut_dump_after` (auto
+        // floor(N/2) + 1, N = state variables) up to the repetition cap
+        // (auto 2N).  Past the cap nothing more is written for it.
+        const bool proven_infeasible = ev.kind.starts_with("infeasible");
+        const int prior_repeats = m_aperture_drops_.infeasible_repeats(
+            uid_of(scene_index), uid_of(phase_index), ev.aperture_uid);
+        const bool relax_on = m_options_.aperture_fcut_eps > 0.0;
+        const int repeat_cap = aperture_fcut_repeat_cap(
+            m_options_.aperture_fcut_max_repeats, links.size());
+        const bool past_cap =
+            relax_on && proven_infeasible && prior_repeats + 1 > repeat_cap;
+        const bool repeat_dump =
+            relax_on && proven_infeasible && m_dump_writer_->wants_repeat_dump()
+            && aperture_fcut_repeat_dump_due(
+                prior_repeats + 1,
+                aperture_fcut_dump_threshold(
+                    m_options_.aperture_fcut_dump_after, links.size()),
+                repeat_cap);
+        if (past_cap) {
+          return;
+        }
+        if (repeat_dump
+            || m_dump_writer_->wants_aperture_dump(ev.no_valid_cut)) {
+          (void)m_dump_writer_->dump_aperture_failure(
+              clone,
+              ApertureFailureRecord {
+                  .kind = std::string {ev.kind},
+                  .solver = std::string {clone.solver_name()},
+                  .status = ev.status,
+                  .solve_s = ev.solve_s,
+                  .limit_s = ev.limit_s,
+                  .iteration = static_cast<int>(gtopt::uid_of(iteration_index)),
+                  .scene = static_cast<int>(uid_of(scene_index)),
+                  .phase = static_cast<int>(uid_of(phase_index)),
+                  .aperture = static_cast<int>(ev.aperture_uid),
+                  .rescue = std::string {enum_name(m_options_.aperture_rescue)},
+                  .fcut_failure = ev.fcut_failure
+                      ? std::string {to_string(*ev.fcut_failure)}
+                      : std::string {},
+                  .solver_options = ev.solver_options != nullptr
+                      ? *ev.solver_options
+                      : SolverOptions {},
+                  .trial_state = aperture_trial_state(links),
+                  .infeasible_repeats = prior_repeats + 1,
+              });
+        }
+        if (proven_infeasible) {
+          count_infeasibility("aperture",
+                              scene_index,
+                              phase_index,
+                              iteration_index,
+                              static_cast<int>(ev.aperture_uid),
+                              clone,
+                              links);
+        }
+      },
+  };
+}
+
+auto SDDPMethod::aperture_drop_floor(PhaseIndex src_phase_index) const
+    -> std::optional<double>
+{
+  // L of `aperture_drop_weighting = lower_bound`: a lower bound of EVERY
+  // aperture's cost-to-go Qₖ(x) after the source phase, at every state —
+  // per aperture, not on the expectation.  0 when `alpha_floor_mode =
+  // auto` proved the future cost after the source phase non-negative
+  // (#947: every cost term after it is non-negative, so each Qₖ ≥ 0).
+  // `alpha_min` bounds α, i.e. the EXPECTED cost-to-go, not each Qₖ
+  // (two apertures at 0.5 with Q = 0 and 100 satisfy α ≥ 50, yet
+  // charging the dropped cheap one 50 gives 75 > Q = 50), so it is used
+  // only under the explicit `aperture_drop_floor_alpha_min` opt-in.
+  // None → no valid floor known (the cut is skipped).
+  const auto& opts = planning_lp().options();
+  return aperture_cut_floor(
+      opts.sddp_alpha_floor_mode() == AlphaFloorMode::auto_nonneg
+          && planning_lp().future_cost_nonnegative(src_phase_index),
+      opts.sddp_aperture_drop_floor_alpha_min(),
+      opts.sddp_alpha_min());
+}
 
 auto SDDPMethod::make_aperture_submit_fn(PhaseIndex phase_index,
                                          IterationIndex iteration_index,
@@ -628,12 +746,18 @@ int SDDPMethod::commit_pending_aperture_fcuts(
     }
     const auto pending = std::exchange(m_pending_afcuts_[scene_index], {});
     for (const auto& p : pending) {
+      // `feasibility_cut_reforward` installed the cut on its own scene
+      // already: the commit only shares it.
       if (share) {
         for (const auto dest : iota_range<SceneIndex>(0, num_scenes)) {
-          install(dest, p);
+          if (!(p.origin_installed && dest == p.scene_index)) {
+            install(dest, p);
+          }
         }
-      } else {
+      } else if (!p.origin_installed) {
         install(scene_index, p);
+      } else {
+        continue;
       }
       SPDLOG_DEBUG(
           "SDDP Aperture [i{} s{} p{} a{}]: feasibility cut installed on "
@@ -667,6 +791,301 @@ int SDDPMethod::commit_pending_aperture_fcuts(
   return installed;
 }
 
+// ── Aperture feasibility cuts with re-forward (PLP fasedual) ──────────────
+
+int SDDPMethod::next_aperture_fcut_cycle(SceneIndex scene_index,
+                                         PhaseIndex phase_index,
+                                         IterationIndex iteration_index)
+{
+  // Outer vector sized in `initialize_solver` (never resized here: the
+  // scenes' backward threads run concurrently); the row is this scene's.
+  auto& row = m_afcut_cycles_[scene_index];
+  const auto n_phases = planning_lp().simulation().phases().size();
+  if (row.size() < n_phases) {
+    row.resize(n_phases, std::pair {IterationIndex {}, 0});
+  }
+  auto& [iter, count] = row[to_size(phase_index)];
+  if (iter != iteration_index) {
+    // PLP resets `ArchContD` at the start of every iteration.
+    iter = iteration_index;
+    count = 0;
+  }
+  return count++;
+}
+
+bool SDDPMethod::install_aperture_fcuts_and_reforward(
+    SceneIndex scene_index,
+    PhaseIndex phase_index,
+    IterationIndex iteration_index,
+    ApertureFeasibilityCuts fcuts,
+    bool full_window)
+{
+  const auto src_phase_index = previous(phase_index);
+  const auto num_scenes = planning_lp().simulation().scene_count();
+  const auto ceps = m_options_.cut_coeff_eps;
+  // Copies for the other scenes, committed at the iteration boundary like
+  // the staged cuts of `feasibility_cut` (installing on another scene now
+  // would race with its own backward pass).
+  const bool share = m_options_.aperture_fcut_sharing && num_scenes > 1;
+
+  auto& seq = m_afcut_reforward_seq_[scene_index];
+
+  // PLP AgrFact: the cut goes to stage t-1 of the same simulation, now.
+  planning_lp().system(scene_index, src_phase_index).ensure_lp_built();
+  int installed = 0;
+  for (auto& entry : fcuts.cuts) {
+    auto cut = entry.cut;
+    sddp_afcut_tag.apply_to(cut);
+    cut.variable_uid = uid_of(src_phase_index);
+    cut.context = make_iteration_context(
+        uid_of(scene_index),
+        uid_of(phase_index),
+        gtopt::uid_of(iteration_index),
+        sddp_afcut_extra_base + sddp_afcut_reforward_extra_offset + seq++);
+    // α untouched: a feasibility cut carries no future-cost bound.
+    const auto row = add_cut_row(planning_lp(),
+                                 scene_index,
+                                 src_phase_index,
+                                 CutType::Feasibility,
+                                 cut,
+                                 ceps);
+    store_cut(scene_index, src_phase_index, cut, CutType::Feasibility, row);
+    ++installed;
+    if (m_fcut_log_.enabled()) {
+      m_fcut_log_.write(std::format(
+          "APERTURE_FCUT iter={} scene={} phase={} aperture={} dest_phase={}",
+          gtopt::uid_of(iteration_index),
+          uid_of(scene_index),
+          uid_of(phase_index),
+          entry.aperture_uid,
+          uid_of(src_phase_index)));
+    }
+    if (share) {
+      m_pending_afcuts_[scene_index].push_back(PendingApertureFcut {
+          .scene_index = scene_index,
+          .src_phase_index = src_phase_index,
+          .phase_index = phase_index,
+          .iteration_index = iteration_index,
+          .aperture_uid = entry.aperture_uid,
+          .cut = std::move(entry.cut),
+          .origin_installed = true,
+      });
+    }
+  }
+  m_afcuts_built_.fetch_add(installed, std::memory_order_relaxed);
+  m_afcuts_committed_.fetch_add(installed, std::memory_order_relaxed);
+
+  // PLP fasedual: forward again from stage t-1, to t ("Fase dual
+  // reducida") or to the horizon end.
+  const auto last_phase =
+      full_window ? planning_lp().simulation().last_phase_index() : phase_index;
+  SPDLOG_INFO(
+      "{}: {} aperture feasibility cut(s) installed on p{}; re-forward "
+      "p{}..p{} ({})",
+      sddp_log("Aperture",
+               gtopt::uid_of(iteration_index),
+               uid_of(scene_index),
+               uid_of(phase_index)),
+      installed,
+      uid_of(src_phase_index),
+      uid_of(src_phase_index),
+      uid_of(last_phase),
+      full_window ? "full" : "reduced");
+  auto fwd = forward_pass(scene_index,
+                          m_reforward_opts_,
+                          iteration_index,
+                          ForwardPhaseWindow {
+                              .first = src_phase_index,
+                              .last = last_phase,
+                          });
+  m_aperture_drops_.record_reforward(
+      iteration_index, full_window, fwd.has_value());
+  if (m_fcut_log_.enabled()) {
+    m_fcut_log_.write(std::format(
+        "APERTURE_REFORWARD iter={} scene={} phase={} window=p{}..p{} {} {}",
+        gtopt::uid_of(iteration_index),
+        uid_of(scene_index),
+        uid_of(phase_index),
+        uid_of(src_phase_index),
+        uid_of(last_phase),
+        full_window ? "full" : "reduced",
+        fwd.has_value() ? "ok" : "failed"));
+  }
+  if (!fwd.has_value()) {
+    SPDLOG_WARN(
+        "{}: re-forward p{}..p{} after aperture feasibility cut(s) failed "
+        "({}); the infeasible apertures of p{} are dropped and the expected "
+        "cut renormalised",
+        sddp_log("Aperture",
+                 gtopt::uid_of(iteration_index),
+                 uid_of(scene_index),
+                 uid_of(phase_index)),
+        uid_of(src_phase_index),
+        uid_of(last_phase),
+        fwd.error().message,
+        uid_of(phase_index));
+    return false;
+  }
+  return true;
+}
+
+void SDDPMethod::log_aperture_reforward_counts(SDDPIterationResult& ir,
+                                               IterationIndex iteration_index,
+                                               std::string_view pass)
+{
+  if (m_options_.aperture_infeasibility
+      != ApertureInfeasibilityMode::feasibility_cut_reforward)
+  {
+    return;
+  }
+  const auto c = m_aperture_drops_.iteration_counts(iteration_index);
+  ir.aperture_reforwards = c.reforwards;
+  if (c.infeasible_solves() == 0 && c.reforwards == 0 && c.fcut_capped == 0) {
+    return;
+  }
+  // One line per iteration, comparable with PLP's plpfact.log counts:
+  // "Apert Infac" ↔ infeasible aperture solves, "Se agrego corte de
+  // factibilidad" ↔ feasibility cuts, "Se resuelven infactibilidades" /
+  // "Fase dual reducida" ↔ re-forwards, "Infactible superada con
+  // holguras" / FactMXC ↔ skipped.
+  SPDLOG_INFO(
+      "SDDP {} [i{}]: aperture infeasibility (PLP fasedual): {} infeasible "
+      "aperture solve(s), {} feasibility cut(s), {} re-forward(s) ({} "
+      "reduced, {} full, {} failed), {} skipped (dropped + renormalised), {} "
+      "cell(s) capped by fact_max_cycles",
+      pass,
+      gtopt::uid_of(iteration_index),
+      c.infeasible_solves(),
+      c.fcuts,
+      c.reforwards,
+      c.reforwards - c.reforwards_full,
+      c.reforwards_full,
+      c.reforward_failures,
+      c.infeasible,
+      c.fcut_capped);
+}
+
+auto SDDPMethod::backward_pass_aperture_phase_reforward(
+    SceneIndex scene_index,
+    PhaseIndex phase_index,
+    int cut_offset,
+    const ScenarioLP& base_scenario,
+    std::span<const ScenarioLP> all_scenarios,
+    std::span<const Aperture> aperture_defs,
+    const SolverOptions& opts,
+    IterationIndex iteration_index,
+    const ApertureStepCall& call) -> std::expected<int, Error>
+{
+  const int max_cycles = std::max(0, m_options_.fact_max_cycles);
+  const auto last_phase = planning_lp().simulation().last_phase_index();
+  // PLP compares the 0-based iteration with DualFactIter; count from the
+  // first iteration of this solve (each cascade level restarts).
+  const bool full_window =
+      iteration_relative(iteration_index, m_iteration_offset_)
+      >= std::max(0, m_options_.aperture_fcut_reduced_iterations);
+  int cuts_added = 0;
+  bool force_drop = false;  // the last re-forward failed
+
+  while (true) {
+    // A stop request ends the re-forward cycle loop too (each cycle
+    // re-solves phases s..T); same error as the per-phase check of
+    // the caller.
+    if (should_stop()) {
+      return std::unexpected(Error {
+          .code = ErrorCode::SolverError,
+          .message = std::format("{}: cancelled at phase {}",
+                                 sddp_log("Aperture",
+                                          gtopt::uid_of(iteration_index),
+                                          uid_of(scene_index)),
+                                 uid_of(phase_index)),
+      });
+    }
+    // PLP `ICiclo + 1 > FactMXC`: solve number cycle+1 may still cut
+    // while cycle < FactMXC.
+    const int cycle =
+        next_aperture_fcut_cycle(scene_index, phase_index, iteration_index);
+    const bool capped = cycle >= max_cycles;
+    if (cycle == max_cycles) {
+      m_aperture_drops_.record_fcut_capped(iteration_index);
+      SPDLOG_WARN(
+          "{}: {} aperture solve cycle(s) in this iteration reached "
+          "fact_max_cycles = {} (PLP FactMXC); infeasible apertures are now "
+          "dropped and the expected cut renormalised",
+          sddp_log("Aperture",
+                   gtopt::uid_of(iteration_index),
+                   uid_of(scene_index),
+                   uid_of(phase_index)),
+          cycle,
+          max_cycles);
+      if (m_fcut_log_.enabled()) {
+        m_fcut_log_.write(
+            std::format("APERTURE_CAPPED iter={} scene={} phase={} cycle={} "
+                        "fact_max_cycles={}",
+                        gtopt::uid_of(iteration_index),
+                        uid_of(scene_index),
+                        uid_of(phase_index),
+                        cycle,
+                        max_cycles));
+      }
+    }
+
+    ApertureFeasibilityCuts pending;
+    auto step_call = call;
+    step_call.allow_fcuts = !capped && !force_drop;
+    step_call.reforward_cuts = &pending;
+    auto step = backward_pass_aperture_phase_step(scene_index,
+                                                  phase_index,
+                                                  cut_offset + cuts_added,
+                                                  base_scenario,
+                                                  all_scenarios,
+                                                  aperture_defs,
+                                                  opts,
+                                                  iteration_index,
+                                                  step_call);
+    if (!step.has_value()) {
+      return step;
+    }
+    cuts_added += *step;
+    if (pending.cuts.empty()) {
+      // Every aperture feasible (or dropped): the optimality cut of the
+      // cell is installed — done.
+      return cuts_added;
+    }
+
+    force_drop = !install_aperture_fcuts_and_reforward(scene_index,
+                                                       phase_index,
+                                                       iteration_index,
+                                                       std::move(pending),
+                                                       full_window);
+    if (force_drop || !full_window) {
+      continue;
+    }
+    // Full window (PLP `NEtapai = NEtapa`): the trial states of phases
+    // s..T changed, so this scene's backward restarts at the last phase
+    // and comes down to s again.  The extra optimality cuts of phases
+    // > s stay on this scene (their cross-scene sharing step is past).
+    for (const auto later :
+         iota_range<PhaseIndex>(next(phase_index), next(last_phase))
+             | std::views::reverse)
+    {
+      auto again =
+          backward_pass_aperture_phase_reforward(scene_index,
+                                                 later,
+                                                 cut_offset + cuts_added,
+                                                 base_scenario,
+                                                 all_scenarios,
+                                                 aperture_defs,
+                                                 opts,
+                                                 iteration_index,
+                                                 call);
+      if (!again.has_value()) {
+        return again;
+      }
+      cuts_added += *again;
+    }
+  }
+}
+
 // ── Aperture per-phase implementation (shared by single-phase and full pass)
 
 auto SDDPMethod::backward_pass_aperture_phase_impl(
@@ -679,6 +1098,46 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
     const SolverOptions& opts,
     IterationIndex iteration_index,
     SDDPWorkPool* exec_pool) -> std::expected<int, Error>
+{
+  const ApertureStepCall call {
+      .exec_pool = exec_pool,
+      .slot_release_pool = nullptr,
+      .aperture_timeout = m_options_.aperture_timeout,
+  };
+  if (m_options_.aperture_infeasibility
+      == ApertureInfeasibilityMode::feasibility_cut_reforward)
+  {
+    return backward_pass_aperture_phase_reforward(scene_index,
+                                                  phase_index,
+                                                  cut_offset,
+                                                  base_scenario,
+                                                  all_scenarios,
+                                                  aperture_defs,
+                                                  opts,
+                                                  iteration_index,
+                                                  call);
+  }
+  return backward_pass_aperture_phase_step(scene_index,
+                                           phase_index,
+                                           cut_offset,
+                                           base_scenario,
+                                           all_scenarios,
+                                           aperture_defs,
+                                           opts,
+                                           iteration_index,
+                                           call);
+}
+
+auto SDDPMethod::backward_pass_aperture_phase_step(
+    SceneIndex scene_index,
+    PhaseIndex phase_index,
+    int cut_offset,
+    const ScenarioLP& base_scenario,
+    std::span<const ScenarioLP> all_scenarios,
+    std::span<const Aperture> aperture_defs,
+    const SolverOptions& opts,
+    IterationIndex iteration_index,
+    const ApertureStepCall& call) -> std::expected<int, Error>
 {
   auto& phase_states = m_scene_phase_states_[scene_index];
   int cuts_added = 0;
@@ -725,7 +1184,14 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
   // one (~40 GB) — see `release_transient_aperture_collections`.
   const bool collections_were_resident =
       clone_sys.disposable_collections_resident();
-  clone_sys.rebuild_collections_if_needed();
+  // `aperture_resident_collections` (default): the aperture-updatable
+  // types never left, so only an evicted cell needs the rebuild.
+  if (!clone_sys.aperture_collections_resident()) {
+    clone_sys.rebuild_collections_if_needed();
+  }
+  // `aperture_resident_storage = compressed | disk`: the kept types'
+  // index state comes back from its packed copy for this step.
+  clone_sys.restore_aperture_state();
 
   // Hybrid cut links for the aperture path: `dependent_col` points into the
   // aperture clone (so reduced costs read the right column) while
@@ -744,10 +1210,14 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
     // NOTE: volume-dependent coefficient refresh (seepage/production-factor)
     // on the reduced aperture model is a documented follow-up; this
     // milestone swaps the System network only.
-  } else {
-    // Forward path: re-apply volume-dependent coefficient updates on the
-    // forward target before clones are created (idempotent under `off`;
-    // essential under compress/rebuild — see commit 675422e7).
+  } else if (m_options_.backward_update_lp) {
+    // Legacy (`backward_update_lp = true`): re-evaluate the volume-dependent
+    // coefficients at the forward SOLUTION of this cell before the clones
+    // are created.  NOT idempotent: the forward evaluated them before its
+    // solve, so the apertures then solve an LP whose turbine efficiencies
+    // differ from the forward LP's.  By default the clones inherit the
+    // forward's coefficients (live backend + replay buffer, so `compress`
+    // reconstructs them as well).
     update_lp_for_phase(scene_index, phase_index);
   }
 
@@ -802,10 +1272,18 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
   // `opts.apertures` whitelist): selection happens first on
   // `Phase::apertures`, then `build_effective_apertures` resolves each
   // surviving UID against the (possibly whitelisted) aperture pool.
-  const auto selected_phase_apertures =
-      select_apertures(plp.apertures(),
-                       m_options_.num_apertures,
-                       m_options_.aperture_selection_mode);
+  // `aperture_solve_order` then orders the picked UIDs for the warm chain
+  // (default `given`: the list as written).
+  // `Phase::aperture_probabilities` (when given) follows its entries
+  // through the selection and the order.
+  const auto selected_phase_list =
+      ordered_phase_aperture_list(plp.apertures(),
+                                  plp.aperture_probabilities(),
+                                  m_options_.num_apertures,
+                                  m_options_.aperture_selection_mode,
+                                  m_options_.aperture_solve_order,
+                                  aperture_defs);
+  const auto& selected_phase_apertures = selected_phase_list.uids;
 
   // First-aperture basis seed.  Two sources:
   //  * When basis_cross_mode reuses the forward basis in the backward pass
@@ -845,13 +1323,44 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
   }
 
   // collect elastic feasibility cuts for proven-infeasible
-  // apertures (staged below, committed at the iteration boundary).
-  const bool want_fcuts = m_options_.aperture_infeasibility
-      == ApertureInfeasibilityMode::feasibility_cut;
+  // apertures: staged below and committed at the iteration boundary
+  // (`feasibility_cut`), or handed back to the re-forward loop
+  // (`feasibility_cut_reforward`, which cuts from the first
+  // infeasibility: `aperture_fcut_after_drops` does not apply).
+  const bool reforward = call.reforward_cuts != nullptr;
+  const bool want_fcuts = call.allow_fcuts
+      && builds_aperture_fcuts(m_options_.aperture_infeasibility);
   ApertureFeasibilityCuts fcuts {
       .elastic_penalty = aperture_fcut_penalty(plp, m_options_.elastic_penalty),
-      .after_drops = m_options_.aperture_fcut_after_drops,
+      .after_drops = reforward ? 0 : m_options_.aperture_fcut_after_drops,
+      .reforward = reforward,
+      .relax_eps = m_options_.aperture_fcut_eps,
+      .relax_same_tol = m_options_.aperture_fcut_repeat_tol,
+      .relax_max_repeats = m_options_.aperture_fcut_max_repeats,
+      .elastic_energy_alpha = m_options_.elastic_energy_alpha,
+      .elastic_base_cost = m_options_.elastic_base_cost,
+      .elastic_second_pass =
+          elastic_second_pass_algorithm(m_options_.elastic_second_pass),
   };
+  ApertureDropCutPolicy drop_cut {
+      .weighting = m_options_.aperture_drop_weighting,
+      .lower_bound = aperture_drop_floor(src_phase_index),
+      .cut_with_feasibility_cuts =
+          m_options_.aperture_fcut_cell_cut == ApertureFcutCellCut::lower_bound,
+      .failure_value = m_options_.aperture_failure_value,
+      // `wettest`: wetness ranks come from the phase's list as written
+      // (wettest → driest), never from the solve order above.
+      .wetness_order = plp.apertures(),
+      .elastic_value_penalty =
+          aperture_fcut_penalty(plp, m_options_.elastic_penalty),
+      .elastic_energy_alpha = m_options_.elastic_energy_alpha,
+      .elastic_base_cost = m_options_.elastic_base_cost,
+      .elastic_second_pass =
+          elastic_second_pass_algorithm(m_options_.elastic_second_pass),
+  };
+
+  const auto failure_hooks =
+      make_aperture_failure_hooks(scene_index, phase_index, iteration_index);
 
   auto expected_cut = solve_apertures_for_phase(
       scene_index,
@@ -870,8 +1379,8 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
       m_options_.log_directory,
       uid_of(scene_index),
       uid_of(phase_index),
-      make_aperture_submit_fn(phase_index, iteration_index, exec_pool),
-      m_options_.aperture_timeout,
+      make_aperture_submit_fn(phase_index, iteration_index, call.exec_pool),
+      call.aperture_timeout,
       m_options_.save_aperture_lp,
       m_aperture_cache_,
       iteration_index,
@@ -879,7 +1388,7 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
       aperture_lp_debug,
       m_options_.aperture_use_manual_clone,
       m_aperture_chunk_.chunk_size,
-      /*pool_for_slot_release=*/nullptr,
+      call.slot_release_pool,
       aperture_cut_links,
       m_options_.aperture_solve_mode,
       seed_ptr,
@@ -887,17 +1396,34 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
       m_options_.aperture_screen_count,
       last_basis_ptr,
       &m_aperture_drops_,
-      want_fcuts ? &fcuts : nullptr);
+      want_fcuts ? &fcuts : nullptr,
+      m_options_.aperture_warm_presolve,
+      &drop_cut,
+      &failure_hooks,
+      m_options_.dependent_hydrology_mode != DependentHydrologyMode::off,
+      m_options_.aperture_dedup ? &m_aperture_dedup_ : nullptr,
+      selected_phase_list.probabilities);
 
   if (capture_ptr != nullptr && !captured_basis.empty()) {
     warm_basis_slot = std::move(captured_basis);
   }
 
+  // `aperture_fcut_cell_cut = lower_bound` returns the
+  // probability-preserving optimality cut next to the feasibility cuts:
+  // both are installed.  Without it (nullopt) the L-shaped rule holds.
+  const bool fcuts_only = !fcuts.cuts.empty() && !expected_cut.has_value();
   if (!fcuts.cuts.empty()) {
-    // L-shaped rule: this cell contributes feasibility cuts only.
-    stage_aperture_fcuts(
-        scene_index, phase_index, iteration_index, std::move(fcuts));
-  } else {
+    if (call.reforward_cuts != nullptr) {
+      *call.reforward_cuts = std::move(fcuts);
+    } else {
+      stage_aperture_fcuts(
+          scene_index, phase_index, iteration_index, std::move(fcuts));
+    }
+  }
+  // No optimality cut (and no Benders fallback cut) for this cell in
+  // this iteration when it contributes feasibility cuts only (L-shaped
+  // rule) or `aperture_drop_weighting` could form no valid expected cut.
+  if (!fcuts_only && !drop_cut.skipped()) {
     const auto& target_state = phase_states[phase_index];
     cuts_added += install_aperture_backward_cut(scene_index,
                                                 src_phase_index,
@@ -940,9 +1466,15 @@ auto SDDPMethod::backward_pass_aperture_phase_impl(
   // `m_backend_released_`).
   if (m_options_.low_memory_mode != LowMemoryMode::off) {
     clone_sys.release_backend();
+    // `share_cell_scales` (no-op when off): the apertures are done and
+    // their clones destroyed (a clone holds its own references anyway),
+    // and only this scene's task touches `clone_sys`.
+    clone_sys.linear_interface().park_released_cell();
     release_transient_aperture_collections(clone_sys,
                                            collections_were_resident);
   }
+  // Packed aperture state: free the restored maps again.
+  clone_sys.release_aperture_state();
 
   return cuts_added;
 }
@@ -1036,6 +1568,53 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
     return backward_pass(scene_index, opts, iteration_index);
   }
   const auto& base_scenario = scene_scenarios.front();
+
+  // `feasibility_cut_reforward` (PLP fasedual): every cell goes through
+  // the re-forward loop, which solves, cuts, re-forwards and re-solves
+  // (and may restart this scene's backward from the last phase).
+  if (m_options_.aperture_infeasibility
+      == ApertureInfeasibilityMode::feasibility_cut_reforward)
+  {
+    const ApertureStepCall call {
+        .exec_pool = exec_pool,
+        .slot_release_pool = exec_pool,
+        .aperture_timeout = m_options_.aperture_timeout,
+    };
+    for (const auto phase_index :
+         iota_range<PhaseIndex>(1, num_phases) | std::views::reverse)
+    {
+      if (should_stop()) {
+        return std::unexpected(Error {
+            .code = ErrorCode::SolverError,
+            .message = std::format("{}: cancelled at phase {}",
+                                   sddp_log("Aperture",
+                                            gtopt::uid_of(iteration_index),
+                                            uid_of(scene_index)),
+                                   uid_of(phase_index)),
+        });
+      }
+      auto step = backward_pass_aperture_phase_reforward(scene_index,
+                                                         phase_index,
+                                                         total_cuts,
+                                                         base_scenario,
+                                                         all_scenarios,
+                                                         effective_defs,
+                                                         opts,
+                                                         iteration_index,
+                                                         call);
+      if (!step.has_value()) {
+        return step;
+      }
+      total_cuts += *step;
+    }
+    if (m_options_.low_memory_mode != LowMemoryMode::off) {
+      auto& first_sys = planning_lp().system(scene_index, first_phase_index());
+      first_sys.release_backend();
+      first_sys.linear_interface().park_released_cell();
+    }
+    return total_cuts;
+  }
+
   // Collect phases where all apertures were infeasible for a summary
   std::vector<PhaseUid> infeasible_phases;
 
@@ -1086,7 +1665,10 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
     // `backward_pass_aperture_phase_impl`).
     const bool collections_were_resident =
         clone_sys.disposable_collections_resident();
-    clone_sys.rebuild_collections_if_needed();
+    if (!clone_sys.aperture_collections_resident()) {
+      clone_sys.rebuild_collections_if_needed();
+    }
+    clone_sys.restore_aperture_state();
 
     // Hybrid cut links + incoming-state fix for the aperture path; forward
     // path re-applies volume-dependent coefficient updates (see the matching
@@ -1098,7 +1680,7 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
                                                    scene_index,
                                                    phase_index);
       propagate_trial_values(aperture_cut_links, clone_sys.linear_interface());
-    } else {
+    } else if (m_options_.backward_update_lp) {
       update_lp_for_phase(scene_index, phase_index);
     }
 
@@ -1135,10 +1717,14 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
       apply_terminal_alpha_floor(planning_lp(), scene_index);
     }
 
-    const auto selected_phase_apertures_async =
-        select_apertures(plp.apertures(),
-                         m_options_.num_apertures,
-                         m_options_.aperture_selection_mode);
+    const auto selected_phase_list_async =
+        ordered_phase_aperture_list(plp.apertures(),
+                                    plp.aperture_probabilities(),
+                                    m_options_.num_apertures,
+                                    m_options_.aperture_selection_mode,
+                                    m_options_.aperture_solve_order,
+                                    effective_defs);
+    const auto& selected_phase_apertures_async = selected_phase_list_async.uids;
 
     // First-aperture basis seed (same rationale as the sync path in
     // `backward_pass_aperture_phase_impl`): reuse the forward basis under
@@ -1175,8 +1761,31 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
         .elastic_penalty =
             aperture_fcut_penalty(plp, m_options_.elastic_penalty),
         .after_drops = m_options_.aperture_fcut_after_drops,
+        .relax_eps = m_options_.aperture_fcut_eps,
+        .relax_same_tol = m_options_.aperture_fcut_repeat_tol,
+        .relax_max_repeats = m_options_.aperture_fcut_max_repeats,
+        .elastic_energy_alpha = m_options_.elastic_energy_alpha,
+        .elastic_base_cost = m_options_.elastic_base_cost,
+        .elastic_second_pass =
+            elastic_second_pass_algorithm(m_options_.elastic_second_pass),
+    };
+    ApertureDropCutPolicy drop_cut {
+        .weighting = m_options_.aperture_drop_weighting,
+        .lower_bound = aperture_drop_floor(src_phase_index),
+        .cut_with_feasibility_cuts = m_options_.aperture_fcut_cell_cut
+            == ApertureFcutCellCut::lower_bound,
+        .failure_value = m_options_.aperture_failure_value,
+        .wetness_order = plp.apertures(),
+        .elastic_value_penalty =
+            aperture_fcut_penalty(plp, m_options_.elastic_penalty),
+        .elastic_energy_alpha = m_options_.elastic_energy_alpha,
+        .elastic_base_cost = m_options_.elastic_base_cost,
+        .elastic_second_pass =
+            elastic_second_pass_algorithm(m_options_.elastic_second_pass),
     };
 
+    const auto failure_hooks =
+        make_aperture_failure_hooks(scene_index, phase_index, iteration_index);
     auto expected_cut = solve_apertures_for_phase(
         scene_index,
         phase_index,
@@ -1195,7 +1804,9 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
         uid_of(scene_index),
         uid_of(phase_index),
         make_aperture_submit_fn(phase_index, iteration_index, exec_pool),
-        0.0,
+        // The per-aperture time limit (default 30 s); 0.0 here used to
+        // disable it on this, the default (cut_sharing = none), path.
+        m_options_.aperture_timeout,
         m_options_.save_aperture_lp,
         m_aperture_cache_,
         iteration_index,
@@ -1211,17 +1822,28 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
         m_options_.aperture_screen_count,
         last_basis_ptr,
         &m_aperture_drops_,
-        want_fcuts ? &fcuts : nullptr);
+        want_fcuts ? &fcuts : nullptr,
+        m_options_.aperture_warm_presolve,
+        &drop_cut,
+        &failure_hooks,
+        m_options_.dependent_hydrology_mode != DependentHydrologyMode::off,
+        m_options_.aperture_dedup ? &m_aperture_dedup_ : nullptr,
+        selected_phase_list_async.probabilities);
 
     if (capture_ptr != nullptr && !captured_basis.empty()) {
       warm_basis_slot = std::move(captured_basis);
     }
 
+    // `aperture_fcut_cell_cut = lower_bound`: the probability-preserving
+    // optimality cut next to the feasibility cuts; both are installed.
+    const bool fcuts_only = !fcuts.cuts.empty() && !expected_cut.has_value();
     if (!fcuts.cuts.empty()) {
-      // L-shaped rule: this cell contributes feasibility cuts only.
       stage_aperture_fcuts(
           scene_index, phase_index, iteration_index, std::move(fcuts));
-    } else {
+    }
+    // Feasibility cuts only (L-shaped rule) or no valid expected cut
+    // (`aperture_drop_weighting`): no optimality cut, no Benders fallback.
+    if (!fcuts_only && !drop_cut.skipped()) {
       if (!expected_cut.has_value()) {
         infeasible_phases.push_back(uid_of(phase_index));
       }
@@ -1246,9 +1868,12 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
     // touched again in this scene's backward pass.
     if (m_options_.low_memory_mode != LowMemoryMode::off) {
       clone_sys.release_backend();
+      // `share_cell_scales` (no-op when off); see the sync counterpart.
+      clone_sys.linear_interface().park_released_cell();
       release_transient_aperture_collections(clone_sys,
                                              collections_were_resident);
     }
+    clone_sys.release_aperture_state();
   }
 
   // ── Per-cell release: phase 0 src cell ──
@@ -1259,7 +1884,10 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
   // has nothing left to do (under cut_sharing == none — the only
   // mode that reaches this non-synchronized loop).
   if (m_options_.low_memory_mode != LowMemoryMode::off) {
-    planning_lp().system(scene_index, first_phase_index()).release_backend();
+    auto& first_sys = planning_lp().system(scene_index, first_phase_index());
+    first_sys.release_backend();
+    // `share_cell_scales` (no-op when off).
+    first_sys.linear_interface().park_released_cell();
   }
 
   // Log a single summary for all phases with infeasible apertures
@@ -1270,7 +1898,7 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
         sddp_log(
             "Aperture", gtopt::uid_of(iteration_index), uid_of(scene_index)),
         infeasible_phases.size(),
-        join_values(infeasible_phases));
+        aperture_join_values(infeasible_phases));
   }
 
   return total_cuts;

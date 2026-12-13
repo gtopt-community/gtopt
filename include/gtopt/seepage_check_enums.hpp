@@ -60,14 +60,40 @@ enum class SeepageMode : uint8_t
   /// Curve evaluated at `efin`: one row `q >= c_k + s_k · efin` per
   /// segment and block (plus the column bound `q >= fmin`).  Exact for
   /// a convex curve while the seepage has a cost (water value); no
-  /// per-stage floor and no stage-dependent coefficients.  DEFAULT.
+  /// per-stage floor and no stage-dependent coefficients.  The default
+  /// until 2026-12-06; still available explicitly.
   max_of_lines = 1,
+  /// Convex hull of the curve's graph over the stage's efin range:
+  /// `q >= ` its lower lines and `q <= ` its upper lines
+  /// (`reservoir_seepage_hull.hpp`).  The tightest LP form of any curve,
+  /// convex (= `max_of_lines`), concave (`chord <= q <= curve`) or mixed;
+  /// exact for a linear curve.  The seepage can leave the curve by at
+  /// most the hull's gaps (logged at build).  Fixed rows: SDDP-valid.
+  /// DEFAULT (owner decision 2026-12-06).
+  convex_hull = 2,
+  /// `q = curve(efin)` exactly: the convex-hull rows plus one binary per
+  /// piece of the curve selecting the piece efin lies on (big-M rows
+  /// from the curve's own range).  A MIP: `method = monolithic` only;
+  /// a continuous (relaxed) phase falls back to the convex hull.
+  exact_mip = 3,
+  /// `segment_at_start` where the start-of-stage volume is known when
+  /// the rows are written or updated (the first stage of each phase:
+  /// the case `eini`, or the previous phase's solved `efin` through
+  /// `update_lp`), `convex_hull` on the later stages of a phase, whose
+  /// start volume is a column of the same LP.  Plain `segment_at_start`
+  /// selects those stages' segment from the case `eini` too, which in a
+  /// one-phase monolithic run freezes one segment for the whole horizon.
+  segment_at_start_hull = 4,
 };
 
 inline constexpr auto seepage_mode_entries =
     std::to_array<EnumEntry<SeepageMode>>({
         {.name = "segment_at_start", .value = SeepageMode::segment_at_start},
         {.name = "max_of_lines", .value = SeepageMode::max_of_lines},
+        {.name = "convex_hull", .value = SeepageMode::convex_hull},
+        {.name = "exact_mip", .value = SeepageMode::exact_mip},
+        {.name = "segment_at_start_hull",
+         .value = SeepageMode::segment_at_start_hull},
     });
 
 [[nodiscard]] constexpr auto enum_entries(SeepageMode /*tag*/) noexcept
@@ -75,7 +101,17 @@ inline constexpr auto seepage_mode_entries =
   return std::span {seepage_mode_entries};
 }
 
-// The default of `seepage_mode` (max_of_lines) is the `[model]
+/// True for the modes whose rows do not depend on the trial state
+/// (every mode but `segment_at_start` / `segment_at_start_hull`):
+/// `update_lp` is a no-op.
+[[nodiscard]] constexpr bool seepage_mode_uses_curve_at_efin(
+    SeepageMode mode) noexcept
+{
+  return mode != SeepageMode::segment_at_start
+      && mode != SeepageMode::segment_at_start_hull;
+}
+
+// The default of `seepage_mode` (convex_hull) is the `[model]
 // seepage-mode` entry of the built-in defaults file
 // (`PlanningOptionsLP::default_seepage_mode`).
 

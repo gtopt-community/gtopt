@@ -159,14 +159,25 @@ def check_seepage_at_vmin(planning: dict[str, Any]) -> list[Finding]:
     reservoir is depleted, which is physically infeasible (no water in
     storage to seep) and tends to make the SDDP forward pass infeasible
     near the lower volume bound.
+
+    ``vmin`` is the lowest end-of-stage volume the LP admits: ``emin``
+    under ``model_options.strict_storage_emin`` (gtopt's default, true),
+    else 0 (the ``efin`` column is then bounded below by 0).  A first
+    segment anchored above that floor is negative below its zero and,
+    with a positive slope, hides a volume floor.
     """
     findings: list[Finding] = []
     sys = planning.get("system", {})
+    model_options = planning.get("options", {}).get("model_options", {}) or {}
+    strict_emin = bool(model_options.get("strict_storage_emin", True))
 
-    reservoir_emin: dict[str, float] = {}
+    reservoir_emin: dict[Any, float] = {}
     for r in sys.get("reservoir_array", []):
         emin_vals = _extract_scalar_values(r.get("emin"))
-        reservoir_emin[r["name"]] = emin_vals[0] if emin_vals else 0.0
+        emin = emin_vals[0] if emin_vals and strict_emin else 0.0
+        for key in (r.get("name"), r.get("uid")):
+            if key is not None:
+                reservoir_emin[key] = emin
 
     for idx, seep in enumerate(sys.get("reservoir_seepage_array", [])):
         segments = seep.get("segments")
@@ -283,3 +294,81 @@ def check_cascade_levels(planning: dict[str, Any]) -> list[Finding]:
                 )
 
     return findings
+
+
+#: Planning methods whose Benders cuts cannot see a state-driven bound.
+_DECOMPOSED_METHODS = ("sddp", "cascade")
+
+#: Names listed in the state-bound-rule finding before "(+N more)".
+_STATE_RULE_MAX_LISTED = 5
+
+
+def _is_inactive(element: dict[str, Any]) -> bool:
+    """Return True when the element is switched off at file scope."""
+    active = element.get("active")
+    return active is not None and not isinstance(active, (list, str)) and not active
+
+
+def check_state_bound_rules(planning: dict[str, Any]) -> list[Finding]:
+    """Warn on reservoir-volume ``bound_rule``s under SDDP / cascade.
+
+    Mirrors the C++ sanity check of ``validate_planning_sanity.cpp``: a
+    FlowRight / VolumeRight ``bound_rule`` on the ``reservoir_volume``
+    axis sets the column bound in ``update_lp`` from the stage-start
+    volume.  The Benders cuts never see that dependence, so the lower
+    bound may exceed the upper bound even in a deterministic run.  One
+    finding for all elements; silenced by
+    ``options.sanity_options.state_bound_rule_check = false`` (or
+    ``enable = false``).
+    """
+    opts = planning.get("options", {})
+    method = opts.get("method", "monolithic")
+    if method not in _DECOMPOSED_METHODS:
+        return []
+    sanity = opts.get("sanity_options", {})
+    if sanity.get("enable") is False or sanity.get("state_bound_rule_check") is False:
+        return []
+
+    sys = planning.get("system", {})
+    labels: list[str] = []
+    for array_key, cls in (
+        ("flow_right_array", "FlowRight"),
+        ("volume_right_array", "VolumeRight"),
+    ):
+        for elem in sys.get(array_key, []):
+            rule = elem.get("bound_rule")
+            if not isinstance(rule, dict) or _is_inactive(elem):
+                continue
+            if rule.get("axis", "reservoir_volume") != "reservoir_volume":
+                continue
+            if not rule.get("segments"):
+                continue
+            name = elem.get("name", elem.get("uid", "?"))
+            labels.append(f"{cls} '{name}' (reservoir '{rule.get('reservoir')}')")
+
+    if not labels:
+        return []
+    shown = "; ".join(labels[:_STATE_RULE_MAX_LISTED])
+    if len(labels) > _STATE_RULE_MAX_LISTED:
+        shown += f" (+{len(labels) - _STATE_RULE_MAX_LISTED} more)"
+    return [
+        Finding(
+            check_id="state_bound_rules",
+            severity=Severity.WARNING,
+            message=(
+                f"method = {method}: {len(labels)} bound_rule(s) driven by a "
+                f"reservoir volume — {shown}.  update_lp sets these bounds "
+                "from the stage-start volume, a dependence the Benders cuts "
+                "never see: cut validity is not guaranteed and a negative "
+                "gap (LB > UB) can appear even in a deterministic run."
+            ),
+            action=(
+                "Accept it when the rules are intended (Laja / Maule "
+                "agreements) and set sanity_options.state_bound_rule_check "
+                "= false; when a valid bound is required, replace the rule "
+                "by state-linked linear rows, e.g. the concave envelope "
+                "flow_right('x').flow <= a + b * reservoir('R').eini in "
+                "PAMPL (docs/methods/sddp.md §8.1)."
+            ),
+        )
+    ]

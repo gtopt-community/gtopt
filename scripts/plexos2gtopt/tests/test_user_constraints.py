@@ -1614,13 +1614,16 @@ def test_reserve_provision_writer_emits_provision_factor_and_max() -> None:
     assert out[0]["drmax"] == 80.0
 
 
-def test_extract_user_constraints_rhs_custom_transform(tmp_path: Path) -> None:
+def test_extract_user_constraints_rhs_custom_transform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """F2: a constraint with NO plain ``RHS`` but a ``RHS Custom`` value
     (the daily gas-offtake ``Gas_MaxOpDay*`` pattern) is emitted with
     ``RHS = RHS_Custom × 1000 / horizon_hours`` (PLEXOS's custom-time-
     period evaluation, verified ratio 1000/168 on CEN PCP) instead of
     being dropped for a missing RHS.
     """
+    monkeypatch.setenv("GTOPT_GAS_MAXOPDAY_WINDOW", "calendar")
     xml = f"""<?xml version="1.0" standalone="yes"?>
 <MasterDataSet xmlns="{NS[1:-1]}">
   <t_class><class_id>1</class_id><name>System</name></t_class>
@@ -1815,6 +1818,66 @@ def test_file_penalty_param_names_disambiguates_collisions() -> None:
     assert names[1234568.0] == names[1234567.0] + "_2"
 
 
+def test_pampl_soft_floor_penalty_unique_per_family_file(tmp_path: Path) -> None:
+    """The ``soft_floor_penalty`` tier (10 $/unit, HYDRO_SOFT) shared by the
+    operational / reserve / security ``.pampl`` files must not be declared
+    under its bare tier name in more than one file — gtopt rejects a param an
+    earlier user constraint file already defined (exit 3, #1000).  PAMPL
+    resolves ``penalty <ident>`` against the params of the SAME file, so the
+    tier name cannot be shared: each file declares
+    ``<family>_soft_floor_penalty`` and references only its own."""
+    ucs: list[dict[str, object]] = [
+        {
+            "name": "discharge_Xmin",
+            "expression": 'generator("G1").generation >= 1',
+            "penalty": 10.0,
+        },
+        {
+            "name": "CPF_MinProvision",
+            "expression": 'generator("G2").generation >= 5',
+            "penalty": 10.0,
+        },
+        {
+            "name": "SD_N1_row",
+            "expression": 'generator("G3").generation >= 2',
+            "penalty": 10.0,
+        },
+    ]
+    files, _ = write_user_constraint_pampl(
+        ucs,
+        tmp_path,
+        mode="hard",
+        families={
+            "discharge_Xmin": "operational",
+            "CPF_MinProvision": "reserve",
+            "SD_N1_row": "security",
+        },
+    )
+    assert sorted(files) == [
+        "uc_operational.pampl",
+        "uc_reserve.pampl",
+        "uc_security.pampl",
+    ]
+    defs: list[tuple[str, str]] = []
+    for fname in files:
+        text = (tmp_path / fname).read_text()
+        file_defs = _pampl_param_defs(text)
+        # exactly one declaration per file, and it is the family-prefixed
+        # soft-floor tier, never the bare ``soft_floor_penalty``
+        assert len(file_defs) == 1
+        assert file_defs[0][1].strip() == "10"
+        assert not file_defs[0][0] == "soft_floor_penalty"
+        defs.extend(file_defs)
+        refs = set(re.findall(r"\bpenalty\s+(\w+)", text))
+        assert refs == {file_defs[0][0]}
+    all_names = [n for n, _v in defs]
+    assert sorted(all_names) == [
+        "operational_soft_floor_penalty",
+        "reserve_soft_floor_penalty",
+        "security_soft_floor_penalty",
+    ]
+
+
 def test_pampl_uc_mode_hard_keeps_rows_unpenalised(tmp_path: Path) -> None:
     ucs = _sample_ucs()
     files, remaining = write_user_constraint_pampl(ucs, tmp_path, mode="hard")
@@ -1852,8 +1915,9 @@ def test_pampl_per_block_rhs_matrix_emitted_as_pampl_clause(
 
 
 def test_pampl_scalar_or_string_rhs_stays_inline(tmp_path: Path) -> None:
-    """RHS shapes with no ``.pampl`` encoding (flat list, scalar, string,
-    multi-stage matrix) keep being pushed to the JSON remainder."""
+    """RHS shapes with no ``.pampl`` encoding (per-stage list, scalar) stay
+    in the JSON remainder; a field name and a multi-stage matrix now have
+    one (``rhs "name"``, ``rhs [[...], ...]``)."""
     ucs: list[dict[str, object]] = [
         {"name": "A", "expression": "x <= 0", "rhs": [10.0, 20.0]},  # flat
         {"name": "B", "expression": "y <= 0", "rhs": 5.0},  # scalar
@@ -1864,8 +1928,11 @@ def test_pampl_scalar_or_string_rhs_stays_inline(tmp_path: Path) -> None:
             "rhs": [[1.0], [2.0]],  # multi-stage matrix
         },
     ]
-    _, remaining = write_user_constraint_pampl(ucs, tmp_path, mode="hard")
-    assert {u["name"] for u in remaining} == {"A", "B", "C", "D"}
+    files, remaining = write_user_constraint_pampl(ucs, tmp_path, mode="hard")
+    assert {u["name"] for u in remaining} == {"A", "B"}
+    text = "".join((tmp_path / f).read_text() for f in files)
+    assert 'constraint C rhs "rhs_field":' in text
+    assert "constraint D rhs [[1], [2]]:" in text
 
 
 def _family_ucs() -> list[dict[str, object]]:
@@ -2871,3 +2938,91 @@ def test_generator_provision_kinds_collapse_to_one_term(tmp_path: Path) -> None:
     assert expr.count('reserve_provision("provision_G1").up') == 1
     assert '1 * reserve_provision("provision_G1").up' in expr
     assert stats["dup_provision_terms"] == 2
+
+
+def test_provision_kind_coefficients_kept_per_family(tmp_path: Path) -> None:
+    """RALCOramp_max_e2: Raise 0.05 / Regulation Raise 0.3 / Replacement 0.1
+    on one unit.  The aggregate term keeps the first; the per-kind values
+    ride on ``provision_kind_coeffs`` and the family split applies each to
+    its own column (CPF 0.05, CSF 0.3, CTF 0.1), not 0.3 on all."""
+    # pylint: disable=import-outside-toplevel
+    from plexos2gtopt._provision_split import split_provisions_by_family
+    from plexos2gtopt.entities import BundleSpec, PlexosCase, ReserveProvisionSpec
+
+    xml = _DUP_PROV_XML
+    for i, val in enumerate(("0.05", "0.3", "0.1")):
+        xml = xml.replace(
+            f"<data_id>{30000 + i}</data_id><membership_id>32001</membership_id>"
+            f"<property_id>{_PROV_KINDS[i][0]}</property_id><value>1</value>",
+            f"<data_id>{30000 + i}</data_id><membership_id>32001</membership_id>"
+            f"<property_id>{_PROV_KINDS[i][0]}</property_id><value>{val}</value>",
+        )
+    xml_path = tmp_path / "DBSEN_PRGDIARIO.xml"
+    xml_path.write_text(xml)
+    bundle = PlexosBundle(root=tmp_path, source=tmp_path)
+    uc = {c.name: c for c in extract_user_constraints(load_xml(xml_path), bundle)}[
+        "CORRIDOR_LE"
+    ]
+    assert uc.provision_kind_coeffs == (
+        ("provision_G1", "up", "CPF", 0.05),
+        ("provision_G1", "up", "CSF", 0.3),
+        ("provision_G1", "up", "CTF", 0.1),
+    )
+    case = PlexosCase(
+        bundle=BundleSpec(),
+        reserve_provisions=(
+            ReserveProvisionSpec(
+                generator_name="G1", reserve_zones=("CPF_RS", "CSF_RS", "CTF_RS")
+            ),
+        ),
+        user_constraints=(uc,),
+    )
+    expr = split_provisions_by_family(case).user_constraints[0].expression
+    assert '0.05 * reserve_provision("provision_G1__CPF").up' in expr
+    assert '0.3 * reserve_provision("provision_G1__CSF").up' in expr
+    assert '0.1 * reserve_provision("provision_G1__CTF").up' in expr
+    assert not expr.startswith("+")
+
+
+def test_provision_kind_split_row_family_and_missing_kind() -> None:
+    """A family-named row takes its family's kind coefficient; a family
+    without a kind keeps the aggregate term's coefficient."""
+    # pylint: disable=import-outside-toplevel
+    from plexos2gtopt._provision_split import split_provisions_by_family
+    from plexos2gtopt.entities import BundleSpec, PlexosCase, ReserveProvisionSpec
+
+    kinds = (
+        ("provision_G1", "dn", "CPF", -0.05),
+        ("provision_G1", "dn", "CSF", -0.3),
+    )
+    rows = (
+        UserConstraintSpec(
+            name="Ramp_CSF_x",
+            expression='-0.05 * reserve_provision("provision_G1").dn <= 5',
+            provision_kind_coeffs=kinds,
+        ),
+        UserConstraintSpec(
+            name="Ramp_x",
+            expression='1 * generator("G1").generation - 0.05 * '
+            'reserve_provision("provision_G1").dn <= 5',
+            provision_kind_coeffs=kinds,
+        ),
+    )
+    case = PlexosCase(
+        bundle=BundleSpec(),
+        reserve_provisions=(
+            ReserveProvisionSpec(
+                generator_name="G1", reserve_zones=("CPF_LW", "CSF_LW", "CTF_LW")
+            ),
+        ),
+        user_constraints=rows,
+    )
+    out = split_provisions_by_family(case).user_constraints
+    assert out[0].expression == (
+        '- 0.3 * reserve_provision("provision_G1__CSF").dn <= 5'
+    )
+    assert out[1].expression == (
+        '1 * generator("G1").generation - 0.05 * reserve_provision('
+        '"provision_G1__CPF").dn - 0.3 * reserve_provision("provision_G1__CSF")'
+        '.dn - 0.05 * reserve_provision("provision_G1__CTF").dn <= 5'
+    )

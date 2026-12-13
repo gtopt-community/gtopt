@@ -46,7 +46,8 @@ struct json_data_contract<GasNode>
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>,
       json_number_null<"p_init", OptReal>,
-      json_number_null<"elevation", OptReal>>;
+      json_number_null<"elevation", OptReal>,
+      json_number_null<"combustion_co2_factor", OptReal>>;
 
   [[nodiscard]] constexpr static auto to_json_data(GasNode const& o) noexcept
   {
@@ -58,7 +59,8 @@ struct json_data_contract<GasNode>
                                  o.pmax,
                                  o.pressure_cost,
                                  o.p_init,
-                                 o.elevation);
+                                 o.elevation,
+                                 o.combustion_co2_factor);
   }
 };
 

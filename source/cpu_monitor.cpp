@@ -11,7 +11,7 @@
 #include <ranges>
 
 #include <gtopt/cpu_monitor.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/logging.hpp>
 
 #ifdef __APPLE__
 #  include <mach/mach.h>
@@ -102,8 +102,7 @@ double CPUMonitor::get_system_cpu_usage(double fallback_value) noexcept
     const size_t count = std::distance(times.begin(), out);
 
     if (count < min_stats) [[unlikely]] {
-      SPDLOG_WARN(
-          std::format("Insufficient CPU stats, only {} values read", count));
+      SPDLOG_WARN("Insufficient CPU stats, only {} values read", count);
       return fallback_value;
     }
 

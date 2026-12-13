@@ -44,6 +44,8 @@
 #include <gtopt/solver_registry.hpp>
 #include <unistd.h>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -177,7 +179,7 @@ struct CplexTrivialLP3
 [[nodiscard]] std::filesystem::path cplex_scratch_log_base(std::string_view tag)
 {
   namespace fs = std::filesystem;
-  auto dir = fs::temp_directory_path() / "gtopt_cplex_log_test";
+  auto dir = gtopt::test::unique_test_path("gtopt_cplex_log_test");
   fs::create_directories(dir);
   return dir / std::string(tag);
 }
@@ -200,7 +202,7 @@ TEST_CASE("CplexEnvLp default ctor is silent (no cplex.log)")  // NOLINT
   // explicitly told to, and we simply assert no stray file named cplex.log
   // lands next to us.
   namespace fs = std::filesystem;
-  const auto dir = fs::temp_directory_path() / "gtopt_cplex_silent_default";
+  const auto dir = gtopt::test::unique_test_path("gtopt_cplex_silent_default");
   fs::create_directories(dir);
   const auto stray = dir / "cplex.log";
   fs::remove(stray);
@@ -291,7 +293,7 @@ TEST_CASE(  // NOLINT
   // *process* cwd; there is no API to relocate them).
   const auto orig_cwd = fs::current_path();
   const auto run_dir =
-      fs::temp_directory_path() / "gtopt_cplex_log_clone_silence";
+      gtopt::test::unique_test_path("gtopt_cplex_log_clone_silence");
   fs::remove_all(run_dir);
   fs::create_directories(run_dir);
   fs::current_path(run_dir);

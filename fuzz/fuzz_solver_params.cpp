@@ -33,7 +33,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
     (void)gtopt::load_solver_cfg(
         std::optional<std::string> {prm.string()}, "cuopt", {});
     (void)gtopt::parse_solver_param_allowlist(text);
-    (void)gtopt::parse_plugin_allowlist(text);
+    [[maybe_unused]] const auto plugins = gtopt::parse_plugin_allowlist(text);
     (void)gtopt::parse_build_id_manifest(text);
   } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
   }

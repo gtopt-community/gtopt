@@ -3,20 +3,24 @@
  * @brief     Physical core detection via Linux sysfs topology
  */
 
+#include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
+#include <cstdlib>
+#include <string_view>
+#include <system_error>
 
 #include <gtopt/hardware_info.hpp>
 
 #ifdef __linux__
-#  include <charconv>
 #  include <filesystem>
 #  include <fstream>
 #  include <set>
 #  include <string>
 #  include <utility>
 
-#  include <spdlog/spdlog.h>
+#  include <gtopt/logging.hpp>
 #elifdef __APPLE__
 #  include <cstddef>
 
@@ -43,6 +47,11 @@ namespace
 std::atomic<unsigned> g_quota_cores {0};
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<double> g_quota_pct {0.0};
+
+/// Process-global core cap ($GTOPT_TEST_THREADS / set_thread_cap()).
+/// -1 = not read from the environment yet, 0 = no cap.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+std::atomic<long> g_thread_cap {-1};
 
 /// Probe the kernel topology files once.  Cached as a function-local
 /// static so repeated calls are free.  Result is independent of any
@@ -112,7 +121,20 @@ std::atomic<double> g_quota_pct {0.0};
     // `std::thread::hardware_concurrency()` below.  Trace the reason so
     // operators investigating unexpected core counts can spot the cause
     // without needing to reproduce the probe failure.
-    SPDLOG_TRACE("Physical-core probe failed: {}", ex.what());
+    try {
+      SPDLOG_TRACE("Physical-core probe failed: {}", ex.what());
+    } catch (...) {  // NOLINT(bugprone-empty-catch): noexcept probe
+    }
+  }
+#elifdef __APPLE__
+  // Physical cores (performance + efficiency on Apple silicon; Intel
+  // Macs: without Hyper-Threading siblings).
+  int cores = 0;
+  std::size_t len = sizeof(cores);
+  if (::sysctlbyname("hw.physicalcpu", &cores, &len, nullptr, 0) == 0
+      && cores > 0)
+  {
+    return static_cast<unsigned>(cores);
   }
 #elifdef __APPLE__
   // Physical cores (performance + efficiency on Apple silicon; Intel
@@ -139,12 +161,55 @@ std::atomic<double> g_quota_pct {0.0};
   return cached;
 }
 
+[[nodiscard]] unsigned thread_cap_from_env() noexcept
+{
+  const char* const env = std::getenv(thread_cap_env);
+  if (env == nullptr) {
+    return 0;
+  }
+  const std::string_view text {env};
+  unsigned value = 0;
+  const auto [ptr, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), value);
+  if (ec != std::errc {} || ptr != text.data() + text.size()) {
+    return 0;
+  }
+  return value;
+}
+
+[[nodiscard]] unsigned thread_cap() noexcept
+{
+  auto cap = g_thread_cap.load(std::memory_order_relaxed);
+  if (cap < 0) {
+    long expected = -1;
+    const auto from_env = static_cast<long>(thread_cap_from_env());
+    // A concurrent set_thread_cap() wins over the environment.
+    if (g_thread_cap.compare_exchange_strong(
+            expected, from_env, std::memory_order_relaxed))
+    {
+      cap = from_env;
+    } else {
+      cap = expected;
+    }
+  }
+  return static_cast<unsigned>(cap);
+}
+
+void set_thread_cap(unsigned cap) noexcept
+{
+  g_thread_cap.store(static_cast<long>(cap), std::memory_order_relaxed);
+}
+
 [[nodiscard]] unsigned physical_concurrency() noexcept
 {
-  if (const auto q = g_quota_cores.load(std::memory_order_relaxed); q != 0) {
-    return q;
+  auto cores = g_quota_cores.load(std::memory_order_relaxed);
+  if (cores == 0) {
+    cores = detected_physical_concurrency();
   }
-  return detected_physical_concurrency();
+  if (const auto cap = thread_cap(); cap != 0 && cores != 0) {
+    cores = std::min(cores, cap);
+  }
+  return cores;
 }
 
 void set_cpu_quota_pct(double pct) noexcept

@@ -35,6 +35,7 @@
 #include <gtopt/planning_lp.hpp>
 
 #include "test_csv_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 using gtopt::test_helpers::read_uid_values_long;
@@ -126,7 +127,7 @@ TEST_CASE(  // NOLINT
 {
   using namespace std::string_view_literals;
 
-  const auto root = std::filesystem::temp_directory_path() / "gtopt_pf_inv_T1";
+  const auto root = gtopt::test::unique_test_path("gtopt_pf_inv_T1");
 
   // (A) 1 scenario, prob=1.0
   const auto json_a = make_planning_json(
@@ -183,7 +184,7 @@ TEST_CASE(  // NOLINT
 {
   using namespace std::string_view_literals;
 
-  const auto root = std::filesystem::temp_directory_path() / "gtopt_pf_inv_T2";
+  const auto root = gtopt::test::unique_test_path("gtopt_pf_inv_T2");
 
   const auto json_a = make_planning_json(
       R"([{"uid": 1, "probability_factor": 1.0}])"sv, ""sv, "T2_A_p1");
@@ -222,7 +223,7 @@ TEST_CASE(  // NOLINT
   // NOLINTBEGIN(bugprone-suspicious-stringview-data-usage,
   // modernize-use-designated-initializers,readability-trailing-comma)
 
-  const auto root = std::filesystem::temp_directory_path() / "gtopt_pf_inv_T3";
+  const auto root = gtopt::test::unique_test_path("gtopt_pf_inv_T3");
 
   struct Config
   {

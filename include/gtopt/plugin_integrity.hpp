@@ -313,11 +313,6 @@ struct SolverVersion
 /// (solver name upper-cased, e.g. `GTOPT_HIGHS_ALLOW_UNPINNED`).
 [[nodiscard]] std::string solver_allow_unpinned_env(std::string_view solver);
 
-/// Parse a boolean environment flag: `1/true/yes/on` → true,
-/// `0/false/no/off/""` → false (case-insensitive), anything else →
-/// `std::nullopt`.
-[[nodiscard]] std::optional<bool> parse_env_flag(std::string_view text);
-
 /// True when `$GTOPT_<SOLVER>_ALLOW_UNPINNED` is set to a true value (an
 /// unparsable value logs a warning and counts as false).
 [[nodiscard]] bool solver_allow_unpinned_from_env(std::string_view solver);
@@ -449,7 +444,10 @@ enum class PluginTrustMode : int
   strict,
 };
 
-/// Parse "standard" (also "default") / "strict", case-insensitive.
+/// Parse "standard" (also "default" / "permissive") / "strict",
+/// case-insensitive.  `permissive` is the solver-parameter escape hatch
+/// (`GTOPT_PLUGIN_TRUST=permissive` keeps file-naming solver parameters,
+/// see solver_cfg.hpp); plugin loading treats it as `standard`.
 [[nodiscard]] std::optional<PluginTrustMode> parse_plugin_trust_mode(
     std::string_view text);
 

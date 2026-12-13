@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -30,10 +31,13 @@
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/utils.hpp>
 #include <gtopt/validate_planning.hpp>
 
 #include "require_value.hpp"
 #include "sddp_helpers.hpp"
+#include "test_csv_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -681,7 +685,8 @@ TEST_CASE(  // NOLINT
 
   auto run_at = [&](int chunk_size,
                     bool warm_start = false,
-                    bool seed_basis = false) -> double
+                    bool seed_basis = false,
+                    bool warm_presolve = false) -> double
   {
     auto planning = build_planning();
     planning.options.lp_matrix_options.solver_name = pinned_solver;
@@ -702,6 +707,7 @@ TEST_CASE(  // NOLINT
     sddp_opts.aperture_solve_mode =
         warm_start ? ApertureSolveMode::warm : ApertureSolveMode::cold;
     sddp_opts.aperture_seed_basis = seed_basis;
+    sddp_opts.aperture_warm_presolve = warm_presolve;
     SDDPMethod sddp(plp, sddp_opts);
     auto results = sddp.solve();
     REQUIRE(results.has_value());
@@ -745,6 +751,22 @@ TEST_CASE(  // NOLINT
       run_at(4, /*warm_start=*/true, /*seed_basis=*/true);
   CHECK(ub_k4_warm_seed == doctest::Approx(ub_k1).epsilon(1e-3));
 
+  // aperture_warm_presolve: the warm re-solves keep presolve on (CPLEX
+  // crushes the resident basis through presolve; other backends may
+  // drop it and solve cold).  Only the pivot path changes, never the
+  // value function, so the UB matches the cold reference — with and
+  // without the cross-iteration seed.
+  const double ub_k4_warm_pre = run_at(4,
+                                       /*warm_start=*/true,
+                                       /*seed_basis=*/false,
+                                       /*warm_presolve=*/true);
+  CHECK(ub_k4_warm_pre == doctest::Approx(ub_k1).epsilon(1e-3));
+  const double ub_k4_warm_seed_pre = run_at(4,
+                                            /*warm_start=*/true,
+                                            /*seed_basis=*/true,
+                                            /*warm_presolve=*/true);
+  CHECK(ub_k4_warm_seed_pre == doctest::Approx(ub_k1).epsilon(1e-3));
+
   // Named aperture_chunk_mode (2026-11): the default (mode unset →
   // per_scene, warm solve mode) and per_aperture (one clone per
   // aperture) must CONVERGE to the same bounds.  The grouping changes
@@ -769,6 +791,13 @@ TEST_CASE(  // NOLINT
     SDDPOptions sddp_opts;
     sddp_opts.max_iterations = 200;
     sddp_opts.convergence_tol = 1e-4;
+    // The assertions below are on a CLOSED gap, so the stationary stop is
+    // off: with HiGHS and `alpha_floor_mode = auto` (#947) the default
+    // `ub_best` rule ended training at iteration 7 with a 1.09 % gap
+    // (inside `stationary_gap_ceiling`), leaving LB 18220 against a
+    // simulated UB of 18266.1; `box_min` reached 18220 / 18220 at
+    // iteration 11.  Both are valid; only the stop rule differed.
+    sddp_opts.stationary_tol = 0.0;
     sddp_opts.enable_api = false;
     sddp_opts.apertures = std::nullopt;
     sddp_opts.aperture_chunk_mode = mode;
@@ -1561,6 +1590,121 @@ TEST_CASE("SDDPMethod - forget_first_cuts removes inherited cuts")  // NOLINT
   }
 }
 
+// ─── forget_cuts: exactly the inherited cuts, in every scene ────────────────
+
+namespace
+{
+
+/// Total LP rows over every (scene, phase) cell.
+auto total_lp_rows(PlanningLP& plp) -> std::size_t
+{
+  const auto& sim = plp.simulation();
+  const auto num_scenes = static_cast<Index>(sim.scenes().size());
+  const auto num_phases = static_cast<Index>(sim.phases().size());
+  std::size_t rows = 0;
+  for (Index si = 0; si < num_scenes; ++si) {
+    for (Index pi = 0; pi < num_phases; ++pi) {
+      rows += plp.system(SceneIndex {si}, PhaseIndex {pi})
+                  .linear_interface()
+                  .get_numrows();
+    }
+  }
+  return rows;
+}
+
+auto forget_test_opts() -> SDDPOptions
+{
+  SDDPOptions opts;
+  opts.max_iterations = 3;
+  opts.min_iterations = 2;
+  opts.convergence_tol = 1e-12;
+  opts.enable_api = false;
+  return opts;
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "SDDPMethod - forget_cuts removes exactly the inherited cuts (2 scenes)")
+{
+  // The cascade sequence: inherited cuts loaded into a fresh level, the
+  // level trains (self cuts), then the inherited cuts are forgotten.
+  // `forget_first_cuts(total inherited)` is a PER-SCENE cap: with two
+  // scenes each holding about half the inherited cuts it also deleted
+  // self-generated cuts (the cascade bug).  `forget_cuts(keys)` must
+  // remove exactly the inherited ones.
+  const auto dir = gtopt::test::unique_test_dir("sddp_forget_cuts_2scene");
+  std::filesystem::create_directories(dir);
+  const auto file = (dir / "inherited.parquet").string();
+  {
+    PlanningLP plp(make_2scene_3phase_hydro_planning());
+    SDDPMethod trainer(plp, forget_test_opts());
+    REQUIRE(trainer.solve().has_value());
+    REQUIRE(trainer.num_stored_cuts() > 0);
+    REQUIRE(trainer.save_cuts(file).has_value());
+  }
+
+  PlanningLP plp(make_2scene_3phase_hydro_planning());
+  SDDPMethod sddp(plp, forget_test_opts());
+  REQUIRE(sddp.ensure_initialized().has_value());
+  const auto before = sddp.cut_manager().stored_cut_counts();
+  auto loaded = sddp.load_cuts(file);
+  REQUIRE(loaded.has_value());
+  const auto n_inherited = static_cast<std::ptrdiff_t>(loaded->count);
+  REQUIRE(n_inherited > 0);
+  const auto keys = sddp.cut_manager().stored_cut_keys_since(before);
+  CHECK(std::ssize(keys) == n_inherited);
+  // Both scenes hold inherited cuts, each fewer than the total.
+  const auto per_scene = sddp.cut_manager().stored_cut_counts();
+  REQUIRE(per_scene.size() == 2);
+  CHECK(per_scene[0] > 0);
+  CHECK(per_scene[1] > 0);
+  CHECK(per_scene[0] < n_inherited);
+  CHECK(per_scene[1] < n_inherited);
+
+  REQUIRE(sddp.solve().has_value());
+  const auto n_total = sddp.num_stored_cuts();
+  const auto n_self = n_total - n_inherited;
+  REQUIRE(n_self > 0);
+  const auto rows_before = total_lp_rows(plp);
+
+  SUBCASE("forget_cuts(keys) removes exactly the inherited cuts")
+  {
+    CHECK(sddp.forget_cuts(keys) == n_inherited);
+    CHECK(sddp.num_stored_cuts() == n_self);
+    CHECK(rows_before - total_lp_rows(plp)
+          == static_cast<std::size_t>(n_inherited));
+    // Every kept cut is a self cut whose (renumbered) row is in range.
+    const auto& sim = plp.simulation();
+    const auto num_phases = static_cast<Index>(sim.phases().size());
+    for (auto&& [si, sc] :
+         enumerate<SceneIndex>(sddp.cut_manager().scene_cuts()))
+    {
+      for (const auto& cut : sc) {
+        CHECK_FALSE(keys.contains(cut.key()));
+        for (Index pi = 0; pi < num_phases; ++pi) {
+          if (sim.uid_of(PhaseIndex {pi}) != cut.phase_uid) {
+            continue;
+          }
+          const auto& li = plp.system(si, PhaseIndex {pi}).linear_interface();
+          CHECK(static_cast<std::size_t>(cut.row) < li.get_numrows());
+        }
+      }
+    }
+    // Idempotent: the keys are gone.
+    CHECK(sddp.forget_cuts(keys) == 0);
+  }
+
+  SUBCASE("the old call, forget_first_cuts(total), also took self cuts")
+  {
+    sddp.forget_first_cuts(n_inherited);
+    CHECK(sddp.num_stored_cuts() < n_self);
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
 // ─── mutable_options preserves auto-computed fields ─────────────────────────
 
 TEST_CASE(  // NOLINT
@@ -1726,7 +1870,7 @@ TEST_CASE(  // NOLINT
 
   // Route output into a temporary directory.
   const auto out_dir =
-      std::filesystem::temp_directory_path() / "__sddp_summary_test_out__";
+      gtopt::test::unique_test_path("__sddp_summary_test_out__");
   std::filesystem::remove_all(out_dir);
   std::filesystem::create_directories(out_dir);
   planning.options.output_directory = std::string(out_dir.string());
@@ -1786,6 +1930,8 @@ TEST_CASE(  // NOLINT
   REQUIRE(std::getline(f, data_line));
   CHECK_FALSE(data_line.empty());
 
+  // Windows cannot remove a file that is still open.
+  f.close();
   std::filesystem::remove_all(out_dir);
 }
 
@@ -2258,7 +2404,8 @@ TEST_CASE(  // NOLINT
     planning_lp.write_out();
   };
 
-  const auto base_dir = fs::temp_directory_path() / "gtopt_pure_sim_invariance";
+  const auto base_dir =
+      gtopt::test::unique_test_path("gtopt_pure_sim_invariance");
   const auto off_dir = base_dir / "off";
   const auto cmp_dir = base_dir / "compress";
 
@@ -2378,6 +2525,13 @@ TEST_CASE(  // NOLINT
 //   • multi-iter training produces the same final cuts across modes,
 //     which the `low_memory parity` test above already covers for the
 //     UB/LB scalars but not for the emitted files.
+//
+// solution.csv is read by column NAME: the kappa / max_kappa columns exist
+// only when kappa is on, and the compiled default is `off` in release
+// (NDEBUG) builds, `estimate` otherwise.  A positional parser read
+// solve_ticks / solve_time_s as gap / gap_change in release builds, so the
+// test failed there on timings while the SDDP bounds were identical.  Both
+// kappa modes are pinned below.
 TEST_CASE(  // NOLINT
     "SDDPMethod — multi-iter training output invariance "
     "across low_memory modes")
@@ -2387,14 +2541,27 @@ TEST_CASE(  // NOLINT
   constexpr int kIters = 3;
   constexpr double kConvTol = 1e-3;
 
+  KappaMode kappa_mode = KappaMode::off;
+  SUBCASE("kappa off (release-build default)")
+  {
+    kappa_mode = KappaMode::off;
+  }
+  SUBCASE("kappa estimate (debug-build default)")
+  {
+    kappa_mode = KappaMode::estimate;
+  }
+  CAPTURE(enum_name(kappa_mode));
+  const bool with_kappa = kappa_mode != KappaMode::off;
+
   auto run_once = [&](std::optional<LowMemoryMode> mode,
-                      const fs::path& out_dir) -> void
+                      const fs::path& out_dir) -> std::pair<double, double>
   {
     fs::remove_all(out_dir);
     fs::create_directories(out_dir);
 
     auto planning = make_3phase_hydro_planning();
     planning.options.output_directory = out_dir.string();
+    planning.options.solver_options.kappa_mode = kappa_mode;
 
     PlanningLP planning_lp(std::move(planning));
 
@@ -2426,63 +2593,67 @@ TEST_CASE(  // NOLINT
         .statistical_converged = last.statistical_converged,
     });
     planning_lp.write_out();
+    return {last.gap, last.gap_change};
   };
 
-  const auto base_dir =
-      fs::temp_directory_path() / "gtopt_multi_iter_invariance";
+  const auto base_dir = gtopt::test::unique_test_dir("multi_iter_invariance");
   const auto off_dir = base_dir / "off";
   const auto cmp_dir = base_dir / "compress";
 
-  run_once(std::nullopt, off_dir);
-  run_once(LowMemoryMode::compress, cmp_dir);
+  const auto off_bounds = run_once(std::nullopt, off_dir);
+  const auto cmp_bounds = run_once(LowMemoryMode::compress, cmp_dir);
 
   const auto off_sol = off_dir / "solution.csv";
   const auto cmp_sol = cmp_dir / "solution.csv";
   REQUIRE(fs::exists(off_sol));
   REQUIRE(fs::exists(cmp_sol));
 
-  // Parse solution.csv and compare the *solution* columns (status,
-  // obj_value, gap, gap_change) exactly / within tolerance.  Kappa and
-  // max_kappa are solver-internal condition numbers that legitimately
-  // diverge between off (live-backend warm-start across iterations) and
-  // compress (release-reconstruct path) — they reflect different
-  // simplex-iteration paths, not a solution divergence.
+  // Read solution.csv (Arrow) and compare the *solution* columns (status,
+  // obj_value, gap, gap_change) by name.  Kappa and max_kappa are
+  // solver-internal condition numbers that legitimately diverge between
+  // off (live-backend warm-start across iterations) and compress
+  // (release-reconstruct path), and solve_ticks / solve_time_s are
+  // timings: neither is compared.
   struct SolRow
   {
-    std::string scene;
-    std::string phase;
-    std::string status;
+    double scene {};
+    double phase {};
+    double status {};
     std::string status_name;
     double obj_value {};
     double gap {};
     double gap_change {};
   };
-  const auto parse = [](const fs::path& p) -> std::vector<SolRow>
+  const auto parse = [with_kappa](const fs::path& p) -> std::vector<SolRow>
   {
-    std::ifstream f(p.string());
+    auto tbl = read_csv_output_table(fs::path(p).replace_extension());
+    REQUIRE(tbl.has_value());
+    auto table = (*tbl)->CombineChunks().ValueOrDie();
+    CHECK((table->GetColumnByName("kappa") != nullptr) == with_kappa);
+    CHECK((table->GetColumnByName("max_kappa") != nullptr) == with_kappa);
+    const auto chunk = [&](const char* name)
+    {
+      auto col = table->GetColumnByName(name);
+      REQUIRE_MESSAGE(col != nullptr, name);
+      REQUIRE(col->num_chunks() == 1);
+      return col->chunk(0);
+    };
+    const auto num = [&](const char* name, int64_t i)
+    { return gtopt::test_helpers::chunk_value_at(chunk(name), i); };
+    const auto names = std::static_pointer_cast<arrow::StringArray>(
+        table->GetColumnByName("status_name")->chunk(0));
     std::vector<SolRow> rows;
-    std::string line;
-    std::getline(f, line);  // header
-    while (std::getline(f, line)) {
-      if (line.empty()) {
-        continue;
-      }
-      SolRow r;
-      std::stringstream ss(line);
-      std::string col;
-      std::getline(ss, r.scene, ',');
-      std::getline(ss, r.phase, ',');
-      std::getline(ss, r.status, ',');
-      std::getline(ss, r.status_name, ',');
-      std::getline(ss, col, ',');
-      r.obj_value = std::stod(col);
-      std::getline(ss, col, ',');  // kappa (skip — solver internal)
-      std::getline(ss, col, ',');  // max_kappa (skip — solver internal)
-      std::getline(ss, col, ',');
-      r.gap = std::stod(col);
-      std::getline(ss, col, ',');
-      r.gap_change = std::stod(col);
-      rows.push_back(std::move(r));
+    rows.reserve(static_cast<std::size_t>(table->num_rows()));
+    for (int64_t i = 0; i < table->num_rows(); ++i) {
+      rows.push_back({
+          .scene = num("scene", i),
+          .phase = num("phase", i),
+          .status = num("status", i),
+          .status_name = std::string {names->GetView(i)},
+          .obj_value = num("obj_value", i),
+          .gap = num("gap", i),
+          .gap_change = num("gap_change", i),
+      });
     }
     return rows;
   };
@@ -2513,6 +2684,11 @@ TEST_CASE(  // NOLINT
     CHECK(a.status_name == b.status_name);
     CHECK(a.gap == doctest::Approx(b.gap).epsilon(1e-6));
     CHECK(a.gap_change == doctest::Approx(b.gap_change).epsilon(1e-6));
+    // The gap columns hold the SDDP summary of each run (not a timing).
+    CHECK(a.gap == doctest::Approx(off_bounds.first));
+    CHECK(a.gap_change == doctest::Approx(off_bounds.second));
+    CHECK(b.gap == doctest::Approx(cmp_bounds.first));
+    CHECK(b.gap_change == doctest::Approx(cmp_bounds.second));
   }
   // Phase-1 obj_value is the total SDDP upper bound = lower bound at
   // convergence; invariant across solvers and low_memory modes.
@@ -2907,7 +3083,7 @@ TEST_CASE(  // NOLINT
 // (2026-04-29), this test runs with the natural cascade dynamics.
 // Only ``single_cut`` is exercised: multi_cut / chinneck modes
 // degenerate on the 1-reservoir geometry — the elastic clone's
-// per-state Farkas dual coefficients |π| collapse below
+// per-state elastic dual coefficients |π| collapse below
 // ``cut_coeff_eps × slack_cost_max`` and the multi_cut family emits
 // 0 cuts (sddp_forward_pass.cpp:447 logs the symptom).  Both
 // multi_cut and chinneck hit this symmetrically — the chinneck IIS
@@ -3033,9 +3209,9 @@ TEST_CASE(  // NOLINT
   // fixes (709ae55a, 7d908dbb, ae4ba13d), the elastic filter's
   // state-variable-relaxed clone reports "relaxed clone infeasible"
   // at p7 on this geometry — the relaxation is no longer enough to
-  // recover a Farkas dual ray on the toy hydraulic chain.  Production
-  // cascades on the large hydrothermal case / ieee_14b continue to exercise
-  // multi_cut through the integration tests; this single_cut sub-fixture pins
+  // recover an elastic dual on the toy hydraulic chain.  Production
+  // cascades on the large hydrothermal case / ieee_14b continue to exercise multi_cut
+  // through the integration tests; this single_cut sub-fixture pins
   // the invariant for the simpler case.
   const std::array cases = {
       ModeCase {
@@ -5520,10 +5696,10 @@ TEST_CASE("parse_elastic_filter_mode — known + unknown strings")  // NOLINT
   // ``iis`` is a documented alias for chinneck.
   CHECK(parse_elastic_filter_mode("iis") == ElasticFilterMode::chinneck);
   // Fallback contract — unknown spelling resolves to the default
-  // ``farkas_recursive`` (the canonical SDDP feasibility cut).
+  // ``elastic_recursive`` (the canonical SDDP feasibility cut).
   CHECK(parse_elastic_filter_mode("garbage")
-        == ElasticFilterMode::farkas_recursive);
-  CHECK(parse_elastic_filter_mode("") == ElasticFilterMode::farkas_recursive);
+        == ElasticFilterMode::elastic_recursive);
+  CHECK(parse_elastic_filter_mode("") == ElasticFilterMode::elastic_recursive);
 }
 
 TEST_CASE("compute_scene_weights — runtime rescale to sum 1.0")  // NOLINT
@@ -5597,7 +5773,7 @@ TEST_CASE(
   REQUIRE(initial > 0);
 
   const auto path =
-      std::filesystem::temp_directory_path() / "test_cut_json_roundtrip.json";
+      gtopt::test::unique_test_path("test_cut_json_roundtrip.json");
   REQUIRE(sddp.save_cuts(path.string()).has_value());
   CHECK(std::filesystem::exists(path));
 
@@ -5626,8 +5802,7 @@ TEST_CASE(
   const auto initial = sddp.num_stored_cuts();
   REQUIRE(initial > 0);
 
-  const auto path =
-      std::filesystem::temp_directory_path() / "test_cut_csv_roundtrip.csv";
+  const auto path = gtopt::test::unique_test_path("test_cut_csv_roundtrip.csv");
   REQUIRE(sddp.save_cuts(path.string()).has_value());
   CHECK(std::filesystem::exists(path));
 
@@ -5654,8 +5829,7 @@ TEST_CASE(
   const auto initial = sddp.num_stored_cuts();
   REQUIRE(initial > 0);
 
-  const auto dir =
-      std::filesystem::temp_directory_path() / "test_scene_cuts_roundtrip";
+  const auto dir = gtopt::test::unique_test_path("test_scene_cuts_roundtrip");
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
 
@@ -5710,7 +5884,7 @@ TEST_CASE("SDDPMethod check_sentinel_stop — reacts to file presence")  // NOLI
   PlanningLP plp(std::move(planning));
 
   const auto sentinel =
-      std::filesystem::temp_directory_path() / "test_sddp_sentinel_stop.flag";
+      gtopt::test::unique_test_path("test_sddp_sentinel_stop.flag");
   std::filesystem::remove(sentinel);  // ensure absent before construction
 
   SDDPOptions opts;
@@ -5723,6 +5897,12 @@ TEST_CASE("SDDPMethod check_sentinel_stop — reacts to file presence")  // NOLI
     std::ofstream touch {sentinel};
     REQUIRE(touch.is_open());
   }
+  // `api_stop_auth = owner` (default) trusts only a file nobody else may
+  // write: 0600, whatever the umask of the test run (002 makes it 0664).
+  std::filesystem::permissions(
+      sentinel,
+      std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+      std::filesystem::perm_options::replace);
   CHECK(sddp.check_sentinel_stop());
 
   std::filesystem::remove(sentinel);
@@ -6287,7 +6467,8 @@ struct ExtraSolver
 
 TEST_CASE(  // NOLINT
     "DIAG: dual±1 — does LB-overshoot threshold scale with thermal_cost "
-    "or demand_fail_cost?")
+    "or demand_fail_cost?"
+    * doctest::test_suite("diag"))
 {
   using namespace gtopt;
 
@@ -6420,7 +6601,8 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "DIAG: dual±1 efin_cost=500 — sweep mitigations for LB overshoot")
+    "DIAG: dual±1 efin_cost=500 — sweep mitigations for LB overshoot"
+    * doctest::test_suite("diag"))
 {
   using namespace gtopt;
 
@@ -6585,7 +6767,7 @@ TEST_CASE(  // NOLINT
   }
 
   const auto log_dir =
-      std::filesystem::temp_directory_path() / "gtopt_dual1_bwd_resolve_diag";
+      gtopt::test::unique_test_path("gtopt_dual1_bwd_resolve_diag");
   std::filesystem::remove_all(log_dir);
   std::filesystem::create_directories(log_dir);
 

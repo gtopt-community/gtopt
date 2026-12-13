@@ -58,8 +58,8 @@
 
 #include <gtopt/config_file.hpp>
 #include <gtopt/enum_option.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/solver_enums.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -171,7 +171,7 @@ inline constexpr auto cfg_bool_entries = std::to_array<EnumEntry<int>>({
       if (const auto found = enum_from_name<int>(ek.entries, value)) {
         return std::to_string(*found);
       }
-      spdlog::warn(
+      SPDLOG_WARN(
           "solver cfg: invalid value '{}' for key '{}' (expected: {}) — "
           "entry dropped",
           value,
@@ -185,7 +185,7 @@ inline constexpr auto cfg_bool_entries = std::to_array<EnumEntry<int>>({
   {
     return std::to_string(*found);
   }
-  spdlog::warn(
+  SPDLOG_WARN(
       "solver cfg: non-numeric value '{}' for key '{}' is not a known "
       "name — entry dropped",
       value,
@@ -193,11 +193,26 @@ inline constexpr auto cfg_bool_entries = std::to_array<EnumEntry<int>>({
   return std::nullopt;
 }
 
-// ── Solver-parameter policy (opt-in) ───────────────────────
+// ── Solver-parameter policy ────────────────────────────────
 
-/// `$GTOPT_PLUGIN_TRUST`: `strict` turns on the production checks (see
-/// docs/security.md); here it drops the solver parameters that name files
-/// or remote servers (`k_solver_file_params`) from every parameter file.
+/// `$GTOPT_PLUGIN_TRUST`, read here for the SOLVER-PARAMETER side (plugin
+/// loading reads the same variable for its own checks, see
+/// plugin_integrity.hpp — `permissive` maps to `standard` there):
+///
+/// - `strict` — drop `k_solver_file_params` (names of files or remote
+///   servers) from EVERY parameter file, whatever its source (production,
+///   see docs/security.md).
+/// - `permissive` — drop nothing: the behaviour before this hardening;
+///   the explicit escape hatch for a deployment whose OWN parameter files
+///   legitimately set `log_file` and friends.
+/// - unset / `standard` / `default` (the default mode) — drop
+///   `k_solver_file_params` only from CASE-SUPPLIED parameter files: the
+///   ones resolved against the case `input_directory`, including an
+///   auto-discovered `<input_directory>/solvers/<solver>.prm`.  A case
+///   must not make the solver open files of its choosing (HiGHS opens
+///   `log_file` at set-option time; `read_basis_file` is read back in
+///   run()), but operator-supplied files (absolute paths, the
+///   working-directory fallback) keep working unchanged.
 inline constexpr std::string_view k_plugin_trust_env = "GTOPT_PLUGIN_TRUST";
 
 /// `$GTOPT_SOLVER_PARAM_ALLOWLIST`: a file listing the solver parameter
@@ -207,9 +222,24 @@ inline constexpr std::string_view k_plugin_trust_env = "GTOPT_PLUGIN_TRUST";
 inline constexpr std::string_view k_solver_param_allowlist_env =
     "GTOPT_SOLVER_PARAM_ALLOWLIST";
 
+/// `$GTOPT_CASE_SOLVER_PARAM_DIRS`: gtopt-internal record of the
+/// absolute directories whose solver parameter files are case data
+/// (resolved against the case `input_directory`), as a
+/// `:`-separated list (`;` on Windows).  Planning-option resolution
+/// writes it; the solver plugins read it through
+/// @ref is_case_supplied_solver_param_file to apply the default-mode
+/// case filter.  The env var is the channel because the policy state
+/// must cross the host -> plugin boundary, where each plugin .so holds
+/// its own copy of this header (exactly like @ref solver_param_policy).
+/// It is not a user setting: `$GTOPT_PLUGIN_TRUST=permissive` and
+/// `--solver-param-allowlist` are the supported overrides.
+inline constexpr std::string_view k_case_solver_param_dirs_env =
+    "GTOPT_CASE_SOLVER_PARAM_DIRS";
+
 /// Parameters that make a solver read or write a file of its choosing, or
-/// talk to a remote server.  Dropped under `GTOPT_PLUGIN_TRUST=strict`
-/// unless an allow-list names them.
+/// talk to a remote server.  Under `GTOPT_PLUGIN_TRUST=strict` they are
+/// dropped from every parameter file; in the default mode only from
+/// case-supplied ones (see @ref SolverParamPolicy).
 inline constexpr auto k_solver_file_params = std::to_array<std::string_view>({
     // HiGHS
     "log_file",
@@ -286,43 +316,72 @@ inline constexpr auto k_solver_file_params = std::to_array<std::string_view>({
 struct SolverParamPolicy
 {
   bool strict {false};  ///< `$GTOPT_PLUGIN_TRUST=strict`
+  bool permissive {false};  ///< `$GTOPT_PLUGIN_TRUST=permissive`
   /// Names from `$GTOPT_SOLVER_PARAM_ALLOWLIST` (nullopt when unset).
   std::optional<std::vector<std::string>> allowlist {};
 
-  /// Policy from the environment.  An allow-list file that cannot be read
-  /// allows nothing (fail closed) and logs an error.
+  /// Policy from the environment.  `$GTOPT_PLUGIN_TRUST`: `strict` refuses
+  /// file/server parameters in every parameter file, `permissive` refuses
+  /// nothing; unset or any other value (e.g. `standard`) selects the
+  /// default mode — file/server parameters refused only in case-supplied
+  /// parameter files.  An allow-list file that cannot be read allows
+  /// nothing (fail closed) and logs an error.
   [[nodiscard]] static SolverParamPolicy from_env()
   {
     SolverParamPolicy pol;
-    if (const auto* t = std::getenv(k_plugin_trust_env.data()); t != nullptr) {
+    if (const auto* t = std::getenv(k_plugin_trust_env.data());
+        t != nullptr && *t != '\0')
+    {
       pol.strict = cfg_iequals(t, "strict");
+      pol.permissive = !pol.strict && cfg_iequals(t, "permissive");
     }
     const auto* f = std::getenv(k_solver_param_allowlist_env.data());
     if (f != nullptr && *f != '\0') {
-      std::ifstream in {f};
-      if (!in) {
-        spdlog::error(
-            "${}: cannot read '{}' — every solver parameter file entry is "
-            "dropped",
+      // The allow-list is a small text file; the cap stops a
+      // pathological ${GTOPT_SOLVER_PARAM_ALLOWLIST} target.
+      constexpr std::uintmax_t max_allowlist_bytes = std::uintmax_t {1} << 20;
+      std::error_code fsec;
+      const auto fsize = std::filesystem::file_size(f, fsec);
+      if (!fsec && fsize > max_allowlist_bytes) {
+        SPDLOG_ERROR(
+            "${}={} is {} bytes, over the {}-byte limit — every solver "
+            "parameter file entry is dropped",
             k_solver_param_allowlist_env,
-            f);
+            f,
+            fsize,
+            max_allowlist_bytes);
         pol.allowlist = std::vector<std::string> {};
       } else {
-        std::ostringstream buf;
-        buf << in.rdbuf();
-        pol.allowlist = parse_solver_param_allowlist(buf.str());
+        std::ifstream in {f};
+        if (!in) {
+          SPDLOG_ERROR(
+              "${}: cannot read '{}' — every solver parameter file entry is "
+              "dropped",
+              k_solver_param_allowlist_env,
+              f);
+          pol.allowlist = std::vector<std::string> {};
+        } else {
+          std::ostringstream buf;
+          buf << in.rdbuf();
+          pol.allowlist = parse_solver_param_allowlist(buf.str());
+        }
       }
     }
     return pol;
   }
 
-  [[nodiscard]] bool active() const noexcept
+  /// May any entry be dropped from a parameter file that @p case_supplied
+  /// identifies as case data?  The default mode restricts only those;
+  /// `strict` and an allow-list restrict every file.
+  [[nodiscard]] bool active(bool case_supplied) const noexcept
   {
-    return strict || allowlist.has_value();
+    return allowlist.has_value() || strict || (case_supplied && !permissive);
   }
 
-  /// Why @p name is refused, or "" when it is allowed.
-  [[nodiscard]] std::string_view refusal(std::string_view name) const
+  /// Why @p name is refused in a parameter file that @p case_supplied
+  /// identifies as case data, or "" when it is allowed.
+  [[nodiscard]] std::string_view refusal(std::string_view name,
+                                         bool case_supplied) const
   {
     if (allowlist) {
       return std::ranges::any_of(*allowlist,
@@ -331,12 +390,18 @@ struct SolverParamPolicy
           ? std::string_view {}
           : std::string_view {"not in the solver parameter allow-list"};
     }
-    if (strict
+    if ((strict || (case_supplied && !permissive))
         && std::ranges::any_of(k_solver_file_params,
                                [&](std::string_view f)
                                { return cfg_iequals(f, name); }))
     {
-      return "it names a file or server (GTOPT_PLUGIN_TRUST=strict)";
+      return strict
+          ? std::string_view {"it names a file or server "
+                              "(GTOPT_PLUGIN_TRUST=strict)"}
+          : std::string_view {
+                "it names a file or server (case-supplied parameter file; "
+                "GTOPT_PLUGIN_TRUST=permissive or --solver-param-allowlist "
+                "allows it)"};
     }
     return {};
   }
@@ -349,24 +414,64 @@ struct SolverParamPolicy
   return policy;
 }
 
+#ifdef _WIN32
+inline constexpr char k_env_list_separator =
+    ';';  ///< list separator of
+          ///< $GTOPT_CASE_SOLVER_PARAM_DIRS
+#else
+inline constexpr char k_env_list_separator = ':';
+#endif
+
+/// True when @p file lives in a directory recorded as case-supplied
+/// (`$GTOPT_CASE_SOLVER_PARAM_DIRS`, written during planning-option
+/// resolution for parameter files resolved against the case
+/// `input_directory` — including the `<input_directory>/solvers/`
+/// auto-discovery).  Both the parameter file itself and every sibling a
+/// plugin derives from it (`highs_warmstart.opts`, `cuopt.cfg`, ...)
+/// therefore share the parameter file's source classification.
+[[nodiscard]] inline bool is_case_supplied_solver_param_file(
+    const std::filesystem::path& file)
+{
+  const auto* dirs = std::getenv(k_case_solver_param_dirs_env.data());
+  if (dirs == nullptr || *dirs == '\0') {
+    return false;
+  }
+  const auto parent = file.parent_path().lexically_normal().string();
+  for (const auto part :
+       std::string_view {dirs} | std::views::split(k_env_list_separator))
+  {
+    if (!part.empty()
+        && std::string_view {parent}
+            == std::string_view {part.begin(), part.end()})
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// Drop the pairs @p policy refuses, warning once per dropped entry.
+/// @p case_supplied classifies the parameter file @p source names as case
+/// data (see @ref is_case_supplied_solver_param_file): the default policy
+/// mode restricts only those.
 [[nodiscard]] inline SolverCfgPairs filter_solver_params(
     SolverCfgPairs pairs,
     std::string_view source,
+    bool case_supplied,
     const SolverParamPolicy& policy = solver_param_policy())
 {
-  if (!policy.active()) {
+  if (!policy.active(case_supplied)) {
     return pairs;
   }
   std::erase_if(
       pairs,
       [&](const auto& kv)
       {
-        const auto why = policy.refusal(kv.first);
+        const auto why = policy.refusal(kv.first, case_supplied);
         if (why.empty()) {
           return false;
         }
-        spdlog::warn(
+        SPDLOG_WARN(
             "solver parameter '{}' in '{}' ignored: {}", kv.first, source, why);
         return true;
       });
@@ -433,6 +538,17 @@ struct SolverParamPolicy
   if (!std::filesystem::exists(prm_path, ec) || ec) {
     return pairs;
   }
+  // A solver parameter file is a small text file; the cap stops a
+  // pathological config-dir file before the line loop.
+  constexpr std::uintmax_t max_prm_bytes = std::uintmax_t {1} << 20;
+  const auto prm_size = std::filesystem::file_size(prm_path, ec);
+  if (ec || prm_size > max_prm_bytes) {
+    SPDLOG_ERROR(
+        "solver parameter file {} is unreadable or over the {}-byte limit",
+        prm_path.string(),
+        max_prm_bytes);
+    return pairs;
+  }
   std::ifstream prm {prm_path};
   std::string line;
   while (std::getline(prm, line)) {
@@ -485,7 +601,9 @@ struct SolverParamPolicy
              .emplace(std::move(key),
                       filter_solver_params(
                           load_solver_cfg(param_file, solver_name, enum_keys),
-                          *param_file))
+                          *param_file,
+                          is_case_supplied_solver_param_file(
+                              std::filesystem::path {*param_file})))
              .first;
   }
   return it->second;
@@ -511,6 +629,20 @@ struct SolverParamPolicy
 {
   std::ifstream in {path};
   if (!in) {
+    return std::nullopt;
+  }
+  // The file is line-parsed below; a file-size cap bounds both the whole
+  // slurp and any single pathological line.
+  constexpr std::uintmax_t max_param_file_bytes = std::uintmax_t {1} << 20;
+  std::error_code fsec;
+  const auto fsize = std::filesystem::file_size(path, fsec);
+  if (!fsec && fsize > max_param_file_bytes) {
+    SPDLOG_ERROR(
+        "solver parameter file {} is {} bytes, over the {}-byte "
+        "limit: ignored",
+        path.string(),
+        fsize,
+        max_param_file_bytes);
     return std::nullopt;
   }
   constexpr std::string_view ws = " \t\r\n";
@@ -573,7 +705,9 @@ struct SolverParamPolicy
   if (it == cache.end()) {
     auto pairs = parse_solver_param_file(path);
     if (pairs) {
-      pairs = filter_solver_params(std::move(*pairs), path.string());
+      pairs = filter_solver_params(std::move(*pairs),
+                                   path.string(),
+                                   is_case_supplied_solver_param_file(path));
     }
     it = cache.emplace(path.string(), std::move(pairs)).first;
   }
@@ -741,7 +875,210 @@ inline void warn_warm_start_method_conflict_once(std::string_view solver,
   if (const auto msg =
           warm_start_method_conflict(solver, pairs, algorithm, file_label))
   {
-    spdlog::warn("{}", *msg);
+    SPDLOG_WARN("{}", *msg);
+  }
+}
+
+/**
+ * @brief Warn once per process and solver that the typed `dual_pricing`
+ *        option is ignored by @p solver (only CPLEX and HiGHS map it).
+ *        No-op when @p dual_pricing is unset.
+ */
+inline void warn_dual_pricing_ignored_once(
+    std::string_view solver, std::optional<DualPricing> dual_pricing)
+{
+  if (!dual_pricing.has_value()) {
+    return;
+  }
+  static std::mutex mutex;
+  static std::set<std::string, std::less<>> seen;
+  {
+    const std::scoped_lock lock {mutex};
+    if (!seen.emplace(solver).second) {
+      return;
+    }
+  }
+  SPDLOG_WARN(
+      "{}: solver_options.dual_pricing = {} is ignored (mapped for CPLEX "
+      "and HiGHS only; set the solver's own pricing rule through its "
+      "param_file)",
+      solver,
+      enum_name(*dual_pricing));
+}
+
+/**
+ * @brief The typed `SolverOptions` values the CPLEX backend writes AFTER
+ *        the main ``.prm`` (``apply_options_to_env``).
+ *
+ * The main parameter file is the BASE; these typed fields are set on top of
+ * it, so a ``.prm`` key for the same CPLEX parameter never takes effect when
+ * the values differ.  ``presolve`` is a plain ``bool`` (default ``true``), so
+ * ``CPX_PARAM_PREIND`` is ALWAYS written, and the SDDP passes resolve an
+ * unset ``algorithm`` to ``barrier`` (``apply_sddp_pass_defaults``), so a
+ * ``.prm`` ``LPMethod`` only survives a ``default_algo`` solve (monolithic).
+ */
+struct CplexTypedParams
+{
+  LPAlgo algorithm {LPAlgo::default_algo};
+  bool presolve {true};
+  int threads {0};  ///< 0 = not written by the typed path
+  int parallel_mode {-1};  ///< CPX_PARAM_PARALLELMODE, always written
+  /// `crossover`: CPX_PARAM_SOLUTIONTYPE (2 for `none`, else 0) and
+  /// CPX_PARAM_BARCROSSALG (1 primal, 2 dual, else 0), always written.
+  CrossoverMode crossover {CrossoverMode::automatic};
+};
+
+/// One ``.prm`` key the typed path overrides (see
+/// @ref cplex_param_file_overrides).
+struct ParamFileOverride
+{
+  std::string key {};
+  std::string value {};
+  std::string typed {};  ///< the typed field and the value that wins
+};
+
+/**
+ * @brief Main CPLEX ``.prm`` keys silently overridden by the typed options.
+ *
+ * Returns, in file order, every key of @p pairs that sets a CPLEX
+ * parameter the backend writes again from @p typed with a DIFFERENT value:
+ * ``LPMethod`` (when the typed algorithm is not ``default``),
+ * ``Preprocessing_Presolve`` (always written), ``Threads`` (when typed
+ * threads > 0) and ``Parallel`` (always written).  Both spellings are
+ * recognised (``CPXPARAM_*`` and the legacy ``CPX_PARAM_*``).  An agreeing
+ * value or a non-integer one is not reported.  ``SolutionType`` and
+ * ``Barrier_Crossover`` (always written from the typed ``crossover``) are
+ * reported too, so a ``.prm`` can never silently turn barrier crossover
+ * back on (or off) behind the typed option.
+ */
+[[nodiscard]] inline std::vector<ParamFileOverride> cplex_param_file_overrides(
+    const SolverCfgPairs& pairs, const CplexTypedParams& typed)
+{
+  const auto as_int = [](const std::string& text) -> std::optional<int>
+  {
+    int v = 0;
+    const auto* const first = text.data();
+    const auto* const last =
+        std::next(first, static_cast<std::ptrdiff_t>(text.size()));
+    const auto [ptr, ec] = std::from_chars(first, last, v);
+    if (ec != std::errc {} || ptr != last) {
+      return std::nullopt;
+    }
+    return v;
+  };
+  const auto is_key = [](std::string_view name,
+                         std::string_view modern,
+                         std::string_view legacy)
+  {
+    return detail::ascii_iequals(name, modern)
+        || detail::ascii_iequals(name, legacy);
+  };
+  // CPLEX LPMethod codes of the typed algorithms (CPX_ALG_*).
+  const auto lp_method_of = [](LPAlgo algo) -> std::optional<int>
+  {
+    switch (algo) {
+      case LPAlgo::primal:
+        return 1;
+      case LPAlgo::dual:
+        return 2;
+      case LPAlgo::barrier:
+        return 4;
+      case LPAlgo::default_algo:
+      case LPAlgo::last_algo:
+        break;
+    }
+    return std::nullopt;
+  };
+
+  std::vector<ParamFileOverride> out;
+  for (const auto& [name, value] : pairs) {
+    const auto v = as_int(value);
+    if (!v.has_value()) {
+      continue;
+    }
+    std::optional<std::string> typed_text;
+    if (is_key(name, "CPXPARAM_LPMethod", "CPX_PARAM_LPMETHOD")) {
+      if (const auto code = lp_method_of(typed.algorithm);
+          code.has_value() && *code != *v)
+      {
+        typed_text = std::format("algorithm = {}", enum_name(typed.algorithm));
+      }
+    } else if (is_key(
+                   name, "CPXPARAM_Preprocessing_Presolve", "CPX_PARAM_PREIND"))
+    {
+      if ((*v != 0) != typed.presolve) {
+        typed_text = std::format("presolve = {}", typed.presolve);
+      }
+    } else if (is_key(name, "CPXPARAM_Threads", "CPX_PARAM_THREADS")) {
+      if (typed.threads > 0 && typed.threads != *v) {
+        typed_text = std::format("threads = {}", typed.threads);
+      }
+    } else if (is_key(name, "CPXPARAM_Parallel", "CPX_PARAM_PARALLELMODE")) {
+      if (typed.parallel_mode != *v) {
+        typed_text =
+            std::format("deterministic_parallel ({})", typed.parallel_mode);
+      }
+    } else if (is_key(name, "CPXPARAM_SolutionType", "CPX_PARAM_SOLUTIONTYPE"))
+    {
+      const int code = typed.crossover == CrossoverMode::none ? 2 : 0;
+      if (code != *v) {
+        typed_text = std::format("crossover = {}", enum_name(typed.crossover));
+      }
+    } else if (is_key(
+                   name, "CPXPARAM_Barrier_Crossover", "CPX_PARAM_BARCROSSALG"))
+    {
+      int code = 0;
+      if (typed.crossover == CrossoverMode::primal) {
+        code = 1;
+      } else if (typed.crossover == CrossoverMode::dual) {
+        code = 2;
+      }
+      if (code != *v) {
+        typed_text = std::format("crossover = {}", enum_name(typed.crossover));
+      }
+    }
+    if (typed_text.has_value()) {
+      out.push_back(ParamFileOverride {
+          .key = name,
+          .value = value,
+          .typed = std::move(*typed_text),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * @brief Warn once per (file, key, typed value) about
+ *        @ref cplex_param_file_overrides — env setup is a hot path.
+ *
+ * A ``.prm`` line the typed options override is dead configuration (for a
+ * long time plp2gtopt's iterative ``cplex.prm`` pinned ``LPMethod 2`` and
+ * ``Preprocessing_Presolve 0``, and neither ever reached an SDDP forward
+ * solve); say so instead of letting the file look effective.
+ */
+inline void warn_cplex_param_file_overrides_once(std::string_view file_label,
+                                                 const SolverCfgPairs& pairs,
+                                                 const CplexTypedParams& typed)
+{
+  static std::mutex mutex;
+  static std::set<std::string, std::less<>> seen;
+  for (const auto& ov : cplex_param_file_overrides(pairs, typed)) {
+    auto key = std::format("{}|{}|{}", file_label, ov.key, ov.typed);
+    {
+      const std::scoped_lock lock {mutex};
+      if (!seen.insert(std::move(key)).second) {
+        continue;
+      }
+    }
+    SPDLOG_WARN(
+        "cplex: parameter file '{}' sets {} = {}, but the typed solver option "
+        "{} is applied after it and wins; that line has no effect (drop it, "
+        "or set the typed option instead)",
+        file_label,
+        ov.key,
+        ov.value,
+        ov.typed);
   }
 }
 

@@ -28,15 +28,19 @@ import io
 import json
 import logging
 import os
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
+from gtopt_shared.gtopt_binary import find_gtopt_tool
+from gtopt_shared.json_contracts import array_types
 from gtopt_shared.parallel import Task, run_ordered
+from gtopt_shared.json_input import load_json
+
+from ._process import stop_message
 
 log = logging.getLogger(__name__)
 
@@ -188,8 +192,7 @@ def check_input_files(json_path: Path, **_kwargs) -> CheckResult:
     result = CheckResult(name="input_files", passed=True)
 
     try:
-        with open(json_path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = load_json(json_path)
     except (OSError, json.JSONDecodeError) as exc:
         result.warnings.append(f"cannot load JSON for file check: {exc}")
         return result
@@ -209,22 +212,9 @@ def check_input_files(json_path: Path, **_kwargs) -> CheckResult:
 
     # Collect file references
     system = data.get("system", {})
-    class_map = {
-        "generator_array": "Generator",
-        "generator_profile_array": "GeneratorProfile",
-        "demand_array": "Demand",
-        "demand_profile_array": "DemandProfile",
-        "line_array": "Line",
-        "battery_array": "Battery",
-        "converter_array": "Converter",
-        "flow_array": "Flow",
-        "reservoir_array": "Reservoir",
-        "turbine_array": "Turbine",
-        "waterway_array": "Waterway",
-        "reservoir_seepage_array": "ReservoirSeepage",
-        "reservoir_discharge_limit_array": "ReservoirDischargeLimit",
-        "reservoir_production_factor_array": "ReservoirProductionFactor",
-    }
+    # Every System array, keyed to its input directory (the C++ contract
+    # type name == the element's ClassName, e.g. LngTerminal/<field>.parquet).
+    class_map = array_types("System")
 
     checked: set[tuple[str, str]] = set()
     input_format = opts.get("input_format", "parquet")
@@ -283,10 +273,17 @@ def check_input_files(json_path: Path, **_kwargs) -> CheckResult:
                         "csv.zst",
                     )
                 ]
-                if class_dir.is_dir() and not any(c.is_file() for c in candidates):
+                # A missing class directory is the worst case of a missing
+                # file, not a reason to skip the check.
+                if not any(c.is_file() for c in candidates):
+                    where = (
+                        class_dir
+                        if class_dir.is_dir()
+                        else (f"{class_dir}: directory does not exist")
+                    )
                     result.warnings.append(
                         f"missing input file: {dir_name}/{fname}"
-                        f".{input_format} (in {class_dir})"
+                        f".{input_format} (in {where})"
                     )
 
     if not result.warnings:
@@ -304,8 +301,7 @@ def check_output_directory(json_path: Path, **_kwargs) -> CheckResult:
     result = CheckResult(name="output_dir", passed=True)
 
     try:
-        with open(json_path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = load_json(json_path)
     except (OSError, json.JSONDecodeError):
         return result
 
@@ -340,9 +336,9 @@ def check_json_tool(json_path: Path, **_kwargs) -> CheckResult:
     """Run gtopt_check_json --info and full validation."""
     result = CheckResult(name="check_json", passed=True)
 
-    check_bin = shutil.which("gtopt_check_json")
+    check_bin = find_gtopt_tool("gtopt_check_json")
     if not check_bin:
-        log.debug("gtopt_check_json not on PATH, skipping")
+        log.debug("gtopt_check_json not in this install, skipping")
         return result
 
     # --info (display stats) — capture output, only show on debug
@@ -393,22 +389,33 @@ _STATUS_PREFIXES = ("negative duals", "loss eps exposure: ")
 
 
 @register_post_check("check_output")
-def post_check_output(
+def post_check_output(  # pylint: disable=too-many-arguments,too-many-locals
     results_dir: Path,
     json_path: Path,
     gtopt_rc: int = 0,
     decrypt_key_file: str | None = None,
     workers: int = 1,
     stdout: TextIO | None = None,
+    output_checks: str = "cheap",
+    level_results: dict | None = None,
     **_kwargs,
 ) -> CheckResult:
-    """Run gtopt_check_output on the results of EVERY run.
+    """Run gtopt_check_output on the results of EVERY run, at EVERY level.
 
     Also after a non-zero gtopt exit, as long as output was written.
     ``decrypt_key_file`` (the FILE the user gave gtopt, never the key)
     lets check_output decrypt sealed outputs in memory; without it (or
     when the key file is unusable) the checks that need a sealed file are
     reported SKIPPED and the rest still run.
+    The final output (``results_dir``; for a cascade the last level) is
+    checked and printed as before; every intermediate cascade level dir
+    (``<results>/<level>/`` with a ``level_summary.json``) not already in
+    ``level_results`` (the levels the :class:`._levelwatch.LevelWatcher`
+    checked while gtopt ran) is checked too.  Each level's report goes to
+    ``<results>/checks/<level>.json``, the compact per-level summary to
+    ``<results>/checks/summary.json`` and ``summary["levels"]``.
+    ``output_checks`` is the tier: ``cheap`` (default), ``full`` (adds
+    the negative-price pockets / impacts) or ``off`` (nothing runs).
     The negative-dual status (with its A/B attribution) lands in
     ``summary["negative_duals"]`` and in ``<results>/check_output_summary.json``;
     a failure of the analysis itself is logged at WARNING with the
@@ -417,6 +424,9 @@ def post_check_output(
     ``sys.stdout``) receives the printed findings.
     """
     result = CheckResult(name="check_output", passed=True)
+    if output_checks == "off":
+        log.warning("--output-checks off: no output check runs")
+        return result
 
     sealed_json = json_path.with_name(json_path.name + ".gtseal")
     if not results_dir.is_dir() or not (json_path.is_file() or sealed_json.is_file()):
@@ -424,32 +434,71 @@ def post_check_output(
         level = logging.INFO if gtopt_rc != 0 else logging.WARNING
         log.log(level, "check_output: nothing to check (%s not found)", missing)
         return result
-    if gtopt_rc != 0:
+    stopped = stop_message(gtopt_rc)
+    if stopped is not None:
+        log.info(
+            "check_output: gtopt %s (exit %d); checking the output it wrote",
+            stopped,
+            gtopt_rc,
+        )
+    elif gtopt_rc != 0:
         log.warning(
             "check_output: gtopt exited with %d; checking the output it wrote",
             gtopt_rc,
         )
 
     try:
+        from gtopt_check_output._levels import (  # noqa: PLC0415
+            compact_line,
+            discover_levels,
+            write_levels_summary,
+        )
         from gtopt_check_output._sealed import KeyFileError  # noqa: PLC0415
         from gtopt_check_output.main import (  # noqa: PLC0415
             _print_finding,
-            run_analysis,
+            check_level,
+            mode_kwargs,
             write_summary,
         )
 
         candidates = [json_path]
         # workers = 1 / no buffer: the exact serial calls of old.
         extra: dict = {"workers": workers} if workers > 1 else {}
+        extra.update(mode_kwargs(output_checks))
         out_kw: dict = {"file": stdout} if stdout is not None else {}
-        try:
-            analysis = run_analysis(
-                results_dir, candidates, key_file=decrypt_key_file, **extra
-            )
-        except KeyFileError as exc:
-            log.warning("check_output: decrypt key not used: %s", exc)
-            result.warnings.append(f"check_output: decrypt key not used: {exc}")
-            analysis = run_analysis(results_dir, candidates, key_file=None, **extra)
+        done = dict(level_results or {})
+        key_file = decrypt_key_file
+
+        levels = discover_levels(results_dir)
+        # A non-cascade run keeps its one report, check_output_summary.json.
+        write_levels = len(levels) > 1
+
+        def _check(level):
+            nonlocal key_file
+            kw: dict[str, Any] = {**extra, "write": write_levels}
+            try:
+                return check_level(
+                    results_dir, level, candidates, key_file=key_file, **kw
+                )
+            except KeyFileError as exc:
+                log.warning("check_output: decrypt key not used: %s", exc)
+                result.warnings.append(f"check_output: decrypt key not used: {exc}")
+                key_file = None
+                return check_level(results_dir, level, candidates, key_file=None, **kw)
+
+        entries = []
+        final_res = None
+        for lvl in levels:
+            res = done.get(lvl.name) if not lvl.final else None
+            if res is None:
+                res = _check(lvl)
+            entries.append(res.entry)
+            if lvl.final:
+                final_res = res
+        if final_res is None or final_res.analysis is None:
+            error = final_res.entry.get("error") if final_res else "no final output"
+            raise RuntimeError(error)
+        analysis = final_res.analysis
         report = analysis.report
         use_color = sys.stdout.isatty()
         for finding in report.findings:
@@ -472,6 +521,15 @@ def post_check_output(
             result.warnings.append("output analysis found issues")
         summary_path = write_summary(results_dir / CHECK_OUTPUT_SUMMARY, analysis)
         result.summary["summary_json"] = str(summary_path)
+        if write_levels:
+            levels_path = write_levels_summary(results_dir, entries)
+            result.summary["levels"] = [compact_line(e) for e in entries]
+            result.summary["levels_json"] = str(levels_path)
+            for entry in entries:
+                if entry.get("error"):
+                    result.warnings.append(
+                        f"check_output [{entry['name']}] failed: {entry['error']}"
+                    )
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         log.warning("check_output failed: %s: %s", type(exc).__name__, exc)
         result.warnings.append(f"check_output failed: {type(exc).__name__}: {exc}")
@@ -501,6 +559,10 @@ def final_summary_lines(results: list[CheckResult]) -> list[str]:
         lines.extend(w for w in res.warnings if w.startswith("check_output failed"))
         if "summary_json" in res.summary:
             lines.append(f"summary: {res.summary['summary_json']}")
+        if res.summary.get("levels"):
+            lines.append("output checks per level:")
+            lines.extend(f"  {line}" for line in res.summary["levels"])
+            lines.append(f"levels: {res.summary['levels_json']}")
     return lines
 
 
@@ -630,6 +692,8 @@ def run_postflight_checks(
     enabled: set[str] | None = None,
     decrypt_key_file: str | None = None,
     workers: int = 1,
+    output_checks: str = "cheap",
+    level_results: dict | None = None,
 ) -> list[CheckResult]:
     """Run enabled post-flight checks and return their results.
 
@@ -643,7 +707,8 @@ def run_postflight_checks(
     and reported as a failed result; the remaining checks still run.
     ``workers`` > 1 runs the checks concurrently (threads, console output
     buffered and printed in registration order) and is passed on to
-    check_output.
+    check_output.  ``output_checks`` (tier) and ``level_results`` (levels
+    already checked while gtopt ran) go to check_output.
     """
     if workers > 1:
         names = [n for n in _POST_CHECKS if enabled is None or n in enabled]
@@ -653,6 +718,8 @@ def run_postflight_checks(
             "gtopt_rc": gtopt_rc,
             "decrypt_key_file": decrypt_key_file,
             "workers": workers,
+            "output_checks": output_checks,
+            "level_results": level_results,
         }
         tasks = [Task(n, _post_task, (n, _POST_CHECKS[n], kwargs, True)) for n in names]
         out: list[CheckResult] = run_ordered(tasks, workers, "thread")
@@ -671,6 +738,8 @@ def run_postflight_checks(
                 json_path=json_path,
                 gtopt_rc=gtopt_rc,
                 decrypt_key_file=decrypt_key_file,
+                output_checks=output_checks,
+                level_results=level_results,
             )
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             log.warning("post-check %s failed: %s: %s", name, type(exc).__name__, exc)

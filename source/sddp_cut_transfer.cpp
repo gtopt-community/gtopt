@@ -11,10 +11,8 @@
 #include <array>
 #include <charconv>
 #include <format>
-#include <fstream>
 #include <optional>
 #include <ranges>
-#include <sstream>
 #include <unordered_map>
 
 #include <gtopt/csv_table_writer.hpp>
@@ -29,7 +27,7 @@ namespace
 {
 
 /// Trim ASCII blanks (and a trailing CR) from both ends.
-[[nodiscard]] auto trim(std::string_view s) -> std::string_view
+[[nodiscard]] auto cut_transfer_trim(std::string_view s) -> std::string_view
 {
   const auto first = s.find_first_not_of(" \t\r");
   if (first == std::string_view::npos) {
@@ -53,7 +51,7 @@ namespace
 template<typename T>
 [[nodiscard]] auto parse_number(std::string_view s) -> std::optional<T>
 {
-  s = trim(s);
+  s = cut_transfer_trim(s);
   T value {};
   const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
   if (ec != std::errc {} || ptr != s.data() + s.size()) {
@@ -87,7 +85,7 @@ template<typename T>
     -> std::optional<std::vector<Uid>>
 {
   std::vector<Uid> out;
-  if (trim(s).empty()) {
+  if (cut_transfer_trim(s).empty()) {
     return out;
   }
   for (const auto part : split(s, ',')) {
@@ -165,7 +163,7 @@ constexpr std::array<std::string_view, 7> state_map_columns {
   out.reserve(text.size());
   for (const auto raw : std::views::split(text, '\n')) {
     const std::string_view line {raw.begin(), raw.end()};
-    if (!trim(line).starts_with('#')) {
+    if (!cut_transfer_trim(line).starts_with('#')) {
       out += line;
     }
     out += '\n';
@@ -186,7 +184,8 @@ auto parse_state_map_csv(std::string_view text, std::string_view origin)
     });
   };
   const auto body = strip_comment_lines(text);
-  if (trim(body).find_first_not_of('\n') == std::string_view::npos) {
+  if (cut_transfer_trim(body).find_first_not_of('\n') == std::string_view::npos)
+  {
     return fail("missing header line (from_class,...)");
   }
   // The CSV structure (quotes, delimiters, line ends, field counts) is
@@ -199,7 +198,7 @@ auto parse_state_map_csv(std::string_view text, std::string_view origin)
   for (std::size_t i = 0; i < state_map_columns.size(); ++i) {
     std::optional<std::size_t> found;
     for (std::size_t c = 0; c < csv->header.size(); ++c) {
-      if (trim(csv->header[c]) == state_map_columns[i]) {
+      if (cut_transfer_trim(csv->header[c]) == state_map_columns[i]) {
         found = c;
         break;
       }
@@ -217,7 +216,8 @@ auto parse_state_map_csv(std::string_view text, std::string_view origin)
   StateMap map;
   for (std::size_t r = 0; r < csv->rows.size(); ++r) {
     const auto& cells = csv->rows[r];
-    const auto cell = [&](std::size_t i) { return trim(cells[col[i]]); };
+    const auto cell = [&](std::size_t i)
+    { return cut_transfer_trim(cells[col[i]]); };
     const auto row_fail = [&](std::string_view why)
     { return fail(std::format("data row {}: {}", r + 1, why)); };
     const auto from_uid = parse_number<Uid>(cell(2));
@@ -266,16 +266,17 @@ auto load_state_map_csv(const std::string& path)
         .message = std::format("state map file '{}': {}", path, ok.error()),
     });
   }
-  const std::ifstream ifs(path);
-  if (!ifs) {
+  // `.csv.gz` / `.csv.zst` are decompressed; `x.csv` named but only
+  // `x.csv.zst` present reads the latter (resolve_csv_file).
+  auto text = read_csv_file_text(path);
+  if (!text) {
     return std::unexpected(Error {
         .code = ErrorCode::FileIOError,
-        .message = std::format("cannot open state map file '{}'", path),
+        .message = std::format(
+            "cannot open state map file '{}': {}", path, text.error()),
     });
   }
-  std::stringstream ss;
-  ss << ifs.rdbuf();
-  return parse_state_map_csv(ss.str(), path);
+  return parse_state_map_csv(*text, path);
 }
 
 // ─── CutFingerprint ────────────────────────────────────────────────────────
@@ -310,7 +311,7 @@ auto CutFingerprint::decode(std::string_view text)
   fp.cut_space.clear();
   for (const auto raw : std::views::split(text, '\n')) {
     const std::string_view line {raw.begin(), raw.end()};
-    if (trim(line).empty()) {
+    if (cut_transfer_trim(line).empty()) {
       continue;
     }
     const auto fields = split(line, '\t');

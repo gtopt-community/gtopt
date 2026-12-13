@@ -62,6 +62,7 @@
 
 #include "cascade_helpers.hpp"
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -80,7 +81,7 @@ struct TempCascadeDir
   TempCascadeDir()
   {
     namespace fs = std::filesystem;
-    auto p = fs::temp_directory_path() / "gtopt_cascade_recover_test";
+    auto p = gtopt::test::unique_test_path("gtopt_cascade_recover_test");
     p /= std::to_string(static_cast<std::int64_t>(std::random_device {}()));
     fs::create_directories(p);
     path = std::move(p);

@@ -36,13 +36,20 @@ namespace gtopt::test
 [[nodiscard]] std::filesystem::path test_private_tmpdir();
 
 /// A fresh, unique, NOT yet existing path `<tmp>/gtopt_<tag>_<pid>_<n>`.
+/// A tag with an extension keeps it last (`"cuts.csv"` gives
+/// `gtopt_cuts_<pid>_<n>.csv`), so readers that pick a format from the
+/// extension still see it.
 [[nodiscard]] inline std::filesystem::path unique_test_path(
     std::string_view tag)
 {
   static std::atomic<std::uint64_t> counter {0};
   const auto n = counter.fetch_add(1, std::memory_order_relaxed);
+  const auto dot = tag.rfind('.');
+  const auto has_ext = dot != std::string_view::npos && dot > 0;
+  const auto stem = has_ext ? tag.substr(0, dot) : tag;
+  const auto ext = has_ext ? tag.substr(dot) : std::string_view {};
   auto path = std::filesystem::temp_directory_path()
-      / std::format("gtopt_{}_{}_{}", tag, ::getpid(), n);
+      / std::format("gtopt_{}_{}_{}{}", stem, ::getpid(), n, ext);
   // Only ever removes a path whose name carries this process's pid and
   // a counter value no other call in this process returned.
   std::error_code ec;

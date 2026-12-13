@@ -59,7 +59,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from .entities import BatterySpec, GeneratorSpec, UserConstraintSpec
-from .plexos_csv import read_long
+from .plexos_csv import bundle_start, read_long
 from .plexos_loader import PlexosBundle
 from .plexos_xml import PlexosDataRow, PlexosDb
 
@@ -415,7 +415,9 @@ def build_battery(
     if bundle is not None:
         for fname in ("BESS_IniValue.csv", "Hydro_InitialVolume.csv"):
             if eini is None and bundle.has(fname):
-                series = read_long(bundle.csv(fname)).get(group.storage)
+                series = read_long(bundle.csv(fname), start=bundle_start(bundle)).get(
+                    group.storage
+                )
                 if series:
                     eini = series[0]
     if eini is None:

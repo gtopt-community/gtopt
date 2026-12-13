@@ -61,7 +61,7 @@ from .entities import (
     TurbineSpec,
     fuel_transport_per_mwh,
 )
-from .plexos_csv import read_long, read_wide
+from .plexos_csv import bundle_start, read_long, read_wide
 from .plexos_loader import PlexosBundle
 from .plexos_xml import PlexosDb
 
@@ -192,11 +192,14 @@ def detect_lng_tanks(
         if bundle.has("Hydro_MaxVolume.csv"):
             emax_csv = read_wide(
                 bundle.csv("Hydro_MaxVolume.csv"),
+                start=bundle_start(bundle),
                 n_days=n_days,
                 drop_zero_cols=False,
             )
         if bundle.has("Hydro_InitialVolume.csv"):
-            eini_csv = read_long(bundle.csv("Hydro_InitialVolume.csv"))
+            eini_csv = read_long(
+                bundle.csv("Hydro_InitialVolume.csv"), start=bundle_start(bundle)
+            )
     spills = _spill_waterways(db)
     out: dict[str, LngTank] = {}
     for storage in db.objects_of_class("Storage"):

@@ -93,6 +93,11 @@ bool ReserveZoneLP::add_ac_requirements(const SystemContext& sc,
     BIndexHolder<double> ecosts;
     BIndexHolder<double> fixed;
     BIndexHolder<double> base;
+    const auto nblocks = stage.blocks().size();
+    map_reserve_all(nblocks, cols, rows, values, ecosts);
+    if (fault) {
+      map_reserve_all(nblocks, fixed, base);
+    }
     for (const auto& block : stage.blocks()) {
       const auto buid = block.uid();
       const auto breq = rr.req.optval(suid, buid);

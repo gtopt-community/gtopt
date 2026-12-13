@@ -42,6 +42,41 @@ enum class LpNamesLevel : int8_t
   all = 1,  ///< All column + row names + name maps; duplicates throw
 };
 
+// --- LpLabelStyle -----------------------------------------------------------
+
+/**
+ * @brief Render style of LP column / row labels (issue #508).
+ *
+ * Only matters when labels are rendered (`write_lp`, `lp_debug`, or
+ * `LpNamesLevel::all`); a run that renders none pays nothing.
+ *
+ * - `compact`  : element UID in the id segment, e.g.
+ *                `line_overloadp_307_1_1_111` (default; the pre-#508
+ *                labels, byte-identical).
+ * - `extended` : the ASCII-fied element name in the id segment, e.g.
+ *                `line_overloadp_Jadresic220_II___MonteMina220_1_1_111`;
+ *                a column / row whose element has no registered name
+ *                keeps the compact form.
+ *
+ * Design: the LP extended-labels design note.
+ */
+enum class LpLabelStyle : uint8_t
+{
+  compact = 0,  ///< UID in the id segment (default)
+  extended = 1,  ///< ASCII-fied element name in the id segment
+};
+
+inline constexpr auto lp_label_style_entries =
+    std::to_array<EnumEntry<LpLabelStyle>>({
+        {.name = "compact", .value = LpLabelStyle::compact},
+        {.name = "extended", .value = LpLabelStyle::extended},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LpLabelStyle /*tag*/) noexcept
+{
+  return std::span {lp_label_style_entries};
+}
+
 // --- LpEquilibrationMethod --------------------------------------------------
 
 /**
@@ -113,6 +148,72 @@ inline constexpr auto fast_sqrt_method_entries =
 [[nodiscard]] constexpr auto enum_entries(FastSqrtMethod /*tag*/) noexcept
 {
   return std::span {fast_sqrt_method_entries};
+}
+
+// --- OutputPlanMode ---------------------------------------------------------
+
+/**
+ * @brief How `SystemLP::write_out` gets the element output streams of a
+ *        cell whose element collections were dropped after the build
+ *        (SDDP / cascade, `low_memory = compress` or
+ *        `drop_element_collections`).
+ */
+enum class OutputPlanMode : uint8_t
+{
+  /// Rebuild the dropped collections with a throw-away flatten at
+  /// write-out (the original behaviour; selectable).
+  rebuild = 0,
+  /// Record a compact per-cell output plan right after the first build
+  /// (stream keys, element uids, grid slots, LP column / row indices,
+  /// factor family) and replay it against the solved LP at write-out.
+  /// Element types whose output reads solution values are kept resident
+  /// instead of dropped; anything the plan cannot express falls back to
+  /// `rebuild` for that cell.  The default.
+  capture = 1,
+};
+
+inline constexpr auto output_plan_mode_entries =
+    std::to_array<EnumEntry<OutputPlanMode>>({
+        {.name = "rebuild", .value = OutputPlanMode::rebuild},
+        {.name = "capture", .value = OutputPlanMode::capture},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(OutputPlanMode /*tag*/) noexcept
+{
+  return std::span {output_plan_mode_entries};
+}
+
+// --- ResidentStorage --------------------------------------------------------
+
+/**
+ * @brief Where per-cell state kept between the LP build and its later use
+ *        is held (`lp_matrix_options.output_plan_storage`: the captured
+ *        output plan; `aperture_resident_storage`: the aperture state of
+ *        the aperture-resident element types).
+ */
+enum class ResidentStorage : uint8_t
+{
+  /// Resident in RAM as before (the output plan's entry arrays compressed
+  /// only under `low_memory = compress`).
+  memory = 0,
+  /// Packed per cell with the low_memory snapshot codec (`memory_codec`)
+  /// and its XXH3-64 checksum (`memory_checksum`), in RAM.
+  compressed = 1,
+  /// Packed as `compressed`, then written to the run's spill directory
+  /// (`SpillStore`) and read back on demand; files removed at the end.
+  disk = 2,
+};
+
+inline constexpr auto resident_storage_entries =
+    std::to_array<EnumEntry<ResidentStorage>>({
+        {.name = "memory", .value = ResidentStorage::memory},
+        {.name = "compressed", .value = ResidentStorage::compressed},
+        {.name = "disk", .value = ResidentStorage::disk},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ResidentStorage /*tag*/) noexcept
+{
+  return std::span {resident_storage_entries};
 }
 
 }  // namespace gtopt

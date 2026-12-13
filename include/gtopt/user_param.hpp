@@ -73,4 +73,17 @@ struct UserParam
 /// A collection of named parameters, keyed by name for fast lookup.
 using UserParamMap = std::unordered_map<Name, UserParam>;
 
+/// Full-definition equality: same name AND same value payload.  Lets a
+/// loader accept an identical re-declaration of a param (legacy
+/// converter output declares e.g. ``soft_floor_penalty`` once per
+/// ``uc_<family>.pampl`` file) with a warning instead of an error —
+/// the two definitions are interchangeable.  Values compare exactly:
+/// the re-declaration is only tolerated when it cannot change the LP.
+[[nodiscard]] inline bool operator==(const UserParam& lhs, const UserParam& rhs)
+{
+  return lhs.name == rhs.name && lhs.value == rhs.value
+      && lhs.monthly == rhs.monthly && lhs.stage_uids == rhs.stage_uids
+      && lhs.stage_values == rhs.stage_values;
+}
+
 }  // namespace gtopt

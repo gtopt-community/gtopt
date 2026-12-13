@@ -79,6 +79,35 @@ def test_verify_gtopt_golden_against_lp(tmp_path: Path, capsys) -> None:
     assert "PASS" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("codec", ["zst", "gz"])
+def test_verify_compressed_lp_as_gtopt_writes_it(
+    tmp_path: Path, capsys, codec: str
+) -> None:
+    """``verify --lp-file model.lp.zst`` (gtopt's default LP codec) and
+    ``.lp.gz`` give the same verdict as the plain LP."""
+    data = _LP.encode("utf-8")
+    path = tmp_path / f"model.lp.{codec}"
+    if codec == "zst":
+        zstd = pytest.importorskip("zstandard")
+        path.write_bytes(zstd.ZstdCompressor().compress(data))
+    else:
+        import gzip  # pylint: disable=import-outside-toplevel
+
+        path.write_bytes(gzip.compress(data))
+    assert _verify(tmp_path, path, _golden(tmp_path)) == 0
+    assert "PASS" in capsys.readouterr().out
+    # A tampered compressed LP still fails.
+    injected = _LP.replace(
+        "bounds\n",
+        " bus_injected_1_1_1_1: +1 battery_charge_3_1_1_1 <= 5\nbounds\n",
+    ).encode("utf-8")
+    if codec == "zst":
+        path.write_bytes(zstd.ZstdCompressor().compress(injected))
+    else:
+        path.write_bytes(gzip.compress(injected))
+    assert _verify(tmp_path, path, _golden(tmp_path)) == 1
+
+
 def test_verify_detects_injected_row_and_column(tmp_path: Path, capsys) -> None:
     injected = _LP.replace(
         "bounds\n",

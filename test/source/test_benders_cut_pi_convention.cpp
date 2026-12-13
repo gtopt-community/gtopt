@@ -190,7 +190,6 @@ TEST_CASE(
   StateVariable svar1 {
       key,
       ColIndex {10},
-      /*scost=*/0.0,
       /*var_scale=*/2.0,
       LpContext {},
   };
@@ -202,7 +201,6 @@ TEST_CASE(
   StateVariable svar2 {
       key,
       ColIndex {11},
-      /*scost=*/0.0,
       /*var_scale=*/4.0,
       LpContext {},
   };
@@ -256,7 +254,6 @@ TEST_CASE(
     StateVariable svar1b {
         key,
         ColIndex {10},
-        /*scost=*/0.0,
         /*var_scale=*/4.0,
         LpContext {},
     };
@@ -304,7 +301,6 @@ TEST_CASE(
     StateVariable svar_tiny {
         key,
         ColIndex {12},
-        /*scost=*/0.0,
         /*var_scale=*/1.0,
         LpContext {},
     };
@@ -409,7 +405,6 @@ TEST_CASE(
   StateVariable svar {
       key,
       ColIndex {50},  // arbitrary source col
-      /*scost=*/0.0,
       /*var_scale=*/1.0,
       LpContext {},
   };

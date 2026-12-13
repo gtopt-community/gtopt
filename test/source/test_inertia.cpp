@@ -14,6 +14,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 // NOLINTBEGIN(bugprone-throwing-static-initialization,
 // bugprone-unchecked-optional-access,cert-err58-cpp)
@@ -166,6 +168,201 @@ TEST_CASE("InertiaZoneLP - basic inertia requirement with provision")
   REQUIRE(r_col.has_value());
   const auto r_val = lp.get_col_sol()[*r_col];
   CHECK(r_val == doctest::Approx(50.0).epsilon(0.01));
+}
+
+TEST_CASE(
+    "effective_inertia: provision field wins, unset inherits the Generator")
+{
+  Generator gen;
+  gen.inertia_constant = 5.0;
+  gen.rated_power = 120.0;
+  InertiaProvision ip;
+
+  // both unset: nothing effective
+  {
+    const auto eff = effective_inertia(ip, Generator {});
+    CHECK_FALSE(eff.inertia_constant.has_value());
+    CHECK_FALSE(eff.rated_power.has_value());
+    CHECK_FALSE(eff.inherited_h);
+    CHECK_FALSE(eff.inherited_s);
+  }
+
+  // unset provision fields inherit the Generator's
+  {
+    const auto eff = effective_inertia(ip, gen);
+    CHECK(eff.inertia_constant.value() == doctest::Approx(5.0));
+    CHECK(eff.rated_power.value() == doctest::Approx(120.0));
+    CHECK(eff.inherited_h);
+    CHECK(eff.inherited_s);
+  }
+
+  // a provision field wins over the Generator's; equal values are still
+  // "direct" (the origin records where the value was read from)
+  ip.inertia_constant = 5.0;
+  ip.rated_power = 100.0;
+  {
+    const auto eff = effective_inertia(ip, gen);
+    CHECK(eff.inertia_constant.value() == doctest::Approx(5.0));
+    CHECK(eff.rated_power.value() == doctest::Approx(100.0));
+    CHECK_FALSE(eff.inherited_h);
+    CHECK_FALSE(eff.inherited_s);
+  }
+
+  // an explicit different value wins too — the V3 coherence check is
+  // what flags the contradiction with the dynamic model
+  ip.inertia_constant = 6.0;
+  {
+    const auto eff = effective_inertia(ip, gen);
+    CHECK(eff.inertia_constant.value() == doctest::Approx(6.0));
+    CHECK_FALSE(eff.inherited_h);
+  }
+}
+
+TEST_CASE("InertiaZoneLP - H and S inherited from the Generator")
+{
+  // Same physics as "basic inertia requirement with provision", but the
+  // H and S live on the Generator (the unit's source of truth) and the
+  // provision inherits them: FE = 4*100/50 = 8 MWs/MW, the provision
+  // saturates at the 50 MW pmin and covers 400 of the 500 MWs.
+  const Array<Generator> generator_array = {
+      {
+          .uid = Uid {1},
+          .name = "g1",
+          .bus = Uid {1},
+          .pmin = 50.0,
+          .gcost = 30.0,
+          .capacity = 200.0,
+          .inertia_constant = 4.0,
+          .rated_power = 100.0,
+      },
+  };
+
+  const Array<InertiaZone> inertia_zone_array = {
+      {
+          .uid = Uid {1},
+          .name = "iz1",
+          .requirement = 500.0,
+          .cost = 10000.0,
+      },
+  };
+
+  const Array<InertiaProvision> inertia_provision_array = {
+      {
+          .uid = Uid {1},
+          .name = "ip1",
+          .generator = Uid {1},
+          .inertia_zones = {SingleId {Uid {1}}},
+      },
+  };
+
+  PlanningOptions opts;
+  opts.model_options.demand_fail_cost = 1000.0;
+  opts.model_options.reserve_shortage_cost = 10000.0;
+
+  const System system = {
+      .name = "InertiaInheritedTest",
+      .bus_array = bus_array,
+      .demand_array = demand_array,
+      .generator_array = generator_array,
+      .inertia_zone_array = inertia_zone_array,
+      .inertia_provision_array = inertia_provision_array,
+  };
+
+  const PlanningOptionsLP options(opts);
+  SimulationLP simulation_lp(simulation, options);
+  SystemLP system_lp(system, simulation_lp);
+
+  auto&& lp = system_lp.linear_interface();
+  CHECK(lp.get_numrows() > 0);
+  CHECK(lp.get_numcols() > 0);
+
+  auto result = lp.resolve();
+  REQUIRE(result.has_value());
+  CHECK(result.value() == 0);
+
+  const auto& ip_lps = system_lp.elements<InertiaProvisionLP>();
+  REQUIRE(ip_lps.size() == 1);
+  const auto& ip_lp = ip_lps.front();
+  const auto& scenario_lp = simulation_lp.scenarios().front();
+  const auto& stage_lp = simulation_lp.stages().front();
+  const auto& block_lp = simulation_lp.blocks().front();
+  const auto r_col =
+      ip_lp.lookup_provision_col(scenario_lp, stage_lp, block_lp.uid());
+  REQUIRE(r_col.has_value());
+  CHECK(lp.get_col_sol()[*r_col] == doctest::Approx(50.0).epsilon(0.01));
+}
+
+TEST_CASE("InertiaZoneLP - explicit provision field beats the Generator")
+{
+  // H on the Generator (5 s) but the provision fixes its own H (4 s):
+  // the provision value wins, FE = 4*100/50 = 8 MWs/MW.
+  const Array<Generator> generator_array = {
+      {
+          .uid = Uid {1},
+          .name = "g1",
+          .bus = Uid {1},
+          .pmin = 50.0,
+          .gcost = 30.0,
+          .capacity = 200.0,
+          .inertia_constant = 5.0,
+          .rated_power = 100.0,
+      },
+  };
+
+  const Array<InertiaZone> inertia_zone_array = {
+      {
+          .uid = Uid {1},
+          .name = "iz1",
+          .requirement = 500.0,
+          .cost = 10000.0,
+      },
+  };
+
+  const Array<InertiaProvision> inertia_provision_array = {
+      {
+          .uid = Uid {1},
+          .name = "ip1",
+          .generator = Uid {1},
+          .inertia_zones = {SingleId {Uid {1}}},
+          .inertia_constant = 4.0,
+      },
+  };
+
+  PlanningOptions opts;
+  opts.model_options.demand_fail_cost = 1000.0;
+  opts.model_options.reserve_shortage_cost = 10000.0;
+
+  const System system = {
+      .name = "InertiaExplicitWinsTest",
+      .bus_array = bus_array,
+      .demand_array = demand_array,
+      .generator_array = generator_array,
+      .inertia_zone_array = inertia_zone_array,
+      .inertia_provision_array = inertia_provision_array,
+  };
+
+  const PlanningOptionsLP options(opts);
+  SimulationLP simulation_lp(simulation, options);
+  SystemLP system_lp(system, simulation_lp);
+
+  auto&& lp = system_lp.linear_interface();
+  auto result = lp.resolve();
+  REQUIRE(result.has_value());
+  CHECK(result.value() == 0);
+
+  // S is inherited (100 MVA), H is the provision's own (4 s): the zone
+  // sees 8·50 = 400 MWs of the 500 MWs requirement, exactly like the
+  // fully-explicit basic test.
+  const auto& ip_lps = system_lp.elements<InertiaProvisionLP>();
+  REQUIRE(ip_lps.size() == 1);
+  const auto& ip_lp = ip_lps.front();
+  const auto& scenario_lp = simulation_lp.scenarios().front();
+  const auto& stage_lp = simulation_lp.stages().front();
+  const auto& block_lp = simulation_lp.blocks().front();
+  const auto r_col =
+      ip_lp.lookup_provision_col(scenario_lp, stage_lp, block_lp.uid());
+  REQUIRE(r_col.has_value());
+  CHECK(lp.get_col_sol()[*r_col] == doctest::Approx(50.0).epsilon(0.01));
 }
 
 TEST_CASE("InertiaZoneLP - explicit provision_factor")
@@ -601,8 +798,7 @@ TEST_CASE(
       },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_inertia_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_inertia_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;

@@ -190,10 +190,10 @@ TEST_CASE("plp fcut: rc tilt picks the cheap reservoir")  // NOLINT
   li.set_col(dep_a, 30.0);
   li.set_col(dep_b, 30.0);
 
-  const StateVariable sv_a {LPKey {}, dep_a, 0.0, 1.0, LpContext {}};
+  const StateVariable sv_a {LPKey {}, dep_a, 1.0, LpContext {}};
   sv_a.set_col_sol(30.0);
   sv_a.set_source_reduced_cost(50.0);  // tilt = 0.01 × 50 = 0.5
-  const StateVariable sv_b {LPKey {}, dep_b, 0.0, 1.0, LpContext {}};
+  const StateVariable sv_b {LPKey {}, dep_b, 1.0, LpContext {}};
   sv_b.set_col_sol(30.0);
   sv_b.set_source_reduced_cost(0.0);
 
@@ -498,10 +498,10 @@ TEST_CASE("plp fcut: mixed col_scale links repair in physical units")  // NOLINT
   li.set_col(dep_a, 300.0);
   li.set_col(dep_b, 300.0);
 
-  const StateVariable sv_a {LPKey {}, dep_a, 0.0, 10.0, LpContext {}};
+  const StateVariable sv_a {LPKey {}, dep_a, 10.0, LpContext {}};
   sv_a.set_col_sol(30.0);  // col_sol_physical() = 30 × 10 = 300
   sv_a.set_source_reduced_cost(100.0);  // tilt = 0.01 × 100 / 10 = 0.1
-  const StateVariable sv_b {LPKey {}, dep_b, 0.0, 1.0, LpContext {}};
+  const StateVariable sv_b {LPKey {}, dep_b, 1.0, LpContext {}};
   sv_b.set_col_sol(300.0);
   sv_b.set_source_reduced_cost(0.0);
 

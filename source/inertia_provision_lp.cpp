@@ -15,6 +15,9 @@
  */
 
 #include <algorithm>
+#include <cmath>
+#include <format>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -22,10 +25,12 @@
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/inertia_provision_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
+#include <gtopt/sparse_col.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace
 {
@@ -142,19 +147,44 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
       const auto gen_pmin =
           committed_pmin(commitment, generator_lp, stage.uid(), buid);
       const auto gen_pmax = lp.get_col_uppb(gcol);
+      const auto inf_lim = std::min(lp.infinity(), LinearProblem::DblMax);
 
       // Resolve provision_factor for this block.  Per-(stage, block)
-      // schedule wins; fallback chain is H × S / Pmin → 1.0.
+      // schedule wins; fallback chain is H × S / Pmin → 1.0, with H and
+      // S the effective values (a provision field, else the Generator's
+      // — see effective_inertia).
+      const auto eff = effective_inertia(ip, generator_lp.generator());
       const auto block_pf = provision_factor_.optval(stage.uid(), buid);
       double pf_value = 1.0;
       if (block_pf) {
         pf_value = block_pf.value();
-      } else if (ip.inertia_constant && ip.rated_power) {
+      } else if (eff.inertia_constant && eff.rated_power) {
         const auto pmin_eff =
             (gen_pmin > 0.0) ? gen_pmin : gen_pmax;  // fallback
+        // H·S / Pmax with an unbounded generator (the DblMax / solver-
+        // infinity column bound) is ~1e-306: a coefficient that the
+        // eps filter drops, silently zeroing the unit's inertia.
+        if (!std::isfinite(pmin_eff) || is_infinity(pmin_eff, inf_lim)) {
+          fail_lp(*this,
+                  scenario,
+                  stage,
+                  {
+                      .field = "provision_factor",
+                      .value = "unset",
+                      .expected = "provision_factor, or a finite unit "
+                                  "Pmin / Pmax for H·S / Pmin",
+                      .detail = std::format(
+                          "generator '{}' has no pmin and no finite upper "
+                          "bound in block {}, so H·S / Pmin has no finite "
+                          "divisor",
+                          generator_lp.generator().name,
+                          buid),
+                      .block = buid,
+                  });
+        }
         if (pmin_eff > 0.0) {
           pf_value =
-              ip.inertia_constant.value() * ip.rated_power.value() / pmin_eff;
+              eff.inertia_constant.value() * eff.rated_power.value() / pmin_eff;
         }
       }
 
@@ -180,48 +210,79 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
 
       const auto block_cost = cost_.optval(stage.uid(), buid).value_or(0.0);
 
-      // Create provision variable r_inertia
-      const auto pcol = lp.add_col({
-          .uppb = block_pmax,
-          .cost = CostHelper::block_ecost(scenario, stage, block, block_cost),
-          .class_name = cname,
-          .variable_name = ProvisionName,
-          .variable_uid = uid(),
-          .context =
-              make_block_context(scenario.uid(), stage.uid(), block.uid()),
-      });
-      pcols[buid] = pcol;
-
-      // Downward coupling: p - r_inertia >= 0
-      auto crow =
-          SparseRow {
-              .class_name = cname,
-              .constraint_name = CouplingName,
-              .variable_uid = uid(),
-              .context =
-                  make_block_context(scenario.uid(), stage.uid(), block.uid()),
-          }
-              .greater_equal(0.0);
-      crow[gcol] = 1.0;
-      crow[pcol] = -1.0;
-      crows[buid] = lp.add_row(std::move(crow));
-
-      // Inject provision_factor * r_inertia into each zone's requirement row
-      for (auto&& izone_index : inertia_zone_indexes_) {
+      // The provision column needs a consumer in this block: an active
+      // inertia zone's requirement row, or a plane reserve zone's
+      // endogenous inertia row.  When the provision names zones but all
+      // of them are out of service (or have no row in the block), the
+      // column would only be capped by `p` — a dangling variable whose
+      // (possibly negative) cost earns a phantom objective credit — so it
+      // is not built (as ReserveProvisionLP skips a provision with no
+      // zone row).  A provision that names no zone at all keeps its
+      // column (user constraints may consume it).
+      const auto izone_row = [&](const auto& izone_index)
+      {
         auto&& izone = sc.element(izone_index);
         if (!izone.is_active(stage)) {
-          continue;
+          return std::optional<RowIndex> {};
         }
-
         const auto& req_rows = izone.requirement_rows();
-        const auto req_rows_it = req_rows.find(st_key);
-        if (req_rows_it == req_rows.end() || req_rows_it->second.empty()) {
-          continue;
+        const auto rit = req_rows.find(st_key);
+        if (rit == req_rows.end()) {
+          return std::optional<RowIndex> {};
         }
-        const auto req_row_it = req_rows_it->second.find(buid);
-        if (req_row_it != req_rows_it->second.end()) {
-          lp.set_coeff(req_row_it->second, pcol, pf_value);
+        const auto bit = rit->second.find(buid);
+        return bit == rit->second.end() ? std::optional<RowIndex> {}
+                                        : std::optional {bit->second};
+      };
+      const bool endogenous_plane = std::ranges::any_of(
+          plane_zones,
+          [&](const ReserveZoneLP* rz)
+          {
+            return rz->inertia_term() == ReserveZoneLP::InertiaTerm::endogenous
+                && rz->lookup_inertia_row(scenario, stage, buid).has_value();
+          });
+      const bool names_zones =
+          !inertia_zone_indexes_.empty() || !plane_zones.empty();
+      const bool has_consumer = !names_zones || endogenous_plane
+          || std::ranges::any_of(inertia_zone_indexes_,
+                                 [&](const auto& iz)
+                                 { return izone_row(iz).has_value(); });
+
+      std::optional<ColIndex> pcol_opt;
+      if (has_consumer) {
+        // Create provision variable r_inertia
+        const auto pcol = lp.add_col({
+            .uppb = block_pmax,
+            .cost = CostHelper::block_ecost(scenario, stage, block, block_cost),
+            .class_name = cname,
+            .variable_name = ProvisionName,
+            .variable_uid = uid(),
+            .context =
+                make_block_context(scenario.uid(), stage.uid(), block.uid()),
+        });
+        pcols[buid] = pcol;
+
+        // Downward coupling: p - r_inertia >= 0
+        auto crow =
+            SparseRow {
+                .class_name = cname,
+                .constraint_name = CouplingName,
+                .variable_uid = uid(),
+                .context = make_block_context(
+                    scenario.uid(), stage.uid(), block.uid()),
+            }
+                .greater_equal(0.0);
+        crow[gcol] = 1.0;
+        crow[pcol] = -1.0;
+        crows[buid] = lp.add_row(std::move(crow));
+
+        // Inject provision_factor * r_inertia into each zone's requirement row
+        for (auto&& izone_index : inertia_zone_indexes_) {
+          if (const auto req_row = izone_row(izone_index)) {
+            lp.set_coeff(*req_row, pcol, pf_value);
+          }
         }
+        pcol_opt = pcol;
       }
 
       // CPF plane inertia term (ReserveZoneLP::inertia_term):
@@ -237,6 +298,29 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
           && !is_infinity(gen_pmax, lp.infinity());
       const double unit_inertia = pf_value
           * (finite_pmax ? std::min(block_pmax, gen_pmax) : block_pmax);
+      // I_c enters the plane rows as a coefficient (−I_c·u) or a fixed
+      // bound (K += I_c): it must be finite there.
+      const auto require_finite_unit_inertia = [&]
+      {
+        if (std::isfinite(unit_inertia) && !is_infinity(unit_inertia, inf_lim))
+        {
+          return;
+        }
+        fail_lp(*this,
+                scenario,
+                stage,
+                {
+                    .field = "provision_max",
+                    .value = "unbounded",
+                    .expected = "provision_max, or a finite unit Pmin / Pmax",
+                    .detail = std::format(
+                        "the status-based inertia I_c = pf·provision_max of "
+                        "generator '{}' is not finite in block {}",
+                        generator_lp.generator().name,
+                        buid),
+                    .block = buid,
+                });
+      };
       // Without a status column the unit is forced on only by a hard
       // always-on floor, i.e. the generation column's own lower bound.
       const auto ucol = commitment != nullptr
@@ -253,6 +337,7 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
         const auto raise_fixed = [&]
         {
           if (kcol) {
+            require_finite_unit_inertia();
             const double k = lp.get_col_uppb(*kcol) + unit_inertia;
             lp.set_col_lowb(*kcol, k);
             lp.set_col_uppb(*kcol, k);
@@ -260,10 +345,13 @@ bool InertiaProvisionLP::add_to_lp(const SystemContext& sc,
         };
         switch (rz->inertia_term()) {
           case ReserveZoneLP::InertiaTerm::endogenous:
-            lp.set_coeff(*irow, pcol, -pf_value);
+            if (pcol_opt) {
+              lp.set_coeff(*irow, *pcol_opt, -pf_value);
+            }
             break;
           case ReserveZoneLP::InertiaTerm::commitment:
             if (ucol) {
+              require_finite_unit_inertia();
               lp.set_coeff(*irow, *ucol, -unit_inertia);
             } else if (forced_on) {
               raise_fixed();

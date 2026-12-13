@@ -29,12 +29,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from gtopt_shared.demand_tiers import DEFAULT_TIER_SEGMENTS, TIER_SEGMENT_CHOICES
+from gtopt_shared.demand_tiers import (
+    DEFAULT_TIER_SEGMENTS,
+    FIRST_ALL_SEGMENT_CHOICES,
+    TIER_SEGMENT_CHOICES,
+)
+from gtopt_shared.element_options import ElementListAction, ElementValueAction
 
 from gtopt_shared.operator import add_operator_argument
 
 __all__ = [
     "APERTURE_CHUNK_MODE_CHOICES",
+    "DEFAULT_CONVERTER_SPILL_OM_COST",
     "DEFAULT_WRITE_OUT",
     "LEGACY_PROFILE_CHOICES",
     "LINE_LOSSES_MODE_CHOICES",
@@ -56,6 +62,8 @@ __all__ = [
     "add_loss_secant_segments_argument",
     "add_scale_objective_argument",
     "add_soft_storage_bounds_argument",
+    "add_spill_om_cost_argument",
+    "apply_spill_om_cost",
     "add_use_kirchhoff_argument",
     "add_use_single_bus_argument",
     "add_write_out_argument",
@@ -316,6 +324,9 @@ def add_emissions_arguments(
 def add_social_cost_arguments(
     parser: argparse.ArgumentParser,
     defaults: dict[str, Any] | None = None,
+    *,
+    price_flag: str = "--carbon-price",
+    emissions_mode: bool = True,
 ) -> None:
     """Register the social-price flags of :mod:`gtopt_shared.social_costs`.
 
@@ -323,19 +334,26 @@ def add_social_cost_arguments(
     ``--local-pollutants``, ``--commune-map``, ``--price-start-year`` and
     ``--social-costs-file``; all off by default.  Part
     of :func:`add_emissions_arguments`; ``gtopt-daily build`` registers
-    them alone.
+    them alone.  ``price_flag`` names the caller's carbon-price flag and
+    ``emissions_mode`` says whether it has ``--only-emissions``, so the
+    help names only flags the command has.
     """
     d = defaults or {}
+    off_help = (
+        f"no price in cost mode, {price_flag} in --only-emissions mode"
+        if emissions_mode
+        else f"the {price_flag} price, if given"
+    )
     parser.add_argument(
         "--carbon-price-schedule",
         dest="carbon_price_schedule",
         choices=("off", "constant", "psc-cl"),
         default=d.get("carbon_price_schedule", "off"),
         help=(
-            "Carbon price of the global_ghg EmissionZone, in cost AND "
-            "emissions mode.  off (default): unchanged "
-            "(no price in cost mode, --carbon-price in --only-emissions "
-            "mode); constant: --carbon-price (default 35 USD/tCO2e) in "
+            "Carbon price of the global_ghg EmissionZone"
+            + (", in cost AND emissions mode" if emissions_mode else "")
+            + f".  off (default): unchanged ({off_help}); constant: "
+            f"{price_flag} (default 35 USD/tCO2e) in "
             "every stage; psc-cl: per stage, the official Chilean social "
             "price of carbon of the stage's calendar year (MDSF/SNI, "
             "71.1 USD/tCO2e in 2025, linear to 264.2 in 2050; needs "
@@ -477,11 +495,15 @@ def add_demand_fail_cost_argument(
 
 
 #: Per-converter spelling of the deficit-tier flag: each tool keeps its
-#: source model's vocabulary (PLP "falla", PSR SDDP "Costo Deficit").
-_TIER_SEGMENT_DIALECTS: Final[dict[str, tuple[str, str, str]]] = {
+#: source model's vocabulary (PLP / OSE2000 "falla", PSR SDDP "Costo
+#: Deficit").  Entries: ``(flag, dest, choices, help)``.  Every dialect
+#: defaults to ``first`` (:data:`DEFAULT_TIER_SEGMENTS`, owner decision
+#: 2026-12-10); ``all`` is opt-in.
+_TIER_SEGMENT_DIALECTS: Final[dict[str, tuple[str, str, tuple[str, ...], str]]] = {
     "plp": (
         "--falla-segments",
         "falla_segments",
+        TIER_SEGMENT_CHOICES,
         "PLP failure (falla) tiers: 'first' = one demand per bus with "
         "fcost = cheapest tier; 'all' = native Demand.fail_segments "
         "curve (fraction = tier share of the demand from plpmance, cost "
@@ -491,6 +513,7 @@ _TIER_SEGMENT_DIALECTS: Final[dict[str, tuple[str, str, str]]] = {
     "sddp": (
         "--deficit-segments",
         "deficit_segments",
+        TIER_SEGMENT_CHOICES,
         "PSR SDDP deficit cost curve (sddp.dat 'Costo Deficit' %% / cost "
         "pairs): 'first' = one demand per bus with fcost = first segment "
         "cost; 'all' = native stepwise curve "
@@ -499,28 +522,41 @@ _TIER_SEGMENT_DIALECTS: Final[dict[str, tuple[str, str, str]]] = {
         "lmax = segment depth x demand (legacy sibling split) "
         "(default: %(default)s)",
     ),
+    "ose": (
+        "--falla-segments",
+        "falla_segments",
+        FIRST_ALL_SEGMENT_CHOICES,
+        "OSE2000 failure units (CenFalPar: %% of demand, cost): 'first' = "
+        "one Demand.fail_segments segment covering 100 %% of the demand at "
+        "the cost of the first unit (lowest CenITra, the cheapest in the "
+        "CNE databases); 'all' = the full stepwise curve, one segment per "
+        "unit.  model_options.demand_fail_cost is the cheapest unit in both "
+        "modes (default: %(default)s, as in plp2gtopt / sddp2gtopt)",
+    ),
 }
 
 
 def add_demand_tier_segments_argument(
     parser: argparse.ArgumentParser,
     *,
-    dialect: Literal["plp", "sddp"],
+    dialect: Literal["plp", "sddp", "ose"],
     default: str = DEFAULT_TIER_SEGMENTS,
 ) -> None:
     """Register the deficit-tier flag (``--falla-segments`` / ``--deficit-segments``).
 
-    Both flags share choices (:data:`TIER_SEGMENT_CHOICES`), default
-    (``first`` = a single demand priced at the first tier) and the
-    sibling-demand split of :mod:`gtopt_shared.demand_tiers`; only the
-    spelling follows the source model (``dialect="plp"`` →
-    ``--falla-segments``, ``dialect="sddp"`` → ``--deficit-segments``).
+    Every flag shares the default (``first`` = a single tier priced at
+    the first tier) and the helpers of :mod:`gtopt_shared.demand_tiers`;
+    the spelling follows the source model (``dialect="plp"`` / ``"ose"``
+    → ``--falla-segments``, ``dialect="sddp"`` → ``--deficit-segments``)
+    and the choices what it supports (PLP / SDDP:
+    :data:`TIER_SEGMENT_CHOICES`, with the legacy ``split``; OSE2000:
+    :data:`FIRST_ALL_SEGMENT_CHOICES`).
     """
-    flag, dest, help_text = _TIER_SEGMENT_DIALECTS[dialect]
+    flag, dest, choices, help_text = _TIER_SEGMENT_DIALECTS[dialect]
     parser.add_argument(
         flag,
         dest=dest,
-        choices=TIER_SEGMENT_CHOICES,
+        choices=choices,
         default=default,
         help=help_text,
     )
@@ -561,6 +597,81 @@ def add_soft_storage_bounds_argument(
             "instead of HARD (vol_end >= efin); default: %(default)s"
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# Reservoir spill O&M cost (model_options.spill_om_cost)
+# ---------------------------------------------------------------------------
+
+#: Spill / vertimiento O&M cost [USD/hm³] every converter writes as
+#: ``options.model_options.spill_om_cost``: the reservoir-gate O&M
+#: tie-break on each reservoir's own spill.  The C++ default
+#: (``PlanningOptionsLP::default_spill_om_cost``) stays 1 USD/hm³ for
+#: hand-written cases; converter cases get this smaller value.
+DEFAULT_CONVERTER_SPILL_OM_COST: Final[float] = 0.1  # USD/hm3
+
+
+def _non_negative_float(text: str) -> float:
+    """``argparse`` type: a finite float ``>= 0``."""
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from exc
+    if not 0.0 <= value < float("inf"):
+        raise argparse.ArgumentTypeError(f"must be a finite number >= 0: {text!r}")
+    return value
+
+
+def add_spill_om_cost_argument(
+    parser: argparse.ArgumentParser,
+    *,
+    default: float | None = DEFAULT_CONVERTER_SPILL_OM_COST,
+) -> None:
+    """Register ``--spill-om-cost USD_PER_HM3``.
+
+    Emitted as ``options.model_options.spill_om_cost`` through
+    :func:`apply_spill_om_cost`.  ``0`` writes ``0`` (spill O&M off,
+    the LP of a case without the cost); per-reservoir
+    ``Reservoir.spill_om_cost`` values of the source data are untouched.
+    ``default=None`` lets a converter tell "flag not given" apart (its
+    config / base case value then wins; else
+    :data:`DEFAULT_CONVERTER_SPILL_OM_COST`).
+    """
+    shown = DEFAULT_CONVERTER_SPILL_OM_COST if default is None else default
+    parser.add_argument(
+        "--spill-om-cost",
+        dest="spill_om_cost",
+        type=_non_negative_float,
+        metavar="USD_PER_HM3",
+        default=default,
+        help=(
+            "reservoir spill (vertimiento) O&M cost in USD/hm3, written as "
+            "options.model_options.spill_om_cost: a small cost on each "
+            "reservoir's own spill (gates, tunnel) that breaks "
+            "spill-degenerate ties; added on top of any spill / drain cost "
+            "of the source data.  0 writes 0 (off).  gtopt's own default "
+            f"for cases without the field is 1.  (default: {shown:g})"
+        ),
+    )
+
+
+def apply_spill_om_cost(
+    model_options: dict[str, Any],
+    value: float | None = None,
+) -> dict[str, Any]:
+    """Write ``spill_om_cost`` into *model_options* unless already set.
+
+    *value* is the ``--spill-om-cost`` flag value (``None`` =
+    :data:`DEFAULT_CONVERTER_SPILL_OM_COST`).  A value already in
+    *model_options* (template, source conf, user JSON) wins; gtopt's
+    run-time ``--set model_options.spill_om_cost=...`` wins over both.
+    Returns *model_options* for chaining.
+    """
+    cost = DEFAULT_CONVERTER_SPILL_OM_COST if value is None else float(value)
+    if not 0.0 <= cost < float("inf"):
+        raise ValueError(f"spill_om_cost must be a finite number >= 0, got {cost}")
+    model_options.setdefault("spill_om_cost", cost)
+    return model_options
 
 
 def add_use_kirchhoff_argument(
@@ -838,6 +949,9 @@ _DEFAULT_LIFT_LINES_PLEXOS: tuple[str, ...] = (
 )
 DEFAULT_LIFT_LINE_CAPS_PLEXOS = ",".join(_DEFAULT_LIFT_LINES_PLEXOS)
 
+#: Factor of a ``--lift-line-caps`` line given without ``=FACTOR`` (plp).
+DEFAULT_LIFT_LINE_CAPS_FACTOR = 2.0
+
 
 def add_lift_line_caps_argument(
     parser: argparse.ArgumentParser,
@@ -865,13 +979,19 @@ def add_lift_line_caps_argument(
         parser.add_argument(
             "--lift-line-caps",
             dest="lift_line_caps",
-            metavar="NAMES",
+            metavar="NAME[=FACTOR]",
+            action=ElementValueAction,
+            value_type=float,
+            bare_value=DEFAULT_LIFT_LINE_CAPS_FACTOR,
+            legacy_colon=True,
             default=default,
             help=(
-                "Comma-separated list of Line names whose loss_envelope is "
+                "Line names (comma list, repeatable, globs) whose "
+                "loss_envelope is "
                 "widened beyond tmax_normal to cover the overload band the "
                 "LP can actually flow into under PWL-loss relaxation. "
-                "Format: 'L1:FACTOR,L2:FACTOR' (FACTOR multiplies tmax_ab); "
+                "Format: 'L1=FACTOR,L2=FACTOR' (FACTOR multiplies tmax_ab; "
+                "the old 'L1:FACTOR' is deprecated); "
                 "or 'L1,L2' to use the converter's default factor (2.0). "
                 "Emitted as per-line Line.loss_envelope. Useful when the "
                 "default envelope [0, tmax_normal] under-approximates the "
@@ -883,10 +1003,11 @@ def add_lift_line_caps_argument(
         eff_default = DEFAULT_LIFT_LINE_CAPS_PLEXOS if default is None else default
         parser.add_argument(
             "--lift-line-caps",
-            type=str,
+            action=ElementListAction,
+            as_text=True,
             default=eff_default,
             help=(
-                "Comma-separated list of Line names to LIFT to a soft cap "
+                "Line names (comma list, repeatable) to LIFT to a soft cap "
                 "(3x-free / 6x-hard band) instead of the plain hard cap that "
                 "is used for both EL=0 ('Never enforce', under "
                 "``--el0-lines strict``) and the demoted EL=1 corridors.  "
@@ -957,10 +1078,11 @@ def add_no_lift_lines_argument(
     parser.add_argument(
         "--no-lift-lines",
         dest="no_lift_lines",
-        type=str,
+        action=ElementListAction,
+        as_text=True,
         default=eff_default,
         help=(
-            "Comma-separated list of EL=0 Line names to PIN to a plain "
+            "EL=0 Line names (comma list, repeatable) to PIN to a plain "
             "HARD cap at their rating (tmax_ab = Lin_MaxRating, tmax_ba = "
             "|Lin_MinRating|), overriding the EL=0 soft-cap free band.  "
             "Acts only on EL=0 lines (no-op on EL=1/EL=2, already hard-"
@@ -1224,15 +1346,15 @@ def add_legacy_profile_argument(
     parser: argparse.ArgumentParser,
     *,
     profiles: Mapping[str, Sequence[LegacyToggle]],
-    alias: str,
-    alias_dest: str,
+    alias: str | None,
+    alias_dest: str | None,
 ) -> None:
     """Add ``--legacy-profile {...}`` plus the deprecated *alias* flag.
 
     The help text lists each profile's toggles.  *alias* (e.g.
     ``--plexos-legacy``) is a ``store_true`` on *alias_dest* that
     :func:`apply_legacy_profile` maps to ``--legacy-profile cen`` with a
-    deprecation warning.
+    deprecation warning.  A tool without a legacy alias passes ``None``.
     """
     parts = [
         "replicate an operator's published model, quirks included "
@@ -1250,6 +1372,8 @@ def add_legacy_profile_argument(
         default=None,
         help="  ".join(parts),
     )
+    if alias is None or alias_dest is None:
+        return
     parser.add_argument(
         alias,
         dest=alias_dest,
@@ -1263,8 +1387,8 @@ def apply_legacy_profile(
     args: argparse.Namespace,
     profiles: Mapping[str, Sequence[LegacyToggle]],
     *,
-    alias_dest: str,
-    alias_flag: str,
+    alias_dest: str | None,
+    alias_flag: str | None,
     argv: Sequence[str] | None = None,
 ) -> list[str]:
     """Resolve ``--legacy-profile`` and apply its toggles to *args*.
@@ -1282,7 +1406,7 @@ def apply_legacy_profile(
     if done is not None:
         return list(done)
     profile = getattr(args, "legacy_profile", None)
-    if getattr(args, alias_dest, False):
+    if alias_dest is not None and getattr(args, alias_dest, False):
         _LEGACY_LOG.warning(
             "%s is deprecated: use --legacy-profile cen (same toggles)", alias_flag
         )
@@ -1291,7 +1415,8 @@ def apply_legacy_profile(
     if profile is not None and profile not in profiles:
         raise ValueError(f"unknown --legacy-profile {profile!r}")
     args.legacy_profile = profile
-    setattr(args, alias_dest, profile is not None)
+    if alias_dest is not None:
+        setattr(args, alias_dest, profile is not None)
     applied: list[str] = []
     if profile is None:
         args.legacy_toggles = applied

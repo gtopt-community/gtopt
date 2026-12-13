@@ -14,15 +14,19 @@
  * block-level row of the active stage from the current reservoir volume.
  */
 
+#include <algorithm>
+#include <functional>
+#include <ranges>
+
 #include <gtopt/active_ref.hpp>
 #include <gtopt/input_context.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/reservoir_discharge_limit_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -58,9 +62,6 @@ bool ReservoirDischargeLimitLP::add_to_lp(const SystemContext& sc,
   // block is then skipped below); an inactive reservoir has no efin
   // column, so there is no volume-dependent limit to write.
   static constexpr std::string_view cname = Element::class_name.full_name();
-  const auto& flow_cols = uses_turbine()
-      ? sc.element<TurbineLP>(turbine_sid()).flow_cols_at(scenario, stage)
-      : sc.element<WaterwayLP>(waterway_sid()).flow_cols_at(scenario, stage);
   const auto& reservoir = sc.element<ReservoirLP>(reservoir_sid());
   const auto reservoir_cache =
       find_reservoir_ref_cache(reservoir, scenario, stage);
@@ -86,6 +87,69 @@ bool ReservoirDischargeLimitLP::add_to_lp(const SystemContext& sc,
   const auto& blocks = stage.blocks();
 
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+
+  const auto store_state = [&]
+  {
+    // The reservoir cache eliminates `sys.element<ReservoirLP>(...)` from
+    // the update_lp path.
+    m_states_[st_key] = RDLState {
+        .eini_col = eini_col,
+        .efin_col = efin_col,
+        .current_slope = coeffs.slope,
+        .current_rhs = coeffs.intercept,
+        .reservoir_cache = *reservoir_cache,
+    };
+  };
+
+  // ── applies_to = net_drawdown (PLP `genpdralco.f`) ──
+  // One stage row on the stage-average net storage drawdown rate
+  //   qe = Σ_b (dur_b / Σ dur) · (extraction_b + drain_b)
+  // (the reservoir balance is e_b = e_{b−1} − fcr·dur_b·(extraction_b +
+  // drain_b), so qe is the release — turbine, spill and every other
+  // outlet — net of the arrivals, exactly PLP's `qe`):
+  //   qe − slope · efin ≤ intercept.
+  // Spill is inside qe, so it cannot bypass the cap.  The row is stored
+  // under the first block so update_lp re-issues it like a block row.
+  if (applies_to() == DischargeLimitScope::net_drawdown) {
+    const auto* ext_cols = reservoir.find_extraction_cols(scenario, stage);
+    const auto* drn_cols = reservoir.find_drain_cols(scenario, stage);
+    const double total_dur = std::ranges::fold_left(
+        blocks
+            | std::views::transform([](const auto& b) { return b.duration(); }),
+        0.0,
+        std::plus<>());
+    if (total_dur <= 0.0 || blocks.empty()) {
+      return true;
+    }
+    auto qe_row =
+        SparseRow {
+            .class_name = Element::class_name.full_name(),
+            .constraint_name = DvolName,
+            .variable_uid = uid(),
+            .context = make_block_context(
+                scenario.uid(), stage.uid(), blocks.front().uid()),
+        }
+            .less_equal(coeffs.intercept);
+    for (auto&& block : blocks) {
+      const double w = block.duration() / total_dur;
+      for (const auto* cols : {ext_cols, drn_cols}) {
+        if (cols == nullptr) {
+          continue;
+        }
+        if (const auto it = cols->find(block.uid()); it != cols->end()) {
+          qe_row[it->second] += w;
+        }
+      }
+    }
+    qe_row[efin_col] = -lp_slope;
+    vol_rows[st_key][blocks.front().uid()] = lp.add_row(std::move(qe_row));
+    store_state();
+    return true;
+  }
+
+  const auto& flow_cols = uses_turbine()
+      ? sc.element<TurbineLP>(turbine_sid()).flow_cols_at(scenario, stage)
+      : sc.element<WaterwayLP>(waterway_sid()).flow_cols_at(scenario, stage);
 
   // Per-block peak-flow rows: flow_b − slope · efin ≤ intercept
   //
@@ -142,16 +206,7 @@ bool ReservoirDischargeLimitLP::add_to_lp(const SystemContext& sc,
     vol_rows[st_key][buid] = lp.add_row(std::move(vol_row));
   }
 
-  // Store state for update_lp.  The reservoir cache eliminates
-  // `sys.element<ReservoirLP>(reservoir_sid())` from the update_lp path.
-  m_states_[st_key] = RDLState {
-      .eini_col = eini_col,
-      .efin_col = efin_col,
-      .current_slope = coeffs.slope,
-      .current_rhs = coeffs.intercept,
-      .reservoir_cache = *reservoir_cache,
-  };
-
+  store_state();
   return true;
 }
 

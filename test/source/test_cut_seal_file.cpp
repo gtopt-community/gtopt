@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -19,6 +20,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <vector>
 
@@ -39,6 +41,7 @@
 #include <parquet/arrow/reader.h>
 #include <sys/stat.h>
 
+#include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
@@ -291,7 +294,15 @@ TEST_CASE("cut seal file: MAC binds bytes, size, run id, kind, key")  // NOLINT
     fs::create_symlink(p, link);
     CHECK_FALSE(key.file_mac_hex(link, tag).has_value());
     CHECK_FALSE(key.file_mac_hex(dir, tag).has_value());
-    CHECK_FALSE(key.file_mac_hex(dir / "missing", tag).has_value());
+    // the message names the errno of the failed open(2) itself
+    const auto missing = key.file_mac_hex(dir / "missing", tag);
+    REQUIRE_FALSE(missing.has_value());
+    CHECK(missing.error().contains(
+        std::error_code {ENOENT, std::generic_category()}.message()));
+    const auto looped = key.file_mac_hex(link, tag);
+    REQUIRE_FALSE(looped.has_value());
+    CHECK(looped.error().contains(
+        std::error_code {ELOOP, std::generic_category()}.message()));
   }
 }
 
@@ -521,10 +532,12 @@ TEST_CASE("cut seal file: file-sealed SDDP Parquet cut files")  // NOLINT
   SUBCASE("the writing run loads it; a keyless load still works")
   {
     const auto r = c.load(sealed, &key);
-    REQUIRE_MESSAGE(r.has_value(), r.error().message);
+    REQUIRE_MESSAGE(r.has_value(),
+                    (r ? std::string {} : std::string {r.error().message}));
     CHECK(r->count > 0);
     const auto r2 = c.load(sealed, nullptr);
-    CHECK_MESSAGE(r2.has_value(), r2.error().message);
+    CHECK_MESSAGE(r2.has_value(),
+                  (r2 ? std::string {} : std::string {r2.error().message}));
   }
   SUBCASE("a flipped byte anywhere is refused before parsing")
   {
@@ -634,7 +647,8 @@ TEST_CASE("cut seal file: flipped bytes under the rows digest")  // NOLINT
     fseal_flip(p, off);
   }
   const auto ok = c.load(p, &rows_key);
-  REQUIRE_MESSAGE(ok.has_value(), ok.error().message);
+  REQUIRE_MESSAGE(ok.has_value(),
+                  (ok ? std::string {} : std::string {ok.error().message}));
 
   const auto created_by = bytes.find("parquet-cpp-arrow");
   REQUIRE(created_by != std::string::npos);
@@ -708,10 +722,9 @@ TEST_CASE("cut seal file: options through JSON, merge and --set")  // NOLINT
   CHECK(unset.cascade_cut_seal_digest.value_or("") == "rows");
   CHECK(unset.cut_page_checksum == false);
 
-  auto planning = daw::json::from_json<Planning>(
+  auto planning = gtopt::test_json::planning_from_json_strict(
       std::string_view {R"({"options": {"integrity_options":
-          {"cascade_cut_seal_digest": "file"}}})"},
-      StrictParsePolicy);
+          {"cascade_cut_seal_digest": "file"}}})"});
   auto& io = planning.options.integrity_options;
   CHECK(io.cascade_cut_seal_digest.value_or("") == "file");
   REQUIRE(apply_set_options(planning,
@@ -773,7 +786,9 @@ TEST_CASE("cut seal file: cascade hand-off under each digest kind")  // NOLINT
     const gtopt::test::LogCapture logs {100'000};
     CascadePlanningMethod solver(std::move(base), std::move(cascade));
     const auto result = solver.solve(planning_lp, SolverOptions {});
-    REQUIRE_MESSAGE(result.has_value(), result.error().message);
+    REQUIRE_MESSAGE(
+        result.has_value(),
+        (result ? std::string {} : std::string {result.error().message}));
     CHECK(logs.contains("serialized"));
     CHECK(logs.contains("transferred"));
     CHECK_FALSE(logs.contains("cut seal"));

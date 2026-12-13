@@ -106,6 +106,14 @@ inline constexpr std::string_view loss_lambda_adj_constraint_name =
 /// Kirchhoff Voltage Law cycle constraint (Σ X·P = 0 around a loop).
 inline constexpr std::string_view kirchhoff_cycle_constraint_name = "cycle";
 
+/// Zero-impedance tie cycle split row (`model_options.tie_cycle_mode =
+/// split`): `Σ ε·f/w = 0` around a loop of ties.
+inline constexpr std::string_view kirchhoff_tie_split_constraint_name =
+    "tie_split";
+/// Same row on the LinDistFlow reactive flows of the ties.
+inline constexpr std::string_view kirchhoff_tie_split_q_constraint_name =
+    "tie_split_q";
+
 /// Storage / reservoir end-of-horizon closure constraint.
 /// Renamed from the legacy `"eclose"` for clarity.
 inline constexpr std::string_view storage_close_constraint_name =

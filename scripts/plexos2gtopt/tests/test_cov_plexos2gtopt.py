@@ -285,7 +285,9 @@ def test_convert_auto_discovered_res_zip(
     res = tmp_path / "RES.zip"
     monkeypatch.setattr(pbl, "auto_discover_res_zip", lambda _p: res)
     monkeypatch.setattr(
-        pbl, "extract_accdb_from_res_zip", lambda _p: tmp_path / "a.accdb"
+        pbl,
+        "extract_accdb_from_res_zip",
+        lambda _p, **_kw: tmp_path / "a.accdb",
     )
     monkeypatch.setattr(pbl, "load_block_layout_from_accdb", lambda _p: ((1,), (2,)))
     rc, planning, _ = _convert(tmp_path, horizon_mode="plexos")
@@ -300,7 +302,7 @@ def test_convert_res_zip_without_accdb_infers_days(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(pbl, "auto_discover_res_zip", lambda _p: tmp_path / "R.zip")
-    monkeypatch.setattr(pbl, "extract_accdb_from_res_zip", lambda _p: None)
+    monkeypatch.setattr(pbl, "extract_accdb_from_res_zip", lambda _p, **_kw: None)
     monkeypatch.setattr(pbl, "infer_horizon_days_from_input", lambda _p: 2)
     with caplog.at_level(logging.WARNING):
         rc, planning, _ = _convert(tmp_path, horizon_mode="plexos", horizon_days=None)

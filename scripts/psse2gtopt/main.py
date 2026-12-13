@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from gtopt_config import add_color_argument
+from gtopt_shared.dyn_schema import UNMODELED_POLICIES
 from gtopt_shared.operator import add_operator_argument, select_operator
 from gtopt_shared.sanity_report import add_sanity_report_argument
 from gtopt_shared.source_versions import add_source_version_argument
@@ -176,6 +177,62 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="run sanity checks and exit (0 = ok)",
     )
+    stab = parser.add_argument_group(
+        "gtopt-stability outputs",
+        "AC network case <name>.net.json and dynamic side-car <name>.dyn.json; "
+        "every data repair is reported (<name>.stab_repairs.csv, side-car "
+        "network_repair_array)",
+    )
+    stab.add_argument(
+        "--declare-impedance-units",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="write model_options.line_impedance_units = pu (the lines' "
+        "impedance convention, read by gtopt's coherence checks).  Default "
+        "off until the gtopt parser accepts the key",
+    )
+    stab.add_argument(
+        "--stab",
+        action="store_true",
+        help="write the gtopt-stability network case <name>.net.json",
+    )
+    stab.add_argument(
+        "--dyr",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="PSS/E .dyr dynamic data: write the side-car <name>.dyn.json "
+        "(implies --stab); models outside the schema are listed in its "
+        "unmapped_array",
+    )
+    stab.add_argument(
+        "--unmodeled-generator",
+        choices=UNMODELED_POLICIES,
+        default="constant_power",
+        help="side-car options.unmodeled_generator (default constant_power)",
+    )
+    stab.add_argument(
+        "--stab-island",
+        choices=("main", "all"),
+        default="main",
+        help="keep the energised island with the most buses (main, default) "
+        "or every bus (all)",
+    )
+    stab.add_argument(
+        "--stab-z-min",
+        type=float,
+        default=1e-4,
+        metavar="PU",
+        help="branches with |z| below PU get x = PU (default 1e-4, PSS/E "
+        "THRSHZ; 0 disables)",
+    )
+    stab.add_argument(
+        "--stab-z-min-tap",
+        type=float,
+        default=1e-3,
+        metavar="PU",
+        help="as --stab-z-min for branches with a ratio or shift (default 1e-3)",
+    )
     add_color_argument(parser)
     parser.add_argument(
         "-V",
@@ -232,6 +289,13 @@ def main(argv: list[str] | None = None) -> None:
         "line_limits": args.line_limits,
         "sanity_report": args.sanity_report,
         "source_version": args.source_version,
+        "stab": args.stab,
+        "declare_impedance_units": args.declare_impedance_units,
+        "dyr": args.dyr,
+        "unmodeled_generator": args.unmodeled_generator,
+        "stab_island": args.stab_island,
+        "stab_z_min": args.stab_z_min,
+        "stab_z_min_tap": args.stab_z_min_tap,
     }
 
     if args.show_info:

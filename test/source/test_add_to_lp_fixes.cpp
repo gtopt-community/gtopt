@@ -16,7 +16,6 @@
 #include <string_view>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/battery_lp.hpp>
 #include <gtopt/carrier_converter_lp.hpp>
@@ -25,8 +24,6 @@
 #include <gtopt/hydrogen_demand_lp.hpp>
 #include <gtopt/hydrogen_node_lp.hpp>
 #include <gtopt/hydrogen_storage_lp.hpp>
-#include <gtopt/json/json_planning.hpp>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
@@ -37,6 +34,8 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 #include <gtopt/waterway_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -94,7 +93,7 @@ double a2lp_solve_json(std::string_view json,
                        int nstages = 2,
                        const PlanningOptions& popts = a2lp_options())
 {
-  auto sys = daw::json::from_json<System>(json);
+  auto sys = gtopt::test_json::system_from_json(json);
   // SystemLP rejects a raw simple_commitment_array: fold it onto
   // Commitment as PlanningLP does.
   sys.fold_legacy_simple_commitments();
@@ -217,7 +216,7 @@ TEST_CASE("P0-2 inactive battery creates no flow columns")  // NOLINT
      "eini":0,"capacity":100,"pmax_charge":50,"pmax_discharge":50,
      "use_state_variable":false,"daily_cycle":false,
      "active":[1,0]}]})";
-  const auto sys = daw::json::from_json<System>(json);
+  const auto sys = gtopt::test_json::system_from_json(json);
   const auto simulation = a2lp_stages(2);
   const PlanningOptionsLP options(a2lp_options());
   SimulationLP simulation_lp(simulation, options);
@@ -353,7 +352,7 @@ constexpr std::string_view kvl_square_json = R"json(
 
 double kvl_square_obj(std::string_view mode)
 {
-  auto planning = daw::json::from_json<Planning>(kvl_square_json);
+  auto planning = gtopt::test_json::planning_from_json(kvl_square_json);
   planning.options.model_options.kirchhoff_mode = OptName {std::string {mode}};
   PlanningLP planning_lp(std::move(planning));
   const auto result = planning_lp.resolve();
@@ -428,7 +427,7 @@ constexpr std::string_view optc_battery_json = R"json(
 
 double optc_battery_obj(bool option_c)
 {
-  auto planning = daw::json::from_json<Planning>(optc_battery_json);
+  auto planning = gtopt::test_json::planning_from_json(optc_battery_json);
   planning.options.model_options.demand_fail_rhs_shift = option_c;
   PlanningLP planning_lp(std::move(planning));
   const auto result = planning_lp.resolve();
@@ -463,7 +462,7 @@ TEST_CASE(
   // u is free and the line closes: objective 1000.  Before the fix any
   // value other than "unset" pinned u (−1 < 0.5 → open), shedding the
   // load at 1000 $/MWh: 100000.  The relaxed status keeps this an LP.
-  auto planning = daw::json::from_json<Planning>(R"json(
+  auto planning = gtopt::test_json::planning_from_json(R"json(
 {
   "options": {
     "annual_discount_rate": 0.0,
@@ -573,7 +572,7 @@ TEST_CASE(
                      {"uid":2,"name":"j2","drain":true}],
    "waterway_array":[{"uid":1,"name":"w1","junction_a":"j1",
      "junction_b":"j2","fmin":0,"fmax":[[10],[0]]}]})";
-  const auto sys = daw::json::from_json<System>(json);
+  const auto sys = gtopt::test_json::system_from_json(json);
   for (const bool reduce : {false, true}) {
     CAPTURE(reduce);
     auto popts = a2lp_options();
@@ -610,7 +609,7 @@ TEST_CASE("§9 Demand with negative lmax is a zero-load block")  // NOLINT
    "generator_array":[{"uid":1,"name":"g1","bus":"b1","pmax":100,
      "capacity":100,"gcost":10}],
    "demand_array":[{"uid":1,"name":"d1","bus":"b1","lmax":[[50],[-5]]}]})";
-  const auto sys = daw::json::from_json<System>(json);
+  const auto sys = gtopt::test_json::system_from_json(json);
   for (const bool reduce : {false, true}) {
     CAPTURE(reduce);
     auto popts = a2lp_options();
@@ -637,7 +636,7 @@ TEST_CASE("§9 Demand with negative lmax is a zero-load block")  // NOLINT
   }
 }
 
-// ─── P0-14: open line pack over several stages is rejected ─────────────────
+// ─── P0-14: open line pack over several stages / phases ────────────────────
 
 namespace
 {
@@ -674,20 +673,21 @@ Planning linepack_planning(int nstages, bool cyclic)
 
 }  // namespace
 
-TEST_CASE("P0-14 non-cyclic line pack needs a single stage")  // NOLINT
+TEST_CASE("P0-14 open line pack is accepted over stages and phases")
+// NOLINT
 {
-  // The line pack is not a state variable: every stage restarts from
-  // `linepack_ini`.  With `linepack_cyclic = false` each stage could draw
-  // the pack down to its pressure floor and start full again in the next
-  // one — gas created at every stage boundary.  Rejected up front.
+  // The line pack is a StorageLP stock carried across stages and phases
+  // (SDDP state), so an open pack (`linepack_cyclic = false`) no longer
+  // refills at a stage or phase boundary: no validation error.
   auto open_multi = linepack_planning(2, /*cyclic=*/false);
-  auto open_single = linepack_planning(1, /*cyclic=*/false);
-  auto cyclic_multi = linepack_planning(2, /*cyclic=*/true);
-  CHECK(a2lp_has_error(validate_planning(open_multi), "linepack_cyclic"));
+  auto open_phases = linepack_planning(2, /*cyclic=*/false);
+  open_phases.simulation.phase_array = {
+      {.uid = Uid {1}, .first_stage = 0, .count_stage = 1},
+      {.uid = Uid {2}, .first_stage = 1, .count_stage = 1},
+  };
+  CHECK_FALSE(a2lp_has_error(validate_planning(open_multi), "linepack_cyclic"));
   CHECK_FALSE(
-      a2lp_has_error(validate_planning(open_single), "linepack_cyclic"));
-  CHECK_FALSE(
-      a2lp_has_error(validate_planning(cyclic_multi), "linepack_cyclic"));
+      a2lp_has_error(validate_planning(open_phases), "linepack_cyclic"));
 }
 
 // ─── P0-8: storage commissioned after the first stage ──────────────────────

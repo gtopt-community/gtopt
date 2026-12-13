@@ -20,6 +20,7 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <limits>
 #include <map>
 #include <ranges>
 #include <set>
@@ -30,6 +31,8 @@
 
 #include <gtopt/as_label.hpp>
 #include <gtopt/cut_audit_lp.hpp>
+#include <gtopt/cut_dominance_filter.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/memory_compress.hpp>
@@ -43,12 +46,6 @@
 #include <gtopt/solver_status.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -88,6 +85,29 @@ void SDDPMethod::store_cut(SceneIndex scene_index,
                          uid_of(src_phase_index));
 }
 
+bool SDDPMethod::is_duplicate_optimality_cut(SceneIndex scene_index,
+                                             PhaseIndex dest_phase_index,
+                                             const SparseRow& cut) const
+{
+  // The shared / averaged cuts of an iteration are built from the cuts
+  // each scene stored in it (`share_cuts_for_phase`): a skipped cut
+  // would be missing there.  Dedup only without cross-scene sharing.
+  // `stateless` (default): only the constant cuts of a problem without
+  // state variables, rebuilt identically every iteration.
+  if (m_options_.cut_dedup == CutDedupMode::off
+      || (m_options_.cut_dedup == CutDedupMode::stateless && !m_no_state_links_)
+      || (planning_lp().simulation().scene_count() > 1
+          && m_options_.cut_sharing != CutSharingMode::none))
+  {
+    return false;
+  }
+  const auto phase_uid = uid_of(dest_phase_index);
+  return std::ranges::any_of(
+      m_cut_store_.at(scene_index),
+      [&](const StoredCut& sc)
+      { return same_stored_cut(cut, CutType::Optimality, phase_uid, sc); });
+}
+
 // ── Helper: resolve an LP via the work pool (avoids naked direct calls) ─────
 
 void SDDPMethod::share_cuts_for_phase(
@@ -99,7 +119,8 @@ void SDDPMethod::share_cuts_for_phase(
                               scene_cuts,
                               m_options_.cut_sharing,
                               planning_lp(),
-                              iteration_index);
+                              iteration_index,
+                              m_options_.scene_share_groups);
 }
 
 // ── Cut pruning ─────────────────────────────────────────────────────────────
@@ -115,6 +136,243 @@ void SDDPMethod::prune_inactive_cuts()
 void SDDPMethod::cap_stored_cuts()
 {
   m_cut_store_.cap_stored_cuts(m_options_, planning_lp());
+}
+
+// ── Dominated-cut filter ("fase A", exact) ───────────────────
+void SDDPMethod::sweep_dominance_filter(IterationIndex current_iteration)
+{
+  const auto min_cell_cuts = std::max(0, m_options_.cut_filter_min_cell_cuts);
+  const auto keep_recent = std::max(0, m_options_.cut_filter_keep_recent_iters);
+  const double tol = m_options_.cut_filter_tol;
+
+  const auto phase_map = build_phase_uid_map(planning_lp());
+
+  // ── Enumerate the cells holding stored optimality cuts ──
+  // A cut lives on the LP cell of its OWNING scene and its phase_uid
+  // (same convention as `SDDPCutManager::forget_cuts`).  Feasibility
+  // cuts are never candidates (fase 2 of the issue); boundary cuts are
+  // model data and do not live in the store at all.
+  using ScenePhaseKey = std::pair<SceneIndex, PhaseIndex>;
+  std::map<ScenePhaseKey, std::vector<const StoredCut*>> cell_cuts;
+  for (auto&& [si, sc] : enumerate<SceneIndex>(m_cut_store_.scene_cuts())) {
+    for (const auto& cut : sc) {
+      if (cut.type != CutType::Optimality) {
+        continue;
+      }
+      const auto pit = phase_map.find(cut.phase_uid);
+      if (pit == phase_map.end()) {
+        continue;
+      }
+      cell_cuts[{si, pit->second}].push_back(&cut);
+    }
+  }
+
+  std::vector<ScenePhaseKey> eligible;
+  eligible.reserve(cell_cuts.size());
+  for (const auto& [key, cuts] : cell_cuts) {
+    if (static_cast<int>(std::ssize(cuts)) > min_cell_cuts) {
+      eligible.push_back(key);
+    }
+  }
+  if (eligible.empty()) {
+    return;
+  }
+
+  // Round-robin: each trigger sweeps exactly one over-threshold cell.
+  const auto cell_key = eligible[m_cut_filter_cursor_ % eligible.size()];
+  ++m_cut_filter_cursor_;
+  const auto scene_index = cell_key.first;
+  const auto phase_index = cell_key.second;
+  const auto& cell = cell_cuts.at(cell_key);
+
+  // ── Candidates: old-enough cuts with a unit-α normalisation ──
+  // The recent window both protects the still-tightening tail and
+  // guarantees a cut is never filtered in the iteration that created
+  // it.  Cuts inherited from a hot start may carry iteration indices
+  // ABOVE the current one; they stay outside the window (never
+  // deletable) — the conservative choice for fase A.
+  const auto current = static_cast<Index>(current_iteration);
+  struct Candidate
+  {
+    const StoredCut* cut {};
+    std::vector<std::pair<ColIndex, double>> slopes_sink {};
+    DominanceCutView view {};
+  };
+  std::vector<Candidate> candidates;
+  candidates.reserve(cell.size());
+  for (const StoredCut* cut : cell) {
+    if (static_cast<Index>(cut->iteration_index) + keep_recent > current) {
+      continue;
+    }
+    Candidate c {.cut = cut};
+    if (auto view = make_dominance_cut_view(*cut, c.slopes_sink)) {
+      c.view = *view;
+      candidates.push_back(std::move(c));
+    }
+  }
+  const auto n_candidates = std::ssize(candidates);
+  if (n_candidates < 2) {
+    return;
+  }
+
+  // ── Frozen state box of the cell (outgoing StateVarLink bounds) ──
+  // Same box the strengthened-cut validity argument and
+  // `cut_coeff_filter` already rely on; the install-time invariant
+  // (`check_cut_drop_box`) guarantees no column bound ever widens past
+  // it.  A cut slope on a column without a link has no box: the §3.1
+  // test then reports the pair as not comparable and both cuts stay.
+  const auto& links =
+      m_scene_phase_states_[scene_index][phase_index].outgoing_links;
+  std::vector<std::pair<ColIndex, std::pair<double, double>>> boxes;
+  boxes.reserve(links.size());
+  bool non_negative_domain = true;
+  for (const auto& link : links) {
+    boxes.emplace_back(link.source_col,
+                       std::pair {link.source_low, link.source_upp});
+    if (link.source_low < 0.0) {
+      non_negative_domain = false;
+    }
+  }
+  std::ranges::sort(boxes, {}, &decltype(boxes)::value_type::first);
+  const auto bounds = [&boxes](ColIndex col) -> std::pair<double, double>
+  {
+    const auto it = std::ranges::lower_bound(
+        boxes, col, {}, &decltype(boxes)::value_type::first);
+    if (it == boxes.end() || it->first != col) {
+      return {std::numeric_limits<double>::infinity(),
+              std::numeric_limits<double>::infinity()};
+    }
+    return it->second;
+  };
+
+  // ── §3.2 exact-parallel pass (slope-hash buckets) ──
+  // Same-slope cuts dominate by intercept alone, on the whole space —
+  // box-free.  Hash collisions are re-verified with the exact test
+  // before any deletion.
+  std::vector<bool> dominated(static_cast<std::size_t>(n_candidates), false);
+  {
+    std::unordered_map<uint64_t, std::vector<std::size_t>> buckets;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      buckets[slope_pattern_hash(candidates[i].view.slopes)].push_back(i);
+    }
+    for (auto& entry : buckets) {
+      auto& bucket = entry.second;
+      if (bucket.size() < 2) {
+        continue;
+      }
+      // Sort so family grouping and the dominator tie-break below do
+      // not depend on the hash table's iteration order.
+      std::ranges::sort(bucket);
+      std::vector<std::vector<std::size_t>> families;
+      for (const std::size_t i : bucket) {
+        bool placed = false;
+        for (auto& family : families) {
+          if (exactly_parallel(candidates[family.front()].view,
+                               candidates[i].view))
+          {
+            family.push_back(i);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          families.push_back({i});
+        }
+      }
+      for (const auto& family : families) {
+        if (family.size() < 2) {
+          continue;
+        }
+        // The max-rhs member (first on tie — deterministic) dominates
+        // every other member of the family.
+        const auto dom_it = std::ranges::max_element(
+            family,
+            [&](std::size_t a, std::size_t b)
+            { return candidates[a].view.rhs < candidates[b].view.rhs; });
+        for (const std::size_t i : family) {
+          if (i != *dom_it
+              && candidates[*dom_it].view.rhs >= candidates[i].view.rhs - tol)
+          {
+            dominated[i] = true;
+          }
+        }
+      }
+    }
+  }
+
+  // ── §3.3 / §3.1 pass on the survivors ──
+  // Greedy in decreasing rhs: a survivor not dominated by any kept cut
+  // becomes a keeper.  A keeper later dominated by some other cut would
+  // only cost pruning ratio, never exactness — deletion is per-pair.
+  std::vector<std::size_t> survivors;
+  survivors.reserve(candidates.size());
+  for (std::size_t i = 0; i < candidates.size(); ++i) {
+    if (!dominated[i]) {
+      survivors.push_back(i);
+    }
+  }
+  std::ranges::sort(
+      survivors,
+      [&](std::size_t a, std::size_t b)
+      { return candidates[a].view.rhs > candidates[b].view.rhs; });
+  std::vector<std::size_t> keepers;
+  for (const std::size_t i : survivors) {
+    const auto& cand = candidates[i].view;
+    bool is_dominated = false;
+    for (const std::size_t kk : keepers) {
+      const auto& keeper = candidates[kk].view;
+      if (non_negative_domain && ortant_dominates(keeper, cand, tol)) {
+        is_dominated = true;
+        break;
+      }
+      const auto margin = box_dominance_margin(keeper, cand, bounds);
+      if (margin.has_value() && *margin >= -tol) {
+        is_dominated = true;
+        break;
+      }
+    }
+    if (is_dominated) {
+      dominated[i] = true;
+    } else {
+      keepers.push_back(i);
+    }
+  }
+
+  const auto n_dominated = std::ranges::count(dominated, true);
+  const auto& sim = planning_lp().simulation();
+  if (n_dominated == 0) {
+    SPDLOG_INFO(
+        "SDDP cut filter [i{}]: cell (scene {}, phase {}) swept: {} "
+        "candidates, 0 dominated — all kept",
+        gtopt::uid_of(current_iteration),
+        sim.uid_of(scene_index),
+        sim.uid_of(phase_index),
+        n_candidates);
+    return;
+  }
+
+  // ── Delete ONLY through the proven forget_cuts path ──
+  // (LP row deletion + store erase + `record_cut_deletion`, consistent
+  // with low-memory replay — the same vía as inherited-cut forgetting.)
+  std::set<CutKey> keys;
+  for (std::size_t i = 0; i < candidates.size(); ++i) {
+    if (dominated[i]) {
+      keys.insert(candidates[i].cut->key());
+    }
+  }
+  const auto n_removed = m_cut_store_.forget_cuts(keys, planning_lp());
+
+  SPDLOG_INFO(
+      "SDDP cut filter [i{}]: cell (scene {}, phase {}) swept: {} "
+      "candidates, {} dominated (rho={:.3f}), {} kept — exact, LB "
+      "unchanged (dLB=0)",
+      gtopt::uid_of(current_iteration),
+      sim.uid_of(scene_index),
+      sim.uid_of(phase_index),
+      n_candidates,
+      n_removed,
+      static_cast<double>(n_removed) / static_cast<double>(n_candidates),
+      n_candidates - n_removed);
 }
 
 std::vector<StoredCut> SDDPMethod::build_combined_cuts() const
@@ -136,7 +394,9 @@ auto SDDPMethod::save_cuts(const std::string& filepath) const
   // (`integrity_options.cut_parquet_manifest`, unset = cut_text_output):
   // the same format-independent payload hash as the text twin.
   const auto& integrity = planning_lp().planning().options.integrity_options;
+  // The final combined cut file is a critical output.
   CutParquetWriteOptions extras;
+  extras.file_class = fio::FileClass::critical;
   if (integrity.cut_parquet_manifest.value_or(
           integrity.cut_text_output.value_or(false)))
   {
@@ -276,11 +536,25 @@ auto SDDPMethod::load_scene_cuts_from_directory(const std::string& directory)
   {
     return std::unexpected(std::move(*err));
   }
-  return gtopt::load_scene_cuts_from_directory_parquet(planning_lp(),
-                                                       directory,
-                                                       m_options_.scale_alpha,
-                                                       m_label_maker_,
-                                                       &m_scene_phase_states_);
+  //: record the loaded cuts in the store so a `replace`
+  // save and the cascade transition keep them.  Not under `append`: the
+  // combined file already holds them and the append sibling would repeat
+  // them.
+  const bool persist = m_options_.hot_start_cuts_persist
+      && m_options_.cut_recovery_mode != HotStartMode::append;
+  // Sized lazily, as in `load_cuts` (direct callers on a fresh method).
+  if (const auto num_scenes = planning_lp().simulation().scene_count();
+      persist && std::ssize(m_cut_store_.scene_cuts()) < num_scenes)
+  {
+    m_cut_store_.resize_scenes(num_scenes);
+  }
+  return gtopt::load_scene_cuts_from_directory_parquet(
+      planning_lp(),
+      directory,
+      m_options_.scale_alpha,
+      m_label_maker_,
+      &m_scene_phase_states_,
+      persist ? &m_cut_store_ : nullptr);
 }
 
 auto SDDPMethod::load_boundary_cuts(const std::string& filepath)

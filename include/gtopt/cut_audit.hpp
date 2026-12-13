@@ -50,6 +50,7 @@
 
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/minisign.hpp>
+#include <gtopt/trusted_key_file.hpp>
 
 namespace arrow
 {
@@ -70,12 +71,19 @@ inline constexpr std::string_view default_state_attribute = "efin";
 
 // ─── Payload ──────────────────────────────────────────────────────────────
 
-/// One cut row: `α ≥ rhs + Σ coeffs[i]·state[i]` (physical units).
+/// Value of `CutRow::type` for a feasibility row (`CutType::Feasibility`).
+inline constexpr int cut_row_feasibility = 1;
+
+/// One cut row: `α ≥ rhs + Σ coeffs[i]·state[i]` (physical units).  A
+/// feasibility row (`type = 1`) has no α: `0 ≥ rhs + Σ coeffs[i]·state[i]`,
+/// i.e. the same row with the α term dropped.
 struct CutRow
 {
   std::optional<int> phase {};
   std::optional<int> iteration {};
   std::optional<int> scene {};
+  /// `CutType` value (0 optimality, 1 feasibility); unset = optimality.
+  std::optional<int> type {};
   double rhs {};
   std::vector<double> coeffs {};  ///< one per `CutTable::states`
 };
@@ -86,13 +94,22 @@ struct CutTable
   bool has_phase {false};
   bool has_iteration {false};
   bool has_scene {true};
+  /// The file carries a `type` column (optimality / feasibility rows).
+  bool has_type {false};
   std::vector<std::string> states {};  ///< state column headers, file order
   std::vector<CutRow> rows {};
 };
 
+/// One `type` cell of a cut file: empty → unset (optimality),
+/// `optimality` / `0` → 0, `feasibility` / `1` → 1; anything else is an
+/// error.
+[[nodiscard]] std::expected<std::optional<int>, std::string> parse_cut_row_type(
+    std::string_view text);
+
 /// Parse a cut CSV (structure read by `arrow::csv`, cells trimmed).  The
-/// leading header columns among `phase`, `iteration`, `scene`, `rhs` are
-/// metadata (`rhs` mandatory); every following column is a state.  Empty
+/// leading header columns among `phase`, `iteration`, `scene`, `type`,
+/// `rhs` are metadata (`rhs` mandatory; `type` = `optimality` / `0` or
+/// `feasibility` / `1`); every following column is a state.  Empty
 /// cells read as 0.  Every row must have the header's field count.
 /// Non-finite numbers are an error.
 [[nodiscard]] std::expected<CutTable, std::string> parse_cut_csv(
@@ -170,8 +187,12 @@ struct CutFileContents
 /// logical table of an internal SDDP file is derived through its manifest
 /// state table (`internal_rows_to_table`), so such a file without a
 /// manifest is an error.
+///
+/// @p keep_feasibility: also keep the feasibility rows of an internal SDDP
+/// file (no α; `type = 1`, `has_type`), for the boundary-cut loader under
+/// `FutureCost.load_feasibility_cuts`.  Default false: skipped, as before.
 [[nodiscard]] std::expected<CutFileContents, std::string> read_cut_file(
-    const std::filesystem::path& path);
+    const std::filesystem::path& path, bool keep_feasibility = false);
 
 /// @p t as an Arrow table, the certified-Parquet column layout:
 /// `[phase,][iteration,][scene,]` int32 (null when unset), `rhs` and one
@@ -287,10 +308,16 @@ struct CutStateInfo
 /// `rhs / a`, `coef[header] += -val / a`; other rows are skipped (counted
 /// in @p skipped).  Same arithmetic as `stored_cuts_to_table`, so the
 /// canonical hash equals the text twin's.
+///
+/// @p keep_feasibility: also keep every feasibility row (no α) whose
+/// coefficients all resolve, as `rhs`, `coef[header] += -val` with
+/// `type = 1` (the optimality arithmetic at a = 1); the table then
+/// `has_type`.
 [[nodiscard]] CutTable internal_rows_to_table(
     std::span<const InternalCutRow> rows,
     std::span<const CutStateInfo> states,
-    std::size_t& skipped);
+    std::size_t& skipped,
+    bool keep_feasibility = false);
 
 // ─── Manifest ─────────────────────────────────────────────────────────────
 
@@ -412,11 +439,7 @@ enum class CutVerifyMode : std::uint8_t
     std::string_view s);
 [[nodiscard]] std::string_view cut_verify_mode_name(CutVerifyMode m);
 
-/// Load every minisign public key (`*.pub`) of a trust directory.  Each
-/// file must be a regular file owned by the current user or root and not
-/// group/world-writable (`read_protected_key_file`).
-[[nodiscard]] std::expected<std::vector<MinisignPublicKey>, std::string>
-load_trusted_cut_keys(const std::filesystem::path& trust_dir);
+/// `load_trusted_cut_keys`: trusted_key_file.hpp.
 
 /// Outcome of one verification.
 struct CutVerifyReport
@@ -460,9 +483,21 @@ struct SpliceTarget
 {
   double horizon_hours {0.0};
   /// The target's phases (uid, start / end hours); used by the hot-start
-  /// splice (per-phase present-value shift).
+  /// splice (per-phase present-value shift).  `discount_factor_end` is the
+  /// factor the target LP applies to the cost after the phase end: the
+  /// annual factor at the end times the stage `discount_factor` override
+  /// (`phase_discount_override`), as in the run manifest.
   std::vector<CutPhaseInfo> phases {};
   double annual_discount_rate {0.0};
+  /// Stage `discount_factor` override the cost after each phase carries
+  /// (phase uid → override of the first stage after the phase, or of the
+  /// phase's last stage at the horizon end; 1 = none).
+  std::map<int, double> phase_discount_override {};
+  /// The override at the horizon end (the last stage's `discount_factor`):
+  /// what the boundary future cost carries in the target LP.
+  double boundary_discount_override {1.0};
+  /// Some target stage sets its own `discount_factor`.
+  bool stage_discount_overrides {false};
   std::vector<CutSceneInfo> scenes {};
   /// (class, name, uid) of every state-capable element of the target, in
   /// lookup priority order (VolumeRight, Reservoir, Battery, Junction).
@@ -487,7 +522,18 @@ struct SpliceOverrides
   std::optional<double> pv_offset_hours {};  ///< target t=0 at source t=off
   std::string target_currency {};  ///< empty = keep the source currency
   bool fail_on_missing_state {false};
+  /// Target present-value factor of the automatic shift: `true` (default,
+  /// `cut_target_discount = stage`) = the factor the target LP applies,
+  /// i.e. the annual factor times the target's stage `discount_factor`
+  /// override at the cut time; `false` (`annual`, the behaviour before
+  ///) = the annual factor only, ignoring the overrides.
+  bool target_stage_discount {true};
 };
+
+/// `cut_target_discount` / `hot_start_cut_target_discount`: `stage`
+/// (default) → true, `annual` → false, anything else → nullopt.
+[[nodiscard]] std::optional<bool> parse_target_discount_mode(
+    std::string_view s);
 
 enum class SpliceMode : std::uint8_t
 {

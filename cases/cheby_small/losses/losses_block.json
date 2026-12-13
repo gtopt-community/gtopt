@@ -7,7 +7,8 @@
    "use_single_bus": false,
    "use_kirchhoff": true,
    "demand_fail_cost": 500,
-   "scale_objective": 1
+   "scale_objective": 1,
+   "spill_om_cost": 0.1
   }
  },
  "simulation": {

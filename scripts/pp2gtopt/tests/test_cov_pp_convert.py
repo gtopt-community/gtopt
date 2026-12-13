@@ -122,7 +122,7 @@ def test_transformer_variants() -> None:
     net = _trafo_net(0.0)
     hv, lv = 0, 1
     net.trafo.loc[0, "in_service"] = False
-    net.trafo.loc[1, "max_loading_percent"] = 1e9  # -> unlimited
+    net.trafo.loc[1, "sn_mva"] = 99999.0  # from_ppc's unrated marker
     net.trafo.loc[1, "tap_pos"] = "bad"  # unparsable tap data
     pp.create_transformer_from_parameters(
         net, hv, lv, 100, 230, 110, vkr_percent=0.0, vk_percent=0.0,
@@ -130,7 +130,8 @@ def test_transformer_variants() -> None:
     )  # fmt: skip
     trafos = cv._build_transformers(net, 100.0)
     assert len(trafos) == 1
-    assert trafos[0]["tmax_ab"] == cv._TMAX_UNLIMITED
+    assert "tmax_ab" not in trafos[0]  # unrated: no tmax (#970)
+    assert "tmax_ba" not in trafos[0]
     assert "tap_ratio" not in trafos[0]
 
 
@@ -201,6 +202,20 @@ def test_timeseries_zeroes_pmin_of_profiled_generator(tmp_path: Path, caplog) ->
 
 
 def test_sddp_options_warns_when_iterating_without_state(caplog) -> None:
-    opts = cv._sddp_options(False, 5, 0.01)
+    opts = cv._sddp_options(0, 2, 5, 0.01)
     assert opts["max_iterations"] == 5
     assert "will not improve" in caplog.text
+    assert "2 daily-cycle battery(ies)" in caplog.text
+
+
+def test_load_scaling_zero_nan_and_half() -> None:
+    """scaling 0 switches a load off; it used to read as 1 (#881)."""
+    net = pn.case9()
+    p0 = [float(v) for v in net.load["p_mw"]]
+    net.load.loc[0, "scaling"] = 0.0
+    net.load.loc[1, "scaling"] = math.nan
+    net.load.loc[2, "scaling"] = 0.5
+    lmax = [d["lmax"][0][0] for d in cv._build_demands(net)]
+    assert lmax == pytest.approx([p0[1], 0.5 * p0[2]])
+    assert cv._load_scaling({}) == 1.0
+    assert cv._load_scaling({"scaling": None}) == 1.0

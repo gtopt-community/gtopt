@@ -43,8 +43,12 @@ TEMPLATE_EXCLUDED_ARRAYS = frozenset(
     {
         # Nested variable_array / constraint_array blocks — JSON only.
         "user_model_array",
+        # CarrierProcess: nested inputs / outputs flow lists — JSON only.
+        "carrier_process_array",
         # Offer book: nested service / offer / ... tables — JSON only.
         "reserve_market_array",
+        # DataCenter: nested cohort_array / token_tranches — JSON only.
+        "datacenter_array",
     }
 )
 
@@ -356,6 +360,7 @@ _PARTITIONS = (
     ("SANITY_OPTION_KEYS", "SanityOptions", frozenset()),
     ("CASCADE_OPTION_KEYS", "CascadeOptions", frozenset()),
     ("RESOURCE_LIMIT_OPTION_KEYS", "ResourceLimits", frozenset()),
+    ("INPUT_OPTION_KEYS", "InputOptions", frozenset()),
     ("INTEGRITY_OPTION_KEYS", "IntegrityOptions", frozenset()),
     ("RESERVE_MARKET_OPTION_KEYS", "ReserveMarketOptions", frozenset()),
 )
@@ -422,6 +427,7 @@ _OPTION_SECTIONS = {
     "reserve_market_options": "reserve_market_",
     "cascade_options": "cascade_",
     "resource_limits": "resource_limits_",
+    "input_options": "input_options_",
 }
 
 #: Contract option fields with no options-sheet row on purpose.
@@ -489,6 +495,7 @@ def test_every_partition_key_routes_to_its_contract(
         "SANITY_OPTION_KEYS": "sanity_",
         "CASCADE_OPTION_KEYS": "cascade_",
         "RESOURCE_LIMIT_OPTION_KEYS": "resource_limits_",
+        "INPUT_OPTION_KEYS": "input_options_",
         "INTEGRITY_OPTION_KEYS": "integrity_",
         "RESERVE_MARKET_OPTION_KEYS": "reserve_market_",
     }.get(name, "")
@@ -610,6 +617,8 @@ def test_doc_json_examples_use_accepted_keys() -> None:
                 {"options", "simulation", "system"} & set(example)
             ):
                 continue
+            if "planning" in example and "system" not in example:
+                continue  # a side-car naming its planning (pf2gtopt .dyn.json)
             line = text[: block.start()].count("\n") + 1
             bad += [
                 f"{doc.relative_to(REPO_ROOT)}:{line}: {issue.message}"

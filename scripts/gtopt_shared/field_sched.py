@@ -9,7 +9,7 @@ as
 * an inline array -- per stage (``[1, 1, 0]``) or per stage x block
   (``[[100, 90], [100, 80]]``),
 * a string naming an input table ``<input_directory>/<Class>/<name>``
-  (``.parquet`` / ``.csv``, optionally ``.gz``).  ``"Other@name"``
+  (``.parquet`` / ``.csv``, optionally ``.gz`` / ``.zst``).  ``"Other@name"``
   redirects to ``<input_directory>/Other/name``, mirroring the C++
   ``build_table_path``.  Tables are in the long layout
   ``[scenario,] [stage,] [block,] uid, value`` (legacy wide ``uid:<N>``
@@ -24,17 +24,32 @@ checks) without running the solver.
 
 from __future__ import annotations
 
+import io
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
+from gtopt_shared.csv_dialect import (
+    CsvDialectError,
+    CsvSettings,
+    csv_settings_from_options,
+    read_csv_with_dialect,
+)
+
 logger = logging.getLogger(__name__)
 
 Reduce = Literal["min", "max"]
 
-_TABLE_EXTENSIONS_PARQUET = (".parquet", ".parquet.gz", ".csv", ".csv.gz")
-_TABLE_EXTENSIONS_CSV = (".csv", ".csv.gz", ".parquet", ".parquet.gz")
+# Same candidates and order as the C++ ``try_read_table``: each format's
+# plain file first, then its ``.gz`` and ``.zst`` variants (committed CSV
+# files >= 4 KiB are ``.csv.zst``, see gtopt_shared.committed_csv).
+_PARQUET_VARIANTS = (".parquet", ".parquet.gz", ".parquet.zst")
+_CSV_VARIANTS = (".csv", ".csv.gz", ".csv.zst")
+TABLE_EXTENSIONS_PARQUET = _PARQUET_VARIANTS + _CSV_VARIANTS
+TABLE_EXTENSIONS_CSV = _CSV_VARIANTS + _PARQUET_VARIANTS
+_TABLE_EXTENSIONS_PARQUET = TABLE_EXTENSIONS_PARQUET
+_TABLE_EXTENSIONS_CSV = TABLE_EXTENSIONS_CSV
 
 
 def build_table_path(input_dir: str | Path, class_name: str, field_name: str) -> str:
@@ -62,6 +77,33 @@ def find_table_file(base_path: str, preferred_format: str = "parquet") -> Path |
         if cand.exists():
             return cand
     return None
+
+
+def read_table_file(path: str | Path, csv_settings: CsvSettings | None = None) -> Any:
+    """Read an input table found by :func:`find_table_file` as a DataFrame.
+
+    CSV in any variant (compressed variants through the size-capped reader),
+    checked against ``csv_settings`` (default auto: ``,`` silently, ``;``
+    as the semicolon/decimal-comma dialect with a warning; what cannot be
+    read unambiguously raises
+    :class:`~gtopt_shared.csv_dialect.CsvDialectError`; see
+    :func:`~gtopt_shared.csv_dialect.csv_settings_from_options`);
+    Parquet plain, or ``.parquet.gz`` / ``.parquet.zst`` decompressed in
+    memory first (Parquet needs random access).  Compressed files are
+    capped at the decompressed-size limit (:mod:`gtopt_shared.input_limits`).
+    """
+    import pandas as pd  # pylint: disable=import-outside-toplevel
+
+    p = Path(path)
+    if ".parquet" not in p.name:
+        return read_csv_with_dialect(p, csv_settings)
+    if p.name.endswith(".parquet"):
+        return pd.read_parquet(p)
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_shared.compressed_open import open_binary
+
+    with open_binary(p) as fh:
+        return pd.read_parquet(io.BytesIO(fh.read()))
 
 
 def planning_input_root(planning: Mapping[str, Any], case_dir: str | Path) -> Path:
@@ -97,13 +139,8 @@ class _UidTable:
     per_uid: dict[int, tuple[float, float]] = field(default_factory=dict)
 
 
-def _load_uid_table(path: Path) -> _UidTable:
-    import pandas as pd  # pylint: disable=import-outside-toplevel
-
-    if ".parquet" in path.name:
-        df = pd.read_parquet(path)
-    else:
-        df = pd.read_csv(path)
+def _load_uid_table(path: Path, csv_settings: CsvSettings | None = None) -> _UidTable:
+    df = read_table_file(path, csv_settings)
 
     if "uid" not in df.columns or "value" not in df.columns:
         # Legacy wide layout: ``[index cols...], uid:<N>, ...``.
@@ -167,6 +204,9 @@ class StageSchedResolver:
         Stage UIDs in simulation order; the returned lists follow it.
     input_format
         ``"parquet"`` (default) or ``"csv"`` -- the extension tried first.
+    csv_settings
+        Dialect of CSV tables (default auto delimiter / decimal, UTF-8;
+        ``from_planning`` reads ``options.input_options.csv_*``).
     """
 
     def __init__(
@@ -174,10 +214,12 @@ class StageSchedResolver:
         input_root: str | Path,
         stage_uids: Sequence[int],
         input_format: str = "parquet",
+        csv_settings: CsvSettings | None = None,
     ) -> None:
         self.input_root = Path(input_root)
         self.stage_uids = list(stage_uids)
         self.input_format = input_format
+        self.csv_settings = csv_settings or CsvSettings()
         self._tables: dict[str, _UidTable | None] = {}
         self.missing_files: set[str] = set()
         self.missing_uids: set[tuple[str, int]] = set()
@@ -191,6 +233,7 @@ class StageSchedResolver:
             planning_input_root(planning, case_dir),
             planning_stage_uids(planning),
             str(options.get("input_format") or "parquet"),
+            csv_settings_from_options(options),
         )
 
     @property
@@ -206,7 +249,9 @@ class StageSchedResolver:
                 self._tables[base] = None
             else:
                 try:
-                    self._tables[base] = _load_uid_table(path)
+                    self._tables[base] = _load_uid_table(path, self.csv_settings)
+                except CsvDialectError:
+                    raise
                 except Exception as exc:  # pylint: disable=broad-exception-caught
                     logger.warning("cannot read %s: %s", path, exc)
                     self.missing_files.add(base)

@@ -84,8 +84,12 @@ TEST_CASE("ApertureInfeasibilityMode - names, aliases, default")  // NOLINT
   const SDDPOptions runtime {};
   CHECK(runtime.aperture_infeasibility
         == ApertureInfeasibilityMode::feasibility_cut);
-  CHECK(default_aperture_fcut_after_drops == 2);
-  CHECK(runtime.aperture_fcut_after_drops == 2);
+  // L-shaped rule from the first infeasibility (was 2 before 2026-12:
+  // the soft window installed renormalised, possibly invalid cuts).
+  CHECK(default_aperture_fcut_after_drops == 0);
+  CHECK(runtime.aperture_fcut_after_drops == 0);
+  CHECK(default_aperture_drop_weighting == ApertureDropWeighting::lower_bound);
+  CHECK(runtime.aperture_drop_weighting == ApertureDropWeighting::lower_bound);
   CHECK_FALSE(runtime.aperture_fcut_sharing);
 }
 
@@ -271,7 +275,6 @@ using Point = std::vector<std::pair<ColIndex, double>>;
           .phase_index = PhaseIndex {0},
       },
       source_col,
-      /*scost=*/0.0,
       /*var_scale=*/1.0,
       LpContext {},
   };
@@ -673,10 +676,22 @@ auto run_fixture(const std::string& solver,
   PlanningLP plp(std::move(planning));
   SDDPOptions sddp_opts;
   sddp_opts.max_iterations = max_iterations;
+  // Vertex forward trial states, as these fixtures were designed under
+  // (made the training forward interior by default).
+  sddp_opts.forward_crossover_with_simulation = true;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::nullopt;
   sddp_opts.aperture_solve_mode = ApertureSolveMode::warm;
+  // Pin the basis reuse these fixtures were designed under (the
+  // pre-1.3 default full_cross): with basis_cross_mode off the forward
+  // trial states, and so whether apertures turn infeasible, depend on
+  // the forward crossover policy, and the fixture reaches no infeasible
+  // aperture at all.
+  sddp_opts.basis_cross_mode = BasisCrossMode::full_cross;
+  // ... and the seeded forward re-solved warm (dual simplex off the
+  // seed), the previous behaviour of a seeded forward.
+  sddp_opts.forward_param_profile = ForwardParamProfile::warm;
   if (mode.has_value()) {
     sddp_opts.aperture_infeasibility = *mode;
   }
@@ -684,6 +699,9 @@ auto run_fixture(const std::string& solver,
     sddp_opts.aperture_fcut_after_drops = *after_drops;
   }
   sddp_opts.aperture_fcut_sharing = sharing;
+  // Pinned to the pre-1.4 `aperture_failure_value` (the default is now
+  // `wettest`): these fixtures assert the drop accounting.
+  sddp_opts.aperture_failure_value = ApertureFailureValue::drop_weighting;
   if (max_async_spread > 0) {
     sddp_opts.cut_sharing = CutSharingMode::none;
     sddp_opts.max_async_spread = max_async_spread;
@@ -1047,20 +1065,19 @@ TEST_CASE(  // NOLINT
   CHECK(fc.summary.fcuts == fc.built);
   CHECK(fc.summary.fcut_fallbacks == 0);
   CHECK(fc.summary.failed == 0);
-  // Default aperture_fcut_after_drops = 2: every aperture is dropped on
-  // its first two infeasibilities and cut at its third, so no cut before
-  // iteration 3, and every switched (scene, phase, aperture) took exactly
-  // 2 drops.
+  // Default aperture_fcut_after_drops = 0: the L-shaped rule from the
+  // first infeasibility — the first iteration already cuts, nothing is
+  // dropped (so no renormalised cut can exist), and every switched
+  // (scene, phase, aperture) took 0 drops.
   CHECK(fc.summary.switched_to_hard > 0);
-  REQUIRE(std::ssize(fc.results) > default_aperture_fcut_after_drops);
-  for (int i = 0; i < default_aperture_fcut_after_drops; ++i) {
-    CAPTURE(i);
-    CHECK(fc.results[static_cast<std::size_t>(i)].aperture_fcuts == 0);
-  }
-  CHECK(fc.results.front().apertures_dropped > 0);
+  REQUIRE_FALSE(fc.results.empty());
+  CHECK(fc.results.front().aperture_fcuts > 0);
+  CHECK(fc.results.front().apertures_dropped == 0);
+  CHECK(fc.total_drops == 0);
+  CHECK(fc.summary.renormalised_cuts == 0);
   REQUIRE_FALSE(fc.drops_of_switched.empty());
   for (const int d : fc.drops_of_switched) {
-    CHECK(d == default_aperture_fcut_after_drops);
+    CHECK(d == 0);
   }
 
   const auto& last = fc.results.back();
@@ -1158,7 +1175,7 @@ TEST_CASE(  // NOLINT
   CHECK(
       logs.contains("no feasibility cut could be built (elastic Phase-1 "
                     "clone not optimal); falling back to "
-                    "drop-and-renormalise"));
+                    "drop for this aperture"));
   CHECK(logs.contains("aperture 5)"));
   CHECK(logs.contains("fell back to drop (cut could not be built)"));
 }
@@ -1219,7 +1236,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
     {
       const PlanningLP plp(Planning {planning});
-      CHECK(plp.options().sddp_aperture_fcut_after_drops() == 2);
+      CHECK(plp.options().sddp_aperture_fcut_after_drops() == 0);
     }
     planning.options.sddp_options.aperture_fcut_after_drops = 0;
     const PlanningLP plp(std::move(planning));
@@ -1391,14 +1408,17 @@ TEST_CASE(  // NOLINT
         logs.contains("switches to feasibility cuts after 3 infeasible "
                       "drop(s)"));
   }
-  SUBCASE("default N = 2: the switch is logged after two drops")
+  SUBCASE("N = 2 (the pre-2026-12 default): switch logged after two drops")
   {
     const gtopt::test::LogCapture logs {1U << 18U};
     const auto fc = run_fixture(solver,
                                 /*mode=*/std::nullopt,
                                 /*sharing=*/false,
                                 /*max_iterations=*/10,
-                                /*max_async_spread=*/0);
+                                /*max_async_spread=*/0,
+                                /*setup=*/ {},
+                                /*edit_planning=*/ {},
+                                /*after_drops=*/2);
     log_run("default after_drops", fc);
     // Each switched triple was dropped at its 1st and 2nd infeasibility
     // and is cut from its 3rd on.

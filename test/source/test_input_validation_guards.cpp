@@ -22,10 +22,7 @@
 #include <tuple>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/planning_options_lp.hpp>
@@ -33,6 +30,8 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/units.hpp>
 #include <gtopt/validate_planning.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -256,7 +255,7 @@ TEST_CASE("Bus vmin_pu / vmax_pu voltage band")  // NOLINT
     "demand_array": [{"uid": 1, "name": "d", "bus": 2, "lmax": 1}],
     "line_array": [{"uid": 1, "name": "l", "bus_a": 1, "bus_b": 2,
       "voltage": 10, "resistance": 1.0, "reactance": 2.0}]}})";
-    const auto p = daw::json::from_json<Planning>(json, StrictParsePolicy);
+    const auto p = gtopt::test_json::planning_from_json_strict(json);
     const auto info = ivg_build_error(p);
     CHECK(info.class_name == "Bus");
     CHECK(info.name == "b");

@@ -9,6 +9,7 @@ the loader in :mod:`sddp2gtopt.sddp_case` and the writer in
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 from pathlib import Path
@@ -209,8 +210,10 @@ def test_hydros(case) -> None:
     assert res.eini == pytest.approx(60.0)  # 10 + 0.5 × (110 − 10)
     assert res.soft_emin == [30.0, 30.0]
     assert res.soft_emin_cost == pytest.approx(50_000.0)
-    # Out-of-service 9103 hands its station to the next plant downstream.
-    assert res.extra_stations == [703]
+    # Never-built 9103's station is not handed downstream (lateral vs
+    # total flow is unknown; rerouting double-counted UPME PESCADERO).
+    assert 9103 in case.hydro_bypass
+    assert any("never built" in n and "Futura (station 703)" in n for n in case.skipped)
     ror = hy[9102]
     assert not ror.has_storage
     assert ror.pmin_soft == [[5.0, 5.0], [5.0, 5.0]]
@@ -220,7 +223,7 @@ def test_inflows_follow_calendar(case) -> None:
     # Series 1 = hydro year 2001; stage months are March/April.
     assert case.inflows[701][0] == [pytest.approx(13.5), pytest.approx(14.0)]
     assert case.inflows[701][2] == [pytest.approx(17.5), pytest.approx(18.0)]
-    assert case.inflows[703][1] == [pytest.approx(3.0)] * 2
+    assert 703 not in case.inflows  # never-built 9103
 
 
 def test_demand_split(case) -> None:
@@ -253,11 +256,10 @@ def test_build_planning_structure(case) -> None:
     assert [b["uid"] for b in sim["block_array"]] == [1, 2, 3, 4]
     assert len(sim["scenario_array"]) == 3
     assert len(sim["phase_array"]) == 2
-    # Per-phase aperture order: a permutation, driest-ranked series first.
-    for k, phase in enumerate(sim["phase_array"]):
+    # Per-phase aperture order: a permutation, wettest series first
+    # (detailed checks in test_aperture_order.py).
+    for phase in sim["phase_array"]:
         assert sorted(phase["apertures"]) == [1, 2, 3]
-        totals = [sum(s[i][k] for s in case.inflows.values()) for i in range(3)]
-        assert phase["apertures"][0] == totals.index(min(totals)) + 1
     assert len(sim["scene_array"]) == 3
     assert sim["annual_discount_rate"] == pytest.approx(0.10)
     sysd = planning["system"]
@@ -297,14 +299,15 @@ def test_convert_end_to_end(tmp_path: Path) -> None:
 
     flows = pd.read_parquet(out / "Flow" / "discharge.parquet")
     assert set(flows["scenario"].unique()) == {1, 2, 3}
-    # Embalse receives its own station plus the out-of-service 9103.
+    # Embalse receives only its own station (never-built 9103's 703 is
+    # not rerouted).
     emb = next(
         f["uid"] for f in planning["system"]["flow_array"] if f["name"] == "in_Embalse"
     )
     row = flows[
         (flows["uid"] == emb) & (flows["scenario"] == 1) & (flows["block"] == 1)
     ]
-    assert row["value"].iloc[0] == pytest.approx(16.5)
+    assert row["value"].iloc[0] == pytest.approx(13.5)
 
 
 # ───────────────────── SDDP ≥ 17 / legacy layout variants ─────────────────────
@@ -530,3 +533,22 @@ def test_zero_volt_dat_takes_kv_from_name_lp_invariant(
         for got in (named[code], fallback[code]):
             assert got[1] == pytest.approx(x_ref, rel=1e-12)
             assert got[2] == pytest.approx(r_ref, rel=1e-12)
+
+
+def test_coupler_mode_declares_bus_section_tie(case) -> None:
+    # A bus-section link with a placeholder reactance (0.05 Ohm at 220 kV,
+    # |X|/V2 ~ 1e-6 * 1.03, below gtopt's tie floor 0.01 x median).
+    first = case.lines[0]
+    case.lines.append(
+        dataclasses.replace(
+            first, code=99, name="B_A", reactance=0.0005, resistance=0.0
+        )
+    )
+    planning, _ = build_sddp_planning(case, name="tiny")
+    lines = {ln["name"]: ln for ln in planning["system"]["line_array"]}
+    assert lines["B_A_99"]["reactance"] == 0.0
+    assert lines["B_A_99"]["use_line_losses"] is False
+    assert lines["NOR_CEN_220_10"]["reactance"] == pytest.approx(48.4)
+    raw, _ = build_sddp_planning(case, name="tiny", coupler_mode="raw")
+    raw_lines = {ln["name"]: ln for ln in raw["system"]["line_array"]}
+    assert raw_lines["B_A_99"]["reactance"] == pytest.approx(0.0005)

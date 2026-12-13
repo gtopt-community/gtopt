@@ -23,19 +23,18 @@
 #include <string>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/bus.hpp>
 #include <gtopt/bus_island.hpp>
 #include <gtopt/bus_lp.hpp>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/line.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -108,7 +107,7 @@ struct TieResult
 [[nodiscard]] auto solve_tie_case(const TieCase& tc) -> TieResult
 {
   auto planning =
-      daw::json::from_json<Planning>(tie_triangle_json, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(tie_triangle_json);
   auto& mo = planning.options.model_options;
   mo.kirchhoff_mode = OptName {std::string {tc.kirchhoff_mode}};
   if (!tc.tiny_mode.empty()) {

@@ -99,14 +99,14 @@ class TestProcessOptions:
         """Default (sddp method) gets the iterative fast-path dual backward solver.
 
         The threads field is left to the C++ default (no `threads` key); the
-        iterative fast-path adds `algorithm: dual` (see process_options).
+        iterative fast-path adds no per-pass algorithm.
         """
         parser = PLPParser({"input_dir": _PLPMin1Bus})
         parser.parse_all()
         writer = GTOptWriter(parser)
         writer.process_options(_make_opts(tmp_path))
         sddp = writer.planning["options"]["sddp_options"]
-        assert sddp["backward_solver_options"] == {"algorithm": "dual"}
+        assert "backward_solver_options" not in sddp
 
     def test_process_options_emits_multicut_default(self, tmp_path):
         """Writer-direct callers (no CLI) also get cut_sharing_mode=multicut.
@@ -123,7 +123,7 @@ class TestProcessOptions:
         assert sddp.get("cut_sharing_mode") == "multicut"
 
     def test_process_options_backward_solver_threads_override(self, tmp_path):
-        """`backward_solver_threads` sets threads; fast-path still adds dual."""
+        """`backward_solver_threads` sets threads; the fast-path adds nothing to it."""
         parser = PLPParser({"input_dir": _PLPMin1Bus})
         parser.parse_all()
         writer = GTOptWriter(parser)
@@ -131,7 +131,7 @@ class TestProcessOptions:
         opts["backward_solver_threads"] = 4
         writer.process_options(opts)
         sddp = writer.planning["options"]["sddp_options"]
-        assert sddp["backward_solver_options"] == {"threads": 4, "algorithm": "dual"}
+        assert sddp["backward_solver_options"] == {"threads": 4}
 
 
 # ---------------------------------------------------------------------------
@@ -620,10 +620,12 @@ class TestProcessBoundaryCuts:
         res = writer.planning["system"]["reservoir_array"][0]
         assert "efin" not in res and "efin_cost" not in res
 
-    def test_cuts_govern_terminal_cfue_false_keeps_hard_efin(self, tmp_path):
+    @pytest.mark.parametrize("soft_efin", ["off", "on"])
+    def test_cuts_govern_terminal_cfue_false_keeps_hard_efin(self, tmp_path, soft_efin):
         """A CFUE=F reservoir in the cut set keeps its efin (hard
         vol_end>=EmbVFin bound, PLP volfinem.f) and only sheds the
-        soft-slack price — CFUE=T reservoirs drop both."""
+        soft-slack price — CFUE=T reservoirs drop both.  ``--soft-efin
+        on`` (hard_first) keeps the CFUE=F price: the target is soft."""
         mock_planos = MagicMock()
         mock_planos.cuts = [{"stage": 1, "rhs": 100, "scene": 1}]
         central = MagicMock()
@@ -650,13 +652,19 @@ class TestProcessBoundaryCuts:
         }
         opts = _make_opts(tmp_path)
         opts["boundary_cuts_mode"] = "combined"
+        opts["rules_mode"] = "hard_first"
+        opts["soft_efin"] = soft_efin
         writer.process_boundary_cuts(opts)
         res = {r["name"]: r for r in writer.planning["system"]["reservoir_array"]}
         # CFUE=T -> cuts govern (both gone).
         assert "efin" not in res["ELTORO"] and "efin_cost" not in res["ELTORO"]
-        # CFUE=F -> hard vol_end>=EmbVFin (efin kept, price dropped).
+        # CFUE=F -> hard vol_end>=EmbVFin (efin kept, price dropped),
+        # or the soft target kept under --soft-efin on.
         assert res["PEHUENCHE"]["efin"] == 133.0
-        assert "efin_cost" not in res["PEHUENCHE"]
+        if soft_efin == "on":
+            assert res["PEHUENCHE"]["efin_cost"] == 1584.0
+        else:
+            assert "efin_cost" not in res["PEHUENCHE"]
 
     def test_cuts_govern_terminal_maintenance_override_drops_efin(self, tmp_path):
         """A CFUE=F reservoir with a plpmanem.dat entry covering the LAST

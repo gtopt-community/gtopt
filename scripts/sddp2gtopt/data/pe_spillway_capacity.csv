@@ -1,0 +1,4 @@
+plant,capacity_m3s,source_url,note
+Poechos1,2200,https://en.wikipedia.org/wiki/Poechos_Reservoir,"Poechos dam gated spillway (3 radial gates) 5500 m3/s, split by the PSR volume share Poechos1 201/503 hm3 = 40 %; the 10000 m3/s fuse-plug emergency spillway on the left dike is excluded (erodible, last resort); downstream operation limit ~1600 m3/s (Bajo Chira)"
+Poechos2,3300,https://en.wikipedia.org/wiki/Poechos_Reservoir,"Poechos dam gated spillway 5500 m3/s, PSR volume share Poechos2 302/503 hm3 = 60 % (see Poechos1)"
+GCiego,1630,https://www.researchgate.net/publication/398295069_Desarrollo_de_un_plan_de_accion_en_emergencias_para_la_presa_Gallito_Ciego_Peru_basado_en_metodologias_internacionales,"Gallito Ciego broad-crested spillway, design discharge 1630 m3/s (1632 m3/s in the emergency action plan); not the Howell-Bunger valves (70 m3/s each)"

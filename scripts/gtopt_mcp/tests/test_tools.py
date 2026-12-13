@@ -74,8 +74,17 @@ def test_binary_sources(make_tools, fake_gtopt: str, monkeypatch, no_gtopt) -> N
     monkeypatch.setenv("GTOPT_BIN", fake_gtopt)
     assert tools.binary() == (fake_gtopt, "GTOPT_BIN")
     monkeypatch.delenv("GTOPT_BIN")
+    assert tools.binary() == (fake_gtopt, "this install")
+    monkeypatch.setattr(
+        "gtopt_shared.gtopt_binary._standard_build_paths", lambda: [Path(fake_gtopt)]
+    )
     assert tools.binary() == (fake_gtopt, "build directory")
+    monkeypatch.setattr("gtopt_shared.gtopt_binary._standard_build_paths", list)
+    # On PATH: reported as PATH only when the PATH lookup is opted in (#798).
     monkeypatch.setenv("PATH", str(Path(fake_gtopt).parent))
+    monkeypatch.delenv("GTOPT_ALLOW_PATH_TOOLS", raising=False)
+    assert tools.binary() == (fake_gtopt, "this install")
+    monkeypatch.setenv("GTOPT_ALLOW_PATH_TOOLS", "1")
     assert tools.binary() == (fake_gtopt, "PATH")
 
 

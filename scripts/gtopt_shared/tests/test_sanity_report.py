@@ -285,8 +285,34 @@ def test_profiles_inline_and_file(tmp_path: Path) -> None:
     fnd = report.flagged["profile_range"]
     assert [o["name"] for o in fnd.offenders] == ["mw_file", "neg"]
     assert fnd.offenders[0]["max"] == pytest.approx(55.0)
+    # The uid missing from the table is reported, not silently skipped.
+    unres = report.flagged["unresolved_input"]
+    assert unres.offenders[0]["uid"] == 3
+    assert unres.offenders[0]["name"].endswith("profile")
     # Without a case dir file-backed profiles are not inspected.
     assert sr.build_sanity_report(_planning(system)).flagged["profile_range"].count == 1
+
+
+def test_missing_input_table_is_reported(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A table the case names but that is absent disables the field's
+    checks; the report must say so."""
+    system = {
+        "generator_profile_array": [
+            {"uid": 1, "name": "g", "generator": 1, "profile": "nope"},
+        ],
+    }
+    report = sr.build_sanity_report(_planning(system), tmp_path)
+    fnd = report.flagged["unresolved_input"]
+    assert fnd.count == 1
+    assert fnd.offenders[0]["name"].endswith("GeneratorProfile/nope")
+    caplog.set_level(logging.INFO)
+    sr.log_sanity_report(report)
+    assert "not found" in caplog.text and "GeneratorProfile/nope" in caplog.text
+    # A clean case has no such finding.
+    clean = sr.build_sanity_report(_planning({}), tmp_path)
+    assert "unresolved_input" not in clean.flagged
 
 
 def test_reservoir_floor() -> None:
@@ -547,6 +573,7 @@ def test_helpers() -> None:
         "sddp2gtopt.main",
         "pp2gtopt.main",
         "psse2gtopt.main",
+        "pf2gtopt.main",
     ],
 )
 def test_converters_expose_flag(module: str) -> None:
@@ -759,3 +786,131 @@ def test_trafo_low_xpu_skips_ties() -> None:
     case["options"]["model_options"]["dc_line_reactance_threshold"] = 1e-3
     rep = sr.build_sanity_report(case)
     assert rep.findings["trafo_low_xpu"].count == 0
+
+
+def test_transformer_xr_has_its_own_ceiling():
+    """A transformer's X/R is judged against ``transformer_xr_max``."""
+    buses = [
+        {"uid": 1, "name": "a", "voltage": 220},
+        {"uid": 2, "name": "b", "voltage": 154},
+        {"uid": 3, "name": "c", "voltage": 220},
+    ]
+    lines = [
+        # 220/154 transformer, X/R = 234: below the transformer ceiling.
+        {
+            "uid": 1,
+            "name": "t234",
+            "bus_a": 1,
+            "bus_b": 2,
+            "voltage": 220,
+            "reactance": 7.488,
+            "resistance": 0.032,
+        },
+        # 220/154 transformer, X/R = 400: flagged as a transformer.
+        {
+            "uid": 2,
+            "name": "t400",
+            "bus_a": 1,
+            "bus_b": 2,
+            "voltage": 220,
+            "reactance": 16.0,
+            "resistance": 0.04,
+        },
+        # Same-kV line, X/R = 150: still a line finding.
+        {
+            "uid": 3,
+            "name": "l150",
+            "bus_a": 1,
+            "bus_b": 3,
+            "voltage": 220,
+            "reactance": 15.0,
+            "resistance": 0.1,
+        },
+    ]
+    report = sr.build_sanity_report(
+        _planning({"bus_array": buses, "line_array": lines})
+    )
+    flagged = report.flagged
+    assert [o["name"] for o in flagged["trafo_xr"].offenders] == ["t400"]
+    assert [o["name"] for o in flagged["line_xr"].offenders] == ["l150"]
+
+
+def test_tagged_transformer_uses_transformer_xr_ceiling():
+    """``type: "transformer"`` classifies a same-kV equivalent as one."""
+    buses = [
+        {"uid": 1, "name": "a", "voltage": 220},
+        {"uid": 2, "name": "b", "voltage": 220},
+    ]
+    common = {"bus_a": 1, "bus_b": 2, "voltage": 10}
+    lines = [
+        # reduced equivalent through a 500/220 unit, X/R = 150
+        {
+            "uid": 1,
+            "name": "agg150",
+            "type": " Transformer ",
+            "reactance": 0.03,
+            "resistance": 0.0002,
+            **common,
+        },
+        # same, X/R = 400: a transformer finding
+        {
+            "uid": 2,
+            "name": "agg400",
+            "type": "transformer",
+            "reactance": 0.04,
+            "resistance": 0.0001,
+            **common,
+        },
+        # untagged twin of agg150: a line finding
+        {
+            "uid": 3,
+            "name": "ac150",
+            "type": "ac",
+            "reactance": 0.03,
+            "resistance": 0.0002,
+            **common,
+        },
+    ]
+    report = sr.build_sanity_report(
+        _planning({"bus_array": buses, "line_array": lines})
+    )
+    flagged = report.flagged
+    assert [o["name"] for o in flagged["trafo_xr"].offenders] == ["agg400"]
+    assert [o["name"] for o in flagged["line_xr"].offenders] == ["ac150"]
+
+
+def test_tie_floor_per_voltage_level() -> None:
+    """The tie floor follows gtopt's per-level median (default scope)."""
+    lines = [
+        {
+            "uid": i,
+            "name": f"lv{i}",
+            "bus_a": 1,
+            "bus_b": 2,
+            "voltage": 0.208,
+            "reactance": 2e-3,
+        }
+        for i in range(6)
+    ] + [
+        {
+            "uid": 10 + i,
+            "name": f"mv{i}",
+            "bus_a": 1,
+            "bus_b": 2,
+            "voltage": 12.47,
+            "reactance": 0.05,
+        }
+        for i in range(4)
+    ]
+    report = sr.build_sanity_report(_planning({"line_array": lines}))
+    assert set(report.tie_floors) == {0.208, 12.47}
+    assert report.tie_floors[12.47] == pytest.approx(0.01 * 0.05 / 12.47**2)
+    assert report.tie_threshold == pytest.approx(report.tie_floors[12.47])
+    assert "line_below_tie" not in report.flagged
+    assert report.to_dict()["tie_floors"]["12.47"] == pytest.approx(
+        report.tie_floors[12.47]
+    )
+    legacy = _planning({"line_array": lines}, tiny_reactance_rel_scope="global")
+    report = sr.build_sanity_report(legacy)
+    assert not report.tie_floors
+    assert report.flagged["line_below_tie"].count == 4

@@ -399,6 +399,9 @@ the previous incumbent is restored under the original options.
 | `min_unserved` | `1e-3` | Unserved energy below this (MWh) is ignored |
 | `tolerance` | `1e-6` | Shortfall per served-load column ignored (raw LP units) |
 
+Every `mip_start` field with its default is also listed in the options
+reference: [Planning Options — MipStartOptions](../planning-options.md#mipstartoptions-monolithic_optionsmip_start).
+
 Log lines `MIP unserved-check: …` report each round (gap, objective,
 remaining MWh).  `SystemLP::resolve … unserved check: X -> Y MWh` gives the
 summary.  A warning remains when the final result still sheds load inside
@@ -455,6 +458,34 @@ operating point from the same LP solution and solved by Newton–Raphson
    over the island's dispatched units by headroom (`ac_check_slack =
    headroom`, default), by pmax, or left to the slack bus (`single`).
    Units pushed past their limits are flagged.
+
+**Mixed DC + LinDistFlow networks** (`network_model = "lindistflow"`
+with `ldf_voltage_max`, or all LinDistFlow).  `ac_check` used to skip
+them, and `ldf_ac_check` checks only the LinDistFlow areas, each from a
+reference bus: the DC backbone was never AC-checked.
+`ac_check_lindistflow = "system"` runs the check above over the whole
+network in one power flow per block.  The DC zone is read as in the DC
+model; a LinDistFlow bus takes its P and Q from the LP's own active
+and reactive balances (the line terms, the booked `ldf_*loss_*`
+constants and the LP's shunt, charging and capacitor injections
+removed, as `ldf_ac_check` does), so its PQ units stay at their LP Q
+and its demands at their LP Q.  Boundary and feeder transformers with
+an optimised tap (`tap_ratio_min`/`max`) are at the solved tap
+√(w_a/y).  The Newton start is the LP's LinDistFlow magnitudes √w on
+the DC angles (`ac_check_cold_start = ldf`, the default of this mode).
+Units with `vset` are PV buses in both zones (`ac_check_voltage_control
+= false` turns them all PQ, the no-control reference;
+`ac_check_pv_dispatched` makes an undispatched unit PQ).  A PV bus at
+the receiving end of a resistive line cannot hold its |V| and import
+its P, whatever Q it injects (the received power of a line with both
+magnitudes fixed is capped near V₁V₂/|Z| − V₂²R/|Z|²): when the Newton
+with every PV bus at its set point fails, the PV buses beyond their Q
+range at its best iterate are held at that limit as PQ buses and the
+flow is re-solved (`ac_check_q_limits_retry`, on by default in this
+mode; the usual switching after convergence follows).  The slack of
+each island is the first bus of `ac_check_slack_buses` in it, else its
+`reference_theta` bus (logged).  It is a report: `derate` and the
+calibration act on the DC LP and run as `report` here.
 
 **Which blocks.**  `ac_check_blocks = "selected"` (default) checks only
 representative blocks, picked once from the DC dispatch of the first

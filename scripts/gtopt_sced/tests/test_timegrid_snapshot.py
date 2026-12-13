@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from gtopt_shared.committed_csv import zstd_compress
 from gtopt_sced.snapshot import SnapshotStream, Snapshot
 from gtopt_sced.timegrid import (
     VALID_MINUTES,
@@ -129,3 +130,12 @@ def test_variable_granularity_grid() -> None:
         IntervalGrid(0, 5, 1, far_count=-1)
     with pytest.raises(ValueError, match="divide 60"):
         IntervalGrid(0, 5, 1, far_minutes=7, far_count=1)
+
+
+def test_replay_adapter_zstd(tmp_path: Path) -> None:
+    """A committed stream >= 4 KiB is .csv.zst; x.csv resolves to it."""
+    text = "minute,kind,name,value\n0,demand,d1,10\n1,demand,d1,11\n"
+    (tmp_path / "r.csv.zst").write_bytes(zstd_compress(text.encode()))
+    for name in ("r.csv.zst", "r.csv"):
+        stream = SnapshotStream(tmp_path / name)
+        assert [s.minute for s in stream.snapshots()] == [0.0, 1.0]

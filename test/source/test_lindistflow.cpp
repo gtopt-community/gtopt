@@ -17,14 +17,11 @@
 #include <string>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/capacitor_lp.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/generator_lp.hpp>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/lindistflow.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
@@ -32,6 +29,8 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -117,8 +116,7 @@ struct Result
 
 Result solve(const Feeder& f)
 {
-  auto planning =
-      daw::json::from_json<Planning>(feeder_json(f), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(feeder_json(f));
   const PlanningOptionsLP options_lp(planning.options);
   SimulationLP simulation_lp(planning.simulation, options_lp);
   SystemLP system_lp(planning.system, simulation_lp);
@@ -1033,7 +1031,7 @@ MeshResult solve_mesh(std::string_view model, std::string_view lines)
 }})",
       model,
       lines);
-  auto planning = daw::json::from_json<Planning>(json, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(json);
   const PlanningOptionsLP options_lp(planning.options);
   SimulationLP simulation_lp(planning.simulation, options_lp);
   SystemLP system_lp(planning.system, simulation_lp);
@@ -1271,8 +1269,8 @@ struct DeadEndResult
 
 DeadEndResult solve_dead_end(std::string_view mode)
 {
-  auto planning = daw::json::from_json<Planning>(dead_end_feeder_json(mode),
-                                                 StrictParsePolicy);
+  auto planning =
+      gtopt::test_json::planning_from_json_strict(dead_end_feeder_json(mode));
   const PlanningOptionsLP options_lp(planning.options);
   SimulationLP simulation_lp(planning.simulation, options_lp);
   SystemLP system_lp(planning.system, simulation_lp);
@@ -1381,8 +1379,8 @@ struct OneWayBaResult
 
 OneWayBaResult solve_one_way_ba(std::string_view mode)
 {
-  auto planning = daw::json::from_json<Planning>(one_way_ba_feeder_json(mode),
-                                                 StrictParsePolicy);
+  auto planning =
+      gtopt::test_json::planning_from_json_strict(one_way_ba_feeder_json(mode));
   const PlanningOptionsLP options_lp(planning.options);
   SimulationLP simulation_lp(planning.simulation, options_lp);
   SystemLP system_lp(planning.system, simulation_lp);

@@ -36,6 +36,7 @@
 #include <gtopt/active_ref.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/reservoir_lp.hpp>
@@ -44,7 +45,6 @@
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/volume_right_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -199,9 +199,7 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
           if (!axis_uses_reservoir(opt_rule->axis)) {
             return 0.0;
           }
-          const auto rsv_sid = ReservoirLPSId(opt_rule->reservoir);
-          const auto& rsv = sc.element<ReservoirLP>(rsv_sid);
-          return build_time_reservoir_volume(sc, scenario, stage, rsv);
+          return build_time_rule_volume(sc, scenario, stage, *opt_rule);
         });
     initial_rule_bound = evaluate_bound_rule(*opt_rule, axis_value);
   }
@@ -296,6 +294,10 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
       .use_state_variable = volume_right().use_state_variable.value_or(
           storage_state_defaults::volume_right.use_state_variable),
       .daily_cycle = false,
+      // PLP charges the rights cost once per stage on the stage-end
+      // volume (genpdmaule.f:529); `per_block` keeps the legacy charge.
+      .ecost_mode =
+          volume_right().ecost_mode.value_or(StorageEcostMode::per_stage),
       .skip_state_link = is_reset_stage && is_cross_phase,
       // In-phase reset: decouple this stage's initial state from the
       // previous stage's efin column so the provisioning pin / debit
@@ -491,18 +493,32 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
   if (opt_rule.has_value()) {
     BoundState bs {.current_bound = initial_rule_bound};
     bool has_state = true;
+    // A `reservoirs` sum: the first reservoir's cache lives in the
+    // (trivially copyable) state, the further ones in a side holder;
+    // every one must be active in the cell.
+    std::vector<ReservoirRefCache> extra_caches;
     if (axis_uses_reservoir(opt_rule->axis)) {
-      const auto rsv_sid = ReservoirLPSId(opt_rule->reservoir);
-      const auto& rsv = sc.element<ReservoirLP>(rsv_sid);
-      if (auto cache = find_reservoir_ref_cache(rsv, scenario, stage)) {
-        bs.reservoir_cache = *cache;
-      } else {
-        warn_ref_once(cname.full_name(), uid(), "bound-rule update", rsv.uid());
-        has_state = false;
+      const auto sids = rule_reservoirs(*opt_rule);
+      for (std::size_t i = 0; i < sids.size() && has_state; ++i) {
+        const auto& rsv = sc.element<ReservoirLP>(ReservoirLPSId(sids[i]));
+        if (auto cache = find_reservoir_ref_cache(rsv, scenario, stage)) {
+          if (i == 0) {
+            bs.reservoir_cache = *cache;
+          } else {
+            extra_caches.push_back(*cache);
+          }
+        } else {
+          warn_ref_once(
+              cname.full_name(), uid(), "bound-rule update", rsv.uid());
+          has_state = false;
+        }
       }
     }
     if (has_state) {
       m_bound_states_[st_key] = bs;
+      if (!extra_caches.empty()) {
+        m_bound_extra_caches_[st_key] = std::move(extra_caches);
+      }
     }
   }
 
@@ -712,8 +728,11 @@ int VolumeRightLP::update_lp(SystemLP& sys,
         // vfin — or the case eini when the LP was not optimal (e.g.
         // reconstructed under memory_saving) — and opened a zone gate
         // the stage-start state does not reach.
-        return physical_eini_from_cache(
-            sys, scenario, stage, state.reservoir_cache);
+        return physical_eini_sum_from_caches(sys,
+                                             scenario,
+                                             stage,
+                                             state.reservoir_cache,
+                                             extra_bound_caches(st_key));
       });
 
   const auto new_bound = evaluate_bound_rule(*opt_rule, axis_value);
@@ -749,8 +768,11 @@ int VolumeRightLP::update_lp(SystemLP& sys,
         stage.month(),
         [&] -> Real
         {
-          return physical_eini_from_cache(
-              sys, scenario, stage, state.reservoir_cache);
+          return physical_eini_sum_from_caches(sys,
+                                               scenario,
+                                               stage,
+                                               state.reservoir_cache,
+                                               extra_bound_caches(st_key));
         });
     const auto provision_bound = evaluate_bound_rule(*opt_rule, provision_axis);
     // Same [0, emax] clamp as the build-time provision.

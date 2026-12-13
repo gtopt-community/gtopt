@@ -43,6 +43,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.json_input import load_json
+
 from .capex_trajectory import IndexTable, index_at
 
 #: technology → fuel key of the index table
@@ -319,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _load_table(path: Path | None) -> IndexTable:
     if path is None:
         return IEA_WEO_INDEX
-    return index_table({"index": json.loads(path.read_text(encoding="utf-8"))})
+    return index_table({"index": load_json(path)})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -332,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.stage_years:
                 print("fuel-trajectory: --stage-years is required", file=sys.stderr)
                 return 2
-            planning = json.loads(args.planning.read_text(encoding="utf-8"))
+            planning = load_json(args.planning)
             fuels = dict(m.split("=", 1) for m in args.map)
             declared: dict[str, tuple[float, float]] = {}
             for item in args.declared:

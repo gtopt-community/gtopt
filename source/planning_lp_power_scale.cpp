@@ -18,12 +18,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -36,10 +39,10 @@
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/line.hpp>
 #include <gtopt/line_lp.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/sparse_col.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -156,6 +159,55 @@ private:
   std::vector<std::size_t> m_parent_;
 };
 
+/// (class, variable, uid) entries of `variable_scales`, plus the
+/// (class, variable) wildcards (uid unset): `contains` answers what the
+/// former linear scan did — an exact entry or a wildcard.
+class ScaleEntryIndex
+{
+public:
+  explicit ScaleEntryIndex(std::span<const VariableScale> scales)
+  {
+    m_exact_.reserve(scales.size());
+    for (const auto& vs : scales) {
+      insert(vs.class_name, vs.variable, vs.uid);
+    }
+  }
+
+  void insert(std::string_view cls, std::string_view var, Uid uid)
+  {
+    m_exact_.insert(key(cls, var, uid));
+    if (uid == unknown_uid) {
+      m_wild_.insert(key(cls, var, unknown_uid));
+    }
+  }
+
+  [[nodiscard]] bool contains(std::string_view cls,
+                              std::string_view var,
+                              Uid uid) const
+  {
+    return m_exact_.contains(key(cls, var, uid))
+        || m_wild_.contains(key(cls, var, unknown_uid));
+  }
+
+private:
+  [[nodiscard]] static std::string key(std::string_view cls,
+                                       std::string_view var,
+                                       Uid uid)
+  {
+    std::string k;
+    k.reserve(cls.size() + var.size() + 24);
+    k.append(cls);
+    k.push_back('\0');
+    k.append(var);
+    k.push_back('\0');
+    k.append(std::to_string(uid));
+    return k;
+  }
+
+  std::unordered_set<std::string> m_exact_;
+  std::unordered_set<std::string> m_wild_;
+};
+
 }  // namespace
 
 void PlanningLP::auto_scale_power_areas(Planning& planning,
@@ -166,7 +218,7 @@ void PlanningLP::auto_scale_power_areas(Planning& planning,
     return;
   }
   if (!options.use_lindistflow()) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "power_scale_mode=area: needs network_model=lindistflow on a "
         "multi-bus network; ignored");
     return;
@@ -232,7 +284,8 @@ void PlanningLP::auto_scale_power_areas(Planning& planning,
     }
   }
 
-  std::unordered_map<std::size_t, double> area_scale;
+  // Ordered by area root: the per-area log lines below follow it.
+  std::map<std::size_t, double> area_scale;
   for (auto& [root, ks] : area_k) {
     const auto mid = ks.begin() + static_cast<std::ptrdiff_t>(ks.size() / 2);
     std::ranges::nth_element(ks, mid);
@@ -243,7 +296,7 @@ void PlanningLP::auto_scale_power_areas(Planning& planning,
     }
   }
   if (area_scale.empty()) {
-    spdlog::info("  power_scale_mode=area: every area keeps scale 1");
+    SPDLOG_INFO("  power_scale_mode=area: every area keeps scale 1");
     return;
   }
   const auto scale_of_bus = [&](std::optional<std::size_t> b) -> double
@@ -263,18 +316,12 @@ void PlanningLP::auto_scale_power_areas(Planning& planning,
     return uf.find(*b);
   };
 
-  // Explicit user entries win.
-  const auto has_entry =
-      [&](std::string_view cls, std::string_view var, Uid uid)
-  {
-    return std::ranges::any_of(
-        scales,
-        [&](const VariableScale& vs)
-        {
-          return vs.class_name == cls && vs.variable == var
-              && (vs.uid == uid || vs.uid == unknown_uid);
-        });
-  };
+  // Explicit user entries win: an entry for (class, variable, uid), or
+  // the (class, variable) wildcard (uid unset), suppresses the area
+  // scale.  Indexed once (hash sets, O(1) per lookup): a linear scan
+  // per added entry was O(N²) on large feeders (59k lines × 14 line
+  // variables).  Appended entries join the index, as the scan saw them.
+  ScaleEntryIndex index {scales};
   std::size_t n_entries = 0;
   const auto add = [&](std::string_view cls,
                        std::string_view var,
@@ -282,7 +329,7 @@ void PlanningLP::auto_scale_power_areas(Planning& planning,
                        const Name& name,
                        double s)
   {
-    if (s == 1.0 || has_entry(cls, var, uid)) {
+    if (s == 1.0 || index.contains(cls, var, uid)) {
       return;
     }
     scales.push_back(VariableScale {
@@ -292,6 +339,7 @@ void PlanningLP::auto_scale_power_areas(Planning& planning,
         .scale = s,
         .name {name},
     });
+    index.insert(cls, var, uid);
     ++n_entries;
   };
 
@@ -345,7 +393,11 @@ void PlanningLP::auto_scale_power_areas(Planning& planning,
     }
     add(gen_cls, GeneratorLP::GenerationName, gen.uid, gen.name, s);
     add(gen_cls, GeneratorLP::QgenName, gen.uid, gen.name, s);
-    const auto root = *root_of_bus(b);
+    const auto root_opt = root_of_bus(b);
+    if (!root_opt) {
+      continue;
+    }
+    const auto root = *root_opt;
     clamp_at(gen.pmax, root);
     clamp_at(gen.pmin, root);
     clamp_at(gen.capacity, root);
@@ -399,20 +451,20 @@ void PlanningLP::auto_scale_power_areas(Planning& planning,
     {
       add(line_cls, var, line.uid, line.name, s);
     }
-    if (internal) {
-      clamp_at(line.tmax_ab, *root_of_bus(a));
-      clamp_at(line.tmax_ba, *root_of_bus(a));
+    if (const auto root_a = internal ? root_of_bus(a) : std::nullopt) {
+      clamp_at(line.tmax_ab, *root_a);
+      clamp_at(line.tmax_ba, *root_a);
     }
   }
 
   for (const auto& [root, s] : area_scale) {
-    spdlog::info(
+    SPDLOG_INFO(
         "  power_scale_mode=area: area of bus '{}' scale {:.6g} MW per LP "
         "unit",
         sys.bus_array[root].name,
         s);
   }
-  spdlog::info(
+  SPDLOG_INFO(
       "  power_scale_mode=area: {} area(s), {} column scale(s), {} "
       "sentinel bound(s) clamped to {}x the area load + generation",
       area_scale.size(),

@@ -11,7 +11,7 @@ Usage::
   target_gtopt_pch(<target>)
 
 The header list covers the most frequently included standard library
-headers and spdlog.  All headers are added as ``PRIVATE`` so they do
+headers and spdlog (through ``gtopt/logging.hpp``).  All headers are added as ``PRIVATE`` so they do
 not leak to downstream consumers of the target.
 
 #]=======================================================================]
@@ -80,7 +80,9 @@ function(target_gtopt_pch target)
     # --- error handling ---
     <stdexcept>
     # --- third-party ---
-    <spdlog/spdlog.h>
+    # spdlog through gtopt's wrapper: the lazy-argument SPDLOG_* macros
+    # must be the ones every TU sees (include/gtopt/logging.hpp).
+    <gtopt/logging.hpp>
   )
   # Clang records the mtime of every header in the PCH and rejects the
   # PCH ("file has been modified since the precompiled header was

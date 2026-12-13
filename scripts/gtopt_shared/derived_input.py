@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.atomic_write import write_text_atomic
 from gtopt_shared.case_credential import (
     CREDENTIAL_FILE_NAME,
     DERIVED_PREDICATE_TYPE,
@@ -37,6 +38,7 @@ from gtopt_shared.case_credential import (
     utc_now,
 )
 from gtopt_shared.jcs import MODEL_OPTIONS_EXCLUDED
+from gtopt_shared.json_input import load_json
 
 __all__ = [
     "DERIVED_FORMAT",
@@ -197,7 +199,7 @@ def build_derived(
     """
     source_json = Path(source_json)
     export_json = Path(export_json)
-    source = json.loads(source_json.read_text(encoding="utf-8"))
+    source = load_json(source_json)
     export = json.loads(export_json.read_text(encoding="utf-8"))
     changed, reason = classify(source_json, source, export_json, export)
     base = export_json.parent
@@ -243,9 +245,5 @@ def build_derived(
 def write_derived(statement: dict[str, Any], export_json: Path) -> Path:
     """Write *statement* to ``derived_path_for(export_json)``."""
     path = derived_path_for(export_json)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(
-        json.dumps(statement, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    tmp.replace(path)
+    write_text_atomic(path, json.dumps(statement, indent=2, ensure_ascii=False) + "\n")
     return path

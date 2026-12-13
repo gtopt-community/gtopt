@@ -522,6 +522,92 @@ TEST_CASE("sanity - line impedance per kV class")  // NOLINT
     CHECK(count_with(r2, {"line(s)"}) == 0);
   }
 
+  SUBCASE("transformers have their own X/R ceiling")
+  {
+    // 230/69 kV transformer at X/R = 234: below transformer_xr_max (300).
+    p.system.line_array.push_back({
+        .uid = Uid {20},
+        .name = "tr_xr234",
+        .bus_a = Uid {1},
+        .bus_b = Uid {3},
+        .voltage = 230.0,
+        .resistance = 0.1,
+        .reactance = 23.4,
+    });
+    // 230/69 kV transformer at X/R = 400: flagged as a transformer.
+    p.system.line_array.push_back({
+        .uid = Uid {21},
+        .name = "tr_xr400",
+        .bus_a = Uid {1},
+        .bus_b = Uid {3},
+        .voltage = 230.0,
+        .resistance = 0.1,
+        .reactance = 40.0,
+    });
+    // Same-kV 230 kV line at X/R = 150: still a line finding.
+    p.system.line_array.push_back({
+        .uid = Uid {22},
+        .name = "l230_xr150",
+        .bus_a = Uid {1},
+        .bus_b = Uid {2},
+        .voltage = 230.0,
+        .resistance = 0.1,
+        .reactance = 15.0,
+    });
+    const auto r2 = sanity(p);
+    CHECK(count_with(r2, {"1 transformer(s) with X/R > 300", "tr_xr400"}) == 1);
+    CHECK(count_with(r2, {"tr_xr234"}) == 0);
+    CHECK(count_with(r2, {"2 line(s) with X/R > 100", "l230_xr150"}) == 1);
+    CHECK(count_with(r2, {"line(s) with X/R", "tr_xr400"}) == 0);
+
+    p.options.sanity_options.transformer_xr_max = 200.0;
+    const auto r3 = sanity(p);
+    CHECK(count_with(r3, {"2 transformer(s) with X/R > 200", "tr_xr234"}) == 1);
+  }
+
+  SUBCASE("a line tagged type transformer is a transformer")
+  {
+    // A `gtopt-net reduce` equivalent: p.u. impedance at voltage = 10,
+    // between two 230 kV representatives, through a 230/69 kV unit.
+    p.system.line_array.push_back({
+        .uid = Uid {30},
+        .name = "agg_xr150",
+        .type = OptName {" Transformer "},
+        .bus_a = Uid {1},
+        .bus_b = Uid {2},
+        .voltage = 10.0,
+        .resistance = 0.0002,
+        .reactance = 0.03,
+    });
+    p.system.line_array.push_back({
+        .uid = Uid {31},
+        .name = "agg_xr400",
+        .type = OptName {"transformer"},
+        .bus_a = Uid {1},
+        .bus_b = Uid {2},
+        .voltage = 10.0,
+        .resistance = 0.0001,
+        .reactance = 0.04,
+    });
+    // Same buses, another tag: still a line.
+    p.system.line_array.push_back({
+        .uid = Uid {32},
+        .name = "ac_xr150",
+        .type = OptName {"ac"},
+        .bus_a = Uid {1},
+        .bus_b = Uid {2},
+        .voltage = 10.0,
+        .resistance = 0.0002,
+        .reactance = 0.03,
+    });
+    const auto r2 = sanity(p);
+    CHECK(count_with(r2, {"agg_xr150"}) == 0);
+    CHECK(count_with(r2, {"1 transformer(s) with X/R > 300", "agg_xr400"})
+          == 1);
+    CHECK(count_with(r2, {"line(s) with X/R", "agg_xr400"}) == 0);
+    CHECK(count_with(r2, {"2 line(s) with X/R > 100", "ac_xr150"}) == 1);
+  }
+
   SUBCASE("small classes skip the outlier test")
   {
     p.options.sanity_options.line_x_min_class_size = 20;
@@ -668,6 +754,188 @@ TEST_CASE("sanity - agreement reserve level without reservoir emin")  // NOLINT
   CHECK(count_with(r, {"month_axis"}) == 0);
 }
 
+namespace
+{
+
+/// A FlowRight bound rule on the reservoir-volume axis (Laja-like step).
+[[nodiscard]] RightBoundRule volume_rule(SingleId reservoir)
+{
+  return RightBoundRule {
+      .reservoir = std::move(reservoir),
+      .segments =
+          {
+              {
+                  .volume = 0.0,
+                  .slope = 0.0,
+                  .constant = 10.0,
+              },
+              {
+                  .volume = 1370.0,
+                  .slope = 0.0,
+                  .constant = 50.0,
+              },
+          },
+  };
+}
+
+/// Planning with three volume-driven rules (two FlowRights, one
+/// VolumeRight) plus rules that must NOT count: a month-axis rule, an
+/// empty rule and an inactive right.
+[[nodiscard]] Planning make_state_rule_planning()
+{
+  auto p = make_base();
+  p.system.reservoir_array = {
+      {
+          .uid = Uid {1},
+          .name = "laja",
+          .junction = Uid {1},
+          .emin = 100.0,
+      },
+  };
+  auto month_rule = volume_rule(Uid {1});
+  month_rule.axis = BoundRuleAxis::stage_month;
+  p.system.flow_right_array = {
+      {
+          .uid = Uid {1},
+          .name = "laja_riego",
+          .junction_a = Uid {1},
+          .bound_rule = volume_rule(Uid {1}),
+      },
+      {
+          .uid = Uid {2},
+          .name = "laja_elec",
+          .junction_a = Uid {1},
+          .bound_rule = volume_rule(Name {"laja"}),
+      },
+      {
+          .uid = Uid {3},
+          .name = "by_month",
+          .junction_a = Uid {1},
+          .bound_rule = month_rule,
+      },
+      {
+          .uid = Uid {4},
+          .name = "empty_rule",
+          .junction_a = Uid {1},
+          .bound_rule =
+              RightBoundRule {
+                  .reservoir = Uid {1},
+              },
+      },
+      {
+          .uid = Uid {5},
+          .name = "switched_off",
+          .active = OptActive {IntBool {0}},
+          .junction_a = Uid {1},
+          .bound_rule = volume_rule(Uid {1}),
+      },
+  };
+  p.system.volume_right_array = {
+      {
+          .uid = Uid {1},
+          .name = "laja_vr",
+          .bound_rule = volume_rule(Uid {1}),
+      },
+  };
+  return p;
+}
+
+constexpr std::string_view state_rule_needle {
+    "bound_rule(s) driven by a reservoir volume",
+};
+
+}  // namespace
+
+TEST_CASE("sanity - volume-driven bound_rule under sddp / cascade")  // NOLINT
+{
+  auto p = make_state_rule_planning();
+
+  SUBCASE("sddp: one warning naming the rules and the remedy")
+  {
+    p.options.method = MethodType::sddp;
+    const auto r = sanity(p);
+    CHECK(r.errors.empty());
+    REQUIRE(count_with(r, {state_rule_needle}) == 1);
+    CHECK(count_with(r,
+                     {
+                         "method = sddp: 3 bound_rule(s)",
+                         "FlowRight 'laja_riego' (reservoir 'laja')",
+                         "FlowRight 'laja_elec' (reservoir 'laja')",
+                         "VolumeRight 'laja_vr' (reservoir 'laja')",
+                         "cut validity is not guaranteed",
+                         "LB > UB",
+                         "reservoir('R').eini",
+                         "state_bound_rule_check = false",
+                     })
+          == 1);
+    CHECK(count_with(r, {"by_month"}) == 0);
+    CHECK(count_with(r, {"empty_rule"}) == 0);
+    CHECK(count_with(r, {"switched_off"}) == 0);
+  }
+
+  SUBCASE("cascade warns too")
+  {
+    p.options.method = MethodType::cascade;
+    CHECK(count_with(sanity(p), {"method = cascade: 3", state_rule_needle})
+          == 1);
+  }
+
+  SUBCASE("max_offenders caps the names, the count stays")
+  {
+    p.options.method = MethodType::sddp;
+    p.options.sanity_options.max_offenders = 1;
+    CHECK(count_with(sanity(p), {"3 bound_rule(s)", "laja_riego", "(+2 more"})
+          == 1);
+  }
+
+  SUBCASE("monolithic does not warn")
+  {
+    CHECK(count_with(sanity(p), {state_rule_needle}) == 0);
+    p.options.method = MethodType::monolithic;
+    CHECK(count_with(sanity(p), {state_rule_needle}) == 0);
+  }
+
+  SUBCASE("sddp without volume-driven rules does not warn")
+  {
+    p.options.method = MethodType::sddp;
+    std::erase_if(
+        p.system.flow_right_array,
+        [](const FlowRight& fr)
+        {
+          return fr.bound_rule
+              && fr.bound_rule->axis == BoundRuleAxis::reservoir_volume
+              && !fr.bound_rule->segments.empty() && fr.name != "switched_off";
+        });
+    p.system.volume_right_array.clear();
+    REQUIRE(p.system.flow_right_array.size() == 3);
+    CHECK(count_with(sanity(p), {state_rule_needle}) == 0);
+  }
+
+  SUBCASE("state_bound_rule_check = false silences it")
+  {
+    p.options.method = MethodType::sddp;
+    p.options.sanity_options.state_bound_rule_check = false;
+    CHECK(count_with(sanity(p), {state_rule_needle}) == 0);
+  }
+
+  SUBCASE("enable = false silences it")
+  {
+    p.options.method = MethodType::sddp;
+    p.options.sanity_options.enable = false;
+    CHECK(count_with(sanity(p), {state_rule_needle}) == 0);
+  }
+
+  SUBCASE("validate_planning emits it once, as a warning")
+  {
+    p.options.method = MethodType::sddp;
+    const auto r = validate_planning(p);
+    CHECK(count_with(r, {state_rule_needle}) == 1);
+    CHECK(std::ranges::none_of(r.errors,
+                               [](const std::string& e)
+                               { return e.contains(state_rule_needle); }));
+  }
+}
+
 TEST_CASE("sanity - wired into validate_planning, warnings only")  // NOLINT
 {
   auto p = make_base();
@@ -711,7 +979,9 @@ TEST_CASE("sanity_options - JSON round trip and merge")  // NOLINT
         "line_x_min_class_size": 8,
         "line_x_pu_max": 3,
         "line_xr_max": 60,
-        "max_offenders": 3
+        "transformer_xr_max": 250,
+        "max_offenders": 3,
+        "state_bound_rule_check": false
       }
   })";
   const auto options = daw::json::from_json<PlanningOptions>(json);
@@ -723,14 +993,20 @@ TEST_CASE("sanity_options - JSON round trip and merge")  // NOLINT
   CHECK(so.effective_line_x_min_class_size() == 8);
   CHECK(so.effective_line_x_pu_max() == doctest::Approx(3.0));
   CHECK(so.effective_line_xr_max() == doctest::Approx(60.0));
+  CHECK(so.effective_transformer_xr_max() == doctest::Approx(250.0));
   CHECK(so.effective_max_offenders() == 3);
+  CHECK_FALSE(so.effective_state_bound_rule_check());
+  CHECK(SanityOptions {}.effective_state_bound_rule_check());
 
   const auto out = daw::json::to_json(options);
   CHECK(out.contains("\"line_xr_max\":60"));
+  CHECK(out.contains("\"state_bound_rule_check\":false"));
 
   SanityOptions defaults;
   CHECK(defaults.effective_line_xr_max()
         == doctest::Approx(SanityOptions::default_line_xr_max));
+  CHECK(defaults.effective_transformer_xr_max()
+        == doctest::Approx(SanityOptions::default_transformer_xr_max));
   defaults.merge(so);
   CHECK(defaults.effective_max_offenders() == 3);
   SanityOptions keep {

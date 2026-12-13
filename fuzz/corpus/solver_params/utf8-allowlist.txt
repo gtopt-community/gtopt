@@ -1,0 +1,4 @@
+# lista de parámetros permitidos — Concepción
+threads
+presolve
+CPXPARAM_Parámetro

@@ -23,25 +23,25 @@
 #include <gtopt/error.hpp>
 #include <gtopt/inertia_zone_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/user_constraint_enums.hpp>
-#include <spdlog/spdlog.h>
 
 namespace
 {
 using namespace gtopt;
 
-std::expected<void, Error> add_requirement(const std::string_view cname,
-                                           const SystemContext& sc,
-                                           const ScenarioLP& scenario,
-                                           const StageLP& stage,
-                                           LinearProblem& lp,
-                                           const auto& blocks,
-                                           const auto uid,
-                                           auto& rr,
-                                           const auto rname)
+std::expected<void, Error> inertia_add_requirement(const std::string_view cname,
+                                                   const SystemContext& sc,
+                                                   const ScenarioLP& scenario,
+                                                   const StageLP& stage,
+                                                   LinearProblem& lp,
+                                                   const auto& blocks,
+                                                   const auto uid,
+                                                   auto& rr,
+                                                   const auto rname)
 {
   using STKey = STBIndexHolder<ColIndex>::key_type;
   if (!rr.req) {
@@ -328,7 +328,7 @@ bool InertiaZoneLP::add_to_lp(const SystemContext& sc,
 
   const auto& blocks = stage.blocks();
 
-  if (auto res = add_requirement(
+  if (auto res = inertia_add_requirement(
           cname, sc, scenario, stage, lp, blocks, uid(), rr, RequirementName);
       !res)
   {

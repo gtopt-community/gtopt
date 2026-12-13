@@ -26,6 +26,8 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from gtopt_shared.atomic_write import atomic_path
+
 from .canonical import CutFormatError, CutRow, CutTable, read_cut_csv
 from .manifest import ManifestError, manifest_path_for, parse_manifest
 from .manifest import signature_path_for
@@ -322,7 +324,6 @@ def write_cut_parquet(
         meta[KEY_SIGNATURE] = signature_raw
     schema = pa.schema(fields, metadata=meta)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    pq.write_table(pa.Table.from_arrays(arrays, schema=schema), tmp)
-    tmp.replace(path)
+    with atomic_path(path) as tmp:
+        pq.write_table(pa.Table.from_arrays(arrays, schema=schema), tmp)
     return path

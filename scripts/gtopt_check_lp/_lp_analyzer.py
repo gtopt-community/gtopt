@@ -194,11 +194,12 @@ def _find_var_term(text: str, var_name: str) -> str | None:
 
 def analyze_lp_file(lp_path: Path) -> LPStats:  # noqa: PLR0912, PLR0915
     """
-    Parse *lp_path* (CPLEX LP format, plain or gzip-compressed) and return
+    Parse *lp_path* (CPLEX LP format, plain or compressed) and return
     an :class:`LPStats` object describing problem statistics and any detected
     issues.
 
-    Recognised compressed extensions: ``.lp.gz``, ``.lp.gzip``.
+    Recognised compressed extensions: ``.lp.zst`` (gtopt's default),
+    ``.lp.gz``, ``.lp.gzip``.
 
     Raises :class:`FileNotFoundError` when *lp_path* does not exist or cannot
     be read.

@@ -201,10 +201,6 @@ class TestCostDefaultsRegistry:
         assert e.emissions_mode == pytest.approx(e.cost_mode / DEFAULT_SCC)
         assert e.emissions_mode == pytest.approx(500.0 / 35.0)
 
-    def test_state_violation_div_by_scc(self) -> None:
-        e = COST_DEFAULTS["state_violation_cost"]
-        assert e.emissions_mode == pytest.approx(e.cost_mode / DEFAULT_SCC)
-
     def test_water_fail_div_by_scc(self) -> None:
         e = COST_DEFAULTS["water_fail_cost"]
         assert e.emissions_mode == pytest.approx(100.0 / 35.0)
@@ -283,11 +279,17 @@ class TestApplyEmissionOverridesSystemWide:
         apply_emission_overrides(pl)
         mo = pl["options"]["model_options"]
         assert mo["reserve_shortage_cost"] == pytest.approx(500.0 / 35.0)
-        assert mo["state_violation_cost"] == pytest.approx(500.0 / 35.0)
         assert mo["hydro_spill_cost"] == pytest.approx(0.1 / 35.0)
         # Converter-side knobs are not gtopt ModelOptions fields: stamping
         # them would make gtopt reject the planning JSON.
-        for name in ("water_fail_cost", "soft_penalty_cost", "default_uc_penalty"):
+        # Removed SDDP state-violation knobs are not stamped either.
+        for name in (
+            "water_fail_cost",
+            "soft_penalty_cost",
+            "default_uc_penalty",
+            "state_violation_cost",
+            "elastic_energy_value",
+        ):
             assert name not in mo
 
     def test_loss_cost_eps_in_emission_units(self) -> None:
@@ -312,30 +314,6 @@ class TestApplyEmissionOverridesSystemWide:
         pl["options"]["model_options"]["loss_cost_eps"] = 0.0
         apply_emission_overrides(pl)
         assert pl["options"]["model_options"]["loss_cost_eps"] == 0.0
-
-    def test_state_violation_cost_converter_default_converted(self) -> None:
-        """plp2gtopt's own 1000 $/MWh default follows the SCC bridge;
-        the registry default (500) too; another explicit value is kept."""
-        for value, expected in ((1000.0, 1000.0 / 35.0), (500.0, 500.0 / 35.0)):
-            pl = _make_planning()
-            pl["options"]["model_options"]["state_violation_cost"] = value
-            applied = apply_emission_overrides(pl)
-            mo = pl["options"]["model_options"]
-            assert mo["state_violation_cost"] == pytest.approx(expected)
-            assert applied["model_options.state_violation_cost"] == pytest.approx(
-                expected
-            )
-        pl = _make_planning()
-        pl["options"]["model_options"]["state_violation_cost"] = 28.0
-        apply_emission_overrides(pl)
-        assert pl["options"]["model_options"]["state_violation_cost"] == 28.0
-        # The bridge follows a non-default SCC.
-        pl = _make_planning()
-        pl["options"]["model_options"]["state_violation_cost"] = 1000.0
-        apply_emission_overrides(pl, scc=50.0)
-        assert pl["options"]["model_options"]["state_violation_cost"] == pytest.approx(
-            20.0
-        )
 
     def test_hydro_use_value_dropped_from_model_options(self) -> None:
         pl = _make_planning()

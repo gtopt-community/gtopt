@@ -53,8 +53,11 @@ input reference: [input data §3.1](../input-data.md#31-bus).
 | `vmax_pu` | number | p.u. | — | LinDistFlow maximum voltage [p.u.] |
 | `reference_voltage` | number | p.u. | — | LinDistFlow fixed voltage magnitude [p.u.] (slack bus; 1.0 when only reference_theta is set) |
 | `shunt_q` | number | MVAr | — | LinDistFlow shunt reactive injection at 1 p.u. [MVAr] (capacitive > 0; injects shunt_q·\|V\|²) |
+| `shunt_p` | number | MW | — | AC shunt active injection at 1 p.u. [MW] (the power flow consumes shunt_p·\|V\|²; a constant-conductance load; ignored by the DC LP) |
 | `ldf_radial` | boolean (true/false) | — | true | LinDistFlow radial-zone membership for ldf_radiality (default true; false: a bus of a meshed sector) |
 | `network_model` | string | — | — | Mixed per-zone model (ldf_voltage_max set): dc or lindistflow for this bus (unset: by the voltage threshold) |
+| `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = not on the map. |
+| `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = not on the map. |
 
 <!-- END generated-fields bus_array -->
 
@@ -81,6 +84,34 @@ See also:
 [§5.6](../formulation/mathematical-formulation.md#56-kirchhoff-voltage-law-dc-opf)
 and
 [§5.6 bis](../formulation/mathematical-formulation.md#56-bis-lindistflow-distribution-network).
+
+**Output**
+
+Files in `<output_directory>/Bus/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `balance_dual` | \$/MWh | Bus balance dual: the locational marginal price | default |
+| `theta_sol` | rad | Voltage angle | default; Kirchhoff `node_angle` mode only |
+| `vsq_sol` | p.u.² | Squared voltage magnitude | LinDistFlow only |
+| `qbalance_dual` | \$/MVArh | Reactive balance dual | LinDistFlow only |
+| `vac_sol` | p.u. | AC voltage magnitude of the AC check | `ldf_ac_check` or `ac_check` on |
+| `thetaac_sol` | rad | AC voltage angle of the AC check | `ac_check` on |
+
+**PAMPL attributes**
+
+Variable `theta` (alias `angle`; Kirchhoff `node_angle` mode only),
+no parameters
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `bus("b1").theta`.
+
+**Cases**
+
+[ieee_9b](../../cases/ieee_9b/),
+[ieee_14b](../../cases/ieee_14b/),
+[c0](../../cases/c0/).
 
 ## Line (`line_array`)
 
@@ -135,23 +166,23 @@ input reference: [input data §3.4](../input-data.md#34-line).
 | `line_losses_mode` | string | — | — | Per-line loss-model override: 'none', 'linear', 'piecewise', 'bidirectional', 'adaptive', 'dynamic'. When unset, inherits from ModelOptions. |
 | `loss_segments` | integer | — | — | Number of piecewise-linear loss segments (>1 enables quadratic model) |
 | `loss_pwl_layout` | string | — | — | Segment-layout strategy for the PWL |
-| `loss_allocation_mode` | string | — | — | How losses are allocated: "receiver" (default), "sender", or "split" (50/50) |
+| `loss_allocation_mode` | string | — | — | How losses are allocated: "receiver", "sender", or "split" (50/50); unset inherits model_options.loss_allocation_mode, else split for tangent_signed_flow and receiver otherwise |
 | `loss_envelope` | number \| array \| filename | MW | — | Upper envelope [MW] |
 | `tmax_ba` | number \| array \| filename | MW | — | Max power flow B→A [MW] |
 | `tmax_ab` | number \| array \| filename | MW | — | Max power flow A→B [MW] |
-| `in_service` | number \| array \| filename | — | — | Per-(stage, block) in-service flag mirroring PLEXOS ``Line.Units`` (the ``Lin_Units.csv`` DataFile): ``1`` = line in service, ``0`` = line out (maintenance / f… |
-| `scenario_in_service` | number \| array \| filename | — | — | Per-(scenario, stage, block) in-service flag: ``0`` opens the line in that scenario and block only (true open circuit); investment stays shared across scenarios |
+| `in_service` | number \| array \| filename | 0/1 | — | Per-(stage, block) in-service flag mirroring PLEXOS ``Line.Units`` (the ``Lin_Units.csv`` DataFile): ``1`` = line in service, ``0`` = line out (maintenance / forced outage): open circuit, no flow, loss or KVL row [0/1] |
+| `scenario_in_service` | number \| array \| filename | 0/1 | — | Per-(scenario, stage, block) in-service flag: ``0`` opens the line in that scenario and block only (true open circuit); investment stays shared across scenarios [0/1] |
 | `enforce_level` | integer | — | — | Thermal-limit enforcement mode, mirroring PLEXOS's ``Line.Enforce Limits`` property: * ``0`` — never enforce. |
 | `tcost` | number \| array \| filename | \$/MWh | — | Transmission cost [\$/MWh] |
-| `loss_cost_eps` | number | \$/MWh | — | Small positive cost per MWh of dissipated loss, breaks LP-relax bidirectional-flow degeneracy. |
-| `loss_flow_abs_cost` | number | \$/MWh | 0.001 | Pin cost per MWh on the tangent_signed_flow \|f\| proxy (default 0.001; 0 disables; 1e-6 = legacy). |
-| `loss_overflow_cost` | number | \$/MWh | demand_fail_cost | Price per MWh of loss carried by the overflow tier past loss_envelope (default: demand_fail_cost; 0 disables). |
+| `loss_cost_eps` | number | \$/MWh | — | Small positive cost per MWh of dissipated loss, breaks LP-relax bidirectional-flow degeneracy [\$/MWh]. |
+| `loss_flow_abs_cost` | number | \$/MWh | 0.001 | Pin cost per MWh on the tangent_signed_flow \|f\| proxy (default 0.001; 0 disables; 1e-6 = legacy) [\$/MWh]. |
+| `loss_overflow_cost` | number | \$/MWh | demand_fail_cost | Price per MWh of loss carried by the overflow tier past loss_envelope (default: demand_fail_cost; 0 disables) [\$/MWh]. |
 | `tmax_normal_ba` | number \| array \| filename | MW | — | Soft (normal) flow threshold B→A [MW]. When set together with overload_penalty, flow above this threshold is priced (still capped at tmax_ba). |
 | `tmax_normal_ab` | number \| array \| filename | MW | — | Soft (normal) flow threshold A→B [MW] — analogous to tmax_normal_ba. |
 | `overload_penalty` | number \| array \| filename | \$/MWh | — | Overload penalty above tmax_normal_* [\$/MWh] per-(stage, block). |
 | `capacity` | number \| array \| filename | MW | — | Initial installed capacity [MW] |
 | `expcap` | number \| array \| filename | MW/module | — | Capacity per expansion module [MW/module] |
-| `expmod` | number \| array \| filename | — | — | Maximum number of expansion modules (null = no expansion) |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules (null = no expansion) [count] |
 | `capmax` | number \| array \| filename | MW | — | Absolute maximum capacity after expansion [MW] |
 | `annual_capcost` | number \| array \| filename | \$/MW-year | — | Annualized investment cost [\$/MW-year] |
 | `annual_derating` | number \| array \| filename | p.u./year | — | Annual capacity derating factor [p.u./year] |
@@ -162,6 +193,10 @@ input reference: [input data §3.4](../input-data.md#34-line).
 | `fixed_om_cost` | number \| array \| filename | \$/MW-year | — | Fixed O&M of the expansion capacity [\$/MW-year], charged with the annuity on the capacity built |
 | `tap_ratio` | number \| array \| filename | p.u. | 1.0 | Off-nominal tap ratio τ [p.u.] (default 1.0); effective susceptance = B/τ (per-stage schedule supported) |
 | `phase_shift_deg` | number \| array \| filename | degrees | 0 | Phase-shift angle φ [degrees] for PSTs (default 0); shifts Kirchhoff RHS by -σ_θ·φ_rad (per-stage schedule supported) |
+| `phase_shift_mode` | string | — | — | PST angle mode: 'fixed' (default, phase_shift_deg) or 'controllable' (per-block LP angle within [phase_shift_min_deg, phase_shift_max_deg]; DC KVL only) |
+| `phase_shift_min_deg` | number \| array \| filename | degrees | — | Controllable PST: lower bound of the angle α [degrees] (per-stage schedule supported; required in controllable mode) |
+| `phase_shift_max_deg` | number \| array \| filename | degrees | — | Controllable PST: upper bound of the angle α [degrees] (per-stage schedule supported; required in controllable mode) |
+| `phase_shift_cost` | number \| array \| filename | \$/(deg·h) | — | Controllable PST: optional tie-breaker cost on \|α\| [\$/(deg·h)]; unset or 0 = no cost |
 | `loss_secant_segments` | integer | — | — | Number of L-secant segments for the ``tangent_signed_flow`` loss- upper-bound chord. |
 | `loss_use_sos2` | boolean (true/false) | — | — | Enable SOS2 enforcement on the ``L`` secant-segment columns emitted when ``loss_secant_segments > 1``. |
 | `line_thermal_limit_mode` | string | — | — | How the thermal limit treats losses: 'flow' (flow only), 'sending' (sending-end f + share·loss) or 'full' (f + loss); unset inherits model_options. |
@@ -170,7 +205,7 @@ input reference: [input data §3.4](../input-data.md#34-line).
 | `flow_direction` | string | — | — | Allowed flow direction: 'both' (default), 'ab' / 'ba' (one-way, reverse direction removed) or 'auto' (apply the radial certificate of model_options.line_direction_mode). |
 | `dlr` | JSON object | — | — | Dynamic line rating through critical spans (IEEE 738 from per-span weather, or precomputed per-span MW; see LineDlr). |
 | `overload_slack_bound` | string | — | 'thermal' | Overload slack bound: 'thermal' (min(hard - normal, ratio x normal)), 'ratio' (max_overload_ratio x normal) or 'unbounded'; unset inherits model_options (default 'thermal'). |
-| `max_overload_ratio` | number | — | 1.5 | Overload headroom as a fraction of the normal threshold (default 1.5). |
+| `max_overload_ratio` | number | p.u. | 1.5 | Overload headroom as a fraction of the normal threshold (default 1.5) [p.u.]. |
 | `max_flow` | number \| array \| filename | MW | — | PLEXOS Max Flow: alias of tmax_ab [MW]. |
 | `min_flow` | number \| array \| filename | MW | — | PLEXOS Min Flow: alias of -tmax_ba, signed (<= 0) [MW]. |
 | `max_rating` | number \| array \| filename | MW | — | PLEXOS Max Rating: normal rating A→B [MW]. |
@@ -179,7 +214,7 @@ input reference: [input data §3.4](../input-data.md#34-line).
 | `overload_min_rating` | number \| array \| filename | MW | — | PLEXOS Overload Min Rating: emergency rating B→A, signed (<= 0) [MW]. |
 | `outage_max_rating` | number \| array \| filename | MW | — | PLEXOS Outage Max Rating: A→B rating where units_out > 0 [MW]. |
 | `outage_min_rating` | number \| array \| filename | MW | — | PLEXOS Outage Min Rating: B→A rating where units_out > 0, signed (<= 0) [MW]. |
-| `units_out` | number \| array \| filename | — | — | PLEXOS Units Out: > 0 applies the outage ratings in that block. |
+| `units_out` | number \| array \| filename | count | — | PLEXOS Units Out: > 0 applies the outage ratings in that block [count]. |
 | `limit_penalty` | number \| array \| filename | \$/MWh | — | PLEXOS Limit Penalty: alias of overload_penalty [\$/MWh]. |
 | `conductor_rating_ab` | number \| array \| filename | MW | — | Conductor (thermal) rating A→B [MW]; replaced by a DLR rating by default. |
 | `conductor_rating_ba` | number \| array \| filename | MW | — | Conductor (thermal) rating B→A [MW]; replaced by a DLR rating by default. |
@@ -208,6 +243,7 @@ input reference: [input data §3.4](../input-data.md#34-line).
 | `smax` | number | MVA | — | AC: apparent-power rating [MVA] (AC check overloads; LinDistFlow MVA polygon with ldf_use_smax) |
 | `angle_max_deg` | number | deg | — | Max voltage-angle difference \|theta_a - theta_b\| [deg] (MATPOWER ANGMAX): DC flow cap V^2*delta/(x*tap) in both directions |
 | `ldf_rating_factor` | number \| array \| filename | p.u. | 1 | LinDistFlow per-block thermal derate of the MVA rating [p.u.] (scales the installed capacity; default 1) |
+| `waypoints` | JSON array | deg (WGS84) | — | Route (trace) of the line: JSON array of the interior vertices from bus_a to bus_b in tower sequence (the endpoints are the bus positions), each {lat, lon} [deg, WGS84 / EPSG:4326] plus optional kind ("point", the default, or "tower"), name (tower number / ref), elevation (ground, m a.s.l.), structure_type (type code, e.g. "22AD+3"), attachment (conductor attachment height above ground, m, >= 0) and structure_height (total structure height above ground, m, >= 0); unset = straight segment between the bus positions. Example: [{"lat": -34.5, "lon": -71.0}, {"lat": -34.6, "lon": -71.1, "kind": "tower", "name": "T-12", "attachment": 21.5}]. Map metadata only: not read by the LP. |
 
 <!-- END generated-fields line_array -->
 
@@ -238,6 +274,62 @@ $`\tau_l`$ and phase shift $`\varphi_l`$:
 = -\sigma_\theta \varphi_l
 ```
 
+### Controllable phase-shifting transformer
+
+With `phase_shift_mode = "controllable"` the angle is a decision: one
+column $`\alpha_{l,s,t,b}`$ [degrees] per block replaces the fixed
+$`\varphi_l`$ (`phase_shift_deg` is then ignored), bounded by the
+per-stage range `[phase_shift_min_deg, phase_shift_max_deg]`:
+
+```math
+-\theta_{a,s,t,b} + \theta_{b,s,t,b}
++ \chi_l \left(f^{+}_{l,s,t,b} - f^{-}_{l,s,t,b}\right)
++ \sigma_\theta \tfrac{\pi}{180}\, \alpha_{l,s,t,b} = 0,
+\qquad
+\underline{\alpha}_{l,t} \le \alpha_{l,s,t,b} \le \overline{\alpha}_{l,t}
+```
+
+i.e. $`f = (\theta_a - \theta_b - \alpha)/x`$: a positive angle reduces
+the flow from `bus_a` to `bus_b`, the same sign as `phase_shift_deg`.
+Both KVL forms carry it (`kirchhoff_mode = node_angle`: the line's row;
+`cycle_basis`: $`\pm\alpha`$ in every loop row through the line).  The
+angle is a per-block operating decision, never an SDDP state.  The loss
+models are unchanged (the PST shifts only the angle).  The optional
+`phase_shift_cost` adds
+$`c^{\alpha}_l\, \omega_{s,t,b}\, |\alpha_{l,s,t,b}|`$ (one auxiliary column, two rows) only to break the
+degeneracy of $`\alpha`$ when the range does not bind; default none.
+
+Outputs: `Line/phase_shift_angle_sol` [deg] and
+`Line/phase_shift_angle_cost` [$/(deg·h)], the reduced cost of
+$`\alpha`$: zero inside the range, the marginal value of one more
+degree of range when $`\alpha`$ sits at a bound.
+
+Validation: a missing or non-finite range, `min > max` or a negative
+cost is an error; so is a controllable PST that is switchable
+(LineCommitment / `switchable`) or an expansion candidate without
+installed capacity (their disjunctive KVL rows carry no angle column).
+A controllable PST without a DC KVL row (`use_kirchhoff = false`,
+`use_single_bus`, no reactance) is a warning: the angle is meaningless
+there.  The AC checks (`ac_check`, AC-OPF) solve each block with the
+solved angle α.  User constraints read it as `line.phase_shift_angle`
+[deg].
+
+```json
+{
+  "line_array": [
+    {
+      "uid": 9, "name": "pst_ab", "bus_a": "b1", "bus_b": "b2",
+      "reactance": 0.02, "tmax_ab": 700, "tmax_ba": 700,
+      "phase_shift_mode": "controllable",
+      "phase_shift_min_deg": -20, "phase_shift_max_deg": 20
+    }
+  ]
+}
+```
+
+Validated on the Kirschen & Strbac 3-bus system with a PST added on line 1-2,
+[`cases/pst_3bus`](../../cases/pst_3bus/README.md).
+
 The transfer cost adds $`c_l\, \omega_{s,t,b} (f^{+} + f^{-})`$ to the
 objective.  When expandable, $`\overline{F}_l`$ becomes the installed
 capacity $`\bar{C}_{l,t}`$ of the expansion rows (§5.11):
@@ -256,6 +348,56 @@ See also:
 [§5.11](../formulation/mathematical-formulation.md#511-capacity-expansion-constraints),
 the [line-loss guide](../methods/line-loss-accuracy.md) and the
 [expansion guide](../methods/expansion.md).
+
+**Output**
+
+Files in `<output_directory>/Line/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `flow_sol` | MW | Signed flow, + = A→B (`flowp − flown`) | default |
+| `flow_cost` | \$/MWh | Reduced cost of the active direction's flow column (congestion signal) | default (reduced costs) |
+| `loss_sol` | MW | Total losses, both directions | default; lines with losses |
+| `capacityp_dual`, `capacityn_dual` | \$/MWh | Duals of the capacity rows, A→B / B→A | expandable lines |
+| `thermalp_dual`, `thermaln_dual` | \$/MWh | Duals of the thermal-limit rows | `line_thermal_limit_mode = sending` or `full` |
+| `conductorp_dual`, `ratingp_dual`, `outagep_dual`, `equipmentp_dual`, `securityp_dual`, `flowlimitp_dual` (and the `n` set) | \$/MWh | Dual of the rating part that binds | lines with rating-limit fields |
+| `dlr_rating_sol`, `dlr_rating_emergency_sol` | MW | Effective dynamic rating, normal and emergency tier | `dlr` set |
+| `critical_span_sol` | uid | Binding span (−1 when the static `tmax` is lower) | `dlr` set |
+| `span_thermal_dual` | \$/MWh | Rating dual per span (keyed by span uid) | `dlr` set |
+| `qflow_sol` | MVAr | Reactive flow A→B | LinDistFlow only |
+| `vdrop_dual` | \$/p.u.² | Dual of the voltage-drop row | LinDistFlow only |
+| `vsqtap_sol` | p.u.² | Tapped sending voltage of an optimised tap | LinDistFlow, optimised taps |
+| `switch_sol` | 0/1 | Reconfiguration status | LinDistFlow reconfiguration |
+| `iac_sol`, `lossac_sol` | kA, MW | AC current and AC losses | `ldf_ac_check` or `ac_check` on |
+| `sac_sol` | MVA | Larger terminal apparent power | `ac_check` on |
+| `flown_sol`, `lossn_sol` | MW | Raw B→A flow and loss columns | extras |
+| `flowe_cost` | \$/MWh | Reduced cost of the direction not picked for `flow_cost` | extras |
+| `overloadp_sol`, `overloadn_sol` (+ `_cost`) | MW | Priced overload above `tmax_normal_*` | extras; soft cap on |
+| `capainst_sol` | MW | Installed capacity per stage | only when expandable |
+| `capacost_sol` | \$/h | Hourly annuity of the capacity built so far | only when expandable |
+| `expmod_sol` | count | Expansion modules built | only when expandable |
+| `capainst_dual`, `capacost_dual` | \$/MW, — | Duals of the capacity and annuity rows | only when expandable |
+| `capainst_cost`, `capacost_cost`, `expmod_cost` | — | Reduced costs of those columns | reduced costs, expandable only |
+
+**PAMPL attributes**
+
+Variables `flow`, `loss`, `capainst`, `capacost`, `expmod`;
+parameters `tmax_ab`, `tmax_ba`, `tcost`, `reactance`, `resistance`,
+`voltage`, `lossfactor`, `tap_ratio`, `phase_shift_deg`, `units_out`,
+`loss_envelope`, `min_flow`, `max_flow`, the ratings (`min_rating`,
+`max_rating`, `overload_*_rating`, `outage_*_rating`,
+`conductor_rating_*`, `equipment_rating_*`, `ste_rating_*`,
+`lte_rating_*`) and `security_limit_ab` / `_ba`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `line("l1_2").flow`.
+
+**Cases**
+
+[ieee_9b](../../cases/ieee_9b/),
+[ieee_14b](../../cases/ieee_14b/),
+[ieee_24b_tep](../../cases/ieee_24b_tep/) (expansion).
 
 ## Line commitment (`line_commitment_array`)
 
@@ -290,24 +432,24 @@ input reference: [input data §3.31](../input-data.md#331-line-commitment).
 | `type` | string | — | — | Optional element type/category tag |
 | `description` | string | — | — | Optional free-text description |
 | `line` | integer or string (uid or name) | — | required | FK to the Line being switched |
-| `initial_status` | number | — | — | Initial closed/open state at ``t = 0``. |
+| `initial_status` | number | 0/1 | — | Initial closed/open state at ``t = 0`` [0/1]. |
 | `must_run` | boolean (true/false) | — | — | Force the binary status to ``u_l = 1`` for every block (commitment-equivalent "must run" — line pinned closed). |
-| `fixed_status` | number \| array \| filename | — | — | Per-(stage, block) forced commitment status — pins ``u_l`` to a specific value at every (stage, block) where it is set. |
+| `fixed_status` | number \| array \| filename | 0/1 | — | Per-(stage, block) forced commitment status — pins ``u_l`` to a specific value at every (stage, block) where it is set [0/1]. |
 | `relax` | boolean (true/false) | — | — | LP-relax the binary ``u_l`` to [0, 1] |
-| `kvl_big_m` | number | — | — | Per-line override of the KVL disjunction big-M parameter. |
-| `startup_cost` | number | — | — | Per-event line-CLOSING (startup) cost (\$). |
-| `shutdown_cost` | number | — | — | Per-event line-OPENING (shutdown) cost (\$). |
+| `kvl_big_m` | number | MW | — | Per-line override of the KVL disjunction big-M parameter [MW]. |
+| `startup_cost` | number | \$ | — | Per-event line-CLOSING (startup) cost [\$]. |
+| `shutdown_cost` | number | \$ | — | Per-event line-OPENING (shutdown) cost [\$]. |
 | `min_up_time` | number | hours | — | Minimum up time [hours] |
 | `min_down_time` | number | hours | — | Minimum down time [hours] |
 | `max_starts` | integer | — | — | Upper bound on the number of CLOSE events (``v_l = 1``) over a rolling time window. |
 | `min_starts` | integer | — | — | Lower bound on the number of CLOSE events (``v_l = 1``) over a rolling time window. |
 | `starts_scope` | integer or string | — | — | Window-scope for ``max_starts`` / ``min_starts``. |
-| `hot_start_cost` | number | — | — | \$/start when offline ≤ hot_start_time |
-| `warm_start_cost` | number | — | — | \$/start when offline in (hot, cold] |
-| `cold_start_cost` | number | — | — | \$/start when offline > cold_start_time |
+| `hot_start_cost` | number | \$/start | — | Start cost when offline ≤ hot_start_time [\$/start] |
+| `warm_start_cost` | number | \$/start | — | Start cost when offline in (hot, cold] [\$/start] |
+| `cold_start_cost` | number | \$/start | — | Start cost when offline > cold_start_time [\$/start] |
 | `hot_start_time` | number | hours | — | Hot/warm boundary [hours] |
 | `cold_start_time` | number | hours | — | Warm/cold boundary [hours] |
-| `initial_hours` | number | — | — | Hours offline before the stage starts (pre-stage state). |
+| `initial_hours` | number | h | — | Hours offline before the stage starts (pre-stage state) [h]. |
 | `cycle` | string | — | — | "none" (default) or "stage": the breaker state wraps around each stage (typical day / week); initial_status ignored |
 | `status_cost` | number \| array \| filename | \$/h | — | Energised-hour cost [\$/h] per (scenario, stage, block) while the line is closed (PSPS wildfire-ignition-risk price) |
 
@@ -333,6 +475,31 @@ $`\times \Delta_b u_{l,s,t,b}`$ while closed, and the start / stop costs.
 
 See also:
 [formulation, Optimal Transmission Switching](../formulation/mathematical-formulation.md#optimal-transmission-switching).
+
+**Output**
+
+Files in `<output_directory>/LineCommitment/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `status_sol` | 0/1 | In-service status (rounded unless `relax`) | default |
+| `startup_sol`, `shutdown_sol` | 0/1 | Close and open events | default; when built |
+| `hot_start_sol`, `warm_start_sol`, `cold_start_sol` | 0/1 | Restart tier chosen | default; start tiers only |
+| `capacity_p_dual`, `capacity_n_dual` | \$/MWh | Duals of the status-gated flow limits | default |
+| `logic_dual`, `exclusion_dual`, `min_up_time_dual`, `min_down_time_dual`, `max_starts_dual`, `tier_select_dual`, `hot_window_dual`, `warm_window_dual` | — | Duals of the status logic, minimum-time, start-cap and tier rows | default; when the row exists |
+| `status_cost`, `startup_cost`, `shutdown_cost`, `*_start_cost` | — | Reduced costs of those columns | reduced costs |
+
+**PAMPL attributes**
+
+Variable `status`; no parameters
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `line_commitment("ots_l1").status`.
+
+**Cases**
+
+[periodic_typical_days](../../cases/periodic_typical_days/).
 
 ## Capacitor bank (`capacitor_array`)
 
@@ -377,11 +544,13 @@ input reference: [input data](../input-data.md#capacitor-banks-capacitor_array-l
 | `vmax_pu` | number | p.u. | — | AC check: switch steps to keep the bus \|V\| below this [p.u.] (switched banks) |
 | `capacity` | number \| array \| filename | MVAr | — | Installed bank size [MVAr] |
 | `expcap` | number \| array \| filename | MVAr | — | Bank size per expansion module [MVAr] |
-| `expmod` | number \| array \| filename | MVAr, \$/MVAr-yr | — | Maximum number of expansion modules |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count] |
 | `capmax` | number \| array \| filename | MVAr | — | Maximum bank size [MVAr] |
 | `annual_capcost` | number \| array \| filename | \$/MVAr-year | — | Annualized investment cost [\$/MVAr-year] |
-| `annual_derating` | number \| array \| filename | MVAr, \$/MVAr-yr | — | Annual derating factor |
+| `annual_derating` | number \| array \| filename | p.u./year | — | Annual derating factor [p.u./year] |
 | `integer_expmod` | boolean (true/false) | MVAr, \$/MVAr-yr | false | Integer expansion-module count (default: false) |
+| `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
 
 <!-- END generated-fields capacitor_array -->
 
@@ -406,6 +575,34 @@ See also:
 [formulation §5.6 bis](../formulation/mathematical-formulation.md#56-bis-lindistflow-distribution-network)
 and the
 [distribution expansion guide](../methods/distribution-expansion.md).
+
+**Output**
+
+Files in `<output_directory>/Capacitor/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `steps_sol` | count | Steps in service | default; LinDistFlow only |
+| `capacity_dual` | \$/MVArh | Dual of the step-capacity row (steps × `q_step` ≤ capacity) | extras; expandable banks |
+| `capainst_sol` | MVAr | Installed capacity per stage | only when expandable |
+| `capacost_sol` | \$/h | Hourly annuity of the capacity built so far | only when expandable |
+| `expmod_sol` | count | Expansion modules built | only when expandable |
+| `capainst_dual`, `capacost_dual` | \$/MVAr, — | Duals of the capacity and annuity rows | only when expandable |
+| `capainst_cost`, `capacost_cost`, `expmod_cost` | — | Reduced costs of those columns | reduced costs, expandable only |
+
+**PAMPL attributes**
+
+Variables `capainst`, `capacost`, `expmod` (expandable banks);
+no parameters
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `capacitor("c1").capainst`.
+
+**Cases**
+
+[ldf_vad3](../../cases/ldf_vad3/),
+[ac_reactive_garver_rr2009](../../cases/ac_reactive_garver_rr2009/).
 
 ## Contingency (`contingency_array`)
 
@@ -448,9 +645,60 @@ input reference: [input data §3.37](../input-data.md#337-contingency).
 | `generators` | JSON array | — | — | Reserved for generator contingencies (Phase 1); rejected when set |
 | `rating` | string | — | model option | Post-contingency rating `normal`, `lte` or `ste` (default: model option) |
 | `penalty` | number | \$/MWh | contingency_penalty | Soft-row price [\$/MWh] (default: contingency_penalty; unset = hard) |
+| `monitored` | JSON array | — | — | Lines (uid or name) this contingency monitors (default: every Line.monitored line) |
 
 <!-- END generated-fields contingency_array -->
+
+**Formulation**
+
+No column of its own.  For contingency $`c`$ (tripped branch set
+$`K_c`$), a monitored line $`m \notin K_c`$ and a block, `preventive`
+adds the post-contingency flow row C81 with the line outage
+distribution factors $`\Gamma_{m,k}`$ of the in-service DC network:
+
+```math
+-\overline{F}^{c,ba}_{m,t,b}
+\le f_{m,s,t,b} + \sum_{k \in K_c} \Gamma_{m,k}\, f_{k,s,t,b}
+- z^{+}_{c,m} + z^{-}_{c,m}
+\le \overline{F}^{c,ab}_{m,t,b}
+```
+
+The limit is the `rating` (or `contingency_rating`, default `ste`) with
+the fallback ste → lte → normal.  The slacks $`z^{\pm} \ge 0`$ exist
+only with a `penalty` (or `contingency_penalty`), priced in \$/MWh like
+any block cost; otherwise the row is hard.  Rows are added lazily:
+after each solve the pairs whose post-contingency flow exceeds the
+limit by more than `contingency_tolerance` [MW] get rows (at most
+`contingency_max_rows_per_round` per block) and the LP is re-solved,
+up to `contingency_max_rounds` rounds; `contingency_screening = full`
+adds every checked pair at once.  `report` only checks.  An outage set
+that splits an island is skipped (`contingency_islanding = skip`) or
+rejected (`error`).  Monolithic method and DC network only.
 
 See also:
 [formulation §5.6 quater](../formulation/mathematical-formulation.md#56-quater-preventive-n-1-security-contingency-screening)
 and [input data §3.37](../input-data.md#337-contingency).
+
+**Output**
+
+No `Contingency/` directory.  With `contingency_mode` = `report` or
+`preventive` the screener writes CSV files in `<output_directory>/`,
+tag `s<scene>_p<phase>`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `contingency_rounds_<tag>.csv` | — | Per round: violations, rows added, worst overload (MW), objective, time | `report` / `preventive` |
+| `contingency_summary_<tag>.csv` | — | Counts (contingencies, monitored lines, topologies, rows, islanding skips), residual violations, convergence | `report` / `preventive` |
+| `contingency_flows_<tag>.csv` | MW, \$/MWh | One line per added row and residual violation: post-contingency flow, limit, rating used, loading, row dual, violation | `report` / `preventive` |
+
+**PAMPL attributes**
+
+Not referenceable from PAMPL: the class has no LP variable or
+parameter in the
+[user-constraint tables](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[n1_textbook](../../cases/n1_textbook/),
+[n1_ieee14](../../cases/n1_ieee14/),
+[tep_n1_garver](../../cases/tep_n1_garver/).

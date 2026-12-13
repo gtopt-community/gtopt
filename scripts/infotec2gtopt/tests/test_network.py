@@ -692,3 +692,72 @@ def test_generic_substation_name_matches_only_exactly() -> None:
     assert idx.site_of_sub_text("TAP OFF QUILPUE") is None
     old = _Index(raw, ())
     assert old.site_of_sub_text("TAP OFF QUILPUE J1") == ("sub", 990)
+
+
+def _with_rows(raw, key: tuple, rows: list[dict]):  # noqa: ANN001, ANN202
+    sheet = raw.fichas[key]
+    for r in rows:
+        sheet[str(len(sheet) + 1000)] = r
+    return raw
+
+
+_NEXT = "3.3 Capacidad máxima con refrigeración forzada"
+_NEXT_SUFFIX = "(siguientes etapas)"
+
+
+def test_transformer3w_rating_uses_forced_cooling() -> None:
+    """Each winding takes the largest of its nominal (ONAN) and forced-
+    cooling capacities (LOS ALMENDROS 220/110KV 400MVA 1 + UR: sheet 3.1
+    300 / 300 / 90 MVA, 3.2 400 / 400 / 120 MVA; it was rated 300 MVA).
+    The impedance base stays the nominal AT capacity."""
+    base = _net()
+    h0 = _branch(base, "SUR 220/66/13.2KV 120MVA H")
+    raw = _with_rows(raw_fixture(), ("transformadores-3d", 1, "general"), [
+        row(1208, "3.2 Capacidad máxima con refrigeración forzada AT", "160"),
+        row(1209, "3.2 Capacidad máxima con refrigeración forzada MT", "160"),
+        row(1210, "3.2 Capacidad máxima con refrigeración forzada BT", "50"),
+        row(1217, f"{_NEXT} AT {_NEXT_SUFFIX}", "NO APLICA"),
+        row(1218, f"{_NEXT} MT {_NEXT_SUFFIX}", "200"),
+        row(1219, f"{_NEXT} BT {_NEXT_SUFFIX}", "NO APLICA"),
+    ])  # fmt: skip
+    net = build_network(raw, BuildOptions())
+    h = _branch(net, "SUR 220/66/13.2KV 120MVA H")
+    m = _branch(net, "SUR 220/66/13.2KV 120MVA M")
+    lo = _branch(net, "SUR 220/66/13.2KV 120MVA L")
+    assert (h.rate_mva, m.rate_mva, lo.rate_mva) == (160.0, 200.0, 50.0)
+    assert (h.r_ohm, h.x_ohm) == pytest.approx((h0.r_ohm, h0.x_ohm))
+    assert h0.rate_mva == 120.0  # no forced-cooling rows: nominal
+
+
+def test_transformer3w_forced_below_nominal_keeps_nominal() -> None:
+    """A per-phase forced value (BUIN 220/110/13.8KV 400MVA 1: 3.2 = 133
+    MVA of a single-phase unit) never lowers the nominal rating."""
+    raw = _with_rows(raw_fixture(), ("transformadores-3d", 1, "general"), [
+        row(1208, "3.2 Capacidad máxima con refrigeración forzada AT", "40"),
+    ])  # fmt: skip
+    net = build_network(raw, BuildOptions())
+    assert _branch(net, "SUR 220/66/13.2KV 120MVA H").rate_mva == 120.0
+
+
+def test_transformer2w_forced_rating_not_hidden_by_no_aplica() -> None:
+    """2.4 (ONAF II) "NO APLICA" must not hide the 2.2 forced-cooling
+    capacity (T2D S/E OCHAGAVIA AT1: 2.1 30, 2.2 40 MVA, rated 30)."""
+
+    def rate(rows: list[dict]) -> float:
+        raw = raw_fixture()
+        raw.fichas[("transformadores-2d", 1, "general")] = tr2_sheet(
+            "220", "66", "100", "10", "300", "220±8x1,25%", "YNd1"
+        )
+        _with_rows(raw, ("transformadores-2d", 1, "general"), rows)
+        net = build_network(raw, BuildOptions())
+        br = next(b for b in net.branches if b.kind == "transformer" and b.kv == 220.0)
+        return br.rate_mva
+
+    f1 = row(25, "2.2 Capacidad máxima con refrigeración forzada AT", "125")
+    na = row(
+        553, "2.4 Capacidad nominal con refrigeración forzada (ONAF II)", "NO APLICA"
+    )
+    f2 = row(553, "2.4 Capacidad nominal con refrigeración forzada (ONAF II)", "150")
+    assert rate([]) == 100.0
+    assert rate([na, f1]) == 125.0
+    assert rate([f1, f2]) == 150.0

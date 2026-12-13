@@ -15,6 +15,7 @@ from gasnet2gtopt.common import (
     BuildOptions,
     check_radial,
     gas_properties,
+    is_lng_tank,
     operating_point,
     pipe_physics,
     planning_skeleton,
@@ -311,6 +312,11 @@ def build_legacy(
         meta["nodes"][n["name"]] = {"pmin": n["pmin"], "pmax": n["pmax"]}
 
     for s in gas.get("gas_source_array", []):
+        if is_lng_tank(s):
+            raise NotImplementedError(
+                f"LNG source {s['name']}: tank data (an LngTerminal attached"
+                " to the node) is native only; drop --legacy"
+            )
         rate, cap = source_rate(s, prof, opts)
         sref = dv(f"src_{s['name']}")
         b.add_dv(f"src_{s['name']}", 0.0, rate, s["cost"])

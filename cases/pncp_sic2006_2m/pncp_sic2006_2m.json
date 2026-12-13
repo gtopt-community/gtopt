@@ -1,0 +1,7848 @@
+{
+ "options": {
+  "method": "monolithic",
+  "input_directory": "pncp_sic2006_2m",
+  "input_format": "parquet",
+  "output_directory": "output",
+  "output_format": "csv",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "use_line_losses": true,
+   "scale_objective": 1000.0,
+   "demand_fail_cost": 332.752,
+   "spill_om_cost": 0.1,
+   "seepage_mode": "segment_at_start",
+   "seepage_mode_reservoirs": [
+    "Lago Laja",
+    "Laguna Invernada"
+   ]
+  },
+  "output_compression": "uncompressed"
+ },
+ "simulation": {
+  "annual_discount_rate": 0.0,
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 701.999999928
+   },
+   {
+    "uid": 2,
+    "duration": 42.000000072
+   },
+   {
+    "uid": 3,
+    "duration": 676.00000008
+   },
+   {
+    "uid": 4,
+    "duration": 43.99999992
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 2,
+    "discount_factor": 1.0,
+    "month": "october"
+   },
+   {
+    "uid": 2,
+    "first_block": 2,
+    "count_block": 2,
+    "discount_factor": 0.9919378377800699,
+    "month": "november"
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1.0
+   }
+  ],
+  "scene_array": [
+   {
+    "uid": 1,
+    "first_scenario": 0,
+    "count_scenario": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "sic2006_2m",
+  "version": "ose2gtopt",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "Diego de Almagro 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 2,
+    "name": "Diego de Almagro 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 3,
+    "name": "Paposo 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 4,
+    "name": "Carrera Pinto 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 5,
+    "name": "Cardones 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 6,
+    "name": "Cardones 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 7,
+    "name": "Maitencillo 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 8,
+    "name": "Maitencillo 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 9,
+    "name": "Huasco 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 10,
+    "name": "Guacolda 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 11,
+    "name": "Pan de Azucar 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 12,
+    "name": "Pan de Azucar 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 13,
+    "name": "EI Indio 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 14,
+    "name": "Los Vilos 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 15,
+    "name": "Quillota 220",
+    "voltage": 220.0,
+    "reference_theta": 0.0
+   },
+   {
+    "uid": 16,
+    "name": "San Luis 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 17,
+    "name": "Agua Santa 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 18,
+    "name": "Agua Santa 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 19,
+    "name": "Quillota 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 20,
+    "name": "Ventanas 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 21,
+    "name": "Miraflores 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 22,
+    "name": "San Pedro 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 23,
+    "name": "Las Vegas 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 24,
+    "name": "Pachacama 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 25,
+    "name": "Punta Peuco 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 26,
+    "name": "Batuco 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 27,
+    "name": "Polpaico 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 28,
+    "name": "Lampa 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 29,
+    "name": "Cerro Navia 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 30,
+    "name": "Cerro Navia 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 31,
+    "name": "Chena 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 32,
+    "name": "San Cristobal 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 33,
+    "name": "Florida 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 34,
+    "name": "Ochagavia 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 35,
+    "name": "Lo Espejo 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 36,
+    "name": "Alto Jahuel 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 37,
+    "name": "Los Almendros 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 38,
+    "name": "Chena 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 39,
+    "name": "Alfalfal 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 40,
+    "name": "Candelaria 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 41,
+    "name": "Colbun 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 42,
+    "name": "Renca 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 43,
+    "name": "Los Almendros 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 44,
+    "name": "Alto Jahuel 500",
+    "voltage": 500.0
+   },
+   {
+    "uid": 45,
+    "name": "Alto Jahuel 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 46,
+    "name": "Melipilla 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 47,
+    "name": "Rapel 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 48,
+    "name": "Sauzal 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 49,
+    "name": "Sauzal 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 50,
+    "name": "Alto Jahuel 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 51,
+    "name": "Paine 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 52,
+    "name": "Rancagua 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 53,
+    "name": "Punta Cortes 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 54,
+    "name": "San Fernando 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 55,
+    "name": "Teno 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 56,
+    "name": "Tilcoco 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 57,
+    "name": "Itahue 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 58,
+    "name": "M. Melado 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 59,
+    "name": "Curillinque 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 60,
+    "name": "Cipreses 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 61,
+    "name": "Maule 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 62,
+    "name": "Linares 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 63,
+    "name": "Itahue 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 64,
+    "name": "Ancoa 500",
+    "voltage": 500.0
+   },
+   {
+    "uid": 65,
+    "name": "Ancoa 500 Aux"
+   },
+   {
+    "uid": 66,
+    "name": "Ancoa 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 67,
+    "name": "Pehuenche 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 68,
+    "name": "Loma Alta 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 69,
+    "name": "Parral 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 70,
+    "name": "A. Chillan 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 71,
+    "name": "Chillan 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 72,
+    "name": "Charrua 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 73,
+    "name": "Charrua 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 74,
+    "name": "Charrua 500",
+    "voltage": 500.0
+   },
+   {
+    "uid": 75,
+    "name": "Antuco 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 76,
+    "name": "Toro 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 77,
+    "name": "Trupan 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 78,
+    "name": "Rucue 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 79,
+    "name": "Mampil 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 80,
+    "name": "Pangue 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 81,
+    "name": "Abanico 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 82,
+    "name": "Concepcion 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 83,
+    "name": "Concepcion 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 84,
+    "name": "San Vicente 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 85,
+    "name": "Hualpen 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 86,
+    "name": "Hualpen 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 87,
+    "name": "Coronel 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 88,
+    "name": "Mapal 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 89,
+    "name": "Fopaco 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 90,
+    "name": "Coronel 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 91,
+    "name": "Color 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 92,
+    "name": "Arauco 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 93,
+    "name": "Concepcion 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 94,
+    "name": "Petroquim 154",
+    "voltage": 154.0
+   },
+   {
+    "uid": 95,
+    "name": "Temuco 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 96,
+    "name": "Valdivia 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 97,
+    "name": "Barro Blanco 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 98,
+    "name": "Puerto Montt 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 99,
+    "name": "Canutillar 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 100,
+    "name": "Esperanza 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 101,
+    "name": "Temuco 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 102,
+    "name": "Pullinque 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 103,
+    "name": "Los Lagos 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 104,
+    "name": "Valdivia 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 105,
+    "name": "Osorno 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 106,
+    "name": "Barro Blanco 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 107,
+    "name": "Puerto Montt 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 108,
+    "name": "Cautin 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 109,
+    "name": "El Salto 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 110,
+    "name": "El Salto 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 111,
+    "name": "Achupallas 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 112,
+    "name": "Aconcagua 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 113,
+    "name": "Algarrobo 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 114,
+    "name": "Alonso de Cordova 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 115,
+    "name": "Altamirano 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 116,
+    "name": "Apoquindo 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 117,
+    "name": "Carrascal 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 118,
+    "name": "Casas Viejas 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 119,
+    "name": "Castilla 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 120,
+    "name": "Choapa 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 121,
+    "name": "Choapa 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 122,
+    "name": "Chumpullo 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 123,
+    "name": "La Cisterna 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 124,
+    "name": "Club Hipico 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 125,
+    "name": "Dos Amigos 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 126,
+    "name": "Esperanza 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 127,
+    "name": "Frutillar 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 128,
+    "name": "Illapel 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 129,
+    "name": "Incahuasi 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 130,
+    "name": "La Dehesa 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 131,
+    "name": "La Reina 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 132,
+    "name": "La Union 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 133,
+    "name": "Ara\u00f1a 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 134,
+    "name": "Las Compa\u00f1ias 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 135,
+    "name": "Lo Boza 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 136,
+    "name": "Lo Valledor 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 137,
+    "name": "Loncoche 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 138,
+    "name": "Los Dominicos 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 139,
+    "name": "Los Maquis 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 140,
+    "name": "Los Maquis 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 141,
+    "name": "Macul 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 142,
+    "name": "Maipu 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 143,
+    "name": "Mandinga 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 144,
+    "name": "Melipilla 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 145,
+    "name": "Melipilla 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 146,
+    "name": "Metrenco 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 147,
+    "name": "Ovalle 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 148,
+    "name": "Padre Las Casas 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 149,
+    "name": "Paillaco 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 150,
+    "name": "Pajaritos 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 151,
+    "name": "Pajonales 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 152,
+    "name": "Panguipulli 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 153,
+    "name": "Picarte 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 154,
+    "name": "Pichirro 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 155,
+    "name": "Pitrufquen 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 156,
+    "name": "Pudahuel 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 157,
+    "name": "Puerto Varas 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 158,
+    "name": "Punta Toro 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 159,
+    "name": "Purranque 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 160,
+    "name": "Quilicura 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 161,
+    "name": "Quilpue 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 162,
+    "name": "Quinquimo 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 163,
+    "name": "Rapel 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 164,
+    "name": "Recoleta 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 165,
+    "name": "Romeral 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 166,
+    "name": "San Bernardo 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 167,
+    "name": "San Felipe 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 168,
+    "name": "San Fernando 066",
+    "voltage": 66.0
+   },
+   {
+    "uid": 169,
+    "name": "San Joaquin 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 170,
+    "name": "San Jose 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 171,
+    "name": "Santa Elena 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 172,
+    "name": "Santa Raquel 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 173,
+    "name": "Santa Rosa 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 174,
+    "name": "Torre 80 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 175,
+    "name": "Totoral 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 176,
+    "name": "Vitacura 110",
+    "voltage": 110.0
+   },
+   {
+    "uid": 177,
+    "name": "Rancagua 220",
+    "voltage": 220.0
+   },
+   {
+    "uid": 178,
+    "name": "San Fernando 220",
+    "voltage": 220.0
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "Paposo 220->Diego de Almagro 220",
+    "bus_a": "Paposo 220",
+    "bus_b": "Diego de Almagro 220",
+    "voltage": 220.0,
+    "resistance": 3.6784,
+    "reactance": 36.1064,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 2,
+    "name": "Diego de Almagro 220->Diego de Almagro 110",
+    "bus_a": "Diego de Almagro 220",
+    "bus_b": "Diego de Almagro 110",
+    "voltage": 220.0,
+    "reactance": 53.8692,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 3,
+    "name": "Diego de Almagro 220->Carrera Pinto 220",
+    "bus_a": "Diego de Almagro 220",
+    "bus_b": "Carrera Pinto 220",
+    "voltage": 220.0,
+    "resistance": 7.3084,
+    "reactance": 29.5724,
+    "loss_segments": 5,
+    "tmax_ab": 220.0,
+    "tmax_ba": 220.0
+   },
+   {
+    "uid": 4,
+    "name": "Carrera Pinto 220->Cardones 220",
+    "bus_a": "Carrera Pinto 220",
+    "bus_b": "Cardones 220",
+    "voltage": 220.0,
+    "resistance": 6.9696,
+    "reactance": 28.314,
+    "loss_segments": 5,
+    "tmax_ab": 220.0,
+    "tmax_ba": 220.0
+   },
+   {
+    "uid": 5,
+    "name": "Cardones 220->Cardones 110",
+    "bus_a": "Cardones 220",
+    "bus_b": "Cardones 110",
+    "voltage": 220.0,
+    "resistance": 2.5168,
+    "reactance": 74.3424,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 6,
+    "name": "Cardones 110->Castilla 110",
+    "bus_a": "Cardones 110",
+    "bus_b": "Castilla 110",
+    "voltage": 110.0,
+    "resistance": 14.6168,
+    "reactance": 20.6184,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 7,
+    "name": "Castilla 110->Punta Toro 110",
+    "bus_a": "Castilla 110",
+    "bus_b": "Punta Toro 110",
+    "voltage": 110.0,
+    "resistance": 17.424,
+    "reactance": 24.5751,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 8,
+    "name": "Punta Toro 110->Maitencillo 110",
+    "bus_a": "Punta Toro 110",
+    "bus_b": "Maitencillo 110",
+    "voltage": 110.0,
+    "resistance": 7.7682,
+    "reactance": 10.9626,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 9,
+    "name": "Maitencillo 110->Huasco 110",
+    "bus_a": "Maitencillo 110",
+    "bus_b": "Huasco 110",
+    "voltage": 110.0,
+    "resistance": 5.039533794,
+    "reactance": 6.657528851,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 10,
+    "name": "Maitencillo110->Algarrobo 110",
+    "bus_a": "Maitencillo 110",
+    "bus_b": "Algarrobo 110",
+    "voltage": 110.0,
+    "resistance": 9.5106,
+    "reactance": 12.2331,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 11,
+    "name": "Algarrobo 110->Dos Amigos 110",
+    "bus_a": "Algarrobo 110",
+    "bus_b": "Dos Amigos 110",
+    "voltage": 110.0,
+    "resistance": 7.6956,
+    "reactance": 9.9704,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 12,
+    "name": "Dos Amigos 110->Pajonales 110",
+    "bus_a": "Dos Amigos 110",
+    "bus_b": "Pajonales 110",
+    "voltage": 110.0,
+    "resistance": 4.0898,
+    "reactance": 5.2877,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 13,
+    "name": "Pajonales 110->Incahuasi 110",
+    "bus_a": "Pajonales 110",
+    "bus_b": "Incahuasi 110",
+    "voltage": 110.0,
+    "resistance": 6.776,
+    "reactance": 8.7846,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 14,
+    "name": "Incahuasi 110->Romeral 110",
+    "bus_a": "Incahuasi 110",
+    "bus_b": "Romeral 110",
+    "voltage": 110.0,
+    "resistance": 19.9771,
+    "reactance": 25.8698,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 15,
+    "name": "Romeral 110->Las Compa\u00f1ias 110",
+    "bus_a": "Romeral 110",
+    "bus_b": "Las Compa\u00f1ias 110",
+    "voltage": 110.0,
+    "resistance": 4.3439,
+    "reactance": 5.6265,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 16,
+    "name": "Las Compa\u00f1ias 110->Pan de Azucar 110",
+    "bus_a": "Las Compa\u00f1ias 110",
+    "bus_b": "Pan de Azucar 110",
+    "voltage": 110.0,
+    "resistance": 4.4044,
+    "reactance": 8.6878,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 17,
+    "name": "Pan de Azucar 110->El Indio 110",
+    "bus_a": "Pan de Azucar 110",
+    "bus_b": "EI Indio 110",
+    "voltage": 110.0,
+    "resistance": 51.304,
+    "reactance": 86.5876,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 18,
+    "name": "Cardones 220->Maitencillo 220",
+    "bus_a": "Cardones 220",
+    "bus_b": "Maitencillo 220",
+    "voltage": 220.0,
+    "resistance": 6.413,
+    "reactance": 25.9908,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 19,
+    "name": "Maitencillo 220->Pan de Azucar 220",
+    "bus_a": "Maitencillo 220",
+    "bus_b": "Pan de Azucar 220",
+    "voltage": 220.0,
+    "resistance": 9.6558,
+    "reactance": 38.4538,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 20,
+    "name": "Maitencillo 220->Maitencillo 110",
+    "bus_a": "Maitencillo 220",
+    "bus_b": "Maitencillo 110",
+    "voltage": 220.0,
+    "resistance": 2.5168,
+    "reactance": 74.3424,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 21,
+    "name": "Guacolda 220->Maitencillo 220",
+    "bus_a": "Guacolda 220",
+    "bus_b": "Maitencillo 220",
+    "voltage": 220.0,
+    "resistance": 0.7986,
+    "reactance": 3.7268,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 22,
+    "name": "Pan de Azucar 220->Pan de Azucar 110",
+    "bus_a": "Pan de Azucar 220",
+    "bus_b": "Pan de Azucar 110",
+    "voltage": 220.0,
+    "resistance": 1.2584,
+    "reactance": 37.1712,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 23,
+    "name": "Pan de Azucar 110->Ovalle 110",
+    "bus_a": "Pan de Azucar 110",
+    "bus_b": "Ovalle 110",
+    "voltage": 110.0,
+    "resistance": 24.3452,
+    "reactance": 33.6985,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 24,
+    "name": "Illapel 110->Choapa 110",
+    "bus_a": "Illapel 110",
+    "bus_b": "Choapa 110",
+    "voltage": 110.0,
+    "resistance": 14.4958,
+    "reactance": 21.7558,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 25,
+    "name": "Pan de Azucar 220->Los Vilos 220",
+    "bus_a": "Pan de Azucar 220",
+    "bus_b": "Los Vilos 220",
+    "voltage": 220.0,
+    "resistance": 11.3498,
+    "reactance": 44.4554,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 26,
+    "name": "Los Vilos 220->Choapa 220",
+    "bus_a": "Los Vilos 220",
+    "bus_b": "Choapa 220",
+    "voltage": 220.0,
+    "reactance": 0.484,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 27,
+    "name": "Choapa 220->Choapa 110",
+    "bus_a": "Choapa 220",
+    "bus_b": "Choapa 110",
+    "voltage": 220.0,
+    "resistance": 2.5168,
+    "reactance": 74.3424,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 28,
+    "name": "Choapa 110->Quinquimo 110",
+    "bus_a": "Choapa 110",
+    "bus_b": "Quinquimo 110",
+    "voltage": 110.0,
+    "resistance": 18.3799,
+    "reactance": 26.7531,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 29,
+    "name": "Casas Viejas 110->Quillota 110",
+    "bus_a": "Casas Viejas 110",
+    "bus_b": "Quillota 110",
+    "voltage": 110.0,
+    "resistance": 15.3549,
+    "reactance": 22.3366,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 30,
+    "name": "Los Vilos 220->Quillota 220",
+    "bus_a": "Los Vilos 220",
+    "bus_b": "Quillota 220",
+    "voltage": 220.0,
+    "resistance": 6.171,
+    "reactance": 24.5146,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 31,
+    "name": "San Luis 220->Quillota 220",
+    "bus_a": "San Luis 220",
+    "bus_b": "Quillota 220",
+    "voltage": 220.0,
+    "resistance": 0.0968,
+    "reactance": 1.0406,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 32,
+    "name": "Agua Santa 220->San Luis 220",
+    "bus_a": "Agua Santa 220",
+    "bus_b": "San Luis 220",
+    "voltage": 220.0,
+    "resistance": 1.6456,
+    "reactance": 9.3896,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 33,
+    "name": "Agua Santa 220->Polpaico 220",
+    "bus_a": "Agua Santa 220",
+    "bus_b": "Polpaico 220",
+    "voltage": 220.0,
+    "resistance": 1.3,
+    "reactance": 10.0,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 34,
+    "name": "Agua Santa 220->Agua Santa 110",
+    "bus_a": "Agua Santa 220",
+    "bus_b": "Agua Santa 110",
+    "voltage": 220.0,
+    "reactance": 20.2796,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 35,
+    "name": "Quillota 220->Quillota 110",
+    "bus_a": "Quillota 220",
+    "bus_b": "Quillota 110",
+    "voltage": 220.0,
+    "resistance": 0.2834,
+    "reactance": 23.497,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 36,
+    "name": "San Pedro 110->Quillota 110",
+    "bus_a": "San Pedro 110",
+    "bus_b": "Quillota 110",
+    "voltage": 110.0,
+    "resistance": 0.0242,
+    "reactance": 0.0968,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 37,
+    "name": "Ventanas 110->San Pedro 110",
+    "bus_a": "Ventanas 110",
+    "bus_b": "San Pedro 110",
+    "voltage": 110.0,
+    "resistance": 1.6819,
+    "reactance": 5.808,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 38,
+    "name": "Miraflores 110->Achupallas 110",
+    "bus_a": "Miraflores 110",
+    "bus_b": "Achupallas 110",
+    "voltage": 110.0,
+    "resistance": 0.0847,
+    "reactance": 0.13915,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 39,
+    "name": "Achupallas 110->Quilpue 110",
+    "bus_a": "Achupallas 110",
+    "bus_b": "Quilpue 110",
+    "voltage": 110.0,
+    "resistance": 1.0164,
+    "reactance": 1.70005,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 40,
+    "name": "Quilpue 110->San Pedro 110",
+    "bus_a": "Quilpue 110",
+    "bus_b": "San Pedro 110",
+    "voltage": 110.0,
+    "resistance": 2.1659,
+    "reactance": 3.6663,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 41,
+    "name": "Ventanas 110->Miraflores 110",
+    "bus_a": "Ventanas 110",
+    "bus_b": "Miraflores 110",
+    "voltage": 110.0,
+    "resistance": 1.7424,
+    "reactance": 6.51585,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 42,
+    "name": "Agua Santa 110->Miraflores 110",
+    "bus_a": "Agua Santa 110",
+    "bus_b": "Miraflores 110",
+    "voltage": 110.0,
+    "resistance": 0.29645,
+    "reactance": 0.80465,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 43,
+    "name": "Pachacama 110->San Pedro 110",
+    "bus_a": "Pachacama 110",
+    "bus_b": "San Pedro 110",
+    "voltage": 110.0,
+    "resistance": 0.5082,
+    "reactance": 2.86165,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 44,
+    "name": "Las Vegas 110->Pachacama 110",
+    "bus_a": "Las Vegas 110",
+    "bus_b": "Pachacama 110",
+    "voltage": 110.0,
+    "resistance": 0.42955,
+    "reactance": 2.43815,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 45,
+    "name": "San Felipe 110->Esperanza 110",
+    "bus_a": "San Felipe 110",
+    "bus_b": "Esperanza 110",
+    "voltage": 110.0,
+    "resistance": 2.6983,
+    "reactance": 4.7069,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 46,
+    "name": "Totoral 110->San Felipe 110",
+    "bus_a": "Totoral 110",
+    "bus_b": "San Felipe 110",
+    "voltage": 110.0,
+    "resistance": 5.6265,
+    "reactance": 9.7768,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 47,
+    "name": "Totoral 110->Los Maquis 110",
+    "bus_a": "Totoral 110",
+    "bus_b": "Los Maquis 110",
+    "voltage": 110.0,
+    "resistance": 2.1296,
+    "reactance": 3.7026,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 48,
+    "name": "San Felipe 110->Los Maquis 110",
+    "bus_a": "San Felipe 110",
+    "bus_b": "Los Maquis 110",
+    "voltage": 110.0,
+    "resistance": 3.8781,
+    "reactance": 6.7397,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 49,
+    "name": "Aconcagua 110->Los Maquis 110",
+    "bus_a": "Aconcagua 110",
+    "bus_b": "Los Maquis 110",
+    "voltage": 110.0,
+    "resistance": 1.3431,
+    "reactance": 2.3353,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 50,
+    "name": "Polpaico 220->Los Maquis 220",
+    "bus_a": "Polpaico 220",
+    "bus_b": "Los Maquis 220",
+    "voltage": 220.0,
+    "resistance": 6.655,
+    "reactance": 27.7574,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 51,
+    "name": "Los Maquis 220->Los Maquis 110",
+    "bus_a": "Los Maquis 220",
+    "bus_b": "Los Maquis 110",
+    "voltage": 220.0,
+    "resistance": 1.8392,
+    "reactance": 90.6532,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 52,
+    "name": "Punta Peuco 110->Las Vegas 110",
+    "bus_a": "Punta Peuco 110",
+    "bus_b": "Las Vegas 110",
+    "voltage": 110.0,
+    "resistance": 1.85735,
+    "reactance": 6.81835,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 53,
+    "name": "Batuco 110->Punta Peuco 110",
+    "bus_a": "Batuco 110",
+    "bus_b": "Punta Peuco 110",
+    "voltage": 110.0,
+    "resistance": 0.93775,
+    "reactance": 3.45455,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 54,
+    "name": "Cerro Navia 110->Batuco 110",
+    "bus_a": "Cerro Navia 110",
+    "bus_b": "Batuco 110",
+    "voltage": 110.0,
+    "resistance": 1.0285,
+    "reactance": 3.7873,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 55,
+    "name": "Quillota 220->Polpaico 220",
+    "bus_a": "Quillota 220",
+    "bus_b": "Polpaico 220",
+    "voltage": 220.0,
+    "resistance": 0.484,
+    "reactance": 5.8564,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 56,
+    "name": "Lampa 220->Polpaico 220",
+    "bus_a": "Lampa 220",
+    "bus_b": "Polpaico 220",
+    "voltage": 220.0,
+    "resistance": 0.847,
+    "reactance": 3.3638,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 57,
+    "name": "Cerro Navia 220->Lampa 220",
+    "bus_a": "Cerro Navia 220",
+    "bus_b": "Lampa 220",
+    "voltage": 220.0,
+    "resistance": 0.6776,
+    "reactance": 2.662,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 58,
+    "name": "Rapel 220->Cerro Navia 220",
+    "bus_a": "Rapel 220",
+    "bus_b": "Cerro Navia 220",
+    "voltage": 220.0,
+    "resistance": 11.3256,
+    "reactance": 44.3344,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 59,
+    "name": "Rapel 220->Melipilla 220",
+    "bus_a": "Rapel 220",
+    "bus_b": "Melipilla 220",
+    "voltage": 220.0,
+    "resistance": 5.6628,
+    "reactance": 22.1672,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 60,
+    "name": "Melipilla 220->Cerro Navia 220",
+    "bus_a": "Melipilla 220",
+    "bus_b": "Cerro Navia 220",
+    "voltage": 220.0,
+    "resistance": 5.6628,
+    "reactance": 22.1672,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 61,
+    "name": "Melipilla 220->Melipilla 110",
+    "bus_a": "Melipilla 220",
+    "bus_b": "Melipilla 110",
+    "voltage": 220.0,
+    "resistance": 8.712,
+    "reactance": 96.4128,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 62,
+    "name": "Melipilla 110->Melipilla 066",
+    "bus_a": "Melipilla 110",
+    "bus_b": "Melipilla 066",
+    "voltage": 110.0,
+    "resistance": 3.4122,
+    "reactance": 66.5137,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 63,
+    "name": "Melipilla 066->Mandinga 066",
+    "bus_a": "Melipilla 066",
+    "bus_b": "Mandinga 066",
+    "voltage": 66.0,
+    "resistance": 8.1109,
+    "reactance": 5.4189,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 64,
+    "name": "Mandinga 066->Ara\u00f1a 066",
+    "bus_a": "Mandinga 066",
+    "bus_b": "Ara\u00f1a 066",
+    "voltage": 66.0,
+    "resistance": 15.0021,
+    "reactance": 10.0232,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 65,
+    "name": "Ara\u00f1a 066->Rapel 066",
+    "bus_a": "Ara\u00f1a 066",
+    "bus_b": "Rapel 066",
+    "voltage": 66.0,
+    "resistance": 8.5334,
+    "reactance": 8.6989,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 66,
+    "name": "San Fernando 154->San Fernando 066",
+    "bus_a": "San Fernando 154",
+    "bus_b": "San Fernando 066",
+    "voltage": 154.0,
+    "resistance": 0.632,
+    "reactance": 28.426,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 67,
+    "name": "Rapel 220->Rapel 066",
+    "bus_a": "Rapel 220",
+    "bus_b": "Rapel 066",
+    "voltage": 220.0,
+    "reactance": 65.824,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 68,
+    "name": "Polpaico 220->El Salto 220",
+    "bus_a": "Polpaico 220",
+    "bus_b": "El Salto 220",
+    "voltage": 220.0,
+    "resistance": 0.8228,
+    "reactance": 7.8408,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 69,
+    "name": "El Salto 220->El Salto 110",
+    "bus_a": "El Salto 220",
+    "bus_b": "El Salto 110",
+    "voltage": 220.0,
+    "resistance": 1.2584,
+    "reactance": 12.6324,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 70,
+    "name": "Chena 220->Chena 110",
+    "bus_a": "Chena 220",
+    "bus_b": "Chena 110",
+    "voltage": 220.0,
+    "resistance": 1.2584,
+    "reactance": 12.6324,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 71,
+    "name": "Alto Jahuel 220->Chena 220",
+    "bus_a": "Alto Jahuel 220",
+    "bus_b": "Chena 220",
+    "voltage": 220.0,
+    "resistance": 1.0164,
+    "reactance": 5.2272,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 72,
+    "name": "Alto Jahuel 220->Polpaico 220",
+    "bus_a": "Alto Jahuel 220",
+    "bus_b": "Polpaico 220",
+    "voltage": 220.0,
+    "resistance": 0.847,
+    "reactance": 9.8494,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 73,
+    "name": "Colbun 220->Candelaria 220",
+    "bus_a": "Colbun 220",
+    "bus_b": "Candelaria 220",
+    "voltage": 220.0,
+    "resistance": 3.73648,
+    "reactance": 15.75904,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 74,
+    "name": "Candelaria 220->Alto Jahuel 220",
+    "bus_a": "Candelaria 220",
+    "bus_b": "Alto Jahuel 220",
+    "voltage": 220.0,
+    "resistance": 0.93412,
+    "reactance": 3.93976,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 75,
+    "name": "Alfalfal 220->Los Almendros 220",
+    "bus_a": "Alfalfal 220",
+    "bus_b": "Los Almendros 220",
+    "voltage": 220.0,
+    "resistance": 1.8392,
+    "reactance": 8.6394,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 76,
+    "name": "Los Almendros 220->Alto Jahuel 220",
+    "bus_a": "Los Almendros 220",
+    "bus_b": "Alto Jahuel 220",
+    "voltage": 220.0,
+    "resistance": 1.21,
+    "reactance": 8.398,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 77,
+    "name": "Los Almendros 220->Los Almendros 110",
+    "bus_a": "Los Almendros 220",
+    "bus_b": "Los Almendros 110",
+    "voltage": 220.0,
+    "resistance": 1.2584,
+    "reactance": 12.6324,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 78,
+    "name": "Alto Jahuel 500->Alto Jahuel 220",
+    "bus_a": "Alto Jahuel 500",
+    "bus_b": "Alto Jahuel 220",
+    "voltage": 500.0,
+    "resistance": 0.25,
+    "reactance": 24.5,
+    "loss_segments": 5,
+    "tmax_ab": 1542.52,
+    "tmax_ba": 1542.52
+   },
+   {
+    "uid": 79,
+    "name": "Ancoa 500->Alto Jahuel 500",
+    "bus_a": "Ancoa 500 Aux",
+    "bus_b": "Alto Jahuel 500",
+    "voltage": 500.0,
+    "resistance": 6.5,
+    "reactance": 33.25,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 80,
+    "name": "Ancoa 500->Ancoa 500 Aux",
+    "bus_a": "Ancoa 500",
+    "bus_b": "Ancoa 500 Aux",
+    "voltage": 500.0,
+    "reactance": 0.0001,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 81,
+    "name": "Ancoa 500->Ancoa 220",
+    "bus_a": "Ancoa 500",
+    "bus_b": "Ancoa 220",
+    "voltage": 500.0,
+    "resistance": 0.5,
+    "reactance": 48.75,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 82,
+    "name": "Alto Jahuel 220->Alto Jahuel 110",
+    "bus_a": "Alto Jahuel 220",
+    "bus_b": "Alto Jahuel 110",
+    "voltage": 220.0,
+    "resistance": 0.1332,
+    "reactance": 7.4888,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 83,
+    "name": "Sauzal 110->Alto Jahuel 110",
+    "bus_a": "Sauzal 110",
+    "bus_b": "Alto Jahuel 110",
+    "voltage": 110.0,
+    "resistance": 4.4044,
+    "reactance": 12.8502,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 84,
+    "name": "Sauzal 154->Sauzal 110",
+    "bus_a": "Sauzal 154",
+    "bus_b": "Sauzal 110",
+    "voltage": 154.0,
+    "resistance": 0.023716,
+    "reactance": 36.688652,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 85,
+    "name": "Sauzal 154->Rancagua 154",
+    "bus_a": "Sauzal 154",
+    "bus_b": "Rancagua 154",
+    "voltage": 154.0,
+    "resistance": 3.936856,
+    "reactance": 5.407248,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 86,
+    "name": "Alto Jahuel 220->Alto Jahuel 154",
+    "bus_a": "Alto Jahuel 220",
+    "bus_b": "Alto Jahuel 154",
+    "voltage": 220.0,
+    "resistance": 0.0968,
+    "reactance": 15.488,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 87,
+    "name": "Alto Jahuel 154->Paine 154",
+    "bus_a": "Alto Jahuel 154",
+    "bus_b": "Paine 154",
+    "voltage": 154.0,
+    "resistance": 1.731268,
+    "reactance": 6.735344,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 88,
+    "name": "Paine 154->Rancagua 154",
+    "bus_a": "Paine 154",
+    "bus_b": "Rancagua 154",
+    "voltage": 154.0,
+    "resistance": 4.340028,
+    "reactance": 16.933224,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 89,
+    "name": "Rancagua 154->San Fernando 154",
+    "bus_a": "Rancagua 154",
+    "bus_b": "San Fernando 154",
+    "voltage": 154.0,
+    "resistance": 8.371748,
+    "reactance": 32.870376,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 90,
+    "name": "San Fernando 154->Itahue 154",
+    "bus_a": "San Fernando 154",
+    "bus_b": "Itahue 154",
+    "voltage": 154.0,
+    "resistance": 7.423108,
+    "reactance": 27.012524,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 91,
+    "name": "Alto Jahuel 154->Punta Cortes 154",
+    "bus_a": "Alto Jahuel 154",
+    "bus_b": "Punta Cortes 154",
+    "voltage": 154.0,
+    "resistance": 5.09894,
+    "reactance": 20.111168,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 92,
+    "name": "Punta Cortes 154->Tilcoco 154",
+    "bus_a": "Punta Cortes 154",
+    "bus_b": "Tilcoco 154",
+    "voltage": 154.0,
+    "resistance": 1.920996,
+    "reactance": 7.494256,
+    "loss_segments": 5,
+    "tmax_ab": 128.033,
+    "tmax_ba": 128.033
+   },
+   {
+    "uid": 93,
+    "name": "Tilcoco 154->Teno 154",
+    "bus_a": "Tilcoco 154",
+    "bus_b": "Teno 154",
+    "voltage": 154.0,
+    "resistance": 6.355888,
+    "reactance": 24.095456,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 94,
+    "name": "Teno 154->Itahue 154",
+    "bus_a": "Teno 154",
+    "bus_b": "Itahue 154",
+    "voltage": 154.0,
+    "resistance": 4.316312,
+    "reactance": 15.676276,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 95,
+    "name": "Ancoa 220->Itahue 220",
+    "bus_a": "Ancoa 220",
+    "bus_b": "Itahue 220",
+    "voltage": 220.0,
+    "resistance": 1.3794,
+    "reactance": 13.431,
+    "loss_segments": 3,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 96,
+    "name": "Itahue 220->Alto Jahuel 220",
+    "bus_a": "Itahue 220",
+    "bus_b": "Alto Jahuel 220",
+    "voltage": 220.0,
+    "resistance": 3.5,
+    "reactance": 29.0,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 97,
+    "name": "Rancagua 220->Alto Jahuel 220",
+    "bus_a": "Rancagua 220",
+    "bus_b": "Alto Jahuel 220",
+    "voltage": 220.0,
+    "resistance": 0.99148453,
+    "reactance": 8.215157536,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 98,
+    "name": "Rancagua 220->Rancagua 154",
+    "bus_a": "Rancagua 220",
+    "bus_b": "Rancagua 154",
+    "voltage": 220.0,
+    "resistance": 0.0968,
+    "reactance": 15.488,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 99,
+    "name": "Rancagua 220->San Fernando 220",
+    "bus_a": "Rancagua 220",
+    "bus_b": "San Fernando 220",
+    "voltage": 220.0,
+    "resistance": 1.376951462,
+    "reactance": 11.4090264,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 100,
+    "name": "San Fernando 220->San Fernando 154",
+    "bus_a": "San Fernando 220",
+    "bus_b": "San Fernando 154",
+    "voltage": 220.0,
+    "resistance": 0.0968,
+    "reactance": 15.488,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 101,
+    "name": "San Fernando 220->Itahue 220",
+    "bus_a": "San Fernando 220",
+    "bus_b": "Itahue 220",
+    "voltage": 220.0,
+    "resistance": 1.131564008,
+    "reactance": 9.375816066,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 102,
+    "name": "Itahue 220->Itahue 154",
+    "bus_a": "Itahue 220",
+    "bus_b": "Itahue 154",
+    "voltage": 220.0,
+    "resistance": 0.0968,
+    "reactance": 15.488,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 103,
+    "name": "Pehuenche 220->Ancoa 220",
+    "bus_a": "Pehuenche 220",
+    "bus_b": "Ancoa 220",
+    "voltage": 220.0,
+    "resistance": 0.5082,
+    "reactance": 4.7432,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 104,
+    "name": "Loma Alta 220->Pehuenche 220",
+    "bus_a": "Loma Alta 220",
+    "bus_b": "Pehuenche 220",
+    "voltage": 220.0,
+    "resistance": 0.484,
+    "reactance": 9.68,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 105,
+    "name": "Curillinque 154->Itahue 154",
+    "bus_a": "Curillinque 154",
+    "bus_b": "Itahue 154",
+    "voltage": 154.0,
+    "resistance": 11.431112,
+    "reactance": 41.479284,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 106,
+    "name": "Cipreses 154->Curillinque 154",
+    "bus_a": "Cipreses 154",
+    "bus_b": "Curillinque 154",
+    "voltage": 154.0,
+    "resistance": 1.494108,
+    "reactance": 5.407248,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 107,
+    "name": "Cipreses 154->M. Melado 154",
+    "bus_a": "Cipreses 154",
+    "bus_b": "M. Melado 154",
+    "voltage": 154.0,
+    "resistance": 3.747128,
+    "reactance": 13.612984,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 108,
+    "name": "M. Melado 154->Itahue 154",
+    "bus_a": "M. Melado 154",
+    "bus_b": "Itahue 154",
+    "voltage": 154.0,
+    "resistance": 9.154376,
+    "reactance": 33.297264,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 109,
+    "name": "Itahue 154->Maule 154",
+    "bus_a": "Itahue 154",
+    "bus_b": "Maule 154",
+    "voltage": 154.0,
+    "resistance": 6.213592,
+    "reactance": 19.423404,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 110,
+    "name": "Maule 154->Linares 154",
+    "bus_a": "Maule 154",
+    "bus_b": "Linares 154",
+    "voltage": 154.0,
+    "resistance": 5.881568,
+    "reactance": 18.427332,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 111,
+    "name": "A. Chillan 154->Parral 154",
+    "bus_a": "A. Chillan 154",
+    "bus_b": "Parral 154",
+    "voltage": 154.0,
+    "resistance": 8.561476,
+    "reactance": 26.846512,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 112,
+    "name": "Chillan 154->A. Chillan 154",
+    "bus_a": "Chillan 154",
+    "bus_b": "A. Chillan 154",
+    "voltage": 154.0,
+    "resistance": 0.403172,
+    "reactance": 1.233232,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 113,
+    "name": "Charrua 154->A. Chillan 154",
+    "bus_a": "Charrua 154",
+    "bus_b": "A. Chillan 154",
+    "voltage": 154.0,
+    "resistance": 7.58912,
+    "reactance": 23.787148,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 114,
+    "name": "Charrua 220->Charrua 154",
+    "bus_a": "Charrua 220",
+    "bus_b": "Charrua 154",
+    "voltage": 220.0,
+    "resistance": 0.242,
+    "reactance": 13.552,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 115,
+    "name": "Antuco 220->Charrua 220",
+    "bus_a": "Antuco 220",
+    "bus_b": "Charrua 220",
+    "voltage": 220.0,
+    "resistance": 1.4036,
+    "reactance": 12.8986,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 116,
+    "name": "Toro 220->Antuco 220",
+    "bus_a": "Toro 220",
+    "bus_b": "Antuco 220",
+    "voltage": 220.0,
+    "resistance": 0.363,
+    "reactance": 3.4122,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 117,
+    "name": "Antuco 220->Trupan 220",
+    "bus_a": "Antuco 220",
+    "bus_b": "Trupan 220",
+    "voltage": 220.0,
+    "resistance": 0.968,
+    "reactance": 9.2444,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 118,
+    "name": "Trupan 220->Charrua 220",
+    "bus_a": "Trupan 220",
+    "bus_b": "Charrua 220",
+    "voltage": 220.0,
+    "resistance": 1.8876,
+    "reactance": 14.6168,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 119,
+    "name": "Rucue 220->Charrua 220",
+    "bus_a": "Rucue 220",
+    "bus_b": "Charrua 220",
+    "voltage": 220.0,
+    "resistance": 1.7182,
+    "reactance": 12.2936,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 120,
+    "name": "Pangue 220->Charrua 220",
+    "bus_a": "Pangue 220",
+    "bus_b": "Charrua 220",
+    "voltage": 220.0,
+    "resistance": 5.3724,
+    "reactance": 51.5944,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 121,
+    "name": "Pangue 220->Trupan 220",
+    "bus_a": "Pangue 220",
+    "bus_b": "Trupan 220",
+    "voltage": 220.0,
+    "resistance": 3.5816,
+    "reactance": 34.4124,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 122,
+    "name": "Mampil 220->Rucue 220",
+    "bus_a": "Mampil 220",
+    "bus_b": "Rucue 220",
+    "voltage": 220.0,
+    "resistance": 2.2748,
+    "reactance": 10.7932,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 123,
+    "name": "Abanico 154->Charrua 154",
+    "bus_a": "Abanico 154",
+    "bus_b": "Charrua 154",
+    "voltage": 154.0,
+    "resistance": 10.695916,
+    "reactance": 32.467204,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 124,
+    "name": "Concepcion 154->Charrua 154",
+    "bus_a": "Concepcion 154",
+    "bus_b": "Charrua 154",
+    "voltage": 154.0,
+    "resistance": 9.533832,
+    "reactance": 29.028384,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 125,
+    "name": "San Vicente 154->Concepcion 154",
+    "bus_a": "San Vicente 154",
+    "bus_b": "Concepcion 154",
+    "voltage": 154.0,
+    "resistance": 0.865634,
+    "reactance": 2.336026,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 126,
+    "name": "Hualpen 154->San Vicente 154",
+    "bus_a": "Hualpen 154",
+    "bus_b": "San Vicente 154",
+    "voltage": 154.0,
+    "resistance": 0.545468,
+    "reactance": 2.063292,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 127,
+    "name": "Petroquim 154->San Vicente 154",
+    "bus_a": "Petroquim 154",
+    "bus_b": "San Vicente 154",
+    "voltage": 154.0,
+    "resistance": 0.260876,
+    "reactance": 0.94864,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 128,
+    "name": "Hualpen 154->Petroquim 154",
+    "bus_a": "Hualpen 154",
+    "bus_b": "Petroquim 154",
+    "voltage": 154.0,
+    "resistance": 0.284592,
+    "reactance": 1.090936,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 129,
+    "name": "Hualpen 220->Hualpen 154",
+    "bus_a": "Hualpen 220",
+    "bus_b": "Hualpen 154",
+    "voltage": 220.0,
+    "resistance": 0.2904,
+    "reactance": 15.5848,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 130,
+    "name": "Hualpen 154->Mapal 154",
+    "bus_a": "Hualpen 154",
+    "bus_b": "Mapal 154",
+    "voltage": 154.0,
+    "resistance": 1.138368,
+    "reactance": 4.38746,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 131,
+    "name": "Mapal 154->Fopaco 154",
+    "bus_a": "Mapal 154",
+    "bus_b": "Fopaco 154",
+    "voltage": 154.0,
+    "resistance": 0.640332,
+    "reactance": 2.49018,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 132,
+    "name": "Fopaco 154->Coronel 154",
+    "bus_a": "Fopaco 154",
+    "bus_b": "Coronel 154",
+    "voltage": 154.0,
+    "resistance": 0.782628,
+    "reactance": 3.011932,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 133,
+    "name": "Coronel 154->Coronel 066",
+    "bus_a": "Coronel 154",
+    "bus_b": "Coronel 066",
+    "voltage": 154.0,
+    "resistance": 0.2904,
+    "reactance": 18.1917,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 134,
+    "name": "Coronel 066->Arauco 066",
+    "bus_a": "Coronel 066",
+    "bus_b": "Arauco 066",
+    "voltage": 66.0,
+    "resistance": 4.234032,
+    "reactance": 5.2272,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 135,
+    "name": "Coronel 066->Color 066",
+    "bus_a": "Coronel 066",
+    "bus_b": "Color 066",
+    "voltage": 66.0,
+    "resistance": 2.42847,
+    "reactance": 2.833578,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 136,
+    "name": "Color 066->Concepcion 066",
+    "bus_a": "Color 066",
+    "bus_b": "Concepcion 066",
+    "voltage": 66.0,
+    "resistance": 2.40669,
+    "reactance": 2.807442,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 137,
+    "name": "Concepcion 154->Concepcion 066",
+    "bus_a": "Concepcion 154",
+    "bus_b": "Concepcion 066",
+    "voltage": 154.0,
+    "resistance": 0.284592,
+    "reactance": 18.190172,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 138,
+    "name": "Charrua 220->Hualpen 220",
+    "bus_a": "Charrua 220",
+    "bus_b": "Hualpen 220",
+    "voltage": 220.0,
+    "resistance": 6.4856,
+    "reactance": 33.0088,
+    "loss_segments": 3,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 139,
+    "name": "Charrua 220->Concepcion 220",
+    "bus_a": "Charrua 220",
+    "bus_b": "Concepcion 220",
+    "voltage": 220.0,
+    "resistance": 7.1632,
+    "reactance": 27.7816,
+    "loss_segments": 3,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 140,
+    "name": "Concepcion 220->Concepcion 154",
+    "bus_a": "Concepcion 220",
+    "bus_b": "Concepcion 154",
+    "voltage": 220.0,
+    "resistance": 0.242,
+    "reactance": 14.52,
+    "line_losses_mode": "none",
+    "active": "active"
+   },
+   {
+    "uid": 141,
+    "name": "Hualpen 220->Concepcion 220",
+    "bus_a": "Hualpen 220",
+    "bus_b": "Concepcion 220",
+    "voltage": 220.0,
+    "resistance": 0.8968,
+    "reactance": 4.5645,
+    "loss_segments": 3,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 142,
+    "name": "Charrua 220->Esperanza 220",
+    "bus_a": "Charrua 220",
+    "bus_b": "Esperanza 220",
+    "voltage": 220.0,
+    "resistance": 7.0664,
+    "reactance": 36.1548,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 143,
+    "name": "Charrua 220->Charrua 500",
+    "bus_a": "Charrua 220",
+    "bus_b": "Charrua 500",
+    "voltage": 500.0,
+    "resistance": 0.25,
+    "reactance": 24.375,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 144,
+    "name": "Charrua 500->Ancoa 500",
+    "bus_a": "Charrua 500",
+    "bus_b": "Ancoa 500",
+    "voltage": 500.0,
+    "resistance": 2.4379,
+    "reactance": 15.952,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 145,
+    "name": "Esperanza 220->Temuco 220",
+    "bus_a": "Esperanza 220",
+    "bus_b": "Temuco 220",
+    "voltage": 220.0,
+    "resistance": 8.0828,
+    "reactance": 41.2852,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 146,
+    "name": "Temuco 220->Temuco 066",
+    "bus_a": "Temuco 220",
+    "bus_b": "Temuco 066",
+    "voltage": 220.0,
+    "reactance": 52.9012,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 147,
+    "name": "Temuco 066-Padre Las Casas 066",
+    "bus_a": "Temuco 066",
+    "bus_b": "Padre Las Casas 066",
+    "voltage": 66.0,
+    "resistance": 1.7446,
+    "reactance": 1.8949,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 148,
+    "name": "Padre Las Casas 066->Metrenco 066",
+    "bus_a": "Padre Las Casas 066",
+    "bus_b": "Metrenco 066",
+    "voltage": 66.0,
+    "resistance": 1.2393,
+    "reactance": 1.3438,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 149,
+    "name": "Metrenco 066->Pitrufquen 066",
+    "bus_a": "Metrenco 066",
+    "bus_b": "Pitrufquen 066",
+    "voltage": 66.0,
+    "resistance": 3.32145,
+    "reactance": 3.606768,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 150,
+    "name": "Pitrufquen 066->Loncoche 066",
+    "bus_a": "Pitrufquen 066",
+    "bus_b": "Loncoche 066",
+    "voltage": 66.0,
+    "resistance": 8.69022,
+    "reactance": 9.435096,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 151,
+    "name": "Loncoche 066->Pullinque 066",
+    "bus_a": "Loncoche 066",
+    "bus_b": "Pullinque 066",
+    "voltage": 66.0,
+    "resistance": 6.73,
+    "reactance": 9.0583,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 152,
+    "name": "Pullinque 066->Panguipulli 066",
+    "bus_a": "Pullinque 066",
+    "bus_b": "Panguipulli 066",
+    "voltage": 66.0,
+    "resistance": 1.2175,
+    "reactance": 1.566,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 153,
+    "name": "Panguipulli 066->Los Lagos 066",
+    "bus_a": "Panguipulli 066",
+    "bus_b": "Los Lagos 066",
+    "voltage": 66.0,
+    "resistance": 5.3971,
+    "reactance": 6.9348,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 154,
+    "name": "Valdivia 066->Chumpullo 066",
+    "bus_a": "Valdivia 066",
+    "bus_b": "Chumpullo 066",
+    "voltage": 66.0,
+    "resistance": 0.444312,
+    "reactance": 0.483516,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 155,
+    "name": "Valdivia 066->Picarte 066",
+    "bus_a": "Valdivia 066",
+    "bus_b": "Picarte 066",
+    "voltage": 66.0,
+    "resistance": 2.661516,
+    "reactance": 2.87496,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 156,
+    "name": "Los Lagos 066->Paillaco 066",
+    "bus_a": "Los Lagos 066",
+    "bus_b": "Paillaco 066",
+    "voltage": 66.0,
+    "resistance": 9.348,
+    "reactance": 9.7139,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 157,
+    "name": "Paillaco 066->Pichirro 066",
+    "bus_a": "Paillaco 066",
+    "bus_b": "Pichirro 066",
+    "voltage": 66.0,
+    "resistance": 0.374616,
+    "reactance": 0.39204,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 158,
+    "name": "Pichirro 066->La Union 066",
+    "bus_a": "Pichirro 066",
+    "bus_b": "La Union 066",
+    "voltage": 66.0,
+    "resistance": 11.4171,
+    "reactance": 11.8614,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 159,
+    "name": "LaUnion 066->Osorno 066",
+    "bus_a": "La Union 066",
+    "bus_b": "Osorno 066",
+    "voltage": 66.0,
+    "resistance": 11.9224,
+    "reactance": 8.3265,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 160,
+    "name": "Osorno 066->Barro Blanco 066",
+    "bus_a": "Osorno 066",
+    "bus_b": "Barro Blanco 066",
+    "voltage": 66.0,
+    "resistance": 0.5184,
+    "reactance": 0.6447,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 161,
+    "name": "Barro Blanco 066->Purranque 066",
+    "bus_a": "Barro Blanco 066",
+    "bus_b": "Purranque 066",
+    "voltage": 66.0,
+    "resistance": 26.2841,
+    "reactance": 18.4477,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 162,
+    "name": "Purranque 066->Frutillar 066",
+    "bus_a": "Purranque 066",
+    "bus_b": "Frutillar 066",
+    "voltage": 66.0,
+    "resistance": 15.9038,
+    "reactance": 11.1601,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 163,
+    "name": "Frutillar 066-Puerto Varas 066",
+    "bus_a": "Frutillar 066",
+    "bus_b": "Puerto Varas 066",
+    "voltage": 66.0,
+    "resistance": 13.1116,
+    "reactance": 9.1999,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 164,
+    "name": "Barro Blanco 066->Puerto Varas 066",
+    "bus_a": "Barro Blanco 066",
+    "bus_b": "Puerto Varas 066",
+    "voltage": 66.0,
+    "resistance": 55.2994,
+    "reactance": 38.8076,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 165,
+    "name": "Puerto Varas 066->Puerto Montt 066",
+    "bus_a": "Puerto Varas 066",
+    "bus_b": "Puerto Montt 066",
+    "voltage": 66.0,
+    "resistance": 4.4468,
+    "reactance": 3.2518,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 166,
+    "name": "Valdivia 220->Valdivia 066",
+    "bus_a": "Valdivia 220",
+    "bus_b": "Valdivia 066",
+    "voltage": 220.0,
+    "reactance": 105.8024,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 167,
+    "name": "Valdivia 220->Temuco 220",
+    "bus_a": "Valdivia 220",
+    "bus_b": "Temuco 220",
+    "voltage": 220.0,
+    "resistance": 15.246,
+    "reactance": 60.258,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 168,
+    "name": "Barro Blanco 220->Barro Blanco 066",
+    "bus_a": "Barro Blanco 220",
+    "bus_b": "Barro Blanco 066",
+    "voltage": 220.0,
+    "reactance": 95.832,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 169,
+    "name": "Barro Blanco 220->Valdivia 220",
+    "bus_a": "Barro Blanco 220",
+    "bus_b": "Valdivia 220",
+    "voltage": 220.0,
+    "resistance": 10.648,
+    "reactance": 42.108,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 170,
+    "name": "Puerto Montt 220->Puerto Montt 066",
+    "bus_a": "Puerto Montt 220",
+    "bus_b": "Puerto Montt 066",
+    "voltage": 220.0,
+    "reactance": 105.8024,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 171,
+    "name": "Puerto Montt 220->Barro Blanco 220",
+    "bus_a": "Puerto Montt 220",
+    "bus_b": "Barro Blanco 220",
+    "voltage": 220.0,
+    "resistance": 10.987,
+    "reactance": 45.593,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 172,
+    "name": "Puerto Montt 220->Temuco 220",
+    "bus_a": "Puerto Montt 220",
+    "bus_b": "Temuco 220",
+    "voltage": 220.0,
+    "resistance": 51.449,
+    "reactance": 148.056,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 173,
+    "name": "Canutillar 220->Puerto Montt 220",
+    "bus_a": "Canutillar 220",
+    "bus_b": "Puerto Montt 220",
+    "voltage": 220.0,
+    "resistance": 3.0008,
+    "reactance": 11.858,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 174,
+    "name": "Cerro Navia 220->Cerro Navia 110",
+    "bus_a": "Cerro Navia 220",
+    "bus_b": "Cerro Navia 110",
+    "voltage": 220.0,
+    "resistance": 0.1208,
+    "reactance": 7.9016,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 175,
+    "name": "Charrua 220->Cautin 220",
+    "bus_a": "Charrua 220",
+    "bus_b": "Cautin 220",
+    "voltage": 220.0,
+    "resistance": 4.9852,
+    "reactance": 30.1774,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 176,
+    "name": "Temuco 220->Cautin 220",
+    "bus_a": "Temuco 220",
+    "bus_b": "Cautin 220",
+    "voltage": 220.0,
+    "resistance": 0.6103,
+    "reactance": 1.9311,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 177,
+    "name": "Puerto Montt 220->Valdivia 220",
+    "bus_a": "Puerto Montt 220",
+    "bus_b": "Valdivia 220",
+    "voltage": 220.0,
+    "resistance": 30.8326,
+    "reactance": 82.6268,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 178,
+    "name": "Valdivia 220->Cautin 220",
+    "bus_a": "Valdivia 220",
+    "bus_b": "Cautin 220",
+    "voltage": 220.0,
+    "resistance": 8.567,
+    "reactance": 27.061,
+    "loss_segments": 5,
+    "tmax_ab": "tmax_ab",
+    "tmax_ba": "tmax_ba",
+    "active": "active"
+   },
+   {
+    "uid": 179,
+    "name": "El Salto 110->La Dehesa 110",
+    "bus_a": "El Salto 110",
+    "bus_b": "La Dehesa 110",
+    "voltage": 110.0,
+    "resistance": 0.3207,
+    "reactance": 1.1979,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 180,
+    "name": "La Dehesa 110->Vitacura 110",
+    "bus_a": "La Dehesa 110",
+    "bus_b": "Vitacura 110",
+    "voltage": 110.0,
+    "resistance": 0.0303,
+    "reactance": 0.1029,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 181,
+    "name": "Vitacura 110->Alonso de Cordova 110",
+    "bus_a": "Vitacura 110",
+    "bus_b": "Alonso de Cordova 110",
+    "voltage": 110.0,
+    "resistance": 0.1634,
+    "reactance": 0.4659,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 182,
+    "name": "Alonso de Cordova 110->Apoquindo 110",
+    "bus_a": "Alonso de Cordova 110",
+    "bus_b": "Apoquindo 110",
+    "voltage": 110.0,
+    "resistance": 0.0787,
+    "reactance": 0.2178,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 183,
+    "name": "Apoquindo 110->Los Dominicos 110",
+    "bus_a": "Apoquindo 110",
+    "bus_b": "Los Dominicos 110",
+    "voltage": 110.0,
+    "resistance": 0.1815,
+    "reactance": 0.8652,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 184,
+    "name": "Los Dominicos 110->Los Almendros 110",
+    "bus_a": "Los Dominicos 110",
+    "bus_b": "Los Almendros 110",
+    "voltage": 110.0,
+    "resistance": 0.0545,
+    "reactance": 0.2602,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 185,
+    "name": "El Salto 110->San Cristobal 110",
+    "bus_a": "El Salto 110",
+    "bus_b": "San Cristobal 110",
+    "voltage": 110.0,
+    "resistance": 0.5506,
+    "reactance": 2.0631,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 186,
+    "name": "San Cristobal 110->Recoleta 110",
+    "bus_a": "San Cristobal 110",
+    "bus_b": "Recoleta 110",
+    "voltage": 110.0,
+    "resistance": 0.6655,
+    "reactance": 1.1798,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 187,
+    "name": "Recoleta 110->Quilicura 110",
+    "bus_a": "Recoleta 110",
+    "bus_b": "Quilicura 110",
+    "voltage": 110.0,
+    "resistance": 0.8954,
+    "reactance": 1.9905,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 188,
+    "name": "Quilicura 110->Lo Boza 110",
+    "bus_a": "Quilicura 110",
+    "bus_b": "Lo Boza 110",
+    "voltage": 110.0,
+    "resistance": 0.2602,
+    "reactance": 0.9075,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 189,
+    "name": "Lo Boza 110->Cerro Navia 110",
+    "bus_a": "Lo Boza 110",
+    "bus_b": "Cerro Navia 110",
+    "voltage": 110.0,
+    "resistance": 0.1271,
+    "reactance": 0.4538,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 190,
+    "name": "Cerro Navia 110->Altamirano 110",
+    "bus_a": "Cerro Navia 110",
+    "bus_b": "Altamirano 110",
+    "voltage": 110.0,
+    "resistance": 0.1331,
+    "reactance": 1.0769,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 191,
+    "name": "Altamirano 110->Renca 110",
+    "bus_a": "Altamirano 110",
+    "bus_b": "Renca 110",
+    "voltage": 110.0,
+    "resistance": 0.0726,
+    "reactance": 0.2541,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 192,
+    "name": "Cerro Navia 110->Carrascal 110",
+    "bus_a": "Cerro Navia 110",
+    "bus_b": "Carrascal 110",
+    "voltage": 110.0,
+    "resistance": 0.1331,
+    "reactance": 1.0769,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 193,
+    "name": "Carrascal 110->Renca 110",
+    "bus_a": "Carrascal 110",
+    "bus_b": "Renca 110",
+    "voltage": 110.0,
+    "resistance": 0.0726,
+    "reactance": 0.2541,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 194,
+    "name": "Renca 110->Ochagavia 110",
+    "bus_a": "Renca 110",
+    "bus_b": "Ochagavia 110",
+    "voltage": 110.0,
+    "resistance": 0.484,
+    "reactance": 1.089,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 195,
+    "name": "Ochagavia 110->Club Hipico 110",
+    "bus_a": "Ochagavia 110",
+    "bus_b": "Club Hipico 110",
+    "voltage": 110.0,
+    "resistance": 0.0363,
+    "reactance": 0.1271,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 196,
+    "name": "Club Hipico 110->San Joaquin 110",
+    "bus_a": "Club Hipico 110",
+    "bus_b": "San Joaquin 110",
+    "voltage": 110.0,
+    "resistance": 0.2299,
+    "reactance": 0.68365,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 197,
+    "name": "San Joaquin 110->Santa Elena 110",
+    "bus_a": "San Joaquin 110",
+    "bus_b": "Santa Elena 110",
+    "voltage": 110.0,
+    "resistance": 0.0908,
+    "reactance": 0.2723,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 198,
+    "name": "Santa Elena 110->Macul 110",
+    "bus_a": "Santa Elena 110",
+    "bus_b": "Macul 110",
+    "voltage": 110.0,
+    "resistance": 0.2723,
+    "reactance": 0.8107,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 199,
+    "name": "Macul 110->Florida 110",
+    "bus_a": "Macul 110",
+    "bus_b": "Florida 110",
+    "voltage": 110.0,
+    "resistance": 0.3993,
+    "reactance": 1.1979,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 200,
+    "name": "Florida 110->La Reina 110",
+    "bus_a": "Florida 110",
+    "bus_b": "La Reina 110",
+    "voltage": 110.0,
+    "resistance": 0.726,
+    "reactance": 2.2627,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 201,
+    "name": "La Reina 110->Torre 80 110",
+    "bus_a": "La Reina 110",
+    "bus_b": "Torre 80 110",
+    "voltage": 110.0,
+    "resistance": 0.3691,
+    "reactance": 1.1011,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 202,
+    "name": "Torre 80 110->Los Almendros 110",
+    "bus_a": "Torre 80 110",
+    "bus_b": "Los Almendros 110",
+    "voltage": 110.0,
+    "resistance": 0.121,
+    "reactance": 0.4477,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 203,
+    "name": "Cerro Navia 110->Pudahuel 110",
+    "bus_a": "Cerro Navia 110",
+    "bus_b": "Pudahuel 110",
+    "voltage": 110.0,
+    "resistance": 0.0121,
+    "reactance": 0.0484,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 204,
+    "name": "Pudahuel 110->San Jose 110",
+    "bus_a": "Pudahuel 110",
+    "bus_b": "San Jose 110",
+    "voltage": 110.0,
+    "resistance": 0.0847,
+    "reactance": 0.4235,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 205,
+    "name": "San Jose 110->Pajaritos 110",
+    "bus_a": "San Jose 110",
+    "bus_b": "Pajaritos 110",
+    "voltage": 110.0,
+    "resistance": 0.121,
+    "reactance": 0.4054,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 206,
+    "name": "Pajaritos 110->Lo Valledor 110",
+    "bus_a": "Pajaritos 110",
+    "bus_b": "Lo Valledor 110",
+    "voltage": 110.0,
+    "resistance": 0.121,
+    "reactance": 0.4054,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 207,
+    "name": "Lo Valledor 110->Maipu 110",
+    "bus_a": "Lo Valledor 110",
+    "bus_b": "Maipu 110",
+    "voltage": 110.0,
+    "resistance": 0.2118,
+    "reactance": 0.7139,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 208,
+    "name": "Maipu 110->Chena 110",
+    "bus_a": "Maipu 110",
+    "bus_b": "Chena 110",
+    "voltage": 110.0,
+    "resistance": 0.0847,
+    "reactance": 0.2844,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 209,
+    "name": "Chena 110->Lo Espejo 110",
+    "bus_a": "Chena 110",
+    "bus_b": "Lo Espejo 110",
+    "voltage": 110.0,
+    "resistance": 0.0363,
+    "reactance": 0.1755,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 210,
+    "name": "Lo Espejo 110->La Cisterna 110",
+    "bus_a": "Lo Espejo 110",
+    "bus_b": "La Cisterna 110",
+    "voltage": 110.0,
+    "resistance": 0.0968,
+    "reactance": 0.42955,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 211,
+    "name": "La Cisterna 110->Ochagavia 110",
+    "bus_a": "La Cisterna 110",
+    "bus_b": "Ochagavia 110",
+    "voltage": 110.0,
+    "resistance": 0.1513,
+    "reactance": 0.6655,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 212,
+    "name": "Alto Jahuel 110->San Bernardo 110",
+    "bus_a": "Alto Jahuel 110",
+    "bus_b": "San Bernardo 110",
+    "voltage": 110.0,
+    "resistance": 0.5203,
+    "reactance": 1.9058,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 213,
+    "name": "San Bernardo 110->Lo Espejo 110",
+    "bus_a": "San Bernardo 110",
+    "bus_b": "Lo Espejo 110",
+    "voltage": 110.0,
+    "resistance": 0.44165,
+    "reactance": 1.573,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 214,
+    "name": "Alto Jahuel 110->Santa Rosa 110",
+    "bus_a": "Alto Jahuel 110",
+    "bus_b": "Santa Rosa 110",
+    "voltage": 110.0,
+    "resistance": 0.96195,
+    "reactance": 3.07945,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 215,
+    "name": "Santa Rosa 110->Santa Raquel 110",
+    "bus_a": "Santa Rosa 110",
+    "bus_b": "Santa Raquel 110",
+    "voltage": 110.0,
+    "resistance": 0.0484,
+    "reactance": 0.1573,
+    "line_losses_mode": "none"
+   },
+   {
+    "uid": 216,
+    "name": "Santa Raquel 110->Florida 110",
+    "bus_a": "Santa Raquel 110",
+    "bus_b": "Florida 110",
+    "voltage": 110.0,
+    "resistance": 0.3388,
+    "reactance": 1.09505,
+    "line_losses_mode": "none"
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "Achupallas 110",
+    "bus": "Achupallas 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "Agua Santa 110",
+    "bus": "Agua Santa 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 3,
+    "name": "Alonso de Cordova 110",
+    "bus": "Alonso de Cordova 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 4,
+    "name": "Altamirano 110",
+    "bus": "Altamirano 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 5,
+    "name": "Alto Jahuel 110",
+    "bus": "Alto Jahuel 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 6,
+    "name": "Alto Jahuel 220",
+    "bus": "Alto Jahuel 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 7,
+    "name": "Ancoa 220",
+    "bus": "Ancoa 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 8,
+    "name": "Apoquindo 110",
+    "bus": "Apoquindo 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 9,
+    "name": "Ara\u00f1a 066",
+    "bus": "Ara\u00f1a 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 10,
+    "name": "Arauco 066",
+    "bus": "Arauco 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 11,
+    "name": "Batuco 110",
+    "bus": "Batuco 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 12,
+    "name": "Candelaria 220",
+    "bus": "Candelaria 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 13,
+    "name": "Cardones 110",
+    "bus": "Cardones 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 14,
+    "name": "Cardones 220",
+    "bus": "Cardones 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 15,
+    "name": "Carrascal 110",
+    "bus": "Carrascal 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 16,
+    "name": "Carrera Pinto 220",
+    "bus": "Carrera Pinto 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 17,
+    "name": "Casas Viejas 110",
+    "bus": "Casas Viejas 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 18,
+    "name": "Cerro Navia 110",
+    "bus": "Cerro Navia 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 19,
+    "name": "Cerro Navia 220",
+    "bus": "Cerro Navia 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 20,
+    "name": "Charrua 154",
+    "bus": "Charrua 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 21,
+    "name": "Charrua 220",
+    "bus": "Charrua 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 22,
+    "name": "Chillan 154",
+    "bus": "Chillan 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 23,
+    "name": "Chumpullo 066",
+    "bus": "Chumpullo 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 24,
+    "name": "Club Hipico 110",
+    "bus": "Club Hipico 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 25,
+    "name": "Color 066",
+    "bus": "Color 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 26,
+    "name": "Concepcion 066",
+    "bus": "Concepcion 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 27,
+    "name": "Concepcion 154",
+    "bus": "Concepcion 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 28,
+    "name": "Coronel 066",
+    "bus": "Coronel 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 29,
+    "name": "Diego de Almagro 110",
+    "bus": "Diego de Almagro 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 30,
+    "name": "Diego de Almagro 220",
+    "bus": "Diego de Almagro 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 31,
+    "name": "Esperanza 110",
+    "bus": "Esperanza 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 32,
+    "name": "Florida 110",
+    "bus": "Florida 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 33,
+    "name": "Fopaco 154",
+    "bus": "Fopaco 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 34,
+    "name": "Frutillar 066",
+    "bus": "Frutillar 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 35,
+    "name": "Hualpen 154",
+    "bus": "Hualpen 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 36,
+    "name": "Illapel 110",
+    "bus": "Illapel 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 37,
+    "name": "Incahuasi 110",
+    "bus": "Incahuasi 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 38,
+    "name": "Itahue 154",
+    "bus": "Itahue 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 39,
+    "name": "La Cisterna 110",
+    "bus": "La Cisterna 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 40,
+    "name": "La Dehesa 110",
+    "bus": "La Dehesa 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 41,
+    "name": "La Reina 110",
+    "bus": "La Reina 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 42,
+    "name": "La Union 066",
+    "bus": "La Union 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 43,
+    "name": "Lampa 220",
+    "bus": "Lampa 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 44,
+    "name": "Las Compa\u00f1ias 110",
+    "bus": "Las Compa\u00f1ias 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 45,
+    "name": "Las Vegas 110",
+    "bus": "Las Vegas 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 46,
+    "name": "Linares 154",
+    "bus": "Linares 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 47,
+    "name": "Lo Boza 110",
+    "bus": "Lo Boza 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 48,
+    "name": "Lo Espejo 110",
+    "bus": "Lo Espejo 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 49,
+    "name": "Lo Valledor 110",
+    "bus": "Lo Valledor 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 50,
+    "name": "Loncoche 066",
+    "bus": "Loncoche 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 51,
+    "name": "Los Dominicos 110",
+    "bus": "Los Dominicos 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 52,
+    "name": "Los Lagos 066",
+    "bus": "Los Lagos 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 53,
+    "name": "Los Vilos 220",
+    "bus": "Los Vilos 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 54,
+    "name": "Macul 110",
+    "bus": "Macul 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 55,
+    "name": "Maipu 110",
+    "bus": "Maipu 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 56,
+    "name": "Maitencillo 220",
+    "bus": "Maitencillo 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 57,
+    "name": "Mandinga 066",
+    "bus": "Mandinga 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 58,
+    "name": "Maule 154",
+    "bus": "Maule 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 59,
+    "name": "Melipilla 066",
+    "bus": "Melipilla 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 60,
+    "name": "Metrenco 066",
+    "bus": "Metrenco 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 61,
+    "name": "Miraflores 110",
+    "bus": "Miraflores 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 62,
+    "name": "Ochagavia 110",
+    "bus": "Ochagavia 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 63,
+    "name": "Osorno 066",
+    "bus": "Osorno 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 64,
+    "name": "Ovalle 110",
+    "bus": "Ovalle 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 65,
+    "name": "Pachacama 110",
+    "bus": "Pachacama 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 66,
+    "name": "Padre Las Casas 066",
+    "bus": "Padre Las Casas 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 67,
+    "name": "Paillaco 066",
+    "bus": "Paillaco 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 68,
+    "name": "Paine 154",
+    "bus": "Paine 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 69,
+    "name": "Pajaritos 110",
+    "bus": "Pajaritos 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 70,
+    "name": "Pajonales 110",
+    "bus": "Pajonales 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 71,
+    "name": "Pan de Azucar 110",
+    "bus": "Pan de Azucar 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 72,
+    "name": "Pan de Azucar 220",
+    "bus": "Pan de Azucar 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 73,
+    "name": "Panguipulli 066",
+    "bus": "Panguipulli 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 74,
+    "name": "Parral 154",
+    "bus": "Parral 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 75,
+    "name": "Petroquim 154",
+    "bus": "Petroquim 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 76,
+    "name": "Picarte 066",
+    "bus": "Picarte 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 77,
+    "name": "Pichirro 066",
+    "bus": "Pichirro 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 78,
+    "name": "Pitrufquen 066",
+    "bus": "Pitrufquen 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 79,
+    "name": "Polpaico 220",
+    "bus": "Polpaico 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 80,
+    "name": "Pudahuel 110",
+    "bus": "Pudahuel 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 81,
+    "name": "Puerto Montt 066",
+    "bus": "Puerto Montt 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 82,
+    "name": "Puerto Montt 220",
+    "bus": "Puerto Montt 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 83,
+    "name": "Puerto Varas 066",
+    "bus": "Puerto Varas 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 84,
+    "name": "Punta Cortes 154",
+    "bus": "Punta Cortes 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 85,
+    "name": "Punta Peuco 110",
+    "bus": "Punta Peuco 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 86,
+    "name": "Punta Toro 110",
+    "bus": "Punta Toro 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 87,
+    "name": "Purranque 066",
+    "bus": "Purranque 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 88,
+    "name": "Quilicura 110",
+    "bus": "Quilicura 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 89,
+    "name": "Quillota 220",
+    "bus": "Quillota 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 90,
+    "name": "Quilpue 110",
+    "bus": "Quilpue 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 91,
+    "name": "Quinquimo 110",
+    "bus": "Quinquimo 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 92,
+    "name": "Rancagua 154",
+    "bus": "Rancagua 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 93,
+    "name": "Rapel 066",
+    "bus": "Rapel 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 94,
+    "name": "Recoleta 110",
+    "bus": "Recoleta 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 95,
+    "name": "Renca 110",
+    "bus": "Renca 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 96,
+    "name": "San Bernardo 110",
+    "bus": "San Bernardo 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 97,
+    "name": "San Cristobal 110",
+    "bus": "San Cristobal 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 98,
+    "name": "San Felipe 110",
+    "bus": "San Felipe 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 99,
+    "name": "San Fernando 066",
+    "bus": "San Fernando 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 100,
+    "name": "San Joaquin 110",
+    "bus": "San Joaquin 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 101,
+    "name": "San Jose 110",
+    "bus": "San Jose 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 102,
+    "name": "San Pedro 110",
+    "bus": "San Pedro 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 103,
+    "name": "San Vicente 154",
+    "bus": "San Vicente 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 104,
+    "name": "Santa Elena 110",
+    "bus": "Santa Elena 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 105,
+    "name": "Santa Raquel 110",
+    "bus": "Santa Raquel 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 106,
+    "name": "Santa Rosa 110",
+    "bus": "Santa Rosa 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 107,
+    "name": "Sauzal 154",
+    "bus": "Sauzal 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 108,
+    "name": "Temuco 066",
+    "bus": "Temuco 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 109,
+    "name": "Teno 154",
+    "bus": "Teno 154",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 110,
+    "name": "Torre 80 110",
+    "bus": "Torre 80 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 111,
+    "name": "Valdivia 066",
+    "bus": "Valdivia 066",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 112,
+    "name": "Valdivia 220",
+    "bus": "Valdivia 220",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 113,
+    "name": "Ventanas 110",
+    "bus": "Ventanas 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   },
+   {
+    "uid": 114,
+    "name": "Vitacura 110",
+    "bus": "Vitacura 110",
+    "lmax": "lmax",
+    "fail_segments": [
+     {
+      "fraction": 1.0,
+      "cost": 332.752
+     }
+    ]
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "Arauco 1",
+    "bus": "Arauco 066",
+    "capacity": 6.769,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 2,
+    "name": "Arauco 2",
+    "bus": "Arauco 066",
+    "capacity": 2.901,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 3,
+    "name": "Arauco 3",
+    "bus": "Arauco 066",
+    "capacity": 4.835,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 4,
+    "name": "Celco 1",
+    "bus": "Itahue 154",
+    "capacity": 2.901,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 5,
+    "name": "Celco 2",
+    "bus": "Itahue 154",
+    "capacity": 1.934,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 6,
+    "name": "licanten0",
+    "bus": "Itahue 154",
+    "capacity": 1.4505,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 7,
+    "name": "licanten1",
+    "bus": "Itahue 154",
+    "capacity": 3.868,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 8,
+    "name": "Nueva Aldea 1",
+    "bus": "Chillan 154",
+    "capacity": 13.538,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 9,
+    "name": "valdivia1",
+    "bus": "Valdivia 220",
+    "capacity": 5.802,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 10,
+    "name": "valdivia2",
+    "bus": "Valdivia 220",
+    "capacity": 7.736,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 11,
+    "name": "valdivia3",
+    "bus": "Valdivia 220",
+    "capacity": 8.703,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 12,
+    "name": "valdivia4",
+    "bus": "Valdivia 220",
+    "capacity": 36.746,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 13,
+    "name": "cholguan0",
+    "bus": "Charrua 220",
+    "capacity": 8.703,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 14,
+    "name": "cholguan1",
+    "bus": "Charrua 220",
+    "capacity": 3.868,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 15,
+    "name": "Constitucion",
+    "bus": "Itahue 154",
+    "capacity": 6.769,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 16,
+    "name": "Laja",
+    "bus": "Charrua 154",
+    "capacity": 6.769,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 17,
+    "name": "Horcones TG",
+    "bus": "Arauco 066",
+    "capacity": 22.799999999999997,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 18,
+    "name": "Nehuenco I",
+    "bus": "San Luis 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 19,
+    "name": "Nehuenco II",
+    "bus": "San Luis 220",
+    "capacity": 376.1318,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 20,
+    "name": "Nehuenco II Diesel",
+    "bus": "San Luis 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 21,
+    "name": "Nueva Renca",
+    "bus": "Renca 110",
+    "capacity": 313.3779,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 22,
+    "name": "San Isidro",
+    "bus": "San Luis 220",
+    "capacity": 342.65,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 23,
+    "name": "Taltal1",
+    "bus": "Paposo 220",
+    "capacity": 86.56875,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 24,
+    "name": "Huasco TG",
+    "bus": "Huasco 110",
+    "capacity": 37.12,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 25,
+    "name": "Candelaria CA Diesel I",
+    "bus": "Candelaria 220",
+    "capacity": 122.6687,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 26,
+    "name": "Candelaria CA Diesel II",
+    "bus": "Candelaria 220",
+    "capacity": 125.86024,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 27,
+    "name": "Diego Almago TG",
+    "bus": "Diego de Almagro 110",
+    "capacity": 43.699999999999996,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 28,
+    "name": "EV25",
+    "bus": "Rancagua 154",
+    "capacity": 23.75,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 29,
+    "name": "Laguna Verde TG",
+    "bus": "Agua Santa 110",
+    "capacity": 16.15,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 30,
+    "name": "Nehuenco 9B Diesel I",
+    "bus": "San Luis 220",
+    "capacity": 82.8,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 31,
+    "name": "Nehuenco 9B Diesel II",
+    "bus": "San Luis 220",
+    "capacity": 14.4,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 32,
+    "name": "Nehuenco I Diesel",
+    "bus": "San Luis 220",
+    "capacity": 314.8205,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 33,
+    "name": "Nueva Renca Diesel",
+    "bus": "Renca 110",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 34,
+    "name": "Petropower",
+    "bus": "Hualpen 154",
+    "capacity": 52.4114,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 35,
+    "name": "Renca",
+    "bus": "Renca 110",
+    "capacity": 40.94,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 36,
+    "name": "San Isidro Diesel",
+    "bus": "San Luis 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 37,
+    "name": "Taltal2 Diesel",
+    "bus": "Paposo 220",
+    "capacity": 117.23,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 38,
+    "name": "Turbina Cenelca",
+    "bus": "Valdivia 220",
+    "capacity": 47.785,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 39,
+    "name": "Turbina Cenelca II",
+    "bus": "Valdivia 220",
+    "capacity": 48.355,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 40,
+    "name": "Turbina PSEG",
+    "bus": "Coronel 154",
+    "capacity": 43.415,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 41,
+    "name": "Bocamina",
+    "bus": "Coronel 154",
+    "capacity": 79.40625,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 42,
+    "name": "Guacolda I",
+    "bus": "Guacolda 220",
+    "capacity": 139.8991,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 43,
+    "name": "Guacolda II",
+    "bus": "Guacolda 220",
+    "capacity": 139.8991,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 44,
+    "name": "Huasco TV",
+    "bus": "Huasco 110",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 45,
+    "name": "Laguna Verde",
+    "bus": "Agua Santa 110",
+    "capacity": 19.762500000000003,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 46,
+    "name": "Ventana I",
+    "bus": "Ventanas 110",
+    "capacity": 105.0168,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 47,
+    "name": "Ventana II",
+    "bus": "Ventanas 110",
+    "capacity": 203.5341,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 48,
+    "name": "Nueva Aldea 2 Diesel",
+    "bus": "Chillan 154",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 49,
+    "name": "Nueva Aldea 2 Gas",
+    "bus": "Chillan 154",
+    "capacity": 11.399999999999999,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 50,
+    "name": "Ancud",
+    "bus": "Puerto Montt 220",
+    "capacity": 3.135,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 51,
+    "name": "Quell\u00f3n",
+    "bus": "Puerto Montt 220",
+    "capacity": 5.13,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 52,
+    "name": "Nueva Aldea 3 A",
+    "bus": "Chillan 154",
+    "capacity": 5.802,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 53,
+    "name": "Nueva Aldea 3 B",
+    "bus": "Chillan 154",
+    "capacity": 13.538,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 54,
+    "name": "Los Vientos",
+    "bus": "Las Vegas 110",
+    "capacity": 118.2632,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 55,
+    "name": "Campanario CA Diesel",
+    "bus": "Charrua 220",
+    "capacity": 122.375,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 56,
+    "name": "San Isidro 2 CA Diesel",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 57,
+    "name": "San Isidro 2 CC Diesel",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 58,
+    "name": "Campanario CA GNL",
+    "bus": "Charrua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 59,
+    "name": "Candelaria CA GNL I",
+    "bus": "Candelaria 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 60,
+    "name": "Candelaria CA GNL II",
+    "bus": "Candelaria 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 61,
+    "name": "Nehuenco 9B GNL I",
+    "bus": "San Luis 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 62,
+    "name": "Nehuenco 9B GNL II",
+    "bus": "San Luis 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 63,
+    "name": "Nehuenco I FA GNL",
+    "bus": "San Luis 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 64,
+    "name": "Nehuenco I GNL",
+    "bus": "San Luis 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 65,
+    "name": "Nueva Renca GNL",
+    "bus": "Renca 110",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 66,
+    "name": "Nueva Renca Int GNL",
+    "bus": "Renca 110",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 67,
+    "name": "San Isidro 2",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 68,
+    "name": "San Isidro 2 FA",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 69,
+    "name": "San Isidro FA GNL",
+    "bus": "San Luis 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 70,
+    "name": "San Isidro GNL",
+    "bus": "San Luis 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 71,
+    "name": "Taltal2 GNL",
+    "bus": "Paposo 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 72,
+    "name": "Constitucion Autog 01",
+    "bus": "Itahue 154",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 73,
+    "name": "Constitucion Autog 02",
+    "bus": "Itahue 154",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 74,
+    "name": "Horcones Autog 01",
+    "bus": "Arauco 066",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 75,
+    "name": "Horcones Autog 02",
+    "bus": "Arauco 066",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 76,
+    "name": "Maitencillo I",
+    "bus": "Maitencillo 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 77,
+    "name": "Eolica Concepcion 01",
+    "bus": "Concepcion 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 78,
+    "name": "Eolica Concepcion 02",
+    "bus": "Concepcion 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 79,
+    "name": "Ciclo Abierto GNL Quintero I",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 80,
+    "name": "Ciclo Combinado GNL Quintero I",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 81,
+    "name": "Ciclo Combinado GNL Quintero I FA",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 82,
+    "name": "Carb\u00f3n I V-Region",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 83,
+    "name": "Quintero 01 CA Diesel",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 84,
+    "name": "Quintero 01 CA GNL",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 85,
+    "name": "Polpaico 01 CA Diesel",
+    "bus": "Polpaico 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 86,
+    "name": "Polpaico 01 CA GNL",
+    "bus": "Polpaico 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 87,
+    "name": "Geotermica Chillan 01",
+    "bus": "Charrua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 88,
+    "name": "Carb\u00f3n Pan de Azucar I",
+    "bus": "Pan de Azucar 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 89,
+    "name": "Ciclo Combinado GNL Quintero II",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 90,
+    "name": "Ciclo Combinado GNL Quintero II FA",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 91,
+    "name": "Rancagua I",
+    "bus": "Rancagua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 92,
+    "name": "Rancagua I FA",
+    "bus": "Rancagua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 93,
+    "name": "Carb\u00f3n Pan de Azucar II",
+    "bus": "Pan de Azucar 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 94,
+    "name": "Geotermica Chillan 02",
+    "bus": "Charrua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 95,
+    "name": "Carb\u00f3n Puerto Montt I",
+    "bus": "Puerto Montt 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 96,
+    "name": "Rancagua II",
+    "bus": "Rancagua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 97,
+    "name": "Rancagua II FA",
+    "bus": "Rancagua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 98,
+    "name": "Carb\u00f3n Los Vilos I",
+    "bus": "Los Vilos 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 99,
+    "name": "Geotermica Chillan 03",
+    "bus": "Charrua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 100,
+    "name": "Carb\u00f3n II V-Region",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 101,
+    "name": "Ciclo Combinado GNL I VI-Regi\u00f3n",
+    "bus": "Rancagua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 102,
+    "name": "Ciclo Combinado GNL I VI-Regi\u00f3n FA",
+    "bus": "Rancagua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 103,
+    "name": "Ciclo Combinado GNL Quintero III",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 104,
+    "name": "Ciclo Combinado GNL Quintero III FA",
+    "bus": "Agua Santa 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 105,
+    "name": "Geotermica Chillan 04",
+    "bus": "Charrua 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 106,
+    "name": "Taltal Ciclo Combinado GNL",
+    "bus": "Paposo 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 107,
+    "name": "Eolica Canela I",
+    "bus": "Los Vilos 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": "gcost"
+   },
+   {
+    "uid": 108,
+    "name": "Sauzal",
+    "bus": "Sauzal 110",
+    "capacity": 90.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 109,
+    "name": "Volcan",
+    "bus": "Florida 110",
+    "capacity": 63.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 110,
+    "name": "Florida",
+    "bus": "Florida 110",
+    "capacity": 28.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 111,
+    "name": "Sauce Andes",
+    "bus": "Las Vegas 110",
+    "capacity": 0.5,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 112,
+    "name": "Los Morros",
+    "bus": "San Bernardo 110",
+    "capacity": 1.63,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 113,
+    "name": "Los Molles",
+    "bus": "Ovalle 110",
+    "capacity": 19.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 114,
+    "name": "Pullinque",
+    "bus": "Pullinque 066",
+    "capacity": 48.6,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 115,
+    "name": "Pilmaiquen",
+    "bus": "Osorno 066",
+    "capacity": 35.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 116,
+    "name": "Los Quilos",
+    "bus": "Los Maquis 110",
+    "capacity": 40.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 117,
+    "name": "Maitenes",
+    "bus": "Florida 110",
+    "capacity": 30.8,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 118,
+    "name": "Alfalfal",
+    "bus": "Alfalfal 220",
+    "capacity": 196.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 119,
+    "name": "Aconcagua",
+    "bus": "Aconcagua 110",
+    "capacity": 82.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 120,
+    "name": "Capullo",
+    "bus": "Osorno 066",
+    "capacity": 10.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 121,
+    "name": "Peuchen",
+    "bus": "Mampil 220",
+    "capacity": 77.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 122,
+    "name": "Mampil",
+    "bus": "Mampil 220",
+    "capacity": 49.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 123,
+    "name": "Puntilla",
+    "bus": "Florida 110",
+    "capacity": 13.7,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 124,
+    "name": "Neltume",
+    "bus": "Valdivia 220",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 125,
+    "name": "Chacabuquito",
+    "bus": "Totoral 110",
+    "capacity": 25.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 126,
+    "name": "La Higuera",
+    "bus": "San Fernando 154",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 127,
+    "name": "Confluencia",
+    "bus": "San Fernando 154",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 128,
+    "name": "Coya-Pangal",
+    "bus": "Sauzal 110",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 129,
+    "name": "Hornitos",
+    "bus": "Las Vegas 110",
+    "capacity": 0.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 130,
+    "name": "El Toro",
+    "bus": "Toro 220",
+    "capacity": 450.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 131,
+    "name": "Rapel",
+    "bus": "Rapel 220",
+    "capacity": 350.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 132,
+    "name": "Canutillar",
+    "bus": "Canutillar 220",
+    "capacity": 169.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 133,
+    "name": "Cipreses",
+    "bus": "Cipreses 154",
+    "capacity": 105.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 134,
+    "name": "Colbun",
+    "bus": "Colbun 220",
+    "capacity": 460.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 135,
+    "name": "Los Condores",
+    "bus": "Cipreses 154",
+    "capacity": 100.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 136,
+    "name": "Ralco",
+    "bus": "Charrua 220",
+    "capacity": 660.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 137,
+    "name": "Pehuenche",
+    "bus": "Pehuenche 220",
+    "capacity": 560.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 138,
+    "name": "Machicura",
+    "bus": "Colbun 220",
+    "capacity": 97.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 139,
+    "name": "Pangue",
+    "bus": "Pangue 220",
+    "capacity": 472.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 140,
+    "name": "Antuco",
+    "bus": "Antuco 220",
+    "capacity": 320.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 141,
+    "name": "Abanico",
+    "bus": "Abanico 154",
+    "capacity": 136.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 142,
+    "name": "Rucue",
+    "bus": "Rucue 220",
+    "capacity": 169.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 143,
+    "name": "Isla",
+    "bus": "Cipreses 154",
+    "capacity": 68.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 144,
+    "name": "Curillinque",
+    "bus": "Curillinque 154",
+    "capacity": 89.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 145,
+    "name": "Loma Alta",
+    "bus": "Loma Alta 220",
+    "capacity": 38.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 146,
+    "name": "San Ignacio",
+    "bus": "Itahue 154",
+    "capacity": 37.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 147,
+    "name": "Quilleco",
+    "bus": "Rucue 220",
+    "capacity": 70.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 148,
+    "name": "Palmucho",
+    "bus": "Charrua 220",
+    "capacity": 32.0,
+    "pmax": "pmax",
+    "gcost": 0.0
+   },
+   {
+    "uid": 149,
+    "name": "Chiburgo",
+    "bus": "Colbun 220",
+    "capacity": 19.4,
+    "pmax": "pmax",
+    "gcost": 0.0
+   }
+  ],
+  "junction_array": [
+   {
+    "uid": 1,
+    "name": "ror_Sauzal"
+   },
+   {
+    "uid": 2,
+    "name": "ror_Volcan"
+   },
+   {
+    "uid": 3,
+    "name": "ror_Florida"
+   },
+   {
+    "uid": 4,
+    "name": "ror_Sauce Andes"
+   },
+   {
+    "uid": 5,
+    "name": "ror_Los Morros"
+   },
+   {
+    "uid": 6,
+    "name": "ror_Los Molles"
+   },
+   {
+    "uid": 7,
+    "name": "ror_Pullinque"
+   },
+   {
+    "uid": 8,
+    "name": "ror_Pilmaiquen"
+   },
+   {
+    "uid": 9,
+    "name": "ror_Los Quilos"
+   },
+   {
+    "uid": 10,
+    "name": "ror_Maitenes"
+   },
+   {
+    "uid": 11,
+    "name": "ror_Alfalfal"
+   },
+   {
+    "uid": 12,
+    "name": "ror_Aconcagua"
+   },
+   {
+    "uid": 13,
+    "name": "ror_Capullo"
+   },
+   {
+    "uid": 14,
+    "name": "ror_Peuchen"
+   },
+   {
+    "uid": 15,
+    "name": "ror_Mampil"
+   },
+   {
+    "uid": 16,
+    "name": "ror_Puntilla"
+   },
+   {
+    "uid": 17,
+    "name": "ror_Neltume"
+   },
+   {
+    "uid": 18,
+    "name": "ror_Chacabuquito"
+   },
+   {
+    "uid": 19,
+    "name": "ror_La Higuera"
+   },
+   {
+    "uid": 20,
+    "name": "ror_Confluencia"
+   },
+   {
+    "uid": 21,
+    "name": "ror_Coya-Pangal"
+   },
+   {
+    "uid": 22,
+    "name": "ror_Hornitos"
+   },
+   {
+    "uid": 23,
+    "name": "Abanico"
+   },
+   {
+    "uid": 24,
+    "name": "Balance Riego Armerillo R105"
+   },
+   {
+    "uid": 25,
+    "name": "Balance Riego Laguna Del Maule"
+   },
+   {
+    "uid": 26,
+    "name": "Boc. Cipreses Isla"
+   },
+   {
+    "uid": 27,
+    "name": "Boc. Colorado Sistema Maitenes"
+   },
+   {
+    "uid": 28,
+    "name": "Boc. Laja"
+   },
+   {
+    "uid": 29,
+    "name": "Boc. Laja Rucue"
+   },
+   {
+    "uid": 30,
+    "name": "Boc. Lenca"
+   },
+   {
+    "uid": 31,
+    "name": "Boc. Maule Isla"
+   },
+   {
+    "uid": 32,
+    "name": "Boc. Maule Melado"
+   },
+   {
+    "uid": 33,
+    "name": "Boc. Polcura"
+   },
+   {
+    "uid": 34,
+    "name": "Boc. Riego Laguna Del Maule"
+   },
+   {
+    "uid": 35,
+    "name": "Boc. Rio Rucue"
+   },
+   {
+    "uid": 36,
+    "name": "Boc. Taco General Sistema Maitenes"
+   },
+   {
+    "uid": 37,
+    "name": "Caudal Ecologico Ralco"
+   },
+   {
+    "uid": 38,
+    "name": "Chiburgo"
+   },
+   {
+    "uid": 39,
+    "name": "Curillinque"
+   },
+   {
+    "uid": 40,
+    "name": "Embalse Colbun"
+   },
+   {
+    "uid": 41,
+    "name": "Embalse Machicura"
+   },
+   {
+    "uid": 42,
+    "name": "Embalse Melado"
+   },
+   {
+    "uid": 43,
+    "name": "Embalse Pangue"
+   },
+   {
+    "uid": 44,
+    "name": "Embalse Ralco"
+   },
+   {
+    "uid": 45,
+    "name": "Isla"
+   },
+   {
+    "uid": 46,
+    "name": "Lago Chapo"
+   },
+   {
+    "uid": 47,
+    "name": "Lago Laja"
+   },
+   {
+    "uid": 48,
+    "name": "Lago Rapel"
+   },
+   {
+    "uid": 49,
+    "name": "Laguna Del Maule"
+   },
+   {
+    "uid": 50,
+    "name": "Laguna Invernada"
+   },
+   {
+    "uid": 51,
+    "name": "Loma Alta"
+   },
+   {
+    "uid": 52,
+    "name": "Palmucho"
+   },
+   {
+    "uid": 53,
+    "name": "Poza Polcura"
+   },
+   {
+    "uid": 54,
+    "name": "Quilleco"
+   },
+   {
+    "uid": 55,
+    "name": "Riego A. Rucue"
+   },
+   {
+    "uid": 56,
+    "name": "Riego D. Rucue"
+   },
+   {
+    "uid": 57,
+    "name": "Riego Estero Machicura"
+   },
+   {
+    "uid": 58,
+    "name": "Riego Garsas y Suizas"
+   },
+   {
+    "uid": 59,
+    "name": "Riego Maule Norte Alto"
+   },
+   {
+    "uid": 60,
+    "name": "Riego Maule Norte Bajo"
+   },
+   {
+    "uid": 61,
+    "name": "Riego Maule Sur"
+   },
+   {
+    "uid": 62,
+    "name": "Riego Melado"
+   },
+   {
+    "uid": 63,
+    "name": "Riego Ribera Sur"
+   },
+   {
+    "uid": 64,
+    "name": "Riego San Clemente y Duao Zapata"
+   },
+   {
+    "uid": 65,
+    "name": "Riego Sistema Maitenes"
+   },
+   {
+    "uid": 66,
+    "name": "Riego Sur 1-2 y 3"
+   },
+   {
+    "uid": 67,
+    "name": "Riego Tucapel"
+   },
+   {
+    "uid": 68,
+    "name": "Rucue"
+   },
+   {
+    "uid": 69,
+    "name": "San Ignacio"
+   },
+   {
+    "uid": 70,
+    "name": "ose_sink",
+    "drain": true
+   }
+  ],
+  "turbine_array": [
+   {
+    "uid": 1,
+    "name": "Sauzal",
+    "generator": "Sauzal",
+    "junction_a": "ror_Sauzal",
+    "production_factor": 1.0,
+    "capacity": 90.0
+   },
+   {
+    "uid": 2,
+    "name": "Volcan",
+    "generator": "Volcan",
+    "junction_a": "ror_Volcan",
+    "production_factor": 1.0,
+    "capacity": 63.0
+   },
+   {
+    "uid": 3,
+    "name": "Florida",
+    "generator": "Florida",
+    "junction_a": "ror_Florida",
+    "production_factor": 1.0,
+    "capacity": 28.0
+   },
+   {
+    "uid": 4,
+    "name": "Sauce Andes",
+    "generator": "Sauce Andes",
+    "junction_a": "ror_Sauce Andes",
+    "production_factor": 1.0,
+    "capacity": 0.5
+   },
+   {
+    "uid": 5,
+    "name": "Los Morros",
+    "generator": "Los Morros",
+    "junction_a": "ror_Los Morros",
+    "production_factor": 1.0,
+    "capacity": 1.63
+   },
+   {
+    "uid": 6,
+    "name": "Los Molles",
+    "generator": "Los Molles",
+    "junction_a": "ror_Los Molles",
+    "production_factor": 1.0,
+    "capacity": 19.0
+   },
+   {
+    "uid": 7,
+    "name": "Pullinque",
+    "generator": "Pullinque",
+    "junction_a": "ror_Pullinque",
+    "production_factor": 1.0,
+    "capacity": 48.6
+   },
+   {
+    "uid": 8,
+    "name": "Pilmaiquen",
+    "generator": "Pilmaiquen",
+    "junction_a": "ror_Pilmaiquen",
+    "production_factor": 1.0,
+    "capacity": 35.0
+   },
+   {
+    "uid": 9,
+    "name": "Los Quilos",
+    "generator": "Los Quilos",
+    "junction_a": "ror_Los Quilos",
+    "production_factor": 1.0,
+    "capacity": 40.0
+   },
+   {
+    "uid": 10,
+    "name": "Maitenes",
+    "generator": "Maitenes",
+    "junction_a": "ror_Maitenes",
+    "production_factor": 1.0,
+    "capacity": 30.8
+   },
+   {
+    "uid": 11,
+    "name": "Alfalfal",
+    "generator": "Alfalfal",
+    "junction_a": "ror_Alfalfal",
+    "production_factor": 5.9,
+    "capacity": 33.220338983050844
+   },
+   {
+    "uid": 12,
+    "name": "Aconcagua",
+    "generator": "Aconcagua",
+    "junction_a": "ror_Aconcagua",
+    "production_factor": 1.0,
+    "capacity": 82.0
+   },
+   {
+    "uid": 13,
+    "name": "Capullo",
+    "generator": "Capullo",
+    "junction_a": "ror_Capullo",
+    "production_factor": 1.0,
+    "capacity": 10.0
+   },
+   {
+    "uid": 14,
+    "name": "Peuchen",
+    "generator": "Peuchen",
+    "junction_a": "ror_Peuchen",
+    "production_factor": 2.04,
+    "capacity": 37.745098039215684
+   },
+   {
+    "uid": 15,
+    "name": "Mampil",
+    "generator": "Mampil",
+    "junction_a": "ror_Mampil",
+    "production_factor": 1.06,
+    "capacity": 46.22641509433962
+   },
+   {
+    "uid": 16,
+    "name": "Puntilla",
+    "generator": "Puntilla",
+    "junction_a": "ror_Puntilla",
+    "production_factor": 1.0,
+    "capacity": 13.7
+   },
+   {
+    "uid": 17,
+    "name": "Neltume",
+    "generator": "Neltume",
+    "junction_a": "ror_Neltume",
+    "production_factor": 1.0,
+    "capacity": 0.0
+   },
+   {
+    "uid": 18,
+    "name": "Chacabuquito",
+    "generator": "Chacabuquito",
+    "junction_a": "ror_Chacabuquito",
+    "production_factor": 1.0,
+    "capacity": 25.0
+   },
+   {
+    "uid": 19,
+    "name": "La Higuera",
+    "generator": "La Higuera",
+    "junction_a": "ror_La Higuera",
+    "production_factor": 1.0,
+    "capacity": 0.0
+   },
+   {
+    "uid": 20,
+    "name": "Confluencia",
+    "generator": "Confluencia",
+    "junction_a": "ror_Confluencia",
+    "production_factor": 1.0,
+    "capacity": 0.0
+   },
+   {
+    "uid": 21,
+    "name": "Coya-Pangal",
+    "generator": "Coya-Pangal",
+    "junction_a": "ror_Coya-Pangal",
+    "production_factor": 1.0,
+    "capacity": 0.0
+   },
+   {
+    "uid": 22,
+    "name": "Hornitos",
+    "generator": "Hornitos",
+    "junction_a": "ror_Hornitos",
+    "production_factor": 1.0,
+    "capacity": 0.0
+   },
+   {
+    "uid": 23,
+    "name": "El Toro",
+    "generator": "El Toro",
+    "junction_a": "Lago Laja",
+    "junction_b": "Boc. Polcura",
+    "production_factor": 4.74,
+    "capacity": 94.9367088607595
+   },
+   {
+    "uid": 24,
+    "name": "Rapel",
+    "generator": "Rapel",
+    "junction_a": "Lago Rapel",
+    "junction_b": "ose_sink",
+    "production_factor": 0.674,
+    "capacity": 519.2878338278931
+   },
+   {
+    "uid": 25,
+    "name": "Canutillar",
+    "generator": "Canutillar",
+    "junction_a": "Lago Chapo",
+    "junction_b": "ose_sink",
+    "production_factor": 1.92,
+    "capacity": 88.02083333333334
+   },
+   {
+    "uid": 26,
+    "name": "Cipreses",
+    "generator": "Cipreses",
+    "junction_a": "Laguna Invernada",
+    "junction_b": "Boc. Cipreses Isla",
+    "production_factor": 2.7857,
+    "capacity": 37.69250098718455
+   },
+   {
+    "uid": 27,
+    "name": "Colbun",
+    "generator": "Colbun",
+    "junction_a": "Embalse Colbun",
+    "junction_b": "Riego Estero Machicura",
+    "production_factor": 1.4286,
+    "capacity": 321.9935601287974
+   },
+   {
+    "uid": 28,
+    "name": "Los Condores",
+    "generator": "Los Condores",
+    "junction_a": "Laguna Del Maule",
+    "junction_b": "Boc. Riego Laguna Del Maule",
+    "production_factor": 3.0,
+    "capacity": 33.333333333333336
+   },
+   {
+    "uid": 29,
+    "name": "Ralco",
+    "generator": "Ralco",
+    "junction_a": "Embalse Ralco",
+    "junction_b": "Embalse Pangue",
+    "production_factor": 1.55,
+    "capacity": 425.80645161290323
+   },
+   {
+    "uid": 30,
+    "name": "Pehuenche",
+    "generator": "Pehuenche",
+    "junction_a": "Embalse Melado",
+    "junction_b": "Embalse Colbun",
+    "production_factor": 1.666666667,
+    "capacity": 335.9999999328
+   },
+   {
+    "uid": 31,
+    "name": "Machicura",
+    "generator": "Machicura",
+    "junction_a": "Embalse Machicura",
+    "junction_b": "Riego Sur 1-2 y 3",
+    "production_factor": 0.321428571,
+    "capacity": 301.7777781801482
+   },
+   {
+    "uid": 32,
+    "name": "Pangue",
+    "generator": "Pangue",
+    "junction_a": "Embalse Pangue",
+    "junction_b": "ose_sink",
+    "production_factor": 0.8851,
+    "capacity": 533.2730764885324
+   },
+   {
+    "uid": 33,
+    "name": "Antuco",
+    "generator": "Antuco",
+    "junction_a": "Poza Polcura",
+    "junction_b": "Riego A. Rucue",
+    "production_factor": 1.63,
+    "capacity": 196.31901840490798
+   },
+   {
+    "uid": 34,
+    "name": "Abanico",
+    "generator": "Abanico",
+    "junction_a": "Abanico",
+    "junction_b": "Boc. Laja",
+    "production_factor": 1.27,
+    "capacity": 107.08661417322834
+   },
+   {
+    "uid": 35,
+    "name": "Rucue",
+    "generator": "Rucue",
+    "junction_a": "Rucue",
+    "junction_b": "Quilleco",
+    "production_factor": 1.33,
+    "capacity": 127.06766917293233
+   },
+   {
+    "uid": 36,
+    "name": "Isla",
+    "generator": "Isla",
+    "junction_a": "Isla",
+    "junction_b": "Curillinque",
+    "production_factor": 0.80952381,
+    "capacity": 83.99999995058825
+   },
+   {
+    "uid": 37,
+    "name": "Curillinque",
+    "generator": "Curillinque",
+    "junction_a": "Curillinque",
+    "junction_b": "Loma Alta",
+    "production_factor": 1.011904762,
+    "capacity": 87.95294116819267
+   },
+   {
+    "uid": 38,
+    "name": "Loma Alta",
+    "generator": "Loma Alta",
+    "junction_a": "Loma Alta",
+    "junction_b": "Boc. Maule Melado",
+    "production_factor": 0.452380952,
+    "capacity": 84.00000007073685
+   },
+   {
+    "uid": 39,
+    "name": "San Ignacio",
+    "generator": "San Ignacio",
+    "junction_a": "San Ignacio",
+    "junction_b": "Riego Ribera Sur",
+    "production_factor": 0.190721649,
+    "capacity": 194.00000049286487
+   },
+   {
+    "uid": 40,
+    "name": "Quilleco",
+    "generator": "Quilleco",
+    "junction_a": "Quilleco",
+    "junction_b": "Riego D. Rucue",
+    "production_factor": 0.55,
+    "capacity": 127.27272727272727
+   },
+   {
+    "uid": 41,
+    "name": "Palmucho",
+    "generator": "Palmucho",
+    "junction_a": "Palmucho",
+    "junction_b": "Embalse Pangue",
+    "production_factor": 1.142857143,
+    "capacity": 27.999999996499998
+   },
+   {
+    "uid": 42,
+    "name": "Chiburgo",
+    "generator": "Chiburgo",
+    "junction_a": "Chiburgo",
+    "junction_b": "Riego Maule Sur",
+    "production_factor": 0.97,
+    "capacity": 20.0
+   }
+  ],
+  "waterway_array": [
+   {
+    "uid": 1,
+    "name": "Sauzal_ver",
+    "junction_a": "ror_Sauzal",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 2,
+    "name": "Volcan_ver",
+    "junction_a": "ror_Volcan",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 3,
+    "name": "Florida_ver",
+    "junction_a": "ror_Florida",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 4,
+    "name": "Sauce Andes_ver",
+    "junction_a": "ror_Sauce Andes",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 5,
+    "name": "Los Morros_ver",
+    "junction_a": "ror_Los Morros",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 6,
+    "name": "Los Molles_ver",
+    "junction_a": "ror_Los Molles",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 7,
+    "name": "Pullinque_ver",
+    "junction_a": "ror_Pullinque",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 8,
+    "name": "Pilmaiquen_ver",
+    "junction_a": "ror_Pilmaiquen",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 9,
+    "name": "Los Quilos_ver",
+    "junction_a": "ror_Los Quilos",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 10,
+    "name": "Maitenes_ver",
+    "junction_a": "ror_Maitenes",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 11,
+    "name": "Alfalfal_ver",
+    "junction_a": "ror_Alfalfal",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 12,
+    "name": "Aconcagua_ver",
+    "junction_a": "ror_Aconcagua",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 13,
+    "name": "Capullo_ver",
+    "junction_a": "ror_Capullo",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 14,
+    "name": "Peuchen_ver",
+    "junction_a": "ror_Peuchen",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 15,
+    "name": "Mampil_ver",
+    "junction_a": "ror_Mampil",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 16,
+    "name": "Puntilla_ver",
+    "junction_a": "ror_Puntilla",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 17,
+    "name": "Neltume_ver",
+    "junction_a": "ror_Neltume",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 18,
+    "name": "Chacabuquito_ver",
+    "junction_a": "ror_Chacabuquito",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 19,
+    "name": "La Higuera_ver",
+    "junction_a": "ror_La Higuera",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 20,
+    "name": "Confluencia_ver",
+    "junction_a": "ror_Confluencia",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 21,
+    "name": "Coya-Pangal_ver",
+    "junction_a": "ror_Coya-Pangal",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 22,
+    "name": "Hornitos_ver",
+    "junction_a": "ror_Hornitos",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 23,
+    "name": "Lago Laja_fil",
+    "junction_a": "Lago Laja",
+    "junction_b": "Abanico",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 24,
+    "name": "Laguna Invernada_fil",
+    "junction_a": "Laguna Invernada",
+    "junction_b": "Boc. Cipreses Isla",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 25,
+    "name": "Embalse Colbun_fil",
+    "junction_a": "Embalse Colbun",
+    "junction_b": "Boc. Colorado Sistema Maitenes",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 26,
+    "name": "Abanico_ver",
+    "junction_a": "Abanico",
+    "junction_b": "Boc. Laja",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 27,
+    "name": "Rucue_ver",
+    "junction_a": "Rucue",
+    "junction_b": "Riego D. Rucue",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 28,
+    "name": "Isla_ver",
+    "junction_a": "Isla",
+    "junction_b": "Curillinque",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 29,
+    "name": "Curillinque_ver",
+    "junction_a": "Curillinque",
+    "junction_b": "Boc. Maule Melado",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 30,
+    "name": "Loma Alta_ver",
+    "junction_a": "Loma Alta",
+    "junction_b": "Boc. Maule Melado",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 31,
+    "name": "San Ignacio_ver",
+    "junction_a": "San Ignacio",
+    "junction_b": "Riego San Clemente y Duao Zapata",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 32,
+    "name": "Quilleco_ver",
+    "junction_a": "Quilleco",
+    "junction_b": "Riego D. Rucue",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 33,
+    "name": "Palmucho_ver",
+    "junction_a": "Palmucho",
+    "junction_b": "Embalse Pangue",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 34,
+    "name": "Chiburgo_ver",
+    "junction_a": "Chiburgo",
+    "junction_b": "Riego Maule Sur",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 35,
+    "name": "Boc. Laja_gen",
+    "junction_a": "Boc. Laja",
+    "junction_b": "Poza Polcura",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 36,
+    "name": "Boc. Laja_ver",
+    "junction_a": "Boc. Laja",
+    "junction_b": "Riego A. Rucue",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 37,
+    "name": "Boc. Polcura_gen",
+    "junction_a": "Boc. Polcura",
+    "junction_b": "Poza Polcura",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 38,
+    "name": "Boc. Polcura_ver",
+    "junction_a": "Boc. Polcura",
+    "junction_b": "Riego A. Rucue",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 39,
+    "name": "Boc. Laja Rucue_gen",
+    "junction_a": "Boc. Laja Rucue",
+    "junction_b": "Rucue",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 40,
+    "name": "Boc. Laja Rucue_ver",
+    "junction_a": "Boc. Laja Rucue",
+    "junction_b": "Riego D. Rucue",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 41,
+    "name": "Boc. Rio Rucue_gen",
+    "junction_a": "Boc. Rio Rucue",
+    "junction_b": "Rucue",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 42,
+    "name": "Boc. Rio Rucue_ver",
+    "junction_a": "Boc. Rio Rucue",
+    "junction_b": "Riego D. Rucue",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 43,
+    "name": "Riego A. Rucue_gen",
+    "junction_a": "Riego A. Rucue",
+    "junction_b": "Riego Tucapel",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 44,
+    "name": "Riego A. Rucue_ver",
+    "junction_a": "Riego A. Rucue",
+    "junction_b": "Boc. Laja Rucue",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 45,
+    "name": "Riego D. Rucue_gen",
+    "junction_a": "Riego D. Rucue",
+    "junction_b": "Riego Tucapel",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 46,
+    "name": "Riego D. Rucue_ver",
+    "junction_a": "Riego D. Rucue",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 47,
+    "name": "Riego Tucapel_gen",
+    "junction_a": "Riego Tucapel",
+    "junction_b": "ose_sink",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 48,
+    "name": "Riego Tucapel_ver",
+    "junction_a": "Riego Tucapel",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 49,
+    "name": "Boc. Lenca_gen",
+    "junction_a": "Boc. Lenca",
+    "junction_b": "Lago Chapo",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 50,
+    "name": "Boc. Lenca_ver",
+    "junction_a": "Boc. Lenca",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 51,
+    "name": "Boc. Riego Laguna Del Maule_gen",
+    "junction_a": "Boc. Riego Laguna Del Maule",
+    "junction_b": "Boc. Maule Isla",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 52,
+    "name": "Boc. Riego Laguna Del Maule_ver",
+    "junction_a": "Boc. Riego Laguna Del Maule",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 53,
+    "name": "Boc. Maule Isla_gen",
+    "junction_a": "Boc. Maule Isla",
+    "junction_b": "Isla",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 54,
+    "name": "Boc. Maule Isla_ver",
+    "junction_a": "Boc. Maule Isla",
+    "junction_b": "Curillinque",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 55,
+    "name": "Boc. Cipreses Isla_gen",
+    "junction_a": "Boc. Cipreses Isla",
+    "junction_b": "Isla",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 56,
+    "name": "Boc. Cipreses Isla_ver",
+    "junction_a": "Boc. Cipreses Isla",
+    "junction_b": "Curillinque",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 57,
+    "name": "Boc. Maule Melado_gen",
+    "junction_a": "Boc. Maule Melado",
+    "junction_b": "Embalse Melado",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 58,
+    "name": "Boc. Maule Melado_ver",
+    "junction_a": "Boc. Maule Melado",
+    "junction_b": "Riego Garsas y Suizas",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 59,
+    "name": "Riego Garsas y Suizas_gen",
+    "junction_a": "Riego Garsas y Suizas",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 60,
+    "name": "Riego Garsas y Suizas_ver",
+    "junction_a": "Riego Garsas y Suizas",
+    "junction_b": "Riego Maule Norte Alto",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 61,
+    "name": "Riego Maule Norte Alto_gen",
+    "junction_a": "Riego Maule Norte Alto",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 62,
+    "name": "Riego Maule Norte Alto_ver",
+    "junction_a": "Riego Maule Norte Alto",
+    "junction_b": "Embalse Colbun",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 63,
+    "name": "Riego Melado_gen",
+    "junction_a": "Riego Melado",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 64,
+    "name": "Riego Melado_ver",
+    "junction_a": "Riego Melado",
+    "junction_b": "Embalse Melado",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 65,
+    "name": "Riego Maule Norte Bajo_gen",
+    "junction_a": "Riego Maule Norte Bajo",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 66,
+    "name": "Riego Maule Norte Bajo_ver",
+    "junction_a": "Riego Maule Norte Bajo",
+    "junction_b": "Chiburgo",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 67,
+    "name": "Riego Maule Sur_gen",
+    "junction_a": "Riego Maule Sur",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 68,
+    "name": "Riego Maule Sur_ver",
+    "junction_a": "Riego Maule Sur",
+    "junction_b": "Boc. Taco General Sistema Maitenes",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 69,
+    "name": "Boc. Taco General Sistema Maitenes_gen",
+    "junction_a": "Boc. Taco General Sistema Maitenes",
+    "junction_b": "Riego Sistema Maitenes",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 70,
+    "name": "Boc. Taco General Sistema Maitenes_ver",
+    "junction_a": "Boc. Taco General Sistema Maitenes",
+    "junction_b": "Riego San Clemente y Duao Zapata",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 71,
+    "name": "Boc. Colorado Sistema Maitenes_gen",
+    "junction_a": "Boc. Colorado Sistema Maitenes",
+    "junction_b": "Riego Sistema Maitenes",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 72,
+    "name": "Boc. Colorado Sistema Maitenes_ver",
+    "junction_a": "Boc. Colorado Sistema Maitenes",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 73,
+    "name": "Riego Sistema Maitenes_gen",
+    "junction_a": "Riego Sistema Maitenes",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 74,
+    "name": "Riego Sistema Maitenes_ver",
+    "junction_a": "Riego Sistema Maitenes",
+    "junction_b": "Riego Ribera Sur",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 75,
+    "name": "Riego San Clemente y Duao Zapata_gen",
+    "junction_a": "Riego San Clemente y Duao Zapata",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 76,
+    "name": "Riego San Clemente y Duao Zapata_ver",
+    "junction_a": "Riego San Clemente y Duao Zapata",
+    "junction_b": "Riego Ribera Sur",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 77,
+    "name": "Riego Estero Machicura_gen",
+    "junction_a": "Riego Estero Machicura",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax"
+   },
+   {
+    "uid": 78,
+    "name": "Riego Estero Machicura_ver",
+    "junction_a": "Riego Estero Machicura",
+    "junction_b": "Embalse Machicura",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 79,
+    "name": "Riego Sur 1-2 y 3_gen",
+    "junction_a": "Riego Sur 1-2 y 3",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 80,
+    "name": "Riego Sur 1-2 y 3_ver",
+    "junction_a": "Riego Sur 1-2 y 3",
+    "junction_b": "San Ignacio",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 81,
+    "name": "Riego Ribera Sur_gen",
+    "junction_a": "Riego Ribera Sur",
+    "junction_b": "Balance Riego Armerillo R105",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 82,
+    "name": "Riego Ribera Sur_ver",
+    "junction_a": "Riego Ribera Sur",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 83,
+    "name": "Balance Riego Armerillo R105_gen",
+    "junction_a": "Balance Riego Armerillo R105",
+    "junction_b": "Balance Riego Laguna Del Maule",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 84,
+    "name": "Balance Riego Armerillo R105_ver",
+    "junction_a": "Balance Riego Armerillo R105",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 85,
+    "name": "Balance Riego Laguna Del Maule_gen",
+    "junction_a": "Balance Riego Laguna Del Maule",
+    "junction_b": "ose_sink",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 86,
+    "name": "Balance Riego Laguna Del Maule_ver",
+    "junction_a": "Balance Riego Laguna Del Maule",
+    "junction_b": "ose_sink",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   },
+   {
+    "uid": 87,
+    "name": "Caudal Ecologico Ralco_gen",
+    "junction_a": "Caudal Ecologico Ralco",
+    "junction_b": "Palmucho",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "fmin_fcost": 5000.0
+   },
+   {
+    "uid": 88,
+    "name": "Caudal Ecologico Ralco_ver",
+    "junction_a": "Caudal Ecologico Ralco",
+    "junction_b": "Palmucho",
+    "fmin": 0.0,
+    "fmax": 100000.0
+   }
+  ],
+  "flow_array": [
+   {
+    "uid": 1,
+    "name": "Sauzal_afl",
+    "direction": 1,
+    "junction": "ror_Sauzal",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 2,
+    "name": "Volcan_afl",
+    "direction": 1,
+    "junction": "ror_Volcan",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 3,
+    "name": "Florida_afl",
+    "direction": 1,
+    "junction": "ror_Florida",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 4,
+    "name": "Sauce Andes_afl",
+    "direction": 1,
+    "junction": "ror_Sauce Andes",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 5,
+    "name": "Los Morros_afl",
+    "direction": 1,
+    "junction": "ror_Los Morros",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 6,
+    "name": "Los Molles_afl",
+    "direction": 1,
+    "junction": "ror_Los Molles",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 7,
+    "name": "Pullinque_afl",
+    "direction": 1,
+    "junction": "ror_Pullinque",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 8,
+    "name": "Pilmaiquen_afl",
+    "direction": 1,
+    "junction": "ror_Pilmaiquen",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 9,
+    "name": "Los Quilos_afl",
+    "direction": 1,
+    "junction": "ror_Los Quilos",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 10,
+    "name": "Maitenes_afl",
+    "direction": 1,
+    "junction": "ror_Maitenes",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 11,
+    "name": "Alfalfal_afl",
+    "direction": 1,
+    "junction": "ror_Alfalfal",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 12,
+    "name": "Aconcagua_afl",
+    "direction": 1,
+    "junction": "ror_Aconcagua",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 13,
+    "name": "Capullo_afl",
+    "direction": 1,
+    "junction": "ror_Capullo",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 14,
+    "name": "Peuchen_afl",
+    "direction": 1,
+    "junction": "ror_Peuchen",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 15,
+    "name": "Mampil_afl",
+    "direction": 1,
+    "junction": "ror_Mampil",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 16,
+    "name": "Puntilla_afl",
+    "direction": 1,
+    "junction": "ror_Puntilla",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 17,
+    "name": "Neltume_afl",
+    "direction": 1,
+    "junction": "ror_Neltume",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 18,
+    "name": "Chacabuquito_afl",
+    "direction": 1,
+    "junction": "ror_Chacabuquito",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 19,
+    "name": "La Higuera_afl",
+    "direction": 1,
+    "junction": "ror_La Higuera",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 20,
+    "name": "Confluencia_afl",
+    "direction": 1,
+    "junction": "ror_Confluencia",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 21,
+    "name": "Coya-Pangal_afl",
+    "direction": 1,
+    "junction": "ror_Coya-Pangal",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 22,
+    "name": "Hornitos_afl",
+    "direction": 1,
+    "junction": "ror_Hornitos",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 23,
+    "name": "Abanico_afl",
+    "direction": 1,
+    "junction": "Abanico",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 24,
+    "name": "Balance Riego Armerillo R105_afl",
+    "direction": 1,
+    "junction": "Balance Riego Armerillo R105",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 25,
+    "name": "Balance Riego Laguna Del Maule_afl",
+    "direction": 1,
+    "junction": "Balance Riego Laguna Del Maule",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 26,
+    "name": "Boc. Lenca_afl",
+    "direction": 1,
+    "junction": "Boc. Lenca",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 27,
+    "name": "Boc. Maule Isla_afl",
+    "direction": 1,
+    "junction": "Boc. Maule Isla",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 28,
+    "name": "Boc. Maule Melado_afl",
+    "direction": 1,
+    "junction": "Boc. Maule Melado",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 29,
+    "name": "Boc. Polcura_afl",
+    "direction": 1,
+    "junction": "Boc. Polcura",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 30,
+    "name": "Boc. Rio Rucue_afl",
+    "direction": 1,
+    "junction": "Boc. Rio Rucue",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 31,
+    "name": "Embalse Colbun_afl",
+    "direction": 1,
+    "junction": "Embalse Colbun",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 32,
+    "name": "Embalse Pangue_afl",
+    "direction": 1,
+    "junction": "Embalse Pangue",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 33,
+    "name": "Embalse Ralco_afl",
+    "direction": 1,
+    "junction": "Embalse Ralco",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 34,
+    "name": "Lago Chapo_afl",
+    "direction": 1,
+    "junction": "Lago Chapo",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 35,
+    "name": "Lago Laja_afl",
+    "direction": 1,
+    "junction": "Lago Laja",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 36,
+    "name": "Lago Rapel_afl",
+    "direction": 1,
+    "junction": "Lago Rapel",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 37,
+    "name": "Laguna Del Maule_afl",
+    "direction": 1,
+    "junction": "Laguna Del Maule",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 38,
+    "name": "Laguna Invernada_afl",
+    "direction": 1,
+    "junction": "Laguna Invernada",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 39,
+    "name": "Riego Maule Norte Alto_afl",
+    "direction": 1,
+    "junction": "Riego Maule Norte Alto",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 40,
+    "name": "Riego Melado_afl",
+    "direction": 1,
+    "junction": "Riego Melado",
+    "discharge": "discharge"
+   },
+   {
+    "uid": 41,
+    "name": "Riego Tucapel_afl",
+    "direction": 1,
+    "junction": "Riego Tucapel",
+    "discharge": "discharge"
+   }
+  ],
+  "reservoir_array": [
+   {
+    "uid": 1,
+    "name": "Sauzal_reg",
+    "junction": "ror_Sauzal",
+    "capacity": 196.56,
+    "emin": 0.0,
+    "emax": 196.56,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 2,
+    "name": "Los Morros_reg",
+    "junction": "ror_Los Morros",
+    "capacity": 3.96,
+    "emin": 0.0,
+    "emax": 3.96,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 3,
+    "name": "Los Molles_reg",
+    "junction": "ror_Los Molles",
+    "capacity": 12.6,
+    "emin": 0.0,
+    "emax": 12.6,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 4,
+    "name": "Pullinque_reg",
+    "junction": "ror_Pullinque",
+    "capacity": 83.52,
+    "emin": 0.0,
+    "emax": 83.52,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 5,
+    "name": "Pilmaiquen_reg",
+    "junction": "ror_Pilmaiquen",
+    "capacity": 104.4576,
+    "emin": 0.0,
+    "emax": 104.4576,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 6,
+    "name": "Los Quilos_reg",
+    "junction": "ror_Los Quilos",
+    "capacity": 101.15999999999998,
+    "emin": 0.0,
+    "emax": 101.15999999999998,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 7,
+    "name": "Aconcagua_reg",
+    "junction": "ror_Aconcagua",
+    "capacity": 202.68,
+    "emin": 0.0,
+    "emax": 202.68,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 8,
+    "name": "Peuchen_reg",
+    "junction": "ror_Peuchen",
+    "capacity": 120.41399864476801,
+    "emin": 0.0,
+    "emax": 120.41399864476801,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 9,
+    "name": "Mampil_reg",
+    "junction": "ror_Mampil",
+    "capacity": 137.424729602592,
+    "emin": 0.0,
+    "emax": 137.424729602592,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 10,
+    "name": "Neltume_reg",
+    "junction": "ror_Neltume",
+    "capacity": 1024.92,
+    "emin": 0.0,
+    "emax": 1024.92,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 11,
+    "name": "Chacabuquito_reg",
+    "junction": "ror_Chacabuquito",
+    "capacity": 64.899692316,
+    "emin": 0.0,
+    "emax": 64.899692316,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 12,
+    "name": "Confluencia_reg",
+    "junction": "ror_Confluencia",
+    "capacity": 383.616,
+    "emin": 0.0,
+    "emax": 383.616,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 13,
+    "name": "Coya-Pangal_reg",
+    "junction": "ror_Coya-Pangal",
+    "capacity": 64.62,
+    "emin": 0.0,
+    "emax": 64.62,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 14,
+    "name": "Hornitos_reg",
+    "junction": "ror_Hornitos",
+    "capacity": 146.628,
+    "emin": 0.0,
+    "emax": 146.628,
+    "eini": 0.0,
+    "use_state_variable": false,
+    "daily_cycle": false
+   },
+   {
+    "uid": 15,
+    "name": "Lago Laja",
+    "junction": "Lago Laja",
+    "capacity": 5573.539080480001,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 3212.9946506728284,
+    "spillway_cost": 0.0,
+    "spill_junction": "Abanico",
+    "soft_emin": "soft_emin",
+    "soft_emin_cost": 50000.0,
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 16,
+    "name": "Laguna Del Maule",
+    "junction": "Laguna Del Maule",
+    "capacity": 1582.5088999999998,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 1253.031004800006,
+    "spillway_cost": 0.0,
+    "spill_junction": "Boc. Riego Laguna Del Maule",
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 17,
+    "name": "Lago Rapel",
+    "junction": "Lago Rapel",
+    "capacity": 433.3155074999959,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 408.0176835000166,
+    "spillway_cost": 0.0,
+    "spill_junction": "ose_sink",
+    "soft_emin": "soft_emin",
+    "soft_emin_cost": 50000.0,
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 18,
+    "name": "Laguna Invernada",
+    "junction": "Laguna Invernada",
+    "capacity": 180.43895914801396,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 128.09286211631843,
+    "spillway_cost": 0.0,
+    "spill_junction": "Boc. Cipreses Isla",
+    "soft_emin": "soft_emin",
+    "soft_emin_cost": 50000.0,
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 19,
+    "name": "Lago Chapo",
+    "junction": "Lago Chapo",
+    "capacity": 1065.4685,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 1006.0880750000007,
+    "spillway_cost": 0.0,
+    "spill_junction": "ose_sink",
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 20,
+    "name": "Embalse Colbun",
+    "junction": "Embalse Colbun",
+    "capacity": 1557.811776107119,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 1519.540780099167,
+    "spillway_cost": 0.0,
+    "spill_junction": "Riego Maule Norte Bajo",
+    "soft_emin": "soft_emin",
+    "soft_emin_cost": 50000.0,
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 21,
+    "name": "Embalse Melado",
+    "junction": "Embalse Melado",
+    "capacity": 129.56207729599998,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 124.83974067349939,
+    "spillway_cost": 0.0,
+    "spill_junction": "Riego Maule Norte Alto",
+    "soft_emin": "soft_emin",
+    "soft_emin_cost": 50000.0,
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 22,
+    "name": "Embalse Ralco",
+    "junction": "Embalse Ralco",
+    "capacity": 1172.73268501,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 1156.827711675625,
+    "spillway_cost": 0.0,
+    "spill_junction": "Caudal Ecologico Ralco",
+    "soft_emin": "soft_emin",
+    "soft_emin_cost": 50000.0,
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 23,
+    "name": "Embalse Pangue",
+    "junction": "Embalse Pangue",
+    "capacity": 71.96002865,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 71.96002865,
+    "spillway_cost": 0.0,
+    "spill_junction": "ose_sink",
+    "soft_emin": "soft_emin",
+    "soft_emin_cost": 50000.0,
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 24,
+    "name": "Poza Polcura",
+    "junction": "Poza Polcura",
+    "capacity": 1.0791957796549996,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 0.42740595380600005,
+    "spillway_cost": 0.0,
+    "spill_junction": "ose_sink",
+    "soft_emin": "soft_emin",
+    "soft_emin_cost": 50000.0,
+    "use_state_variable": true,
+    "daily_cycle": false
+   },
+   {
+    "uid": 25,
+    "name": "Embalse Machicura",
+    "junction": "Embalse Machicura",
+    "capacity": 14.946598999999999,
+    "emin": "emin",
+    "emax": "emax",
+    "eini": 9.663984,
+    "spillway_cost": 0.0,
+    "spill_junction": "Riego Sur 1-2 y 3",
+    "soft_emin": "soft_emin",
+    "soft_emin_cost": 50000.0,
+    "use_state_variable": true,
+    "daily_cycle": false
+   }
+  ],
+  "reservoir_seepage_array": [
+   {
+    "uid": 1,
+    "name": "Lago Laja_seepage",
+    "waterway": "Lago Laja_fil",
+    "reservoir": "Lago Laja",
+    "segments": [
+     {
+      "volume": 0.0,
+      "slope": 0.04199588831984143,
+      "constant": 0.0
+     },
+     {
+      "volume": 419.9284795452828,
+      "slope": 0.005523884,
+      "constant": 15.31563332
+     },
+     {
+      "volume": 3300.0,
+      "slope": 0.006746471,
+      "constant": 11.281097800000001
+     }
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "Laguna Invernada_seepage",
+    "waterway": "Laguna Invernada_fil",
+    "reservoir": "Laguna Invernada",
+    "segments": [
+     {
+      "volume": 0.0,
+      "slope": 47.465625757716,
+      "constant": 0.0
+     },
+     {
+      "volume": 0.2227151999832131,
+      "slope": 0.039489864,
+      "constant": 10.56252134
+     }
+    ]
+   },
+   {
+    "uid": 3,
+    "name": "Embalse Colbun_seepage",
+    "waterway": "Embalse Colbun_fil",
+    "reservoir": "Embalse Colbun",
+    "segments": [
+     {
+      "volume": 0.0,
+      "slope": 0.0,
+      "constant": 0.0
+     },
+     {
+      "volume": 658.0,
+      "slope": 0.0120514,
+      "constant": -7.9298212
+     },
+     {
+      "volume": 1000.0,
+      "slope": 0.012051462,
+      "constant": -7.92988473
+     }
+    ]
+   }
+  ]
+ }
+}

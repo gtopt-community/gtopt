@@ -10,17 +10,17 @@
 // (tmax · x = 10 rad > 2π), 10 $/MWh generator at b1, 100 MW demand at
 // b2.  With θ bounded by ±2π the line carries at most 2π / 0.1 ≈ 62.8 MW.
 
+#include <format>
 #include <string>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -79,8 +79,7 @@ struct ThetaResult
                                  std::optional<double> theta_max,
                                  bool auto_scale = true) -> ThetaResult
 {
-  auto planning =
-      daw::json::from_json<Planning>(two_bus_json, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(two_bus_json);
   planning.options.model_options.scale_theta = scale_theta;
   planning.options.model_options.theta_max = theta_max;
   if (!auto_scale) {
@@ -161,4 +160,73 @@ TEST_CASE("auto theta_max is derived under auto_scale = false")  // NOLINT
     const auto e = solve_two_bus(std::nullopt, 3.0, /*auto_scale=*/false);
     CHECK(e.theta_max == doctest::Approx(3.0));
   }
+}
+
+namespace
+{
+
+/// Triangle b1–b2–b3, x = 0.1 p.u. per line, 300 MW cheap at b1, 200 MW
+/// load at b2 and b3 each (400 MW total), 50 $/MWh at b3.  Every line
+/// carries more than 2π / 0.1 ≈ 62.8 MW at the optimum, so a ±2π angle
+/// bound caps them.  @p rating: the tmax members of each line ("" =
+/// unrated).
+[[nodiscard]] double solve_triangle(std::string_view rating)
+{
+  const auto json = std::format(
+      R"json({{
+  "options": {{
+    "annual_discount_rate": 0.0,
+    "model_options": {{
+      "use_single_bus": false, "use_kirchhoff": true,
+      "kirchhoff_mode": "node_angle", "line_losses_mode": "none",
+      "scale_objective": 1, "demand_fail_cost": 1000
+    }}
+  }},
+  "simulation": {{
+    "block_array": [{{"uid": 1, "duration": 1}}],
+    "stage_array": [{{"uid": 1, "first_block": 0, "count_block": 1}}],
+    "scenario_array": [{{"uid": 1, "probability_factor": 1}}]
+  }},
+  "system": {{
+    "name": "theta3",
+    "bus_array": [{{"uid": 1, "name": "b1"}}, {{"uid": 2, "name": "b2"}},
+                  {{"uid": 3, "name": "b3"}}],
+    "generator_array": [
+      {{"uid": 1, "name": "g1", "bus": "b1", "pmax": 300, "gcost": 10}},
+      {{"uid": 2, "name": "g3", "bus": "b3", "pmax": 300, "gcost": 50}}
+    ],
+    "demand_array": [
+      {{"uid": 1, "name": "d2", "bus": "b2", "lmax": [[200.0]]}},
+      {{"uid": 2, "name": "d3", "bus": "b3", "lmax": [[200.0]]}}
+    ],
+    "line_array": [
+      {{"uid": 1, "name": "l12", "bus_a": "b1", "bus_b": "b2",
+        "reactance": 0.1{0}}},
+      {{"uid": 2, "name": "l13", "bus_a": "b1", "bus_b": "b3",
+        "reactance": 0.1{0}}},
+      {{"uid": 3, "name": "l23", "bus_a": "b2", "bus_b": "b3",
+        "reactance": 0.1{0}}}
+    ]
+  }}
+}})json",
+      rating);
+  auto planning = gtopt::test_json::planning_from_json_strict(json);
+  PlanningLP planning_lp(std::move(planning));
+  auto result = planning_lp.resolve();
+  REQUIRE(result.has_value());
+  auto&& systems = planning_lp.systems();
+  REQUIRE(!systems.empty());
+  REQUIRE(!systems.front().empty());
+  return systems.front().front().linear_interface().get_obj_value();
+}
+
+}  // namespace
+
+TEST_CASE("auto theta_max: unrated lines are never capped by θ")  // NOLINT
+{
+  // All 300 MW of g1 flow out of b1 (≈ 150 MW per line > 62.8 MW).
+  const double rated = solve_triangle(R"(, "tmax_ab": 1000, "tmax_ba": 1000)");
+  const double unrated = solve_triangle("");
+  CHECK(rated == doctest::Approx((300.0 * 10.0) + (100.0 * 50.0)));
+  CHECK(unrated == doctest::Approx(rated).epsilon(1e-9));
 }

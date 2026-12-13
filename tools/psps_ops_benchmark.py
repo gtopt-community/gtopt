@@ -73,6 +73,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import gtopt_result_stream
+
 PINNED_SHA = "b6ea428f61220ade7677122e5247e2ffd1d950df"
 REPO_URL = "https://raw.githubusercontent.com/WISPO-POP/PowerModelsWildfire.jl"
 DATA_URL = f"{REPO_URL}/{PINNED_SHA}/test/networks/{{name}}.m"
@@ -391,18 +393,10 @@ def to_gtopt(  # pylint: disable=too-many-locals
 # ── Output reading ──────────────────────────────────────────────────────
 
 
-def _read_values(path: Path) -> dict[int, float]:
-    """``{uid: value}`` of a single-block gtopt CSV output (long format)."""
-    with path.open(newline="") as fh:
-        return {int(row["uid"]): float(row["value"]) for row in csv.DictReader(fh)}
-
-
-def _find(out: Path, cls: str, stem: str) -> Path:
-    """The ``<stem>.csv`` (or per-(scene, phase) ``<stem>_s0_p0.csv``) output."""
-    for cand in (out / cls / f"{stem}.csv", out / cls / f"{stem}_s0_p0.csv"):
-        if cand.exists():
-            return cand
-    raise FileNotFoundError(f"{cls}/{stem}.csv not found under {out}")
+def _read_values(out: Path, cls: str, stem: str) -> dict[int, float]:
+    """``{uid: value}`` of a single-block gtopt output ``<cls>/<stem>``, in
+    any output layout (``per_scene`` / ``per_phase`` shards or one file)."""
+    return gtopt_result_stream.uid_values(out, f"{cls}/{stem}")
 
 
 @dataclass
@@ -439,10 +433,10 @@ def evaluate(net: Network, out: Path) -> Result:  # pylint: disable=too-many-loc
     with (out / "solution.csv").open(newline="") as fh:
         status = next(csv.DictReader(fh))["status_name"]
     bus_ids, gen_ids, br_ids = active_elements(net)
-    u_line = _read_values(_find(out, "LineCommitment", "status_sol"))
-    u_gen = _read_values(_find(out, "Commitment", "status_sol"))
-    served = _read_values(_find(out, "Demand", "load_sol"))
-    z_bus = _read_values(_find(out, "DecisionVariable", "value_sol"))
+    u_line = _read_values(out, "LineCommitment", "status_sol")
+    u_gen = _read_values(out, "Commitment", "status_sol")
+    served = _read_values(out, "Demand", "load_sol")
+    z_bus = _read_values(out, "DecisionVariable", "value_sol")
 
     risk = sum(
         net.buses[i - 1]["power_risk"] + net.buses[i - 1]["base_risk"] for i in bus_ids

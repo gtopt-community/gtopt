@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtopt/solver_backend.hpp>
@@ -201,6 +202,8 @@ public:
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<NativeOptionValue> get_native_option(
+      std::string_view name) const override;
   [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----

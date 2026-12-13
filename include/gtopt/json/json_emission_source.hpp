@@ -22,6 +22,10 @@
 
 #pragma once
 
+#include <optional>
+#include <tuple>
+#include <utility>
+
 #include <gtopt/emission_source.hpp>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_single_id.hpp>
@@ -30,16 +34,53 @@ namespace daw::json
 {
 using gtopt::EmissionSource;
 
+/// Custom constructor: a missing / null `uid` is `unknown_uid`, so
+/// `System::expand_emission_sources()` assigns a fresh uid.  (A
+/// non-optional `Uid` member would default to 0, which the expansion kept
+/// as the uid of the first inline source, and which the writer then
+/// emitted as `null`.)
+struct EmissionSourceConstructor
+{
+  [[nodiscard]] EmissionSource operator()(
+      OptUid uid,
+      Name name,
+      OptActive active,
+      OptSingleId generator,
+      SingleId zone,
+      SingleId emission,
+      OptTRealFieldSched rate,
+      OptTRealFieldSched upstream_rate,
+      OptTRealFieldSched fuel_rate,
+      OptTRealFieldSched upstream_fuel_rate) const
+  {
+    EmissionSource s;
+    s.uid = uid.value_or(gtopt::unknown_uid);
+    s.name = std::move(name);
+    s.active = std::move(active);
+    s.generator = std::move(generator);
+    s.zone = std::move(zone);
+    s.emission = std::move(emission);
+    s.rate = std::move(rate);
+    s.upstream_rate = std::move(upstream_rate);
+    s.fuel_rate = std::move(fuel_rate);
+    s.upstream_fuel_rate = std::move(upstream_fuel_rate);
+    return s;
+  }
+};
+
 template<>
 struct json_data_contract<EmissionSource>
 {
+  using constructor_t = EmissionSourceConstructor;
+
   // `uid`, `name`, and `generator` are nullable because the inline
   // form on `Generator.emissions[]` omits them — `expand_emission_sources()`
   // stamps them at parse time.  `zone` and `emission` are required
   // (they identify which zone-balance and which pollutant the source
-  // contributes to).
+  // contributes to).  The uid is written as a number whenever it is
+  // set (0 included); only `unknown_uid` is written as `null`.
   using type = json_member_list<
-      json_number_null<"uid", Uid>,
+      json_number_null<"uid", OptUid>,
       json_string_null<"name", Name>,
       json_variant_null<"active", OptActive, jvtl_Active>,
       json_variant_null<"generator", OptSingleId, jvtl_SingleId>,
@@ -54,18 +95,22 @@ struct json_data_contract<EmissionSource>
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>>;
 
-  constexpr static auto to_json_data(EmissionSource const& s)
+  static auto to_json_data(EmissionSource const& s)
   {
-    return std::forward_as_tuple(s.uid,
-                                 s.name,
-                                 s.active,
-                                 s.generator,
-                                 s.zone,
-                                 s.emission,
-                                 s.rate,
-                                 s.upstream_rate,
-                                 s.fuel_rate,
-                                 s.upstream_fuel_rate);
+    // The uid by value (0 is a valid uid, unknown_uid is null), the rest
+    // by reference.
+    return std::tuple_cat(
+        std::make_tuple(s.uid == gtopt::unknown_uid ? OptUid {}
+                                                    : OptUid {s.uid}),
+        std::forward_as_tuple(s.name,
+                              s.active,
+                              s.generator,
+                              s.zone,
+                              s.emission,
+                              s.rate,
+                              s.upstream_rate,
+                              s.fuel_rate,
+                              s.upstream_fuel_rate));
   }
 };
 

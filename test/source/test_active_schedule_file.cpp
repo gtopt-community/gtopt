@@ -15,6 +15,8 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -585,7 +587,12 @@ TEST_CASE("Integer input column nulls survive the int32 read")  // NOLINT
                                              values);
 
   const auto simulation = asf_simulation();
-  const auto options = asf_options(input_dir);
+  // The legacy read (`input_options.null_cells = zero`) keeps the null;
+  // the default rejects it (see "Null input cells are an error").
+  PlanningOptions popts;
+  popts.input_directory = input_dir.string();
+  popts.input_options.null_cells = NullCellPolicy::zero;
+  const PlanningOptionsLP options {popts};
   SimulationLP simulation_lp {simulation, options};
   const System sys;
   SystemLP system_lp {sys, simulation_lp};
@@ -600,6 +607,72 @@ TEST_CASE("Integer input column nulls survive the int32 read")  // NOLINT
   REQUIRE(ints != nullptr);
   CHECK(ints->Value(0) == 1);
   CHECK(ints->IsNull(1));
+
+  std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Null input cells are an error, never a silent 0")  // NOLINT
+{
+  // #864: an empty / NA / NaN cell used to read as 0 (CSV) or as the
+  // null slot's bytes (Parquet).
+  const auto root = asf_tmp("test_asf_null_cells");
+  const auto input_dir = root / "input";
+  const auto simulation = asf_simulation();
+
+  const auto read_with =
+      [&](std::optional<NullCellPolicy> policy) -> std::string
+  {
+    PlanningOptions popts;
+    popts.input_directory = input_dir.string();
+    popts.input_format = DataFormat::csv;
+    popts.input_options.null_cells = policy;
+    const PlanningOptionsLP options {popts};
+    SimulationLP simulation_lp {simulation, options};
+    const System sys;
+    SystemLP system_lp {sys, simulation_lp};
+    const SystemContext sc {simulation_lp, system_lp};
+    try {
+      const auto table =
+          ArrayIndexBase::read_arrow_table(sc, "TestElem", "act");
+      return table != nullptr ? "" : "null table";
+    } catch (const std::runtime_error& e) {
+      return e.what();
+    }
+  };
+  const auto write_csv = [&](std::string_view body)
+  {
+    std::filesystem::create_directories(input_dir / "TestElem");
+    std::ofstream ofs(input_dir / "TestElem" / "act.csv");
+    ofs << body;
+  };
+
+  SUBCASE("empty value cell")
+  {
+    write_csv("stage,uid,value\n1,7,1\n2,7,\n");
+    const auto what = read_with(std::nullopt);
+    CHECK(what.find("act.csv") != std::string::npos);
+    CHECK(what.find("'value'") != std::string::npos);
+    CHECK(what.find("data row 2") != std::string::npos);
+    CHECK(what.find("null_cells") != std::string::npos);
+    CHECK(read_with(NullCellPolicy::zero).empty());
+  }
+  SUBCASE("NaN value cell (Arrow reads it as null)")
+  {
+    write_csv("stage,uid,value\n1,7,NaN\n2,7,1\n");
+    const auto what = read_with(NullCellPolicy::error);
+    CHECK(what.find("data row 1") != std::string::npos);
+  }
+  SUBCASE("empty index cell")
+  {
+    write_csv("stage,uid,value\n,7,1\n2,7,1\n");
+    const auto what = read_with(std::nullopt);
+    CHECK(what.find("'stage'") != std::string::npos);
+  }
+  SUBCASE("complete table reads")
+  {
+    write_csv("stage,uid,value\n1,7,0\n2,7,1\n");
+    CHECK(read_with(std::nullopt).empty());
+  }
 
   std::filesystem::remove_all(root);
 }

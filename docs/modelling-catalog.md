@@ -190,13 +190,42 @@ targets are written as user constraints.
 - Cases: [`emission_cap_window`](../cases/emission_cap_window/),
   [`emission_objective_hydro`](../cases/emission_objective_hydro/).
 
-### 1.10 Multi-carrier systems (*provisional*)
+### 1.10 Multi-carrier systems
 
-Thermal, hydrogen and ammonia balance nodes with storage and one-stage
-converters between carriers and electricity (electrolysers, fuel cells,
-heat storage, ammonia synthesis), and hydrogen offtakes.
+Whole-energy-system balances beyond electricity: thermal, hydrogen and
+ammonia networks with their own balance nodes and storages, one-stage
+converters to and from electricity (electrolysers, fuel cells,
+Haber–Bosch synthesis, crackers, electric boilers, power blocks), and
+generic commodity chains in the OSeMOSYS style for any other carrier
+(fuels, biomass, CO₂, water).
 
-- Elements: the [energy-carrier elements](elements/carriers.md).
+- Elements: the [energy-carrier elements](elements/carriers.md) —
+  `thermal_node_array`, `hydrogen_node_array`, `ammonia_node_array`,
+  `carrier_converter_array`,
+  `thermal_storage_array`, `hydrogen_storage_array`,
+  `ammonia_storage_array`,
+  and the generic `commodity_node_array`, `commodity_storage_array`,
+  `commodity_demand_array`, `carrier_process_array`.
+- Energies are in MWh (lower heating value for hydrogen and ammonia,
+  heat for thermal).  Carriers never mix except through a converter or
+  a process; each node has one balance row per block whose dual is the
+  marginal value of that carrier.
+- Formulation:
+  [§5.18 energy carriers](formulation/mathematical-formulation.md#518-energy-carriers-thermal-hydrogen-ammonia).
+
+**Building a LEAP-style national balance.**  Model each final energy
+service as a `CommodityDemand` (an annual energy target or a rate),
+connect services to technologies with `CarrierProcess` chains
+(inputs/outputs, modes, vintages — a refinery with several outputs, a
+gas chain with regasification and transport), hold inventories with
+`CommodityStorage`, and let electricity be one carrier among several,
+generated at buses and fed into the chain through `CarrierConverter`s.
+The reference build is the literature validation case
+[`osemosys_utopia`](../cases/osemosys_utopia/): one region, 21 years,
+7 fuels, 3 service demands, 21 technologies (imports, plants, a dam,
+a multi-output refinery), solved against the published OSeMOSYS/GLPK
+objective.  The carrier arrays are opt-in: a case without them builds
+none of their rows.
 
 ### 1.11 User-defined rules
 
@@ -258,6 +287,7 @@ investment-cost fields is expandable
 |-------|---------|--------------------|-------|
 | `demand_array` | [Demand](elements/demand.md#demand-demand_array) | Load at a bus with curtailment cost, optional energy target and expansion | [§3.3](input-data.md#33-demand) |
 | `demand_profile_array` | [Demand profile](elements/demand.md#demand-profile-demand_profile_array) | Load shape applied to a demand | [§3.16](input-data.md#316-demand-profile) |
+| `datacenter_array` | [Data center](elements/demand.md#data-center-datacenter_array) | AI data center: GPU cohorts, facility and capped token market | [§3.39](input-data.md#339-data-center) |
 
 ### Storage
 
@@ -325,6 +355,10 @@ investment-cost fields is expandable
 | `ammonia_node_array` | [Ammonia node](elements/carriers.md#ammonia-node-ammonia_node_array) | Ammonia balance node | [§3.28](input-data.md#328-multi-carrier-nodes-and-storage-hydrogen-ammonia-thermal) |
 | `ammonia_storage_array` | [Ammonia storage](elements/carriers.md#ammonia-storage-ammonia_storage_array) | Ammonia tank | [§3.28](input-data.md#328-multi-carrier-nodes-and-storage-hydrogen-ammonia-thermal) |
 | `carrier_converter_array` | [Carrier converter](elements/carriers.md#carrier-converter-carrier_converter_array) | One-stage conversion between carriers and electricity | [§3.28](input-data.md#328-multi-carrier-nodes-and-storage-hydrogen-ammonia-thermal) |
+| `commodity_node_array` | [Commodity node](elements/carriers.md#commodity-node-commodity_node_array) | Balance node of a fuel or energy service | [§3.38](input-data.md#338-commodities-and-carrier-processes-osemosys-style) |
+| `commodity_storage_array` | [Commodity storage](elements/carriers.md#commodity-storage-commodity_storage_array) | Stock of a commodity (tank, reservoir, stockpile) | [§3.38](input-data.md#338-commodities-and-carrier-processes-osemosys-style) |
+| `commodity_demand_array` | [Commodity demand](elements/carriers.md#commodity-demand-commodity_demand_array) | Demand for a fuel or service (rate or annual energy) | [§3.38](input-data.md#338-commodities-and-carrier-processes-osemosys-style) |
+| `carrier_process_array` | [Carrier process](elements/carriers.md#carrier-process-carrier_process_array) | Technology with any inputs and outputs, modes, capacity and vintages | [§3.38](input-data.md#338-commodities-and-carrier-processes-osemosys-style) |
 
 ### User constraints and coupling
 

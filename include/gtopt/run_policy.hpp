@@ -45,6 +45,7 @@
 
 #include <gtopt/minisign.hpp>
 #include <gtopt/run_manifest.hpp>
+#include <gtopt/trusted_key_file.hpp>
 
 namespace gtopt
 {
@@ -65,14 +66,7 @@ struct TrustedPolicyKeys
   std::string source {};
 };
 
-/// Read a protected key file.  The file must be a regular file (lstat: a
-/// symlink is refused), it and its directory owned by @p owner_uid (root =
-/// 0 in production) and neither group- nor world-writable; it is opened
-/// with O_NOFOLLOW and fstat must match the lstat (same inode).
-/// @return nullopt when the file or its directory does not exist, the
-///         content otherwise; an error when it exists but is not safe.
-[[nodiscard]] std::expected<std::optional<std::string>, std::string>
-read_protected_key_file(const std::filesystem::path& path, unsigned owner_uid);
+/// `read_protected_key_file`: trusted_key_file.hpp.
 
 /// Resolve the trusted keys from explicit sources (unit-testable):
 /// @p test_override (a path, or nullptr) > @p system_path (checked with

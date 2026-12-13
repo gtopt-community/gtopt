@@ -81,7 +81,7 @@ input reference: [input data §3.5](../input-data.md#35-battery).
 | `charge_cost` | number \| array \| filename | \$/MWh | — | Per-MWh cost paid when charging the battery [\$/MWh] per-(stage, block); counterpart to discharge_cost. |
 | `capacity` | number \| array \| filename | MWh | — | Initial installed capacity [MWh] |
 | `expcap` | number \| array \| filename | MWh/module | — | Capacity per expansion module [MWh/module] |
-| `expmod` | number \| array \| filename | — | — | Maximum number of expansion modules |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count] |
 | `capmax` | number \| array \| filename | MWh | — | Absolute maximum energy capacity [MWh] |
 | `annual_capcost` | number \| array \| filename | \$/MWh-year | — | Annualized investment cost [\$/MWh-year] |
 | `annual_derating` | number \| array \| filename | p.u./year | — | Annual capacity derating factor [p.u./year] |
@@ -94,7 +94,7 @@ input reference: [input data §3.5](../input-data.md#35-battery).
 | `daily_cycle` | boolean (true/false) | — | — | Reset SoC to eini at the start of each day (true/false) |
 | `cycle_close` | string \| array | — | — | Per-stage storage close: equal (default, efin == eini), le (efin <= eini) or none; one name or one per active stage |
 | `storage_integration` | string | — | — | Point-stage storage integration (block, trapezoid, lg4_pos, ...) |
-| `max_cycles_day` | number | cycles/day | — | Daily energy-throughput limit — PLEXOS ``Battery.Max Cycles Day``. |
+| `max_cycles_day` | number | cycles/day | — | Daily energy-throughput limit — PLEXOS ``Battery.Max Cycles Day`` [cycles/day]. |
 | `commitment` | boolean (true/false) | — | — | When true, pmin_charge / pmin_discharge become per-mode floors gated by per-block binaries (converter u_charge; the uc_<bat>_gen commitment status for discharge). |
 | `exclusive_charge_discharge` | boolean (true/false) | — | true when unset | With commitment = true: add the charge/discharge exclusivity constraint u_charge + u_discharge <= 1 per block (default true when unset; ignored without commitment). |
 | `reserve_sustain_hours` | number | h | — | Native BESS reserve rows: sustain duration T [h] for the power-headroom and SoC-sufficiency rows (unset = legacy) |
@@ -103,7 +103,7 @@ input reference: [input data §3.5](../input-data.md#35-battery).
 | `reserve_energy_usage_down` | number | MWh/MW/h | — | Expected down-reserve deployment energy charged to the SoC [MWh/MW/h] |
 | `power_capacity` | number \| array \| filename | MW | — | Installed power capacity [MW] |
 | `power_expcap` | number \| array \| filename | MW | — | Power per expansion module [MW] |
-| `power_expmod` | number \| array \| filename | — | — | Max number of power modules |
+| `power_expmod` | number \| array \| filename | count | — | Max number of power modules [count] |
 | `power_capmax` | number \| array \| filename | MW | — | Absolute maximum power [MW] |
 | `power_annual_capcost` | number \| array \| filename | \$/MW-year | — | Annualized power investment cost [\$/MW-year] |
 | `power_annual_derating` | number \| array \| filename | p.u./year | — | Annual power derating factor [p.u./year] |
@@ -113,6 +113,10 @@ input reference: [input data §3.5](../input-data.md#35-battery).
 | `offtake` | number \| array \| filename | MW | — | Exogenous energy withdrawn from the state of charge [MW] per (stage, block), e.g. EV driving |
 | `cost_eps` | number | \$/MWh | 0 | Throughput cost [\$/MWh] on charge and discharge; unset = model_options.battery_cost_eps (default 0, off) |
 | `flow_mode` | string | -- | — | Charge/discharge formulation: `split` or `single` (one signed flow, two SoC rows); unset = model_options.battery_flow_mode |
+| `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `cycle_window` | number | h | — | Cyclic window [h] inside a closing stage: the level returns to the stage start level at every window boundary (e.g. 24 = daily) |
+| `energy_equivalent_factor` | number | MWh per stored unit | — | Energy equivalent factor [MWh per stored unit]: prices the SDDP state slack and sets the carrier scale. Unset: the output efficiency (1 when none). |
 
 <!-- END generated-fields battery_array -->
 
@@ -164,6 +168,52 @@ See also:
 and the
 [storage and water values guide](../storage-and-water-values.md).
 
+**Output**
+
+Files in `<output_directory>/Battery/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `energy_sol` | MWh | State of charge at the end of each block | default |
+| `eini_sol`, `efin_sol` | MWh | State of charge at the start and end of the stage | default |
+| `sini_sol` | MWh | Incoming state of a phase (SDDP state link) | default; multi-phase |
+| `energy_dual` | \$/MWh | Dual of the energy balance: the stored-energy value | default |
+| `energy_balance_c_dual` | \$/MWh | Dual of the charge-side twin balance row | default; `flow_mode = single` |
+| `finp_sol`, `fout_sol` | MW | Charge and discharge power | default |
+| `flow_sol` | MW | Signed power, + = discharge | default; `flow_mode = single` |
+| `throughput_sol` | MW | Absolute value of `flow` | default; `single` with `cost_eps > 0` |
+| `spill_sol` | MWh | Energy a `single` battery spills | `battery_spill_check` not `off` |
+| `simultaneous_sol`, `simultaneous_loss_sol` | MW, MWh | Charge–discharge overlap and energy it burns | flagged blocks only (`battery_simultaneity_check`) |
+| `capacity_dual` | \$/MWh | Dual of the energy-capacity row | default; capacity column |
+| `efin_dual` | \$/MWh | Dual of the final-energy row | default; `efin` set |
+| `efin_slack_sol` | MWh | Shortfall below `efin` | default; `efin_cost > 0` |
+| `soft_emin_sol`, `soft_emin_dual` | MWh, \$/MWh | Shortfall below the soft floor and its row dual | default; `soft_emin` set |
+| `drain_sol` | MW | Energy drained / spilled | default; spillway set |
+| `cycle_limit_dual` | \$/MWh | Dual of the daily cycle cap | default; `max_cycles_day` set |
+| `*_cost` of the columns above | — | Reduced costs | reduced costs |
+| `capainst_sol` | MWh | Installed capacity per stage | only when expandable |
+| `capacost_sol` | \$/h | Hourly annuity of the capacity built so far | only when expandable |
+| `expmod_sol` | count | Expansion modules built | only when expandable |
+| `capainst_dual`, `capacost_dual` | \$/MWh, — | Duals of the capacity and annuity rows | only when expandable |
+| `capainst_cost`, `capacost_cost`, `expmod_cost` | — | Reduced costs of those columns | reduced costs, expandable only |
+
+**PAMPL attributes**
+
+Variables `energy`, `eini`, `efin`, `charge`, `discharge`, `flow`,
+`throughput`, `drain` (alias `spill`), `soft_emin`, `capainst`,
+`capacost`, `expmod`; parameters `emin`, `emax`, `ecost`,
+`input_efficiency`, `output_efficiency`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `battery("bess1").energy`.
+
+**Cases**
+
+[bat_4b](../../cases/bat_4b/),
+[bat_4b_24](../../cases/bat_4b_24/),
+[bat_single_flow](../../cases/bat_single_flow/).
+
 ## Converter (`converter_array`)
 
 The coupling of a battery to its discharge generator and its charge
@@ -205,7 +255,7 @@ input reference: [input data §3.6](../input-data.md#36-converter).
 | `conversion_rate` | number \| array \| filename | MWh/MWh | 1.0 | Energy conversion ratio [MWh/MWh] (default: 1.0) |
 | `capacity` | number \| array \| filename | MW | — | Initial converter capacity [MW] |
 | `expcap` | number \| array \| filename | MW/module | — | Capacity per expansion module [MW/module] |
-| `expmod` | number \| array \| filename | — | — | Maximum number of expansion modules |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count] |
 | `capmax` | number \| array \| filename | MW | — | Absolute maximum converter capacity [MW] |
 | `annual_capcost` | number \| array \| filename | \$/MW-year | — | Annualized investment cost [\$/MW-year] |
 | `annual_derating` | number \| array \| filename | p.u./year | — | Annual capacity derating factor [p.u./year] |
@@ -248,3 +298,39 @@ See also:
 [§5.11](../formulation/mathematical-formulation.md#511-capacity-expansion-constraints)
 and the
 [storage and water values guide](../storage-and-water-values.md).
+
+**Output**
+
+Files in `<output_directory>/Converter/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `generation_dual`, `demand_dual` | \$/MWh | Duals of the discharge and charge coupling rows | default |
+| `capacity_dual` | \$/MWh | Dual of the power-capacity row | default; capacity set |
+| `power_envelope_dual` | \$/MWh | Dual of the charge + discharge power envelope | default; `battery_power_envelope` on |
+| `reserve_up_headroom_dual`, `reserve_dn_headroom_dual`, `reserve_up_energy_dual`, `reserve_dn_energy_dual` | \$/MWh | Duals of the native BESS reserve rows | default; `reserve_sustain_hours` set |
+| `capainst_sol` | MW | Installed capacity per stage | only when expandable |
+| `capacost_sol` | \$/h | Hourly annuity of the capacity built so far | only when expandable |
+| `expmod_sol` | count | Expansion modules built | only when expandable |
+| `capainst_dual`, `capacost_dual` | \$/MW, — | Duals of the capacity and annuity rows | only when expandable |
+| `capainst_cost`, `capacost_cost`, `expmod_cost` | — | Reduced costs of those columns | reduced costs, expandable only |
+
+A native BESS reserve provision also writes `reserve_up_discharge_sol`,
+`reserve_up_charge_sol`, `reserve_dn_discharge_sol` and
+`reserve_dn_charge_sol` [MW] under `ReserveProvision/`, keyed by the
+provision uid.
+
+**PAMPL attributes**
+
+Variables `charge`, `discharge`, `flow` (`discharge − charge`),
+`capainst`, `capacost`, `expmod`; no parameters
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `converter("conv1").flow`.
+
+**Cases**
+
+No case in `cases/` writes `converter_array` by hand; the unified
+batteries of [bat_4b](../../cases/bat_4b/) and
+[bat_4b_24](../../cases/bat_4b_24/) synthesise one each.

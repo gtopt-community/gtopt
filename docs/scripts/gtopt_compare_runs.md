@@ -144,7 +144,9 @@ then rebuilt from the data: one-hour blocks and equally likely
 scenarios.  Two such runs still line up position by position.
 
 Both the Parquet and CSV output layouts are read, including Hive
-`scene=/phase=` partitions and `_s<S>_p<P>.csv[.zst|.gz]` shards.
+`scene=` (`output_partition = per_scene`) and `scene=/phase=`
+(`per_phase`) partitions and `_s<S>.csv` / `_s<S>_p<P>.csv[.zst|.gz]`
+shards.
 
 ---
 

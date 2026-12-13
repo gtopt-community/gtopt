@@ -1,0 +1,91 @@
+# True Maule topology for plexos2gtopt --irrigation-topology physical
+# (_irrigation.py).  The CEN PCP PLEXOS network is an approximation:
+# the Maule river below the Pehuenche intake, the Melado spill, the
+# Pehuenche discharge and the intermediate basin all land directly in
+# COLBUN, the Pretil El Colorado, the Armerillo intake and the run-of-canal
+# plants do not exist, and San Ignacio's turbined water leaves the system.
+# This table adds the missing physical nodes / arcs and rewires the PLEXOS
+# elements to them.  Sources (~/data/fuentes/maule_canales/SOURCES.txt):
+# Acuerdo JVRM-Pehuenche-Colbun 2025 §4.d, CDM PDD San Clemente, U. de Chile
+# Pehuenche note, OpenStreetMap; the PLP plpcnfce.dat / plpextrac.dat
+# topology fills the gaps (capacities, efficiencies), labelled "PLP".
+#
+# action        columns used
+#   junction    name                      new physical node
+#   waterway    name junction_a junction_b [fmax]   new arc (fmin 0)
+#   retarget    element junction_a junction_b       move the downstream end of
+#               turbine:<glob> / waterway:<name> (junction_b) or the junction
+#               of flow:<name>; junction_a = the expected current end (guard)
+#   spill       element=reservoir:<name> junction_b  reservoir spill_junction
+#               (and a surviving Vert_<name> waterway) -> junction_b
+#   turbine     name element=<generator> junction_a junction_b factor
+#               hydro-couple a PCP generator (existing turbine of the
+#               generator rewired; else a new one, PLP production factor);
+#               never invents a generator the PCP does not have
+#   drain       junction_a junction_b     move the river drain downstream
+#   inflow_split name element=flow:<name> junction_b factor plp
+#               move the share plp_a / (plp_a + plp_b) (PLP stage means,
+#               factor = fallback) of a PLEXOS inflow to a new Flow
+#
+# Known approximations / TODO (owner decisions, see the commit message):
+# * cota rule: maule_cota_425 uses the PLP Vol425 (1047.9 hm3, cota 425 m);
+#   the 2025 agreement §4.d says 422.3 m.  Needs the Colbun cota-volume
+#   curve to move the threshold; below it CMNB is fed through Paso Nevado
+#   (Armerillo) and the Canalon, as modelled here.
+#   No Colbun cota-volume curve in the PLP files (plpcnfce, plpcenre,
+#   plpmaulen) nor in the PLP workbook (Embalses volumes are an add-in
+#   formula): the threshold stays the PLP Vol425.
+# * Colbun filtration: routed to the San Clemente intake as PLP does
+#   (plpfilemb COLBUN -> SAN_CLEMENTE; no physical source, PLP reference).
+#   The PCP magnitude (soft_Filt_Colb) is kept.
+# * Melado: the PCP inflow_PEHUENCHE is NET of the Canal El Melado intake
+#   (0 in Dec..Feb PCPs while the PLP natural Melado is 14..45 m3/s; the
+#   Los Hierros water appears only as the plp-corrected generation-derived
+#   inflow_LOS_HIERROS).  Both are moved to Rio_Melado; when the PCP has no
+#   Melado inflow at all (absent or all zero) inflow_Rio_Melado is filled
+#   from the PLP stage mean of --irrigation-source (PLP gap-fill, labelled).
+#   The irrigation PLEXOS netted out of a NON-zero inflow_PEHUENCHE is not
+#   recoverable (05-25: PCP 9.63 + 11.90 vs PLP 23.32 m3/s).
+#
+#   route_right element=flow_right:<name> junction_a junction_b
+#               make a PCP FlowRight non-consumptive into junction_b
+#   sink        junction_b factor         drain (cost = factor) at a canal node
+#   inflow_fill name element=flow:<name> junction_b plp
+#               when <name> is absent or all zero, a Flow at junction_b
+#               pinned to the PLP stage mean of plp (never invented
+#               without PLP data)
+action,name,element,junction_a,junction_b,fmax,factor,plp,note
+junction,Rio_Melado,,,,,,Rio_Melado,Melado river above the Melado dam: Canal El Melado head (OSM way 52114956)
+junction,C_Melado,,,,,,C_Melado,Canal El Melado: RieMelado and the Los Hierros plants (PLP)
+junction,Armerillo,,,,,,CMNTronco,Maule river at Bocatoma Armerillo (OSM node 4276024894): below the Pehuenche intake and the Melado confluence
+junction,BPasoNevado,,,,,,BPasoNevado,Canal Maule Norte Alto below Armerillo: CMNA + Caida Paso Nevado (OSM way 184361112)
+junction,BCanelon,,,,,,BCanelon,Maule river below the Pehuenche tailrace: Canalon intake before Lago Colbun
+junction,BPretilCol,,,,,,BPretilCol,Pretil El Colorado (OSM way 334733584): CMNB + Maitenes / San Clemente (CDM PDD)
+junction,SanClemente_toma,,,,,,SAN_CLEMENTE,Maitenes canal at the San Clemente intake (Canal Enlace; CDM PDD)
+junction,Chiburgo_toma,,,,,,CHIBURGO,Chiburgo penstock from the Colbun power intake (OSM way 1186639841)
+junction,Post_SanIgnacio,,,,,,RieMolinosOtros,Maule river below the San Ignacio plant
+retarget,flow_PEHUENCHE,flow:inflow_PEHUENCHE,PEHUENCHE,Rio_Melado,,,Rio_Melado,the Melado inflow enters on the river above the dam
+retarget,flow_LOS_HIERROS,flow:inflow_LOS_HIERROS,LOS_HIERROS,Rio_Melado,,,Rio_Melado,Los Hierros run on Canal El Melado water (plp-corrected derived inflow)
+inflow_fill,inflow_Rio_Melado,flow:inflow_PEHUENCHE,,Rio_Melado,,,Rio_Melado,natural Melado inflow missing from the PCP: PLP gap-fill
+waterway,Rio_Melado_dam,,Rio_Melado,PEHUENCHE,,,Rio_Melado_vert,Melado river into the Melado (Pehuenche) reservoir
+waterway,Canal_Melado,,Rio_Melado,C_Melado,25.3,,Rio_Melado_gen,Canal El Melado intake (PLP Pmax 25.3)
+waterway,C_Melado_LosHierros,,C_Melado,LOS_HIERROS,,,C_Melado_vert,canal remainder to the Los Hierros plants (PLP)
+retarget,Vert_B_Maule,waterway:Vert_B_Maule,COLBUN,Armerillo,,,B_Maule_vert,Maule river past the Pehuenche intake reaches Armerillo first
+spill,PEHUENCHE,reservoir:PEHUENCHE,,Armerillo,,,PEHUENCHE_vert,Melado spill: Melado river -> Maule confluence above Armerillo
+inflow_split,inflow_Armerillo,flow:inflow_COLBUN,,Armerillo,,0.528,CMNTronco+COLBUN,intermediate basin share of the PLEXOS Colbun inflow (PLP split; fallback 6.6/(6.6+5.9))
+waterway,Bocatoma_Armerillo,,Armerillo,BPasoNevado,,,CMNTronco_gen,Bocatoma Armerillo -> Canal Maule Norte Alto
+waterway,Rio_Maule_Armerillo,,Armerillo,BCanelon,,,CMNTronco_vert,Maule river below Armerillo
+waterway,Paso_Nevado,,BPasoNevado,BPretilCol,,,BPasoNevado_vert,Caida Paso Nevado: CMN Alto -> Pretil (CMNB below cota 422.3)
+retarget,turbine_PEHUENCHE,turbine:turbine_PEHUENCHE_U*,COLBUN,BCanelon,,,PEHUENCHE_gen,Pehuenche discharges to the Maule above Lago Colbun (Canalon)
+waterway,Canalon,,BCanelon,BPretilCol,180,,BCanelon_gen,Canalon: Pehuenche discharge -> Pretil (PLP Pmax 180)
+waterway,Rio_Maule_Colbun,,BCanelon,COLBUN,,,BCanelon_vert,Maule river into Lago Colbun
+waterway,COLBUN_extrac_425,,COLBUN,BPretilCol,50,,COLBUN_extrac_1,Colbun direct intake at the Pretil (cota rule maule_cota_425; PLP ExtrMax 50)
+waterway,COLBUN_extrac_Chiburgo,,COLBUN,Chiburgo_toma,24,,COLBUN_extrac_0,Colbun power intake -> Chiburgo penstock (PLP ExtrMax 24)
+waterway,Canal_Maitenes,,BPretilCol,SanClemente_toma,,,BPretilCol_vert,Pretil -> Maitenes canal (San Clemente intake)
+sink,SanClemente_toma,,,SanClemente_toma,,3.6,RieMaitenes,Maitenes canal surplus leaves the modelled basin (PLP RieMaitenes is a sink); PCP spill cost 3.6
+route_right,soft_Filt_Colb,flow_right:soft_Filt_Colb,COLBUN,SanClemente_toma,,,COLBUN_filt,Colbun filtration to San Clemente (PLP plpfilemb reference)
+turbine,turbine_SAN_CLEMENTE,SAN_CLEMENTE,SanClemente_toma,RieMaitenes,,0.324,SAN_CLEMENTE,San Clemente on the Maitenes canal (PLP Rendi 0.324)
+turbine,turbine_CHIBURGO,CHIBURGO,Chiburgo_toma,RieMauleSur,,0.97,CHIBURGO,Chiburgo on the Maule Sur canal (PLP Rendi 0.97)
+turbine,turbine_SAN_IGNACIO,SAN_IGNACIO,SANIGNACIO,Post_SanIgnacio,,0.19,SAN_IGNACIO,San Ignacio returns to the Maule (PLEXOS Hydro_EfficiencyIncr / PLP 0.19)
+waterway,Vert_SANIGNACIO_rio,,SANIGNACIO,Post_SanIgnacio,,,SAN_IGNACIO_vert,Maule river past the San Ignacio plant
+drain,Post_SanIgnacio,,SANIGNACIO,Post_SanIgnacio,,,,the river leaves the basin below the MolinosOtros intake

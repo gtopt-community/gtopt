@@ -16,6 +16,8 @@
 #include <gtopt/system.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("Emission default construction")  // NOLINT
@@ -119,14 +121,14 @@ TEST_CASE(
     ]
   })";
 
-  const auto sys = daw::json::from_json<System>(src);
+  const auto sys = gtopt::test_json::system_from_json(src);
   REQUIRE(sys.emission_array.size() == 2);
   CHECK(sys.emission_array[0].name == "co2");
   CHECK(sys.emission_array[1].name == "so2");
 
   // Re-emit, re-parse.
   const auto rendered = daw::json::to_json(sys);
-  const auto sys2 = daw::json::from_json<System>(rendered);
+  const auto sys2 = gtopt::test_json::system_from_json(rendered);
   REQUIRE(sys2.emission_array.size() == 2);
   CHECK(sys2.emission_array[0].name == "co2");
 }

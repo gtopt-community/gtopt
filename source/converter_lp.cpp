@@ -11,9 +11,11 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -25,8 +27,10 @@
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
+#include <gtopt/sparse_col.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 
@@ -73,9 +77,16 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
   // inactive, or the battery is not in service, the coupling rows cannot
   // be written — close the producing columns (discharge generation and
   // both battery flows) instead of leaving them free (energy from
-  // nowhere).  The charge demand is a consumer and is left as is.
+  // nowhere).  The charge demand keeps its upper bound (it is a consumer
+  // like any other) but loses its floor: with no battery behind it a
+  // `pmin_charge` floor would force energy from the bus into nothing.
   if (!is_active(stage) || !bat_ptr->is_active(stage)) [[unlikely]] {
     close_producing_cols(lp, gen_ptr->lookup_generation_cols(scenario, stage));
+    for (const auto& [buid, lcol] : dem_ptr->lookup_load_cols(scenario, stage))
+    {
+      auto& col = lp.col_at(lcol);
+      col.lowb = std::min(col.lowb, 0.0);
+    }
     close_producing_cols(lp, bat_ptr->finp_cols_at(scenario, stage));
     close_producing_cols(lp, bat_ptr->fout_cols_at(scenario, stage));
     return true;
@@ -323,8 +334,10 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
   // bounds with per-block binaries.  Mirrors PLEXOS
   // ``Battery.Commitment Status``.
   //
-  // Discharge side: when the generator has a CommitmentLP (always true
-  // for batteries via ``System::expand_batteries()`` synthesis), its
+  // Discharge side: when the generator has a CommitmentLP (true for a
+  // battery with ``Battery.commitment`` or a charge-mode Commitment, via
+  // ``System::expand_batteries()`` synthesis, or an explicit
+  // discharge-mode Commitment), its
   // ``u_commit`` status IS the discharge-mode binary and the gating
   // ``gen ≤ pmax × u`` / ``gen ≥ Commitment.pmin × u`` is already
   // emitted by ``CommitmentLP::add_to_lp`` — nothing to add here.
@@ -401,6 +414,34 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
       const auto block_pmax = lp.get_col_uppb(gcol);
       const auto block_lmin = lp.get_col_lowb(dcol);
       const auto block_lmax = lp.get_col_uppb(dcol);
+      // The mode rows ``p − P̄·u ≤ 0`` take the column bound as big-M:
+      // an unbounded side (DblMax / solver-infinity sentinel) must not
+      // reach a matrix coefficient.
+      const auto require_finite_mode_bound =
+          [&](double bound, std::string_view field, std::string_view side)
+      {
+        const auto inf_lim = std::min(lp.infinity(), LinearProblem::DblMax);
+        if (std::isfinite(bound) && !is_infinity(bound, inf_lim)) [[likely]] {
+          return;
+        }
+        fail_lp(*this,
+                scenario,
+                stage,
+                {
+                    .field = field,
+                    .value = "unbounded",
+                    .expected = "a finite rating of the gated side",
+                    .detail = std::format(
+                        "the {} mode binary of block {} gates a column "
+                        "with no finite upper bound (big-M of the mode "
+                        "row); set the battery's {} or the {}'s bound",
+                        side,
+                        buid,
+                        field == "pmax" ? "pmax_discharge" : "pmax_charge",
+                        side == "discharge" ? "generator" : "demand"),
+                    .block = buid,
+                });
+      };
       // Discharge / charge mode binaries of this block (when present).
       std::optional<ColIndex> u_dis_col;
       std::optional<ColIndex> u_chg_col;
@@ -440,6 +481,7 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
             buid,
             std::span<const BlockUid> {u_disc_blocks});
         u_dis_col = u_disc;
+        require_finite_mode_bound(block_pmax, "pmax", "discharge");
         {
           auto row =
               SparseRow {
@@ -499,6 +541,7 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
             buid,
             std::span<const BlockUid> {u_chg_blocks});
         u_chg_col = u_chg;
+        require_finite_mode_bound(block_lmax, "lmax", "charge");
         {
           auto row =
               SparseRow {
@@ -529,6 +572,12 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
 
       // ── Charge/discharge exclusivity: u_charge + u_discharge ≤ 1 ──
       if (exclusive && u_chg_col && u_dis_col) {
+        // The modes are exclusive only if each status really gates its
+        // column: a shared commitment status (uc_<bat>_gen / _dem) on an
+        // unbounded column has no gate row (CommitmentLP omits the
+        // vacuous `p <= inf*u`), so the exclusivity would be void.
+        require_finite_mode_bound(block_pmax, "pmax", "discharge");
+        require_finite_mode_bound(block_lmax, "lmax", "charge");
         auto row =
             SparseRow {
                 .pin_scale = true,  // pure commitment logic

@@ -7,6 +7,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from gtopt_shared import output_reader
+from gtopt_shared.checks import severity_rank
 from gtopt_shared.parallel import Task, run_ordered
 
 from ._loss_arbitrage import (
@@ -49,6 +51,16 @@ from ._seepage_floor import (
     format_slack_hits as format_seepage_slack_hits,
     format_hits as format_seepage_floor_hits,
 )
+from ._hydro_negative_lmp import (
+    CHECK_ID as HYDRO_NEG_LMP_CHECK_ID,
+    compute_hydro_negative_lmp,
+    format_hydro_lines,
+)
+from ._neg_lmp_impacts import (
+    CHECK_ID as NEG_LMP_IMPACTS_CHECK_ID,
+    compute_negative_lmp_impacts,
+    format_impact_lines,
+)
 from . import _sealed
 from ._reader import (
     dataset_layout,
@@ -57,19 +69,19 @@ from ._reader import (
     get_generator_info,
     get_generator_profile_info,
     get_line_info,
+    get_stage_durations,
     open_dataset,
     streaming_abs_weighted_sum_per_uid,
     streaming_pairwise_weighted_sum,
     streaming_sol_weighted_sum,
     streaming_sol_weighted_sum_per_uid,
     streaming_sqr_weighted_sum_per_uid,
+    streaming_stage_weighted_sum,
     streaming_uid_stats,
     streaming_uid_sum,
 )
 
 log = logging.getLogger(__name__)
-
-_SEVERITY_ORDER = {"INFO": 0, "WARNING": 1, "CRITICAL": 2}
 
 
 @dataclass
@@ -106,8 +118,11 @@ def check_expected_files(results_dir: Path) -> list[Finding]:
         ("Generator/generation_sol", "generator dispatch"),
         ("Bus/balance_dual", "bus marginal prices (LMPs)"),
     ]
+    # `Demand/fail_sol` is not listed: a sparse stream without non-zero
+    # rows writes no file (`output_write_empty = false`, the default), so
+    # its absence means "no load shedding", reported by
+    # `check_load_shedding`.
     expected = [
-        ("Demand/fail_sol", "load shedding"),
         ("Demand/load_sol", "demand served"),
         ("Line/flow_sol", "line flows (signed)"),
     ]
@@ -118,16 +133,8 @@ def check_expected_files(results_dir: Path) -> list[Finding]:
     # pandas RAM just to answer "does this exist?".  A filesystem
     # `exists()` / glob check is the right tool.
     def _stem_present(stem: str) -> bool:
-        pq = results_dir / (stem + ".parquet")
-        if pq.is_dir() or pq.is_file():
+        if output_reader.find_stream(results_dir, stem) is not None:
             return True
-        parent = results_dir / Path(stem).parent
-        name = Path(stem).name
-        for ext in (".csv", ".csv.zst", ".csv.gz"):
-            if (results_dir / (stem + ext)).is_file():
-                return True
-            if any(parent.glob(f"{name}_s*_p*{ext}")):
-                return True
         # Sealed (confidential market mode): present, maybe unreadable.
         return _sealed.stream_present(results_dir, stem)
 
@@ -164,6 +171,16 @@ def check_load_shedding(results_dir: Path, planning: dict) -> list[Finding]:
     findings: list[Finding] = []
     fail_ds = open_dataset(results_dir, "Demand/fail_sol")
     if fail_ds is None:
+        # No stream: no non-zero unserved load was written (gtopt writes
+        # no file for a stream without rows), or demand has no fail column.
+        if not _sealed.stream_present(results_dir, "Demand/fail_sol"):
+            findings.append(
+                Finding(
+                    "load_shedding",
+                    "INFO",
+                    "no load shedding (no Demand/fail_sol rows written)",
+                )
+            )
         return findings
 
     stats = streaming_uid_stats(fail_ds)
@@ -616,6 +633,38 @@ def check_battery_simultaneity(
     return findings, stats
 
 
+def check_hydro_negative_lmp(
+    results_dir: Path, planning: dict
+) -> tuple[list[Finding], dict]:
+    """Hydro generation and spill at a negative bus price (see
+    :mod:`._hydro_negative_lmp`); WARNING when any.  The indicator dict is
+    stored under ``indicators["hydro_negative_lmp"]``."""
+    stats = compute_hydro_negative_lmp(results_dir, planning)
+    severity = "WARNING" if stats["status"] == "WARN" else "INFO"
+    findings = [Finding(HYDRO_NEG_LMP_CHECK_ID, severity, stats["message"])]
+    findings.extend(
+        Finding(HYDRO_NEG_LMP_CHECK_ID, "INFO", f"  {line}")
+        for line in format_hydro_lines(stats)
+    )
+    return findings, stats
+
+
+def check_negative_lmp_impacts(
+    results_dir: Path, planning: dict
+) -> tuple[list[Finding], dict]:
+    """Full tier: negative-price pockets, forced injections and the loss
+    they buy (see :mod:`._neg_lmp_impacts`).  WARNING when any negative
+    bus price; indicator ``indicators["negative_lmp_impacts"]``."""
+    stats = compute_negative_lmp_impacts(results_dir, planning)
+    severity = "WARNING" if stats["status"] == "WARN" else "INFO"
+    findings = [Finding(NEG_LMP_IMPACTS_CHECK_ID, severity, stats["message"])]
+    findings.extend(
+        Finding(NEG_LMP_IMPACTS_CHECK_ID, "INFO", f"  {line}")
+        for line in format_impact_lines(stats)
+    )
+    return findings, stats
+
+
 def _scalar_from_planning_field(value: object, fallback: float = 0.0) -> float:
     """Extract a scalar from a planning-JSON cost field.  Returns
     `fallback` when the field is a parquet file reference, a TB
@@ -712,6 +761,13 @@ def compute_cost_breakdown(results_dir: Path, planning: dict) -> list[Finding]:
         curves (`fail_segments`) use `Demand/fail_seg<k>_sol.parquet`
         × the segment cost.
       * Line      → `tcost` per line (scalar or skipped if file-ref).
+      * Capacity  → `<Class>/capacost_sol` of every element class with
+        expansion (Generator, Converter = battery power, Battery energy,
+        Line, ...): the annuity + fixed O&M rate [$/h] the LP charges
+        over the stage, × the stage duration.  One component per class.
+
+    Like the other components, the sums are undiscounted and not
+    probability-weighted.
 
     Fields stored as a parquet file reference / per-(stage, block)
     schedule are treated as zero contribution here — they need
@@ -797,6 +853,19 @@ def compute_cost_breakdown(results_dir: Path, planning: dict) -> list[Finding]:
             total = streaming_sol_weighted_sum(flow_ds, durations, line_tcost)
             if abs(total) > 0.01:
                 components[label] = total
+
+    # ─── Capacity cost: capacost rate · stage duration ──────────────────
+    stage_hours = get_stage_durations(planning)
+    if results_dir.is_dir():
+        for class_dir in sorted(p for p in results_dir.iterdir() if p.is_dir()):
+            if not any(f.name.startswith("capacost_sol") for f in class_dir.iterdir()):
+                continue
+            cap_total = streaming_stage_weighted_sum(
+                open_dataset(results_dir, f"{class_dir.name}/capacost_sol"),
+                stage_hours,
+            )
+            if abs(cap_total) > 0.01:
+                components[f"capacity ({class_dir.name})"] = cap_total
 
     grand_total = sum(components.values())
     if grand_total > 0:
@@ -1100,7 +1169,7 @@ def check_seepage_floor(results_dir: Path, planning: dict) -> list[Finding]:
         findings.append(
             Finding(SEEPAGE_FLOOR_CHECK_ID, "WARNING", format_seepage_floor_hits(hits))
         )
-    # max_of_lines: flag a non-tight envelope.
+    # Curve-at-efin modes: flag fictitious seepage above the curve.
     slack, slack_skipped = detect_seepage_slack(results_dir, planning)
     if slack:
         findings.append(
@@ -1111,7 +1180,8 @@ def check_seepage_floor(results_dir: Path, planning: dict) -> list[Finding]:
             Finding(
                 SEEPAGE_FLOOR_CHECK_ID,
                 "INFO",
-                "max_of_lines seepage envelope tight in every stage",
+                "no fictitious seepage: every curve-at-efin seepage on its "
+                "curve in every block",
             )
         )
     return findings
@@ -1347,6 +1417,8 @@ def run_all_checks(  # pylint: disable=too-many-arguments
     loss_eps_exposure: bool = True,
     battery_simultaneity: bool = True,
     battery_simultaneity_tol: float = DEFAULT_BATTERY_SIMULTANEITY_TOL,
+    hydro_negative_lmp: bool = True,
+    negative_lmp_impacts: bool = False,
     workers: int = 1,
 ) -> OutputReport:
     """Run all output checks and return an aggregated report.
@@ -1358,7 +1430,11 @@ def run_all_checks(  # pylint: disable=too-many-arguments
     ``neg_dual_attribution=False`` (no A/B split) tune it.
     ``loss_eps_exposure=False`` skips the
     residual ε-guard exposure check; ``battery_simultaneity=False``
-    the battery simultaneous charge/discharge check.
+    the battery simultaneous charge/discharge check;
+    ``hydro_negative_lmp=False`` the hydro generation / spill at a
+    negative price check.  ``negative_lmp_impacts=True`` (the ``full``
+    tier, off by default) adds the negative-price pockets, forced
+    injections and loss impacts.
 
     ``workers`` > 1 runs the independent checks concurrently on a thread
     pool (:class:`_ParallelStepRunner`) and the negative-dual attribution
@@ -1426,6 +1502,18 @@ def run_all_checks(  # pylint: disable=too-many-arguments
                 results_dir, planning, tol=battery_simultaneity_tol, workers=workers
             ),
             indicator="battery_simultaneity",
+        )
+    if hydro_negative_lmp:
+        run(
+            HYDRO_NEG_LMP_CHECK_ID,
+            lambda: check_hydro_negative_lmp(results_dir, planning),
+            indicator="hydro_negative_lmp",
+        )
+    if negative_lmp_impacts:
+        run(
+            NEG_LMP_IMPACTS_CHECK_ID,
+            lambda: check_negative_lmp_impacts(results_dir, planning),
+            indicator="negative_lmp_impacts",
         )
     run("reservoir_levels", lambda: check_reservoir_levels(results_dir, planning))
     run(SEEPAGE_FLOOR_CHECK_ID, lambda: check_seepage_floor(results_dir, planning))
@@ -1501,7 +1589,7 @@ class _StepRunner:
         worst: dict[str, str] = {}
         for f in group:
             prev = worst.get(f.check, "INFO")
-            if _SEVERITY_ORDER[f.severity] >= _SEVERITY_ORDER[prev]:
+            if severity_rank(f.severity) >= severity_rank(prev):
                 worst[f.check] = f.severity
         for check, severity in worst.items():
             self.report.findings.append(

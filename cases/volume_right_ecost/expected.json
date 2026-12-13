@@ -1,0 +1,38 @@
+{
+  "per_stage": {
+    "description": "ecost 100 $/hm3 once per stage on the 4 hm3 end stock: 600 $ + 400 $",
+    "objective": 1000.0,
+    "checks": [
+      {
+        "file": "VolumeRight/energy_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 12.0
+      }
+    ]
+  },
+  "per_block": {
+    "description": "legacy: ecost 100 $/hm3 on each of the 3 blocks: 600 $ + 3 x 400 $",
+    "objective": 1800.0,
+    "checks": [
+      {
+        "file": "VolumeRight/energy_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 12.0
+      }
+    ]
+  },
+  "default": {
+    "description": "ecost_mode unset = per_stage for VolumeRight",
+    "objective": 1000.0,
+    "checks": [
+      {
+        "file": "VolumeRight/energy_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 12.0
+      }
+    ]
+  }
+}

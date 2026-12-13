@@ -74,8 +74,9 @@ if(APPLE OR WIN32)
   # Mach-O and PE: Apple clang on arm64 and clang in MinGW mode accept the
   # flag in a link-only probe (check_cxx_compiler_flag) but report it as an
   # unused argument when compiling, which -Werror turns into an error.  PE
-  # probes the stack on every large frame anyway (__chkstk); macOS arm64
-  # maps a guard region below each stack.
+  # targets always probe the stack (__chkstk / ___chkstk_ms on every frame
+  # larger than a page), so -fstack-clash-protection does nothing there;
+  # macOS arm64 maps a guard region below each stack.
   list(REMOVE_ITEM _gtopt_codegen_flags -fstack-clash-protection)
 endif()
 foreach(_flag IN LISTS _gtopt_codegen_flags)

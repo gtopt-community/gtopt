@@ -317,6 +317,11 @@ TEST_CASE(  // NOLINT
       {"ammonia_node_array", "ammonia_node"},
       {"ammonia_storage_array", "ammonia_storage"},
       {"carrier_converter_array", "carrier_converter"},
+      {"commodity_node_array", "commodity_node"},
+      {"commodity_storage_array", "commodity_storage"},
+      {"commodity_demand_array", "commodity_demand"},
+      {"carrier_process_array", "carrier_process"},
+      {"capacitor_array", "capacitor"},
       {"allowance_pool_array", "allowance_pool"},
       // ── Reserves / inertia ────────────────────────────────────
       {"reserve_zone_array", "reserve_zone"},
@@ -369,6 +374,10 @@ TEST_CASE(  // NOLINT
       {"user_model_array", nullptr},
       {"future_cost_array", nullptr},
       {"plant_array", nullptr},
+      // N-1 contingency list and the reserve market's clearing book:
+      // no per-instance PAMPL attribute surface.
+      {"contingency_array", nullptr},
+      {"reserve_market_array", nullptr},
   });
 
   // Cross-check against `system.hpp` at compile time — if the file
@@ -392,11 +401,11 @@ TEST_CASE(  // NOLINT
     CHECK(sc.find_ampl_iter(snake) != nullptr);
   }
 
-  // Cardinality pin: 53 arrays in System.hpp as of 2026-11-25.  When
+  // Cardinality pin: 60 arrays in System.hpp as of 2026-12-06.  When
   // someone adds a new `Array<X>` they must extend the inventory
   // above too (or the count moves, this assertion bites, and they
   // learn to think about whether the new class needs an iter).
-  static_assert(kInventory.size() == 53,
+  static_assert(kInventory.size() == 60,
                 "kInventory drifted vs include/gtopt/system.hpp — "
                 "every Array<X> in System must have an entry here, "
                 "either with a snake_case name (iter required) or "

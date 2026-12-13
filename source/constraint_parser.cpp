@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include <gtopt/ampl_attribute_aliases.hpp>
 #include <gtopt/block_lp.hpp>
 #include <gtopt/constraint_parser.hpp>
 
@@ -203,54 +204,6 @@ std::expected<double, std::string> parse_numeric_literal(std::string_view text)
     return std::unexpected(std::format("malformed numeric literal '{}'", text));
   }
   return value;
-}
-
-std::optional<std::size_t> find_invalid_utf8(std::string_view text) noexcept
-{
-  const auto n = text.size();
-  std::size_t i = 0;
-  const auto byte = [&](std::size_t k)
-  { return static_cast<unsigned char>(text[k]); };
-  const auto cont = [&](std::size_t k)
-  { return k < n && (byte(k) & 0xC0U) == 0x80U; };
-  while (i < n) {
-    const unsigned c = byte(i);
-    if (c < 0x80U) {
-      ++i;
-      continue;
-    }
-    if (c >= 0xC2U && c <= 0xDFU) {
-      if (!cont(i + 1)) {
-        return i;
-      }
-      i += 2;
-      continue;
-    }
-    if (c >= 0xE0U && c <= 0xEFU) {
-      if (!cont(i + 1) || !cont(i + 2)) {
-        return i;
-      }
-      const unsigned c1 = byte(i + 1);
-      if ((c == 0xE0U && c1 < 0xA0U) || (c == 0xEDU && c1 >= 0xA0U)) {
-        return i;  // overlong, or a UTF-16 surrogate
-      }
-      i += 3;
-      continue;
-    }
-    if (c >= 0xF0U && c <= 0xF4U) {
-      if (!cont(i + 1) || !cont(i + 2) || !cont(i + 3)) {
-        return i;
-      }
-      const unsigned c1 = byte(i + 1);
-      if ((c == 0xF0U && c1 < 0x90U) || (c == 0xF4U && c1 >= 0x90U)) {
-        return i;  // overlong, or above U+10FFFF
-      }
-      i += 4;
-      continue;
-    }
-    return i;  // stray continuation byte, 0xC0/0xC1, or 0xF5..0xFF
-  }
-  return std::nullopt;
 }
 
 std::string printable_for_diagnostic(std::string_view text)
@@ -841,10 +794,34 @@ bool ConstraintParser::Parser::match(TokenType type)
 // cppcheck-suppress passedByValue ; sink parameter, returned by move
 std::string ConstraintParser::Parser::canonical_element_type(std::string name)
 {
-  if (name == "simple_commitment") {
-    return "commitment";
+  for (const auto& [alias, canonical] : ampl_class_aliases) {
+    if (name == alias) {
+      return std::string {canonical};
+    }
   }
   return name;
+}
+
+/// Accepted attribute spellings folded onto the registered LP-variable
+/// attribute (`bus.angle` → `theta`, `reserve_provision.down` → `dn`,
+/// `battery.spill` → `drain`, … — see ampl_attribute_aliases.hpp).  A
+/// `_prev` suffix is kept: `bus("b").angle_prev` → `theta_prev`.
+// cppcheck-suppress passedByValue ; sink parameter, returned by move
+std::string ConstraintParser::canonical_attribute(std::string_view type,
+                                                  std::string attribute)
+{
+  constexpr std::string_view prev_suffix {"_prev"};
+  if (const auto canonical = canonical_ampl_attribute(type, attribute)) {
+    return std::string {*canonical};
+  }
+  if (attribute.ends_with(prev_suffix)) {
+    const auto base = std::string_view {attribute}.substr(
+        0, attribute.size() - prev_suffix.size());
+    if (const auto canonical = canonical_ampl_attribute(type, base)) {
+      return std::string {*canonical} + std::string {prev_suffix};
+    }
+  }
+  return attribute;
 }
 
 namespace
@@ -859,12 +836,17 @@ namespace
       || name == "flow_right" || name == "volume_right"
       || name == "lng_terminal" || name == "fuel" || name == "emission_zone"
       || name == "emission_source" || name == "commitment"
-      || name == "simple_commitment"
+      || name == "simple_commitment" || name == "filtration"
       || name == "decision_variable"
       // Multi-carrier family (hydrogen economy): electrolyser input,
       // hydrogen storage flows and hydrogen offtake columns.
       || name == "carrier_converter" || name == "hydrogen_storage"
       || name == "hydrogen_demand"
+      // Generic commodities: technology activity / capacity, commodity
+      // offtakes and stocks.
+      || name == "carrier_process" || name == "commodity_demand"
+      || name == "commodity_storage"
+      || name == "commodity_node"
       // Gas network: node pressure, supply / pipe / compressor
       // flows and shedding columns.
       || name == "gas_node" || name == "gas_supply" || name == "gas_demand"
@@ -880,7 +862,7 @@ namespace
       || name == "ammonia_storage" || name == "allowance_pool"
       || name == "inertia_zone" || name == "inertia_provision"
       || name == "line_commitment" || name == "reservoir_discharge_limit"
-      || name == "user_constraint";
+      || name == "user_constraint" || name == "capacitor";
 }
 
 [[nodiscard]] bool is_singleton_class_name(std::string_view name) noexcept
@@ -891,6 +873,11 @@ namespace
 }  // namespace
 
 bool ConstraintParser::Parser::is_element_type(const std::string& name)
+{
+  return is_element_type_name(name);
+}
+
+bool ConstraintParser::is_element_class(std::string_view name) noexcept
 {
   return is_element_type_name(name);
 }
@@ -1006,6 +993,20 @@ ConstraintExpr ConstraintParser::Parser::parse_constraint()
             "use `lower <= expr <= upper` with constant lower and upper");
       }
       upper_val += term.coefficient;
+    }
+
+    // abs / min / max are convex on ONE side only: a two-sided range
+    // around them is non-convex.  Reject here, with the caret, instead
+    // of at LP build (where it surfaced as a generic convexity error).
+    for (const auto& term : rhs_terms) {
+      if (term.abs_expr || term.minmax_expr) {
+        error_at(term.column > 0 ? term.column - 1 : 0,
+                 "abs / max / min cannot appear in a range constraint "
+                 "(`lower <= expr <= upper`): the envelope is convex on one "
+                 "side only",
+                 "split it into two single-sided constraints, keeping the "
+                 "wrapper on its convex side (`abs(x) <= hi`)");
+      }
     }
 
     // The middle expression (rhs_terms) becomes the constraint terms
@@ -1228,10 +1229,87 @@ void scale_terms(std::vector<ConstraintTerm>& terms, double k) noexcept
   return std::nullopt;
 }
 
-/// Multiply two linear expressions.  At least one side must be a pure
-/// constant (or a per-block coefficient profile, which then attaches to
-/// the variable term on the other side); any product of two
-/// variable-bearing expressions is non-linear and rejected at parse time.
+/// True when @p t carries no decision variable: a pure constant, a
+/// per-block profile, or a named-param term (params are coefficients,
+/// resolved per stage at LP assembly).
+[[nodiscard]] bool is_variable_free_term(const ConstraintTerm& t) noexcept
+{
+  return !(t.element || t.sum_ref || t.abs_expr || t.minmax_expr || t.if_expr
+           || t.time_agg);
+}
+
+/// True when every term of @p ts is variable-free (see above).
+[[nodiscard]] bool is_variable_free(
+    const std::vector<ConstraintTerm>& ts) noexcept
+{
+  return !ts.empty() && std::ranges::all_of(ts, is_variable_free_term);
+}
+
+/// Product of a variable-free @p factor term (constant, profile or param)
+/// and any term @p t: scales @p t by the factor's coefficient / profile,
+/// carries over its Δt weight and appends its params as coefficient
+/// factors of @p t.  Linear because @p factor holds no decision variable.
+[[nodiscard]] ConstraintTerm multiply_by_param_factor(
+    const ConstraintTerm& factor, ConstraintTerm t)
+{
+  if (factor.coeff_profile && t.coeff_profile) {
+    throw std::invalid_argument(
+        "Non-linear product: both sides of '*' carry a per-block "
+        "coefficient profile; a profile must multiply a single variable "
+        "term");
+  }
+  if (factor.duration_weighted && t.duration_weighted) {
+    throw std::invalid_argument(
+        "`block.duration` applied twice to the same term");
+  }
+  if (factor.coeff_profile) {
+    // The factor's profile becomes the term's: fold the term's scalar in.
+    auto profile = *factor.coeff_profile;
+    for (auto& v : profile) {
+      v *= t.coefficient;
+    }
+    t.coefficient = 1.0;
+    t.coeff_profile = std::move(profile);
+  } else if (t.coeff_profile) {
+    for (auto& v : *t.coeff_profile) {
+      v *= factor.coefficient;
+    }
+  } else {
+    t.coefficient *= factor.coefficient;
+  }
+  t.duration_weighted = t.duration_weighted || factor.duration_weighted;
+
+  std::vector<std::string> names;
+  names.reserve(1 + factor.param_factors.size());
+  if (factor.param_name) {
+    names.push_back(*factor.param_name);
+  }
+  names.insert(
+      names.end(), factor.param_factors.begin(), factor.param_factors.end());
+  auto first = names.begin();
+  if (first != names.end() && is_variable_free_term(t) && !t.param_name) {
+    // A constant (or profile) times a param is a param term.
+    t.param_name = std::move(*first);
+    ++first;
+  }
+  t.param_factors.insert(t.param_factors.end(),
+                         std::make_move_iterator(first),
+                         std::make_move_iterator(names.end()));
+  t.month_indexed_params.insert(t.month_indexed_params.end(),
+                                factor.month_indexed_params.begin(),
+                                factor.month_indexed_params.end());
+  if (t.column == 0) {
+    t.column = factor.column;
+  }
+  return t;
+}
+
+/// Multiply two linear expressions.  A product is linear when at most one
+/// side holds a decision variable: the other side must be a pure constant,
+/// a per-block coefficient profile, or an expression of named params
+/// (coefficients resolved per stage at LP assembly), which is distributed
+/// over the terms of the variable side.  A product of two variable-bearing
+/// expressions is non-linear and rejected at parse time.
 std::vector<ConstraintTerm> multiply_terms(std::vector<ConstraintTerm> lhs,
                                            std::vector<ConstraintTerm> rhs)
 {
@@ -1339,9 +1417,28 @@ std::vector<ConstraintTerm> multiply_terms(std::vector<ConstraintTerm> lhs,
     return std::move(var_terms);
   }
 
+  // A variable-free side made of named params (and constants): params are
+  // coefficients, so `a * b`, `a * b * x` and `(a + 2) * (x + y)` stay
+  // linear.  Distribute the param side over the terms of the other side;
+  // each param factor is resolved per stage at LP assembly.
+  const bool l_free = is_variable_free(lhs);
+  if (l_free || is_variable_free(rhs)) {
+    const auto& factors = l_free ? lhs : rhs;
+    const auto& others = l_free ? rhs : lhs;
+    std::vector<ConstraintTerm> out;
+    out.reserve(factors.size() * others.size());
+    for (const auto& f : factors) {
+      for (const auto& o : others) {
+        out.push_back(multiply_by_param_factor(f, o));
+      }
+    }
+    return out;
+  }
+
   throw std::invalid_argument(
-      "Non-linear product: both sides of '*' contain variables or "
-      "parameters; only scalar-by-expression products are allowed");
+      "Non-linear product: both sides of '*' contain decision variables; a "
+      "product is linear only when at most one factor is a variable "
+      "(constants and params are coefficients)");
 }
 
 /// Divide a linear expression by a pure-constant expression.  The divisor
@@ -1404,7 +1501,8 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_mul_expr()
       error_at(op_col,
                e.what(),
                is_div ? "divisor must be a numeric constant (no variables)"
-                      : "at least one operand of '*' must be a constant");
+                      : "at least one operand of '*' must be a constant "
+                        "or a param (no decision variable)");
     }
     // A folded product / quotient can overflow (1e200 * 1e200) or, under
     // a tiny divisor, explode: reject a non-finite constant at the
@@ -1589,6 +1687,26 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_primary()
         .column = anchor_col,
     };
     advance();
+    // `p[month]` — explicit spelling of a monthly param, a synonym of the
+    // bare `p` (the stage's calendar month picks the entry either way).
+    // Only `month` may index a param here; the resolver checks that `p`
+    // is monthly.
+    if (m_current_.type == TokenType::LBRACKET) {
+      advance();
+      if (m_current_.type != TokenType::IDENT || m_current_.value != "month") {
+        error_at_current(
+            std::format(
+                "only '[month]' may index parameter '{}' in a "
+                "constraint, got '{}'",
+                t.param_name.value_or(""),
+                m_current_.value.empty() ? "end of input" : m_current_.value),
+            "write `p[month]` (or the bare `p`) for a monthly param; a "
+            "stage-indexed param is referenced by its bare name");
+      }
+      advance();
+      expect(TokenType::RBRACKET, "close the index with ']': `p[month]`");
+      t.month_indexed_params.push_back(t.param_name.value_or(""));
+    }
     return {
         std::move(t),
     };
@@ -1773,7 +1891,8 @@ ConstraintTerm ConstraintParser::Parser::parse_sum_expr()
                                                           : m_current_.value),
                      "attribute is an identifier like 'generation' or 'load'");
   }
-  sum_ref.attribute = std::move(m_current_.value);
+  sum_ref.attribute =
+      canonical_attribute(sum_ref.element_type, std::move(m_current_.value));
   advance();
 
   expect(TokenType::RPAREN, "close sum(...) with ')'");
@@ -1909,7 +2028,7 @@ SumPredicate ConstraintParser::Parser::parse_one_predicate()
         std::format(
             "expected filter attribute name, got '{}'",
             m_current_.value.empty() ? "end of input" : m_current_.value),
-        "filter predicates look like `type=\"thermal\"` or `cap>=50`");
+        "filter predicates look like `type=\"thermal\"` or `bus>=2`");
   }
   pred.attr = std::move(m_current_.value);
   advance();
@@ -2403,7 +2522,8 @@ ElementRef ConstraintParser::Parser::parse_element_ref(std::string type_name)
                                                           : m_current_.value),
                      "attribute is an identifier like 'generation' or 'load'");
   }
-  ref.attribute = std::move(m_current_.value);
+  ref.attribute =
+      canonical_attribute(ref.element_type, std::move(m_current_.value));
   advance();
 
   return ref;

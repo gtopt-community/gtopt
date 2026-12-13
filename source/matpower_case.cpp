@@ -327,6 +327,18 @@ std::expected<MatpowerCase, std::string> parse_matpower(std::string_view text,
 std::expected<MatpowerCase, std::string> read_matpower(
     const std::filesystem::path& path)
 {
+  // A MATPOWER case is a text .m of a few MB; the cap only stops a
+  // pathological file before the slurp (the caller confines the path).
+  constexpr std::uintmax_t max_matpower_bytes = std::uintmax_t {64} << 20;
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(path, ec);
+  if (!ec && size > max_matpower_bytes) {
+    return std::unexpected(
+        std::format("{} is {} bytes, over the {}-byte limit: refused",
+                    path.string(),
+                    size,
+                    max_matpower_bytes));
+  }
   const std::ifstream in(path);
   if (!in) {
     return std::unexpected(std::format("cannot open {}", path.string()));

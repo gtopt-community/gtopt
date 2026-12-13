@@ -61,11 +61,11 @@ input reference: [input data §3.3](../input-data.md#33-demand).
 | `fcost` | number \| array \| filename | \$/MWh | — | Failure cost for unserved load [\$/MWh] (overrides global demand_fail_cost) |
 | `fail_segments` | JSON array | p.u. of lmax | — | Stepwise failure (VoLL) curve: JSON array of {fraction [p.u. of lmax], cost [\$/MWh, scalar\|per-stage array\|filename]} objects in curtailment order; the last fraction may be omitted (open residual). Takes precedence over fcost. Example: [{"fraction":0.05,"cost":492.4},{"fraction":0.05,"cost":541.7},{"fraction":0.1,"cost":648.6},{"cost":742.1}] |
 | `forced` | boolean (true/false) | — | — | When true, load is fixed at lmax (PLP-style forced load). |
-| `emin` | number \| array \| filename | MWh | — | Minimum energy that must be served per stage [MWh] |
-| `ecost` | number \| array \| filename | \$/MWh | — | Energy storage cost for demand-side storage [\$/MWh] |
+| `emin` | number \| array \| filename | MWh | — | Minimum energy per stage (or per day with emin_period) [MWh]; formulation set by emin_mode |
+| `ecost` | number \| array \| filename | \$/MWh | — | Price of the emin shortfall [\$/MWh] (served; unset = hard) or reward of the lman load (lman; unset = fcost) |
 | `capacity` | number \| array \| filename | MW | — | Initial installed demand capacity [MW] |
 | `expcap` | number \| array \| filename | MW/module | — | Demand capacity per expansion module [MW/module] |
-| `expmod` | number \| array \| filename | — | — | Maximum number of expansion modules |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count] |
 | `capmax` | number \| array \| filename | MW | — | Absolute maximum demand capacity after expansion [MW] |
 | `annual_capcost` | number \| array \| filename | \$/MW-year | — | Annualized investment cost [\$/MW-year] |
 | `annual_derating` | number \| array \| filename | p.u./year | — | Annual capacity derating factor [p.u./year] |
@@ -74,10 +74,15 @@ input reference: [input data §3.3](../input-data.md#33-demand).
 | `economic_life` | number \| array \| filename | years | — | Economic life for the annuity [years] |
 | `wacc` | number \| array \| filename | p.u./year | — | Private rate (WACC) for the annuity [p.u./year]; default: simulation.annual_discount_rate (public project) |
 | `fixed_om_cost` | number \| array \| filename | \$/MW-year | — | Fixed O&M of the expansion capacity [\$/MW-year], charged with the annuity on the capacity built |
-| `power_factor` | number | p.u. | unity | LinDistFlow signed power factor of the served load (negative = leading); default unity |
+| `lifetime` | number | years | never retires | Lifetime of the capacity built [years]: a build leaves capainst and its annuity at that age (opt-in; default: never retires) |
+| `power_factor` | number | p.u. | unity [p.u.] | LinDistFlow signed power factor of the served load (negative = leading); default unity [p.u.] |
 | `qload` | number \| array \| filename | MVAr | — | AC: reactive load [MVAr] at full lmax per (stage, block), scaled by the served share; overrides power_factor |
+| `zip` | JSON object | p.u. each | — | ZIP voltage-dependency of the load {pz, pi, pp, qz, qi, qp} [p.u. each]: P = (pz\|V\|² + pi\|V\| + pp)P0, Q likewise; all-zero (or unset) = fixed PQ load; stability hand-off data, the LP keeps the demand as fixed P |
 | `sink_price` | number \| array \| filename | \$/MWh | — | Optional sink [\$/MWh]: served load in [lmin, lmax] worth this per MWh (negative = a cost), no failure variable or fail_sol |
-| `emin_period` | string | — | — | Period of emin on the SERVED load: 'stage' or 'day' (MWh/day, 24 h windows); unset = legacy stage lman |
+| `emin_mode` | string | — | — | emin formulation: 'served' (floor on the served load, shortfall at ecost, hard without ecost) or 'lman' (legacy PLP extra load); unset = model_options.demand_emin_mode |
+| `emin_period` | string | — | — | Window of the served-load emin: 'stage' or 'day' (MWh/day, 24 h windows); unset = stage |
+| `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
 
 <!-- END generated-fields demand_array -->
 
@@ -107,16 +112,102 @@ sink has no failure column:
 \text{cost}(\ell_{d,s,t,b}) = -p_{d,t,b}\, \omega_{s,t,b}
 ```
 
-A minimum energy adds
-$`\sum_{b} \ell_{d,s,t,b}\, \Delta_b + u_{d} = E^{\min}_d`$ per stage
-or per 24-hour window, with the shortfall $`u_d`$ priced at `ecost`
-(hard when unset).  When expandable, the capacity column of §5.11
-bounds the load.
+When expandable, the capacity column of §5.11 bounds the load.
+
+**Minimum energy (`emin`, `emin_mode`)**
+
+`emin` $`E^{\min}_{d,t}`$ [MWh] asks for an energy floor per stage
+(or per day).  Two formulations exist; `Demand.emin_mode` picks one
+per demand, `model_options.demand_emin_mode` sets the default, and
+an unset `emin_mode` on a demand with `emin_period` is `served`.
+
+*`served` (default).*  The floor acts on the demand's own served load
+per window $`p`$ (the stage, or each 24 h window of the real block
+hours with `emin_period = "day"`, where $`E^{\min}`$ is MWh/day and a
+partial last day gets the pro-rata share):
+
+```math
+\sum_{b \in p} \Delta_b\, \ell_{d,s,t,b} + u_{d,s,p} \ge E^{\min}_{d,p},
+\qquad 0 \le u_{d,s,p} \le E^{\min}_{d,p},
+\qquad \text{cost}(u_{d,s,p}) = c^{e}_{d,t}\, \pi_s\, \delta_t
+```
+
+$`u`$ [MWh] is the shortfall (`eshort`), $`c^{e}`$ = `ecost`
+[\$/MWh], $`\pi_s`$ the scenario probability and $`\delta_t`$ the
+stage discount factor.  Without `ecost` there is no $`u`$: the floor is
+hard, infeasible when $`E^{\min}`$ exceeds
+$`\sum_b \Delta_b\, \overline{L}_{d,t,b}`$.  The served load stays in
+$`[\underline{L}, \overline{L}]`$, so the floor is part of the
+ordinary demand, not on top of it, and the load may exceed it.  Use it for a flexible load with an
+energy need (a managed EV fleet: `lmax` = plugged chargers, `fcost: 0`
+so idle charger headroom is not curtailment).
+
+*`lman` (legacy PLP).*  PLP's managed demand: per block an EXTRA load
+$`m_{d,s,t,b} \in [0, E^{\min}_{d,t} / \Delta_b]`$ (column `lman`),
+withdrawn at the bus as $`(1 + \lambda_d)\, m`$ and independent of
+`lmax`, with one stage row
+
+```math
+\sum_{b} \Delta_b\, m_{d,s,t,b} \le E^{\min}_{d,t},
+\qquad
+\text{cost}(m_{d,s,t,b}) = -c^{e}_{d,t}\, \pi_s\, \delta_t\, \Delta_b
+```
+
+The LP draws the extra energy while its cost stays below the reward
+$`c^{e}`$ [\$/MWh].  `ecost` falls back to the most expensive tranche of
+a stepwise curve, then to `fcost` (sampled at the stage's first
+block), then to `model_options.demand_fail_cost` (default 1000
+\$/MWh), so the row is always soft in practice (equality only if no
+cost resolves).  Use it only for PLP parity (`plp2gtopt
+--management-factor` emits it).
+
+*Comparing the two.*  When the floor is met and the ordinary load is
+worth nothing (`fcost: 0`), both draw the same energy from the system
+(same dispatch); the `lman` objective is lower by the reward,
+$`c^{e} E^{\min}`$ (times $`\pi_s \delta_t`$), a constant.  With a
+valued ordinary load (`fcost > 0`) they differ: `served` counts the
+ordinary load toward the floor, `lman` adds $`E^{\min}`$ on top.
 
 See also:
 [formulation §5.4](../formulation/mathematical-formulation.md#54-demand-constraints),
 [§5.11](../formulation/mathematical-formulation.md#511-capacity-expansion-constraints)
 and the [planning guide](../planning-guide.md).
+
+**Output**
+
+Files in `<output_directory>/Demand/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `load_sol` | MW | Served load | default |
+| `load_cost` | \$/MWh | Reduced cost of the load column | reduced costs; not with `fail_segments` or `demand_fail_rhs_shift` |
+| `fail_sol` | MW | Unserved load, `lmax − load` | default; priced failure only |
+| `fail_seg1_sol`, `fail_seg2_sol`, … | MW | Unserved load per failure tranche | `fail_segments` (two or more) |
+| `capacity_dual` | \$/MWh | Dual of `load ≤ capainst` | default; capacity column |
+| `emin_dual` | \$/MWh | Dual of the stage minimum-energy row | default; `emin` without `emin_period` |
+| `lman_sol` | MW | Extra load drawn to meet the stage `emin` | default; `emin` without `emin_period` |
+| `emin_period_dual` | \$/MWh | Dual of the per-period energy row | default; `emin_period` set |
+| `eshort_sol` | MWh | Energy shortfall of the period | default; `emin_period` with `ecost` |
+| `capainst_sol` | MW | Installed capacity per stage | only when expandable |
+| `capacost_sol` | \$/h | Hourly annuity of the capacity built so far | only when expandable |
+| `expmod_sol` | count | Expansion modules built | only when expandable |
+| `capainst_dual`, `capacost_dual` | \$/MW, — | Duals of the capacity and annuity rows | only when expandable |
+| `capainst_cost`, `capacost_cost`, `expmod_cost` | — | Reduced costs of those columns | reduced costs, expandable only |
+
+**PAMPL attributes**
+
+Variables `load`, `fail`, `capainst`, `capacost`, `expmod`;
+parameters `lmax`, `fcost`, `lossfactor`, `qload`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `demand("d1").load`.
+
+**Cases**
+
+[c0](../../cases/c0/),
+[ieee_9b](../../cases/ieee_9b/),
+[ieee_14b](../../cases/ieee_14b/).
 
 ## Demand profile (`demand_profile_array`)
 
@@ -175,3 +266,138 @@ $`c^{\text{spill}}_{d,t}\, \omega_{s,t,b}\, q^{\text{prof}}_{d,s,t,b}`$
 
 See also:
 [formulation §5.4 bis](../formulation/mathematical-formulation.md#54-bis-demand-profile-constraints).
+
+**Output**
+
+Files in `<output_directory>/DemandProfile/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `unserved_sol` | MW | Profile load not served | default |
+| `unserved_dual` | \$/MWh | Dual of the profile row | default |
+| `unserved_cost` | \$/MWh | Reduced cost of the unserved column | reduced costs |
+
+**PAMPL attributes**
+
+Not referenceable from PAMPL: the class has no LP variable or
+parameter in the
+[user-constraint tables](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+No case in `cases/` uses it yet; see the JSON example above and
+[test_capacity_profile.cpp](../../test/source/test_capacity_profile.cpp).
+
+## Data center (`datacenter_array`)
+
+An AI data center as an **investable demand with token revenue**.  A
+site at a bus holds vintaged GPU cohorts, each synthesised into a sink
+demand `<dc>_<cohort>` (`type: "datacenter"`, `sink_price: 0`): the
+cohort's IT capacity reuses the Demand expansion, annuity
+(`overnight_capcost` + `economic_life` + `wacc`), fixed O&M and
+`lifetime` retirement.  The site sells tokens in a market of decreasing
+price tranches per stage, each capped by `quantity`: the value of a MWh of
+each cohort is `tokens_per_mwh × token shadow price`, set by the LP, so
+newer vintages fill the expensive tranches and old ones lose value.  A
+firm share, a curtailment budget per day or stage, a facility envelope
+with a longer life and spatial shifts between sites complete it.  The
+windows close inside the stage: no new SDDP state.
+
+**JSON example**
+
+```json
+{
+  "datacenter_array": [
+    {
+      "uid": 1, "name": "dc_rm", "bus": "b1",
+      "capmax": 300, "expcap": 1, "expmod": 300,
+      "annual_capcost": 1240000, "lifetime": 20,
+      "cohort_array": [
+        {"uid": 1, "name": "h100", "tokens_per_mwh": 4, "capacity": 50,
+         "lifetime": 5},
+        {"uid": 2, "name": "b200", "tokens_per_mwh": 10, "capacity": 0,
+         "expcap": 1, "expmod": 300, "capmax": 300,
+         "overnight_capcost": 22900000, "economic_life": 5,
+         "wacc": 0.1, "lifetime": 5}
+      ],
+      "token_tranches": [{"price": 400, "quantity": 1500},
+                         {"price": 150, "quantity": 1500}],
+      "firm_share": 0.75, "curtail_budget": 0.01, "flex_window": "day",
+      "shift_array": [{"datacenter": "dc_antofagasta", "cost": 5}]
+    }
+  ]
+}
+```
+
+A complete case: `cases/datacenter_shift_1b/`.
+
+**Fields**
+
+<!-- BEGIN generated-fields datacenter_array -->
+<!-- generated by python -m gtopt_shared.element_catalog --update -->
+
+Contract type `DataCenter`;
+input reference: [input data §3.39](../input-data.md#339-data-center).
+
+| Field | Type | Units | Default | Meaning |
+|-------|------|-------|---------|---------|
+| `uid` | integer | — | required | Unique data-center identifier |
+| `name` | string | — | required | Site name (cohort demands are <name>_<cohort>) |
+| `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
+| `type` | string | — | — | Optional tag; metadata only |
+| `bus` | integer or string (uid or name) | — | required | Bus of the site |
+| `cohort_array` | JSON array | Gtok/MWh | required | GPU cohorts {uid, name, tokens_per_mwh [Gtok/MWh], capacity, expcap, expmod, capmax, annual_capcost, overnight_capcost, economic_life, wacc, fixed_om_cost, lifetime, integer_expmod} |
+| `token_tranches` | JSON array | \$/Gtok | — | Token-demand curve: tranches {price [\$/Gtok], quantity [Gtok/h]} |
+| `firm_share` | number | p.u. | 0 | Share of the built IT capacity served every block [p.u.]; default 0 |
+| `utilization` | number | p.u. | 1 | Nominal utilisation of the IT capacity in the budget row [p.u.]; default 1 |
+| `curtail_budget` | number | p.u. | — | Largest unserved share of the nominal window energy [p.u.]; unset = no budget row |
+| `flex_window` | string | — | — | Window of the curtailment budget: day (default) or stage |
+| `shift_array` | JSON array | \$/Gtok | — | Spatial shifts {datacenter, cost [\$/Gtok], quantity [Gtok/h]} |
+| `capacity` | number \| array \| filename | MW | — | Installed facility (shell + connection) capacity [MW] |
+| `expcap` | number \| array \| filename | MW | — | Facility capacity per module [MW] |
+| `expmod` | number \| array \| filename | — | — | Maximum facility modules |
+| `capmax` | number \| array \| filename | MW | — | Maximum facility capacity [MW] |
+| `annual_capcost` | number \| array \| filename | \$/MW-year | — | Annual facility cost [\$/MW-year] |
+| `annual_derating` | number \| array \| filename | p.u./year | — | Annual facility derating [p.u./year] |
+| `integer_expmod` | boolean (true/false) | — | — | Integer facility modules |
+| `overnight_capcost` | number \| array \| filename | \$/MW | — | Overnight facility cost [\$/MW] |
+| `economic_life` | number \| array \| filename | years | — | Facility annuity life [years] |
+| `wacc` | number \| array \| filename | p.u./year | — | Private rate [p.u./year] |
+| `fixed_om_cost` | number \| array \| filename | \$/MW-year | — | Facility fixed O&M [\$/MW-year] |
+| `lifetime` | number | years | — | Facility service life [years] (retirement, opt-in) |
+
+<!-- END generated-fields datacenter_array -->
+
+**Formulation**
+
+With $`p_{k,b}`$ the served load of cohort $k$, $`X_k`$ its IT capacity,
+$`\eta_k`$ = `tokens_per_mwh`, $`T`$ the stage hours and $`F`$ the
+facility capacity:
+
+```math
+\sum_k p_{k,b} \le F, \qquad
+\sum_j \tau_j - \sum_{\text{out}} \sigma + \sum_{\text{in}} \sigma
+- \sum_k \eta_k \sum_b \frac{\Delta_b}{T} p_{k,b} \le 0, \qquad
+0 \le \tau_j \le \bar{T}_j
+```
+
+```math
+p_{k,b} \ge \phi X_k, \qquad
+\sum_k \sum_{b \in w} \Delta_b p_{k,b} \ge (1-\psi)\,\nu \sum_{b \in w}
+\Delta_b \sum_k X_k
+```
+
+Revenue $`-\sum_j P_j \tau_j T`$ enters the objective as a negative
+cost (probability- and discount-weighted).  The token balance dual is
+the token shadow price [\$/Gtok]; a cohort is curtailed exactly when
+the LMP exceeds $`\eta_k`$ times it.  Under
+`model_options.datacenter_priority = "below_public"` (default) the
+firm and budget rows are soft and the token prices are clipped so a
+served data-center MWh is worth less than 0.9 × `demand_fail_cost`:
+public demand is never curtailed while a data center is served.
+
+See also:
+[formulation §5.21](../formulation/mathematical-formulation.md#521-data-center-token-market),
+[input data §3.39](../input-data.md#339-data-center).

@@ -23,6 +23,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -42,7 +43,7 @@ TEST_CASE("save_cuts_parquet handles unresolvable cuts")  // NOLINT
   REQUIRE_FALSE(stored.front().coefficients.empty());
 
   const auto dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_cut_parquet_orphans";
+      gtopt::test::unique_test_path("gtopt_test_cut_parquet_orphans");
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
 

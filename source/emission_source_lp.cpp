@@ -56,12 +56,12 @@
 #include <gtopt/emission_zone_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -169,7 +169,7 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
   }
   if (!emission_in_zone) {
     warn_once_per_key(
-        std::format("EmissionSource:{}:pollutant_not_in_zone", uid()),
+        WarnKey {"EmissionSource:pollutant_not_in_zone", uid()},
         "EmissionSource uid={} targets zone uid={} but the zone does not "
         "list pollutant — skipping.  Logged once per element.",
         uid(),
@@ -235,10 +235,10 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
   //   * effective_price > 0  ⇒ add `block_ecost(price · α_rate)` to the
   //                            leg column cost
   //   * pool_fk set          ⇒ stamp `+α` per leg onto pool.energy_row
-  //   * cum_row exists       ⇒ stamp `−α` per leg onto the zone's
-  //                            cumulative-emissions balance row
-  //                            (`cap_window`) — its cap
-  //                            row then holds only the state column.
+  //   * cum_rows exist       ⇒ stamp `−α` per leg onto the zone's
+  //                            cumulative-emissions StorageLP row of
+  //                            the block (`cap_window`) — its cap row
+  //                            then holds only the stage-end level.
   const auto find_row = [&](const STIndexHolder<RowIndex>& rows)
   {
     const auto it = rows.find(st_key);
@@ -246,8 +246,12 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
   };
   const bool windowed = zone.has_cap_window();
   const RowIndex* cap_row_idx = windowed ? nullptr : find_row(zone.cap_rows());
-  const RowIndex* cum_row_idx =
-      windowed ? find_row(zone.cumulative_rows()) : nullptr;
+  // `cap_window`: the zone's cumulative-emissions StorageLP rows (one
+  // per block; balance time scale as for the allowance pool below).
+  const STBIndexHolder<RowIndex>::mapped_type* cum_rows =
+      windowed ? zone.find_energy_rows(scenario, stage) : nullptr;
+  const double cum_ts =
+      cum_rows != nullptr ? zone.balance_time_scale_at(scenario, stage) : 1.0;
 
   // Cost mode: the zone's absolute price (no tax when unset).  Emissions
   // objective: the zone weight relative to the reference zone
@@ -290,6 +294,14 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
   BIndexHolder<double> blk_upstream_rate_value;
   BIndexHolder<double> blk_fuel_rate_value;
   BIndexHolder<std::vector<std::pair<ColIndex, double>>> blk_weighted_emit;
+  map_reserve_all(
+      gen_cols.size(), blk_emissions, blk_rate_value, blk_weighted_emit);
+  if (upstream != 0.0) {
+    map_reserve(blk_upstream_rate_value, gen_cols.size());
+  }
+  if (fuel_basis) {
+    map_reserve(blk_fuel_rate_value, gen_cols.size());
+  }
 
   for (const auto& block : stage.blocks()) {
     const auto buid = block.uid();
@@ -351,9 +363,11 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
         const auto existing = lp.get_coeff(*cap_row_idx, col);
         lp.set_coeff(*cap_row_idx, col, existing + alpha_block);
       }
-      if (cum_row_idx != nullptr) {
-        const auto existing = lp.get_coeff(*cum_row_idx, col);
-        lp.set_coeff(*cum_row_idx, col, existing - alpha_block);
+      if (cum_rows != nullptr) {
+        if (const auto it = cum_rows->find(buid); it != cum_rows->end()) {
+          const auto existing = lp.get_coeff(it->second, col);
+          lp.set_coeff(it->second, col, existing - (alpha_block * cum_ts));
+        }
       }
 
       // ── Carbon tax (price or emissions_mode) ──────────────────────
@@ -435,6 +449,12 @@ bool EmissionSourceLP::add_to_output(OutputContext& out) const
   STBIndexHolder<double> upstream_values;
   STBIndexHolder<double> captured_values;
 
+  map_reserve_all(block_emissions_.size(),
+                  emissions_values,
+                  combustion_values,
+                  upstream_values,
+                  captured_values);
+
   bool any_upstream = false;
   bool any_captured = false;
 
@@ -443,6 +463,8 @@ bool EmissionSourceLP::add_to_output(OutputContext& out) const
     auto& combustion_st = combustion_values[st_key];
     auto& upstream_st = upstream_values[st_key];
     auto& captured_st = captured_values[st_key];
+    map_reserve_all(
+        blocks.size(), emissions_st, combustion_st, upstream_st, captured_st);
 
     for (const auto& [buid, blk] : blocks) {
       double comb = 0.0;

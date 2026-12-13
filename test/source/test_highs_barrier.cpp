@@ -19,6 +19,7 @@
  * at a corner of the face; the interior point does not.
  */
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -26,6 +27,7 @@
 #include <string>
 
 #include <doctest/doctest.h>
+#include <gtopt/hardware_info.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -222,6 +224,9 @@ TEST_CASE("HiGHS barrier thread counts give the same optimum")  // NOLINT
   // apply_options(), which resets this thread's HiGHS scheduler when the
   // count changes (HiGHS refuses a run() whose `threads` differs from the
   // live scheduler size).
+  // The backend clamps a request to physical_concurrency() (#1079) and
+  // the test environment caps that via $GTOPT_TEST_THREADS, so the
+  // reported count is the clamped one.
   for (const int threads : {1, 2, 4}) {
     CAPTURE(threads);
     auto b = make_highs_barrier_backend();
@@ -231,7 +236,10 @@ TEST_CASE("HiGHS barrier thread counts give the same optimum")  // NOLINT
     load_barrier_face_lp(*b);
     b->apply_options(barrier_opts(CrossoverMode::automatic, threads));
     b->initial_solve();
-    CHECK(b->get_threads() == threads);
+    const auto physical = physical_concurrency();
+    const auto expected =
+        physical > 0 ? std::min(threads, static_cast<int>(physical)) : threads;
+    CHECK(b->get_threads() == expected);
     check_barrier_face_optimum(*b, 1e-7);
   }
 }

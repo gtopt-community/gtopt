@@ -52,11 +52,11 @@ from gtopt_check_topology._render import (
     sos1_candidates_payload,
     write_json,
 )
+from gtopt_shared.json_input import load_json
 
 
 def _load_planning(path: Path) -> dict[str, Any]:
-    with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)
+    data = load_json(path)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: top-level JSON is not an object")
     return data

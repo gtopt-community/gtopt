@@ -38,14 +38,15 @@ def read_transformers(
 ) -> pd.DataFrame:
     """One row per transformer: id, kVA, feeder, lon, lat, customers.
 
-    Rows without coordinates are dropped (they cannot be placed); the
-    count is kept in ``DataFrame.attrs["dropped_no_xy"]``.
+    Only rows whose ``Descripcion`` equals ``company`` are kept (``"*"``
+    keeps all).  Rows without coordinates are dropped (they cannot be
+    placed); the count is kept in ``DataFrame.attrs["dropped_no_xy"]``.
     """
     with geojson.open(encoding="utf-8") as fh:
         feats = json.load(fh)["features"]
     rows = [f["properties"] for f in feats]
     df = pd.DataFrame(rows)
-    if "Descripcion" in df:
+    if "Descripcion" in df and company != "*":
         df = df[df["Descripcion"] == company]
     df = df[[c for c in TRANSFORMER_FIELDS if c in df.columns]].copy()
     df = df.rename(

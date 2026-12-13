@@ -13,7 +13,9 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <set>
 #include <string>
@@ -22,6 +24,7 @@
 #include <arrow/compute/api.h>
 #include <arrow/csv/api.h>
 #include <arrow/io/api.h>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/cut_audit.hpp>
 #include <gtopt/fmap.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
@@ -62,14 +65,15 @@ namespace gtopt
 
 // ─── Boundary-cut table (CSV or Parquet) ────────────────────────────────────
 
-[[nodiscard]] auto read_boundary_cuts_table(const std::string& filepath)
+[[nodiscard]] auto read_boundary_cuts_table(const std::string& filepath,
+                                            bool keep_feasibility)
     -> std::expected<std::shared_ptr<arrow::Table>, std::string>
 {
   // Parquet cut files (certified `gtopt-cuts-parquet/1` or the internal
   // SDDP layout) are read by the Parquet cut reader into the same column
-  // layout a CSV gives: `[phase,][iteration,][scene,]rhs,<states>`.
+  // layout a CSV gives: `[phase,][iteration,][scene,][type,]rhs,<states>`.
   if (cuts::is_parquet_file(filepath)) {
-    auto contents = cuts::read_cut_file(filepath);
+    auto contents = cuts::read_cut_file(filepath, keep_feasibility);
     if (!contents) {
       return std::unexpected(contents.error());
     }
@@ -81,9 +85,11 @@ namespace gtopt
   // scene int32, rhs float64) so a malformed row surfaces here; the
   // state-variable columns vary per case and are inferred (callers cast
   // them to float64).
-  auto maybe_infile = sandbox_open_readable(filepath);
-  if (!maybe_infile.ok()) {
-    return std::unexpected(maybe_infile.status().ToString());
+  // `x.csv` named but `x.csv.zst` / `x.csv.gz` committed reads the
+  // compressed file (resolve_csv_file); `.gz` / `.zst` are decompressed.
+  auto text = read_csv_file_text(filepath);
+  if (!text) {
+    return std::unexpected(text.error());
   }
   const auto read_options = arrow::csv::ReadOptions::Defaults();
   const auto parse_options = arrow::csv::ParseOptions::Defaults();
@@ -91,14 +97,17 @@ namespace gtopt
   convert_options.column_types["iteration"] = arrow::int32();
   convert_options.column_types["scene"] = arrow::int32();
   convert_options.column_types["rhs"] = arrow::float64();
+  // Optional cut type: text, so `feasibility` and `1` read alike.
+  convert_options.column_types["type"] = arrow::utf8();
   // A missing ``iteration`` column (legacy file) is allowed.
   convert_options.include_missing_columns = false;
-  auto maybe_reader =
-      arrow::csv::TableReader::Make(arrow::io::default_io_context(),
-                                    *maybe_infile,
-                                    read_options,
-                                    parse_options,
-                                    convert_options);
+  auto maybe_reader = arrow::csv::TableReader::Make(
+      arrow::io::default_io_context(),
+      std::make_shared<arrow::io::BufferReader>(
+          arrow::Buffer::FromString(std::move(*text))),
+      read_options,
+      parse_options,
+      convert_options);
   if (!maybe_reader.ok()) {
     return std::unexpected(maybe_reader.status().ToString());
   }
@@ -109,7 +118,104 @@ namespace gtopt
   return *maybe_table;
 }
 
+auto boundary_cut_state_start(const arrow::Schema& schema) -> int
+{
+  // `name` leads the documented boundary-cut CSV (`name,iteration,
+  // scene,rhs,<states>`, docs/methods/sddp.md); it is a label, never a
+  // state variable.
+  static constexpr std::array<std::string_view, 6> meta {
+      "name",
+      "phase",
+      "iteration",
+      "scene",
+      "type",
+      "rhs",
+  };
+  int n = 0;
+  while (n < schema.num_fields()
+         && std::ranges::find(meta, schema.field(n)->name()) != meta.end())
+  {
+    ++n;
+  }
+  return n;
+}
+
+auto boundary_cut_feasibility_flags(const arrow::Table& table)
+    -> std::expected<std::vector<bool>, std::string>
+{
+  std::vector<bool> flags(static_cast<std::size_t>(table.num_rows()), false);
+  const auto& schema = table.schema();
+  const auto type_idx = schema->GetFieldIndex("type");
+  if (type_idx < 0 || type_idx >= boundary_cut_state_start(*schema)) {
+    return flags;  // no `type` metadata column: every row is optimality
+  }
+  auto col = table.column(type_idx);
+  if (col->type()->id() != arrow::Type::STRING) {
+    arrow::compute::CastOptions cast_opts;
+    cast_opts.to_type = arrow::utf8();
+    auto cast = arrow::compute::Cast(col, cast_opts);
+    if (!cast.ok()) {
+      return std::unexpected(
+          std::format("cut type column: {}", cast.status().ToString()));
+    }
+    col = cast->chunked_array();
+  }
+  std::size_t row = 0;
+  for (int ci = 0; ci < col->num_chunks(); ++ci) {
+    const auto arr =
+        std::dynamic_pointer_cast<arrow::StringArray>(col->chunk(ci));
+    if (!arr) {
+      return std::unexpected("cut type column is not text");
+    }
+    for (int64_t i = 0; i < arr->length(); ++i, ++row) {
+      if (!arr->IsValid(i)) {
+        continue;  // empty cell: optimality
+      }
+      auto t = cuts::parse_cut_row_type(arr->GetView(i));
+      if (!t) {
+        return std::unexpected(
+            std::format("row {}: cut type {}", row + 1, t.error()));
+      }
+      flags[row] = t->value_or(0) == cuts::cut_row_feasibility;
+    }
+  }
+  return flags;
+}
+
 // ─── Boundary-cut coefficient extraction ────────────────────────────────────
+
+auto boundary_cut_table_problem(const std::int64_t num_rows,
+                                const std::size_t num_state_cols) -> std::string
+{
+  if (num_rows > k_max_boundary_cut_rows) {
+    return std::format(
+        "boundary-cut table has {} rows, over the {}-row "
+        "limit (k_max_boundary_cut_rows)",
+        num_rows,
+        k_max_boundary_cut_rows);
+  }
+  if (num_state_cols > k_max_boundary_cut_state_columns) {
+    return std::format(
+        "boundary-cut table has {} state columns, over the {}-column limit "
+        "(k_max_boundary_cut_state_columns)",
+        num_state_cols,
+        k_max_boundary_cut_state_columns);
+  }
+  const auto coefficients =
+      static_cast<std::uint64_t>(num_rows < 0 ? 0 : num_rows)
+      * static_cast<std::uint64_t>(num_state_cols);
+  if (coefficients > k_max_boundary_cut_coefficients) {
+    return std::format(
+        "boundary-cut table materialises {} coefficients "
+        "({} rows x {} state columns), over the {}-entry "
+        "limit (k_max_boundary_cut_coefficients)",
+        coefficients,
+        num_rows,
+        num_state_cols,
+        k_max_boundary_cut_coefficients);
+  }
+  return {};
+}
 
 [[nodiscard]] auto boundary_cut_coeff_stats(const std::string& filepath)
     -> flat_map<std::string, BoundaryCutCoeffStats>
@@ -130,10 +236,8 @@ namespace gtopt
   const auto schema = table->schema();
 
   // State-variable columns are every column after the structured prefix:
-  // ``[iteration,] scene, rhs, <state_vars...>``.
-  const bool has_iteration_col =
-      schema->num_fields() > 0 && schema->field(0)->name() == "iteration";
-  const int state_var_start = has_iteration_col ? 3 : 2;
+  // ``[phase,] [iteration,] scene, [type,] rhs, <state_vars...>``.
+  const int state_var_start = boundary_cut_state_start(*schema);
 
   map_reserve(stats,
               static_cast<std::size_t>(schema->num_fields() - state_var_start));
@@ -214,16 +318,22 @@ namespace gtopt
   if (!scene_col) {
     return 0;
   }
+  // Feasibility rows (no α) are not plane cuts: they never size the φ
+  // layout.  A malformed type column is reported by the loader.
+  const auto feas = boundary_cut_feasibility_flags(*table);
 
   std::set<int32_t> distinct;
+  std::size_t row = 0;
   for (int ci = 0; ci < scene_col->num_chunks(); ++ci) {
     const auto arr =
         std::dynamic_pointer_cast<arrow::Int32Array>(scene_col->chunk(ci));
     if (!arr) {
+      row += static_cast<std::size_t>(scene_col->chunk(ci)->length());
       continue;
     }
-    for (int64_t i = 0; i < arr->length(); ++i) {
-      if (arr->IsValid(i)) {
+    for (int64_t i = 0; i < arr->length(); ++i, ++row) {
+      const bool is_feas = feas && row < feas->size() && (*feas)[row];
+      if (arr->IsValid(i) && !is_feas) {
         distinct.insert(arr->Value(i));
       }
     }

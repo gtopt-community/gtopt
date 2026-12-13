@@ -105,6 +105,29 @@ def test_verify_install_python_manifest(tmp_path: Path) -> None:
     assert any("missing" in p for p in r.problems)
 
 
+def test_verify_install_self_contained_prefix(tmp_path: Path) -> None:
+    """install.sh's extra files in GTOPT_HOME do not upset the verifier.
+
+    The default install puts the env scripts, the Python tools venv
+    (share/gtopt/venv), their launchers (bin) and the prefix marker next
+    to the manifest-listed files.
+    """
+    prefix = _layout(tmp_path)
+    _py_manifest(prefix)
+    for name in ("env", "env.csh", "env.fish", ".gtopt-install"):
+        (prefix / name).write_text("# gtopt\n", encoding="utf-8")
+    venv_bin = prefix / "share" / "gtopt" / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "plp2gtopt").write_text("#!/bin/sh\n", encoding="utf-8")
+    (prefix / "bin" / "plp2gtopt").write_text(
+        "#!/bin/sh\n# gtopt launcher (install.sh)\n", encoding="utf-8"
+    )
+    (prefix / "bin" / "gtopt-env").write_text("#!/bin/sh\n", encoding="utf-8")
+    r = _install.verify_install(prefix, _no_trust(tmp_path))
+    assert r.integrity_ok, r.problems
+    assert r.files_verified == 3
+
+
 def test_verify_install_rejects(tmp_path: Path) -> None:
     prefix = _layout(tmp_path)
     with pytest.raises(_case.CredentialError, match="no install-manifest"):

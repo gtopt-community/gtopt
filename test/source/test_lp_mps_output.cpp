@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <expected>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/file_io.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/lp_file_format.hpp>
@@ -26,7 +28,9 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "lp_file_helpers.hpp"
 #include "sddp_helpers.hpp"
+#include "solver_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -87,22 +91,19 @@ auto make_interface(LinearProblem& lp, std::string_view solver = {})
   return li;
 }
 
+/// One solver by default; GTOPT_TEST_SOLVERS=all sweeps every backend.
 auto available_solvers() -> std::vector<std::string>
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-  return reg.available_solvers();
+  return gtopt::solver_test::sweep_solvers();
 }
 
 /// Solvers that accept the integer columns of make_uc_lp() (CLP is
 /// LP-only and rejects them at load time).
 auto mip_solvers() -> std::vector<std::string>
 {
-  auto solvers = available_solvers();
-  std::erase_if(solvers,
-                [](const std::string& s)
-                { return !SolverRegistry::instance().supports_mip(s); });
-  return solvers;
+  return gtopt::solver_test::select_sweep_solvers(
+      [](const std::string& s)
+      { return SolverRegistry::instance().supports_mip(s); });
 }
 
 /// Backends whose native library has no writer for `format`.
@@ -499,6 +500,7 @@ TEST_CASE("parse_lp_file_format")  // NOLINT
 
 TEST_CASE("write_lp default format still writes .lp")  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   // make_uc_lp() has integer columns: use a MIP-capable solver (the
   // default backend may be the LP-only CLP).
   const auto solvers = mip_solvers();
@@ -517,8 +519,10 @@ TEST_CASE("write_lp default format still writes .lp")  // NOLINT
   std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("write_lp mps keeps names and integer columns")  // NOLINT
+TEST_CASE("write_lp mps keeps names and integer columns"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   for (const auto& solver : mip_solvers()) {
     CAPTURE(solver);
     const auto dir = scratch_dir("mps_" + solver);
@@ -547,8 +551,10 @@ TEST_CASE("write_lp mps keeps names and integer columns")  // NOLINT
   }
 }
 
-TEST_CASE("write_lp lp and mps behave alike on every backend")  // NOLINT
+TEST_CASE("write_lp lp and mps behave alike on every backend"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   for (const auto& solver : mip_solvers()) {
     CAPTURE(solver);
     const auto dir = scratch_dir("both_" + solver);
@@ -588,7 +594,8 @@ TEST_CASE("write_lp lp and mps behave alike on every backend")  // NOLINT
   }
 }
 
-TEST_CASE("write_lp never throws when the file cannot be written")  // NOLINT
+TEST_CASE("write_lp never throws when the file cannot be written"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   namespace fs = std::filesystem;
   for (const auto& solver : mip_solvers()) {
@@ -635,30 +642,31 @@ TEST_CASE("write_lp never throws when the file cannot be written")  // NOLINT
         fs::permissions(ro, fs::perms::owner_all);
       }
       {
-        INFO("disk full (/dev/full)");
-        if (fs::exists("/dev/full")) {
-          // The target is a symlink to /dev/full: open succeeds, every
-          // write fails with ENOSPC.  The result must be an error (no
-          // writer may report a truncated/empty model as written), and
-          // nothing must be left behind.
-          const auto stem = (dir / "full").string();
-          std::error_code ec;
-          fs::create_symlink("/dev/full", stem + ext, ec);
-          REQUIRE_FALSE(ec);
-          std::expected<std::string, Error> r;
-          CHECK_NOTHROW(
-              r = li.write_lp(stem, format, LpFormatFallback::strict));
-          CHECK_FALSE(r.has_value());
-          CHECK_FALSE(fs::exists(fs::symlink_status(stem + ext)));
-        }
+        INFO("disk full while compressing");
+        // The model goes to a staging file and is compressed into the
+        // final name through the file layer: a write failure there
+        // (ENOSPC) is an error and leaves neither the final file nor the
+        // staging raw behind.
+        const auto stem = (dir / "full").string();
+        fio::fio_detail::set_compress_fault(ENOSPC);
+        std::expected<std::string, Error> r;
+        CHECK_NOTHROW(
+            r = li.write_lp(
+                stem, format, LpFormatFallback::strict, fio::FileCodec::zstd));
+        fio::fio_detail::set_compress_fault(0);
+        CHECK_FALSE(r.has_value());
+        CHECK(std::ranges::distance(fs::directory_iterator(dir))
+              == (fs::exists(dir / "ro") ? 1 : 0));
       }
     }
     fs::remove_all(dir);
   }
 }
 
-TEST_CASE("write_lp mps on a pure LP has no integer columns")  // NOLINT
+TEST_CASE("write_lp mps on a pure LP has no integer columns"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   for (const auto& solver : available_solvers()) {
     CAPTURE(solver);
     const auto dir = scratch_dir("pure_" + solver);
@@ -702,12 +710,23 @@ TEST_CASE("PlanningLP::write_lp compresses the dump on request")  // NOLINT
     const auto stem = (dir / "model").string();
 
     {
-      INFO("no codec: plain file, as before");
+      INFO("no codec: zstd, the default of every model file");
       auto planning = make_single_phase_planning();
       const PlanningLP planning_lp(std::move(planning));
       REQUIRE(planning_lp.write_lp(stem + ext));
+      CHECK(std::filesystem::exists(stem + ext + ".zst"));
+      CHECK_FALSE(std::filesystem::exists(stem + ext));
+      std::filesystem::remove(stem + ext + ".zst");
+    }
+    {
+      INFO("none: plain file, written atomically");
+      auto planning = make_single_phase_planning();
+      planning.options.lp_compression = CompressionCodec::uncompressed;
+      const PlanningLP planning_lp(std::move(planning));
+      REQUIRE(planning_lp.write_lp(stem + ext));
       CHECK(std::filesystem::exists(stem + ext));
-      CHECK_FALSE(std::filesystem::exists(stem + ext + ".gz"));
+      CHECK_FALSE(std::filesystem::exists(stem + ext + ".zst"));
+      std::filesystem::remove(stem + ext);
     }
     {
       INFO("gzip requested: the .lp / .mps is replaced by its .gz");
@@ -722,8 +741,10 @@ TEST_CASE("PlanningLP::write_lp compresses the dump on request")  // NOLINT
   }
 }
 
-TEST_CASE("write_lp: .lp and .mps carry the same gtopt names")  // NOLINT
+TEST_CASE("write_lp: .lp and .mps carry the same gtopt names"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   for (const auto& solver : available_solvers()) {
     CAPTURE(solver);
     const auto dir = scratch_dir("names_" + solver);
@@ -750,8 +771,10 @@ TEST_CASE("write_lp: .lp and .mps carry the same gtopt names")  // NOLINT
   }
 }
 
-TEST_CASE("write_lp keeps the objective constant in .lp and .mps")  // NOLINT
+TEST_CASE("write_lp keeps the objective constant in .lp and .mps"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   for (const auto& solver : available_solvers()) {
     CAPTURE(solver);
     const auto dir = scratch_dir("objconst_" + solver);

@@ -42,6 +42,35 @@ DEFAULT_TOLERANCE = 1e-3
 SEEPAGE_FIX_MODES = ("adjust", "raw")
 DEFAULT_SEEPAGE_FIX = "adjust"
 
+#: ``--seepage-anchor`` modes: where the first segment is anchored at
+#: ``q = 0`` (``junction_writer._fix_first_seepage_segment``).
+SEEPAGE_ANCHOR_MODES = ("floor", "emin")
+DEFAULT_SEEPAGE_ANCHOR = "floor"
+
+
+def seepage_anchor_volume(
+    emin: float, *, mode: str, strict_storage_emin: bool
+) -> float:
+    """Volume at which the first seepage segment is anchored at ``q = 0``.
+
+    ``floor`` (default): the lowest end-of-stage volume the LP admits —
+    ``emin`` under ``strict_storage_emin = true``, else 0 (plp2gtopt
+    writes ``strict_storage_emin = false``: the ``efin`` column is then
+    bounded below by 0 and ``emin`` is soft).  A line anchored above that
+    floor is negative on ``[0, emin)``, so with a positive slope it
+    forces ``efin >= emin`` whenever the segment is active (gtopt's
+    "hidden volume floor" warning; with ``segment_at_start`` it cannot
+    be removed by break-points, the line is frozen for the stage).
+    ``emin``: the anchor of plp2gtopt before 2026-12-06, ``q(emin) = 0``.
+    """
+    if mode not in SEEPAGE_ANCHOR_MODES:
+        raise ValueError(
+            f"seepage_anchor must be one of {SEEPAGE_ANCHOR_MODES}, got {mode!r}"
+        )
+    if mode == "emin" or strict_storage_emin:
+        return emin
+    return 0.0
+
 
 def _seg(seg: dict[str, Any]) -> tuple[float, float, float]:
     return (

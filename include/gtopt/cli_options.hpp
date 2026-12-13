@@ -17,11 +17,16 @@
 #pragma once
 
 #include <any>
+#include <charconv>
 #include <format>
 #include <functional>
 #include <iosfwd>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -36,6 +41,31 @@ class parse_error : public std::runtime_error
 {
   using std::runtime_error::runtime_error;
 };
+
+/// The whole of @p text as a number of type @p T (`std::from_chars`; one
+/// leading `+` allowed).  `std::stoi` / `std::stod` stopped at the first
+/// character they could not use, so `--threads 4x` gave 4 and
+/// `--mip-gap 0.01%` gave 0.01.  Throws `std::out_of_range` outside the
+/// range of @p T and `std::invalid_argument` otherwise; the option
+/// parser turns both into a `parse_error` naming the option and the value.
+template<typename T>
+[[nodiscard]] T parse_number_value(std::string_view text)
+{
+  if (text.size() > 1 && text.front() == '+' && text[1] != '-') {
+    text.remove_prefix(1);
+  }
+  T value {};
+  const auto* const first = std::to_address(text.begin());
+  const auto* const last = std::to_address(text.end());
+  const auto [ptr, ec] = std::from_chars(first, last, value);
+  if (ec == std::errc::result_out_of_range) {
+    throw std::out_of_range(std::string {text});
+  }
+  if (text.empty() || ec != std::errc {} || ptr != last) {
+    throw std::invalid_argument(std::string {text});
+  }
+  return value;
+}
 
 // -------------------------------------------------------------------
 //  option_value  – type-erased value holder for a single option
@@ -212,11 +242,12 @@ public:
             if (s == "0" || s == "false" || s == "no" || s == "off") {
               return false;
             }
-            throw parse_error(std::format("invalid boolean value: '{}'", s));
-          } else if constexpr (std::is_same_v<T, int>) {
-            return std::stoi(s);
-          } else if constexpr (std::is_same_v<T, double>) {
-            return std::stod(s);
+            // The option parser names the option and the value.
+            throw std::invalid_argument(s);
+          } else if constexpr (std::is_same_v<T, int>
+                               || std::is_same_v<T, double>)
+          {
+            return parse_number_value<T>(s);
           } else {
             static_assert(sizeof(T) == 0, "unsupported option type");
           }

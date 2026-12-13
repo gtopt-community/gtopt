@@ -16,8 +16,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <format>
+#include <map>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -31,14 +34,15 @@
 #include <gtopt/commitment_power_based.hpp>
 #include <gtopt/fuel_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
+#include <gtopt/sparse_col.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/transition_integrality.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -135,7 +139,7 @@ std::string_view CommitmentLP::setup_long_transition(
       dropped +=
           std::format("{}{} = {} h", dropped.empty() ? "" : ", ", what, hours);
     }
-    spdlog::warn(
+    SPDLOG_WARN(
         "Commitment {}: long_transition '{}' — dropped {} (> typical "
         "period {} h)",
         commitment().name,
@@ -426,7 +430,229 @@ template<typename Blocks>
   return point ? std::max(h, 1.0) : h;
 }
 
+/// Capacity of the per-block wear holders of `CommitmentLP::add_to_lp`,
+/// only when a wear cost is set (kept out of add_to_lp, which sits at
+/// the readability-function-size statement limit).
+void commitment_reserve_wear_holders(bool has_wear,
+                                     std::size_t n,
+                                     BIndexHolder<double>& wear_a,
+                                     BIndexHolder<double>& wear_b,
+                                     BIndexHolder<double>& wear_pmin)
+{
+  if (has_wear) {
+    map_reserve_all(n, wear_a, wear_b, wear_pmin);
+  }
+}
+
+/// `commitment_cross_stage`: whether the stage boundary at clock hour
+/// @p start_hour lies inside a daily commitment cell (no break there).
+[[nodiscard]] bool cross_boundary_inside_cell(std::span<const Real> breaks,
+                                              double start_hour)
+{
+  const double h = std::fmod(start_hour, 24.0);
+  return !breaks.empty()
+      && std::ranges::none_of(breaks,
+                              [h](Real b)
+                              {
+                                const double d =
+                                    std::fabs(std::fmod(b, 24.0) - h);
+                                return d < 1e-6 || std::fabs(d - 24.0) < 1e-6;
+                              });
+}
+
+/// `commitment_cross_stage`: what a stage leaves to the next stage of the
+/// phase — the trailing periods (with those inherited from linked earlier
+/// stages, @p linked) whose min up / down window of @p window hours can
+/// still run past the stage end (the last period always: the next
+/// stage's incoming status), and the last block's dispatch / status.
+[[nodiscard]] CommitmentCrossTail make_cross_tail(
+    const CommitmentCrossTail* linked,
+    std::span<const BlockLP> blocks,
+    StageUid stage_uid,
+    std::span<const size_t> period_starts,
+    std::span<const double> period_real,
+    const BIndexHolder<ColIndex>& ucols,
+    std::span<const ColIndex> period_vcol,
+    std::span<const ColIndex> period_wcol,
+    const BIndexHolder<ColIndex>& generation_cols,
+    const BIndexHolder<ColIndex>& block_ucol,
+    double window)
+{
+  CommitmentCrossTail tail;
+  if (linked != nullptr) {
+    tail.history = linked->history;
+  }
+  for (size_t p = 0; p < period_starts.size(); ++p) {
+    const auto buid = blocks[period_starts[p]].uid();
+    tail.history.push_back(CommitmentCrossPeriod {
+        .ucol = ucols.at(buid),
+        .vcol = period_vcol[p],
+        .wcol = period_wcol[p],
+        .hours = period_real[p],
+        .stage_uid = stage_uid,
+        .buid = buid,
+    });
+  }
+  auto first_keep = tail.history.size() - 1;
+  double suffix = tail.history.back().hours;
+  while (first_keep > 0) {
+    const double longer = suffix + tail.history[first_keep - 1].hours;
+    if (longer >= window) {
+      break;
+    }
+    suffix = longer;
+    --first_keep;
+  }
+  tail.history.erase(
+      tail.history.begin(),
+      tail.history.begin() + static_cast<std::ptrdiff_t>(first_keep));
+  for (const auto& block : blocks | std::views::reverse) {
+    if (const auto it = generation_cols.find(block.uid());
+        it != generation_cols.end())
+    {
+      tail.last_gcol = it->second;
+      tail.last_ucol = block_ucol.at(block.uid());
+      break;
+    }
+  }
+  return tail;
+}
+
+/// `commitment_cross_stage`: min up (@p up) / min down windows of
+/// @p hours that start in a period of an earlier linked stage (@p hist)
+/// and run past that stage's end, continued over this stage's periods
+/// (@p stage_ucols / @p stage_hours, cut at this stage's end; the next
+/// stage adds the longer row).  up: Σ u − n·v ≥ 0; down: Σ u + n·w ≤ n.
+/// @p proto carries the row labels.
+void add_cross_min_windows(LinearProblem& lp,
+                           std::span<const CommitmentCrossPeriod> hist,
+                           std::span<const ColIndex> stage_ucols,
+                           std::span<const double> stage_hours,
+                           double hours,
+                           bool up,
+                           const SparseRow& proto,
+                           ScenarioUid scenario_uid,
+                           StageUid stage_uid)
+{
+  if (hours <= 0.0) {
+    return;
+  }
+  for (size_t i = 0; i < hist.size(); ++i) {
+    double accum = 0.0;
+    for (size_t j = i; j < hist.size(); ++j) {
+      accum += hist[j].hours;
+    }
+    if (accum >= hours - 1e-9) {
+      continue;  // the window closes inside the earlier stage
+    }
+    std::vector<ColIndex> window;
+    for (size_t j = i; j < hist.size(); ++j) {
+      window.push_back(hist[j].ucol);
+    }
+    for (size_t q = 0; q < stage_ucols.size() && accum < hours - 1e-9; ++q) {
+      window.push_back(stage_ucols[q]);
+      accum += stage_hours[q];
+    }
+    const auto n = static_cast<double>(window.size());
+    auto row = proto;
+    row.context = make_block_context(scenario_uid, stage_uid, hist[i].buid);
+    row.bound(up ? 0.0 : -SparseRow::DblMax, up ? SparseRow::DblMax : n);
+    for (const auto ucol : window) {
+      row[ucol] = 1.0;
+    }
+    row[up ? hist[i].vcol : hist[i].wcol] = up ? -n : n;
+    std::ignore = lp.add_row(std::move(row));
+  }
+}
+
 }  // namespace
+
+std::optional<double> CommitmentLP::gated_pmax_if_finite(
+    const LinearProblem& lp, ColIndex gcol)
+{
+  const auto pmax = lp.get_col_uppb(gcol);
+  // The unbounded sentinel is DblMax, or the solver infinity once the
+  // LP clamps bounds to it (CPLEX 1e20, HiGHS 1e30).
+  const auto inf_lim = std::min(lp.infinity(), LinearProblem::DblMax);
+  if (std::isfinite(pmax) && !is_infinity(pmax, inf_lim)) [[likely]] {
+    return pmax;
+  }
+  return std::nullopt;
+}
+
+bool CommitmentLP::gate_needs_finite_pmax() const noexcept
+{
+  const auto& c = commitment();
+  return startup_cost_.has_value() || shutdown_cost_.has_value()
+      || startup_wear_cost_.has_value() || wear_hour_cost_.has_value()
+      || wear_load_cost_.has_value() || ramp_up_.has_value()
+      || ramp_down_.has_value() || startup_ramp_.has_value()
+      || shutdown_ramp_.has_value() || c.hot_start_cost.has_value()
+      || c.warm_start_cost.has_value() || c.cold_start_cost.has_value()
+      || c.noload_cost.value_or(0.0) != 0.0
+      || c.noload_fuel.value_or(0.0) != 0.0;
+}
+
+std::optional<double> CommitmentLP::gate_pmax_or_vacuous(
+    const LinearProblem& lp,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    ColIndex gcol,
+    BlockUid buid,
+    std::string_view target,
+    bool block_needs_pmax) const
+{
+  if (const auto pmax = gated_pmax_if_finite(lp, gcol)) [[likely]] {
+    return pmax;
+  }
+  if (block_needs_pmax || gate_needs_finite_pmax()) {
+    return finite_gated_pmax(lp, scenario, stage, gcol, buid, target);
+  }
+  // Logged per block at debug; the battery case is logged once by
+  // System::expand_batteries.
+  SPDLOG_DEBUG(
+      "Commitment '{}': {} '{}' has no finite upper bound and "
+      "the commitment uses no Pmax: gen_upper of block {} "
+      "omitted",
+      commitment().name,
+      targets_demand_ ? "demand" : "generator",
+      target,
+      buid);
+  return std::nullopt;
+}
+
+double CommitmentLP::finite_gated_pmax(const LinearProblem& lp,
+                                       const ScenarioLP& scenario,
+                                       const StageLP& stage,
+                                       ColIndex gcol,
+                                       BlockUid buid,
+                                       std::string_view target) const
+{
+  if (const auto pmax = gated_pmax_if_finite(lp, gcol)) [[likely]] {
+    return *pmax;
+  }
+  fail_lp(*this,
+          scenario,
+          stage,
+          {
+              .field = "pmax",
+              .value = "unbounded",
+              .expected = "a finite upper bound on the committed unit "
+                          "(Generator.pmax / capacity, Demand.lmax; a "
+                          "battery: pmax_discharge / pmax_charge or its "
+                          "power axis)",
+              .detail = std::format(
+                  "{} '{}' has no finite upper bound in block {}: the "
+                  "commitment needs a finite ceiling (Pmax) as the big-M "
+                  "of its pmin / ramps / costs (gen <= Pmax*u, ramp and "
+                  "wear defaults); an unbounded value cannot be stamped "
+                  "into a matrix coefficient",
+                  targets_demand_ ? "demand" : "generator",
+                  target,
+                  buid),
+              .block = buid,
+          });
+}
 
 double CommitmentLP::resolve_start_wear(const ScenarioLP& scenario,
                                         const StageLP& stage,
@@ -566,6 +792,10 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   const auto& generation_cols = generator_ptr != nullptr
       ? generator_ptr->lookup_generation_cols(scenario, stage)
       : demand_ptr->lookup_load_cols(scenario, stage);
+  // Gated element's name, for the unbounded-big-M error.
+  const std::string_view target_name = generator_ptr != nullptr
+      ? std::string_view {generator_ptr->generator().name}
+      : std::string_view {demand_ptr->demand().name};
   const auto& blocks = stage.blocks();
 
   // Time structure.  Every stage is a partition into cells of length
@@ -673,12 +903,17 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // empty, which the writer renders as "no rows" (long) / "no uid
   // column" (wide) — the natural zero, matching the absent generation.
   if (generation_cols.empty()) {
+    // `commitment_cross_stage`: the unit ends this stage OFF.
+    if (chronological && !commitment().is_cyclic()) {
+      cross_tails_[{scenario.uid(), stage.uid()}] = CommitmentCrossTail {
+          .off = true, .history = {}, .last_gcol = {}, .last_ucol = {}};
+    }
     return true;
   }
 
   if (!chronological && !block_note_logged_ && has_chronological_data()) {
     block_note_logged_ = true;
-    spdlog::info(
+    SPDLOG_INFO(
         "Commitment '{}': non-chronological stage {} uses the per-block "
         "formulation; startup/shutdown/ramp/min up-down data is ignored "
         "there (no-load cost / fuel is charged per block)",
@@ -825,7 +1060,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   }();
   if (chronological && any_tier && !has_startup_tiers && !tier_warned_) {
     tier_warned_ = true;
-    spdlog::warn(
+    SPDLOG_WARN(
         "Commitment '{}': startup cost tiers need hot/warm/cold_start_cost "
         "and hot/cold_start_time with cold_start_time >= hot_start_time; "
         "{} — pricing every start at {}",
@@ -843,6 +1078,12 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   BIndexHolder<double> wear_a;
   BIndexHolder<double> wear_b;
   BIndexHolder<double> wear_pmin;
+  commitment_reserve_wear_holders(
+      wear_hour_cost_.has_value() || wear_load_cost_.has_value(),
+      blocks.size(),
+      wear_a,
+      wear_b,
+      wear_pmin);
 
   // ── Compute commitment periods ──
   // When commitment_period is set, binary variables (u/v/w) are created at
@@ -895,6 +1136,31 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       : IntegerScope::Block;
   const auto period_domain =
       is_relax ? IntegerDomain::Relaxed : IntegerDomain::Binary;
+
+  // ── Commitment across consecutive stages of one phase
+  // (`model_options.commitment_cross_stage`, default on) ──
+  // The previous stage of the SAME phase lives in this LP: its last
+  // period's status is the incoming status of this stage's first period
+  // (C1 links the two columns), instead of `initial_status`.  A phase
+  // boundary (another LP; SDDP / cascade phases) keeps `initial_status`.
+  // Only chronological, non-cyclic, energy-block stages link (cyclic
+  // stages wrap onto themselves; the power-based rows keep their own
+  // boundary handling).  `cross_off`: the previous stage built nothing
+  // (pmax = 0 there), so the unit comes in OFF.
+  const CommitmentCrossTail* cross_prev =
+      (sc.options().commitment_cross_stage() && chronological && !cyclic
+       && !power_based)
+      ? cross_stage_prev(sc, scenario, stage)
+      : nullptr;
+  const bool cross_off = cross_prev != nullptr && cross_prev->off;
+  const bool cross_link =
+      cross_prev != nullptr && !cross_off && !cross_prev->history.empty();
+  // The stage boundary inside a daily commitment cell (the boundary hour
+  // is not a `commitment_breaks` hour): the last piece of the previous
+  // stage and the first piece of this one are one cell, one status — no
+  // start / stop at the boundary (v₀ = w₀ = 0).
+  const bool cross_same_cell = cross_link
+      && cross_boundary_inside_cell(daily_breaks, stage.start_hour());
 
   // ── Phase A: Create u/v/w per commitment period, C1 and C3 ──
   BIndexHolder<ColIndex> ucols;  // period representative buid → u col
@@ -1117,14 +1383,21 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
               .variable_uid = cuid,
               .context = ctx,
           }
-              .equal(first_period ? initial_u : 0.0);
+              .equal((first_period && cross_prev == nullptr) ? initial_u : 0.0);
       row[ucol] = 1.0;
       if (!first_period) {
         row[prev_ucol] = -1.0;
+      } else if (cross_link) {
+        row[cross_prev->history.back().ucol] = -1.0;
       }
       row[vcol] = -1.0;
       row[wcol] = 1.0;
       lrows[rep_buid] = lp.add_row(std::move(row));
+    }
+
+    if (first_period && cross_same_cell) {
+      lp.set_col_uppb(vcol, 0.0);
+      lp.set_col_uppb(wcol, 0.0);
     }
 
     // ── C3: Exclusion (per period): v[p] + w[p] <= 1 ──
@@ -1173,6 +1446,29 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     }
   }
 
+  // `commitment_cross_stage`: what this stage leaves to the next stage
+  // of the phase — the trailing periods a min up / down window starting
+  // in them can still carry over (and those inherited from linked
+  // earlier stages), and the last block's dispatch / status for the
+  // ramps.
+  if (chronological && !cyclic) {
+    const double window = std::max(
+        drops("min_up_time") ? 0.0 : commitment().min_up_time.value_or(0.0),
+        drops("min_down_time") ? 0.0
+                               : commitment().min_down_time.value_or(0.0));
+    cross_tails_[st_key] = make_cross_tail(cross_link ? cross_prev : nullptr,
+                                           blocks,
+                                           stage.uid(),
+                                           period_starts,
+                                           period_real,
+                                           ucols,
+                                           period_vcol,
+                                           period_wcol,
+                                           generation_cols,
+                                           block_ucol,
+                                           window);
+  }
+
   // ── Phase B: Per-block constraints (C2, ramp, emission, segments) ──
   // Each block references its period's u column via block_ucol.
   BIndexHolder<RowIndex> gurows;
@@ -1217,6 +1513,17 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       first_block = false;
     }
   }
+  // `commitment_cross_stage`: the first block's backward ramps reach back
+  // to the last block of the previous stage of the phase (block stages;
+  // point stages keep the stage-local node grid).  A unit that came in
+  // OFF (no dispatch at the previous stage) ramps from 0 with u = 0.
+  if (cross_link && !ramp_central2 && !point && cross_prev->last_gcol) {
+    prev_gcol = *cross_prev->last_gcol;
+    prev_block_ucol = cross_prev->last_ucol;
+    first_block = false;
+  }
+  const double ramp_init_p = cross_off ? 0.0 : initial_p;
+  const double ramp_init_u = cross_off ? 0.0 : initial_u;
 
   for (size_t bidx = 0; bidx < blocks.size(); ++bidx) {
     const auto& block = blocks[bidx];
@@ -1241,7 +1548,27 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     const bool period_first =
         !boundary_allowance || bidx == period_starts[pidx];
 
-    const auto gen_pmax = lp.get_col_uppb(gcol);
+    const auto explicit_pmin = pmin_.optval(stage.uid(), buid);
+    // The C2 big-M, the ramp / startup-ramp defaults, the operation wear
+    // span and the central-difference ramp nodes stamp Pmax into a
+    // matrix coefficient: it must be finite.  A gated column WITHOUT a
+    // finite bound is accepted only when nothing uses the gate (no
+    // conditional pmin, ramps, wear, start / no-load costs, power-based
+    // rows): then `p <= inf*u` is vacuous and the C2 row is omitted.
+    // This is the always-synthesised `uc_<bat>_gen` of a battery with no
+    // power rating, whose relaxed u only exists for UserConstraint
+    // references.  Anything else fails the build (field pmax).
+    const auto opt_gen_pmax =
+        gate_pmax_or_vacuous(lp,
+                             scenario,
+                             stage,
+                             gcol,
+                             buid,
+                             target_name,
+                             power_based || explicit_pmin.value_or(0.0) > 0.0);
+    const bool vacuous_gate = !opt_gen_pmax.has_value();
+    // vacuous gate: no row below reads gen_pmax
+    const double gen_pmax = opt_gen_pmax.value_or(0.0);
     // ── Resolve commitment-conditional pmin ──
     // ``Commitment.pmin`` is the per-unit min stable level when
     // committed (PLEXOS ``Generator.Min Stable Level`` semantics).
@@ -1261,7 +1588,6 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     // that order are a user error (the LP still solves but the
     // conditional pmin is irrelevant — dominated by the always-on
     // floor).
-    const auto explicit_pmin = pmin_.optval(stage.uid(), buid);
     const auto gen_pmin =
         explicit_pmin.has_value() ? *explicit_pmin : lp.get_col_lowb(gcol);
 
@@ -1273,7 +1599,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     // C2 row below.  Users wanting a purely-conditional pmin set
     // ``Generator.pmin = 0`` and ``Commitment.pmin = desired floor``.
 
-    if (!power_based) {
+    if (!power_based && !vacuous_gate) {
       auto row =
           SparseRow {
               .class_name = cname,
@@ -1359,7 +1685,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
               .variable_uid = cuid,
               .context = ctx,
           }
-              .less_equal(first_block ? initial_p + (ru * initial_u) : 0.0);
+              .less_equal(first_block ? ramp_init_p + (ru * ramp_init_u) : 0.0);
       row[gcol] = 1.0;
       if (!first_block) {
         row[prev_gcol] = -1.0;
@@ -1395,7 +1721,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
               .variable_uid = cuid,
               .context = ctx,
           }
-              .less_equal(first_block ? -initial_p : 0.0);
+              .less_equal(first_block ? -ramp_init_p : 0.0);
       row[gcol] = -1.0;
       if (!first_block) {
         row[prev_gcol] = 1.0;
@@ -1661,132 +1987,52 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // pull from Converter LP rather than have Converter own the
   // binaries.
 
-  // ── C6: Min up time (at period level) ──
-  // Σ_{q=p}^{min(p+UT_periods-1,P)} u[q] ≥ UT_periods · v[p]
-  // Accumulates period durations to find how many periods cover min_up_hours.
+  // ── C6 / C7: Min up / down time (at period level; see
+  // add_min_up_down_rows) ──
   const auto min_up_hours =
       drops("min_up_time") ? 0.0 : commitment().min_up_time.value_or(0.0);
-  if (min_up_hours > 0.0 && !ucols.empty() && !vcols.empty()) {
-    BIndexHolder<RowIndex> mut_rows;
-    map_reserve(mut_rows, nperiods);
-
-    const auto& period_dur = period_real;
-
-    for (size_t p = 0; p < nperiods; ++p) {
-      const auto rep_buid = blocks[period_starts[p]].uid();
-      const auto vcol_it = vcols.find(rep_buid);
-      if (vcol_it == vcols.end()) {
-        continue;
-      }
-
-      // Count how many periods from p onward cover min_up_hours
-      // (cyclic: wrapping around the cycle, at most all its periods)
-      double accum_hours = 0.0;
-      size_t ut_periods = 0;
-      const size_t ut_limit = cyclic ? nperiods : nperiods - p;
-      for (size_t s = 0; s < ut_limit && accum_hours < min_up_hours; ++s) {
-        accum_hours += period_dur[(p + s) % nperiods];
-        ++ut_periods;
-      }
-      if (cyclic && p == 0 && accum_hours < min_up_hours - 1e-9) {
-        spdlog::warn(
-            "Commitment {}: min_up_time {} h ≥ cycle length {} h — capped "
-            "at the cycle (a cyclic unit then cannot cycle within it)",
-            commitment().name,
-            min_up_hours,
-            accum_hours);
-      }
-      if (ut_periods <= 1) {
-        continue;  // trivially satisfied
-      }
-
-      auto row =
-          SparseRow {
-              .class_name = cname,
-              .constraint_name = MinUpTimeName,
-              .variable_uid = cuid,
-              .context =
-                  make_block_context(scenario.uid(), stage.uid(), rep_buid),
-          }
-              .greater_equal(0.0);
-      // Σ u[q] - UT_periods · v[p] ≥ 0
-      for (size_t s = 0; s < ut_periods; ++s) {
-        const auto q = (p + s) % nperiods;
-        const auto q_buid = blocks[period_starts[q]].uid();
-        const auto ucol_it = ucols.find(q_buid);
-        if (ucol_it != ucols.end()) {
-          row[ucol_it->second] = 1.0;
-        }
-      }
-      row[vcol_it->second] = -static_cast<double>(ut_periods);
-      mut_rows[rep_buid] = lp.add_row(std::move(row));
-    }
-    if (!mut_rows.empty()) {
-      min_up_time_rows_[st_key] = std::move(mut_rows);
-    }
-  }
-
-  // ── C7: Min down time (at period level) ──
-  // Σ_{q=p}^{min(p+DT_periods-1,P)} (1 - u[q]) ≥ DT_periods · w[p]
-  // Rearranged: Σ u[q] + DT_periods · w[p] ≤ span
   const auto min_down_hours =
       drops("min_down_time") ? 0.0 : commitment().min_down_time.value_or(0.0);
-  if (min_down_hours > 0.0 && !ucols.empty() && !wcols.empty()) {
-    BIndexHolder<RowIndex> mdt_rows;
-    map_reserve(mdt_rows, nperiods);
+  add_min_up_down_rows(scenario,
+                       stage,
+                       lp,
+                       period_starts,
+                       period_real,
+                       ucols,
+                       vcols,
+                       wcols,
+                       cyclic,
+                       min_up_hours,
+                       min_down_hours);
 
-    const auto& pd = period_real;
-
-    for (size_t p = 0; p < nperiods; ++p) {
-      const auto rep_buid = blocks[period_starts[p]].uid();
-      const auto wcol_it = wcols.find(rep_buid);
-      if (wcol_it == wcols.end()) {
-        continue;
-      }
-
-      double accum_hours = 0.0;
-      size_t dt_periods = 0;
-      const size_t dt_limit = cyclic ? nperiods : nperiods - p;
-      for (size_t s = 0; s < dt_limit && accum_hours < min_down_hours; ++s) {
-        accum_hours += pd[(p + s) % nperiods];
-        ++dt_periods;
-      }
-      if (cyclic && p == 0 && accum_hours < min_down_hours - 1e-9) {
-        spdlog::warn(
-            "Commitment {}: min_down_time {} h ≥ cycle length {} h — "
-            "capped at the cycle",
-            commitment().name,
-            min_down_hours,
-            accum_hours);
-      }
-      if (dt_periods <= 1) {
-        continue;
-      }
-
-      const auto span = dt_periods;
-      auto row =
+  // ── C6/C7 across the stage boundary (`commitment_cross_stage`) ──
+  // A start (stop) in a period of an earlier linked stage whose min up
+  // (down) window runs past that stage's end: the window continues over
+  // this stage's periods.  The earlier stage kept the truncated row
+  // (valid: the window's first periods are all on / off); this row is
+  // the window up to this stage's end (cut again there when the window
+  // is longer still, the next stage adds the rest).
+  if (cross_link) {
+    std::vector<ColIndex> stage_ucols;
+    stage_ucols.reserve(nperiods);
+    for (const auto pstart : period_starts) {
+      stage_ucols.push_back(ucols.at(blocks[pstart].uid()));
+    }
+    for (const bool up : {true, false}) {
+      add_cross_min_windows(
+          lp,
+          cross_prev->history,
+          stage_ucols,
+          period_real,
+          up ? min_up_hours : min_down_hours,
+          up,
           SparseRow {
               .class_name = cname,
-              .constraint_name = MinDownTimeName,
+              .constraint_name = up ? MinUpCrossName : MinDownCrossName,
               .variable_uid = cuid,
-              .context =
-                  make_block_context(scenario.uid(), stage.uid(), rep_buid),
-          }
-              .less_equal(static_cast<double>(span));
-      // Σ u[q] + DT_periods · w[p] ≤ span
-      for (size_t s = 0; s < dt_periods; ++s) {
-        const auto q = (p + s) % nperiods;
-        const auto q_buid = blocks[period_starts[q]].uid();
-        const auto ucol_it = ucols.find(q_buid);
-        if (ucol_it != ucols.end()) {
-          row[ucol_it->second] = 1.0;
-        }
-      }
-      row[wcol_it->second] = static_cast<double>(dt_periods);
-      mdt_rows[rep_buid] = lp.add_row(std::move(row));
-    }
-    if (!mdt_rows.empty()) {
-      min_down_time_rows_[st_key] = std::move(mdt_rows);
+          },
+          scenario.uid(),
+          stage.uid());
     }
   }
 
@@ -1806,7 +2052,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
 
     // Validate: cold_time must be >= hot_time (cold = longer offline)
     if (cold_time < hot_time) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "Commitment {}: cold_start_time ({}) < hot_start_time ({}), "
           "skipping startup tiers",
           commitment().name,
@@ -2275,7 +2521,7 @@ bool CommitmentLP::power_based_applies(const StageLP& stage,
   }
   if (!power_based_warned_) {
     power_based_warned_ = true;
-    spdlog::warn(
+    SPDLOG_WARN(
         "Commitment '{}': uc_formulation power_based is not applied on a "
         "{} (stage {}); the energy-block rows are used",
         commitment().name,
@@ -2310,7 +2556,7 @@ void CommitmentLP::add_power_based(
                           [&](const auto& b)
                           { return !generation_cols.contains(b.uid()); }))
   {
-    spdlog::warn(
+    SPDLOG_WARN(
         "Commitment '{}': power_based needs a generation column in every "
         "block of stage {}; some blocks were elided (zero pmax) — the "
         "boundary rows are skipped there",
@@ -2368,7 +2614,10 @@ void CommitmentLP::add_power_based(
   for (std::size_t i = 0; i < nblocks; ++i) {
     const auto buid = blocks[i].uid();
     const auto gcol = generation_cols.at(buid);
-    const auto pmax = lp.get_col_uppb(gcol);
+    // Power-based rows (PB1–PB6), the ramp defaults and the reserve
+    // floor below all use it as a coefficient: finite or fail.
+    const auto pmax =
+        finite_gated_pmax(lp, scenario, stage, gcol, buid, gen.name);
     const auto pmin =
         pmin_.optval(stage.uid(), buid).value_or(lp.get_col_lowb(gcol));
     unit.buid.push_back(buid);
@@ -2535,6 +2784,7 @@ void CommitmentLP::add_wear_to_output(OutputContext& out) const
   const auto& sc = out.system_context();
 
   STBIndexHolder<double> start_values;
+  map_reserve(start_values, startup_wear_coefs_.size());
   for (const auto& [st_key, coefs] : startup_wear_coefs_) {
     const auto cit = startup_cols_.find(st_key);
     if (cit == startup_cols_.end()) {
@@ -2547,6 +2797,7 @@ void CommitmentLP::add_wear_to_output(OutputContext& out) const
     }
   }
   STBIndexHolder<double> op_values;
+  map_reserve(op_values, wear_a_.size());
   const auto& sys = sc.system();
   for (const auto& scenario : sys.scene().scenarios()) {
     for (const auto& stage : sys.phase().stages()) {
@@ -2674,6 +2925,162 @@ auto generator_fuel_burn_legs(const GeneratorLP& gen,
     }
   }
   return legs;
+}
+
+/// C6 / C7 min up / down rows of one (scenario, stage), at period level
+/// (moved out of `add_to_lp`, at the readability-function-size limit).
+void CommitmentLP::add_min_up_down_rows(const ScenarioLP& scenario,
+                                        const StageLP& stage,
+                                        LinearProblem& lp,
+                                        std::span<const size_t> period_starts,
+                                        std::span<const double> period_real,
+                                        const BIndexHolder<ColIndex>& ucols,
+                                        const BIndexHolder<ColIndex>& vcols,
+                                        const BIndexHolder<ColIndex>& wcols,
+                                        bool cyclic,
+                                        double min_up_hours,
+                                        double min_down_hours)
+{
+  static constexpr std::string_view cname = Element::class_name.full_name();
+  const auto cuid = uid();
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  const auto& blocks = stage.blocks();
+  const auto nperiods = period_starts.size();
+
+  if (min_up_hours > 0.0 && !ucols.empty() && !vcols.empty()) {
+    BIndexHolder<RowIndex> mut_rows;
+    map_reserve(mut_rows, nperiods);
+
+    const auto& period_dur = period_real;
+
+    for (size_t p = 0; p < nperiods; ++p) {
+      const auto rep_buid = blocks[period_starts[p]].uid();
+      const auto vcol_it = vcols.find(rep_buid);
+      if (vcol_it == vcols.end()) {
+        continue;
+      }
+
+      // Count how many periods from p onward cover min_up_hours
+      // (cyclic: wrapping around the cycle, at most all its periods)
+      double accum_hours = 0.0;
+      size_t ut_periods = 0;
+      const size_t ut_limit = cyclic ? nperiods : nperiods - p;
+      for (size_t s = 0; s < ut_limit && accum_hours < min_up_hours; ++s) {
+        accum_hours += period_dur[(p + s) % nperiods];
+        ++ut_periods;
+      }
+      if (cyclic && p == 0 && accum_hours < min_up_hours - 1e-9) {
+        SPDLOG_WARN(
+            "Commitment {}: min_up_time {} h ≥ cycle length {} h — capped "
+            "at the cycle (a cyclic unit then cannot cycle within it)",
+            commitment().name,
+            min_up_hours,
+            accum_hours);
+      }
+      if (ut_periods <= 1) {
+        continue;  // trivially satisfied
+      }
+
+      auto row =
+          SparseRow {
+              .class_name = cname,
+              .constraint_name = MinUpTimeName,
+              .variable_uid = cuid,
+              .context =
+                  make_block_context(scenario.uid(), stage.uid(), rep_buid),
+          }
+              .greater_equal(0.0);
+      // Σ u[q] - UT_periods · v[p] ≥ 0
+      for (size_t s = 0; s < ut_periods; ++s) {
+        const auto q = (p + s) % nperiods;
+        const auto q_buid = blocks[period_starts[q]].uid();
+        const auto ucol_it = ucols.find(q_buid);
+        if (ucol_it != ucols.end()) {
+          row[ucol_it->second] = 1.0;
+        }
+      }
+      row[vcol_it->second] = -static_cast<double>(ut_periods);
+      mut_rows[rep_buid] = lp.add_row(std::move(row));
+    }
+    if (!mut_rows.empty()) {
+      min_up_time_rows_[st_key] = std::move(mut_rows);
+    }
+  }
+
+  // ── C7: Min down time (at period level) ──
+  // Σ_{q=p}^{min(p+DT_periods-1,P)} (1 - u[q]) ≥ DT_periods · w[p]
+  // Rearranged: Σ u[q] + DT_periods · w[p] ≤ span
+  if (min_down_hours > 0.0 && !ucols.empty() && !wcols.empty()) {
+    BIndexHolder<RowIndex> mdt_rows;
+    map_reserve(mdt_rows, nperiods);
+
+    const auto& pd = period_real;
+
+    for (size_t p = 0; p < nperiods; ++p) {
+      const auto rep_buid = blocks[period_starts[p]].uid();
+      const auto wcol_it = wcols.find(rep_buid);
+      if (wcol_it == wcols.end()) {
+        continue;
+      }
+
+      double accum_hours = 0.0;
+      size_t dt_periods = 0;
+      const size_t dt_limit = cyclic ? nperiods : nperiods - p;
+      for (size_t s = 0; s < dt_limit && accum_hours < min_down_hours; ++s) {
+        accum_hours += pd[(p + s) % nperiods];
+        ++dt_periods;
+      }
+      if (cyclic && p == 0 && accum_hours < min_down_hours - 1e-9) {
+        SPDLOG_WARN(
+            "Commitment {}: min_down_time {} h ≥ cycle length {} h — "
+            "capped at the cycle",
+            commitment().name,
+            min_down_hours,
+            accum_hours);
+      }
+      if (dt_periods <= 1) {
+        continue;
+      }
+
+      const auto span = dt_periods;
+      auto row =
+          SparseRow {
+              .class_name = cname,
+              .constraint_name = MinDownTimeName,
+              .variable_uid = cuid,
+              .context =
+                  make_block_context(scenario.uid(), stage.uid(), rep_buid),
+          }
+              .less_equal(static_cast<double>(span));
+      // Σ u[q] + DT_periods · w[p] ≤ span
+      for (size_t s = 0; s < dt_periods; ++s) {
+        const auto q = (p + s) % nperiods;
+        const auto q_buid = blocks[period_starts[q]].uid();
+        const auto ucol_it = ucols.find(q_buid);
+        if (ucol_it != ucols.end()) {
+          row[ucol_it->second] = 1.0;
+        }
+      }
+      row[wcol_it->second] = static_cast<double>(dt_periods);
+      mdt_rows[rep_buid] = lp.add_row(std::move(row));
+    }
+    if (!mdt_rows.empty()) {
+      min_down_time_rows_[st_key] = std::move(mdt_rows);
+    }
+  }
+}
+
+const CommitmentCrossTail* CommitmentLP::cross_stage_prev(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage) const
+{
+  const auto [prev, prev_phase] = sc.simulation().prev_stage(stage);
+  if (prev == nullptr || prev_phase != nullptr || !prev->is_chronological()) {
+    return nullptr;  // horizon start, or a phase boundary (another LP)
+  }
+  const auto it = cross_tails_.find({scenario.uid(), prev->uid()});
+  return it != cross_tails_.end() ? &it->second : nullptr;
 }
 
 }  // namespace gtopt

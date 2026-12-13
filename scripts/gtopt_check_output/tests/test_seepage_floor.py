@@ -215,7 +215,11 @@ def test_run_all_checks_includes_seepage_floor(tmp_path: Path) -> None:
 
 # ── max_of_lines ────────────────────────────────────────────
 
-_MAX = {"options": {}, "system": _PLANNING["system"]}
+_MAX = {
+    "options": {"model_options": {"seepage_mode": "max_of_lines"}},
+    "system": _PLANNING["system"],
+}
+_DEFAULT = {"options": {}, "system": _PLANNING["system"]}
 
 
 def _with_flows(res: Path, flows: list[tuple]) -> Path:
@@ -229,6 +233,7 @@ def _with_flows(res: Path, flows: list[tuple]) -> Path:
 
 def test_seepage_mode_and_envelope() -> None:
     assert sf.seepage_mode(_MAX) == "max_of_lines"
+    assert sf.seepage_mode(_DEFAULT) == "convex_hull"  # the default
     assert sf.seepage_mode(_PLANNING) == "segment_at_start"
     segs = _PLANNING["system"]["reservoir_seepage_array"][1]["segments"]
     assert sf.envelope_at(segs, 200.0) == pytest.approx(2.0)
@@ -252,20 +257,86 @@ def test_slack_envelope_detected(tmp_path: Path) -> None:
     assert [(h.seepage, h.stage) for h in hits] == [("seg", 2)]
     assert hits[0].flow == pytest.approx(0.5)
     assert hits[0].envelope == pytest.approx(0.0)
-    assert "not tight" in sf.format_slack_hits(hits)
+    assert hits[0].block == 1 and hits[0].excess == pytest.approx(0.5)
+    assert hits[0].excess_hm3 is None  # no simulation.block_array
+    assert "fictitious seepage" in sf.format_slack_hits(hits)
     findings = check_seepage_floor(res, _MAX)
     assert [f.severity for f in findings] == ["WARNING", "WARNING"]
-    assert "max_of_lines envelope not tight" in findings[1].message
+    assert "fictitious seepage in 1" in findings[1].message
 
 
 def test_slack_tight_and_skips(tmp_path: Path) -> None:
     res = _with_flows(_results(tmp_path), [(1, 1, 1, 6, 2.0), (1, 9, 1, 6, 5.0)])
     assert not sf.detect_seepage_slack(res, _MAX)[0]
     findings = check_seepage_floor(res, _MAX)
-    assert findings[-1].severity == "INFO" and "tight" in findings[-1].message
+    assert findings[-1].severity == "INFO"
+    assert "no fictitious seepage" in findings[-1].message
     assert "not max_of_lines" in (sf.detect_seepage_slack(res, _PLANNING)[1] or "")
     no_pw = {"system": {**_PLANNING["system"], "reservoir_seepage_array": []}}
     assert "no piecewise" in (sf.detect_seepage_slack(res, no_pw)[1] or "")
     bare = tmp_path / "bare"
     bare.mkdir()
     assert "no seepage flow" in (sf.detect_seepage_slack(bare, _MAX)[1] or "")
+
+
+def _hull(mode: str, scope: list | None = None) -> dict:
+    model: dict = {"seepage_mode": mode}
+    if scope is not None:
+        model["seepage_mode_reservoirs"] = scope
+    return {
+        "options": {"model_options": model},
+        "simulation": {"block_array": [{"uid": 1, "duration": 720.0}]},
+        "system": _PLANNING["system"],
+    }
+
+
+def test_effective_mode_and_curve() -> None:
+    rsv2 = {"uid": 2, "name": "rsv2"}
+    assert sf.effective_seepage_mode(_hull("convex_hull"), rsv2) == "convex_hull"
+    assert sf.effective_seepage_mode(_hull("exact_mip", ["rsv2"]), rsv2) == (
+        "exact_mip"
+    )
+    assert sf.effective_seepage_mode(_hull("exact_mip", [2]), rsv2) == "exact_mip"
+    assert sf.effective_seepage_mode(_hull("exact_mip", ["all"]), rsv2) == ("exact_mip")
+    assert sf.effective_seepage_mode(_hull("exact_mip", ["x"]), rsv2) == (
+        "convex_hull"  # not listed: the default
+    )
+    segs = _PLANNING["system"]["reservoir_seepage_array"][1]["segments"]
+    # PLP curve at 200 is segment 1: 0.02·200 − 4 = 0; the envelope 2.
+    assert sf.curve_at(segs, 200.0) == pytest.approx(0.0)
+    assert sf.envelope_at(segs, 200.0) == pytest.approx(2.0)
+    assert sf.curve_at(segs, 100.0, qmin=0.5) == pytest.approx(0.5)
+
+
+def test_convex_hull_fictitious_seepage_per_block(tmp_path: Path) -> None:
+    # convex_hull models the PLP curve: at efin 200 it is 0, so a flow of
+    # 2.0 m³/s over 720 h is 2.0 m³/s and 5.184 hm³ of fictitious seepage.
+    res = _with_flows(_results(tmp_path), [(1, 1, 1, 6, 2.0), (1, 2, 1, 6, 0.0)])
+    hits, skipped = sf.detect_seepage_slack(res, _hull("convex_hull"))
+    assert skipped is None
+    assert [(h.stage, h.block, h.mode) for h in hits] == [(1, 1, "convex_hull")]
+    assert hits[0].excess == pytest.approx(2.0)
+    assert hits[0].excess_hm3 == pytest.approx(2.0 * 720 * 3600 / 1e6)
+    text = sf.format_slack_hits(hits)
+    assert "st1/b1" in text and "5.184 hm³" in text
+    # max_of_lines scoped to rsv2: its envelope is 2.0, no hit.
+    hits, _ = sf.detect_seepage_slack(res, _hull("max_of_lines", ["rsv2"]))
+    assert not hits
+    # max_of_lines scoped away from rsv2: rsv2 keeps the default convex_hull.
+    hits, _ = sf.detect_seepage_slack(res, _hull("max_of_lines", ["rsv"]))
+    assert [h.mode for h in hits] == ["convex_hull"]
+
+
+def test_segment_at_start_scope_skips(tmp_path: Path) -> None:
+    res = _with_flows(_results(tmp_path), [(1, 1, 1, 6, 9.0)])
+    _, skipped = sf.detect_seepage_slack(res, _hull("segment_at_start"))
+    assert "not max_of_lines" in (skipped or "")
+
+
+def test_default_mode_is_convex_hull(tmp_path: Path) -> None:
+    # Unset seepage_mode = convex_hull: the PLP curve at efin 200 is 0, so
+    # the 2.0 m³/s flow that the max_of_lines envelope accepts is flagged.
+    res = _with_flows(_results(tmp_path), [(1, 1, 1, 6, 2.0)])
+    hits, _ = sf.detect_seepage_slack(res, _DEFAULT)
+    assert [(h.stage, h.mode) for h in hits] == [(1, "convex_hull")]
+    assert not sf.detect_seepage_slack(res, _MAX)[0]

@@ -42,6 +42,19 @@ def is_interactive() -> bool:
     return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
 
 
+def is_foreground(stream: Any = None) -> bool:
+    """True unless *stream* (default stdin) is a terminal whose foreground
+    process group is not ours (run_gtopt was put in the background).
+
+    Without a terminal there is no job control to respect: True.
+    """
+    stream = sys.stdin if stream is None else stream
+    try:
+        return os.tcgetpgrp(stream.fileno()) == os.getpgrp()
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
 def make_console(**kwargs: Any) -> Any:
     """The Rich Console used by the dashboard and the banners.
 

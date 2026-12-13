@@ -257,3 +257,43 @@ def test_available_checks():
     assert "post" in checks
     assert "json_syntax" in checks["pre"]
     assert "check_lp" in checks["post"]
+
+
+def test_input_files_checks_every_contract_array(tmp_path: Path):
+    """File references of newer elements (LNG, gas, carriers) are checked too."""
+    case = tmp_path / "case"
+    case.mkdir()
+    input_dir = case / "input"
+    input_dir.mkdir()
+    (input_dir / "LngTerminal").mkdir()
+    (input_dir / "LngTerminal" / "delivery.parquet").write_bytes(b"")
+
+    plan = {
+        "options": {"input_directory": "input", "input_format": "parquet"},
+        "system": {
+            "lng_terminal_array": [{"uid": 1, "name": "t1", "delivery": "delivery"}],
+            "gas_demand_array": [{"uid": 1, "name": "d1", "load": "load"}],
+            "hydrogen_demand_array": [{"uid": 1, "name": "h1", "lmax": "lmax"}],
+        },
+    }
+    json_path = case / "case.json"
+    _write_json(json_path, plan)
+    result = check_input_files(json_path)
+    missing = " ".join(result.warnings)
+    assert "LngTerminal/delivery" not in missing
+    assert "GasDemand/load" in missing
+    assert "HydrogenDemand/lmax" in missing
+
+
+def test_input_files_class_map_is_the_contract():
+    """Every System array of the contract maps to its ClassName directory."""
+    from gtopt_shared.json_contracts import (  # pylint: disable=import-outside-toplevel
+        array_types,
+    )
+
+    arrays = array_types("System")
+    assert arrays["lng_terminal_array"] == "LngTerminal"
+    assert arrays["reservoir_seepage_array"] == "ReservoirSeepage"
+    assert {"gas_pipe_array", "inertia_zone_array", "allowance_pool_array"} <= set(
+        arrays
+    )

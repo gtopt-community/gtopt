@@ -43,7 +43,13 @@ def _year_frame(n_hours: int = _H, dates: bool = False) -> pd.DataFrame:
     )
 
 
-def _net(storage: bool = True) -> pp.pandapowerNet:
+#: storage energy of the small (10 h, daily-cycle) and the large (50 h,
+#: state-carrying under ``--battery-state auto``) test battery [MWh]
+SMALL_MWH = 400.0
+LARGE_MWH = 2000.0
+
+
+def _net(storage: bool = True, max_e_mwh: float = SMALL_MWH) -> pp.pandapowerNet:
     net = pn.case9()
     pp.create_sgen(net, 4, p_mw=0.0, max_p_mw=100.0, name="wind1")
     pp.create_sgen(net, 6, p_mw=0.0, max_p_mw=80.0, name="pv1")
@@ -52,7 +58,7 @@ def _net(storage: bool = True) -> pp.pandapowerNet:
             net,
             8,
             p_mw=0.0,
-            max_e_mwh=400.0,
+            max_e_mwh=max_e_mwh,
             max_p_mw=50.0,
             min_p_mw=-40.0,
             soc_percent=25.0,
@@ -71,6 +77,14 @@ def fixture_year_case(tmp_path_factory) -> tuple[Path, Path, Path]:
     prof = base / "year.csv"
     _year_frame().to_csv(prof, index=False)
     return with_storage, no_storage, prof
+
+
+@pytest.fixture(name="big_case", scope="module")
+def fixture_big_case(tmp_path_factory) -> Path:
+    """case9 + a 2000 MWh / 40 MW (50 h) battery: carries state (auto)."""
+    path = tmp_path_factory.mktemp("big") / "case9big.json"
+    pp.to_json(_net(storage=True, max_e_mwh=LARGE_MWH), str(path))
+    return path
 
 
 def _run(argv: list[str]) -> int:
@@ -341,22 +355,33 @@ class TestStorageAndMethod:
         net.storage.loc[0, "in_service"] = False
         assert not _build_batteries(net)
 
-    def test_sddp_iterations_follow_state(self, tmp_path: Path, year_case) -> None:
+    def test_sddp_iterations_follow_state(
+        self, tmp_path: Path, year_case, big_case
+    ) -> None:
         with_storage, no_storage, prof = year_case
         args = [*MONTHLY, "--block-method", "ldc", "--method", "sddp"]
-        data, _ = _convert(tmp_path / "a", with_storage, prof, *args)
-        assert len(data["system"]["battery_array"]) == 1
+        # large (50 h) battery: carries state -> normal SDDP
+        data, _ = _convert(tmp_path / "a", big_case, prof, *args)
+        (bat,) = data["system"]["battery_array"]
+        assert bat["use_state_variable"] is True
+        assert bat["daily_cycle"] is False
         assert data["options"]["sddp_options"] == {
             "max_iterations": 100,
             "convergence_tol": 0.01,
         }
+        # small (10 h) battery: daily cycle, no state -> forward pass only
+        data, _ = _convert(tmp_path / "s", with_storage, prof, *args)
+        (bat,) = data["system"]["battery_array"]
+        assert bat["daily_cycle"] is True
+        assert "use_state_variable" not in bat
+        assert data["options"]["sddp_options"]["max_iterations"] == 0
         data, _ = _convert(tmp_path / "b", no_storage, prof, *args)
         assert "battery_array" not in data["system"]
         assert data["options"]["sddp_options"]["max_iterations"] == 0
-        data, _ = _convert(tmp_path / "c", with_storage, prof, *args, "--no-storage")
+        data, _ = _convert(tmp_path / "c", big_case, prof, *args, "--no-storage")
         assert data["options"]["sddp_options"]["max_iterations"] == 0
         data, _ = _convert(
-            tmp_path / "d", with_storage, prof, *args, "--sddp-max-iterations", "7"
+            tmp_path / "d", big_case, prof, *args, "--sddp-max-iterations", "7"
         )
         assert data["options"]["sddp_options"]["max_iterations"] == 7
 
@@ -415,39 +440,84 @@ def _solve(binary: str, json_path: Path, *extra: str) -> Path:
     return out_dir
 
 
+def _sddp_status(out_dir: Path) -> dict:
+    return json.loads((out_dir / "solver_status.json").read_text())
+
+
+def _total_cost(out_dir: Path) -> float:
+    sol = pd.read_csv(out_dir / "solution.csv")
+    assert (sol["status"] == 0).all()
+    return float(sol["obj_value"].sum())
+
+
 @pytest.mark.integration
-def test_e2e_monthly_methods(tmp_path: Path, year_case) -> None:
+def test_e2e_monthly_methods(tmp_path: Path, year_case, big_case) -> None:
     binary = _gtopt()
     if binary is None:
         pytest.skip("gtopt binary not found (set GTOPT_BIN)")
     with_storage, no_storage, prof = year_case
     base = [*MONTHLY, "--block-method", "ldc"]
 
-    # LP build of the monthly SDDP case
-    sddp_json = tmp_path / "s" / "case.json"
-    _convert(tmp_path / "s", with_storage, prof, *base, "--method", "sddp")
+    # -- large battery (50 h >= 24 h): carries its state between months --
+    sddp_json = tmp_path / "big_s" / "case.json"
+    data, _ = _convert(sddp_json.parent, big_case, prof, *base, "--method", "sddp")
+    assert data["system"]["battery_array"][0]["use_state_variable"] is True
     _solve(binary, sddp_json, "--lp-only")
-
-    # with a battery: SDDP iterates (cuts, ≥ 2 iterations) and converges to
-    # the monolithic (serial phases) cost
-    sddp_out = _solve(binary, sddp_json)
-    status = json.loads((sddp_out / "solver_status.json").read_text())
+    # SDDP trains: state variables, cuts, more than one iteration
+    status = _sddp_status(_solve(binary, sddp_json))
     assert status["converged"]
     assert len(status["history"]) >= 2
     assert status["history"][0]["cuts_added"] > 0
-    mono_json = tmp_path / "m" / "case.json"
-    _convert(tmp_path / "m", with_storage, prof, *base, "--method", "monolithic")
-    mono = pd.read_csv(_solve(binary, mono_json) / "solution.csv")
-    assert (mono["status"] == 0).all()
-    assert status["upper_bound"] == pytest.approx(mono["obj_value"].sum(), rel=1e-6)
+    # ... and reaches the one-phase (perfect foresight) optimum, which the
+    # myopic serial-phase monolithic run cannot beat
+    one_json = tmp_path / "big_m1" / "case.json"
+    _convert(
+        one_json.parent,
+        big_case,
+        prof,
+        *base,
+        "--method",
+        "monolithic",
+        "--single-phase",
+    )
+    optimum = _total_cost(_solve(binary, one_json))
+    assert status["upper_bound"] == pytest.approx(optimum, rel=1e-3)
+    serial_json = tmp_path / "big_m" / "case.json"
+    _convert(serial_json.parent, big_case, prof, *base, "--method", "monolithic")
+    assert _total_cost(_solve(binary, serial_json)) >= optimum * (1.0 - 1e-9)
 
-    # no storage: monolithic and SDDP with max_iterations = 0 agree
+    # -- small battery (10 h): daily cycle, nothing carried between months --
+    totals = {}
+    for method in ("monolithic", "sddp"):
+        js = tmp_path / f"small_{method}" / "case.json"
+        data, _ = _convert(js.parent, with_storage, prof, *base, "--method", method)
+        assert data["system"]["battery_array"][0]["daily_cycle"] is True
+        totals[method] = _total_cost(_solve(binary, js))
+    # stateless: max_iterations = 0, the forward pass is the monolithic cost
+    assert totals["sddp"] == pytest.approx(totals["monolithic"], rel=1e-9)
+    # forced iterations on the stateless case converge to the same cost
+    it_json = tmp_path / "small_it" / "case.json"
+    _convert(
+        it_json.parent,
+        with_storage,
+        prof,
+        *base,
+        "--method",
+        "sddp",
+        "--sddp-max-iterations",
+        "100",
+    )
+    status = _sddp_status(_solve(binary, it_json))
+    assert status["converged"]
+    assert len(status["history"]) >= 1
+    assert status["upper_bound"] == pytest.approx(totals["monolithic"], rel=1e-6)
+
+    # -- no storage: monolithic and SDDP with max_iterations = 0 agree --
     totals = {}
     for method in ("monolithic", "sddp"):
         js = tmp_path / f"n_{method}" / "case.json"
         _convert(js.parent, no_storage, prof, *base, "--method", method)
         sol = pd.read_csv(_solve(binary, js) / "solution.csv")
         assert len(sol) == 12
-        assert (sol["status"] == 0).all()
-        totals[method] = sol["obj_value"].sum()
+        totals[method] = _total_cost(js.parent / f"out_{js.stem}")
     assert totals["sddp"] == pytest.approx(totals["monolithic"], rel=1e-9)

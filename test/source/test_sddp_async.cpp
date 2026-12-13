@@ -11,6 +11,8 @@
  *  3. Spread limiting (max_async_spread=1 bounds the gap)
  *  4. Convergence correctness (async vs sync produce similar results)
  *  5. Cut sharing forces sync path (cut_sharing != none bypasses async)
+ *  6. A scene's training ignores another scene's simulation pass: every
+ *     scene's last training forward records its training states
  */
 
 #include <doctest/doctest.h>
@@ -20,6 +22,7 @@
 #include <gtopt/sddp_scene_tracker.hpp>
 
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 // NOLINTBEGIN(bugprone-argument-comment)
@@ -421,8 +424,7 @@ TEST_CASE("SDDPMethod async - per-scene output writing")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
 
   // Create a temp output directory
-  const auto tmp_dir =
-      std::filesystem::temp_directory_path() / "gtopt_async_test_output";
+  const auto tmp_dir = gtopt::test::unique_test_path("gtopt_async_test_output");
   std::filesystem::remove_all(tmp_dir);
   std::filesystem::create_directories(tmp_dir);
 
@@ -513,6 +515,71 @@ TEST_CASE("SDDPMethod async - single scene falls back to sync")  // NOLINT
 
   // Single scene → sync path → scene_iterations not populated
   CHECK(results->back().scene_iterations.empty());
+}
+
+TEST_CASE(  // NOLINT
+    "SDDPMethod async - training overlapping another scene's simulation")
+{
+  // `solve_async` starts a scene's simulation pass as soon as that scene
+  // ends its training, while the other scenes may still train.  The
+  // simulation flag used to be global, so a training forward pass that
+  // overlapped another scene's simulation ran as a simulation: no
+  // training states, no forward basis for the next backward solve.  The
+  // warm starts then depended on the scene timing, and on a degenerate
+  // phase the simulation landed on another optimal vertex from run to
+  // run (HiGHS: cell objective 3017.16 vs 1532.16 at phase 9, scene UB
+  // 9110.00 vs 9687.16), which made "solution cache storage - SDDP
+  // identical across storages" fail.  Whatever the timing, every scene's
+  // last training forward pass must record its training states.
+  for (int run = 0; run < 3; ++run) {
+    CAPTURE(run);
+    auto planning =
+        make_4aperture_10phase_two_reservoir_planning(/*soft_efin=*/true);
+    planning.options.method = MethodType::sddp;
+    const auto out = gtopt::test::unique_test_dir("sddp_async_sim_overlap");
+    planning.options.output_directory = out.string();
+    PlanningLP planning_lp(std::move(planning));
+
+    SDDPOptions opts;
+    opts.max_iterations = 4;
+    opts.min_iterations = 4;
+    opts.convergence_tol = 0.0;
+    opts.enable_api = false;
+    opts.cut_sharing = CutSharingMode::none;
+    opts.max_async_spread = 2;
+    opts.basis_cross_mode = BasisCrossMode::full_cross;
+    opts.apertures = std::vector<Uid> {};  // pure Benders
+
+    SDDPMethod sddp(planning_lp, opts);
+    auto results = sddp.solve();
+    REQUIRE(results.has_value());
+    REQUIRE_FALSE(results->empty());
+    // Async ran: the per-scene iterations are reported.
+    CHECK_FALSE(results->back().scene_iterations.empty());
+    const auto last = results->back().iteration_index;
+
+    const auto& all_states = sddp.all_scene_phase_states();
+    REQUIRE(all_states.size() == 2);
+    int scene = 0;
+    for (const auto& scene_states : all_states) {
+      CAPTURE(scene);
+      ++scene;
+      std::size_t linked = 0;
+      for (const auto& st : scene_states) {
+        if (st.outgoing_links.empty()) {
+          continue;
+        }
+        ++linked;
+        CHECK(st.training_state_iteration.value_or(IterationIndex {-1})
+              == last);
+        CHECK(st.training_state_values.size() == st.outgoing_links.size());
+      }
+      CHECK(linked > 0);
+    }
+    // After the solve no scene is left simulating.
+    CHECK_FALSE(sddp.scene_in_simulation(first_scene_index()));
+    std::filesystem::remove_all(out);
+  }
 }
 
 // NOLINTEND(bugprone-argument-comment)

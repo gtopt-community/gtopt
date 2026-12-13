@@ -21,12 +21,14 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <numeric>
 #include <optional>
 #include <ranges>
 #include <set>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -38,19 +40,24 @@
 
 #include <arrow/api.h>
 #include <gtopt/ac_check.hpp>
+#include <gtopt/ac_network.hpp>
 #include <gtopt/ac_opf_system.hpp>
 #include <gtopt/ac_power_flow.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/capacitor_lp.hpp>
+#include <gtopt/commitment_lp.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/demand_lp.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/generator_profile_lp.hpp>
 #include <gtopt/lindistflow.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/output_write_status.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
@@ -58,7 +65,6 @@
 #include <gtopt/solver_monitor.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/work_pool.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -293,6 +299,7 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
         "ac_check_slack must be single, headroom or pmax (got '{}')", slack));
   }
   c.q_limits = mo.ac_check_q_limits.value_or(c.q_limits);
+  c.emit_operating_points = mo.ac_check_emit_operating_points.value_or(false);
   c.shunt_control = mo.ac_check_shunt_control.value_or(c.shunt_control);
   if (const auto d = lower(mo.ac_check_shunt_dispatch.value_or("auto"));
       d == "auto")
@@ -350,15 +357,39 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_check_vmin_floor must be in [0, 1) (got {})", c.vmin_floor));
   }
-  if (const auto cs = lower(mo.ac_check_cold_start.value_or("dc")); cs == "dc")
+  if (const auto lm = lower(mo.ac_check_lindistflow.value_or("skip"));
+      lm == "skip")
+  {
+    c.lindistflow = AcCheckLindistflow::skip;
+  } else if (lm == "system") {
+    c.lindistflow = AcCheckLindistflow::system;
+  } else {
+    throw std::invalid_argument(std::format(
+        "ac_check_lindistflow must be skip or system (got '{}')", lm));
+  }
+  // the LinDistFlow start is the default of the whole-system check only
+  // (it needs the LP's w columns); the DC model keeps `dc`
+  const auto* const cs_default =
+      c.lindistflow == AcCheckLindistflow::system ? "ldf" : "dc";
+  if (const auto cs = lower(mo.ac_check_cold_start.value_or(cs_default));
+      cs == "dc")
   {
     c.cold_start = AcColdStart::dc;
   } else if (cs == "flat") {
     c.cold_start = AcColdStart::flat;
+  } else if (cs == "ldf") {
+    c.cold_start = AcColdStart::ldf;
   } else {
-    throw std::invalid_argument(
-        std::format("ac_check_cold_start must be dc or flat (got '{}')", cs));
+    throw std::invalid_argument(std::format(
+        "ac_check_cold_start must be dc, flat or ldf (got '{}')", cs));
   }
+  if (mo.ac_check_slack_buses) {
+    c.slack_buses = split_list(*mo.ac_check_slack_buses);
+  }
+  c.voltage_control = mo.ac_check_voltage_control.value_or(c.voltage_control);
+  c.pv_dispatched = mo.ac_check_pv_dispatched.value_or(c.pv_dispatched);
+  c.q_limits_retry = mo.ac_check_q_limits_retry.value_or(
+      c.lindistflow == AcCheckLindistflow::system);
   if (const auto va = lower(mo.ac_check_validator.value_or("power_flow"));
       va == "power_flow")
   {
@@ -401,6 +432,15 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
   } else {
     throw std::invalid_argument(std::format(
         "ac_check_lu_pivot_mode must be relative or absolute (got '{}')", pm));
+  }
+  const auto tm = mo.ac_check_tie_mode.value_or("merge");
+  if (const auto mode = acpf::parse_zero_impedance_mode(tm);
+      mode && *mode != acpf::ZeroImpedanceMode::open)
+  {
+    c.tie_mode = *mode;
+  } else {
+    throw std::invalid_argument(
+        std::format("ac_check_tie_mode must be merge or floor (got '{}')", tm));
   }
   c.lu_growth_limit = mo.ac_check_lu_growth_limit.value_or(c.lu_growth_limit);
   if (!std::isfinite(c.lu_growth_limit)
@@ -491,6 +531,10 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
         "ac_check_block_selectors 'uids' needs ac_check_block_uids");
   }
   c.base_mva = mo.ac_check_base_mva.value_or(c.base_mva);
+  c.f_base = mo.f_base.value_or(c.f_base);
+  if (c.f_base < 0.0) {
+    throw std::invalid_argument("f_base must be >= 0 (0 = not fixed)");
+  }
   c.iterations = mo.ac_check_iterations.value_or(c.iterations);
   c.derate_tolerance =
       mo.ac_check_derate_tolerance.value_or(c.derate_tolerance);
@@ -512,6 +556,20 @@ namespace
 {
 
 constexpr double nan_v = std::numeric_limits<double>::quiet_NaN();
+
+/// A unit's operating-point value: the solved one, else the scheduled
+/// one when committed, else `off`.
+[[nodiscard]] constexpr double op_unit_value(bool solved,
+                                             int status,
+                                             double solved_value,
+                                             double scheduled,
+                                             double off) noexcept
+{
+  if (solved) {
+    return solved_value;
+  }
+  return status != 0 ? scheduled : off;
+}
 constexpr double inf_v = std::numeric_limits<double>::infinity();
 
 /// Index of a bus referenced by uid or name (−1: unknown).
@@ -539,13 +597,18 @@ struct BranchSpec
   double shift {0.0};  ///< [rad]
   double b {0.0};  ///< total charging [p.u. on 1 MVA]
   double vkv {1.0};  ///< current base [kV]
+  /// the planning's end buses (`from` / `to` are their merged buses
+  /// under `ac_check_tie_mode = merge`)
+  int orig_from {0};
+  int orig_to {0};
 };
 
 /// One unit of a stage.
 struct UnitSpec
 {
   std::size_t gen {};
-  int bus {-1};
+  int bus {-1};  ///< its AC bus (the merged bus under tie merge)
+  int orig_bus {-1};  ///< its planning bus
   double vset {nan_v};  ///< PV set-point (NaN: PQ)
   double qmin {nan_v};
   double qmax {nan_v};
@@ -587,6 +650,20 @@ struct StageTemplate
   std::vector<BranchSpec> branches;
   std::vector<UnitSpec> units;
   std::vector<CapSpec> caps;
+  std::vector<double> b_shunt;  ///< bus shunts [p.u. on 1 MVA]
+  /// `ac_check_tie_mode = merge`: planning bus → its AC bus (empty: no
+  /// merge), and the merged LP ties (planning ends in orig_from / to)
+  std::vector<int> bus_map;
+  std::vector<acpf::LineBranch> ties;
+  /// tie merge: per AC bus, the planning bus with a `reference_theta`
+  /// merged into it (−1: none)
+  std::vector<int> ref_bus;
+  /// the AC bus of planning bus @p i
+  [[nodiscard]] int ac_bus(int i) const noexcept
+  {
+    return (i < 0 || bus_map.empty()) ? i
+                                      : bus_map[static_cast<std::size_t>(i)];
+  }
 };
 
 /// What one block contributes on top of the stage template.
@@ -599,6 +676,9 @@ struct BlockData
   std::vector<char> branch_on;
   std::vector<double> loss_dc;  ///< LP loss per branch [MW]
   std::vector<double> flow_dc;  ///< LP flow a → b per branch [MW]
+  /// Phase shift per branch [rad]: the template's fixed angle, or the
+  /// solved angle α of a controllable PST in this block.
+  std::vector<double> shift;
   std::vector<double> rating;  ///< MVA rating per branch (0: none)
   std::vector<char> rating_fallback;  ///< rating from the active limit
   std::vector<char> unit_on;
@@ -616,6 +696,27 @@ struct BlockData
   /// calibrating, 0: nothing built — not PV)
   std::vector<double> unit_qscale;
   std::vector<double> unit_built;  ///< built capacity (NaN: fixed unit)
+  /// served demand per active `DemandLP` (`ac_check_emit_operating_
+  /// points`): element index, P [MW], Q [MVAr]
+  std::vector<std::size_t> dem_idx;
+  std::vector<double> dem_p;
+  std::vector<double> dem_q;
+  /// tie merge: scheduled net injection per planning bus [MW] (before
+  /// the merge sums it into the AC bus), and the LP flow a → b of each
+  /// merged tie (`StageTemplate::ties`)
+  std::vector<double> p_sched;
+  std::vector<double> tie_flow_dc;
+  std::vector<char> tie_on;
+  /// merged LP ties: rating [MW] of the loop split
+  /// (`tie_cycle_mode = split`, acpf::merged_tie_flows); empty under
+  /// `keep` (a loop tie then carries 0).
+  std::vector<double> tie_w;
+  /// `ac_check_lindistflow = system`: the solved tap of each branch
+  /// with an optimised tap (NaN: the template's), and the LP's
+  /// LinDistFlow magnitude √w per AC bus (NaN: a DC-zone bus; empty: no
+  /// LinDistFlow bus), the `ldf` cold start
+  std::vector<double> tap;
+  std::vector<double> vm_ldf;
 };
 
 struct UnitShare
@@ -729,6 +830,16 @@ struct BlockSolution
   /// calibration: reactive injection [MVAr] of each virtual SVC (NaN:
   /// not applied — a PV / slack bus, or the island did not converge)
   std::vector<double> svc_q;
+  // the operating point (`ac_check_emit_operating_points`; NaN / −1
+  // where the power flow did not reach)
+  std::vector<double> unit_p;  ///< per template unit, AC P [MW]
+  std::vector<double> unit_q;  ///< per template unit, Q [MVAr]
+  std::vector<double> bus_b;  ///< per bus, total shunt [MVAr at 1 p.u.]
+  std::vector<char> bus_slack;  ///< per bus, 1 = the island's slack
+  std::vector<int> cap_steps;  ///< per template bank, switched steps
+  /// tie merge: AC flow a → b of each merged tie [MW], from the bus
+  /// balance of its planning buses (NaN: its group did not converge)
+  std::vector<double> tie_p;
 };
 
 /// A virtual SVC of the calibration: bus index, held |V| [p.u.].
@@ -844,12 +955,14 @@ struct LuTally
   }
 };
 
-/// Per-task solver workspace: one `acpf::Solver` per island (keyed by
-/// its first bus), so the blocks of a task reuse the spanning tree and
-/// bus ordering of the same topology (rebuilt when it changes).
+/// Per-task solver workspace: one `acpf::Workspace` per island (keyed
+/// by its first bus), so the blocks of a task reuse the spanning tree,
+/// the admittance structure, the Newton order and LU analysis of the
+/// same topology (rebuilt when it changes) and, after the first block,
+/// solve without heap allocations.
 struct AcWorkspace
 {
-  std::map<int, acpf::Solver> solvers;
+  std::map<int, acpf::Workspace> solvers;
   /// the Newton LU cache per island (same keys)
   std::map<int, acpf::NewtonWorkspace> newton;
   sparse_lu::Backend backend {sparse_lu::Backend::builtin};
@@ -865,13 +978,11 @@ struct AcWorkspace
     return it->second;
   }
 
-  [[nodiscard]] const acpf::Solver& solver(int key, const acpf::Network& net)
+  /// The power-flow workspace of island @p key; its Newton linear
+  /// algebra is `newton_ws(key)` (passed through `Options::workspace`).
+  [[nodiscard]] acpf::Workspace& solver(int key)
   {
-    auto it = solvers.find(key);
-    if (it == solvers.end()) {
-      it = solvers.emplace(key, acpf::Solver {net}).first;
-    }
-    return it->second;
+    return solvers.try_emplace(key, backend).first->second;
   }
 };
 
@@ -1052,12 +1163,96 @@ template<typename T>
   return true;
 }
 
+/// The AC operating points of the checked blocks
+/// (`ac_check_emit_operating_points`), one row list per element class,
+/// keyed by (scenario, stage, block, planning uid): the hand-off to
+/// gtopt-stability (integration review §4.5).
+struct OperatingPoints
+{
+  struct Key3
+  {
+    int scenario {0};
+    int stage {0};
+    int block {0};
+  };
+  struct Bus
+  {
+    Key3 k;
+    Uid uid {};
+    double vm {nan_v};  ///< [p.u.]
+    double va {nan_v};  ///< [rad]
+    bool slack {false};
+    double b_mvar {nan_v};  ///< total shunt incl. switched banks
+  };
+  struct Gen
+  {
+    Key3 k;
+    Uid uid {};
+    int status {0};  ///< 1 in service and committed
+    double p {nan_v};  ///< [MW] incl. its share of the AC slack
+    double q {nan_v};  ///< [MVAr]
+    double vset {nan_v};  ///< [p.u.] (NaN: PQ unit)
+  };
+  struct Dem
+  {
+    Key3 k;
+    Uid uid {};
+    double p {0.0};  ///< served [MW]
+    double q {0.0};  ///< [MVAr]
+  };
+  struct Line
+  {
+    Key3 k;
+    Uid uid {};
+    bool in_service {false};
+    double tap {1.0};
+    double shift_deg {0.0};
+    double p_lp {nan_v};  ///< the LP (DC) flow a → b [MW]
+    double p_ac {nan_v};  ///< the AC flow at the a end [MW]
+    double q_ac {nan_v};  ///< [MVAr]
+  };
+  struct Cap
+  {
+    Key3 k;
+    Uid uid {};
+    int steps {0};
+    double q_mvar {0.0};  ///< switched size at 1 p.u.
+  };
+  /// a DC link (no AC branch): the LP's injections at its two ends
+  /// [MW], loss included (p_a + p_b = −loss)
+  struct DcLink
+  {
+    Key3 k;
+    Uid uid {};
+    Uid bus_a {};
+    Uid bus_b {};
+    double p_a {0.0};
+    double p_b {0.0};
+  };
+  struct Meta
+  {
+    Key3 k;
+    bool converged {false};
+    double f_base {nan_v};  ///< [Hz] (`model_options.f_base`; NaN: unset)
+    std::string network;  ///< "sha256:<hex>" of the stage
+  };
+  std::vector<Bus> bus;
+  std::vector<Gen> generator;
+  std::vector<Dem> demand;
+  std::vector<Line> line;
+  std::vector<Cap> capacitor;
+  std::vector<DcLink> dclink;
+  std::vector<Meta> meta;
+};
+
 class AcChecker
 {
 public:
   AcChecker(SystemLP& system, const AcCheckConfig& cfg)
       : m_system_(system)
       , m_cfg_(cfg)
+      , m_system_ldf_(cfg.lindistflow == AcCheckLindistflow::system
+                      && system.options().use_lindistflow())
       // the Newton unknowns are about 2 per bus
       , m_backend_(
             cfg.linear_auto
@@ -1072,11 +1267,41 @@ public:
       m_by_name_[bus.bus().name] = static_cast<int>(m_buses_.size());
       m_buses_.push_back(&bus);
     }
+    // `ac_check_slack_buses`: the rank of each listed bus (a name, else
+    // a uid); the slack of an island is its listed bus of lowest rank
+    m_slack_rank_.assign(m_buses_.size(), -1);
+    for (int rank = 0; const auto& item : cfg.slack_buses) {
+      int bi = -1;
+      if (const auto it = m_by_name_.find(item); it != m_by_name_.end()) {
+        bi = it->second;
+      } else {
+        Uid uid {};
+        const auto* const end = item.data() + item.size();
+        if (const auto [ptr, ec] = std::from_chars(item.data(), end, uid);
+            ec == std::errc {} && ptr == end)
+        {
+          if (const auto u = m_by_uid_.find(uid); u != m_by_uid_.end()) {
+            bi = u->second;
+          }
+        }
+      }
+      if (bi < 0) {
+        SPDLOG_WARN("AC check: ac_check_slack_buses: no bus '{}' (ignored)",
+                    item);
+        continue;
+      }
+      if (m_slack_rank_[static_cast<std::size_t>(bi)] < 0) {
+        m_slack_rank_[static_cast<std::size_t>(bi)] = rank++;
+      }
+    }
   }
 
   CheckResult check(const DerateState* st, bool store)
   {
     const auto t_sol = std::chrono::steady_clock::now();
+    if (store && m_cfg_.emit_operating_points) {
+      m_ops_ = {};  // the last storing check is the final point
+    }
     const auto& li = m_system_.linear_interface();
     const auto view = li.get_col_sol();
     std::vector<double> sol(view.size());
@@ -1157,6 +1382,11 @@ public:
   }
 
   /// Rows of `ac_check_selected_blocks_*.csv` (empty under `all`).
+  [[nodiscard]] const OperatingPoints& operating_points() const noexcept
+  {
+    return m_ops_;
+  }
+
   [[nodiscard]] const std::vector<SelectionRow>& selection() const noexcept
   {
     return m_selection_rows_;
@@ -1678,7 +1908,7 @@ public:
         ax0 += c < sol.size() ? a * sol[c] : 0.0;
       };
       for (const auto& g : gens) {
-        const auto it = at_bus.find(bus_of(g.generator().bus));
+        const auto it = at_bus.find(ac_bus_of(g.generator().bus, sg->uid()));
         if (it == at_bus.end() || !g.is_active(*sg)) {
           continue;
         }
@@ -1694,7 +1924,7 @@ public:
         }
       }
       for (const auto& d : dems) {
-        const auto it = at_bus.find(bus_of(d.demand().bus));
+        const auto it = at_bus.find(ac_bus_of(d.demand().bus, sg->uid()));
         if (it == at_bus.end() || !d.is_active(*sg)) {
           continue;
         }
@@ -1722,7 +1952,7 @@ public:
         }
       }
       for (const auto& c : caps) {
-        const int cb = bus_of(c.capacitor().bus);
+        const int cb = ac_bus_of(c.capacitor().bus, sg->uid());
         const auto it = at_bus.find(cb);
         const auto ccol = c.capacity_col_at(*sg);
         if (it == at_bus.end() || !ccol || !c.is_active(*sg)) {
@@ -1837,7 +2067,12 @@ public:
         li.set_row_bounds(
             std::get<0>(old->second), -li.infinity(), li.infinity());
       }
-      st.vrow[key] = {li.add_row(row), row.lowb, row.uppb};
+      std::ignore = li.add_row(row);
+      // Replay record: the slack columns above are auto-recorded, the row
+      // must be too, or a reconstruct has the columns without the row.
+      // Its final index: the record moves it ahead of any cut rows.
+      const auto vrow = li.record_dynamic_row(row);
+      st.vrow[key] = {vrow, row.lowb, row.uppb};
       ++added;
     }
     return added;
@@ -1880,6 +2115,7 @@ public:
         row.lowb = 0.0;
         row.uppb = SparseRow::DblMax;
         std::ignore = li.add_row(row);
+        li.record_dynamic_row(row);  // replayed with its columns
       }
       prev = col;
     }
@@ -2363,7 +2599,7 @@ private:
   {
     for (std::size_t i = 0; i < m_buses_.size(); ++i) {
       if (m_buses_[i]->bus().reference_theta.has_value()) {
-        return static_cast<int>(i);
+        return tpl.ac_bus(static_cast<int>(i));
       }
     }
     for (const auto& u : tpl.units) {
@@ -2379,7 +2615,7 @@ private:
                                    int bus)
   {
     for (std::size_t u = 0; u < tpl.units.size(); ++u) {
-      if (tpl.units[u].bus == bus && bd.unit_on[u] != 0
+      if (tpl.units[u].bus == tpl.ac_bus(bus) && bd.unit_on[u] != 0
           && !std::isnan(tpl.units[u].vset) && bd.unit_qscale[u] > 0.0)
       {
         return true;
@@ -2442,10 +2678,11 @@ private:
       return 0;
     }
     int n_set = 0;
-    for (const auto& [rp, bus] : cz.provs) {
-      if (bus < 0) {
+    for (const auto& [rp, pbus] : cz.provs) {
+      if (pbus < 0) {
         continue;
       }
+      const int bus = tpl.ac_bus(pbus);  // a merged bus: its AC bus
       // the reference bus holds its |V|: its Q does not reach the pilot
       const double w = bus == ref
           ? 0.0
@@ -2548,8 +2785,9 @@ private:
       }
       int worst = -1;
       double worst_v = raise ? inf_v : -inf_v;
-      const auto consider = [&](int i)
+      const auto consider = [&](int pi)
       {
+        const int i = tpl.ac_bus(pi);  // a merged bus: its AC bus
         if (i == ref || std::isnan(vm(i)) || pv_bus(tpl, bd, i)) {
           return;
         }
@@ -2640,7 +2878,11 @@ private:
         std::vector<Svc> all;
         std::vector<std::size_t> owner;
         for (std::size_t k = 0; k < flags.size(); ++k) {
-          for (const int i : flags[k].cz->buses) {
+          for (const int pi : flags[k].cz->buses) {
+            const int i = tpl.ac_bus(pi);  // a merged bus: its AC bus
+            if (std::ranges::contains(all, i, &Svc::first)) {
+              continue;
+            }
             const double lim = limit(i);
             if (i == ref || pv_bus(tpl, bd, i) || std::isnan(lim)
                 || (std::isfinite(vm(i))
@@ -2884,6 +3126,22 @@ private:
   }
 
 public:
+  /// Log the slack bus of an island and why it was chosen, once per
+  /// (bus, reason) (thread safe: the block pool).
+  void log_slack(int bus, std::string_view why, std::size_t island) const
+  {
+    if (bus < 0) {
+      return;
+    }
+    const std::scoped_lock lock(m_slack_log_mtx_);
+    if (m_slack_logged_.emplace(bus, std::string {why}).second) {
+      SPDLOG_INFO("AC check: island of {} bus(es): slack '{}' ({})",
+                  island,
+                  m_buses_[static_cast<std::size_t>(bus)]->bus().name,
+                  why);
+    }
+  }
+
   void warn_once(const std::string& msg)
   {
     if (m_warned_.insert(msg).second) {
@@ -2914,6 +3172,21 @@ private:
   [[nodiscard]] int bus_of(const SingleId& id) const
   {
     return bus_index(id, m_by_uid_, m_by_name_);
+  }
+
+  /// The AC bus of a planning bus at @p stage: the bus it is merged into
+  /// under `ac_check_tie_mode = merge` (itself otherwise).
+  [[nodiscard]] int ac_bus_of(const SingleId& id, StageUid stage) const
+  {
+    const int i = bus_of(id);
+    if (i < 0) {
+      return i;
+    }
+    const std::scoped_lock lock(m_ac_bus_mtx_);
+    const auto it = m_ac_bus_.find(stage);
+    return (it == m_ac_bus_.end() || it->second.empty())
+        ? i
+        : it->second[static_cast<std::size_t>(i)];
   }
 
   /// Per-stage size of the expandable banks from the solution: `steps`
@@ -2956,39 +3229,46 @@ private:
   [[nodiscard]] StageTemplate stage_template(const StageLP& stage) const
   {
     StageTemplate tpl;
-    const auto suid = stage.uid();
-    const auto& lines = m_system_.elements<LineLP>();
-    const auto& opts = m_system_.options();
-    for (std::size_t k = 0; k < lines.size(); ++k) {
-      const auto& line = lines[k];
-      if (!line.is_active(stage)) {
-        continue;
+    // the one planning → AC conversion (p.u. on 1 MVA), shared with the
+    // AC-OPF and gtopt-stability
+    const auto net =
+        acpf::network_from_system(m_system_,
+                                  stage,
+                                  {
+                                      .s_base_mva = 1.0,
+                                      .pu_base_mva = m_cfg_.base_mva,
+                                      .zero_impedance = m_cfg_.tie_mode,
+                                  });
+    tpl.b_shunt = net.b_shunt;
+    tpl.bus_map = net.bus_map;
+    tpl.ties = net.merged;
+    {
+      const std::scoped_lock lock(m_ac_bus_mtx_);
+      m_ac_bus_[stage.uid()] = tpl.bus_map;
+    }
+    if (!tpl.bus_map.empty()) {
+      tpl.ref_bus.assign(tpl.bus_map.size(), -1);
+      for (std::size_t i = 0; i < tpl.bus_map.size(); ++i) {
+        auto& rb = tpl.ref_bus[static_cast<std::size_t>(tpl.bus_map[i])];
+        if (rb < 0 && m_buses_[i]->bus().reference_theta.has_value()) {
+          rb = static_cast<int>(i);
+        }
       }
-      const int a = bus_of(line.line().bus_a);
-      const int b = bus_of(line.line().bus_b);
-      if (a < 0 || b < 0 || a == b) {
-        continue;
-      }
-      const auto xs = line.param_reactance(suid);
-      const auto vopt = line.param_voltage(suid);
-      const double vline = vopt.value_or(1.0);
-      if (opts.classify_line_reactance(xs, vline) == LineKvlKind::dc) {
-        continue;  // a DC link: its flow is an injection
-      }
-      // impedance base: V² [kV²] on 1 MVA, or the p.u. base
-      const double zbase =
-          vopt.has_value() && *vopt > 0.0 ? vline * vline : m_cfg_.base_mva;
+    }
+    tpl.branches.reserve(net.branches.size());
+    for (const auto& lb : net.branches) {
       tpl.branches.push_back({
-          .line = k,
-          .from = a,
-          .to = b,
-          .r = line.param_resistance(suid).value_or(0.0) / zbase,
-          .x = xs.value_or(0.0) / zbase,
-          .tap = line.param_tap_ratio(suid).value_or(1.0),
-          .shift = line.param_phase_shift_deg(suid).value_or(0.0)
-              * std::numbers::pi / 180.0,
-          .b = line.line().shunt_q.value_or(0.0),
-          .vkv = vopt.value_or(1.0),
+          .line = lb.line,
+          .from = lb.br.from,
+          .to = lb.br.to,
+          .r = lb.br.r,
+          .x = lb.br.x,
+          .tap = lb.br.tap,
+          .shift = lb.br.shift,
+          .b = lb.br.b,
+          .vkv = lb.vkv,
+          .orig_from = lb.orig_from,
+          .orig_to = lb.orig_to,
       });
     }
     const auto& gens = m_system_.elements<GeneratorLP>();
@@ -3018,8 +3298,10 @@ private:
           || (type.empty() && profiled.contains(g));
       tpl.units.push_back({
           .gen = g,
-          .bus = bi,
-          .vset = gen.vset.value_or(nan_v),
+          .bus = tpl.ac_bus(bi),
+          .orig_bus = bi,
+          // `ac_check_voltage_control = false`: every unit PQ
+          .vset = m_cfg_.voltage_control ? gen.vset.value_or(nan_v) : nan_v,
           .qmin = gen.qmin.value_or(nan_v),
           .qmax = gen.qmax.value_or(nan_v),
           .smax = gen.smax.value_or(nan_v),
@@ -3065,7 +3347,7 @@ private:
       tpl.caps.push_back({
           .cap = c,
           .whole = whole,
-          .bus = bi,
+          .bus = tpl.ac_bus(bi),
           .q_step = step,
           .nmax = static_cast<int>(std::floor((size / std::abs(step)) + 1e-9)),
           .controlled = controlled,
@@ -3084,7 +3366,7 @@ private:
       }
       const auto& b = m_buses_[static_cast<std::size_t>(dc.bus)]->bus();
       tpl.caps.push_back({
-          .bus = dc.bus,
+          .bus = tpl.ac_bus(dc.bus),
           .q_step = dc.sign,
           .controlled = true,
           .continuous = true,
@@ -3114,39 +3396,164 @@ private:
     bd.duration = block.duration();
     bd.p_inj.assign(nb, 0.0);
     bd.q_cons.assign(nb, 0.0);
+    const bool merged = !tpl.ties.empty();
+    if (merged) {
+      bd.p_sched.assign(nb, 0.0);
+    }
     const auto& lines = m_system_.elements<LineLP>();
     const auto nbr = tpl.branches.size();
     bd.branch_on.assign(nbr, 0);
     bd.loss_dc.assign(nbr, 0.0);
     bd.flow_dc.assign(nbr, 0.0);
+    bd.shift.assign(nbr, 0.0);
     bd.rating.assign(nbr, 0.0);
     bd.rating_fallback.assign(nbr, 0);
+    // `ac_check_lindistflow = system`: the LP's squared voltage w of
+    // every LinDistFlow bus (-1: a DC-zone bus)
+    std::vector<double> w;
+    if (m_system_ldf_) {
+      w.assign(nb, -1.0);
+      bd.tap.assign(nbr, nan_v);
+      bool any = false;
+      for (std::size_t i = 0; i < nb; ++i) {
+        const auto& wc = m_buses_[i]->vsq_cols_at(scenario, stage);
+        if (const auto it = wc.find(bu); it != wc.end()) {
+          w[i] = at(it->second);
+          any = true;
+        }
+      }
+      if (any) {
+        bd.vm_ldf.assign(nb, nan_v);
+        for (std::size_t i = 0; i < nb; ++i) {
+          if (w[i] > 0.0) {
+            bd.vm_ldf[static_cast<std::size_t>(
+                tpl.ac_bus(static_cast<int>(i)))] = std::sqrt(w[i]);
+          }
+        }
+      }
+    }
+    // A LinDistFlow line's active / reactive balance terms at its ends
+    // (the identity of `ldf_ac_check`): the flow and reactive-loss
+    // secant columns, less the `ldf_*loss_*` constants booked as line
+    // losses, plus the LP's line-charging injection (b/2)·w, which the
+    // AC branch model injects itself.  Adds Q to the consumed Q of the
+    // ends; returns (pa, pb, solved tap or NaN).
+    const auto ldf_terms = [&](const LineLP::LdfAcRec& rec, int ia, int ib)
+    {
+      double pa = -rec.booked_pa;
+      double pb = -rec.booked_pb;
+      double qa = -rec.booked_qa;
+      double qb = -rec.booked_qb;
+      for (const auto* terms : {&rec.pterms, &rec.lossterms}) {
+        for (const auto& [col, ca, cb] : *terms) {
+          pa += ca * at(col);
+          pb += cb * at(col);
+        }
+      }
+      for (const auto& [col, ca, cb] : rec.qterms) {
+        qa += ca * at(col);
+        qb += cb * at(col);
+      }
+      const double wa = ia >= 0 ? w[static_cast<std::size_t>(ia)] : -1.0;
+      const double wb = ib >= 0 ? w[static_cast<std::size_t>(ib)] : -1.0;
+      double tap = nan_v;
+      if (rec.ycol) {
+        if (const double y = at(*rec.ycol); y > 0.0 && wa > 0.0) {
+          tap = std::sqrt(wa / y);
+        }
+      }
+      if (rec.charging != 0.0) {
+        const double t = std::isnan(tap) ? rec.tap : tap;
+        const double wa_t =
+            rec.ycol ? at(*rec.ycol) : std::max(wa, 0.0) / (t * t);
+        qa += 0.5 * rec.charging * wa_t;
+        qb += 0.5 * rec.charging * std::max(wb, 0.0);
+      }
+      if (ia >= 0) {
+        bd.q_cons[static_cast<std::size_t>(tpl.ac_bus(ia))] += qa;
+      }
+      if (ib >= 0) {
+        bd.q_cons[static_cast<std::size_t>(tpl.ac_bus(ib))] += qb;
+      }
+      return std::tuple {pa, pb, tap};
+    };
+    const auto rec_bus = [&](Uid uid)
+    {
+      const auto it = m_by_uid_.find(uid);
+      return it == m_by_uid_.end() ? -1 : it->second;
+    };
     for (std::size_t k = 0; k < nbr; ++k) {
       const auto& br = tpl.branches[k];
       const auto& line = lines[br.line];
-      const auto* terms = line.ac_terms(scenario, stage, bu);
-      if (terms == nullptr || terms->empty()) {
-        continue;  // out of service in the block
-      }
-      // built: an expandable line counts from its installed capacity
-      double built = inf_v;
-      if (const auto c = line.capacity_col_at(stage)) {
-        built = at(*c);
-      } else {
-        built = line.capacity_at(stage);
-      }
-      if (!(built > 1e-6)) {
-        continue;
+      bd.shift[k] = br.shift;
+      // Controllable PST: the AC check sees the solved angle α [deg].
+      bool alpha_missing = false;
+      if (line.is_controllable_pst()) {
+        const auto& acols = line.phase_shift_cols_at(scenario, stage);
+        if (const auto it = acols.find(bu); it != acols.end()) {
+          bd.shift[k] = at(it->second) * std::numbers::pi / 180.0;
+        } else {
+          alpha_missing = true;
+        }
       }
       double pa = 0.0;
       double pb = 0.0;
-      for (const auto& [col, ca, cb] : *terms) {
-        pa += ca * at(col);
-        pb += cb * at(col);
+      double built = inf_v;
+      const auto* rec =
+          m_system_ldf_ ? line.ldf_ac_rec(scenario, stage, bu) : nullptr;
+      if (rec != nullptr) {
+        // a LinDistFlow line: in service when its status (switch,
+        // candidate, replacement) is
+        if (line.ldf_ac_status(scenario, stage, bu, sol) < 1e-6) {
+          continue;
+        }
+        const auto [ta, tb, tap] =
+            ldf_terms(*rec, rec_bus(rec->bus_a), rec_bus(rec->bus_b));
+        pa = ta;
+        pb = tb;
+        bd.tap[k] = tap;
+        if (const auto c = line.capacity_col_at(stage)) {
+          built = at(*c);
+        }
+      } else {
+        const auto* terms = line.ac_terms(scenario, stage, bu);
+        if (terms == nullptr || terms->empty()) {
+          continue;  // out of service in the block
+        }
+        // built: an expandable line counts from its installed capacity
+        if (const auto c = line.capacity_col_at(stage)) {
+          built = at(*c);
+        } else {
+          built = line.capacity_at(stage);
+        }
+        if (!(built > 1e-6)) {
+          continue;
+        }
+        for (const auto& [col, ca, cb] : *terms) {
+          pa += ca * at(col);
+          pb += cb * at(col);
+        }
+      }
+      if (alpha_missing) {
+        // In service without an α column: the AC check (and the export)
+        // would use the template's angle; never silently.
+        SPDLOG_WARN(
+            "AC check: controllable PST line '{}' is in service in block {} "
+            "(scenario {}, stage {}) but has no angle column; using the "
+            "template shift {} deg",
+            line.line().name,
+            bu,
+            scenario.uid(),
+            stage.uid(),
+            br.shift * 180.0 / std::numbers::pi);
       }
       // the line's terms are network flow, not bus injection
       bd.p_inj[static_cast<std::size_t>(br.from)] -= pa;
       bd.p_inj[static_cast<std::size_t>(br.to)] -= pb;
+      if (merged) {
+        bd.p_sched[static_cast<std::size_t>(br.orig_from)] -= pa;
+        bd.p_sched[static_cast<std::size_t>(br.orig_to)] -= pb;
+      }
       bd.loss_dc[k] = -(pa + pb);
       bd.flow_dc[k] = 0.5 * (pb - pa);
       bd.branch_on[k] = 1;
@@ -3167,6 +3574,64 @@ private:
         bd.flow_load += std::abs(bd.flow_dc[k]) / bd.rating[k];
       }
     }
+    // merged LP ties: their LP flow, and their terms at the planning
+    // buses (inside a merged bus they cancel: a tie is lossless)
+    if (merged) {
+      const auto nt = tpl.ties.size();
+      bd.tie_flow_dc.assign(nt, 0.0);
+      bd.tie_on.assign(nt, 0);
+      const bool split_ties =
+          m_system_.options().tie_cycle_mode() == TieCycleMode::split;
+      if (split_ties) {
+        bd.tie_w.assign(nt, std::numeric_limits<double>::infinity());
+      } else {
+        bd.tie_w.clear();
+      }
+      for (std::size_t t = 0; t < nt; ++t) {
+        const auto& tie = tpl.ties[t];
+        if (split_ties) {
+          // the tie's flow limit, as its LP split row weighs it
+          const auto& tl = lines[tie.line];
+          const double r =
+              std::max(tl.param_tmax_ab(stage.uid(), bu).value_or(0.0),
+                       tl.param_tmax_ba(stage.uid(), bu).value_or(0.0));
+          if (r > 0.0 && r < LinearProblem::DblMax / 2) {
+            bd.tie_w[t] = r;
+          }
+        }
+        double pa = 0.0;
+        double pb = 0.0;
+        if (const auto* rec = m_system_ldf_
+                ? lines[tie.line].ldf_ac_rec(scenario, stage, bu)
+                : nullptr)
+        {
+          if (lines[tie.line].ldf_ac_status(scenario, stage, bu, sol) < 1e-6) {
+            continue;
+          }
+          const auto [ta, tb, tap] =
+              ldf_terms(*rec, rec_bus(rec->bus_a), rec_bus(rec->bus_b));
+          std::ignore = tap;
+          pa = ta;
+          pb = tb;
+        } else {
+          const auto* terms = lines[tie.line].ac_terms(scenario, stage, bu);
+          if (terms == nullptr || terms->empty()) {
+            continue;
+          }
+          for (const auto& [col, ca, cb] : *terms) {
+            pa += ca * at(col);
+            pb += cb * at(col);
+          }
+        }
+        bd.p_sched[static_cast<std::size_t>(tie.orig_from)] -= pa;
+        bd.p_sched[static_cast<std::size_t>(tie.orig_to)] -= pb;
+        // a lossy tie (tie_line_losses): its loss stays on the merged bus
+        const auto root = static_cast<std::size_t>(tpl.ac_bus(tie.orig_from));
+        bd.p_inj[root] -= pa + pb;
+        bd.tie_flow_dc[t] = 0.5 * (pb - pa);
+        bd.tie_on[t] = 1;
+      }
+    }
     // booked AC − DC losses (derate) are network, not bus loads
     if (st != nullptr) {
       for (std::size_t i = 0; i < nb; ++i) {
@@ -3175,13 +3640,52 @@ private:
           if (const auto sit = st->row_shift.find(rit->second);
               sit != st->row_shift.end())
           {
-            bd.p_inj[i] += sit->second;
+            bd.p_inj[static_cast<std::size_t>(
+                tpl.ac_bus(static_cast<int>(i)))] += sit->second;
+            if (merged) {
+              bd.p_sched[i] += sit->second;
+            }
           }
         }
       }
     }
+    // LinDistFlow buses: the LP's shunt injection shunt·w and capacitor
+    // injection are in the line identity but not loads (the AC network
+    // injects them itself)
+    if (!w.empty()) {
+      for (std::size_t i = 0; i < nb; ++i) {
+        if (w[i] < 0.0) {
+          continue;
+        }
+        bd.q_cons[static_cast<std::size_t>(tpl.ac_bus(static_cast<int>(i)))] +=
+            m_buses_[i]->bus().shunt_q.value_or(0.0) * w[i];
+      }
+      const auto& caps = m_system_.elements<CapacitorLP>();
+      for (const auto& cap : caps) {
+        const int b = bus_of(cap.capacitor().bus);
+        if (b < 0 || w[static_cast<std::size_t>(b)] < 0.0) {
+          continue;
+        }
+        const auto& n = cap.steps_cols_at(scenario, stage);
+        const auto nit = n.find(bu);
+        const auto& q = m_buses_[static_cast<std::size_t>(b)]->qbalance_rows_at(
+            scenario, stage);
+        const auto qit = q.find(bu);
+        if (nit == n.end() || qit == q.end()) {
+          continue;
+        }
+        bd.q_cons[static_cast<std::size_t>(tpl.ac_bus(b))] +=
+            li.get_coeff(qit->second, nit->second) * at(nit->second);
+      }
+    }
+    // a LinDistFlow bus: its reactive load and units are in the line
+    // identity (the LP's own Q balance)
+    const auto ldf_bus = [&](int bi)
+    { return !w.empty() && bi >= 0 && w[static_cast<std::size_t>(bi)] >= 0.0; };
     // demands: reactive load of the served share
-    for (const auto& dem : m_system_.elements<DemandLP>()) {
+    const auto& dems = m_system_.elements<DemandLP>();
+    for (std::size_t di = 0; di < dems.size(); ++di) {
+      const auto& dem = dems[di];
       if (!dem.is_active(stage)) {
         continue;
       }
@@ -3210,7 +3714,14 @@ private:
       } else if (const auto& pf = dem.demand().power_factor) {
         q = reactive_ratio(*pf) * served;
       }
-      bd.q_cons[static_cast<std::size_t>(bi)] += q;
+      if (!ldf_bus(bi)) {  // else its Q is in the LinDistFlow identity
+        bd.q_cons[static_cast<std::size_t>(tpl.ac_bus(bi))] += q;
+      }
+      if (m_cfg_.emit_operating_points) {
+        bd.dem_idx.push_back(di);
+        bd.dem_p.push_back(served);
+        bd.dem_q.push_back(q);
+      }
     }
     // units
     const auto& gens = m_system_.elements<GeneratorLP>();
@@ -3249,7 +3760,33 @@ private:
               : 1.0;
         }
       }
-      if (std::isnan(us.vset)) {
+      // `ac_check_pv_dispatched`: an offline unit holds no voltage (PQ,
+      // Q = 0)
+      const bool offline_pv = m_cfg_.pv_dispatched && !std::isnan(us.vset)
+          && !(bd.unit_p[u] > 1e-6);
+      if (offline_pv) {
+        bd.unit_qscale[u] = 0.0;
+      }
+      if (ldf_bus(us.orig_bus)) {
+        // a LinDistFlow bus: a PQ unit's LP Q is in the line identity; a
+        // PV unit's LP Q is given back (its AC Q is solved; an offline
+        // one of `ac_check_pv_dispatched` is at Q = 0)
+        if (!std::isnan(us.vset)) {
+          const auto& qrows =
+              m_buses_[static_cast<std::size_t>(us.orig_bus)]->qbalance_rows_at(
+                  scenario, stage);
+          if (const auto qit = qrows.find(bu); qit != qrows.end()) {
+            double q_lp = li.get_coeff(qit->second, pit->second) * bd.unit_p[u];
+            const auto& qc = gens[us.gen].qgen_cols_at(scenario, stage);
+            if (const auto qq = qc.find(bu); qq != qc.end()) {
+              q_lp += li.get_coeff(qit->second, qq->second) * at(qq->second);
+            }
+            bd.q_cons[static_cast<std::size_t>(us.bus)] += q_lp;
+          }
+        }
+        continue;
+      }
+      if (std::isnan(us.vset) || offline_pv) {
         // a PQ unit: Q at its power factor, else 0 within [qmin, qmax]
         double q = us.ratio * bd.unit_p[u];
         if (us.ratio == 0.0) {
@@ -3261,6 +3798,77 @@ private:
       }
     }
     return bd;
+  }
+
+  /// The island's part of the block operating point
+  /// (`ac_check_emit_operating_points`): unit P (scheduled + slack
+  /// share, set by the caller) and Q, bus shunts, the slack, bank steps.
+  /// The reactive generation of a PV / slack bus is split among its
+  /// voltage-holding units by `acpf::split_bus_q` (the one split of
+  /// gtopt and gtopt-stability): the same fraction of their Q ranges at
+  /// their P, unclamped (the parts sum to the bus Q), equal parts when a
+  /// range is unbounded.  A PQ unit keeps its scheduled Q.
+  static void fill_operating_point(const StageTemplate& tpl,
+                                   const BlockData& bd,
+                                   const std::vector<int>& members,
+                                   const std::vector<int>& local,
+                                   const std::vector<std::size_t>& isl_units,
+                                   const std::vector<std::size_t>& isl_caps,
+                                   const std::vector<int>& steps,
+                                   const acpf::Network& net,
+                                   const acpf::Result& r,
+                                   int slack,
+                                   BlockSolution& out)
+  {
+    const auto n = members.size();
+    for (std::size_t q = 0; q < n; ++q) {
+      const auto i = static_cast<std::size_t>(members[q]);
+      out.bus_b[i] = net.b_shunt[q];
+      out.bus_slack[i] = std::cmp_equal(q, slack) ? 1 : 0;
+    }
+    for (const auto c : isl_caps) {
+      out.cap_steps[c] = steps[c];
+    }
+    // the voltage-holding units of each island bus and their Q ranges
+    std::vector<std::vector<std::size_t>> holders(n);
+    std::vector<std::vector<std::pair<double, double>>> ranges(n);
+    const auto holds = [&](std::size_t u)
+    { return !std::isnan(tpl.units[u].vset) && bd.unit_qscale[u] > 0.0; };
+    for (const auto u : isl_units) {
+      if (std::isnan(out.unit_p[u])) {
+        out.unit_p[u] = bd.unit_p[u];
+      }
+      if (!holds(u)) {
+        continue;
+      }
+      const auto q = static_cast<std::size_t>(
+          local[static_cast<std::size_t>(tpl.units[u].bus)]);
+      holders[q].push_back(u);
+      ranges[q].push_back(q_range(tpl.units[u], bd.unit_p[u]));
+    }
+    for (std::size_t q = 0; q < n; ++q) {
+      if (holders[q].empty()) {
+        continue;
+      }
+      const double qg = r.s_bus[q].imag() + net.s_load[q].imag();
+      const auto split = acpf::split_bus_q(qg, ranges[q]);
+      for (std::size_t k = 0; k < holders[q].size(); ++k) {
+        out.unit_q[holders[q][k]] = split.q[k];
+      }
+    }
+    for (const auto u : isl_units) {
+      const auto& us = tpl.units[u];
+      if (!holds(u)) {
+        // a PQ unit: its scheduled Q (block_data)
+        double qu = us.ratio * bd.unit_p[u];
+        if (us.ratio == 0.0) {
+          qu = std::clamp(0.0,
+                          std::isnan(us.qmin) ? -inf_v : us.qmin,
+                          std::isnan(us.qmax) ? inf_v : us.qmax);
+        }
+        out.unit_q[u] = qu;
+      }
+    }
   }
 
   /// Reactive range of a PV unit at output p.
@@ -3282,7 +3890,8 @@ private:
                             BlockReport& rep,
                             AcWorkspace& ws,
                             acpf::ColdStart cold,
-                            const std::vector<Svc>* svc = nullptr) const
+                            const std::vector<Svc>* svc = nullptr,
+                            bool ldf_mag = false) const
   {
     const auto nb = m_buses_.size();
     BlockSolution out;
@@ -3293,6 +3902,13 @@ private:
     out.isq.assign(nbr, nan_v);
     out.loss.assign(nbr, 0.0);
     out.svc_q.assign(svc != nullptr ? svc->size() : 0, nan_v);
+    if (m_cfg_.emit_operating_points) {
+      out.unit_p.assign(tpl.units.size(), nan_v);
+      out.unit_q.assign(tpl.units.size(), nan_v);
+      out.bus_b.assign(nb, nan_v);
+      out.bus_slack.assign(nb, 0);
+      out.cap_steps.assign(tpl.caps.size(), -1);
+    }
     // islands of the in-service branches (union-find)
     std::vector<int> parent(nb);
     std::ranges::iota(parent, 0);
@@ -3352,12 +3968,68 @@ private:
                         rep,
                         ws,
                         cold,
-                        svc))
+                        svc,
+                        ldf_mag))
       {
         rep.converged = false;
       }
     }
+    if (!tpl.bus_map.empty()) {
+      merged_bus_results(tpl, bd, out);
+    }
     return out;
+  }
+
+  /// Tie merge: a merged planning bus takes the voltage of its AC bus
+  /// (its shunt was summed there), and each merged tie the flow of the
+  /// bus balance of its planning buses — scheduled injection, the
+  /// units' AC slack share, minus the AC flows out over the kept
+  /// branches (acpf::merged_tie_flows).  The tie flows need the units'
+  /// AC P, i.e. the operating point (`ac_check_emit_operating_points`).
+  static void merged_bus_results(const StageTemplate& tpl,
+                                 const BlockData& bd,
+                                 BlockSolution& out)
+  {
+    const auto nb = tpl.bus_map.size();
+    for (std::size_t i = 0; i < nb; ++i) {
+      const auto r = static_cast<std::size_t>(tpl.bus_map[i]);
+      if (r == i) {
+        continue;
+      }
+      out.v[i] = out.v[r];
+      if (!out.bus_b.empty()) {
+        out.bus_b[i] = std::isnan(out.v[r].real()) ? nan_v : 0.0;
+        out.bus_slack[i] = 0;
+      }
+    }
+    if (out.unit_p.empty() || bd.p_sched.size() != nb) {
+      return;
+    }
+    std::vector<double> net_out = bd.p_sched;
+    for (std::size_t u = 0; u < tpl.units.size(); ++u) {
+      const double pac = out.unit_p[u];
+      if (bd.unit_on[u] != 0 && std::isfinite(pac)) {
+        net_out[static_cast<std::size_t>(tpl.units[u].orig_bus)] +=
+            pac - bd.unit_p[u];
+      }
+    }
+    for (std::size_t k = 0; k < tpl.branches.size(); ++k) {
+      if (bd.branch_on[k] == 0 || std::isnan(out.s_from[k].real())) {
+        continue;
+      }
+      const auto& br = tpl.branches[k];
+      net_out[static_cast<std::size_t>(br.orig_from)] -= out.s_from[k].real();
+      net_out[static_cast<std::size_t>(br.orig_to)] -= out.s_to[k].real();
+    }
+    out.tie_p = acpf::merged_tie_flows(
+        tpl.bus_map, tpl.ties, net_out, nullptr, bd.tie_w);
+    for (std::size_t t = 0; t < tpl.ties.size(); ++t) {
+      const auto r = static_cast<std::size_t>(
+          tpl.bus_map[static_cast<std::size_t>(tpl.ties[t].orig_from)]);
+      if (std::isnan(out.v[r].real()) || bd.tie_on[t] == 0) {
+        out.tie_p[t] = nan_v;
+      }
+    }
   }
 
   /// Reactive generation of the slack bus above its units' range [MVAr]
@@ -3521,6 +4193,7 @@ private:
                             .tolerance = m_cfg_.tolerance,
                             .max_iterations = 50,
                             .q_limits = m_cfg_.q_limits,
+                            .q_limits_retry = m_cfg_.q_limits_retry,
                         });
         continue;
       }
@@ -3544,6 +4217,7 @@ private:
                             .tolerance = m_cfg_.tolerance,
                             .max_iterations = 50,
                             .q_limits = m_cfg_.q_limits,
+                            .q_limits_retry = m_cfg_.q_limits_retry,
                         });
         continue;
       }
@@ -3561,6 +4235,7 @@ private:
                           .tolerance = m_cfg_.tolerance,
                           .max_iterations = 50,
                           .q_limits = m_cfg_.q_limits,
+                          .q_limits_retry = m_cfg_.q_limits_retry,
                       });
     }
     for (std::size_t q = 0; q < added.size(); ++q) {
@@ -3867,7 +4542,8 @@ private:
                     BlockReport& rep,
                     AcWorkspace& ws,
                     acpf::ColdStart cold,
-                    const std::vector<Svc>* svc = nullptr) const
+                    const std::vector<Svc>* svc = nullptr,
+                    bool ldf_mag = false) const
   {
     const auto nb = m_buses_.size();
     std::vector<int> local(nb, -1);
@@ -3886,7 +4562,7 @@ private:
     for (std::size_t q = 0; q < n; ++q) {
       const auto i = static_cast<std::size_t>(members[q]);
       net.s_load[q] = acpf::Complex {-bd.p_inj[i], bd.q_cons[i]};
-      net.b_shunt[q] = m_buses_[i]->bus().shunt_q.value_or(0.0);
+      net.b_shunt[q] = tpl.b_shunt[i];
     }
     // PV buses and their reactive ranges
     std::vector<std::size_t> isl_units;
@@ -3924,15 +4600,48 @@ private:
     // slack: the reference bus, else the PV bus with the most capacity,
     // else the bus with the most generation
     int slack = -1;
-    for (std::size_t q = 0; q < n && slack < 0; ++q) {
-      if (m_buses_[static_cast<std::size_t>(members[q])]
-              ->bus()
-              .reference_theta.has_value())
-      {
-        slack = static_cast<int>(q);
+    // the planning bus holding the reference (a merged one under tie
+    // merge)
+    const auto ref_of = [&](std::size_t q)
+    {
+      const auto i = static_cast<std::size_t>(members[q]);
+      if (m_buses_[i]->bus().reference_theta.has_value()) {
+        return static_cast<int>(i);
+      }
+      return tpl.ref_bus.empty() ? -1 : tpl.ref_bus[i];
+    };
+    int slack_ref = -1;
+    std::string_view why = "ac_check_slack_buses";
+    // `ac_check_slack_buses`: the island's listed bus of lowest rank (a
+    // planning bus merged into an AC bus counts for it)
+    {
+      int best_rank = -1;
+      for (std::size_t i = 0; i < m_slack_rank_.size(); ++i) {
+        const int rank = m_slack_rank_[i];
+        if (rank < 0 || (best_rank >= 0 && rank >= best_rank)) {
+          continue;
+        }
+        if (const int q = local[static_cast<std::size_t>(
+                tpl.ac_bus(static_cast<int>(i)))];
+            q >= 0)
+        {
+          best_rank = rank;
+          slack = q;
+          slack_ref = static_cast<int>(i);
+        }
       }
     }
     if (slack < 0) {
+      why = "reference_theta";
+    }
+    for (std::size_t q = 0; q < n && slack < 0; ++q) {
+      if (const int rb = ref_of(q); rb >= 0) {
+        slack = static_cast<int>(q);
+        slack_ref = rb;
+      }
+    }
+    if (slack < 0) {
+      why = "the PV bus with the most capacity";
       double best = -inf_v;
       for (std::size_t q = 0; q < n; ++q) {
         if (!std::isnan(net.v_set[q]) && pv_pmax[q] > best) {
@@ -3942,6 +4651,7 @@ private:
       }
     }
     if (slack < 0) {
+      why = "the bus with the most generation";
       double best = -inf_v;
       for (std::size_t q = 0; q < n; ++q) {
         if (gen_p[q] > best) {
@@ -3950,9 +4660,14 @@ private:
         }
       }
     }
+    log_slack(
+        slack_ref >= 0 ? slack_ref : members[static_cast<std::size_t>(slack)],
+        why,
+        n);
     const auto us_slack = static_cast<std::size_t>(slack);
     net.slack = slack;
-    const auto& sbus = m_buses_[static_cast<std::size_t>(members[us_slack])];
+    const auto& sbus = m_buses_[static_cast<std::size_t>(
+        slack_ref >= 0 ? slack_ref : members[us_slack])];
     net.v_slack = !std::isnan(net.v_set[us_slack])
         ? net.v_set[us_slack]
         : sbus->bus().reference_voltage.value_or(1.0);
@@ -3988,10 +4703,19 @@ private:
           .to = local[static_cast<std::size_t>(br.to)],
           .r = br.r,
           .x = br.x,
-          .tap = br.tap,
+          // the solved tap of an optimised (LinDistFlow) transformer
+          .tap = (bd.tap.empty() || std::isnan(bd.tap[k])) ? br.tap : bd.tap[k],
           .b = br.b,
-          .shift = br.shift,
+          .shift = bd.shift.empty() ? br.shift : bd.shift[k],
       });
+    }
+    // `ac_check_cold_start = ldf`: the LP's LinDistFlow magnitudes
+    std::vector<double> vm;
+    if (ldf_mag && v_prev.empty() && !bd.vm_ldf.empty()) {
+      vm.assign(n, nan_v);
+      for (std::size_t q = 0; q < n; ++q) {
+        vm[q] = bd.vm_ldf[static_cast<std::size_t>(members[q])];
+      }
     }
     // calibration SVCs: PQ buses held at |V| with unlimited Q
     const auto nsvc = svc != nullptr ? svc->size() : 0;
@@ -4101,7 +4825,7 @@ private:
       for (std::size_t q = 0; q < n; ++q) {
         net.b_shunt[q] += svc_b[q];
       }
-      r = ws.solver(members.front(), net)
+      r = ws.solver(members.front())
               .solve(net,
                      {
                          .method = acpf::Method::newton,
@@ -4109,7 +4833,9 @@ private:
                          .max_iterations = 50,
                          .v_start = start,
                          .cold_start = cold,
+                         .vm_start = vm,
                          .q_limits = m_cfg_.q_limits,
+                         .q_limits_retry = m_cfg_.q_limits_retry,
                          .workspace = &ws.newton_ws(members.front()),
                      });
       rep.iterations += r.iterations;
@@ -4334,6 +5060,22 @@ private:
           .beyond = beyond,
       });
       rep.beyond_limits += beyond ? 1 : 0;
+      if (!out.unit_p.empty()) {
+        out.unit_p[u] = p;
+      }
+    }
+    if (m_cfg_.emit_operating_points) {
+      fill_operating_point(tpl,
+                           bd,
+                           members,
+                           local,
+                           isl_units,
+                           isl_caps,
+                           steps,
+                           net,
+                           r,
+                           slack,
+                           out);
     }
     // reactive: Q-limit hits of the PV buses, the slack against its range
     const auto unit_names = [&](std::size_t q)
@@ -4509,9 +5251,13 @@ private:
         // (`ac_check_cold_start`), a flat start; the next one redoes a
         // solve that diverged, took too long or landed on a low-voltage
         // solution
-        const bool dc = m_cfg_.cold_start == AcColdStart::dc;
+        // `ldf`: the DC angles on the LP's LinDistFlow magnitudes, then
+        // the DC start, then flat
+        const bool ldf = m_cfg_.cold_start == AcColdStart::ldf
+            && !job.data[c].vm_ldf.empty();
+        const bool dc = m_cfg_.cold_start != AcColdStart::flat;
         int attempt = 0;
-        if (start.empty()) {
+        if (start.empty() && !ldf) {
           attempt = dc ? 1 : 2;
         }
         int wasted = 0;
@@ -4535,7 +5281,9 @@ private:
               attempt == 0 ? start : std::span<const acpf::Complex> {},
               r,
               ws,
-              cold);
+              cold,
+              nullptr,
+              ldf && attempt == 0);
           rep = std::move(r);
           if (attempt == 2 || !suspicious(rep, job.sols[c])) {
             break;
@@ -4874,6 +5622,198 @@ private:
     }
   }
 
+  /// Generator index → its `CommitmentLP` (built on first use).
+  [[nodiscard]] const CommitmentLP* commitment_of(std::size_t gen)
+  {
+    if (!m_commit_built_) {
+      m_commit_built_ = true;
+      const auto& gens = m_system_.elements<GeneratorLP>();
+      for (const auto& c : m_system_.elements<CommitmentLP>()) {
+        const auto& id = c.commitment().generator;
+        for (std::size_t g = 0; g < gens.size(); ++g) {
+          const auto* u = std::get_if<Uid>(&id);
+          if ((u != nullptr && gens[g].uid() == *u)
+              || (u == nullptr
+                  && gens[g].generator().name == std::get<Name>(id)))
+          {
+            m_commit_of_[g] = &c;
+          }
+        }
+      }
+    }
+    const auto it = m_commit_of_.find(gen);
+    return it == m_commit_of_.end() ? nullptr : it->second;
+  }
+
+  /// One block of the operating points (`ac_check_emit_operating_
+  /// points`); a block the power flow did not solve has its meta row
+  /// (converged = false) only.
+  void record_operating_point(const ScenarioLP& scenario,
+                              const StageLP& stage,
+                              const StageTemplate& tpl,
+                              const BlockData& bd,
+                              const BlockSolution& s,
+                              bool converged)
+  {
+    const OperatingPoints::Key3 k {
+        .scenario = static_cast<int>(scenario.uid()),
+        .stage = static_cast<int>(stage.uid()),
+        .block = static_cast<int>(bd.bu),
+    };
+    auto& sha = m_network_sha_[stage.uid()];
+    if (sha.empty()) {
+      sha = std::format(
+          "sha256:{}",
+          acpf::network_fingerprint(m_system_, stage, m_cfg_.base_mva).sha256);
+    }
+    m_ops_.meta.push_back(
+        {.k = k,
+         .converged = converged,
+         .f_base = m_cfg_.f_base > 0.0 ? m_cfg_.f_base : nan_v,
+         .network = sha});
+    if (!converged || s.bus_b.empty()) {
+      return;
+    }
+    for (std::size_t i = 0; i < m_buses_.size(); ++i) {
+      const auto v = s.v[i];
+      if (std::isnan(v.real())) {
+        continue;
+      }
+      m_ops_.bus.push_back({
+          .k = k,
+          .uid = m_buses_[i]->uid(),
+          .vm = std::abs(v),
+          .va = std::arg(v),
+          .slack = s.bus_slack[i] != 0,
+          .b_mvar = s.bus_b[i],
+      });
+    }
+    const auto& gens = m_system_.elements<GeneratorLP>();
+    const auto sol = m_system_.linear_interface().get_col_sol();
+    for (std::size_t u = 0; u < tpl.units.size(); ++u) {
+      const auto& us = tpl.units[u];
+      int status = bd.unit_on[u] != 0 ? 1 : 0;
+      if (status != 0) {
+        if (const auto* c = commitment_of(us.gen)) {
+          if (const auto col = c->lookup_status_col(scenario, stage, bd.bu)) {
+            status = sol[*col] > 0.5 ? 1 : 0;
+          }
+        }
+      }
+      const bool solved = !std::isnan(s.unit_p[u]);
+      m_ops_.generator.push_back({
+          .k = k,
+          .uid = gens[us.gen].uid(),
+          .status = status,
+          .p = op_unit_value(solved, status, s.unit_p[u], bd.unit_p[u], 0.0),
+          .q = op_unit_value(solved, status, s.unit_q[u], nan_v, 0.0),
+          .vset = us.vset,
+      });
+    }
+    const auto& dems = m_system_.elements<DemandLP>();
+    for (std::size_t j = 0; j < bd.dem_idx.size(); ++j) {
+      m_ops_.demand.push_back({
+          .k = k,
+          .uid = dems[bd.dem_idx[j]].uid(),
+          .p = bd.dem_p[j],
+          .q = bd.dem_q[j],
+      });
+    }
+    const auto& lines = m_system_.elements<LineLP>();
+    for (std::size_t b = 0; b < tpl.branches.size(); ++b) {
+      const auto& br = tpl.branches[b];
+      const auto& line = lines[br.line];
+      // the block's angle: a controllable PST's solved α (the stage
+      // template carries 0 for it), else the fixed phase_shift_deg
+      const auto shift = ac_branch_shift_rad(
+          bd.shift, b, br.shift, line.is_controllable_pst());
+      if (!shift) {
+        SPDLOG_WARN(
+            "AC check: controllable PST line '{}' has no solved angle in "
+            "block {} (scenario {}, stage {}); exporting the template "
+            "shift {} deg",
+            line.line().name,
+            bd.bu,
+            scenario.uid(),
+            stage.uid(),
+            br.shift * 180.0 / std::numbers::pi);
+      }
+      m_ops_.line.push_back({
+          .k = k,
+          .uid = line.uid(),
+          .in_service = bd.branch_on[b] != 0,
+          .tap = br.tap,
+          .shift_deg = shift.value_or(br.shift) * 180.0 / std::numbers::pi,
+          .p_lp = bd.branch_on[b] != 0 ? bd.flow_dc[b] : 0.0,
+          .p_ac = b < s.s_from.size() ? s.s_from[b].real() : nan_v,
+          .q_ac = b < s.s_from.size() ? s.s_from[b].imag() : nan_v,
+      });
+    }
+    // merged LP ties: the LP flow, the AC flow of the bus balance
+    for (std::size_t t = 0; t < tpl.ties.size(); ++t) {
+      const auto& tie = tpl.ties[t];
+      const bool on = t < bd.tie_on.size() && bd.tie_on[t] != 0;
+      m_ops_.line.push_back({
+          .k = k,
+          .uid = lines[tie.line].uid(),
+          .in_service = on,
+          .tap = tie.br.tap,
+          .shift_deg = tie.br.shift * 180.0 / std::numbers::pi,
+          .p_lp = on ? bd.tie_flow_dc[t] : 0.0,
+          .p_ac = t < s.tie_p.size() ? s.tie_p[t] : nan_v,
+          .q_ac = nan_v,
+      });
+    }
+    // DC links: their LP flow, the injections at both ends
+    std::vector<char> is_branch(lines.size(), 0);
+    for (const auto& br : tpl.branches) {
+      is_branch[br.line] = 1;
+    }
+    for (const auto& tie : tpl.ties) {
+      is_branch[tie.line] = 1;
+    }
+    for (std::size_t l = 0; l < lines.size(); ++l) {
+      const auto& line = lines[l];
+      if (is_branch[l] != 0 || !line.is_active(stage)) {
+        continue;
+      }
+      const int ia = bus_of(line.line().bus_a);
+      const int ib = bus_of(line.line().bus_b);
+      const auto* terms = line.ac_terms(scenario, stage, bd.bu);
+      if (ia < 0 || ib < 0 || ia == ib || terms == nullptr) {
+        continue;
+      }
+      double pa = 0.0;
+      double pb = 0.0;
+      for (const auto& [col, ca, cb] : *terms) {
+        pa += ca * sol[col];
+        pb += cb * sol[col];
+      }
+      m_ops_.dclink.push_back({
+          .k = k,
+          .uid = line.uid(),
+          .bus_a = m_buses_[static_cast<std::size_t>(ia)]->uid(),
+          .bus_b = m_buses_[static_cast<std::size_t>(ib)]->uid(),
+          .p_a = pa,
+          .p_b = pb,
+      });
+    }
+    const auto& caps = m_system_.elements<CapacitorLP>();
+    for (std::size_t c = 0; c < tpl.caps.size(); ++c) {
+      const auto& cs = tpl.caps[c];
+      if (cs.dyn >= 0) {
+        continue;  // the check's own `reactive_invest` banks
+      }
+      const int n = cs.continuous ? -1 : s.cap_steps[c];
+      m_ops_.capacitor.push_back({
+          .k = k,
+          .uid = caps[cs.cap].uid(),
+          .steps = n,
+          .q_mvar = n >= 0 ? cs.q_step * n : nan_v,
+      });
+    }
+  }
+
   void reduce(StageJob& job, bool store, CheckResult& res)
   {
     const auto& scenario = *job.scenario;
@@ -4926,6 +5866,9 @@ private:
         if (keep_prev) {
           m_prev_v_[{scenario.uid(), stage.uid(), bu}] = std::move(v);
         }
+      }
+      if (store && m_cfg_.emit_operating_points) {
+        record_operating_point(scenario, stage, tpl, bd, s, rep.converged);
       }
       if (!rep.converged) {
         SPDLOG_WARN(
@@ -5061,7 +6004,21 @@ private:
   std::vector<const BusLP*> m_buses_;
   std::map<Uid, int> m_by_uid_;
   std::map<std::string, int> m_by_name_;
+  /// `ac_check_lindistflow = system` under `network_model = lindistflow`
+  bool m_system_ldf_ {false};
+  /// `ac_check_slack_buses`: rank per planning bus (-1: not listed)
+  std::vector<int> m_slack_rank_;
+  /// the slack bus of each island already logged (bus, reason)
+  mutable std::mutex m_slack_log_mtx_;
+  mutable std::set<std::pair<int, std::string>> m_slack_logged_;
+  /// tie merge: planning bus → AC bus per stage (stage_template)
+  mutable std::mutex m_ac_bus_mtx_;
+  mutable std::map<StageUid, std::vector<int>> m_ac_bus_;
   std::set<std::string> m_warned_;
+  OperatingPoints m_ops_ {};  ///< of the last storing check
+  bool m_commit_built_ {false};
+  std::map<std::size_t, const CommitmentLP*> m_commit_of_ {};
+  std::map<StageUid, std::string> m_network_sha_ {};
   bool m_selection_done_ {false};
   int m_horizon_blocks_ {0};
   std::set<std::tuple<ScenarioUid, StageUid, BlockUid>> m_selected_;
@@ -5391,7 +6348,11 @@ void write_report(const SystemLP& system,
     save("ac_check_reactive", reactive);
     // the same as Capacitor elements to merge into the next run
     const auto path = dir / std::format("ac_check_capacitors_{}.json", tag);
-    if (std::ofstream f(path); f) {
+    // Built in memory and committed atomically through the path sandbox
+    // (a plain std::ofstream, unchecked, outside the
+    // sandbox).
+    std::ostringstream f;
+    {
       f << "{\n  \"system\": {\n    \"capacitor_array\": [";
       int uid = 90001;
       const char* sep = "\n";
@@ -5447,6 +6408,8 @@ void write_report(const SystemLP& system,
         emit(bus, mvar, true);
       }
       f << "\n    ]\n  }\n}\n";
+    }
+    if (auto w = fio::write_atomic(path, f.view(), fio::FileClass::bulk); w) {
       SPDLOG_INFO(
           "AC check: {} reactive candidate(s), {:.1f} MVAr capacitive and "
           "{:.1f} MVAr inductive in total, written to '{}' (merge it into "
@@ -5458,7 +6421,8 @@ void write_report(const SystemLP& system,
               reac_mvar | std::views::values, 0.0, std::plus {}),
           path.string());
     } else {
-      SPDLOG_WARN("AC check: cannot write '{}'", path.string());
+      SPDLOG_WARN("AC check: {}", w.error().message());
+      record_output_write_failure(path.string(), w.error().message());
     }
   }
   // Q of the shunt banks per block
@@ -5623,6 +6587,197 @@ void write_calibration(const SystemLP& system,
   }
 }
 
+/// Column builders of one operating-point table.
+class OpTableBuilder
+{
+public:
+  void key(const OperatingPoints::Key3& k, Uid uid)
+  {
+    (void)m_scenario_.Append(k.scenario);
+    (void)m_stage_.Append(k.stage);
+    (void)m_block_.Append(k.block);
+    (void)m_uid_.Append(static_cast<std::int32_t>(uid));
+  }
+  void num(std::size_t col, double v) { (void)slot(m_nums_, col).Append(v); }
+  void flag(std::size_t col, std::int32_t v)
+  {
+    (void)slot(m_ints_, col).Append(v);
+  }
+  void str(std::string_view v) { (void)m_text_.Append(v); }
+
+  /// key columns, then the int, number and text columns by name
+  [[nodiscard]] arrow::Result<std::shared_ptr<arrow::Table>> finish(
+      std::string_view uid_name,
+      const std::vector<std::string>& int_names,
+      const std::vector<std::string>& num_names,
+      std::string_view text_name = {})
+  {
+    for (std::size_t c = 0; c < int_names.size(); ++c) {
+      (void)slot(m_ints_, c);
+    }
+    for (std::size_t c = 0; c < num_names.size(); ++c) {
+      (void)slot(m_nums_, c);
+    }
+    arrow::FieldVector fields {
+        arrow::field("scenario", arrow::int32()),
+        arrow::field("stage", arrow::int32()),
+        arrow::field("block", arrow::int32()),
+    };
+    std::vector<std::shared_ptr<arrow::Array>> arrays(3);
+    ARROW_RETURN_NOT_OK(m_scenario_.Finish(arrays.data()));
+    ARROW_RETURN_NOT_OK(m_stage_.Finish(&arrays[1]));
+    ARROW_RETURN_NOT_OK(m_block_.Finish(&arrays[2]));
+    if (!uid_name.empty()) {
+      fields.push_back(arrow::field(std::string {uid_name}, arrow::int32()));
+      arrays.emplace_back();
+      ARROW_RETURN_NOT_OK(m_uid_.Finish(&arrays.back()));
+    }
+    for (std::size_t c = 0; c < int_names.size(); ++c) {
+      fields.push_back(arrow::field(int_names[c], arrow::int32()));
+      arrays.emplace_back();
+      ARROW_RETURN_NOT_OK(m_ints_[c]->Finish(&arrays.back()));
+    }
+    for (std::size_t c = 0; c < num_names.size(); ++c) {
+      fields.push_back(arrow::field(num_names[c], arrow::float64()));
+      arrays.emplace_back();
+      ARROW_RETURN_NOT_OK(m_nums_[c]->Finish(&arrays.back()));
+    }
+    if (!text_name.empty()) {
+      fields.push_back(arrow::field(std::string {text_name}, arrow::utf8()));
+      arrays.emplace_back();
+      ARROW_RETURN_NOT_OK(m_text_.Finish(&arrays.back()));
+    }
+    return arrow::Table::Make(arrow::schema(fields), arrays);
+  }
+
+private:
+  /// column @p col of @p cols, created on first use (builders are not
+  /// movable)
+  template<typename B>
+  static B& slot(std::vector<std::unique_ptr<B>>& cols, std::size_t col)
+  {
+    while (cols.size() <= col) {
+      cols.push_back(std::make_unique<B>());
+    }
+    return *cols[col];
+  }
+
+  arrow::Int32Builder m_scenario_;
+  arrow::Int32Builder m_stage_;
+  arrow::Int32Builder m_block_;
+  arrow::Int32Builder m_uid_;
+  std::vector<std::unique_ptr<arrow::Int32Builder>> m_ints_;
+  std::vector<std::unique_ptr<arrow::DoubleBuilder>> m_nums_;
+  arrow::StringBuilder m_text_;
+};
+
+/// `ac_check_op_<class>_s*_p*` (`output_format`): the operating points
+/// of `ac_check_emit_operating_points` — units: V [p.u.], angle [rad],
+/// P [MW], Q [MVAr], shunts [MVAr at 1 p.u.], shift [deg], f_base [Hz].
+void write_operating_points(const SystemLP& system, const OperatingPoints& op)
+{
+  const auto& options = system.options();
+  const auto dir = std::filesystem::path(options.output_directory());
+  std::error_code ec;
+  sandbox_create_directories(dir, ec);
+  const auto write = [&](std::string_view cls,
+                         arrow::Result<std::shared_ptr<arrow::Table>> table)
+  {
+    const auto stem = dir
+        / std::format("ac_check_op_{}_s{}_p{}",
+                      cls,
+                      system.scene().uid(),
+                      system.phase().uid());
+    const auto status = table.ok()
+        ? write_output_table(options.output_format(),
+                             stem,
+                             *table,
+                             options.output_compression())
+        : table.status();
+    if (!status.ok()) {
+      SPDLOG_WARN(
+          "AC check: cannot write '{}': {}", stem.string(), status.ToString());
+    }
+  };
+  {
+    OpTableBuilder t;
+    for (const auto& r : op.meta) {
+      t.key(r.k, Uid {0});
+      t.flag(0, r.converged ? 1 : 0);
+      t.num(0, r.f_base);
+      t.str(r.network);
+    }
+    write("meta", t.finish({}, {"converged"}, {"f_base"}, "network"));
+  }
+  {
+    OpTableBuilder t;
+    for (const auto& r : op.bus) {
+      t.key(r.k, r.uid);
+      t.flag(0, r.slack ? 1 : 0);
+      t.num(0, r.vm);
+      t.num(1, r.va);
+      t.num(2, r.b_mvar);
+    }
+    write("bus", t.finish("uid", {"slack"}, {"vm", "va", "b_shunt"}));
+  }
+  {
+    OpTableBuilder t;
+    for (const auto& r : op.generator) {
+      t.key(r.k, r.uid);
+      t.flag(0, r.status);
+      t.num(0, r.p);
+      t.num(1, r.q);
+      t.num(2, r.vset);
+    }
+    write("generator", t.finish("uid", {"status"}, {"p", "q", "vset"}));
+  }
+  {
+    OpTableBuilder t;
+    for (const auto& r : op.demand) {
+      t.key(r.k, r.uid);
+      t.num(0, r.p);
+      t.num(1, r.q);
+    }
+    write("demand", t.finish("uid", {}, {"p", "q"}));
+  }
+  {
+    OpTableBuilder t;
+    for (const auto& r : op.line) {
+      t.key(r.k, r.uid);
+      t.flag(0, r.in_service ? 1 : 0);
+      t.num(0, r.tap);
+      t.num(1, r.shift_deg);
+      t.num(2, r.p_lp);
+      t.num(3, r.p_ac);
+      t.num(4, r.q_ac);
+    }
+    write("line",
+          t.finish("uid",
+                   {"in_service"},
+                   {"tap", "shift_deg", "p_lp", "p_ac", "q_ac"}));
+  }
+  {
+    OpTableBuilder t;
+    for (const auto& r : op.capacitor) {
+      t.key(r.k, r.uid);
+      t.flag(0, r.steps);
+      t.num(0, r.q_mvar);
+    }
+    write("capacitor", t.finish("uid", {"steps"}, {"q"}));
+  }
+  {
+    OpTableBuilder t;
+    for (const auto& r : op.dclink) {
+      t.key(r.k, r.uid);
+      t.flag(0, static_cast<std::int32_t>(r.bus_a));
+      t.flag(1, static_cast<std::int32_t>(r.bus_b));
+      t.num(0, r.p_a);
+      t.num(1, r.p_b);
+    }
+    write("dclink", t.finish("uid", {"bus_a", "bus_b"}, {"p_a", "p_b"}));
+  }
+}
+
 /// `ac_check_selected_blocks_s*_p*.csv`: the blocks of `selected` and
 /// the selector (rank, metric) that picked each.
 void write_selection(const SystemLP& system,
@@ -5677,10 +6832,35 @@ std::expected<AcCheckStats, Error> ac_check_refine(
     return AcCheckStats {};
   }
   if (opts.use_lindistflow()) {
-    SPDLOG_WARN(
-        "AC check: ac_check is for the DC network model; LinDistFlow has "
-        "ldf_ac_check (skipped)");
-    return AcCheckStats {};
+    if (cfg.lindistflow == AcCheckLindistflow::skip) {
+      SPDLOG_WARN(
+          "AC check: ac_check is for the DC network model; LinDistFlow has "
+          "ldf_ac_check, ac_check_lindistflow = system checks the whole "
+          "network (skipped)");
+      return AcCheckStats {};
+    }
+    // the whole-system check reads the LP's balances; it validates, it
+    // does not re-solve
+    if (cfg.mode == AcCheckMode::derate) {
+      SPDLOG_WARN(
+          "AC check: ac_check = derate is for the DC network model; "
+          "ac_check_lindistflow = system runs it as report");
+      cfg.mode = AcCheckMode::report;
+    }
+    if (cfg.calibrate_voltage || cfg.calibrate_strength) {
+      SPDLOG_WARN(
+          "AC check: ac_check_calibrate is for the DC network model "
+          "(ignored with ac_check_lindistflow = system)");
+      cfg.calibrate_voltage = false;
+      cfg.calibrate_strength = false;
+    }
+    if (lower(opts.model_options().ldf_ac_check.value_or("off")) == "slp") {
+      SPDLOG_WARN(
+          "AC check: ldf_ac_check = slp books its AC loss corrections in the "
+          "balance rows; the whole-system check reads them as bus loads "
+          "(use ldf_ac_check = report or off with ac_check_lindistflow = "
+          "system)");
+    }
   }
   if (opts.use_single_bus()) {
     SPDLOG_WARN("AC check: single-bus model, no network to check (skipped)");
@@ -6133,6 +7313,9 @@ std::expected<AcCheckStats, Error> ac_check_refine(
       std::format("s{}_p{}", system.scene().uid(), system.phase().uid()));
   if (cfg.blocks == AcCheckBlocks::selected) {
     write_selection(system, checker.selection());
+  }
+  if (cfg.emit_operating_points) {
+    write_operating_points(system, checker.operating_points());
   }
   stats.report_seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - t_rep)

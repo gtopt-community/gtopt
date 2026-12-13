@@ -14,25 +14,32 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <cstdlib>
 #include <format>
+#include <limits>
+#include <map>
+#include <memory>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include <gtopt/constraint_parser.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/json/json_strict.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/json_canonicalize.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -42,47 +49,57 @@ namespace
 
 // ── --set key=value support ───────────────────────────────────────────
 
-/// Auto-detect the JSON type of a value string.
-/// Returns the value ready for embedding in a JSON document:
-///  - "true"/"false"/"null" → bare keyword
-///  - integer string        → bare number
-///  - decimal / scientific  → bare number
-///  - anything else         → JSON-quoted string
+/// True when @p v is one RFC 8259 number token
+/// (`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`).  The range is not
+/// checked here: the strict JSON check of the overlay reports an
+/// out-of-range literal (`1e-400`) as such.
+[[nodiscard]] constexpr bool is_json_number(std::string_view v) noexcept
+{
+  std::size_t i = 0;
+  const auto digit = [&v](std::size_t k) noexcept
+  { return k < v.size() && v[k] >= '0' && v[k] <= '9'; };
+  const auto digits = [&](std::size_t k) noexcept
+  {
+    while (digit(k)) {
+      ++k;
+    }
+    return k;
+  };
+  if (i < v.size() && v[i] == '-') {
+    ++i;
+  }
+  if (!digit(i)) {
+    return false;
+  }
+  i = v[i] == '0' ? i + 1 : digits(i);
+  if (i < v.size() && v[i] == '.') {
+    if (!digit(i + 1)) {
+      return false;
+    }
+    i = digits(i + 1);
+  }
+  if (i < v.size() && (v[i] == 'e' || v[i] == 'E')) {
+    ++i;
+    if (i < v.size() && (v[i] == '+' || v[i] == '-')) {
+      ++i;
+    }
+    if (!digit(i)) {
+      return false;
+    }
+    i = digits(i);
+  }
+  return i == v.size();
+}
+
+/// A `--set` value as JSON text: `true` / `false` / `null` and a JSON
+/// number token as written, anything else as a JSON string (escaped by
+/// daw_json_link: quotes, backslashes, control characters).
 [[nodiscard]] std::string to_json_value(const std::string& v)
 {
-  if (v == "true" || v == "false" || v == "null") {
+  if (v == "true" || v == "false" || v == "null" || is_json_number(v)) {
     return v;
   }
-  // Try integer
-  {
-    // strtoll/strtod need a `char**`, so `end` cannot point to const
-    // (clang-tidy 21 false positive).
-    char* end = nullptr;  // NOLINT(misc-const-correctness)
-    (void)std::strtoll(v.c_str(), &end, /*base=*/10);
-    if (end != v.c_str() && *end == '\0') {
-      return v;
-    }
-  }
-  // Try floating-point
-  {
-    char* end = nullptr;  // NOLINT(misc-const-correctness)
-    (void)std::strtod(v.c_str(), &end);
-    if (end != v.c_str() && *end == '\0') {
-      return v;
-    }
-  }
-  // String: escape backslashes and double-quotes
-  std::string escaped;
-  escaped.reserve(v.size() + 2);
-  escaped += '"';
-  for (const char c : v) {
-    if (c == '"' || c == '\\') {
-      escaped += '\\';
-    }
-    escaped += c;
-  }
-  escaped += '"';
-  return escaped;
+  return to_json_text(v, "--set");
 }
 
 /// A path component consisting entirely of ASCII digits is interpreted
@@ -96,29 +113,29 @@ namespace
           s, [](char c) noexcept { return c >= '0' && c <= '9'; });
 }
 
-/// Parse a decimal non-negative integer from @p s.  Callers must guard
-/// the input with `is_array_index` first; behaviour on non-digit input
-/// is left as the partial prefix parse from `std::from_chars`.
-[[nodiscard]] std::size_t parse_array_index(std::string_view s) noexcept
+/// Largest array index a `--set` path may name.  The overlay holds one
+/// empty-object placeholder per index below it, so `level_array.
+/// 1000000000.x` would allocate gigabytes before the merge refused it.
+constexpr std::size_t k_max_set_array_index = 4096;
+
+/// The array index @p s (`is_array_index` holds).  Throws
+/// `std::invalid_argument` above `k_max_set_array_index`; a value that
+/// overflowed `std::size_t` used to read as 0, i.e. the first element.
+[[nodiscard]] std::size_t parse_array_index(std::string_view s)
 {
   std::size_t idx = 0;
-  std::from_chars(s.data(), s.data() + s.size(), idx);
+  const auto* const first = std::to_address(s.begin());
+  const auto* const last = std::to_address(s.end());
+  const auto [ptr, ec] = std::from_chars(first, last, idx);
+  if (ec != std::errc {} || ptr != last || idx > k_max_set_array_index) {
+    throw std::invalid_argument(
+        std::format("array index {} in a --set path is out of range [0, {}]",
+                    s,
+                    k_max_set_array_index));
+  }
   return idx;
 }
 
-/// Build a minimal Planning JSON overlay from a dotted key and a JSON
-/// value.  The key is a dotted path relative to `planning.options`, e.g.
-/// `"sddp_options.forward_solver_options.threads"`.  The result is a
-/// valid JSON string like:
-/// `{"options":{"sddp_options":{"forward_solver_options":{"threads":8}}}}`
-///
-/// Path components consisting entirely of digits are treated as array
-/// indices.  `cascade_options.level_array.0.sddp_options.max_iterations`
-/// produces
-/// `{"options":{"cascade_options":{"level_array":[{"sddp_options":{"max_iterations":…}}]}}}`.
-/// Indices > 0 emit leading empty-object placeholders so the target
-/// lands at the requested position; the merge side leaves untouched
-/// elements alone (see `CascadeOptions::merge`).
 /// Legacy short keys that used to live directly on `PlanningOptions`
 /// but were moved under `model_options` in §11 of
 /// `docs/analysis/naming-conventions.md`.  Apply this rewrite before
@@ -165,76 +182,127 @@ namespace
   return std::string {dotted_key};
 }
 
+/// daw_json_link shapes of the overlay: an object of already-serialised
+/// member values (one member per level) and an array of them.  The keys
+/// are escaped by daw; the values are JSON text written by daw
+/// (`to_json_value`) or by these shapes.
+using SetRawMember = daw::json::json_raw_no_name<std::string>;
+using SetRawObject =
+    daw::json::json_key_value_no_name<std::map<std::string, std::string>,
+                                      SetRawMember>;
+using SetRawArray =
+    daw::json::json_array_no_name<SetRawMember, std::vector<std::string>>;
+
+/// `{"<key>": <value_json>}`.
+[[nodiscard]] std::string set_overlay_object(std::string_view key,
+                                             std::string value_json)
+{
+  std::map<std::string, std::string> members;
+  members.emplace(std::string {key}, std::move(value_json));
+  return to_json_text<SetRawObject>(members, "--set");
+}
+
+/// The object holding `parts[first..]` (see `build_set_option_json`).
+// NOLINTNEXTLINE(misc-no-recursion): one level per path component
+[[nodiscard]] std::string set_overlay_from(
+    std::span<const std::string_view> parts,
+    std::size_t first,
+    std::string_view json_val)
+{
+  // Index components are consumed by the key before them (the array it
+  // opens); a leading or trailing one yields an empty object.
+  while (first < parts.size() && is_array_index(parts[first])) {
+    ++first;
+  }
+  if (first == parts.size()) {
+    return to_json_text<SetRawObject>(std::map<std::string, std::string> {},
+                                      "--set");
+  }
+  const auto key = parts[first];
+  if (first + 1 == parts.size()) {
+    return set_overlay_object(key, std::string {json_val});
+  }
+  auto inner = set_overlay_from(parts, first + 1, json_val);
+  if (!is_array_index(parts[first + 1])) {
+    return set_overlay_object(key, std::move(inner));
+  }
+  // `idx` empty-object placeholders before the target element: merging
+  // an empty overlay element against the base is a no-op.
+  std::vector<std::string> elements(
+      parse_array_index(parts[first + 1]),
+      to_json_text<SetRawObject>(std::map<std::string, std::string> {},
+                                 "--set"));
+  elements.push_back(std::move(inner));
+  return set_overlay_object(key, to_json_text<SetRawArray>(elements, "--set"));
+}
+
+/// Build a minimal Planning JSON overlay from a dotted key and the JSON
+/// text of a value (`to_json_value`).  The key is a dotted path relative to
+/// `planning.options`, e.g.
+/// `"sddp_options.forward_solver_options.threads"`.  The result is a
+/// valid JSON string like:
+/// `{"options":{"sddp_options":{"forward_solver_options":{"threads":8}}}}`
+///
+/// Path components consisting entirely of digits are treated as array
+/// indices.  `cascade_options.level_array.0.sddp_options.max_iterations`
+/// produces
+/// `{"options":{"cascade_options":{"level_array":[{"sddp_options":{"max_iterations":…}}]}}}`.
+/// Indices > 0 emit leading empty-object placeholders so the target
+/// lands at the requested position; the merge side leaves untouched
+/// elements alone (see `CascadeOptions::merge`).
+///
+/// Written through daw_json_link: every key is escaped, so a quote or a
+/// control character in a key names one (unknown) member instead of
+/// adding others.
 [[nodiscard]] std::string build_set_option_json(std::string_view dotted_key_in,
                                                 std::string_view json_val)
 {
   const auto rewritten = rewrite_legacy_model_options_key(dotted_key_in);
   const std::string_view dotted_key {rewritten};
 
-  // Split the key on '.' and collect into a vector of string_views.
   // `std::ranges::to<std::vector>()` has a libstdc++-14 / clang-21
-  // compatibility issue (forward_like before definition), so we use the
-  // explicit loop form instead.
+  // compatibility issue (forward_like before definition): explicit loop.
   std::vector<std::string_view> parts;
   for (auto r : dotted_key | std::views::split('.')) {
     parts.emplace_back(r.data(), r.size());
   }
+  return set_overlay_object("options", set_overlay_from(parts, 0, json_val));
+}
 
-  // Build the nested path body and track the closing brackets we owe.
-  // `closers` is appended in order; we emit it reversed at the end.
-  std::string body;
-  std::string closers;
-
-  for (const auto i : iota_range<std::size_t>(0, parts.size())) {
-    const auto part = parts[i];
-    const bool is_last = (i + 1 == parts.size());
-
-    // Numeric parts are consumed by the preceding key when it opens an
-    // array.  A stand-alone numeric trailing part (e.g. `foo.0`) produces
-    // an empty-object element, which the merge side leaves untouched.
-    if (is_array_index(part)) {
-      continue;
-    }
-
-    std::format_to(std::back_inserter(body), R"("{}":)", part);
-
-    if (is_last) {
-      body += json_val;
-      continue;
-    }
-
-    const auto next = parts[i + 1];
-    if (!is_array_index(next)) {
-      // Non-numeric next → nest another object.
-      body += '{';
-      closers += '}';
-      continue;
-    }
-
-    // Numeric next → open an array with `idx` empty-object placeholders
-    // preceding the target element.  Merging an array of empty overlays
-    // against the base is a no-op per element.
-    const auto idx = parse_array_index(next);
-    body += '[';
-    for ([[maybe_unused]] const auto _ : iota_range<std::size_t>(0, idx)) {
-      body += "{},";
-    }
-    body += '{';
-    // `closers` is emitted reversed — push the outer bracket first so it
-    // ends up LAST (outermost) when reversed.  Array closer `]` precedes
-    // the element-object closer `}` in pushing order.
-    closers += "]}";
+/// A whole-string number for a `--set solver_options.<field>=value`
+/// setter.  `std::stoi` / `std::stod` stop at the first character they
+/// cannot use, so `threads=1.5` set 1, `threads=4e3` set 4 and
+/// `time_limit=60s` set 60 without an error; `std::from_chars` over the
+/// whole value refuses them and reports a value outside the range of
+/// @p T.  A leading `+` is accepted, as `std::stoi` did.
+template<typename T>
+[[nodiscard]] T require_number(std::string_view option_name,
+                               std::string_view value)
+{
+  auto text = value;
+  if (text.size() > 1 && text.front() == '+' && text[1] != '-') {
+    text.remove_prefix(1);
   }
-
-  std::string json;
-  json.reserve(body.size() + closers.size() + 14);
-  json += R"({"options":{)";
-  json += body;
-  // std::string::append_range is C++26 and missing from GCC 14 (CI).
-  // std::ranges::reverse_copy is C++20 and equivalent.
-  std::ranges::reverse_copy(closers, std::back_inserter(json));
-  json += "}}";
-  return json;
+  T parsed {};
+  const auto* const first = std::to_address(text.begin());
+  const auto* const last = std::to_address(text.end());
+  const auto [ptr, ec] = std::from_chars(first, last, parsed);
+  if (text.empty() || ec != std::errc {} || ptr != last) {
+    if constexpr (std::is_integral_v<T>) {
+      throw std::invalid_argument(std::format(
+          "invalid value '{}' for option '{}' (expected an integer in [{}, "
+          "{}])",
+          value,
+          option_name,
+          std::numeric_limits<T>::min(),
+          std::numeric_limits<T>::max()));
+    }
+    throw std::invalid_argument(
+        std::format("invalid value '{}' for option '{}' (expected a number)",
+                    value,
+                    option_name));
+  }
+  return parsed;
 }
 
 /// Signature of a single SolverOptions field setter: takes the struct, the
@@ -257,14 +325,14 @@ solver_field_setters()
   static const std::unordered_map<std::string_view, SolverFieldSetter>
       registry {
           {"threads",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.threads = std::stoi(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.threads = require_number<int>(n, v); }},
           {"log_level",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.log_level = std::stoi(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.log_level = require_number<int>(n, v); }},
           {"max_fallbacks",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.max_fallbacks = std::stoi(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.max_fallbacks = require_number<int>(n, v); }},
           {"presolve",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.presolve = require_bool(n, v); }},
@@ -286,12 +354,15 @@ solver_field_setters()
           {"barrier_solver",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.barrier_solver = require_enum<BarrierSolver>(n, v); }},
+          {"dual_pricing",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.dual_pricing = require_enum<DualPricing>(n, v); }},
           {"mip_lp_algorithm",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.mip_lp_algorithm = require_enum<LPAlgo>(n, v); }},
           {"mip_heuristic_effort",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.mip_heuristic_effort = std::stod(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.mip_heuristic_effort = require_number<double>(n, v); }},
           {"kappa_mode",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.kappa_mode = require_enum<KappaMode>(n, v); }},
@@ -304,24 +375,27 @@ solver_field_setters()
           {"accept_optimal_infeas",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.accept_optimal_infeas = require_bool(n, v); }},
+          {"reset_native_params",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.reset_native_params = require_bool(n, v); }},
           {"optimal_eps",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.optimal_eps = std::stod(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.optimal_eps = require_number<double>(n, v); }},
           {"feasible_eps",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.feasible_eps = std::stod(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.feasible_eps = require_number<double>(n, v); }},
           {"barrier_eps",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.barrier_eps = std::stod(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.barrier_eps = require_number<double>(n, v); }},
           {"time_limit",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.time_limit = std::stod(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.time_limit = require_number<double>(n, v); }},
           {"mip_gap",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.mip_gap = std::stod(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.mip_gap = require_number<double>(n, v); }},
           {"mip_gap_abs",
-           [](SolverOptions& o, std::string_view, const std::string& v)
-           { o.mip_gap_abs = std::stod(v); }},
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.mip_gap_abs = require_number<double>(n, v); }},
           {"param_file",
            [](SolverOptions& o, std::string_view, const std::string& v)
            { o.param_file = v; }},
@@ -335,13 +409,13 @@ solver_field_setters()
           // numeric index (0..3), so its setter is a small inline lambda
           // rather than a uniform `require_*` call.
           {"algorithm",
-           [](SolverOptions& o, std::string_view, const std::string& v)
+           [](SolverOptions& o, std::string_view n, const std::string& v)
            {
              if (const auto algo = enum_from_name<LPAlgo>(v)) {
                o.algorithm = *algo;
                return;
              }
-             const auto iv = std::stoi(v);
+             const auto iv = require_number<int>(n, v);
              if (iv < 0
                  || std::cmp_greater_equal(
                      iv, std::to_underlying(LPAlgo::last_algo)))
@@ -429,22 +503,40 @@ bool apply_set_options(Planning& planning,
                        const std::vector<std::string>& set_options)
 {
   for (const auto& opt : set_options) {
-    const auto eq_pos = opt.find('=');
-    if (eq_pos == std::string::npos || eq_pos == 0) {
-      spdlog::error("--set: invalid format '{}' (expected key=value)", opt);
+    // daw's writer (to_json_value below) over-reads a string that ends in
+    // a truncated UTF-8 sequence: refuse invalid UTF-8 before it.
+    if (const auto bad = find_invalid_utf8(opt)) {
+      SPDLOG_ERROR(
+          "--set: argument is not valid UTF-8 (byte 0x{:02x} at offset {})",
+          static_cast<unsigned>(static_cast<unsigned char>(opt[*bad])),
+          *bad);
       return false;
     }
-    const auto key = opt.substr(0, eq_pos);
+    const auto eq_pos = opt.find('=');
+    if (eq_pos == std::string::npos || eq_pos == 0) {
+      SPDLOG_ERROR("--set: invalid format '{}' (expected key=value)", opt);
+      return false;
+    }
+    auto key = opt.substr(0, eq_pos);
     const auto value = opt.substr(eq_pos + 1);
+    // Paths are relative to `planning.options`; the help text and the
+    // docs also spell them from the planning root (`--constraint-mode` is
+    // `--set planning_options.constraint_mode=...`): drop that root.
+    for (const std::string_view root : {"planning_options.", "options."}) {
+      if (key.starts_with(root) && key.size() > root.size()) {
+        key.erase(0, root.size());
+        break;
+      }
+    }
 
     // Direct setter for SolverOptions paths (non-optional struct fields)
     try {
       if (try_set_solver_options_path(planning, key, value)) {
-        spdlog::info("--set {}={} applied", key, value);
+        SPDLOG_INFO("--set {}={} applied", key, value);
         continue;
       }
     } catch (const std::exception& ex) {
-      spdlog::error("--set {}={}: {}", key, value, ex.what());
+      SPDLOG_ERROR("--set {}={}: {}", key, value, ex.what());
       return false;
     }
 
@@ -453,7 +545,13 @@ bool apply_set_options(Planning& planning,
     // Same alias rewrite as the planning files, so legacy / dialect
     // keys (e.g. the deprecated `model_options.battery_annual_loss`)
     // keep working under `--set`.
-    auto json = canonicalize_json_keys(build_set_option_json(key, json_val));
+    std::string json;
+    try {
+      json = canonicalize_json_keys(build_set_option_json(key, json_val));
+    } catch (const std::invalid_argument& ex) {
+      SPDLOG_ERROR("--set {}={}: {}", key, value, ex.what());
+      return false;
+    }
 
     // Pad the overlay's cascade level_array to match the base size before
     // merging.  `build_set_option_json` only constructs (N+1) elements when
@@ -487,13 +585,13 @@ bool apply_set_options(Planning& planning,
                                                     StrictParsePolicy);
       pad_level_array_overlay(overlay);
       planning.merge(std::move(overlay));
-      spdlog::info("--set {}={} applied", key, value);
+      SPDLOG_INFO("--set {}={} applied", key, value);
     } catch (const daw::json::json_exception& ex) {
       // If auto-typed value failed (e.g. number where string expected),
       // retry with the value as a quoted string
       if (json_val.front() != '"') {
         auto str_json = canonicalize_json_keys(
-            build_set_option_json(key, "\"" + value + "\""));
+            build_set_option_json(key, to_json_text(value, "--set")));
         try {
           if (!strict_ok(str_json)) {
             throw daw::json::json_exception {
@@ -504,12 +602,12 @@ bool apply_set_options(Planning& planning,
                                                         StrictParsePolicy);
           pad_level_array_overlay(overlay);
           planning.merge(std::move(overlay));
-          spdlog::info("--set {}={} applied (as string)", key, value);
+          SPDLOG_INFO("--set {}={} applied (as string)", key, value);
           continue;
         } catch (...) {
         }
       }
-      spdlog::error("--set {}={}: unknown option or invalid value", key, value);
+      SPDLOG_ERROR("--set {}={}: unknown option or invalid value", key, value);
       return false;
     }
   }

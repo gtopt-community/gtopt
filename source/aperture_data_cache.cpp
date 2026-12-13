@@ -21,9 +21,9 @@
 #include <gtopt/aperture_data_cache.hpp>
 #include <gtopt/array_index_traits.hpp>
 #include <gtopt/arrow_input_guards.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 #ifdef __APPLE__
 #  include <mach/mach.h>
@@ -100,9 +100,9 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
   auto table_result =
       parquet_read_table(stem_path, manifest_role::aperture_table);
   if (!table_result.has_value()) {
-    spdlog::warn("ApertureDataCache: failed to read {}: {}",
-                 info.path.string(),
-                 table_result.error());
+    SPDLOG_WARN("ApertureDataCache: failed to read {}: {}",
+                info.path.string(),
+                table_result.error());
     return std::nullopt;
   }
   // Every integer column (any width; pandas defaults to int64) becomes
@@ -111,7 +111,7 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
     table_result =
         normalize_integer_columns_to_int32(*table_result, info.path.string());
   } catch (const std::runtime_error& e) {
-    spdlog::warn("ApertureDataCache: {}", e.what());
+    SPDLOG_WARN("ApertureDataCache: {}", e.what());
     return std::nullopt;
   }
   // Long-layout aperture files (`[stage, block, uid, value]`, the format
@@ -185,9 +185,9 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
   if (auto combined = table->CombineChunks(); combined.ok()) {
     table = *combined;
   } else {
-    spdlog::warn("ApertureDataCache: {}: cannot combine chunks: {}",
-                 info.path.string(),
-                 combined.status().ToString());
+    SPDLOG_WARN("ApertureDataCache: {}: cannot combine chunks: {}",
+                info.path.string(),
+                combined.status().ToString());
     return std::nullopt;
   }
 
@@ -204,8 +204,8 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
   const auto stage_col = table->GetColumnByName("stage");
   const auto block_col = table->GetColumnByName("block");
   if (!stage_col || !block_col) {
-    spdlog::warn("ApertureDataCache: {} missing stage/block columns",
-                 info.path.string());
+    SPDLOG_WARN("ApertureDataCache: {} missing stage/block columns",
+                info.path.string());
     return std::nullopt;
   }
   if (num_rows == 0) {
@@ -222,7 +222,7 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
   const auto stage_arr = as_int32_array(single_chunk(stage_col));
   const auto block_arr = as_int32_array(single_chunk(block_col));
   if (!stage_arr || !block_arr) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "ApertureDataCache: {}: stage/block columns must be integer "
         "(got {} / {})",
         info.path.string(),
@@ -268,10 +268,10 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
       ival_arr = as_int32_array(val_chunk);
     }
     if (!val_arr && !ival_arr) {
-      spdlog::warn("ApertureDataCache: {}: column '{}' has non-numeric type {}",
-                   info.path.string(),
-                   col_name,
-                   table->column(c)->type()->ToString());
+      SPDLOG_WARN("ApertureDataCache: {}: column '{}' has non-numeric type {}",
+                  info.path.string(),
+                  col_name,
+                  table->column(c)->type()->ToString());
       return std::nullopt;
     }
 
@@ -303,10 +303,18 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
 ApertureDataCache::ApertureDataCache(const std::filesystem::path& aperture_dir)
 {
   if (!std::filesystem::exists(aperture_dir)) {
+    // `sddp_options.aperture_directory` is set (the caller skips an empty
+    // one) but names nothing: the apertures fall back to the forward
+    // data of input_directory, which the user did not ask for.
+    SPDLOG_WARN(
+        "ApertureDataCache: sddp_options.aperture_directory '{}' does not "
+        "exist; the backward-pass apertures read their data from "
+        "input_directory instead",
+        aperture_dir.string());
     return;
   }
 
-  spdlog::info("ApertureDataCache: scanning '{}'", aperture_dir.string());
+  SPDLOG_INFO("ApertureDataCache: scanning '{}'", aperture_dir.string());
 
   const auto load_start = std::chrono::steady_clock::now();
   // Capture process RSS before the load so we can report the delta in
@@ -423,7 +431,7 @@ ApertureDataCache::ApertureDataCache(const std::filesystem::path& aperture_dir)
         ? static_cast<double>(rss_after_kib - rss_before_kib) * 1024.0
             / static_cast<double>(total_entries)
         : 0.0;
-    spdlog::info(
+    SPDLOG_INFO(
         "ApertureDataCache: loaded {} entries across {} elements from {} "
         "({:.2f}s, {} threads, ΔRSS={:+.1f} MiB ≈ {:.0f} B/entry)",
         total_entries,
@@ -434,7 +442,7 @@ ApertureDataCache::ApertureDataCache(const std::filesystem::path& aperture_dir)
         delta_mib,
         bytes_per_entry);
   } else {
-    spdlog::info(
+    SPDLOG_INFO(
         "ApertureDataCache: loaded {} entries across {} elements from {} "
         "({:.2f}s, {} threads)",
         total_entries,

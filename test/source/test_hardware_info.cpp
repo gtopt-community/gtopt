@@ -1,11 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 #include <cmath>
+#include <optional>
+#include <string>
 #include <thread>
 
 #include <doctest/doctest.h>
 #include <gtopt/hardware_info.hpp>
 
+#include "config_test_helpers.hpp"
+
 using namespace gtopt;
+
+namespace
+{
+
+/// Lifts the process thread cap (`$GTOPT_TEST_THREADS`, set by ctest)
+/// for one test case that compares against the detected core count.
+class HwInfoNoThreadCap
+{
+public:
+  HwInfoNoThreadCap()
+      : m_saved_ {thread_cap()}
+  {
+    set_thread_cap(0);
+  }
+  ~HwInfoNoThreadCap() { set_thread_cap(m_saved_); }
+  HwInfoNoThreadCap(const HwInfoNoThreadCap&) = delete;
+  HwInfoNoThreadCap(HwInfoNoThreadCap&&) = delete;
+  auto operator=(const HwInfoNoThreadCap&) -> HwInfoNoThreadCap& = delete;
+  auto operator=(HwInfoNoThreadCap&&) -> HwInfoNoThreadCap& = delete;
+
+private:
+  unsigned m_saved_;
+};
+
+}  // namespace
 
 TEST_CASE("physical_concurrency returns a positive value")  // NOLINT
 {
@@ -28,6 +57,7 @@ TEST_CASE("smt_ratio is at least 1")  // NOLINT
 
 TEST_CASE("smt_ratio * physical_concurrency ~ hardware_concurrency")  // NOLINT
 {
+  const HwInfoNoThreadCap no_cap;
   const auto phys = physical_concurrency();
   const auto logical = std::thread::hardware_concurrency();
   const auto ratio = smt_ratio();
@@ -48,6 +78,7 @@ TEST_CASE("physical_concurrency is consistent across calls")  // NOLINT
 TEST_CASE(
     "detected_physical_concurrency is stable and matches default")  // NOLINT
 {
+  const HwInfoNoThreadCap no_cap;
   // No quota set: physical_concurrency() must equal the detected value.
   set_cpu_quota_pct(0.0);  // ensure clean state
   const auto detected = detected_physical_concurrency();
@@ -58,6 +89,7 @@ TEST_CASE(
 
 TEST_CASE("set_cpu_quota_pct clamps physical_concurrency")  // NOLINT
 {
+  const HwInfoNoThreadCap no_cap;
   const auto detected = detected_physical_concurrency();
   REQUIRE(detected > 0);
 
@@ -97,6 +129,7 @@ TEST_CASE("set_cpu_quota_pct clamps physical_concurrency")  // NOLINT
 
 TEST_CASE("set_cpu_quota_pct rejects out-of-range values")  // NOLINT
 {
+  const HwInfoNoThreadCap no_cap;
   const auto detected = detected_physical_concurrency();
   set_cpu_quota_pct(0.0);  // start clean
 
@@ -148,4 +181,60 @@ TEST_CASE("smt_ratio uses detected count, ignores CPU quota")  // NOLINT
   CHECK(ratio_after == ratio_before);
 
   set_cpu_quota_pct(0.0);  // restore
+}
+
+TEST_CASE("thread cap bounds physical_concurrency")  // NOLINT
+{
+  const HwInfoNoThreadCap no_cap;
+  set_cpu_quota_pct(0.0);
+  const auto detected = detected_physical_concurrency();
+  REQUIRE(detected > 0);
+
+  SUBCASE("a cap below the core count clamps")
+  {
+    set_thread_cap(1);
+    CHECK(thread_cap() == 1);
+    CHECK(physical_concurrency() == 1);
+    // The detected count is unchanged (logs, SMT ratio).
+    CHECK(detected_physical_concurrency() == detected);
+  }
+
+  SUBCASE("a cap above the core count changes nothing")
+  {
+    set_thread_cap(detected + 7);
+    CHECK(physical_concurrency() == detected);
+  }
+
+  SUBCASE("the cap also bounds a CPU quota")
+  {
+    set_cpu_quota_pct(99.0);
+    set_thread_cap(1);
+    CHECK(physical_concurrency() == 1);
+    set_cpu_quota_pct(0.0);
+  }
+
+  SUBCASE("0 = no cap (old behaviour)")
+  {
+    set_thread_cap(0);
+    CHECK(thread_cap() == 0);
+    CHECK(physical_concurrency() == detected);
+  }
+}
+
+TEST_CASE("thread_cap_from_env parses GTOPT_TEST_THREADS")  // NOLINT
+{
+  namespace tc = gtopt::test::config;
+  const auto parsed = [](const std::optional<std::string>& value)
+  {
+    const tc::ScopedEnv env {thread_cap_env, value};
+    return thread_cap_from_env();
+  };
+  CHECK(parsed(std::nullopt) == 0);
+  CHECK(parsed(std::string {}) == 0);
+  CHECK(parsed(std::string {"2"}) == 2);
+  CHECK(parsed(std::string {"16"}) == 16);
+  CHECK(parsed(std::string {"0"}) == 0);
+  CHECK(parsed(std::string {"-3"}) == 0);
+  CHECK(parsed(std::string {"2x"}) == 0);
+  CHECK(parsed(std::string {"many"}) == 0);
 }

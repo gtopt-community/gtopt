@@ -18,6 +18,7 @@ import pytest
 
 from plexos2gtopt import plexos2gtopt as p2g
 from plexos2gtopt._empty_uc import (
+    empty_cause,
     constant_feasible,
     constant_operands,
     constant_value,
@@ -269,3 +270,43 @@ def test_e2e_option_off_keeps_old_emission(
     assert "Gas_MaxOpDay0_Empty" in text
     prov = json.loads(out_file.with_suffix(".provenance.json").read_text())
     assert prov["dropped_empty_user_constraints"] == []
+
+
+@pytest.mark.parametrize(
+    ("description", "active", "cause"),
+    [
+        (
+            "pure-line-flow constraint with RHS=1e+05 ≥ 10000 sentinel",
+            False,
+            "no-limit sentinel",
+        ),
+        (
+            "x — active=False (excluded from PLEXOS ST schedule / contingency row)",
+            False,
+            "ST schedule",
+        ),
+        (
+            "x — 2 subsumed by gtopt's element model (offline gens)",
+            None,
+            "every member filtered out",
+        ),
+        (
+            "x subsumed by gtopt's element model — excluded from PLEXOS ST schedule",
+            False,
+            "ST schedule (inactive scenario / date window); every member",
+        ),
+        ("", False, "inactive stub with no element terms"),
+        ("", None, "every LHS term was filtered out"),
+    ],
+)
+def test_empty_cause_names_the_real_reason(
+    description: str, active: bool | None, cause: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    uc = UserConstraintSpec(
+        name="SD_x", expression="0 <= 0", active=active, description=description
+    )
+    assert cause in empty_cause(uc)
+    with caplog.at_level(logging.WARNING):
+        _kept, dropped = drop_empty_user_constraints([uc])
+    assert cause in dropped[0].reason
+    assert cause in caplog.text

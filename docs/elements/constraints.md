@@ -10,6 +10,16 @@ described in [User Constraints](../user-constraints.md).  Notation as
 in the [network elements](network.md) and the
 [mathematical formulation](../formulation/mathematical-formulation.md#2-notation-and-sets).
 
+Each section closes with the **Output** files the element writes under
+`<output_directory>/<Class>/` (`.parquet` or `.csv`, by
+`output_format`): `<name>_sol` is a primal value, `<name>_dual` a row
+dual in physical units and `<name>_cost` the reduced cost of a column.
+The `Written` column says when a file appears: `default`, or `rc` =
+only with reduced costs requested (`--write-out rc`; by default they
+are written for Generator and Line only, see
+[`--write-out`](../usage.md)).  Then come the **PAMPL attributes** a
+user constraint can reference and the **Cases** that use the element.
+
 ## User parameter (`user_param_array`)
 
 A named number that user constraints can use by name instead of a
@@ -39,7 +49,7 @@ input reference: [input data §3.22](../input-data.md#322-user-parameter).
 | Field | Type | Units | Default | Meaning |
 |-------|------|-------|---------|---------|
 | `name` | string | — | required | Parameter name (referenced in pseudo-AMPL constraint scripts). |
-| `value` | number | — | — | Scalar parameter value (mutually exclusive with `monthly`); for a stage-indexed parameter, the default for stages without an entry. |
+| `value` | number | user unit | — | Scalar parameter value (mutually exclusive with `monthly`); for a stage-indexed parameter, the default for stages without an entry [user unit]. |
 | `monthly` | JSON array | — | — | Monthly-indexed parameter [jan=0..dec=11]. Must be a 12-element array. Resolved using the stage's calendar month. |
 | `stage_uids` | JSON array | — | — | Stage-indexed parameter keys (stage uids), parallel to `stage_values` (PAMPL `param p{S} := uid value ...;`). |
 | `stage_values` | JSON array | — | — | Stage-indexed parameter values, one per `stage_uids` entry. |
@@ -53,6 +63,24 @@ coefficient or right-hand side constant in every user constraint that
 names it; it creates no column and no row.
 
 See also: [User Constraints](../user-constraints.md).
+
+**Output**
+
+None: a parameter creates no column or row, so it writes no file.
+
+**PAMPL attributes**
+
+None as a class: a parameter is referenced by its bare name, as a
+coefficient or a right-hand side, e.g.
+`generator('g1').generation <= hydro_share * 500`.  The same parameters
+can be declared in PAMPL (`param hydro_share = 0.4;`); see
+[User Constraints §2](../user-constraints.md#2-syntax-overview).
+
+**Cases**
+
+No case in `cases/` uses `user_param_array` yet; the PAMPL form
+(`param ...;`) is used by
+[`ieee_24b_rts/uc_opf_limits.pampl`](../../cases/ieee_24b_rts/).
 
 ## Decision variable (`decision_variable_array`)
 
@@ -92,18 +120,18 @@ input reference: [input data §3.34](../input-data.md#334-decision-variables-and
 | `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
 | `type` | string | — | — | Optional element type/category tag |
 | `description` | string | — | — | Optional free-text description |
-| `lower_bound` | number | — | — | Lower bound on the LP column. Unset = free below (≥ -LP_INFINITY); set to 0 to enforce a non-negative variable. |
-| `upper_bound` | number | — | — | Upper bound on the LP column. Unset = free above (≤ LP_INFINITY). |
-| `cost` | number | \$/MWh | — | Per-MW objective contribution [\$/MWh]. Scaled by block duration via CostHelper::block_ecost so the units match `Generator.gcost`. |
-| `cost_type` | string | — | — | Cost interpretation for the objective: ``"raw"`` (default, face value, no prob/discount/duration), ``"power"`` (duration-weighted) or ``"energy"`` (prob × disc… |
+| `lower_bound` | number | user unit | — | Lower bound on the LP column. Unset = 0 (non-negative), or free below when obj_constant is set; set a negative value or -LP_INFINITY for a free column [user unit]. |
+| `upper_bound` | number | user unit | — | Upper bound on the LP column. Unset = free above (≤ LP_INFINITY) [user unit]. |
+| `cost` | number | \$/unit | — | Objective coefficient per unit of the column [\$/unit]; how it is weighted follows cost_type (raw = face value, the default; power = duration-weighted like Generator.gcost; energy = prob x discount). |
+| `cost_type` | string | — | — | Cost interpretation for the objective: ``"raw"`` (default, face value, no prob/discount/duration), ``"power"`` (value is a rate, duration-weighted) or ``"energy"`` (value is a total: prob × discount, not duration-weighted). |
 | `scope` | string | — | — | Time-granularity at which this decision variable's LP column is instantiated (``"block"`` default, ``"stage"``, ``"phase"``, ``"global"``). |
 | `block` | integer | — | — | Optional single-block scope (block ``uid``). |
 | `state` | boolean (true/false) | — | — | AMPL **state variable** flag (piece 5). |
 | `link` | boolean (true/false) | — | — | Cross-phase **link** flag for a ``state`` variable (piece 5). |
 | `nonanticipative` | boolean (true/false) | — | — | **Nonanticipative** flag for a ``scope = global`` variable: ONE value across scenes (the active scenes are solved as one extensive-form LP). |
-| `block_state` | boolean (true/false) | — | — | Per-block storage-state flag — makes this `block`-scoped variable behave like a reservoir volume: the per-block columns are storage volumes, a cross-phase INCO… |
-| `initial_value` | number | — | — | Initial value (`eini`-equivalent) for a `block_state` variable: the incoming column on the first stage of the first phase is fixed to this. |
-| `obj_constant` | number | — | — | Optional objective constant for a mean-shifted (rebased) variable. |
+| `block_state` | boolean (true/false) | — | — | Per-block storage-state flag — makes this `block`-scoped variable behave like a reservoir volume: a cross-phase incoming column (`value_in`) is pinned by the SDDP forward pass and the last block's column is the cross-phase state (use with `prev(...)` in a user constraint). Requires `link: true`; exclusive with `state`. |
+| `initial_value` | number | user unit | — | Initial value (`eini`-equivalent) for a `block_state` variable: the incoming column on the first stage of the first phase is fixed to this [user unit]. |
+| `obj_constant` | number | \$ | — | Optional objective constant for a mean-shifted (rebased) variable [\$]. |
 | `integer` | boolean (true/false) | — | false (continuous | Integrality flag: the `value` columns are integer (Binary for bounds [0, 1], else Integer). Default false (continuous). |
 | `relax` | boolean (true/false) | — | — | LP-relaxation flag for an `integer` variable (like `Commitment.relax`); a continuous phase / --no-mip also relaxes it. |
 
@@ -131,6 +159,29 @@ See also:
 [nonanticipative variables](../formulation/mathematical-formulation.md#nonanticipative-global-decision-variables)
 and
 [User Constraints](../user-constraints.md#decision-variables-scope-and-where-a-column-is-visible).
+
+**Output**
+
+Files under `<output_directory>/DecisionVariable/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `value_sol` | user unit | Value of the variable, per instance of its `scope` | default |
+| `value_cost` | \$/user unit | Reduced cost of the variable | `rc` |
+
+Variables bundled in a `UserModel` are written under `UserModel/`
+instead.
+
+**PAMPL attributes**
+
+Variables `value` (block, or the variable's `scope`) and `value_in`
+(stage; incoming value of a `block_state` variable); no parameters.
+Example: `decision_variable("cargo").value`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`dv_nonanticipative`](../../cases/dv_nonanticipative/).
 
 ## User constraint (`user_constraint_array`)
 
@@ -172,14 +223,14 @@ input reference: [input data §3.19](../input-data.md#319-user-constraint).
 | `expression` | string | — | required | Constraint expression in AMPL-inspired syntax (e.g. 'generator("g1").generation <= 300') |
 | `description` | string | — | — | Optional free-text description of the constraint |
 | `constraint_type` | string | — | — | Dual scaling hint: 'power' (default), 'energy', 'raw', or 'unitless' |
-| `penalty` | number | — | — | Per-unit slack cost. When set and > 0, the constraint is relaxed via auto-created slack columns. |
+| `penalty` | number | \$/row unit | — | Per-unit slack cost. When set and > 0, the constraint is relaxed via auto-created slack columns [\$/row unit]. |
 | `penalty_class` | string | — | — | Penalty unit hint: 'raw' (default) or 'hydro_flow'. Controls how `penalty` is interpreted physically. |
 | `daily_sum` | boolean (true/false) | — | — | Per-day sum: emit ONE LP row per 24 h day instead of the default one-row-per-block expansion. |
-| `rhs` | number \| array \| filename | — | — | Per-(stage, block) override of the constraint's RHS. |
+| `rhs` | number \| array \| filename | row unit | — | Per-(stage, block) override of the constraint's RHS [row unit]. |
 | `directive` | JSON object | — | — | Typed constraint-family directive. |
 | `scope` | string | — | — | Time-granularity at which this constraint's LP rows are instantiated (``"block"`` default, ``"stage"``, ``"phase"``, ``"global"``). |
 | `slack_name` | string | — | ``"slack"`` | User-controlled name for the auto-created slack column on soft constraints (overrides the LP-internal default ``"slack"``). |
-| `active_stages` | number \| array \| filename | — | — | Per-stage activation schedule [1, 0, ...]: 0 = no row in that stage |
+| `active_stages` | number \| array \| filename | 0/1 | — | Per-stage activation schedule [1, 0, ...]: 0 = no row in that stage [0/1] |
 
 <!-- END generated-fields user_constraint_array -->
 
@@ -208,6 +259,36 @@ See also:
 [formulation §5.12](../formulation/mathematical-formulation.md#512-user-constraints),
 [User Constraints](../user-constraints.md) and the
 [LP numerics advice](../methods/lp-numerics.md#68-user-constraints).
+
+**Output**
+
+Files under `<output_directory>/UserConstraint/`, one column per
+constraint:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `constraint_dual` | \$ per row unit | Dual (shadow price) of the row, per instance of its scope | default |
+| `slack_sol` | row unit | Violation of a soft inequality | default, with `penalty` |
+| `slack_pos_sol`, `slack_neg_sol` | row unit | Positive / negative violation of a soft equality | default, with `penalty` |
+| `slack_cost`, `slack_pos_cost`, `slack_neg_cost` | \$ per row unit | Reduced cost of the slack columns | `rc`, with `penalty` |
+
+The dual is back-scaled by `constraint_type`: probability and discount
+(and, for the default `power` rows, the block duration) are removed;
+`raw` / `unitless` rows remove the discount only.  `slack_name` renames
+the slack column in the LP file only; the output stems stay as above.
+
+**PAMPL attributes**
+
+Variables `slack` (one-sided), `slack_pos`, `slack_neg` (equality),
+per block; parameter `rhs`.  Example:
+`user_constraint("joint_export").slack`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`dv_nonanticipative`](../../cases/dv_nonanticipative/),
+[`generation_prev_initial`](../../cases/generation_prev_initial/),
+[`matpower_case30_reserves`](../../cases/matpower_case30_reserves/).
 
 ## User model (`user_model_array`)
 
@@ -265,6 +346,32 @@ constraints; the bundle adds no column, row or cost of its own.
 See also:
 [formulation, User Decision Variables and UserModel](../formulation/mathematical-formulation.md#user-decision-variables-decisionvariable-and-usermodel).
 
+**Output**
+
+Files under `<output_directory>/UserModel/<tag>/` (`<tag>` = `tag`,
+else the model `name`), for each bundled variable `<var>` and
+constraint `<con>`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `<var>_sol` | user unit | Value of the bundled variable | default |
+| `<var>_cost` | \$/user unit | Its reduced cost | `rc` |
+| `<con>_dual` | \$ per row unit | Dual of the bundled constraint (scaled as for a user constraint) | default |
+| `<con>/slack_sol`, `<con>/slack_neg_sol` | row unit | Soft-constraint slacks | default, with `penalty` |
+| `<con>/slack_cost`, `<con>/slack_neg_cost` | \$ per row unit | Reduced costs of the slacks | `rc`, with `penalty` |
+
+The auxiliary columns of `abs`, `min` and `max` are not written.
+
+**PAMPL attributes**
+
+None of its own: the bundled variables and constraints are referenced
+like standalone ones, e.g. `decision_variable("cargo").value`.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_user_model.cpp`.
+
 ## Future cost (`future_cost_array`)
 
 The cost-to-go beyond the end of the horizon (the future-cost function
@@ -301,24 +408,26 @@ input reference: [input data §3.26](../input-data.md#326-future-cost).
 | `name` | string | — | required | Human-readable element name |
 | `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
 | `description` | string | — | — | Optional free-text description |
-| `cuts_file` | string | — | — | Boundary-cut file that linearises the FCF: rows `iteration,scene,rhs,<state...>` with `rhs` the FCF intercept and each reservoir coefficient `-water_value` (\$/… |
-| `scale_alpha` | number | — | — | Numerical scale applied to the α / `varphi_s` columns (the LP conditioning factor on the cost-to-go variable). |
+| `cuts_file` | string | — | — | Boundary-cut file that linearises the FCF: rows `iteration,scene,rhs,<state...>` with `rhs` the FCF intercept and each reservoir coefficient `-water_value` (\$/CMD) on its terminal-volume state. A relative path resolves against `options.input_directory`. |
+| `scale_alpha` | number | p.u. | — | Numerical scale applied to the α / `varphi_s` columns (the LP conditioning factor on the cost-to-go variable) [p.u.]. |
 | `mean_shift` | boolean (true/false) | — | — | Rebase the α at the reservoirs' `efin` end-of-horizon targets so α' is centred on ~0 when the targets are met (α' < 0 when more water is saved, > 0 when less). |
-| `single_cut_equality` | boolean (true/false) | — | — | When a SINGLE boundary cut is loaded for a scene, install it as the equality `α + Σ wvᵣ·efinᵣ = FCF` with α freed (`set_col_low_raw(-inf)`) — the continuous PL… |
-| `sharing` | string | — | — | Cross-scene cut sharing: `per_scene` (each scene keeps its own cut), `shared` (broadcast every cut onto every scene's terminal α), or `multicut` (N dedicated `… |
-| `mode` | string | — | — | Boundary-cut load mode: `noload`, `separated` (per-scene, default), `combined` (broadcast all cuts to all scenes) or `phi_expectation` (PLP-literal NVarPhi pla… |
+| `single_cut_equality` | boolean (true/false) | — | true | When a SINGLE boundary cut is loaded for a scene, install it as the equality `α + Σ wvᵣ·efinᵣ = FCF` with α freed, so terminal storage is priced at wvᵣ on both sides (default true). `false` keeps the `≥` Benders form; with many cuts the `≥` max-envelope form is always used. |
+| `sharing` | string | — | — | Cross-scene cut sharing: `per_scene` (each scene keeps its own cut), `shared` (broadcast every cut onto every scene's terminal α), or `multicut` (N dedicated `varphi_s`, one per source scene, priced 1/N). Unset: derived from `mode` (`combined` -> `shared`, else `per_scene`). |
+| `mode` | string | — | — | Boundary-cut load mode: `noload`, `separated` (per-scene, default), `combined` (broadcast all cuts to all scenes) or `phi_expectation` (PLP-literal NVarPhi plane-hydrology φ_j columns). |
 | `iteration_limit` | integer | — | — | Keep only the cuts of the last N iterations of the SOURCE run that produced `cuts_file` (distinct values of the CSV `iteration` column — PLP's `IPDNumIte`). |
-| `missing_cut_var_mode` | string | — | — drop that coefficient | How a cut row naming a state variable that is not in the model is handled: `skip_coeff` (default — drop that coefficient, keep the cut) or `skip_cut` (drop the… |
-| `valuation` | string | — | — | Valuation basis of the cut RHS / coefficients: `end_of_horizon` (default, no discounting) or `present_value` (apply the last stage's effective discount factor… |
+| `missing_cut_var_mode` | string | — | — drop that coefficient | How a cut row naming a state variable that is not in the model is handled: `skip_coeff` (default — drop that coefficient, keep the cut) or `skip_cut` (drop the whole cut when the missing coefficient is non-zero). |
+| `valuation` | string | — | — | Valuation basis of the cut RHS / coefficients: `end_of_horizon` (default, no discounting) or `present_value` (apply the last stage's effective discount factor on load). |
 | `use_user_alpha` | boolean (true/false) | — | — | User-overridable FCF (piece 5 step 2a). |
 | `user_alpha_uid` | integer | — | — | UID of the user-authored α `DecisionVariable` (piece 5 step 2a). |
 | `cut_splice` | string | — | — | Cut splice: `auto` (default; rescale from the cut manifest: PV shift, phase, units, states) or `off`. |
-| `cut_scale` | number | — | — | Manual factor on every cut rhs/coefficient (replaces the automatic PV factor). |
+| `cut_scale` | number | p.u. | — | Manual factor on every cut rhs/coefficient (replaces the automatic PV factor) [p.u.]. |
 | `cut_phase_map` | string | — | — | Source phase whose cuts form the boundary, e.g. `5:2`. |
 | `cut_state_map` | string | — | — | State renames `src:tgt,...` (src `-` drops a state). |
-| `cut_source_discount_rate` | number | — | — | Annual discount rate of the source run (overrides the manifest). |
-| `cut_pv_offset_hours` | number | — | — | Hours from the source start to the target start. |
+| `cut_source_discount_rate` | number | p.u./year | — | Annual discount rate of the source run (overrides the manifest) [p.u./year]. |
+| `cut_pv_offset_hours` | number | h | — | Hours from the source start to the target start [h]. |
 | `cut_missing_state` | string | — | — | Unmatched cut state policy: `drop` (default) or `fail`. |
+| `cut_target_discount` | string | — | — | Target present-value factor of the splice: `stage` (default: annual factor x the stage discount_factor override) or `annual`. |
+| `load_feasibility_cuts` | boolean (true/false) | — | false: skipped | Install the feasibility rows of cuts_file (CSV `type` = feasibility, or SDDP fcuts) as constraints on the state variables with no α term (default false: skipped). |
 
 <!-- END generated-fields future_cost_array -->
 
@@ -342,3 +451,29 @@ See also:
 [formulation §6.9](../formulation/mathematical-formulation.md#69-boundary-cuts-and-future-cost),
 the [SDDP guide](../methods/sddp.md) and
 [cut auditing](../cut-auditing.md).
+
+**Output**
+
+Files under `<output_directory>/FutureCost/`, one value per scenario
+at the last block of the last stage of each phase that carries the
+future cost:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `alpha_sol` | \$ | Future cost $`\alpha_T`$ | default |
+| `alpha_<k>_sol` | \$ | One future cost per source scene `k` | default, `sharing: "multicut"` |
+| `rebase_sol` | \$ | Constant removed by `mean_shift`; `alpha + rebase` is the un-rebased future cost | default, with `mean_shift` (nonzero) |
+
+With `use_user_alpha` the `alpha_sol` file holds the user
+`DecisionVariable` named by `user_alpha_uid`.
+
+**PAMPL attributes**
+
+None: the future cost is not a PAMPL class.  With `use_user_alpha` the
+α is a user decision variable, referenced as
+`decision_variable("alpha").value`.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_future_cost.cpp`.

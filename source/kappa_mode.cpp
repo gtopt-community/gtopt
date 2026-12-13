@@ -13,7 +13,7 @@
 
 #include <gtopt/enum_option.hpp>
 #include <gtopt/kappa_mode.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/logging.hpp>
 
 namespace gtopt
 {
@@ -29,9 +29,9 @@ std::optional<KappaMode> kappa_mode_from_env()
   }
   static std::atomic<bool> warned {false};
   if (!warned.exchange(true)) {
-    spdlog::warn("{}='{}' is not off, estimate or exact; ignored",
-                 k_kappa_mode_env,
-                 raw);
+    SPDLOG_WARN("{}='{}' is not off, estimate or exact; ignored",
+                k_kappa_mode_env,
+                raw);
   }
   return std::nullopt;
 }

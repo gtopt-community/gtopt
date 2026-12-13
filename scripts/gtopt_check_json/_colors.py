@@ -1,34 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-"""ANSI colour helpers for gtopt_check_json terminal output.
+"""Alias of :mod:`gtopt_shared.checks.colors` (the module moved there).
 
-This module is kept for backward compatibility.  New code should
-import from :mod:`gtopt_check_json._terminal` instead.
+``gtopt_check_json._colors`` IS the shared module (``sys.modules``
+alias), so ``col.USE_COLOR = False`` set by the CLI reaches ``c()``.
 """
 
-BOLD = "\033[1m"
-RED = "\033[31m"
-YELLOW = "\033[33m"
-GREEN = "\033[32m"
-CYAN = "\033[36m"
-RESET = "\033[0m"
+import sys
 
-# Module-level flag; set once by the CLI before any output is produced.
-USE_COLOR: bool = True
+from gtopt_shared.checks import colors as _impl
+from gtopt_shared.checks.colors import (  # noqa: F401  # pylint: disable=unused-import
+    BOLD,
+    CYAN,
+    GREEN,
+    RED,
+    RESET,
+    USE_COLOR,
+    YELLOW,
+    c,
+    header,
+)
 
-
-def c(code: str, text: str) -> str:
-    """Wrap *text* in the ANSI *code* when colour is enabled."""
-    return f"{code}{text}{RESET}" if USE_COLOR else text
-
-
-def header(title: str) -> str:
-    """Return a styled section header string."""
-    if USE_COLOR:
-        line = "━" * (len(title) + 4)
-        return (
-            f"\n{c(BOLD, f'  {line}')}\n"
-            f"{c(BOLD, f'   {title}')}\n"
-            f"{c(BOLD, f'  {line}')}"
-        )
-    line = "=" * (len(title) + 4)
-    return f"\n  {line}\n   {title}\n  {line}"
+sys.modules[__name__] = _impl

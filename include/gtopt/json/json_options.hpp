@@ -9,12 +9,15 @@
 
 #pragma once
 
+#include <optional>
+
 #include <daw/json/daw_json_link.h>
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_cascade_options.hpp>
 #include <gtopt/json/json_enum_option.hpp>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_gas_options.hpp>
+#include <gtopt/json/json_input_options.hpp>
 #include <gtopt/json/json_integrity_options.hpp>
 #include <gtopt/json/json_lp_matrix_options.hpp>
 #include <gtopt/json/json_model_options.hpp>
@@ -25,8 +28,9 @@
 #include <gtopt/json/json_sddp_options.hpp>
 #include <gtopt/json/json_solver_options.hpp>
 #include <gtopt/json/json_variable_scale.hpp>
+#include <gtopt/json/json_write.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_options.hpp>
-#include <spdlog/spdlog.h>
 
 namespace daw::json
 {
@@ -37,7 +41,13 @@ using gtopt::DataFormat;
 using gtopt::IntegrityOptions;
 using gtopt::LpMatrixOptions;
 using gtopt::MethodType;
+using gtopt::OutputFsync;
+using gtopt::OutputKeyEncoding;
+using gtopt::OutputPartition;
+using gtopt::OutputPrecision;
+using gtopt::OutputValueEncoding;
 using gtopt::PlanningOptions;
+using gtopt::SignalHandling;
 using gtopt::SolverOptions;
 
 /// Custom constructor: converts JSON strings → typed enums for PlanningOptions.
@@ -59,9 +69,29 @@ struct PlanningOptionsConstructor
       OptName output_directory,
       OptName output_format_str,
       OptName output_compression_str,
+      OptInt output_compression_level,
       OptInt output_round_decimals,
+      OptBool output_drop_rounded_zeros,
+      OptBool output_write_empty,
+      OptName output_precision_str,
+      OptInt output_mantissa_bits,
+      OptName output_partition_str,
+      OptInt output_buffer_cells,
+      OptInt output_row_group_rows,
+      OptName output_key_encoding_str,
+      OptName output_value_encoding_str,
+      OptBool output_probe_overlap,
+      OptBool output_flush_parallel,
+      OptName output_fsync_str,
+      OptBool output_preflight,
+      OptInt output_min_free_mb,
+      OptBool keep_partial_outputs,
+      OptBool output_anonymous_staging,
       OptBool output_usage_metrics,
+      OptBool output_dense_integer,
       OptBool use_uid_fname,
+      OptName signal_handling_str,
+      OptBool time_limits_count_suspended,
       OptName method_str,
       OptName build_mode_str,
       OptName log_directory,
@@ -79,13 +109,14 @@ struct PlanningOptionsConstructor
       MonolithicOptions monolithic_options,
       SddpOptions sddp_options,
       CascadeOptions cascade_options,
-      SolverOptions solver_options,
+      std::optional<SolverOptions> solver_options,
       LpMatrixOptions lp_matrix_options,
       GasOptions gas_options,
       ReserveMarketOptions reserve_market_options,
       SanityOptions sanity_options,
       ResourceLimits resource_limits,
-      IntegrityOptions integrity_options,
+      InputOptions input_options,
+      const IntegrityOptions& integrity_options,
       gtopt::Array<VariableScale> variable_scales,
       OptName constraint_mode_str,
       OptName write_out_str) const
@@ -102,7 +133,7 @@ struct PlanningOptionsConstructor
     // top-level deletion (the field still exists on PlanningOptions
     // for back-compat).
     if (annual_discount_rate) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "deprecated option 'annual_discount_rate': "
           "use 'simulation.annual_discount_rate' instead");
     }
@@ -117,9 +148,47 @@ struct PlanningOptionsConstructor
       opts.output_compression = gtopt::require_enum<CompressionCodec>(
           "output_compression", *output_compression_str);
     }
+    opts.output_compression_level = output_compression_level;
     opts.output_round_decimals = output_round_decimals;
+    opts.output_drop_rounded_zeros = output_drop_rounded_zeros;
+    opts.output_write_empty = output_write_empty;
+    if (output_precision_str) {
+      opts.output_precision = gtopt::require_enum<OutputPrecision>(
+          "output_precision", *output_precision_str);
+    }
+    opts.output_mantissa_bits = output_mantissa_bits;
+    if (output_partition_str) {
+      opts.output_partition = gtopt::require_enum<OutputPartition>(
+          "output_partition", *output_partition_str);
+    }
+    opts.output_buffer_cells = output_buffer_cells;
+    opts.output_row_group_rows = output_row_group_rows;
+    if (output_key_encoding_str) {
+      opts.output_key_encoding = gtopt::require_enum<OutputKeyEncoding>(
+          "output_key_encoding", *output_key_encoding_str);
+    }
+    if (output_value_encoding_str) {
+      opts.output_value_encoding = gtopt::require_enum<OutputValueEncoding>(
+          "output_value_encoding", *output_value_encoding_str);
+    }
+    opts.output_probe_overlap = output_probe_overlap;
+    opts.output_flush_parallel = output_flush_parallel;
+    if (output_fsync_str) {
+      opts.output_fsync =
+          gtopt::require_enum<OutputFsync>("output_fsync", *output_fsync_str);
+    }
+    opts.output_preflight = output_preflight;
+    opts.output_min_free_mb = output_min_free_mb;
+    opts.keep_partial_outputs = keep_partial_outputs;
+    opts.output_anonymous_staging = output_anonymous_staging;
     opts.output_usage_metrics = output_usage_metrics;
+    opts.output_dense_integer = output_dense_integer;
     opts.use_uid_fname = use_uid_fname;
+    if (signal_handling_str) {
+      opts.signal_handling = gtopt::require_enum<SignalHandling>(
+          "signal_handling", *signal_handling_str);
+    }
+    opts.time_limits_count_suspended = time_limits_count_suspended;
     if (method_str) {
       opts.method = gtopt::require_enum<MethodType>("method", *method_str);
     }
@@ -148,13 +217,17 @@ struct PlanningOptionsConstructor
     opts.monolithic_options = std::move(monolithic_options);
     opts.sddp_options = std::move(sddp_options);
     opts.cascade_options = std::move(cascade_options);
-    opts.solver_options = std::move(solver_options);
+    // Parsed with the per-pass constructor: an omitted field stays at its
+    // struct sentinel, so `PlanningOptions::merge` (`merge_pass`) layers
+    // only the fields a planning file sets explicitly.
+    opts.solver_options = std::move(solver_options).value_or(SolverOptions {});
     opts.lp_matrix_options = std::move(lp_matrix_options);
     opts.gas_options = gas_options;
     opts.reserve_market_options = std::move(reserve_market_options);
-    opts.sanity_options = sanity_options;
-    opts.resource_limits = resource_limits;
-    opts.integrity_options = integrity_options;
+    opts.sanity_options = std::move(sanity_options);
+    opts.resource_limits = std::move(resource_limits);
+    opts.input_options = input_options;
+    opts.integrity_options = std::move(integrity_options);
     opts.variable_scales = std::move(variable_scales);
     if (constraint_mode_str) {
       opts.constraint_mode = gtopt::require_enum<ConstraintMode>(
@@ -186,9 +259,29 @@ struct json_data_contract<PlanningOptions>
       json_string_null<"output_directory", OptName>,
       json_string_null<"output_format", OptName>,
       json_string_null<"output_compression", OptName>,
+      json_number_null<"output_compression_level", OptInt>,
       json_number_null<"output_round_decimals", OptInt>,
+      json_bool_null<"output_drop_rounded_zeros", OptBool>,
+      json_bool_null<"output_write_empty", OptBool>,
+      json_string_null<"output_precision", OptName>,
+      json_number_null<"output_mantissa_bits", OptInt>,
+      json_string_null<"output_partition", OptName>,
+      json_number_null<"output_buffer_cells", OptInt>,
+      json_number_null<"output_row_group_rows", OptInt>,
+      json_string_null<"output_key_encoding", OptName>,
+      json_string_null<"output_value_encoding", OptName>,
+      json_bool_null<"output_probe_overlap", OptBool>,
+      json_bool_null<"output_flush_parallel", OptBool>,
+      json_string_null<"output_fsync", OptName>,
+      json_bool_null<"output_preflight", OptBool>,
+      json_number_null<"output_min_free_mb", OptInt>,
+      json_bool_null<"keep_partial_outputs", OptBool>,
+      json_bool_null<"output_anonymous_staging", OptBool>,
       json_bool_null<"output_usage_metrics", OptBool>,
+      json_bool_null<"output_dense_integer", OptBool>,
       json_bool_null<"use_uid_fname", OptBool>,
+      json_string_null<"signal_handling", OptName>,
+      json_bool_null<"time_limits_count_suspended", OptBool>,
 
       json_string_null<"method", OptName>,
       json_string_null<"build_mode", OptName>,
@@ -208,12 +301,13 @@ struct json_data_contract<PlanningOptions>
       json_class_null<"monolithic_options", MonolithicOptions>,
       json_class_null<"sddp_options", SddpOptions>,
       json_class_null<"cascade_options", CascadeOptions>,
-      json_class_null<"solver_options", SolverOptions>,
+      json_pass_solver_options_null<"solver_options">,
       json_class_null<"lp_matrix_options", LpMatrixOptions>,
       json_class_null<"gas_options", GasOptions>,
       json_class_null<"reserve_market_options", ReserveMarketOptions>,
       json_class_null<"sanity_options", SanityOptions>,
       json_class_null<"resource_limits", ResourceLimits>,
+      json_class_null<"input_options", InputOptions>,
       json_class_null<"integrity_options", IntegrityOptions>,
       json_array_null<"variable_scales",
                       gtopt::Array<VariableScale>,
@@ -223,7 +317,7 @@ struct json_data_contract<PlanningOptions>
 
   static auto to_json_data(PlanningOptions const& opt)
   {
-    return std::make_tuple(
+    return gtopt::json_tuple(
         opt.input_directory,
         detail::enum_to_opt_name(opt.input_format),
         opt.annual_discount_rate,
@@ -231,9 +325,29 @@ struct json_data_contract<PlanningOptions>
         opt.output_directory,
         detail::enum_to_opt_name(opt.output_format),
         detail::enum_to_opt_name(opt.output_compression),
+        opt.output_compression_level,
         opt.output_round_decimals,
+        opt.output_drop_rounded_zeros,
+        opt.output_write_empty,
+        detail::enum_to_opt_name(opt.output_precision),
+        opt.output_mantissa_bits,
+        detail::enum_to_opt_name(opt.output_partition),
+        opt.output_buffer_cells,
+        opt.output_row_group_rows,
+        detail::enum_to_opt_name(opt.output_key_encoding),
+        detail::enum_to_opt_name(opt.output_value_encoding),
+        opt.output_probe_overlap,
+        opt.output_flush_parallel,
+        detail::enum_to_opt_name(opt.output_fsync),
+        opt.output_preflight,
+        opt.output_min_free_mb,
+        opt.keep_partial_outputs,
+        opt.output_anonymous_staging,
         opt.output_usage_metrics,
+        opt.output_dense_integer,
         opt.use_uid_fname,
+        detail::enum_to_opt_name(opt.signal_handling),
+        opt.time_limits_count_suspended,
 
         detail::enum_to_opt_name(opt.method),
         detail::enum_to_opt_name(opt.build_mode),
@@ -253,12 +367,13 @@ struct json_data_contract<PlanningOptions>
         opt.monolithic_options,
         opt.sddp_options,
         opt.cascade_options,
-        opt.solver_options,
+        std::optional<SolverOptions> {opt.solver_options},
         opt.lp_matrix_options,
         opt.gas_options,
         opt.reserve_market_options,
         opt.sanity_options,
         opt.resource_limits,
+        opt.input_options,
         opt.integrity_options,
         opt.variable_scales,
         detail::enum_to_opt_name(opt.constraint_mode),

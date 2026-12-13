@@ -23,9 +23,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -162,6 +165,158 @@ TEST_CASE(  // NOLINT
           == doctest::Approx(persistent[i].upper_bound).epsilon(1.0e-6));
     CHECK(resampled[i].lower_bound
           == doctest::Approx(persistent[i].lower_bound).epsilon(1.0e-6));
+  }
+}
+
+namespace
+{
+
+/// One forward trial of a resampled run: (iteration, scene, phase,
+/// drawn scene or -1, outgoing-link trial values).
+struct FsTrial
+{
+  std::size_t iteration {};
+  std::size_t scene {};
+  std::size_t phase {};
+  int drawn {-1};
+  std::vector<double> trials;
+};
+
+struct FsRun
+{
+  std::vector<double> lower;
+  std::vector<double> upper;
+  std::vector<FsTrial> trials;
+};
+
+///: resampled forward pass on HETEROGENEOUS scenes (wet /
+/// dry inflow), so the drawn realization changes the forward LP data.
+[[nodiscard]] auto fs_run_resampled(LowMemoryMode low_memory,
+                                    bool aperture_resident) -> FsRun
+{
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  {
+    constexpr std::size_t fs_phases = 3;
+    constexpr std::size_t fs_blocks = 4;
+    std::vector<std::vector<std::vector<double>>> sched;
+    for (const double q : {11.0, 5.0}) {
+      sched.emplace_back(fs_phases, std::vector<double>(fs_blocks, q));
+    }
+    planning.system.flow_array[0].discharge = STBRealFieldSched {sched};
+  }
+  planning.options.method = MethodType::sddp;
+  planning.options.sddp_options.low_memory_mode = low_memory;
+  planning.options.lp_matrix_options.aperture_resident_collections =
+      aperture_resident;
+  PlanningLP plp(std::move(planning));
+
+  SDDPOptions opts;
+  opts.max_iterations = 6;
+  opts.convergence_tol = 1.0e-9;  // keep iterating — no early exit
+  opts.stationary_tol = 0.0;
+  opts.cut_sharing = CutSharingMode::multicut;
+  opts.forward_sampling = ForwardSamplingMode::resampled;
+  opts.apertures = std::vector<Uid> {};  // pure Benders backward
+  opts.enable_api = false;
+  opts.low_memory_mode = low_memory;
+  // Bit identity needs a vertex forward solve (`basis_cross_mode = off`
+  // runs the forward barrier without crossover: interior solutions).
+  opts.basis_cross_mode = BasisCrossMode::full_cross;
+
+  FsRun run;
+  std::size_t iteration = 0;
+  SDDPMethod sddp(plp, opts);
+  sddp.set_iteration_callback(
+      [&run, &sddp, &iteration](const SDDPIterationResult& /*ir*/)
+      {
+        std::size_t s = 0;
+        for (const auto& scene_states : sddp.all_scene_phase_states()) {
+          std::size_t p = 0;
+          for (const auto& st : scene_states) {
+            FsTrial t {
+                .iteration = iteration,
+                .scene = s,
+                .phase = p,
+                .drawn =
+                    st.sampled_scene ? static_cast<int>(*st.sampled_scene) : -1,
+                .trials = {},
+            };
+            for (const auto& link : st.outgoing_links) {
+              t.trials.push_back(link.trial_value);
+            }
+            run.trials.push_back(std::move(t));
+            ++p;
+          }
+          ++s;
+        }
+        ++iteration;
+        return false;
+      });
+  auto results = sddp.solve();
+  REQUIRE(results.has_value());
+  REQUIRE_FALSE(results->empty());
+  for (const auto& r : *results) {
+    run.lower.push_back(r.lower_bound);
+    run.upper.push_back(r.upper_bound);
+  }
+  return run;
+}
+
+void fs_check_same(const FsRun& ref, const FsRun& got)
+{
+  REQUIRE(got.lower.size() == ref.lower.size());
+  for (std::size_t i = 0; i < ref.lower.size(); ++i) {
+    CAPTURE(i);
+    CHECK(got.lower[i] == doctest::Approx(ref.lower[i]).epsilon(1.0e-9));
+    CHECK(got.upper[i] == doctest::Approx(ref.upper[i]).epsilon(1.0e-9));
+  }
+  REQUIRE(got.trials.size() == ref.trials.size());
+  for (std::size_t i = 0; i < ref.trials.size(); ++i) {
+    const auto& a = ref.trials[i];
+    const auto& b = got.trials[i];
+    CAPTURE(a.iteration);
+    CAPTURE(a.scene);
+    CAPTURE(a.phase);
+    CHECK(b.drawn == a.drawn);
+    REQUIRE(b.trials.size() == a.trials.size());
+    for (std::size_t k = 0; k < a.trials.size(); ++k) {
+      CHECK(b.trials[k] == doctest::Approx(a.trials[k]).epsilon(1.0e-9));
+    }
+  }
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "SDDP forward sampling — resampled realization applied under compress "
+    "without resident aperture types ")
+{
+  const auto ref =
+      fs_run_resampled(LowMemoryMode::off, /*aperture_resident=*/true);
+  // The draw must leave a trace: some (scene, phase) drew the other scene.
+  bool foreign_draw = false;
+  for (const auto& t : ref.trials) {
+    foreign_draw =
+        foreign_draw || (t.drawn >= 0 && std::cmp_not_equal(t.drawn, t.scene));
+  }
+  REQUIRE(foreign_draw);
+
+  SUBCASE("compress, aperture types resident")
+  {
+    fs_check_same(
+        ref,
+        fs_run_resampled(LowMemoryMode::compress, /*aperture_resident=*/true));
+  }
+  SUBCASE("compress, aperture types dropped: rehydrated for the draw")
+  {
+    fs_check_same(
+        ref,
+        fs_run_resampled(LowMemoryMode::compress, /*aperture_resident=*/false));
+  }
+  SUBCASE("off, aperture types dropped")
+  {
+    fs_check_same(
+        ref, fs_run_resampled(LowMemoryMode::off, /*aperture_resident=*/false));
   }
 }
 

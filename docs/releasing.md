@@ -42,7 +42,9 @@ same version and revision go into each run's `solution.csv` and
 | `gtopt-X.Y.Z-linux-x86_64.tar.zst`, `.tar.gz` | `bin/gtopt`, the HiGHS and COIN-OR CBC/CLP plugins in `lib/gtopt/plugins/`, all non-system shared libraries in `lib/` (Arrow/Parquet, HiGHS, COIN-OR, spdlog, jemalloc, ...), `share/gtopt/` data and the `c0` example, licence files and `README-binary.txt` |
 | `gtopt-X.Y.Z-linux-x86_64-debug.tar.zst` | Split debug info (line tables) for `bin/gtopt` and the plugins |
 | `gtopt_scripts-X.Y.Z-py3-none-any.whl`, `gtopt_scripts-X.Y.Z.tar.gz` | The Python tools from `scripts/` |
+| `gtopt.cdx.json` | CycloneDX SBOM of the binary and its pinned dependencies (`tools/generate_sbom.py`) |
 | `SHA256SUMS` | Checksums of all of the above |
+| `<asset>.minisig` | minisign signatures of every asset (only when the repository secret `GTOPT_RELEASE_MINISIGN_KEY` is set; see [security.md](security.md#release-signing)) |
 
 The binary is built on Ubuntu 24.04 with GCC 14 at `-O2`.  It needs
 glibc 2.39 or newer, the GCC 14 C++ runtime and OpenSSL 3 (not bundled, so
@@ -139,9 +141,14 @@ The tag push runs `release.yml`:
    solves `c0` with HiGHS and checks the objective.
 3. `python` builds the sdist and wheel from `scripts/` and checks that
    the wheel installs.
-4. `release` writes `SHA256SUMS` and extracts the release notes from
-   `CHANGELOG.md`.  It then runs `gh release create --draft` with all the
-   assets.
+4. `release` signs and publishes the assets: `tools/sign_release.sh`
+   writes `SHA256SUMS` and, when the repository secret
+   `GTOPT_RELEASE_MINISIGN_KEY` is set, a `<asset>.minisig` signature
+   per asset (verified in the job against the committed
+   `.github/release-signing/minisign.pub`); the linux-x86_64 job has
+   already written the SBOM `gtopt.cdx.json`.  It then extracts the
+   release notes from `CHANGELOG.md` and runs `gh release create --draft`
+   with all the assets.
 5. `bump-dev` opens the next development cycle (step 7).  It and
    `release` are the only jobs with write permissions.
 

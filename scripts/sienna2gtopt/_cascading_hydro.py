@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from gtopt_shared.cli_flags import apply_spill_om_cost
 from sienna2gtopt._common import (
     is_hydro,
     make_bus_array,
@@ -87,8 +88,14 @@ def _sorted_hydro_chain(
     return [hydro_gens[i] for i in by_idx]
 
 
-def build_cascading_hydro(case: SiennaCase) -> dict[str, Any]:
-    """Emit the gtopt JSON for the cascading-hydro variant."""
+def build_cascading_hydro(
+    case: SiennaCase, *, spill_om_cost: float | None = None
+) -> dict[str, Any]:
+    """Emit the gtopt JSON for the cascading-hydro variant.
+
+    ``spill_om_cost`` [USD/hm3] is written as
+    ``model_options.spill_om_cost`` (``None`` = the converter default 0.1).
+    """
 
     hydro_gens = [g for g in case.generators if is_hydro(g)]
     if not hydro_gens:
@@ -223,8 +230,10 @@ def build_cascading_hydro(case: SiennaCase) -> dict[str, Any]:
         "turbine_array": turbine_array,
     }
 
+    options = make_planning_options(use_kirchhoff=False)
+    apply_spill_om_cost(options["model_options"], spill_om_cost)
     return {
-        "options": make_planning_options(use_kirchhoff=False),
+        "options": options,
         "simulation": make_simulation(),
         "system": system,
     }

@@ -77,6 +77,9 @@
     duration-weighted block sum is the same row scaled by the stage
     length, so both sides of every row use it. -#}
 {% macro S(t) %}sum{b in stage} dur[b] * {{ t }}{% endmacro %}
+{#- anchor_spill = generation_spill (PLP qg + qv, genpdmaule.f:75-103):
+    the spill arc is charged to the partition as well. -#}
+{% set _anchor_spill = (irrigation_variant | default({})).get('anchor_spill', 'generation') == 'generation_spill' %}
 # ---------------------------------------------------------------------------
 # Central / reservoir references
 # ---------------------------------------------------------------------------
@@ -220,19 +223,16 @@ param costo_riego_ns_res105 = {{ costo_riego_ns_res105 | default(1000.0) }};
 #   - `extraction` variable: outflow (economy spending)
 #   - Balance: economy_vol = prev + saving - extraction
 #
-# ┌─────────────────────────────────────────────────────────────────────┐
-# │ SIMPLIFICATION: Economy reset/cap rules NOT implemented            │
-# │                                                                    │
-# │ La Invernada economy is modeled as a simple accumulator with no    │
-# │ conditional reset or overflow cap.  PLP's more complex Invernada   │
-# │ rules (seasonal usage windows, acumulable flag) are not yet        │
-# │ represented in the gtopt constraint structure.                     │
-# │                                                                    │
-# │ To implement later, consider UserConstraints with monthly          │
-# │ activation schedules and StorageLP drain for overflow.             │
-# └─────────────────────────────────────────────────────────────────────┘
+# Reset / use rules (irrigation_variant.invernada_economy, docs §10.6):
+#   upper_portion — saving = release above the inflow in deficit stages
+#     (invernada_ahorro_econ), use gated to the normal regime (2021
+#     Supreme Court ruling), carried over;
+#   plp_flags     — PLP EconInvernUsoEnReserva / AcumAnual (January
+#     forfeit) / Costo / Activas;
+#   none          — no economias (gtopt 2026-11).
 
-# La Invernada winter economy usage cost [$/hm3]
+# La Invernada winter economy stock cost [$/dam3, raw plpmaulen value;
+# the VolumeRight ecost is x 1000 in $/hm3]
 param econ_inver_costo = {{ econ_inver_costo | default(0.0) }};
 
 # ---------------------------------------------------------------------------
@@ -266,8 +266,16 @@ param costo_canelon = {{ costo_canelon }};
 # arc only: charging spilled water to a rights category would let the
 # LP monetise spills through the rights costs/rewards (unphysical
 # spills / free ledger depletion), which contradicts the agreements'
-# intent — spilled water serves nobody's entitlement.  The `_ver`
-# arcs already carry their own rebalse penalties (plpvrebemb).
+# intent — spilled water serves nobody's entitlement.  NOTE: spill is
+# NOT penalised — plp2gtopt carries it on the reservoir drain at
+# `spillway_cost = 0` (sent to a sink by default; plpvrebemb's Costo de
+# Rebalse only under the opt-in `--plp-spill-costs`), so nothing prices
+# a spill that bypasses the partition.  While spill is free (and
+# routed downstream with `--spill-destination downstream`), the
+# PLP-matching choice is `anchor_spill = generation_spill` (qg + qv),
+# which charges the spill to the partition as PLP does; with
+# `--spill-mode overflow` the drain only discharges water above the
+# crest, which also bounds the unanchored spill.
 # (PLP's IQMEI extraordinary-economy term is not modeled; see the
 # known-gap ledger in docs/analysis/irrigation_agreements/.)
 #
@@ -277,7 +285,7 @@ param costo_canelon = {{ costo_canelon }};
 # ---------------------------------------------------------------------------
 {% if anchor_gen_ref_maule is defined and enable_physical_anchoring | default(true) %}
 constraint maule_anclaje_particion "Anchor: rights partition = physical Maule turbined flow":
-  flow_right('maule_gasto_normal_elec').flow + flow_right('maule_gasto_normal_riego').flow + flow_right('maule_gasto_ordinario_elec').flow + flow_right('maule_gasto_ordinario_riego').flow + flow_right('maule_compensacion_elec').flow = {{ anchor_gen_ref_maule }};
+  flow_right('maule_gasto_normal_elec').flow + flow_right('maule_gasto_normal_riego').flow + flow_right('maule_gasto_ordinario_elec').flow + flow_right('maule_gasto_ordinario_riego').flow + flow_right('maule_compensacion_elec').flow{% if invernada_economy | default(false) %} + flow_right('maule_econ_invernada').flow{% endif %} = {{ anchor_gen_ref_maule }}{% if _anchor_spill and anchor_spill_ref_maule is defined %} + {{ anchor_spill_ref_maule }}{% endif %};
 {% endif %}
 
 # La Invernada: deficit/no-deficit release accounting = physical
@@ -288,7 +296,7 @@ constraint maule_anclaje_particion "Anchor: rights partition = physical Maule tu
 # category).
 {% if anchor_gen_ref_invernada is defined and enable_physical_anchoring | default(true) %}
 constraint invernada_anclaje "Anchor: Invernada releases = physical turbined flow":
-  flow_right('invernada_deficit').flow + flow_right('invernada_sin_deficit').flow = {{ anchor_gen_ref_invernada }};
+  flow_right('invernada_deficit').flow + flow_right('invernada_sin_deficit').flow = {{ anchor_gen_ref_invernada }}{% if _anchor_spill and anchor_spill_ref_invernada is defined %} + {{ anchor_spill_ref_invernada }}{% endif %};
 {% endif %}
 
 # ---------------------------------------------------------------------------
@@ -329,6 +337,13 @@ constraint maule_reserva_extraordinaria "IVMUTIL: Maule volume >= VEmbalseUtilMi
 constraint invernada_nivel "IQRNIN (IQNINV substituted): deficit-stage release passes the net natural inflow on":
   {{ S("flow_right('invernada_deficit').flow") }} + {{ S("flow_right('invernada_embalsar').flow") }}{% if seepage_ref_invernada is defined %} + {{ S("seepage('" ~ seepage_ref_invernada ~ "').flow") }}{% endif %} = {{ S("flow('" ~ inflow_ref_invernada ~ "').flow") }} + {{ S("flow_right('invernada_no_embalsar').flow") }} + {{ S("flow_right('invernada_holgura_superior').flow") }}{{ _dom }};
 {% endif %}
+{% if invernada_no_desemb | default(false) %}
+{#- invernada_rule = plp_flags with NoDesembInv: PLP zeroes the qhein
+    coefficient of IQRNIN while the ordinary reserve is active
+    (FijaMaule :883-890), i.e. no release above the inflow there. -#}
+constraint invernada_no_desemb "NoDesembInv: no Invernada release above the inflow in the ordinary regime":
+  flow_right('invernada_holgura_superior').flow <= {{ qmax_invernada | default(200.0) }} * flow_right('maule_regimen_normal').flow{{ _dom }};
+{% endif %}
 
 # ---------------------------------------------------------------------------
 # Ledger linkage: rights usage depletes the volume buckets
@@ -359,11 +374,30 @@ constraint maule_ledger_reserva_elec "Ledger: ordinary-reserve electric bucket d
 
 constraint maule_ledger_reserva_riego "Ledger: ordinary-reserve irrigation bucket depletes with qmor":
   volume_right('maule_vol_reserva_ord_riego').extraction = flow_right('maule_gasto_ordinario_riego').flow;
-{% if inflow_ref_maule is defined %}
+{% if ledger_reserve_start | default(false) %}
+{#- reserve_start (1947 art. 3b/5b): in the ordinary regime the rights
+    accrue p x the Maule inflow (PLP IQMNIH = QAflMaule only while the
+    reserve is active); in the normal regime nothing accrues from the
+    inflow and the ledger refills freely (up to emax) to the
+    full-reserve provision it holds when the lake enters the reserve. -#}
+constraint maule_ledger_reserva_elec_derechos "IVMDOEF: ordinary electric rights accrue PorcQNIDE x Maule inflow (ordinary regime); full-reserve refill (normal regime)":
+  volume_right('maule_vol_reserva_ord_elec').saving <= {% if inflow_ref_maule is defined %}{{ pct_elec_reserva / 100.0 }} * flow('{{ inflow_ref_maule }}').flow + {% endif %}{{ ledger_fill_elec }} * flow_right('maule_regimen_normal').flow;
+constraint maule_ledger_reserva_riego_derechos "IVMDORF: ordinary irrigation rights accrue PorcQNIDR x Maule inflow (ordinary regime); full-reserve refill (normal regime)":
+  volume_right('maule_vol_reserva_ord_riego').saving <= {% if inflow_ref_maule is defined %}{{ pct_riego_reserva / 100.0 }} * flow('{{ inflow_ref_maule }}').flow + {% endif %}{{ ledger_fill_riego }} * flow_right('maule_regimen_normal').flow;
+{% elif inflow_ref_maule is defined %}
 constraint maule_ledger_reserva_elec_derechos "IVMDOEF: ordinary electric rights accrue PorcQNIDE x Maule inflow":
   volume_right('maule_vol_reserva_ord_elec').saving <= {{ pct_elec_reserva / 100.0 }} * flow('{{ inflow_ref_maule }}').flow;
 constraint maule_ledger_reserva_riego_derechos "IVMDORF: ordinary irrigation rights accrue PorcQNIDR x Maule inflow":
   volume_right('maule_vol_reserva_ord_riego').saving <= {{ pct_riego_reserva / 100.0 }} * flow('{{ inflow_ref_maule }}').flow;
+{% endif %}
+{% if invernada_economy | default(false) %}
+constraint invernada_ledger_econ "IVMDEIF: Invernada economias deplete with qmei":
+  volume_right('invernada_vol_econ').extraction = flow_right('maule_econ_invernada').flow;
+{% if invernada_level_rule | default(false) %}
+{% set _edom = (", for(stage in {" ~ (invernada_deficit_stages | join(', ')) ~ "})") if invernada_deficit_stages is defined else "" %}
+constraint invernada_ahorro_econ "IVMDEIN: Invernada release above the natural inflow becomes ENDESA's economia (1947 art. 8)":
+  volume_right('invernada_vol_econ').saving = flow_right('invernada_holgura_superior').flow{{ _edom }};
+{% endif %}
 {% endif %}
 
 constraint maule_ledger_compensacion "Ledger: compensation bucket depletes with qmce":

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+import pytest
+
 from ..junction_writer import JunctionWriter
 from .test_junction_writer import MockCentralParser
 from .test_vrebemb_as_sink import MockVrebembParser, _embalse_in_network
@@ -105,7 +107,7 @@ def test_on_emits_raw_vrebemb_price():
     res = _reservoir(system, "Dam")
     assert res.get("spillway_cost") == 5000.0
     # The C++-default finite capacity still applies (field omitted).
-    assert "spillway_capacity" not in res
+    assert res["spillway_capacity"] == 6000.0  # explicit fallback
 
 
 def test_on_small_prices_pass_through():
@@ -121,7 +123,10 @@ def test_on_small_prices_pass_through():
 
 
 def test_on_falls_back_to_cvert():
-    """Flag ON, reservoir not in vrebemb: global plpmat CVert applies."""
+    """Flag ON, reservoir not in vrebemb: global plpmat CVert applies.
+
+    CVert 0.01 $/dam³ → 0.036 $/(m³/s·h) (× FactTiempoH 3.6, leemat.f:119).
+    """
     cent = _embalse_in_network("Dam", 1, ser_hid=0, ser_ver=0)
     system = _run(
         [cent],
@@ -129,7 +134,7 @@ def test_on_falls_back_to_cvert():
         plpmat_vert_cost=0.01,
         options={"plp_spill_costs": True},
     )
-    assert _reservoir(system, "Dam").get("spillway_cost") == 0.01
+    assert _reservoir(system, "Dam").get("spillway_cost") == pytest.approx(0.036)
 
 
 def test_on_no_sources_emits_free_drain():
@@ -165,13 +170,14 @@ def test_on_vertmax_reservoir_keeps_ver_waterway_cvert():
         [cent, sink],
         vrebemb_costs={"Dam": 5000.0},
         plpmat_vert_cost=0.01,
-        options={"plp_spill_costs": True},
+        options={"plp_spill_costs": True, "spill_destination": "downstream"},
     )
     res = _reservoir(system, "Dam")
     assert "spillway_cost" not in res  # drain disabled
     ver = [w for w in system["waterway_array"] if w["name"].startswith("Dam_ver_")]
     assert len(ver) == 1
-    assert ver[0]["fcost"] == 0.01  # PLP qv price = CVert, unchanged
+    # PLP qv price = CVert 0.01 $/dam³ × 3.6 = 0.036 $/(m³/s·h).
+    assert ver[0]["fcost"] == pytest.approx(0.036)
 
 
 # ---------------------------------------------------------------------------

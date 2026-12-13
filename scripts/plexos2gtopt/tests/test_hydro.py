@@ -441,7 +441,7 @@ def test_writer_reservoir_uses_junction_ref() -> None:
     assert "efin" not in out[0]
 
 
-def test_writer_reservoir_emits_efin_and_scost() -> None:
+def test_writer_reservoir_emits_efin_and_spillway_cost() -> None:
     """Non-zero ``efin`` and ``spill_penalty_per_mwh`` survive into the JSON."""
     reservoirs = (
         ReservoirSpec(

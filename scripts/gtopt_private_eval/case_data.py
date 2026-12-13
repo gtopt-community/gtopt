@@ -32,7 +32,11 @@ from gtopt_pricing_uplift._data import (
     resolve_ref,
     sched_value,
 )
-from gtopt_shared.field_sched import build_table_path, find_table_file
+from gtopt_shared.field_sched import (
+    build_table_path,
+    find_table_file,
+    read_table_file,
+)
 
 from .storage_value import StorageModel
 
@@ -520,7 +524,7 @@ def _calendar(sysd: SystemData, reader: _Reader) -> None:
     if isinstance(bhm, str):
         path = find_table_file(str(reader.case.input_dir / bhm))
         if path is not None:
-            df = pd.read_parquet(path) if ".parquet" in path.name else pd.read_csv(path)
+            df = read_table_file(path)
     elif isinstance(bhm, list) and bhm and isinstance(bhm[0], Mapping):
         df = pd.DataFrame(bhm)
     if df is None or not {"month", "hour", "block"} <= set(df.columns):

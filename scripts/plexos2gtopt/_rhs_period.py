@@ -35,6 +35,12 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import PureWindowsPath
 
+from ._timeslice_pattern import (
+    PatternError,
+    calendar_for,
+    is_pattern_file,
+    read_pattern_csv,
+)
 from .plexos_csv import read_long_stepped
 from .plexos_loader import PlexosBundle
 from .plexos_xml import PlexosDataRow, PlexosDb
@@ -108,8 +114,36 @@ class RhsPeriodResolver:  # pylint: disable=too-many-instance-attributes
         series = read_long_stepped(
             self.bundle.csv(base), start=self.start, n_hours=self.n_hours
         )
+        if not series:
+            series = self._pattern_series(base)
         self._cache[base] = series
         return series
+
+    def _pattern_series(self, base: str) -> dict[str, list[float]]:
+        """Timeslice-pattern Data File (``Res_Requirement.csv``) as hourly
+        series (:func:`_timeslice_pattern.read_pattern_csv`, day types from
+        the date-aligned timeslice files).  Empty for any other layout."""
+        assert self.bundle is not None  # noqa: S101 - checked by the caller
+        path = self.bundle.csv(base)
+        if not is_pattern_file(path):
+            return {}
+        if self.start is None:
+            raise PatternError(
+                f"{base}: a timeslice-pattern Data File needs the horizon start"
+            )
+        return read_pattern_csv(
+            path,
+            start=self.start,
+            n_hours=self.n_hours,
+            calendar=calendar_for(self.bundle, self.db),
+        )
+
+    def reads_data_file(self, row: PlexosDataRow) -> bool:
+        """True when ``row`` carries a ``Data File`` tag (its value is
+        read from the file, the static ``t_data`` value is a placeholder)."""
+        return any(
+            t in self._data_files for t in self.db.tag_for_data.get(row.data_id, [])
+        )
 
     def resolve(
         self, rows: list[PlexosDataRow], constr_name: str, label: str
@@ -137,9 +171,9 @@ class RhsPeriodResolver:  # pylint: disable=too-many-instance-attributes
                 continue
             series = self._series(files[0])
             if not series:
-                # Absent, or not a long ``NAME,YEAR,MONTH,DAY,PERIOD,Value``
-                # file (e.g. ``Res_Requirement.csv``'s ``NAME,PATTERN,VALUE``):
-                # never read "no row" into an unparsed file.
+                # Absent, or neither a long ``NAME,YEAR,MONTH,DAY,PERIOD``
+                # file nor a ``NAME,PATTERN,VALUE`` one: never read
+                # "no row" into an unparsed file.
                 logger.warning(
                     "constraint %s: %s Data File %s not in the bundle or not "
                     "a long-format CSV; using the static value %s",

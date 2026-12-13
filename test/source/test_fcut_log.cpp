@@ -41,9 +41,9 @@ namespace
 
 TEST_CASE("FcutLogWriter — disabled writer emits nothing")  // NOLINT
 {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "__fcutlog_disabled__";
+  const auto dir = gtopt::test::unique_test_path("__fcutlog_disabled__");
   gtopt::test::remove_test_path(dir);
+
   FcutLogWriter log;
   log.configure(/*enabled=*/false, dir.string());
   CHECK_FALSE(log.enabled());
@@ -61,8 +61,9 @@ TEST_CASE("FcutLogWriter — disabled writer emits nothing")  // NOLINT
 
 TEST_CASE("FcutLogWriter — records append atomically with newline")  // NOLINT
 {
-  const auto dir = std::filesystem::temp_directory_path() / "__fcutlog_write__";
+  const auto dir = gtopt::test::unique_test_path("__fcutlog_write__");
   gtopt::test::remove_test_path(dir);
+
   FcutLogWriter log;
   log.configure(/*enabled=*/true, dir.string());
   REQUIRE(log.enabled());
@@ -137,9 +138,9 @@ TEST_CASE("SDDPMethod — fcut_log writes gtopt_fcut.log records")  // NOLINT
   auto planning = make_forced_infeasibility_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  const auto log_dir =
-      std::filesystem::temp_directory_path() / "__fcutlog_e2e__";
+  const auto log_dir = gtopt::test::unique_test_path("__fcutlog_e2e__");
   gtopt::test::remove_test_path(log_dir);
+
   SDDPOptions sddp_opts;
   sddp_opts.max_iterations = 5;
   sddp_opts.convergence_tol = 1e-4;
@@ -177,9 +178,9 @@ TEST_CASE("SDDPMethod — fcut_log disabled leaves no file")  // NOLINT
   auto planning = make_forced_infeasibility_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  const auto log_dir =
-      std::filesystem::temp_directory_path() / "__fcutlog_off__";
+  const auto log_dir = gtopt::test::unique_test_path("__fcutlog_off__");
   gtopt::test::remove_test_path(log_dir);
+
   SDDPOptions sddp_opts;
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-4;

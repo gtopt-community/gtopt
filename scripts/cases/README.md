@@ -58,6 +58,8 @@ PLP.  All are written for GTOpt.
 | `plp_min_ess_erd` | One bus, one 48 h stage (night / day blocks); a `serie` hydro plant (Rendi 0.5) with a DCMod=2 regulation tank (`plpess.dat` Emax 120 MWh), converted to a daily-cycle Reservoir of 0.864 hm³ | `plp2gtopt/tests/test_battery_erd_e2e.py` |
 | `plp_min_hydro` | A run-of-river hydro plant with two hydrologies (two scenarios) | `test_integration_hydro.py` |
 | `plp_min_hydro_ms` | The run-of-river case over several stages | `test_integration_hydro.py` |
+| `plp_min_eco_flow` | One bus, one 2 h stage (demand 10 / 12 MW); a reservoir (inflow 20 / 25 m³/s, spill VertMax 500 at CVert 1) above a transit `serie` plant (bus 0), and a `plpmanqeco.dat` ecological minimum of 40 m³/s below the reservoir | `plp2gtopt/tests/test_eco_flow_e2e.py` |
+| `plp_min_eco_flow_dry` | `plp_min_eco_flow` in a dry stage with an almost empty reservoir (inflow 2 m³/s, 0.05 hm³ above Vmin): a hard 40 m³/s ecological minimum is infeasible, the `cap` and `volume` forms solve | `plp2gtopt/tests/test_eco_flow_e2e.py` |
 | `plp_min_reservoir` | A reservoir with its turbine and spillway | `test_integration_hydro.py`, `test_drop_spillway_waterway.py` |
 | `plp_min_mance` | One bus with generator maintenance (`plpmance.dat`) | `test_integration_hydro.py` |
 | `plp_min_manli` | Two buses with line maintenance (`plpmanli.dat`) | `test_integration_hydro.py` |

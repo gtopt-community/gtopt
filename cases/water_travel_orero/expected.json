@@ -1,0 +1,27 @@
+{
+  "orero_lag": {
+    "description": "Orero-Irving linear cascade: travel times 2/3/4 h, empty channels",
+    "objective": 928221.20952,
+    "rtol": 1e-06
+  },
+  "orero_lag_q0": {
+    "description": "Orero-Irving linear cascade: travel times, steady Qmin in transit",
+    "objective": 904180.4678778949,
+    "rtol": 1e-06
+  },
+  "orero_nodelay": {
+    "description": "Orero-Irving linear cascade: instantaneous waterways",
+    "objective": 904180.4678778949,
+    "rtol": 1e-06
+  },
+  "orero_outlet": {
+    "description": "Orero-Irving linear cascade: delays on turbine outlets and reservoir spills, empty channels",
+    "objective": 928221.20952,
+    "rtol": 1e-06
+  },
+  "orero_outlet_q0": {
+    "description": "Orero-Irving linear cascade: delays on turbine outlets and spills, steady Qmin in transit",
+    "objective": 904180.4678778949,
+    "rtol": 1e-06
+  }
+}

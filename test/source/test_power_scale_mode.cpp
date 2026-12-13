@@ -9,17 +9,21 @@
 // the LP is an exact change of variable, so the objective, the LMPs and
 // the flows must match `off` to 1e-9, while the matrix range shrinks.
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
+
+#include "log_capture.hpp"
 
 using namespace gtopt;
 
@@ -267,4 +271,58 @@ TEST_CASE("power_scale_mode area is a no-op on a DC network")  // NOLINT
   CHECK(lp2.systems().front().front().linear_interface().get_obj_value()
         == doctest::Approx(
             lp1.systems().front().front().linear_interface().get_obj_value()));
+}
+
+TEST_CASE("power_scale_mode area logs the areas in a fixed order")  // NOLINT
+{
+  // Two LinDistFlow feeders behind t1 and t2: two scaled areas.  The
+  // per-area scales live in an ordered map, so the per-area log lines
+  // follow the bus order of the area roots, not a hash order.
+  constexpr std::string_view second_feeder = R"json({
+    "system": {
+      "bus_array": [
+        {"uid": 7, "name": "h0", "voltage": 12.47,
+         "vmin_pu": 0.95, "vmax_pu": 1.05},
+        {"uid": 8, "name": "h1", "voltage": 12.47,
+         "vmin_pu": 0.95, "vmax_pu": 1.05}
+      ],
+      "demand_array": [
+        {"uid": 5, "name": "dh1", "bus": "h1", "lmax": [[1.0]],
+         "power_factor": 0.95}
+      ],
+      "line_array": [
+        {"uid": 6, "name": "tr27", "bus_a": "t2", "bus_b": "h0",
+         "voltage": 12.47, "resistance": 0.05, "reactance": 1.5,
+         "tmax_ab": 10, "tmax_ba": 10},
+        {"uid": 7, "name": "h01", "bus_a": "h0", "bus_b": "h1",
+         "voltage": 12.47, "resistance": 0.4, "reactance": 0.45,
+         "tmax_ab": 10000, "tmax_ba": 10000}
+      ]
+    }
+  })json";
+  Planning planning;
+  planning.merge(parse_planning_json(ps_feeder_json));
+  planning.merge(parse_planning_json(second_feeder));
+  planning.options.model_options.power_scale_mode = "area";
+
+  const auto buses = planning.system.bus_array;
+  const gtopt::test::LogCapture logs;
+  const PlanningLP planning_lp(std::move(planning));
+
+  std::vector<std::size_t> bus_pos;
+  for (const auto& m : logs.messages()) {
+    constexpr std::string_view kTag = "area of bus '";
+    const auto p = m.find(kTag);
+    if (p == std::string::npos) {
+      continue;
+    }
+    const auto start = p + kTag.size();
+    const auto name = m.substr(start, m.find('\'', start) - start);
+    const auto it = std::ranges::find(buses, name, &Bus::name);
+    REQUIRE(it != buses.end());
+    bus_pos.push_back(static_cast<std::size_t>(it - buses.begin()));
+  }
+  CAPTURE(bus_pos.size());
+  REQUIRE(bus_pos.size() == 2);
+  CHECK(std::ranges::is_sorted(bus_pos));
 }

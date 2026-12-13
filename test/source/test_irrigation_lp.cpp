@@ -19,6 +19,8 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/volume_right_lp.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("SystemLP with FlowRight - basic LP construction")
@@ -660,8 +662,7 @@ TEST_CASE("FlowRightLP - add_to_output via write_out")  // NOLINT
           },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_flowright_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_flowright_out");
   std::filesystem::create_directories(tmpdir);
 
   const System system = {
@@ -750,8 +751,7 @@ TEST_CASE("VolumeRightLP - add_to_output via write_out")  // NOLINT
           },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_volright_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_volright_out");
   std::filesystem::create_directories(tmpdir);
 
   const System system = {

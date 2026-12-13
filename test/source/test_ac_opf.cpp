@@ -28,6 +28,8 @@
 #include <gtopt/nlp_registry.hpp>
 #include <gtopt/planning_lp.hpp>
 
+#include "json_parse_helpers.hpp"
+
 // A named namespace keeps the acopf names out of the rest of the unity
 // batch (gtopt::detail, acpf::Options / Result are visible there).
 namespace ac_opf_tests
@@ -505,6 +507,50 @@ TEST_CASE(
             .epi.empty());
 }
 
+TEST_CASE(
+    "AC-OPF load shed at dfc 0: shed column priced at 1 USD/MWh")  // NOLINT
+{
+  // ac_opf_load_shed with demand_fail_cost = 0 (no VOLL): the shed
+  // price is max(1, VOLL) = 1 USD/MWh, so the shed column EXISTS
+  // (a 0 price dropped it silently).  Load shedding off: no price.
+  CHECK(ac_opf_shed_cost(/*load_shed=*/true, 0.0) == doctest::Approx(1.0));
+  CHECK(ac_opf_shed_cost(/*load_shed=*/true, 0.5) == doctest::Approx(1.0));
+  CHECK(ac_opf_shed_cost(/*load_shed=*/true, 492.4) == doctest::Approx(492.4));
+  CHECK(ac_opf_shed_cost(/*load_shed=*/false, 0.0) == doctest::Approx(0.0));
+  CHECK(ac_opf_shed_cost(/*load_shed=*/false, 1000.0) == doctest::Approx(0.0));
+
+  acpf::Network net;
+  net.slack = 0;
+  net.s_load = {Complex {}, Complex {0.5, 0.1}};
+  net.b_shunt = {0.0, 0.0};
+  net.branches = {
+      {.from = 0, .to = 1, .r = 0.01, .x = 0.1},
+  };
+  OpfData data;
+  data.units = {
+      {.bus = 0,
+       .pmin = 0.0,
+       .pmax = 2.0,
+       .qmin = -2.0,
+       .qmax = 2.0,
+       .c1 = 10.0,
+       .p0 = 0.5},
+  };
+  const double price = ac_opf_shed_cost(/*load_shed=*/true, 0.0);
+  data.shed_cost = {price, price};
+  const Options o {.load_shed = true};
+  const auto m = acopf::detail::build_model(net, data, o);
+  // 1 USD/MWh per input unit at the loaded bus: the column is there.
+  REQUIRE(m.shed.size() == 2);
+  CHECK(m.shed[1] == doctest::Approx(1.0));
+  CHECK(acopf::detail::column_sets(m).shedb == std::vector<int> {1});
+
+  // Before: the 0 price of demand_fail_cost = 0 left no shed column.
+  data.shed_cost = {0.0, 0.0};
+  CHECK(acopf::detail::column_sets(acopf::detail::build_model(net, data, o))
+            .shedb.empty());
+}
+
 TEST_CASE("AC-OPF matpower reader rejects a duplicate bus number")  // NOLINT
 {
   // Two rows numbered 1: the second used to overwrite the first in the
@@ -850,7 +896,7 @@ TEST_CASE("AC-OPF warm cache does not leak across runs")  // NOLINT
       "demand_array": [{"uid": 1, "name": "d1", "bus": "b1", "lmax": 50}]
     }
   })json";
-  PlanningLP planning_lp(daw::json::from_json<Planning>(json));
+  PlanningLP planning_lp(gtopt::test_json::planning_from_json(json));
   REQUIRE(planning_lp.resolve().has_value());
 
   CHECK_FALSE(cache.fetch(key, buses, units, 42).has_value());

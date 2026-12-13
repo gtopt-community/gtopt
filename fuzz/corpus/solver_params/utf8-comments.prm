@@ -1,0 +1,4 @@
+CPLEX Parameter File Version 22.1.1.0
+# Parámetros de la cascada Colbún / Ñuble (comentario UTF-8)
+CPXPARAM_Threads                                 2
+CPXPARAM_MIP_Cuts_Gomory                         2

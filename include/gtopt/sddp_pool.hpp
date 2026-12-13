@@ -71,14 +71,10 @@
 #include <tuple>
 
 #include <gtopt/hardware_info.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/memory_monitor.hpp>
 #include <gtopt/sddp_common.hpp>
 #include <gtopt/work_pool.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {

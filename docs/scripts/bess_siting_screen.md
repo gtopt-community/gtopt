@@ -112,6 +112,34 @@ LABEL=W`, default 1).  The sensitivity table re-ranks with four other
 weight sets (`arbitrage_only`, `equal`, `risk_averse`, `no_penalties`)
 and reports how often each bus stays in the top N.
 
+## Options
+
+Besides the price sources above:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--planning [LABEL=]FILE` | the run's `planning.json` | Case JSON of a `--gtopt-output` (no LABEL: the first one) |
+| `--block-hour-map [LABEL=]FILE` | the case's `simulation.block_hour_map` | Hour → block table of a `--gtopt-output` |
+| `--source-weight LABEL=W` | `1` | Weight of a source in the combined score (repeatable) |
+| `--power-mw P` | `1.0` | Battery power of the arbitrage LP [MW] |
+| `--durations LIST` | `2,4` | Battery durations [h], comma separated |
+| `--rte F` | `0.88` | Round-trip efficiency |
+| `--cycles N` | `1.0` | Full cycles per day |
+| `--solar-hours A-B` | `10-16` | Solar hours of `solar_mean` / `solar_depression` |
+| `--night-hours A-B` | `20-5` | Night hours of `night_mean` |
+| `--zero-price P` | `1.0` | Price [$/MWh] at or below which an hour counts in `zero_price_share` |
+| `--min-kv KV` | `0` | Drop buses below this voltage |
+| `--exclude-bus REGEX` | `_int_bus$` | Buses not screened (`''` = none) |
+| `--weights JSON` | see above | Score weights, a JSON object or a file |
+| `--extra-batteries FILE` | — | JSON `battery_array` of committed projects, counted as nearby BESS |
+| `--top N` | `10` | Candidates written to `candidates.csv` |
+| `--diversify CORR` | off | Skip candidate buses whose intra-day price shape correlates above CORR with one already picked (e.g. 0.98) |
+| `--annex N` | `30` | Rows of the annex tables (top N ranking, sensitivity) |
+| `-j, --jobs N` | `1` | Parallel arbitrage-LP batches |
+| `--no-excel` | off | Do not write `bess_screen.xlsx` |
+| `-o, --output DIR` | required | Output directory |
+| `-v, --verbose` | — | More logging (repeatable) |
+
 ## Outputs (`-o DIR`)
 
 | File | Content |

@@ -324,6 +324,8 @@ TEST_CASE("validate_planning - converter with invalid refs")  // NOLINT
   bat.uid = Uid {1};
   bat.name = "bat1";
   bat.bus = Uid {1};
+  // A discharge rating (a committed uc_bat1_gen would need it as big-M).
+  bat.pmax_discharge = 50.0;
   p.system.battery_array.push_back(bat);
 
   Generator gen;
@@ -1016,6 +1018,9 @@ TEST_CASE(  // NOLINT
     "validate_planning - seepage with feasible segments emits no warning")
 {
   auto p = make_minimal_with_reservoir_and_waterway();
+  // No turbine downstream: an explicit energy factor keeps the
+  // "no rule, set to 1" warning out of this check.
+  p.system.reservoir_array.front().energy_equivalent_factor = 1.0;
   // f(efin) over [100, 1000] = constant + slope·efin.
   // segment 0: f(100)=0, f(500)=4 — qfilt range [0, 4] ∈ [0, 100] ✓
   // segment 1: f(500)=4, f(1000)=29 — qfilt range [4, 29] ∈ [0, 100] ✓
@@ -1115,6 +1120,9 @@ TEST_CASE(  // NOLINT
     "validate_planning - discharge_limit feasible segments emit no warning")
 {
   auto p = make_minimal_with_reservoir_and_waterway();
+  // No turbine downstream: an explicit energy factor keeps the
+  // "no rule, set to 1" warning out of this check.
+  p.system.reservoir_array.front().energy_equivalent_factor = 1.0;
   // f(efin) over [100, 1000] = intercept + slope·efin.
   // segment 0: f(100)=0, f(1000)=900 — bound range [0, 900] all >= 0 ✓.
   p.system.reservoir_discharge_limit_array = {
@@ -1596,6 +1604,7 @@ TEST_CASE("validate_planning - SimpleCommitment refs")  // NOLINT
   gen.uid = Uid {1};
   gen.name = "g1";
   gen.bus = Uid {1};
+  gen.capacity = 100.0;  // finite big-M for the commitment
   p.system.generator_array.push_back(gen);
 
   SUBCASE("valid ref passes")
@@ -1771,6 +1780,7 @@ TEST_CASE("validate_planning - Battery refs")  // NOLINT
     bat.uid = Uid {1};
     bat.name = "b1";
     bat.bus = Uid {1};
+    bat.pmax_discharge = 50.0;  // finite big-M if committed
     p.system.battery_array.push_back(bat);
     CHECK(validate_planning(p).ok());
   }
@@ -1789,6 +1799,7 @@ TEST_CASE("validate_planning - Battery refs")  // NOLINT
     bat.uid = Uid {1};
     bat.name = "b1";
     bat.bus = Uid {1};
+    bat.pmax_discharge = 50.0;  // finite big-M if committed
     bat.source_generator = Uid {1};
     p.system.battery_array.push_back(bat);
     CHECK(validate_planning(p).ok());

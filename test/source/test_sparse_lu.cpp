@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/sparse_lu.hpp>
 #include <gtopt/sparse_lu_backend.hpp>
 #include <unistd.h>
@@ -196,7 +197,11 @@ TEST_CASE("sparse LU: pattern builder merges duplicates")  // NOLINT
 TEST_CASE("sparse LU: plugin pre-load integrity checks")  // NOLINT
 {
   // The KLU / SuperLU plugins are dlopen'ed after the same checks as the
-  // LP / NLP plugins: a world-writable location is refused.
+  // LP / NLP plugins: a world-writable location is refused.  POSIX only:
+  // fs::permissions does not change the Windows DACL that is checked.
+  if constexpr (gtopt::platform::is_windows) {
+    return;
+  }
   const auto dir = std::filesystem::path {std::getenv("TMPDIR") != nullptr
                                               ? std::getenv("TMPDIR")
                                               : "/tmp"}

@@ -18,26 +18,42 @@
  *  2. the reduced level's bound never exceeds the full optimum
  *     (relaxation);
  *  3. `write_level_outputs` leaves a complete output set per
- *     intermediate level plus `cascade_levels.csv`.
+ *     intermediate level plus `cascade_levels.csv`;
+ *  4. `lazy_base_build`: a cascade whose level 0 swaps its system never
+ *     builds (nor warns about) the full base system up front, and gives
+ *     the same bounds as the eager build.
  */
 
+#include <algorithm>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/cascade_method.hpp>
 #include <gtopt/cascade_model_options.hpp>
 #include <gtopt/cascade_options.hpp>
+#include <gtopt/gtopt_lp_runner.hpp>
+#include <gtopt/gtopt_main.hpp>
 #include <gtopt/json/json_planning.hpp>
+#include <gtopt/output_write_status.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/platform/platform.hpp>
+#include <gtopt/sddp_cut_transfer.hpp>
+#include <gtopt/sddp_method.hpp>
 #include <unistd.h>  // ::getpid()
 
 #include "cascade_helpers.hpp"
+#include "log_capture.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -283,6 +299,27 @@ TEST_CASE("Cascade level names must be one safe path component")  // NOLINT
     REQUIRE(err.has_value());
     CHECK(err.value_or("").contains("level_array[3].name"));
   }
+  if constexpr (gtopt::platform::is_windows) {
+    // Not a valid Windows file name (Win32 naming rules).
+    for (const auto* const bad : {"L0 \"q\"",
+                                  "a:b",
+                                  "a*",
+                                  "a?",
+                                  "a|b",
+                                  "a<b",
+                                  "a>b",
+                                  "lvl.",
+                                  "lvl ",
+                                  "CON",
+                                  "nul",
+                                  "com1",
+                                  "LPT9.txt"})
+    {
+      CAPTURE(bad);
+      const CascadeLevel lvl {.name = OptName {bad}};
+      CHECK(cascade_level_name_error(lvl, 0).has_value());
+    }
+  }
   CHECK_FALSE(cascade_level_name_error(CascadeLevel {}, 0).has_value());
   CHECK_FALSE(
       cascade_level_name_error(CascadeLevel {.name = OptName {"L0 2node"}}, 0)
@@ -320,6 +357,16 @@ TEST_CASE("Cascade level names must be one safe path component")  // NOLINT
   std::filesystem::remove_all(out_dir, ec);
 }
 
+namespace
+{
+/// Level name of the write_level_outputs test and its JSON form.
+constexpr std::string_view k_quoted_level =
+    gtopt::platform::is_windows ? "L0_2node q" : R"(L0_2node "q")";
+constexpr std::string_view k_quoted_level_json = gtopt::platform::is_windows
+    ? R"("name": "L0_2node q",)"
+    : R"("name": "L0_2node \"q\"",)";
+}  // namespace
+
 TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
 {
   const auto out_dir = std::filesystem::temp_directory_path()
@@ -343,8 +390,10 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   cascade.write_level_outputs = OptBool {true};
   cascade.level_array = {
       CascadeLevel {
-          // A quote in the name: level_summary.json must escape it.
-          .name = OptName {R"(L0_2node "q")"},
+          // A quote in the name: level_summary.json must escape it (POSIX
+          // only: Windows forbids '"' in a file name, so the level name,
+          // a sub-directory, is refused there).
+          .name = OptName {k_quoted_level},
           .model_options =
               ModelOptions {
                   .use_kirchhoff = OptBool {false},
@@ -368,7 +417,7 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   REQUIRE(solver.level_stats().size() == 2);
   planning_lp.write_out();
 
-  const auto l0 = out_dir / R"(L0_2node "q")";
+  const auto l0 = out_dir / k_quoted_level;
   CHECK(std::filesystem::exists(l0 / "solution.csv"));
   CHECK(std::filesystem::exists(l0 / "level_summary.json"));
   CHECK(std::filesystem::exists(l0 / "solver_status.json"));
@@ -404,9 +453,746 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   std::ifstream l0_summary(l0 / "level_summary.json");
   const std::string l0_json {std::istreambuf_iterator<char> {l0_summary}, {}};
   CHECK(l0_json.contains("\"inherited_cuts\": null"));
-  CHECK(l0_json.contains(R"("name": "L0_2node \"q\"",)"));
+  CHECK(l0_json.contains(k_quoted_level_json));
 
   std::error_code ec;
   std::filesystem::remove(reduced_path, ec);
   std::filesystem::remove_all(out_dir, ec);
+}
+
+TEST_CASE(  // NOLINT
+    "Cascade write_level_outputs: a failed level_summary.json is recorded")
+{
+  // level_summary.json goes through write_file_atomic: when it cannot be
+  // written (here its path is an occupied directory) the failure is
+  // recorded for the run result, the solve and the other outputs carry
+  // on, and no temporary is left behind.
+  const auto out_dir = std::filesystem::temp_directory_path()
+      / std::format("gtopt_cascade_level_summary_fail_{}", ::getpid());
+  std::filesystem::remove_all(out_dir);
+  const auto l0 = out_dir / "L0_2node";
+  std::filesystem::create_directories(l0 / "level_summary.json" / "occupied");
+
+  auto planning = make_4bus_hydro_planning();
+  planning.options.output_directory = out_dir.string();
+  PlanningLP planning_lp(std::move(planning));
+  const auto reduced_path =
+      write_system_file(make_4bus_two_node_system(), "2node_sumfail");
+
+  CascadeOptions cascade;
+  cascade.write_level_outputs = OptBool {true};
+  cascade.level_array = {
+      CascadeLevel {
+          .name = OptName {"L0_2node"},
+          .model_options =
+              ModelOptions {
+                  .use_kirchhoff = OptBool {false},
+              },
+          .system_file = OptName {reduced_path.string()},
+          .sddp_options = level_method(10),
+      },
+      CascadeLevel {
+          .name = OptName {"L1_full"},
+          .sddp_options = level_method(10),
+      },
+  };
+
+  reset_output_write_failures();
+  CascadePlanningMethod solver(base_sddp_opts(), std::move(cascade));
+  const SolverOptions lp_opts;
+  REQUIRE(solver.solve(planning_lp, lp_opts).has_value());
+
+  CHECK(std::filesystem::exists(l0 / "solution.csv"));
+  CHECK(std::filesystem::is_directory(l0 / "level_summary.json" / "occupied"));
+  REQUIRE(output_write_failure_count() >= 1);
+  const auto failures = output_write_failures();
+  CHECK(std::ranges::any_of(failures,
+                            [](const std::string& f)
+                            {
+                              return f.starts_with("level_summary.json")
+                                  && f.contains("cannot rename");
+                            }));
+  for (const auto& e : std::filesystem::directory_iterator(l0)) {
+    CHECK(e.path().extension() != ".tmp");
+  }
+  reset_output_write_failures();
+
+  std::error_code ec;
+  std::filesystem::remove(reduced_path, ec);
+  std::filesystem::remove_all(out_dir, ec);
+}
+
+// ── Per-level cut input file (`CascadeLevel.sddp_options.cuts_input_file`)
+//
+// Cuts of a full-network SDDP run are valid lower bounds for the full
+// final level but over-tighten the reduced (2-node) relaxation.  The
+// per-level file loads into its own level only, next to the inherited
+// cuts; the base `cuts_input_file` keeps going to every level (and
+// warns at a reduced level), unless the level overrides it.
+
+namespace
+{
+
+/// Train SDDP on the full 4-bus network and save its cuts.  Returns the
+/// cut file and the full-network optimum.
+auto train_full_network_cuts(const std::filesystem::path& dir)
+    -> std::pair<std::filesystem::path, double>
+{
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const auto file = dir / "full_cuts.parquet";
+  PlanningLP plp(make_4bus_hydro_planning());
+  auto opts = base_sddp_opts();
+  opts.enable_api = false;
+  SDDPMethod sddp(plp, opts);
+  auto res = sddp.solve();
+  REQUIRE(res.has_value());
+  REQUIRE_FALSE(res->empty());
+  REQUIRE(res->back().converged);
+  REQUIRE(sddp.num_stored_cuts() > 0);
+  REQUIRE(sddp.save_cuts(file.string()).has_value());
+  REQUIRE(std::filesystem::exists(file));
+  return {file, res->back().upper_bound};
+}
+
+/// Reduced L0 (2-node, `system_file`) → full L1 inheriting every cut.
+auto reduced_then_full(const std::filesystem::path& reduced_path,
+                       std::optional<std::string> l0_file,
+                       std::optional<std::string> l1_file) -> CascadeOptions
+{
+  auto l0 = level_method(30);
+  l0.cuts_input_file = std::move(l0_file);
+  auto l1 = level_method(30);
+  l1.cuts_input_file = std::move(l1_file);
+  CascadeOptions cascade;
+  cascade.level_array = {
+      CascadeLevel {
+          .name = OptName {"L0_2node"},
+          .model_options =
+              ModelOptions {
+                  .use_kirchhoff = OptBool {false},
+              },
+          .system_file = OptName {reduced_path.string()},
+          .sddp_options = std::move(l0),
+      },
+      CascadeLevel {
+          .name = OptName {"L1_full"},
+          .model_options =
+              ModelOptions {
+                  .use_kirchhoff = OptBool {true},
+              },
+          .sddp_options = std::move(l1),
+          .transition =
+              CascadeTransition {
+                  .inherit_optimality_cuts = OptInt {-1},
+              },
+      },
+  };
+  return cascade;
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "Cascade per-level cuts_input_file loads into its level only")
+{
+  const auto dir =
+      gtopt::test::unique_test_dir("cascade_level_cuts_input_final");
+  const auto [cuts_file, ref_obj] = train_full_network_cuts(dir);
+  const auto reduced_path =
+      write_system_file(make_4bus_two_node_system(), "2node_cutsin");
+
+  // Same cascade without any cut file: the relaxed optimum of L0.
+  double relaxed_obj = 0.0;
+  {
+    PlanningLP plp(make_4bus_hydro_planning());
+    CascadePlanningMethod plain(
+        base_sddp_opts(),
+        reduced_then_full(reduced_path, std::nullopt, std::nullopt));
+    REQUIRE(plain.solve(plp, SolverOptions {}).has_value());
+    REQUIRE(plain.level_stats().size() == 2);
+    CHECK(plain.level_stats()[0].input_cuts == 0);
+    CHECK(plain.level_stats()[1].input_cuts == 0);
+    relaxed_obj = plain.level_stats()[0].upper_bound;
+  }
+  REQUIRE(ref_obj > relaxed_obj * (1.0 + 1e-6));
+
+  PlanningLP planning_lp(make_4bus_hydro_planning());
+  CascadePlanningMethod solver(
+      base_sddp_opts(),
+      reduced_then_full(reduced_path, std::nullopt, cuts_file.string()));
+  REQUIRE(solver.solve(planning_lp, SolverOptions {}).has_value());
+  REQUIRE(solver.level_stats().size() == 2);
+  const auto& s0 = solver.level_stats()[0];
+  const auto& s1 = solver.level_stats()[1];
+
+  // L0 never saw the full-network cuts: still a relaxation.
+  CHECK(s0.input_cuts == 0);
+  CHECK(s0.lower_bound <= (relaxed_obj * (1.0 + 1e-6)) + 1e-6);
+
+  // L1 holds both sets: inherited from L0 AND its own file, installed
+  // under distinct cut keys (no duplicate rows / labels), and its bound
+  // is the full optimum (neither set over-tightens the full network).
+  CHECK(s1.input_cuts > 0);
+  CHECK(s1.inherited.loaded);
+  CHECK(s1.inherited.installed > 0);
+  CHECK(s1.converged);
+  CHECK(s1.lower_bound == doctest::Approx(ref_obj).epsilon(1e-4));
+  CHECK(s1.upper_bound == doctest::Approx(ref_obj).epsilon(1e-4));
+
+  std::error_code ec;
+  std::filesystem::remove(reduced_path, ec);
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE(  // NOLINT
+    "Cascade base cuts_input_file still loads at every level")
+{
+  const auto dir =
+      gtopt::test::unique_test_dir("cascade_level_cuts_input_base");
+  const auto [cuts_file, ref_obj] = train_full_network_cuts(dir);
+  const auto reduced_path =
+      write_system_file(make_4bus_two_node_system(), "2node_cutsin_base");
+
+  double relaxed_obj = 0.0;
+  {
+    PlanningLP plp(make_4bus_hydro_planning());
+    CascadePlanningMethod plain(
+        base_sddp_opts(),
+        reduced_then_full(reduced_path, std::nullopt, std::nullopt));
+    REQUIRE(plain.solve(plp, SolverOptions {}).has_value());
+    relaxed_obj = plain.level_stats().front().upper_bound;
+  }
+
+  // Cuts in the file (all of them install on this case).
+  int n_file_cuts = 0;
+  {
+    PlanningLP plp(make_4bus_hydro_planning());
+    SDDPMethod probe(plp, base_sddp_opts());
+    REQUIRE(probe.ensure_initialized().has_value());
+    auto loaded = probe.load_cuts(cuts_file.string());
+    REQUIRE(loaded.has_value());
+    n_file_cuts = loaded->count;
+    REQUIRE(n_file_cuts > 0);
+  }
+
+  // The base hot-start file loads under recovery_mode >= cuts (the CLI
+  // `--recover`), exactly as for a single SDDP run.
+  auto base = base_sddp_opts();
+  base.cuts_input_file = cuts_file.string();
+  base.recovery_mode = RecoveryMode::cuts;
+
+  SUBCASE("copied into the reduced L0 too (warned): over-tightens it")
+  {
+    PlanningLP plp(make_4bus_hydro_planning());
+    auto cascade = reduced_then_full(reduced_path, std::nullopt, std::nullopt);
+    CascadePlanningMethod solver(base, std::move(cascade));
+    REQUIRE(solver.solve(plp, SolverOptions {}).has_value());
+    REQUIRE(solver.level_stats().size() == 2);
+    const auto& s0 = solver.level_stats()[0];
+    // Not a per-level load, but the full-network cuts lift the
+    // relaxation's bound above its own optimum (why the warning exists).
+    CHECK(s0.input_cuts == 0);
+    CHECK(s0.lower_bound > relaxed_obj * (1.0 + 1e-6));
+
+    // L1 (full) reloads the base file through its hot start AND inherits
+    // L0's copies of the same cuts under the same keys: those are skipped,
+    // not installed twice.
+    const auto& s1 = solver.level_stats()[1];
+    REQUIRE(s1.inherited.loaded);
+    CHECK(s1.inherited.duplicates_skipped == n_file_cuts);
+    CHECK(s1.inherited.installed > 0);  // L0's own cuts still transfer
+  }
+
+  SUBCASE("a level's own cuts_input_file = \"\" keeps the base file out")
+  {
+    PlanningLP plp(make_4bus_hydro_planning());
+    CascadePlanningMethod solver(
+        base, reduced_then_full(reduced_path, std::string {}, std::nullopt));
+    REQUIRE(solver.solve(plp, SolverOptions {}).has_value());
+    REQUIRE(solver.level_stats().size() == 2);
+    const auto& s0 = solver.level_stats()[0];
+    const auto& s1 = solver.level_stats()[1];
+    CHECK(s0.input_cuts == 0);
+    CHECK(s0.lower_bound <= (relaxed_obj * (1.0 + 1e-6)) + 1e-6);
+    // L1 still gets the base file (through the SDDP hot start).
+    CHECK(s1.converged);
+    CHECK(s1.lower_bound == doctest::Approx(ref_obj).epsilon(1e-4));
+  }
+
+  std::error_code ec;
+  std::filesystem::remove(reduced_path, ec);
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE(  // NOLINT
+    "Cascade per-level cuts_input_file: a missing file fails before L0")
+{
+  const auto reduced_path =
+      write_system_file(make_4bus_two_node_system(), "2node_cutsin_bad");
+  const auto missing =
+      gtopt::test::unique_test_path("no_such_cuts") / "cuts.parquet";
+
+  PlanningLP planning_lp(make_4bus_hydro_planning());
+  CascadePlanningMethod solver(
+      base_sddp_opts(),
+      reduced_then_full(reduced_path, std::nullopt, missing.string()));
+  auto res = solver.solve(planning_lp, SolverOptions {});
+  REQUIRE_FALSE(res.has_value());
+  CHECK(res.error().code == ErrorCode::FileIOError);
+  CHECK(res.error().message.contains("level_array[1]"));
+  CHECK(res.error().message.contains("cuts_input_file"));
+  CHECK(res.error().message.contains(missing.string()));
+  // Refused up front: no level ran.
+  CHECK(solver.level_stats().empty());
+
+  std::error_code ec;
+  std::filesystem::remove(reduced_path, ec);
+}
+
+TEST_CASE(  // NOLINT
+    "CutLoadOptions::iteration_shift gives a second load distinct cut keys")
+{
+  const auto dir = gtopt::test::unique_test_dir("cascade_cuts_shift");
+  const auto [cuts_file, ref_obj] = train_full_network_cuts(dir);
+  CHECK(ref_obj > 0.0);
+
+  PlanningLP plp(make_4bus_hydro_planning());
+  auto opts = base_sddp_opts();
+  opts.enable_api = false;
+  SDDPMethod sddp(plp, opts);
+  REQUIRE(sddp.ensure_initialized().has_value());
+
+  auto first = sddp.load_cuts(cuts_file.string());
+  REQUIRE(first.has_value());
+  REQUIRE(first->count > 0);
+  const auto n_first = sddp.num_stored_cuts();
+  const auto shift = sddp.iteration_offset();
+  CHECK(shift > first->max_iteration);
+
+  // The same file again, shifted past the first load: every cut lands
+  // under a new iteration index (no CutKey / row-label collision).
+  auto second = sddp.load_cuts(cuts_file.string(),
+                               CutLoadOptions {
+                                   .iteration_shift = shift,
+                               });
+  REQUIRE(second.has_value());
+  CHECK(second->count == first->count);
+  CHECK(second->max_iteration == first->max_iteration + shift);
+  CHECK(sddp.num_stored_cuts() == 2 * n_first);
+  CHECK(sddp.iteration_offset() > second->max_iteration);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE(  // NOLINT
+    "Cascade per-level cuts_input_file is not reloaded when inherited")
+{
+  const auto dir = gtopt::test::unique_test_dir("cascade_cuts_inherited");
+  const auto [cuts_file, ref_obj] = train_full_network_cuts(dir);
+
+  // Two full-network levels naming the same file.
+  const auto run = [&](OptInt inherit) -> std::vector<CascadeLevelStats>
+  {
+    auto l0 = level_method(10);
+    l0.cuts_input_file = cuts_file.string();
+    auto l1 = level_method(10);
+    l1.cuts_input_file = cuts_file.string();
+    CascadeOptions cascade;
+    cascade.level_array = {
+        CascadeLevel {
+            .name = OptName {"L0"},
+            .sddp_options = std::move(l0),
+        },
+        CascadeLevel {
+            .name = OptName {"L1"},
+            .sddp_options = std::move(l1),
+            .transition =
+                CascadeTransition {
+                    .inherit_optimality_cuts = inherit,
+                },
+        },
+    };
+    PlanningLP plp(make_4bus_hydro_planning());
+    CascadePlanningMethod solver(base_sddp_opts(), std::move(cascade));
+    REQUIRE(solver.solve(plp, SolverOptions {}).has_value());
+    return solver.level_stats();
+  };
+
+  SUBCASE("kept inherited cuts (-1): L1 does not install the file twice")
+  {
+    const auto stats = run(OptInt {-1});
+    REQUIRE(stats.size() == 2);
+    CHECK(stats[0].input_cuts > 0);
+    CHECK(stats[1].input_cuts == 0);
+    CHECK(stats[1].inherited.installed >= stats[0].input_cuts);
+    CHECK(stats[1].lower_bound == doctest::Approx(ref_obj).epsilon(1e-4));
+  }
+
+  SUBCASE("no inheritance (0): L1 loads the file itself")
+  {
+    const auto stats = run(OptInt {0});
+    REQUIRE(stats.size() == 2);
+    CHECK(stats[0].input_cuts > 0);
+    CHECK(stats[1].input_cuts == stats[0].input_cuts);
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE(  // NOLINT
+    "CutLoadOptions::skip_keys does not install an already-installed cut")
+{
+  const auto dir = gtopt::test::unique_test_dir("cascade_cuts_skip_keys");
+  const auto [cuts_file, ref_obj] = train_full_network_cuts(dir);
+  CHECK(ref_obj > 0.0);
+
+  PlanningLP plp(make_4bus_hydro_planning());
+  SDDPMethod sddp(plp, base_sddp_opts());
+  REQUIRE(sddp.ensure_initialized().has_value());
+  const auto lp_rows = [&]
+  {
+    std::size_t rows = 0;
+    const auto& sim = plp.simulation();
+    const auto num_phases = static_cast<Index>(sim.phases().size());
+    for (Index pi = 0; pi < num_phases; ++pi) {
+      rows += plp.system(SceneIndex {0}, PhaseIndex {pi})
+                  .linear_interface()
+                  .get_numrows();
+    }
+    return rows;
+  };
+
+  auto first = sddp.load_cuts(cuts_file.string());
+  REQUIRE(first.has_value());
+  REQUIRE(first->count > 0);
+  const auto n_stored = sddp.num_stored_cuts();
+  const auto rows_after_first = lp_rows();
+
+  // The same file again, skipping the keys already installed: no row
+  // is added, every row is counted as a skipped duplicate (not lost).
+  const auto installed = sddp.cut_manager().stored_cut_keys_since({});
+  auto second = sddp.load_cuts(cuts_file.string(),
+                               CutLoadOptions {
+                                   .skip_keys = &installed,
+                               });
+  REQUIRE(second.has_value());
+  CHECK(second->count == 0);
+  CHECK(second->duplicates_skipped == first->count);
+  CHECK(second->cuts_lost() == 0);
+  CHECK(sddp.num_stored_cuts() == n_stored);
+  CHECK(lp_rows() == rows_after_first);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+// ─── Lazy base build (cascade_options.lazy_base_build) ──────────────────────
+
+namespace
+{
+
+/// Two-level cascade: reduced L0 (2-node `system_file`, no Kirchhoff) →
+/// full L1 inheriting every cut.
+auto lazy_two_level_cascade(const std::filesystem::path& reduced_path)
+    -> CascadeOptions
+{
+  CascadeOptions cascade;
+  cascade.level_array = {
+      CascadeLevel {
+          .name = OptName {"L0_2node"},
+          .model_options =
+              ModelOptions {
+                  .use_kirchhoff = OptBool {false},
+              },
+          .system_file = OptName {reduced_path.string()},
+          .sddp_options = level_method(30),
+      },
+      CascadeLevel {
+          .name = OptName {"L1_full"},
+          .model_options =
+              ModelOptions {
+                  .use_kirchhoff = OptBool {true},
+              },
+          .sddp_options = level_method(30),
+          .transition =
+              CascadeTransition {
+                  .inherit_optimality_cuts = OptInt {-1},
+              },
+      },
+  };
+  return cascade;
+}
+
+/// The 4-bus case plus a zero-reactance b1-b2 line: validating the full
+/// system logs one `zero-impedance tie` warning per build, so the log
+/// counts how often the full system was built.
+auto make_4bus_hydro_planning_with_tie() -> Planning
+{
+  auto planning = make_4bus_hydro_planning();
+  planning.system.line_array.push_back(Line {
+      .uid = Uid {6},
+      .name = "tie_1_2",
+      .bus_a = Uid {1},
+      .bus_b = Uid {2},
+      .reactance = 0.0,
+      .tmax_ba = 100.0,
+      .tmax_ab = 100.0,
+  });
+  return planning;
+}
+
+auto count_containing(const std::vector<std::string>& msgs,
+                      std::string_view needle) -> std::size_t
+{
+  return static_cast<std::size_t>(std::ranges::count_if(
+      msgs, [needle](const std::string& m) { return m.contains(needle); }));
+}
+
+/// Index of the first message containing @p needle (msgs.size() if none).
+auto first_containing(const std::vector<std::string>& msgs,
+                      std::string_view needle) -> std::size_t
+{
+  const auto it = std::ranges::find_if(
+      msgs, [needle](const std::string& m) { return m.contains(needle); });
+  return static_cast<std::size_t>(std::distance(msgs.begin(), it));
+}
+
+/// Runner-level cascade case on the tie-line 4-bus system, written to
+/// @p out_dir; @p eager sets `lazy_base_build = false` (else unset: the
+/// default, lazy).
+auto lazy_runner_planning(const std::filesystem::path& out_dir,
+                          CascadeOptions cascade,
+                          bool eager) -> Planning
+{
+  std::filesystem::create_directories(out_dir);
+  auto planning = make_4bus_hydro_planning_with_tie();
+  planning.options.method = MethodType::cascade;
+  planning.options.output_directory = out_dir.string();
+  planning.options.sddp_options.max_iterations = OptInt {80};
+  planning.options.sddp_options.convergence_tol = OptReal {1e-5};
+  planning.options.sddp_options.apertures = Array<Uid> {};
+  if (eager) {
+    cascade.lazy_base_build = OptBool {false};
+  }
+  planning.options.cascade_options = std::move(cascade);
+  return planning;
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "cascade_deferred_base_reason: when level 0 never reuses the base")
+{
+  PlanningOptions opts;
+  opts.method = MethodType::cascade;
+
+  SUBCASE("no levels, or level 0 on the base system: the base is reused")
+  {
+    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    opts.cascade_options.level_array = {
+        CascadeLevel {.name = OptName {"L0"}},
+        CascadeLevel {.system_file = OptName {"L1.json"}},
+    };
+    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    // an empty system_file is no swap
+    opts.cascade_options.level_array[0].system_file = OptName {""};
+    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+  }
+
+  SUBCASE("level 0 swaps in its own system_file")
+  {
+    opts.cascade_options.level_array = {
+        CascadeLevel {
+            .name = OptName {"L0_2node"},
+            .system_file = OptName {"L0.json"},
+        },
+    };
+    const auto reason = cascade_deferred_base_reason(opts).value_or("");
+    CHECK(reason.contains("L0_2node"));
+    CHECK(reason.contains("L0.json"));
+
+    // the option off, or not a cascade: the eager build
+    opts.cascade_options.lazy_base_build = OptBool {false};
+    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    opts.cascade_options.lazy_base_build = OptBool {true};
+    CHECK(cascade_deferred_base_reason(opts).has_value());
+    opts.method = MethodType::sddp;
+    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+    opts.method.reset();
+    CHECK_FALSE(cascade_deferred_base_reason(opts).has_value());
+  }
+
+  SUBCASE("level 0 inactive (unnamed: default label)")
+  {
+    opts.cascade_options.level_array = {
+        CascadeLevel {.active = OptBool {false}},
+        CascadeLevel {.name = OptName {"L1"}},
+    };
+    const auto reason = cascade_deferred_base_reason(opts).value_or("");
+    CHECK(reason.contains("inactive"));
+    CHECK(reason.contains("level"));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "PlanningLP DeferCells shell: no cells, planning and simulation kept")
+{
+  auto planning = make_4bus_hydro_planning_with_tie();
+  planning.simulation.scenario_array.front().probability_factor = 4.0;
+  const test::LogCapture logs {4096};
+  const PlanningLP shell {PlanningLP::DeferCells {}, std::move(planning)};
+  CHECK(shell.cells_deferred());
+  CHECK(shell.systems().empty());
+  CHECK(shell.output_delegate() == nullptr);
+  CHECK(shell.planning().system.line_array.size() == 6);
+  CHECK_FALSE(shell.simulation().scenes().empty());
+  CHECK_FALSE(shell.simulation().phases().empty());
+  // scenario probabilities renormalised, as by the eager constructor
+  double total = 0.0;
+  for (const auto& sc : shell.planning().simulation.scenario_array) {
+    total += sc.probability_factor.value_or(0.0);
+  }
+  CHECK(total == doctest::Approx(1.0));
+  // no system validation: the tie line is not reported
+  CHECK_FALSE(logs.contains("zero-impedance tie"));
+
+  const PlanningLP eager {make_4bus_hydro_planning()};
+  CHECK_FALSE(eager.cells_deferred());
+  CHECK_FALSE(eager.systems().empty());
+}
+
+TEST_CASE(  // NOLINT
+    "Cascade lazy base build: deferred shell gives the eager bounds")
+{
+  const auto reduced_path =
+      write_system_file(make_4bus_two_node_system(), "2node_lazy");
+
+  const auto run = [&](bool deferred)
+  {
+    auto planning = make_4bus_hydro_planning();
+    PlanningLP planning_lp = [&]
+    {
+      if (deferred) {
+        return PlanningLP {PlanningLP::DeferCells {}, std::move(planning)};
+      }
+      return PlanningLP {std::move(planning)};
+    }();
+    CascadePlanningMethod solver(base_sddp_opts(),
+                                 lazy_two_level_cascade(reduced_path));
+    const SolverOptions lp_opts;
+    REQUIRE(solver.solve(planning_lp, lp_opts).has_value());
+    // the final level's LP is the caller's write-out delegate either way
+    CHECK(planning_lp.output_delegate() != nullptr);
+    CHECK(planning_lp.cells_deferred() == deferred);
+    if (deferred) {
+      CHECK(planning_lp.systems().empty());
+    }
+    return solver.level_stats();
+  };
+
+  const auto eager = run(false);
+  const auto lazy = run(true);
+  REQUIRE(eager.size() == 2);
+  REQUIRE(lazy.size() == 2);
+  for (std::size_t i = 0; i < eager.size(); ++i) {
+    CAPTURE(i);
+    CHECK(lazy[i].converged == eager[i].converged);
+    CHECK(lazy[i].iterations == eager[i].iterations);
+    CHECK(lazy[i].cuts_added == eager[i].cuts_added);
+    CHECK(lazy[i].lower_bound
+          == doctest::Approx(eager[i].lower_bound).epsilon(1e-12));
+    CHECK(lazy[i].upper_bound
+          == doctest::Approx(eager[i].upper_bound).epsilon(1e-12));
+  }
+
+  std::error_code ec;
+  std::filesystem::remove(reduced_path, ec);
+}
+
+TEST_CASE(  // NOLINT
+    "build_solve_and_output: cascade L0 system_file skips the base build")
+{
+  const auto dir = test::unique_test_dir("cascade_lazy_base");
+  const auto reduced_path =
+      write_system_file(make_4bus_two_node_system(), "2node_lazy_runner");
+  // One line per validation of the full system: its b1-b2 line has
+  // `reactance: 0`, a declared tie (logged once at info).
+  constexpr std::string_view tie_warning = "declared zero-impedance tie";
+  constexpr std::string_view deferred_msg = "base LP build deferred";
+
+  SUBCASE("L0 (system_file) alone: the full system is never built")
+  {
+    CascadeOptions one_level;
+    one_level.level_array = {
+        lazy_two_level_cascade(reduced_path).level_array.front(),
+    };
+    for (const bool eager : {false, true}) {
+      CAPTURE(eager);
+      const auto out = dir / (eager ? "eager1" : "lazy1");
+      const test::LogCapture logs {200000};
+      const auto rc = build_solve_and_output(
+          lazy_runner_planning(out, one_level, eager), MainOptions {});
+      REQUIRE(rc.has_value());
+      CHECK(rc.value_or(-1) == 0);
+      CHECK(std::filesystem::exists(out / "solution.csv"));
+      const auto msgs = logs.messages();
+      if (eager) {
+        // the eager path validates (and warns about) the unsolved base
+        CHECK(count_containing(msgs, tie_warning) == 1);
+        CHECK(count_containing(msgs, deferred_msg) == 0);
+      } else {
+        CHECK(count_containing(msgs, tie_warning) == 0);
+        CHECK(count_containing(msgs, deferred_msg) == 1);
+      }
+    }
+  }
+
+  SUBCASE("L0 (system_file) -> L1 full: the full system is built at L1")
+  {
+    for (const bool eager : {false, true}) {
+      CAPTURE(eager);
+      const auto out = dir / (eager ? "eager2" : "lazy2");
+      const test::LogCapture logs {200000};
+      const auto rc = build_solve_and_output(
+          lazy_runner_planning(
+              out, lazy_two_level_cascade(reduced_path), eager),
+          MainOptions {});
+      REQUIRE(rc.has_value());
+      CHECK(rc.value_or(-1) == 0);
+      CHECK(std::filesystem::exists(out / "solution.csv"));
+      const auto msgs = logs.messages();
+      CHECK(count_containing(msgs, "reusing caller PlanningLP") == 0);
+      CHECK(count_containing(msgs, "built new PlanningLP") == 2);
+      if (eager) {
+        // eager: once for the discarded base, once for L1
+        CHECK(count_containing(msgs, tie_warning) == 2);
+      } else {
+        // lazy: once, and only after L0 is done
+        CHECK(count_containing(msgs, tie_warning) == 1);
+        CHECK(first_containing(msgs, tie_warning)
+              > first_containing(msgs, "Cascade [L0_2node]: released solver"));
+      }
+    }
+  }
+
+  SUBCASE("--lp-only keeps the eager base build (it dumps the base LP)")
+  {
+    const auto out = dir / "lp_only";
+    const test::LogCapture logs {200000};
+    const auto rc = build_solve_and_output(
+        lazy_runner_planning(
+            out, lazy_two_level_cascade(reduced_path), /*eager=*/false),
+        MainOptions {.lp_only = true});
+    REQUIRE(rc.has_value());
+    CHECK(rc.value_or(-1) == 0);
+    CHECK(logs.contains("but the base LP is built"));
+    CHECK(count_containing(logs.messages(), tie_warning) == 1);
+  }
+
+  std::error_code ec;
+  std::filesystem::remove(reduced_path, ec);
+  std::filesystem::remove_all(dir, ec);
 }

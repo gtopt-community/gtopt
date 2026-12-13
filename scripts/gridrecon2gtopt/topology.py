@@ -58,6 +58,10 @@ class TreeParams:
         1.6  # weight factor of a straight link between two street points
     )
     margin_m: float = 600.0  # street graph clipped to the feeder bbox + margin
+    #: street components without any terminal: "drop" them before the
+    #: components are joined (fast; they can only act as bridges), or
+    #: "keep" them (the old behaviour, quadratic in the component count)
+    street_islands: str = "drop"
 
 
 @dataclass
@@ -136,12 +140,37 @@ def _clip(g: nx.Graph, xs: np.ndarray, ys: np.ndarray, margin: float) -> nx.Grap
     keep = [
         n for n, d in g.nodes(data=True) if x0 <= d["x"] <= x1 and y0 <= d["y"] <= y1
     ]
-    return g.subgraph(keep).copy()
+    # Built in the street graph's own order: ``g.subgraph(keep)`` iterates
+    # its node filter, a set, so node / edge order followed the per-process
+    # string hash and so did the Steiner tie-breaks.
+    inside = set(keep)
+    out = nx.Graph()
+    out.add_nodes_from((n, g.nodes[n]) for n in keep)
+    out.add_edges_from(
+        (a, b, dict(d)) for a, b, d in g.edges(keep, data=True) if b in inside
+    )
+    return out
+
+
+def _drop_islands(g: nx.Graph, terminals: set[str]) -> None:
+    """Remove the connected components that hold no terminal."""
+    for comp in list(nx.connected_components(g)):
+        if terminals.isdisjoint(comp):
+            g.remove_nodes_from(comp)
 
 
 def _connect_components(g: nx.Graph) -> None:
-    """Join the components with straight links (MST over component gaps)."""
-    comps = [list(c) for c in nx.connected_components(g)]
+    """Join the components with straight links (MST over component gaps).
+
+    Components and their nodes are ordered (largest first, then by node
+    name): ``nx.connected_components`` yields sets, whose order follows the
+    per-process string hash, so the joins (and the case) changed from run
+    to run.
+    """
+    comps = sorted(
+        (sorted(c, key=str) for c in nx.connected_components(g)),
+        key=lambda c: (-len(c), str(c[0])),
+    )
     while len(comps) > 1:
         main = comps[0]
         mxy = np.array([(g.nodes[n]["x"], g.nodes[n]["y"]) for n in main])
@@ -156,6 +185,26 @@ def _connect_components(g: nx.Graph) -> None:
         g.add_edge(a, b, length=dist, w=dist)
         comps[0] = main + comps[ci]
         del comps[ci]
+
+
+def _steiner(g: nx.Graph, term_ids: Sequence[str]) -> nx.Graph:
+    """Steiner tree (Mehlhorn) + MST of *g* over *term_ids*, reproducible.
+
+    networkx keeps node sets inside the Steiner and MST algorithms, so with
+    string labels the tie-break between equal-weight routes (co-located
+    transformers at distance 0) followed the per-process string hash and
+    the case changed from run to run.  The algorithms run on integer
+    labels (insertion order; ints hash to themselves) and the result is
+    mapped back.
+    """
+    gi = nx.convert_node_labels_to_integers(g, label_attribute="label")
+    index = {d["label"]: i for i, d in gi.nodes(data=True)}
+    st = steiner_tree(gi, [index[t] for t in term_ids], weight="w", method="mehlhorn")
+    st = nx.minimum_spanning_tree(st, weight="w")
+    out = nx.relabel_nodes(st, {i: gi.nodes[i]["label"] for i in st.nodes})
+    for n in out.nodes:
+        out.nodes[n].pop("label", None)
+    return out
 
 
 def build_feeder_tree(
@@ -200,14 +249,19 @@ def build_feeder_tree(
                 w = float(dist) * (params.street_penalty if both else 1.0)
                 if not g.has_edge(a, b) or g.edges[a, b]["w"] > w:
                     g.add_edge(a, b, length=float(dist), w=w)
+    if params.street_islands == "drop":
+        _drop_islands(g, {p[0] for p in pts})
+    elif params.street_islands != "keep":
+        raise ValueError(
+            f"street_islands must be 'drop' or 'keep', got {params.street_islands!r}"
+        )
     _connect_components(g)
     term_ids = [p[0] for p in pts]
     if len(term_ids) == 1:
         st = nx.Graph()
         st.add_node(head)
     else:
-        st = steiner_tree(g, term_ids, weight="w", method="mehlhorn")
-        st = nx.minimum_spanning_tree(st, weight="w")
+        st = _steiner(g, term_ids)
     # prune non-terminal leaves
     terms = set(term_ids)
     leaves = [n for n in st.nodes if st.degree(n) <= 1 and n not in terms]

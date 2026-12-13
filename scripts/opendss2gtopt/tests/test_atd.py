@@ -17,6 +17,15 @@ from opendss2gtopt import atd_data, atd_feeders, atd_params, atd_study, atd_vad
 from opendss2gtopt.tests import atd_fixture as fx
 
 
+@pytest.fixture(autouse=True)
+def _explicit_gtopt_bin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The runner is faked; an explicit GTOPT_BIN satisfies the closed lookup."""
+    exe = tmp_path / "fake-gtopt"
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    exe.chmod(0o755)
+    monkeypatch.setenv("GTOPT_BIN", str(exe))
+
+
 @pytest.fixture(name="paths")
 def _paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     monkeypatch.setattr(atd_data, "pdf_text", fx.fake_pdf_text)
@@ -639,6 +648,29 @@ def test_cli(
     monkeypatch.setattr(atd_data, "fetch", lambda d: {"x": Path(d)})
     atd_study.main(["fetch", "--data-dir", str(data)])
     assert '"x"' in capsys.readouterr().out
+
+
+def test_cli_build_and_compare_need_no_gtopt(
+    paths: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """``build`` / ``compare`` never solve: no gtopt binary is looked up
+    (they failed with "gtopt binary not found" on a host without a build);
+    ``run`` still requires one."""
+
+    def _no_binary(*_args: Any, **_kwargs: Any) -> str:
+        raise SystemExit("error: gtopt binary not found")
+
+    monkeypatch.delenv("GTOPT_BIN", raising=False)
+    monkeypatch.setattr(atd_study, "require_gtopt_binary", _no_binary)
+    data = paths["inventory"].parent
+    work = tmp_path / "w"
+    common = ["--data-dir", str(data), "--work-dir", str(work), "--atd", "12"]
+    atd_study.main(["build", *common, "--k", "1"])
+    assert (work / "atd12" / "atd12_f1" / "case.json").is_file()
+    atd_study.main(["compare", *common, "--k", "1"])
+    assert "| 12 |" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="gtopt binary not found"):
+        atd_study.main(["run", *common, "--k", "1", "--no-ac"])
 
 
 # --------------------------------------------------------------------------

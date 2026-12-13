@@ -132,6 +132,42 @@ authoritative).  The path is tried as given, then under
 fresh LP; a later level without `system_file` builds from the
 **original** system again.
 
+The level file's `system.user_constraint_file(s)` (PAMPL or JSON) are
+loaded like the main case's, under the run's options (PAMPL limits): the
+rules become user constraints of that level, and the run logs
+`Cascade level <name>: loaded N user constraints from M PAMPL file(s)`.
+A relative path is resolved against `options.input_directory` first (the
+main-case rule), then against the directory of the level file, then as
+given (CWD).  A missing or invalid file is an error, and so are files
+that expand to zero constraints.  To run a level without the rules,
+remove `user_constraint_files` from its file.  The same applies to the
+SDDP `aperture_system_file` systems.  (Before this fix the level file's
+PAMPL files were dropped silently.)
+
+**Lazy base build** (`cascade_options.lazy_base_build`, default `true`).
+Only level 0 can reuse the LP that `gtopt` builds from the full
+`case.json` system before the cascade starts.  When level 0 has a
+`system_file` (or is inactive), that base LP would be validated,
+auto-scaled and built only to be discarded unsolved: on a 658-line
+Chile-Peru case about 2.5 s, 3 GiB that stayed resident through the
+whole cascade, plus the full system's build warnings (e.g. "global line
+losses are off ... but 640 line(s) still get losses", built with level
+0's lossless options).  With the lazy build gtopt keeps a cell-less
+shell instead (log: `cascade: level 'L0' swaps in its own system_file
+... — base LP build deferred`); every level builds its own LP and the
+full system is built, validated and warned about once, at the first
+level without `system_file`, with that level's options.
+
+Two differences from the eager build, both in favour of the level's own
+network: auto-scale values the user did not set (`scale_theta`,
+`theta_max`, `scale_loss_link`) are computed per level
+from the system that level solves instead of being inherited from the
+full system, and `planning.json` in the output directory carries the
+options as given (without those computed values).  The paths that read
+the base LP before the solve keep the eager build: `--lp-only`,
+`--lp-file`, LP fingerprints, the output certificate and the run
+manifest.  `"lazy_base_build": false` restores the eager build.
+
 The reduced systems are produced by `gtopt-net reduce`
 (`scripts/gtopt_reduce_network`):
 
@@ -139,6 +175,7 @@ The reduced systems are produced by `gtopt-net reduce`
 |-------------|---------|
 | Zonal / country nodes | `gtopt-net reduce case.json --bus-group-regex '^(CL\|PE)_' -o L0.json` (or `--bus-groups groups.csv`) |
 | X % of the buses | `gtopt-net reduce case.json --bus-ratio 0.3 --protect-constraint-lines -o L1.json` |
+| Full network, exactly reduced (same optimum) | `gtopt-net exact-reduce case.json -o L2.json` ([rules](exact-network-reduction.md)) |
 
 Each run also writes `<out>.busmap.csv`, `.linemap.csv`, `.aggregator.csv`
 and `.reducer_config.json`; `gtopt-net project-results` maps a reduced
@@ -148,14 +185,41 @@ level's output back to the original buses.
 reduced level.  Parquet-stem line fields (`"tmax_ab": "<stem>"`) are
 resolved relaxation-wise: a line is present if active in any stage, its
 capacity is the maximum over the horizon, and a cluster bus is in service
-whenever any member bus is; X/R are re-expressed in Ω at the most common
-line voltage before merging, and equivalent lines carry that voltage.
+whenever any member bus is.
+
+Equivalent lines are written in per unit on a 100 MVA base with
+`voltage = 10` (= √100): gtopt reads impedances only as `X/V²` and
+`R/V²` (Kirchhoff, losses, scaling, the AC check), so these equal the
+merged originals whatever their own convention (Ω at kV, p.u., PLEXOS).
+The `10` is not a kV: the representative buses keep their real
+`Bus.voltage`, and an equivalent with a transformer among its original
+lines (`type: "transformer"`, a `tap_ratio` / `phase_shift_deg`, or end
+buses more than 5 % apart in kV) is written with `type: "transformer"`,
+so the input sanity check judges its X/R against `transformer_xr_max`
+(300) instead of the line ceiling `line_xr_max` (100) — a transformer's R
+is its copper loss only.  Equivalents carry no expansion or DLR fields,
+the only `Line.voltage` uses that need a real kV.
 
 Fixed bus groups (`--bus-group-regex` / `--bus-groups`) skip the
 clustering: one bus per group (representative = smallest anchor uid in
 the group, else smallest bus uid), lines inside a group vanish, lines
 between groups are aggregated with their capacities summed (a single
 link, e.g. an interconnector, keeps its capacity).
+
+**Time-varying line data.**  With `--reduced-tag TAG` the per-line
+schedules `Line/{active,reactance,resistance,voltage,tmax_ab,tmax_ba}.parquet`
+are folded into new `Line/<field>_TAG.parquet` files for the
+equivalents.  The fold follows how each equivalent was built, through
+the local-simplify merges too: a series chain is active only when all
+its lines are, its capacity is the minimum of its lines' capacities and
+its X, R add; parallel lines are active when any is, their capacities
+add over the active ones and X, R combine in parallel (loss-energy
+preserving R).  Each line enters in the direction it runs along the
+equivalent (its `tmax_ba` feeds the equivalent's `tmax_ab` when it is
+written the other way), so `tmax_ab` and `tmax_ba` schedules are both
+written when either is scheduled.  Missing data is an error, never a
+zero: a stem with no column for the line, a stem other than the field
+name, or a stage / block row the line's schedule does not cover.
 
 **Validity of inherited cuts.**  A reduced level whose network is a
 *relaxation* of the next level's — buses merged, inter-cluster
@@ -189,6 +253,73 @@ pruned laterals to their trunk bus, an exact relaxation of a lossless
 LinDistFlow case (see
 [multi-year VAD](distribution-expansion.md#multi-year-vad-sddp-and-the-cascade)).
 
+**Cuts of an earlier run: per-level `cuts_input_file`.**  Cuts saved
+by an earlier full-network SDDP run of the same case are valid lower
+bounds for the full final level, but not for a reduced level: there
+they over-tighten the relaxation (LB above the level's own optimum).
+Give the file to the full level only, through
+`level_array[N].sddp_options.cuts_input_file`:
+
+```json
+"level_array": [
+  {"name": "L0_zonal", "system_file": "L0.json",
+   "sddp_options": {"max_iterations": 30}},
+  {"name": "L1_full",
+   "sddp_options": {"cuts_input_file": "prev_run/cuts/sddp_cuts.parquet"},
+   "transition": {"inherit_optimality_cuts": -1}}
+]
+```
+
+or on the command line
+`--set cascade_options.level_array.1.sddp_options.cuts_input_file=prev_run/cuts/sddp_cuts.parquet`.
+
+- The cascade loads the file itself, into that level only, after the
+  inherited cuts.  No `--recover` is needed.  The path resolves like the
+  base `cuts_input_file`: as given when absolute, else under
+  `options.input_directory`.  The file goes through the same hot-start
+  audit and splice (`integrity_options.hot_start_cut_*`).
+- Both sets stay in the LP.  The file's cuts get iteration indices past
+  every cut already in the level, so they never share a cut key or row
+  label with the inherited cuts.  When the file's cuts already reach the
+  level through inheritance, the file is not loaded again: an earlier
+  level on the same `system_file` loaded the same path, and every
+  transition since keeps its cuts (`inherit_optimality_cuts: -1`).  On a
+  `--recover` resume the level's checkpoint already holds them, so they
+  are not reloaded either.
+- A state key of the file that does not resolve in the level's system
+  follows the hot-start rule (`missing_key_mode = drop`).  The
+  coefficient is dropped and the load prints the transfer warning with
+  the counts and the first keys.  As for inherited cuts (Section 4.7),
+  a dropped coefficient evaluates the cut at zero for that state.
+- A missing file stops the cascade before level 0 solves:
+  `cascade level_array[N]: sddp_options.cuts_input_file '...' not found`.
+- `CascadeLevelStats.input_cuts` counts the installed cuts of the level
+  file.
+- With `inherit_optimality_cuts: N > 0`, the forget step removes
+  exactly the inherited cuts, identified by cut key in every scene.  The
+  level file's cuts and the level's own cuts stay.
+
+**The base `sddp_options.cuts_input_file`** keeps its behaviour: the
+SDDP hot start loads it under `--recover` (`recovery_mode >= cuts`), at
+**every** level.  There are two exceptions:
+
+- a level that sets its own `sddp_options.cuts_input_file` replaces it.
+  `""` means no file at that level, which keeps a base file away from a
+  reduced level.
+- a level whose previous level loaded the same file, on the same
+  `system_file`, through a `-1` transition, inherits those cuts and does
+  not reload them.
+
+A reduced level (`system_file` set) that would still receive the base
+file logs a warning: the cuts may not be valid lower bounds there.
+
+When the base file does reload at a level whose previous level also
+loaded it (across a `system_file` change), the inherited copies of those
+cuts carry the same cut keys as the ones the hot start just installed.
+They are skipped, not installed twice, and counted in
+`inherited.duplicates_skipped` of the level stats.  The kept copy is the
+hot-start one, resolved against the level's own system.
+
 ### 2.6 Per-Level Outputs
 
 By default only the last active level writes a solution; intermediate
@@ -211,6 +342,13 @@ The last active level keeps writing to `<output_directory>`, and
 written next to its `system_file` project the level output back to the
 original network (`gtopt-net project-results`).  Cost: one extra
 forward (simulation) pass plus the write-out per intermediate level.
+
+`run_gtopt` turns `write_level_outputs` on for a cascade (unless the
+case or the gtopt arguments set it) and runs the output checks on every
+level as soon as its `level_summary.json` appears, then on the final
+output: negative LMPs, unserved demand, fictitious losses, battery and
+hydro symptoms, LB / UB / gap per level.  Reports go to
+`<output_directory>/checks/` (see [Output checks](../output-checks.md)).
 
 ---
 
@@ -319,6 +457,7 @@ The option resolution chain is:
 | `level_array` | array | `[]` | Array of CascadeLevel objects |
 | `write_level_outputs` | bool | `false` | Write a full output set per intermediate level to `<output_directory>/<level name>/` (Section 2.6) |
 | `model_options_inherit` | string | `"cumulative"` | Default for every level's `model_options_inherit` (Section 4.6) |
+| `lazy_base_build` | bool | `true` | Do not build the full-system base LP when level 0 never reuses it (`system_file` or inactive); every level builds its own (Section 2.5) |
 
 When `level_array` is empty, a single default level is created that
 passes through all options, making the cascade solver equivalent to a
@@ -342,7 +481,7 @@ plain SDDP solver.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_iterations` | int | from global | Max training iterations for this level |
+| `max_iterations` | int | from global; `500` at level 0 | Max training iterations for this level. When neither the level nor the global `sddp_options.max_iterations` budget sets a cap, level 0 (which builds the global lower bound from scratch) falls back to the `[sddp] max-iterations-level0` built-in default (500); later levels inherit the plain `[sddp] max-iterations` default (100). Any explicit cap wins |
 | `min_iterations` | int | from global | Min iterations before convergence |
 | `apertures` | array of UIDs | from global | Aperture UIDs; `[]` = pure Benders, absent = inherit |
 | `num_apertures` | int | from global | First-N per-phase aperture selector |
@@ -352,18 +491,25 @@ plain SDDP solver.
 | `aperture_solve_mode` | string | from global | `cold`, `warm`, `reduced_cost`, `dual_shared`, `screened` |
 | `aperture_screen_count` | int | from global | `screened` only: synthesised cuts re-solved exactly |
 | `aperture_seed_basis` | bool | from global | Seed each iteration's first aperture from the previous basis |
-| `aperture_infeasibility` | string | from global | `feasibility_cut` (alias `fcut`, default) or `drop` for proven-infeasible apertures (see [SDDP §4.4](sddp.md#feasibility-cuts-for-infeasible-apertures-aperture_infeasibility)) |
+| `aperture_infeasibility` | string | from global | `feasibility_cut` (alias `fcut`, default), `feasibility_cut_reforward` (alias `reforward`, PLP fasedual) or `drop` for proven-infeasible apertures (see [SDDP §4.4](sddp.md#feasibility-cuts-for-infeasible-apertures-aperture_infeasibility)) |
 | `aperture_fcut_after_drops` | int | from global | Drops of an aperture before it switches to feasibility cuts on this level (counters restart at every level) |
 | `aperture_fcut_sharing` | bool | from global | Install aperture feasibility cuts on every scene |
+| `aperture_fcut_reduced_iterations` | int | from global | `feasibility_cut_reforward`: iterations of this level (0-based) with the reduced s-1..s re-forward window |
+| `algorithm_switch_iteration` | int | from global | Mixed LP algorithm schedule of this level: the level's first N iterations use the configured algorithms, then both passes switch to `algorithm_after_switch` with a warm basis (counted from the level's first iteration; 0 = off; plp2gtopt emits 10 on the warm-up level, 2 on the later ones; see [SDDP, Mixed algorithm schedule](sddp.md#mixed-algorithm-schedule)) |
+| `algorithm_after_switch` | string | from global | LP algorithm after the switch on this level (`dual`, `primal`, `barrier`, `default`) |
 | `convergence_tol` | real | from global | Relative gap tolerance |
 | `stationary_tol` | real | from global | ΔUB stationarity tolerance |
 | `stationary_window` | int | from global | Stationarity look-back window |
-| `stationary_bound` | string | from global | Signal the stationary stop watches: `ub_best`, `ub`, `lb`, `either`, `both`, `off` |
+| `stationary_bound` | string | from global | Signal the stationary stop watches: `ub_best_lb` (default), `ub_best`, `ub`, `lb`, `either`, `both`, `off` |
+| `stationary_ub_best_filter` | string | from global | Best-UB eligibility filter: `none` (default) or `clean` (sddp.md §4.5) |
+| `stationary_ub_best_max_gap` | number | from global | Largest effective gap of a best-UB eligible iteration under `clean` (default 0.10) |
+| `stationary_window_scope` | string | from global | `cumulative` (default): the previous levels' seeded iterations count toward `stationary_window`; `level`: own iterations only |
 | `stationary_gap_ceiling` | real | from global | Gap ceiling for a stationary stop |
 | `elastic_mode` | string | from global | Elastic-filter mode of this level |
 | `elastic_penalty` | real | from global | Elastic slack penalty of this level |
 | `forward_solver_options` | SolverOptions | from global | Forward-pass solver options for this level, layered on `sddp_options.forward_solver_options`: the optional fields the level sets win (tolerances, `mip_gap`, `time_limit`, `scaling`, `barrier_solver`, `mip_lp_algorithm`, `mip_heuristic_effort`, `param_file`, …); `algorithm`, `threads` and `crossover` are not per-level. CLI: `--set cascade_options.level_array.N.sddp_options.forward_solver_options.barrier_solver=ipx` |
 | `backward_solver_options` | SolverOptions | from global | Backward-pass counterpart of `forward_solver_options` |
+| `cuts_input_file` | string | (absent) | Cut file loaded into this level only, after the inherited cuts, without `--recover`. When set, the base `sddp_options.cuts_input_file` is not used at this level; `""` = no file. See Section 2.5. CLI: `--set cascade_options.level_array.N.sddp_options.cuts_input_file=PATH` |
 
 ### 4.5 CascadeTransition Fields
 
@@ -376,6 +522,9 @@ plain SDDP solver.
 | `inherit_cuts_state_map_file` | string | unset | CSV state map `x_prev = M · x_this` of the transition (Section 4.8); `gtopt-net reduce` writes `<out>.state_map.csv` |
 | `inherit_cuts_max_loss` | real | `0.10` | Fraction of inherited cuts that may be lost before the transfer report is logged at ERROR level |
 | `inherit_cuts_lb_tol` | real | `1e-4` | Inherited-bound check: after the level's first iteration, LB above UB by more than this (relative) is an ERROR; negative disables |
+
+The same fields, with the other cascade options, are listed in the
+options reference: [Planning Options — CascadeOptions Fields](../planning-options.md#cascadeoptions-fields).
 
 #### Cut Forgetting Semantics
 
@@ -559,7 +708,7 @@ flowchart LR
     C --> D["Phase 2:<br/>Solve with only<br/>self-generated cuts<br/>(remaining budget)"]
 ```
 
-### 4.6 ModelOptions Fields
+### 4.9 ModelOptions Fields
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -811,6 +960,12 @@ When a level specifies `model_options`, the solver clones the base
 new `PlanningLP`.  The new LP is owned by the cascade solver via
 `m_owned_lps_` (a vector of `unique_ptr<PlanningLP>`).
 
+The caller's `PlanningLP` is reused only by level 0.  When level 0
+cannot reuse it (`system_file`, inactive) and `lazy_base_build` is on,
+`build_solve_and_output()` passes a `PlanningLP::DeferCells` shell
+(planning, options and simulation, no cells, no system validation); the
+final level's LP becomes its write-out delegate as usual.
+
 LP names are automatically enabled (`use_lp_names >= 1`) for all
 cascade-built LPs, even if the user's configuration does not request
 them.  This is required for named cut transfer.
@@ -827,6 +982,17 @@ The cascade solver supports two levels of iteration control:
 The effective per-level limit is
 `min(per_level_max, remaining_global_budget)`.  When the global budget
 is exhausted, the cascade stops regardless of which level is active.
+
+> **Level-0 default**: when neither the level nor the
+> global budget sets a cap, level 0 falls back to the
+> `[sddp] max-iterations-level0` built-in default (**500**) instead of
+> the plain `max-iterations` default (100) — level 0 builds the global
+> lower bound from scratch, while later levels inherit a converged
+> envelope from their predecessor.  Any explicit cap (per-level or the
+> global budget) wins; a level-0 checkpoint written before this default
+> sees a changed `max_iterations` fingerprint and the level is
+> re-entered for further training (`reenter_changed_levels`, the
+> default).
 
 ### 7.4 Level Statistics
 
@@ -862,7 +1028,15 @@ including the **stationary-gap secondary criterion** (see
 `stationary_bound` to enable secondary convergence detection at that
 level — useful when simplified models converge to a non-zero gap
 plateau, or when the UB keeps moving without getting lower
-(`stationary_bound = ub_best`, the default).
+(`stationary_bound = ub_best_lb`, the default: the best UB and the LB
+have both stalled).  With `stationary_window_scope = cumulative` (the
+default) a level counts the last iterations of the previous levels
+toward its `stationary_window` minimum, so a level that inherits a
+stable policy can stop after fewer than `stationary_window` iterations
+of its own (the gap ceiling and `min_iterations` still apply);
+`stationary_window_scope = level` requires `stationary_window`
+iterations of the level's own (see
+[SDDP_SOLVER.md §4.5](sddp.md#45-convergence-check)).
 
 ```mermaid
 flowchart TD
@@ -885,6 +1059,23 @@ Intermediate levels save cuts every iteration (`save_per_iteration =
 true`) to `<cut dir>/<level name>/` — or `<output>/<level name>/cuts/`
 under `write_level_outputs` — so `--recover` can resume inside a level.
 The last level uses the base `save_per_iteration` setting and path.
+
+### 7.7 Stop Requests and Resume
+
+`cascade_progress.json` (next to the level cut directories) marks each
+level `done` or `in_progress`.  A level is `done` when it converged or
+reached its `max_iterations` (or the global budget).  A level cut short
+by a stop request (SIGTERM / SIGINT / SIGHUP, the sentinel or API stop
+file) stays `in_progress` with the iterations done so far in `iters`;
+the cascade does not start the next level, and the log gives the real
+reason (`stopped — stop requested (SIGTERM) after 4 of 8 iteration(s)`).
+
+`--recover` / `--hot-start` resumes at the first level that is not
+`done`.  That level reloads its own per-iteration cuts, and the
+iterations it already did count against its cap: a level stopped after
+4 of `max_iterations = 8` runs 4 more, not 8 (log: `resuming after 4
+iteration(s) already in the checkpoint, 4 of max_iterations=8 left`).
+A plain (non-cascade) SDDP hot start still runs `max_iterations` more.
 
 ---
 

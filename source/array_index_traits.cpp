@@ -9,7 +9,9 @@
  * This module implements input data access using Arrow and Parquet
  */
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <expected>
@@ -17,10 +19,13 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -31,7 +36,12 @@
 #include <gtopt/array_index_traits.hpp>
 #include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
+#include <gtopt/compressed_text_file.hpp>
+#include <gtopt/csv_dialect_sniff.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/input_context.hpp>
+#include <gtopt/input_options.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/resource_limits.hpp>
@@ -39,13 +49,39 @@
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
 #include <parquet/arrow/reader.h>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
 
 namespace
 {
+
+/// Closes an Arrow input at scope exit.  Arrow releases the OS file
+/// handle only with the last reference, and a reader (or what it
+/// returns) may hold one past the read; Windows cannot delete or rename a
+/// file that still has an open handle.  Every read here therefore closes
+/// its input as soon as it is done (Close is idempotent).
+class ArrowInputCloser
+{
+public:
+  explicit ArrowInputCloser(std::shared_ptr<arrow::io::FileInterface> file)
+      : m_file_(std::move(file))
+  {
+  }
+  ArrowInputCloser(const ArrowInputCloser&) = delete;
+  ArrowInputCloser(ArrowInputCloser&&) = delete;
+  ArrowInputCloser& operator=(const ArrowInputCloser&) = delete;
+  ArrowInputCloser& operator=(ArrowInputCloser&&) = delete;
+  ~ArrowInputCloser()
+  {
+    if (m_file_) {
+      std::ignore = m_file_->Close();
+    }
+  }
+
+private:
+  std::shared_ptr<arrow::io::FileInterface> m_file_;
+};
 
 // Open a compressed file and return a decompressed InputStream.
 [[nodiscard]] auto open_compressed_stream(const std::string& filename,
@@ -68,6 +104,7 @@ namespace
 {
   ARROW_ASSIGN_OR_RAISE(const auto stream,
                         open_compressed_stream(filename, codec_type));
+  const ArrowInputCloser close_stream {stream};
 
   // Read compressed stream in chunks into a buffer builder
   arrow::BufferBuilder builder;
@@ -92,13 +129,52 @@ namespace
   return std::make_shared<arrow::io::BufferReader>(buffer);
 }
 
+/// The codec of a `.gz` / `.zst` input variant, nullopt for a plain file.
+[[nodiscard]] auto compression_of(const std::filesystem::path& path)
+    -> std::optional<arrow::Compression::type>
+{
+  const auto ext = path.extension();
+  if (ext == ".gz") {
+    return arrow::Compression::GZIP;
+  }
+  if (ext == ".zst") {
+    return arrow::Compression::ZSTD;
+  }
+  return std::nullopt;
+}
+
+/// The file try_read_table reads for @p fpath (first existing variant,
+/// @p format first), for error messages; the stem when none exists.
+[[nodiscard]] auto input_table_label(const std::filesystem::path& fpath,
+                                     std::string_view format) -> std::string
+{
+  const bool parquet_first = format == "parquet";
+  for (const auto* ext : {parquet_first ? ".parquet" : ".csv",
+                          parquet_first ? ".csv" : ".parquet"})
+  {
+    if (const auto variants = existing_text_file_variants(fpath, ext);
+        !variants.empty())
+    {
+      return variants.front().string();
+    }
+  }
+  return fpath.string();
+}
+
+[[nodiscard]] auto has_null_cells(const arrow::Table& table) -> bool
+{
+  return std::ranges::any_of(table.columns(),
+                             [](const auto& column)
+                             { return column->null_count() > 0; });
+}
+
 }  // namespace
 
 [[nodiscard]] auto csv_read_table(
     const std::filesystem::path& fpath,
     std::string_view record_role,
-    std::optional<std::uint64_t> max_decompressed_bytes)
-    -> std::expected<ArrowTable, std::string>
+    std::optional<std::uint64_t> max_decompressed_bytes,
+    const InputOptions& input_options) -> std::expected<ArrowTable, std::string>
 {
   const auto record =
       [record_role](const std::string& file, std::string_view variant)
@@ -112,9 +188,25 @@ namespace
   if (auto ok = sandbox_check(fpath, SandboxAccess::read); !ok) {
     return std::unexpected(ok.error());
   }
-  const auto filename = std::format("{}.csv", fpath.string());
-  const auto gz_filename = std::format("{}.csv.gz", fpath.string());
-  const auto zst_filename = std::format("{}.csv.zst", fpath.string());
+  // Precedence `.csv`, `.csv.gz`, `.csv.zst` (csv_file_suffixes); a
+  // stale twin is named in a warning instead of being silently ignored.
+  // The first existing variant is THE file: when it cannot be read, that
+  // is the error — a lower-precedence twin (likely stale) is never read
+  // in its place.
+  const auto variants = existing_csv_variants(fpath);
+  if (variants.empty()) {
+    return std::unexpected(
+        std::format("none of {0}.csv, {0}.csv.gz or "
+                    "{0}.csv.zst exists",
+                    fpath.string()));
+  }
+  if (variants.size() > 1) {
+    warn_shadowed_csv_variants(variants, variants.front());
+  }
+  const auto filename = variants.front().string();
+  const auto codec = compression_of(variants.front());
+  // `csv`, `csv.gz` or `csv.zst`: the run-manifest variant label.
+  const auto variant = filename.substr(fpath.string().size() + 1);
 
   auto read_options = arrow::csv::ReadOptions::Defaults();
   read_options.autogenerate_column_names = false;
@@ -132,33 +224,61 @@ namespace
 
   const auto& io_context = arrow::io::default_io_context();
 
-  // With a size limit the compressed CSV is expanded into a capped buffer
+  // With a size limit a compressed CSV is expanded into a capped buffer
   // (a .csv.gz / .csv.zst bomb fails instead of exhausting memory);
-  // without one it is streamed as before.
-  const auto open_csv_stream = [max_decompressed_bytes](
-                                   const std::string& name,
-                                   arrow::Compression::type codec)
-      -> arrow::Result<std::shared_ptr<arrow::io::InputStream>>
+  // without one it is streamed.
+  const auto open_stream =
+      [&] -> arrow::Result<std::shared_ptr<arrow::io::InputStream>>
   {
+    if (!codec) {
+      ARROW_ASSIGN_OR_RAISE(auto file, sandbox_open_readable(filename));
+      return std::shared_ptr<arrow::io::InputStream>(std::move(file));
+    }
     if (!max_decompressed_bytes) {
-      return open_compressed_stream(name, codec);
+      return open_compressed_stream(filename, *codec);
     }
     ARROW_ASSIGN_OR_RAISE(
-        auto buffer, decompress_to_buffer(name, codec, max_decompressed_bytes));
+        auto buffer,
+        decompress_to_buffer(filename, *codec, max_decompressed_bytes));
     return std::shared_ptr<arrow::io::InputStream>(std::move(buffer));
   };
 
-  // Helper: try to read a CSV table from an open InputStream.  The
-  // ``reject_non_numeric_columns`` guard fires AFTER a successful Read
-  // — Arrow's CSV type-inference silently falls back to ``String`` on
-  // any non-numeric token (e.g. ``"1, foo, 3"``), so we surface that
+  // The ``reject_non_numeric_columns`` guard fires AFTER a successful
+  // Read — Arrow's CSV type-inference silently falls back to ``String``
+  // on any non-numeric token (e.g. ``"1, foo, 3"``), so we surface that
   // as a hard failure instead of carrying a string column into the
   // numeric LP build.  Integer values (``"1, -5"``) are accepted: the
   // guard only rejects non-{integer, floating} columns.
-  const auto try_read_csv =
-      [&](std::shared_ptr<arrow::io::InputStream> stream,
-          std::string_view source_label) -> arrow::Result<ArrowTable>
+  //
+  // Before Arrow parses anything, the first bytes are sniffed for the
+  // separator and decimal mark (`input_options.csv_delimiter` /
+  // `csv_decimal`, default auto): a `;` file is read as the semicolon /
+  // decimal-comma dialect with one warning; an undecidable separator, a
+  // thousands separator or non-UTF-8 bytes are an error naming the file,
+  // line and fix (csv_dialect_sniff.hpp).
+  std::optional<std::string> sniff_error;
+  const auto read_csv = [&] -> arrow::Result<ArrowTable>
   {
+    constexpr int64_t sniff_bytes = int64_t {64} * 1024;
+    ARROW_ASSIGN_OR_RAISE(auto raw, open_stream());
+    const ArrowInputCloser close_raw {raw};
+    ARROW_ASSIGN_OR_RAISE(
+        auto stream,
+        arrow::io::BufferedInputStream::Create(
+            sniff_bytes, arrow::default_memory_pool(), std::move(raw)));
+    ARROW_ASSIGN_OR_RAISE(const auto head, stream->Peek(sniff_bytes));
+    const auto format =
+        sniff_csv_format(head,
+                         std::cmp_less(head.size(), sniff_bytes),
+                         filename,
+                         input_options.effective_csv_delimiter(),
+                         input_options.effective_csv_decimal());
+    if (!format) {
+      sniff_error = format.error();
+      return arrow::Status::Invalid(format.error());
+    }
+    parse_options.delimiter = format->delimiter;
+    convert_options.decimal_point = format->decimal_point;
     ARROW_ASSIGN_OR_RAISE(const auto reader,
                           arrow::csv::TableReader::Make(io_context,
                                                         std::move(stream),
@@ -166,91 +286,28 @@ namespace
                                                         parse_options,
                                                         convert_options));
     ARROW_ASSIGN_OR_RAISE(auto table, reader->Read());
-    reject_non_numeric_columns(*table, source_label);
+    reject_non_numeric_columns(*table, filename);
     return table;
   };
 
-  // Try plain .csv first
-  SPDLOG_DEBUG("csv_read_table: opening file '{}'", filename);
-  auto maybe_infile = sandbox_open_readable(filename);
-  if (maybe_infile.ok()) {
-    SPDLOG_DEBUG("csv_read_table: creating CSV reader for '{}'", filename);
-    auto maybe_table = try_read_csv(*maybe_infile, filename);
-    if (maybe_table.ok()) {
-      SPDLOG_DEBUG("csv_read_table: successfully read '{}' ({} rows, {} cols)",
-                   filename,
-                   (*maybe_table)->num_rows(),
-                   (*maybe_table)->num_columns());
-      record(filename, "csv");
-      return *maybe_table;
-    }
-    SPDLOG_DEBUG("csv_read_table: failed to read '{}': {}",
-                 filename,
-                 maybe_table.status().ToString());
-  } else {
-    SPDLOG_DEBUG("csv_read_table: failed to open '{}': {}",
-                 filename,
-                 maybe_infile.status().ToString());
-  }
-
-  // Try .csv.gz as first fallback
-  SPDLOG_DEBUG("csv_read_table: trying gzip file '{}'", gz_filename);
-  auto maybe_gz_stream = open_csv_stream(gz_filename, arrow::Compression::GZIP);
-  if (maybe_gz_stream.ok()) {
-    auto maybe_table = try_read_csv(*maybe_gz_stream, gz_filename);
-    if (maybe_table.ok()) {
-      SPDLOG_DEBUG("csv_read_table: successfully read '{}' ({} rows, {} cols)",
-                   gz_filename,
-                   (*maybe_table)->num_rows(),
-                   (*maybe_table)->num_columns());
-      record(gz_filename, "csv.gz");
-      return *maybe_table;
-    }
-    SPDLOG_DEBUG("csv_read_table: failed to read '{}': {}",
-                 gz_filename,
-                 maybe_table.status().ToString());
-    return std::unexpected(std::format("Can't read CSV table from {}: {}",
-                                       gz_filename,
-                                       maybe_table.status().message()));
-  }
-  SPDLOG_DEBUG("csv_read_table: failed to open '{}': {}",
-               gz_filename,
-               maybe_gz_stream.status().ToString());
-  if (maybe_gz_stream.status().IsCapacityError()) {
-    return std::unexpected(maybe_gz_stream.status().message());
-  }
-
-  // Try .csv.zst as second fallback (zstd is the default
-  // `output_compression` codec since 2026-05-19).
-  SPDLOG_DEBUG("csv_read_table: trying zstd file '{}'", zst_filename);
-  auto maybe_zst_stream =
-      open_csv_stream(zst_filename, arrow::Compression::ZSTD);
-  if (!maybe_zst_stream.ok()) {
-    SPDLOG_DEBUG("csv_read_table: failed to open '{}': {}",
-                 zst_filename,
-                 maybe_zst_stream.status().ToString());
-    if (maybe_zst_stream.status().IsCapacityError()) {
-      return std::unexpected(maybe_zst_stream.status().message());
-    }
-    return std::unexpected(std::format(
-        "Can't open file {}, {} or {}", filename, gz_filename, zst_filename));
-  }
-
-  auto maybe_table = try_read_csv(*maybe_zst_stream, zst_filename);
+  SPDLOG_DEBUG("csv_read_table: reading '{}'", filename);
+  auto maybe_table = read_csv();
   if (!maybe_table.ok()) {
-    SPDLOG_DEBUG("csv_read_table: failed to read '{}': {}",
-                 zst_filename,
-                 maybe_table.status().ToString());
+    if (sniff_error) {
+      return std::unexpected(*sniff_error);
+    }
+    if (maybe_table.status().IsCapacityError()) {
+      return std::unexpected(maybe_table.status().message());
+    }
     return std::unexpected(std::format("Can't read CSV table from {}: {}",
-                                       zst_filename,
+                                       filename,
                                        maybe_table.status().message()));
   }
-
   SPDLOG_DEBUG("csv_read_table: successfully read '{}' ({} rows, {} cols)",
-               zst_filename,
+               filename,
                (*maybe_table)->num_rows(),
                (*maybe_table)->num_columns());
-  record(zst_filename, "csv.zst");
+  record(filename, variant);
   return *maybe_table;
 }
 
@@ -272,152 +329,79 @@ namespace
   if (auto ok = sandbox_check(fpath, SandboxAccess::read); !ok) {
     return std::unexpected(ok.error());
   }
-  const auto filename = std::format("{}.parquet", fpath.string());
-  const auto gz_filename = std::format("{}.parquet.gz", fpath.string());
-  const auto zst_filename = std::format("{}.parquet.zst", fpath.string());
+  // Precedence `.parquet`, `.parquet.gz`, `.parquet.zst`.  The first
+  // existing variant is THE file: when it cannot be read, that is the
+  // error — a lower-precedence twin (likely stale) is never read in its
+  // place.
+  const auto variants = existing_text_file_variants(fpath, ".parquet");
+  if (variants.empty()) {
+    return std::unexpected(
+        std::format("none of {0}.parquet, {0}.parquet.gz "
+                    "or {0}.parquet.zst exists",
+                    fpath.string()));
+  }
+  if (variants.size() > 1) {
+    warn_shadowed_text_variants("Parquet", variants, variants.front());
+  }
+  const auto filename = variants.front().string();
+  const auto codec = compression_of(variants.front());
+  // `parquet`, `parquet.gz` or `parquet.zst`: the run-manifest label.
+  const auto variant = filename.substr(fpath.string().size() + 1);
 
   auto* pool = arrow::default_memory_pool();
 
-  // Helper: open a Parquet reader from a random-access file buffer.
-  const auto try_open_parquet =
-      [&](std::shared_ptr<arrow::io::RandomAccessFile> buf,
-          const std::string& path) -> std::expected<ArrowTable, std::string>
+  const auto open_input =
+      [&] -> arrow::Result<std::shared_ptr<arrow::io::RandomAccessFile>>
   {
-    std::unique_ptr<parquet::arrow::FileReader> reader;
-#if ARROW_VERSION_MAJOR >= 19
-    auto&& ofile = parquet::arrow::OpenFile(std::move(buf), pool);
-    if (!ofile.ok()) {
-      return std::unexpected(std::format(
-          "Arrow can't open file {}: {}", path, ofile.status().ToString()));
+    if (codec) {
+      return decompress_to_buffer(filename, *codec, max_decompressed_bytes);
     }
-    reader = std::move(ofile).ValueUnsafe();
-#else
-    auto st = parquet::arrow::OpenFile(std::move(buf), pool, &reader);
-    if (!st.ok()) {
-      return std::unexpected(std::format("Arrow can't open file {}", path));
-    }
-#endif
-    auto otable = reader->ReadTable();
-    if (!otable.ok()) {
-      return std::unexpected(std::format("Can't read Parquet table from {}: {}",
-                                         path,
-                                         otable.status().ToString()));
-    }
-    ArrowTable table = std::move(otable).ValueUnsafe();
-    SPDLOG_DEBUG(
-        "parquet_read_table: successfully read '{}' ({} rows, {} cols)",
-        path,
-        table->num_rows(),
-        table->num_columns());
-    reject_nan_in_float_columns(*table, path);
-    return table;
+    ARROW_ASSIGN_OR_RAISE(auto file, sandbox_open_readable(filename));
+    return std::shared_ptr<arrow::io::RandomAccessFile>(std::move(file));
   };
 
-  // Arrow's reason when the plain .parquet exists but cannot be read
-  // (corrupt footer, unknown codec, too deep a schema, ...): kept for
-  // the final error, which would otherwise only say "can't open".
-  std::string plain_error;
+  SPDLOG_DEBUG("parquet_read_table: reading '{}'", filename);
+  auto maybe_input = open_input();
+  if (!maybe_input.ok()) {
+    if (maybe_input.status().IsCapacityError()) {
+      return std::unexpected(maybe_input.status().message());
+    }
+    return std::unexpected(std::format("Arrow can't open file {}: {}",
+                                       filename,
+                                       maybe_input.status().ToString()));
+  }
 
-  // Try plain .parquet first
-  SPDLOG_DEBUG("parquet_read_table: opening file '{}'", filename);
-  {
-    auto&& ofile = sandbox_open_readable(filename);
-    if (ofile.ok()) {
-      const std::shared_ptr<arrow::io::RandomAccessFile> input =
-          std::move(ofile).ValueUnsafe();
-      std::unique_ptr<parquet::arrow::FileReader> reader;
-      SPDLOG_DEBUG("parquet_read_table: creating Parquet reader for '{}'",
-                   filename);
+  const ArrowInputCloser close_input {*maybe_input};
+  std::unique_ptr<parquet::arrow::FileReader> reader;
 #if ARROW_VERSION_MAJOR >= 19
-      auto&& oreader = parquet::arrow::OpenFile(input, pool);
-      if (oreader.ok()) {
-        reader = std::move(oreader).ValueUnsafe();
-      } else {
-        plain_error = oreader.status().ToString();
-      }
+  auto&& ofile = parquet::arrow::OpenFile(*maybe_input, pool);
+  if (!ofile.ok()) {
+    return std::unexpected(std::format("Arrow can't read Parquet file {}: {}",
+                                       filename,
+                                       ofile.status().ToString()));
+  }
+  reader = std::move(ofile).ValueUnsafe();
 #else
-      auto st = parquet::arrow::OpenFile(input, pool, &reader);
-      if (!st.ok()) {
-        reader.reset();
-      }
+  if (auto st = parquet::arrow::OpenFile(*maybe_input, pool, &reader); !st.ok())
+  {
+    return std::unexpected(std::format(
+        "Arrow can't read Parquet file {}: {}", filename, st.ToString()));
+  }
 #endif
-      if (reader) {
-        SPDLOG_DEBUG("parquet_read_table: reading table from '{}'", filename);
-        auto otable = reader->ReadTable();
-        if (otable.ok()) {
-          ArrowTable table = std::move(otable).ValueUnsafe();
-          SPDLOG_DEBUG(
-              "parquet_read_table: successfully read '{}' ({} rows, {} cols)",
-              filename,
-              table->num_rows(),
-              table->num_columns());
-          reject_nan_in_float_columns(*table, filename);
-          record(filename, "parquet");
-          return table;
-        }
-        SPDLOG_DEBUG("parquet_read_table: failed to read table from '{}': {}",
-                     filename,
-                     otable.status().ToString());
-        plain_error = otable.status().ToString();
-      }
-    } else {
-      SPDLOG_DEBUG("parquet_read_table: failed to open '{}'", filename);
-    }
+  auto otable = reader->ReadTable();
+  if (!otable.ok()) {
+    return std::unexpected(std::format("Can't read Parquet table from {}: {}",
+                                       filename,
+                                       otable.status().ToString()));
   }
-
-  // Try .parquet.gz as first fallback
-  SPDLOG_DEBUG("parquet_read_table: trying gzip file '{}'", gz_filename);
-  {
-    auto maybe_buffer = decompress_to_buffer(
-        gz_filename, arrow::Compression::GZIP, max_decompressed_bytes);
-    if (maybe_buffer.ok()) {
-      auto table = try_open_parquet(*maybe_buffer, gz_filename);
-      if (table) {
-        record(gz_filename, "parquet.gz");
-      }
-      return table;
-    }
-    SPDLOG_DEBUG("parquet_read_table: failed to open '{}': {}",
-                 gz_filename,
-                 maybe_buffer.status().ToString());
-    if (maybe_buffer.status().IsCapacityError()) {
-      return std::unexpected(maybe_buffer.status().message());
-    }
-  }
-
-  // Try .parquet.zst as second fallback
-  SPDLOG_DEBUG("parquet_read_table: trying zstd file '{}'", zst_filename);
-  {
-    auto maybe_buffer = decompress_to_buffer(
-        zst_filename, arrow::Compression::ZSTD, max_decompressed_bytes);
-    if (maybe_buffer.ok()) {
-      auto table = try_open_parquet(*maybe_buffer, zst_filename);
-      if (table) {
-        record(zst_filename, "parquet.zst");
-      }
-      return table;
-    }
-    SPDLOG_DEBUG("parquet_read_table: failed to open '{}': {}",
-                 zst_filename,
-                 maybe_buffer.status().ToString());
-    if (maybe_buffer.status().IsCapacityError()) {
-      return std::unexpected(maybe_buffer.status().message());
-    }
-  }
-
-  if (!plain_error.empty()) {
-    return std::unexpected(
-        std::format("Arrow can't read Parquet file {}: {} (no readable {} "
-                    "or {} either)",
-                    filename,
-                    plain_error,
-                    gz_filename,
-                    zst_filename));
-  }
-  return std::unexpected(std::format("Arrow can't open file {}, {} or {}",
-                                     filename,
-                                     gz_filename,
-                                     zst_filename));
+  ArrowTable table = std::move(otable).ValueUnsafe();
+  SPDLOG_DEBUG("parquet_read_table: successfully read '{}' ({} rows, {} cols)",
+               filename,
+               table->num_rows(),
+               table->num_columns());
+  reject_nan_in_float_columns(*table, filename);
+  record(filename, variant);
+  return table;
 }
 
 std::optional<std::string> unsafe_table_ref(std::string_view cname,
@@ -466,40 +450,51 @@ std::optional<std::string> unsafe_table_ref(std::string_view cname,
 [[nodiscard]] auto try_read_table(
     const std::filesystem::path& fpath,
     std::string_view format,
-    std::optional<std::uint64_t> max_decompressed_bytes)
-    -> std::expected<ArrowTable, std::string>
+    std::optional<std::uint64_t> max_decompressed_bytes,
+    const InputOptions& input_options) -> std::expected<ArrowTable, std::string>
 {
-  if (format == "parquet") {
-    SPDLOG_DEBUG("try_read_table: trying parquet format first for '{}'",
-                 fpath.string());
-    auto table = parquet_read_table(
+  const bool parquet_first = format == "parquet";
+  const bool has_parquet =
+      !existing_text_file_variants(fpath, ".parquet").empty();
+  const bool has_csv = !existing_csv_variants(fpath).empty();
+  const auto read_parquet = [&]
+  {
+    return parquet_read_table(
         fpath, manifest_role::input_table, max_decompressed_bytes);
-    if (table) {
-      return table;
-    }
-    SPDLOG_WARN(
-        "try_read_table: parquet failed for '{}', "
-        "falling back to CSV: {}",
-        fpath.string(),
-        table.error());
-    return csv_read_table(
-        fpath, manifest_role::input_table, max_decompressed_bytes);
-  }
+  };
+  const auto read_csv = [&]
+  {
+    return csv_read_table(fpath,
+                          manifest_role::input_table,
+                          max_decompressed_bytes,
+                          input_options);
+  };
 
-  SPDLOG_DEBUG("try_read_table: trying CSV format first for '{}'",
-               fpath.string());
-  auto table =
-      csv_read_table(fpath, manifest_role::input_table, max_decompressed_bytes);
-  if (table) {
-    return table;
+  // The format of `input_format` is read when the table exists in it; the
+  // other format is only a fallback for a table that has no file in the
+  // preferred one.  A file that exists but cannot be read is the error:
+  // the other format's twin (likely stale) is never read in its place.
+  if (has_parquet && has_csv) {
+    SPDLOG_WARN(
+        "input table '{}' exists as both Parquet and CSV: reading the {} "
+        "file (input_format), ignoring the other; remove the stale one",
+        fpath.string(),
+        parquet_first ? "Parquet" : "CSV");
   }
-  SPDLOG_WARN(
-      "try_read_table: CSV failed for '{}', "
-      "falling back to parquet: {}",
-      fpath.string(),
-      table.error());
-  return parquet_read_table(
-      fpath, manifest_role::input_table, max_decompressed_bytes);
+  if (parquet_first ? has_parquet : has_csv) {
+    return parquet_first ? read_parquet() : read_csv();
+  }
+  if (parquet_first ? has_csv : has_parquet) {
+    SPDLOG_DEBUG("try_read_table: no {} file for '{}', reading the {} one",
+                 parquet_first ? "Parquet" : "CSV",
+                 fpath.string(),
+                 parquet_first ? "CSV" : "Parquet");
+    return parquet_first ? read_csv() : read_parquet();
+  }
+  return std::unexpected(std::format(
+      "no input file: none of {0}.parquet, {0}.parquet.gz, {0}.parquet.zst, "
+      "{0}.csv, {0}.csv.gz or {0}.csv.zst exists",
+      fpath.string()));
 }
 
 namespace
@@ -722,7 +717,8 @@ template<typename CType>
   const auto result = try_read_table(
       fpath,
       sc.options().input_format(),
-      sc.options().resource_limits().effective_max_input_file_size());
+      sc.options().resource_limits().effective_max_input_file_size(),
+      sc.options().input_options());
   if (!result) {
     const auto msg =
         std::format("Can't read table for class '{}' field '{}': {}",
@@ -738,6 +734,22 @@ template<typename CType>
                fname,
                (*result)->num_rows(),
                (*result)->num_columns());
+
+  // A null cell (empty CSV field, `NA` / `NaN`, Parquet null) has no
+  // value; the schedule readers would see 0 or whatever the null slot
+  // holds.  Strict by default (`input_options.null_cells`).
+  if (sc.options().input_options().effective_null_cells()
+          == NullCellPolicy::error
+      && has_null_cells(**result))
+  {
+    try {
+      reject_null_cells(**result,
+                        input_table_label(fpath, sc.options().input_format()));
+    } catch (const std::runtime_error& e) {
+      SPDLOG_CRITICAL(e.what());
+      throw;
+    }
+  }
 
   // Every integer column of any width (pandas and Arrow CSV default to
   // int64) becomes int32 here, once, range-checked: the readers below
@@ -827,6 +839,171 @@ namespace
 }
 
 }  // namespace
+
+void check_long_table_holes(const arrow::Table& table,
+                            MissingRowsPolicy policy,
+                            std::string_view cname,
+                            std::string_view fname)
+{
+  if (policy == MissingRowsPolicy::zero || table.num_rows() == 0) {
+    return;
+  }
+  // Index columns: every column but `uid` / `value` (int32 once read).
+  std::vector<std::shared_ptr<arrow::Int32Array>> idx;
+  for (int c = 0; c < table.num_columns(); ++c) {
+    const auto& col_name = table.schema()->field(c)->name();
+    if (col_name == "uid" || col_name == "value") {
+      continue;
+    }
+    if (table.column(c)->num_chunks() != 1 || idx.size() == 3) {
+      return;  // not a single-chunk (scenario, stage, block) table
+    }
+    auto arr = as_int32_array(table.column(c)->chunk(0));
+    if (!arr) {
+      return;
+    }
+    idx.push_back(std::move(arr));
+  }
+  const auto uid_col = table.GetColumnByName("uid");
+  if (idx.empty() || !uid_col || uid_col->num_chunks() != 1) {
+    return;
+  }
+  const auto uids = as_int32_array(uid_col->chunk(0));
+  if (!uids) {
+    return;
+  }
+
+  std::set<std::array<std::int32_t, 3>> keys;
+  std::map<std::int32_t, std::size_t> rows_per_uid;
+  for (int64_t r = 0; r < table.num_rows(); ++r) {
+    std::array<std::int32_t, 3> key {};
+    for (std::size_t j = 0; j < idx.size(); ++j) {
+      key.at(j) = idx[j]->Value(r);
+    }
+    keys.insert(key);
+    ++rows_per_uid[uids->Value(r)];
+  }
+
+  std::size_t holed = 0;
+  std::int32_t example_uid = 0;
+  std::size_t example_rows = 0;
+  for (const auto& [uid, rows] : rows_per_uid) {
+    if (rows >= keys.size()) {
+      continue;
+    }
+    if (holed++ == 0) {
+      example_uid = uid;
+      example_rows = rows;
+    }
+  }
+  if (holed == 0) {
+    return;
+  }
+  const auto msg = std::format(
+      "Input table '{}/{}': {} of {} element(s) have fewer rows than the "
+      "file's {} index keys (e.g. uid {}: {} of {}).  Their absent cells "
+      "read as 0 (the long format drops exact zeros).  Write the missing "
+      "rows; input_options.missing_rows = \"zero\" accepts the holes "
+      "silently, \"error\" rejects them",
+      cname,
+      fname,
+      holed,
+      rows_per_uid.size(),
+      keys.size(),
+      example_uid,
+      example_rows,
+      keys.size());
+  if (policy == MissingRowsPolicy::error) {
+    SPDLOG_CRITICAL(msg);
+    throw std::runtime_error(msg);
+  }
+  SPDLOG_WARN(msg);
+}
+
+namespace
+{
+/// `ArrayIndexBase::long_table_loads()` (test hook).
+[[nodiscard]] auto long_table_load_counter() noexcept
+    -> std::atomic<std::uint64_t>&
+{
+  static std::atomic<std::uint64_t> counter {0};
+  return counter;
+}
+}  // namespace
+
+void ArrayIndexBase::throw_missing_long_uid(std::string_view name,
+                                            Uid uid,
+                                            std::string_view fname)
+{
+  const auto msg = std::format(
+      "Can't find element '{}:{}' in long input table '{}'", name, uid, fname);
+  SPDLOG_CRITICAL(msg);
+  throw std::runtime_error(msg);
+}
+
+auto ArrayIndexBase::long_index_build(const SystemContext& sc) -> LongIndexBuild
+{
+  return sc.options().input_options().effective_long_index_build();
+}
+
+auto ArrayIndexBase::long_table_loads() noexcept -> std::uint64_t
+{
+  return long_table_load_counter().load(std::memory_order_relaxed);
+}
+
+auto ArrayIndexBase::load_long_table(const SystemContext& sc,
+                                     std::string_view cname,
+                                     std::string_view fname,
+                                     std::string_view name) -> ArrowTable
+{
+  long_table_load_counter().fetch_add(1, std::memory_order_relaxed);
+  auto loaded = read_arrow_table(sc, cname, fname);
+
+  if (!is_long_layout(loaded)) [[unlikely]] {
+    const auto msg = std::format(
+        "Input table '{}/{}' is not in long layout (it has no `uid` + "
+        "`value` columns).  Wide-format input is no longer supported — "
+        "convert the file to long layout (rows of scenario, stage, block, "
+        "uid, value) before running, e.g. with the gtopt Python tooling.",
+        cname,
+        fname);
+    SPDLOG_CRITICAL(msg);
+    throw std::runtime_error(msg);
+  }
+
+  // Collapse to a single chunk so the per-uid row indices built by the
+  // caller address `value_col->chunk(0)` directly.
+  if (auto combined = loaded->CombineChunks(); combined.ok()) {
+    loaded = *combined;
+  }
+  if (!loaded) [[unlikely]] {
+    const auto msg =
+        std::format("Can't read long table for '{}:{}'", fname, name);
+    SPDLOG_CRITICAL(msg);
+    throw std::runtime_error(msg);
+  }
+  check_long_table_holes(*loaded,
+                         sc.options().input_options().effective_missing_rows(),
+                         cname,
+                         fname);
+  return loaded;
+}
+
+auto ArrayIndexBase::long_value_column(const ArrowTable& table,
+                                       ValueKind kind,
+                                       std::string_view cname,
+                                       std::string_view fname)
+    -> ArrowChunkedArray
+{
+  const auto value_col = table->GetColumnByName("value");
+  if (!value_col) [[unlikely]] {
+    const auto msg = std::format(
+        "Long input table for '{}/{}' has no 'value' column", cname, fname);
+    SPDLOG_CRITICAL(msg);
+    throw std::runtime_error(msg);
+  }
+  return coerce_value_column(value_col, kind, cname, fname);
+}
 
 auto ArrayIndexBase::coerce_value_column(const ArrowChunkedArray& col,
                                          ValueKind kind,

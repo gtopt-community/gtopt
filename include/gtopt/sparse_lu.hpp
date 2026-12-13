@@ -48,6 +48,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -307,6 +308,59 @@ struct Options
   /// comparison per row (the row maxima are already there); with
   /// `absolute` it adds the |·| scan of A and U.
   double growth_limit {1e8};
+  /// Iterative refinement of `Numeric::solve(values, rhs)` /
+  /// `solve_transpose(values, rhs)` (every backend; the facade does it on
+  /// the factors in place): at most `refine_max_iter` corrections
+  /// x += A^-1 (b − A x), each judged by the componentwise backward error
+  /// berr = max_i |r_i| / (|A||x| + |b|)_i (Oettli–Prager; Arioli,
+  /// Demmel and Duff 1989).  Stops when berr <= `refine_tol`, when a
+  /// correction does not halve berr, or after `refine_max_iter`; a
+  /// correction that does not lower berr is undone, so the returned x
+  /// never has a larger berr than the plain solve.  0 (default): off, the
+  /// two-argument solves are the plain ones bit for bit.  Must be >= 0.
+  std::int32_t refine_max_iter {0};
+  /// The berr target of the refinement (finite, >= 0); default eps.
+  double refine_tol {std::numeric_limits<double>::epsilon()};
+  /// Builtin, static-pivot perturbation (Li & Demmel, SuperLU_DIST): a
+  /// finite pivot failing the `relative` test, |d_k| <= tol·s_k, is
+  /// replaced by sign(d_k)·sqrt(eps)·s_k (s_k = max(max_j |a_kj|,
+  /// max_{j>k} |u_kj|), the scale of the test; the sign of d_k, -0
+  /// included, by std::copysign), at most
+  /// `perturbation_limit` times per factor; beyond it, and for a NaN /
+  /// Inf pivot or an all-zero row (s_k = 0), the factor fails as without
+  /// it.  The factors are then those of A + E, E diagonal with
+  /// |e_kk| <= sqrt(eps)·s_k: the solves need a correction, so the option
+  /// requires `refine_max_iter` >= 1 or `caller_refines` (`analyze`
+  /// returns `invalid` otherwise), `pivot_mode` relative and
+  /// `pivot_tolerance` < sqrt(eps).  Count: `NumericStats::
+  /// last_perturbations`.  false (default): off, the factor of before.
+  /// Ignored by the pivoting backends.
+  bool pivot_perturbation {false};
+  /// The most perturbed pivots per factor (>= 1 with the perturbation):
+  /// a few isolated tiny pivots are perturbed, a structurally rank-
+  /// deficient matrix (an island, a collapse point) still fails.
+  std::int32_t perturbation_limit {32};
+  /// The caller corrects every solve itself (its own refinement, or a
+  /// Krylov method preconditioned by these factors, e.g. FGMRES): allows
+  /// `pivot_perturbation` with `refine_max_iter` 0.
+  bool caller_refines {false};
+  /// Builtin, optional 2x2 block pivots on caller-declared pairs: each
+  /// entry k declares rows / columns (k, k+1) of the static order a pair
+  /// (gtopt-stability: a bus's Vr / Vi, a machine's delta / omega).  When
+  /// the scalar pivot d_k fails the `relative` test, the 2x2 block B of
+  /// rows k, k+1 (eliminated by the rows before k only) is the pivot if
+  /// |det B| > pivot_tolerance · s_k · s_{k+1} (the row scales of the
+  /// test; invariant under row scaling); it is factored with partial
+  /// pivoting inside the block (Bunch–Kaufman style, the complex Y_kk
+  /// pivot of a bus).  If the block fails too, the scalar remedies
+  /// follow (perturbation, else the factor fails at k).  `analyze` adds
+  /// the union of each pair's patterns to the symbolic structure, so the
+  /// fill may grow a little; a pair whose block is never used costs only
+  /// that.  Requirements (`invalid` otherwise): strictly increasing, k in
+  /// [0, n − 2], pairs disjoint (next k >= k + 2), `pivot_mode` relative.
+  /// Empty (default): off, the factor and the solves of before.  Ignored
+  /// by the pivoting backends.
+  std::vector<Index> block_pivot_starts {};
 
   [[nodiscard]] bool operator==(const Options&) const = default;
 };
@@ -408,9 +462,39 @@ struct NumericStats
 {
   std::int32_t factors {0};  ///< factor (with pivoting) calls
   std::int32_t refactors {0};  ///< refactor (same pivots) calls
-  std::int32_t solves {0};
+  std::int32_t solves {0};  ///< triangular solves (refinement included)
   double factor_seconds {0.0};  ///< factor + refactor (`profile` only)
   double solve_seconds {0.0};  ///< (`profile` only)
+  /// Refinement (`Options::refine_max_iter` > 0): solves that refined,
+  /// corrections over all of them, and of the last refined solve the
+  /// corrections tried, berr of the plain solve and berr returned
+  /// (-1: no refined solve yet).
+  std::int32_t refined_solves {0};
+  std::int32_t refine_steps {0};
+  std::int32_t last_refine_steps {0};
+  double last_berr_initial {-1.0};
+  double last_berr {-1.0};
+  /// `Options::pivot_perturbation` (builtin): pivots perturbed by the
+  /// last factor / refactor, and over all of them.
+  std::int32_t last_perturbations {0};
+  std::int32_t perturbations {0};
+  /// `Options::block_pivot_starts` (builtin): 2x2 block pivots used by
+  /// the last factor / refactor, and over all of them.
+  std::int32_t last_block_pivots {0};
+  std::int32_t block_pivots {0};
+  /// Element growth of the builtin factors, computed from the row maxima
+  /// the pivot tests already take (no extra pass, no memory): whenever
+  /// `pivot_mode` is relative or `growth_limit` > 0 (the defaults), else
+  /// -1.  `last_growth` = max|U| / max|A| (U with its diagonal; a 2x2
+  /// block counts its four entries), also for a factor that fails its
+  /// growth test, -1 for one that fails a pivot first; `max_growth` the
+  /// largest over all factors; `last_row_growth` = max_k max(|d_k|,
+  /// max_j |u_kj|) / max_j |a_kj| (row-scale invariant, as the pivot
+  /// test) at row `last_row_growth_row`.  A diagonal matrix gives 1.
+  double last_growth {-1.0};
+  double max_growth {-1.0};
+  double last_row_growth {-1.0};
+  Index last_row_growth_row {-1};
 };
 
 /// Per-thread numeric factors of one `Symbolic`.
@@ -431,6 +515,29 @@ public:
   [[nodiscard]] Expected<> refactor(std::span<const double> values);
   /// Solve A x = rhs in place.
   [[nodiscard]] Expected<> solve(std::span<double> rhs);
+  /// Solve A^T x = rhs in place, on the factors of the last `factor` /
+  /// `refactor`: the transposed triangular sweeps (U^T, then L^T) with
+  /// the row / column permutations applied in reverse.  O(nnz(L + U)),
+  /// no factor, no allocation (the builtin backend and KLU; SuperLU uses
+  /// the workspace of `solve`).  For condition estimators (Hager–Higham
+  /// needs A^-T), adjoints and sensitivities.  Backends: builtin, KLU
+  /// (klu_tsolve), SuperLU (its own transposed supernodal sweep); Eigen
+  /// returns `unavailable`.  Counted in `NumericStats::solves`; same
+  /// threading contract as `solve` (the Numeric's own thread).
+  [[nodiscard]] Expected<> solve_transpose(std::span<double> rhs);
+  /// Solve A x = rhs in place with the iterative refinement of
+  /// `Options::refine_max_iter` against A = `values` (the pattern's CSC
+  /// order; normally the values of the last factor, or a newer matrix of
+  /// the same pattern, whose solution the stale factors then approach).
+  /// Off (`refine_max_iter` 0): `solve(rhs)` bit for bit, `values` only
+  /// checked for its size.  On: allocates its workspace (4 vectors of n)
+  /// on the first call only; berr and the steps go to `stats()`.
+  [[nodiscard]] Expected<> solve(std::span<const double> values,
+                                 std::span<double> rhs);
+  /// A^T x = rhs with the same refinement (residual b − A^T x, berr with
+  /// |A^T||x| + |b|); off: `solve_transpose(rhs)` bit for bit.
+  [[nodiscard]] Expected<> solve_transpose(std::span<const double> values,
+                                           std::span<double> rhs);
 
   [[nodiscard]] bool factored() const noexcept
   {
@@ -447,12 +554,44 @@ public:
   }
 
 private:
+  /// One triangular solve (A or A^T) through the backend table: counted
+  /// and timed, no argument checks (the callers made them).
+  [[nodiscard]] Status raw_solve(std::span<double> rhs, bool transpose);
+  /// The builtin backend's per-factor counters into `m_stats_`.
+  void note_builtin_factor() noexcept;
+  [[nodiscard]] Expected<> refined_solve(std::span<const double> values,
+                                         std::span<double> rhs,
+                                         bool transpose);
+
   /// declared before m_handle_: the numeric object is freed first
   SymbolicPtr m_symbolic_;
   std::unique_ptr<void, Symbolic::NumericDeleter> m_handle_;
   bool m_factored_ {false};
   NumericStats m_stats_ {};
+  /// refinement workspace (b, r, |A||x| + |b|, the previous x): sized
+  /// on the first refined solve
+  std::vector<double> m_ref_b_ {}, m_ref_r_ {}, m_ref_den_ {}, m_ref_x_ {};
 };
+
+/// y = A x, or y = A^T x with `transpose`, A = `values` in the CSC order
+/// of `p`.  Sizes: values nnz, x and y n (unchecked: the caller's).
+void multiply(const Pattern& p,
+              std::span<const double> values,
+              std::span<const double> x,
+              std::span<double> y,
+              bool transpose = false) noexcept;
+
+/// The componentwise backward error of x as a solution of A x = b (A^T x
+/// = b with `transpose`): max_i |b − A x|_i / (|A||x| + |b|)_i (Oettli–
+/// Prager), 0/0 read as 0, a nonzero residual over a zero denominator or
+/// any NaN / Inf as +Inf.  Allocates two vectors of n; nullopt on a size
+/// mismatch.
+[[nodiscard]] std::optional<double> backward_error(
+    const Pattern& p,
+    std::span<const double> values,
+    std::span<const double> x,
+    std::span<const double> b,
+    bool transpose = false);
 
 struct BackendInfo
 {

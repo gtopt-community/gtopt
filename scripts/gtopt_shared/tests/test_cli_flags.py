@@ -357,7 +357,9 @@ def test_lift_line_caps_plp_explicit() -> None:
     parser = _parser()
     add_lift_line_caps_argument(parser, dialect="plp")
     args = parser.parse_args(["--lift-line-caps", "L1:3.0,L2"])
-    assert args.lift_line_caps == "L1:3.0,L2"
+    assert args.lift_line_caps == {"L1": 3.0, "L2": 2.0}
+    args = parser.parse_args(["--lift-line-caps", "L1=3", "--lift-line-caps", "L3"])
+    assert args.lift_line_caps == {"L1": 3.0, "L3": 2.0}
 
 
 def test_lift_line_caps_plexos_default_is_plexos_lifted_set() -> None:

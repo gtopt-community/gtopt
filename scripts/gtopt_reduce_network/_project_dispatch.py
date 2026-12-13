@@ -10,9 +10,17 @@ projection is a no-op on the *value* — only the bus column changes. For
 load (Demand) and line flows the value is split across the original
 sub-elements.
 
-Schema and file layout follow ``scripts/gtopt_check_output/_reader.py``:
-Hive-partitioned parquet ``{kind}/{name}.parquet/scene=*/phase=*/part.parquet``
-or per-(scene,phase) CSV shards.
+Only Parquet output is projected (CSV shards are not read).  Every Parquet
+LEAF FILE under ``{kind}/`` is rewritten on its own and mirrored at the same
+relative path, so the projected tree keeps the run's layout:
+
+* ``output_partition = per_scene`` (default):
+  ``{kind}/{name}.parquet/scene=<S>/part.parquet`` (``phase`` column kept);
+* ``per_phase``: ``{kind}/{name}.parquet/scene=<S>/phase=<P>/part.parquet``;
+* a legacy single ``{kind}/{name}.parquet`` file.
+
+The ``{name}.parquet`` hive DIRECTORIES are never read as a whole (that
+would project each dataset twice and collide with its own leaves).
 """
 
 from __future__ import annotations
@@ -116,9 +124,10 @@ def project_results(
 
 
 def _list_parquets(root: Path) -> list[Path]:
+    """Parquet leaf FILES under @p root (hive ``*.parquet`` dirs excluded)."""
     if not root.exists():
         return []
-    return sorted(root.rglob("*.parquet"))
+    return sorted(p for p in root.rglob("*.parquet") if p.is_file())
 
 
 def _rewrite_bus_column(

@@ -3,7 +3,7 @@
  * @file      test_platform_windows_port.cpp
  * @brief     Platform-layer pieces added for the Windows port: posix_io,
  *            spawn, process liveness, executable path, signal numbers,
- *            thread names on both platforms
+ *            thread names and the atomic writer on both platforms
  * @date      2026-12-05
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
@@ -25,11 +25,13 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/platform/platform.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/platform/signals.hpp>
 #include <gtopt/platform/spawn.hpp>
+#include <gtopt/signal_manager.hpp>
 
 #include "tmp_dir_helpers.hpp"
 
@@ -239,6 +241,79 @@ TEST_CASE("platform signal numbers")  // NOLINT
     CHECK(sig != SIGTERM);
     CHECK(platform::is_native_signal(sig) != platform::is_windows);
   }
+  CHECK(signal_name(SIGUSR1) == "SIGUSR1");
+  CHECK(signal_name(SIGTERM) == "SIGTERM");
+}
+
+TEST_CASE("atomic_file writes and replaces on every platform")  // NOLINT
+{
+  const auto dir = gtopt::test::unique_test_dir("pwp_atomic");
+  const auto target = dir / "sub" / "out.json";
+
+  REQUIRE(write_file_atomic(target, R"({"a": 1})").has_value());
+  CHECK(pwp_read(target) == R"({"a": 1})");
+
+  SUBCASE("overwrite an existing file, no temporaries left")
+  {
+    REQUIRE(write_file_atomic(target, "second").has_value());
+    CHECK(pwp_read(target) == "second");
+    std::size_t tmp = 0;
+    for (const auto& e : std::filesystem::directory_iterator(dir / "sub")) {
+      tmp += e.path().extension() == ".tmp" ? 1U : 0U;
+    }
+    CHECK(tmp == 0);
+  }
+
+  SUBCASE("named temporary (with_atomic_file) writes by name")
+  {
+    const auto r = with_atomic_file(
+        target,
+        [](const AtomicTempFile& t) -> std::expected<void, std::string>
+        {
+          std::ofstream out {t.path, std::ios::binary | std::ios::trunc};
+          out << "by-name";
+          return {};
+        });
+    REQUIRE(r.has_value());
+    CHECK(pwp_read(target) == "by-name");
+  }
+
+  SUBCASE("a failing producer keeps the old file")
+  {
+    const auto r =
+        with_atomic_fd(target,
+                       [](int /*fd*/) -> std::expected<void, std::string>
+                       { return std::unexpected(std::string {"no"}); });
+    CHECK_FALSE(r.has_value());
+    CHECK(pwp_read(target) == R"({"a": 1})");
+  }
+
+  SUBCASE("a missing parent without create_parents is an error")
+  {
+    const auto r = write_file_atomic(dir / "missing" / "x.json",
+                                     "x",
+                                     AtomicFileOptions {
+                                         .create_parents = false,
+                                     });
+    CHECK_FALSE(r.has_value());
+  }
+
+  SUBCASE("stale temporaries of a dead process are removed, ours kept")
+  {
+    const auto sub = dir / "sub";
+    const auto ours =
+        sub / std::format(".out.json.{}.AAAAAA.tmp", platform::current_pid());
+    const auto dead = sub / ".out.json.2147483600.BBBBBB.tmp";
+    {
+      std::ofstream a {ours};
+      std::ofstream b {dead};
+    }
+    const auto removed = remove_stale_temps(sub, "out.json");
+    REQUIRE(removed.has_value());
+    CHECK(removed.value_or(0) == 1);
+    CHECK(std::filesystem::exists(ours));
+    CHECK_FALSE(std::filesystem::exists(dead));
+  }
 }
 
 TEST_CASE("platform::set_current_thread_name is visible to the OS")  // NOLINT
@@ -310,6 +385,51 @@ TEST_CASE("platform::spawn_and_wait runs a program (Windows)")  // NOLINT
     CHECK_FALSE(out.started);
     CHECK(out.error.contains("CreateProcessW"));
   }
+}
+
+TEST_CASE("SignalManager: named events deliver the virtual signals")  // NOLINT
+{
+  auto& pc = ProcessControl::instance();
+  pc.reset_for_testing();
+  SignalManager::start(SignalManager::Config {
+      .mode = SignalHandling::graceful,
+      .crash_reporters = false,
+      .exit_fn = +[](int) {},
+      .poll = std::chrono::milliseconds {20},
+  });
+  REQUIRE(SignalManager::active());
+
+  const auto set_event = [](std::string_view what)
+  {
+    const auto name =
+        std::format("Local\\gtopt-{}-{}", what, platform::current_pid());
+    const std::wstring wide(name.begin(), name.end());
+    HANDLE h = ::OpenEventW(EVENT_MODIFY_STATE, FALSE, wide.c_str());
+    REQUIRE(h != nullptr);
+    CHECK(::SetEvent(h) != 0);
+    ::CloseHandle(h);
+  };
+  const auto wait_for = [](auto&& pred)
+  {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds {10};
+    while (!pred() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds {10});
+    }
+    return pred();
+  };
+
+  const auto gen = pc.checkpoint_generation();
+  set_event("checkpoint");
+  CHECK(wait_for([&] { return pc.checkpoint_generation() > gen; }));
+
+  set_event("stop");
+  CHECK(wait_for([&] { return pc.stop_level() == StopLevel::graceful; }));
+  CHECK(pc.stop_source() == "SIGTERM");
+
+  SignalManager::shutdown();
+  CHECK_FALSE(SignalManager::active());
+  pc.reset_for_testing();
 }
 
 #endif  // GTOPT_PLATFORM_WINDOWS

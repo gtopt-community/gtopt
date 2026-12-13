@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import io
 import os
-import re
 import zipfile
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
+from gtopt_shared import output_reader
 from gtopt_shared.solution_csv import parse_solution_csv, resolve_objective
 
 
@@ -297,34 +297,19 @@ def summarize_output_dict(
 # ---------------------------------------------------------------------------
 
 
-# gtopt writes one CSV shard per (scene, phase): ``<stem>_s<N>_p<M>.csv``,
-# and Parquet as a hive dataset ``<stem>.parquet/scene=N/phase=M/part.parquet``.
-_SHARD_SUFFIX_RE = re.compile(r"_s\d+_p\d+$")
-_CSV_EXTS = (".csv.gz", ".csv.zst", ".csv")
-# Hive partition columns pandas materialises; they duplicate scenario/stage.
+# Stream keys of every output layout come from
+# :func:`gtopt_shared.output_reader.stream_key` (``per_phase`` / ``per_scene``
+# hive Parquet, CSV shards ``_s<N>[_p<M>]``, single files).
+# Partition columns: pandas materialises them from a hive leaf's directories
+# (per_phase) or reads ``phase`` from the file (per_scene); they duplicate
+# scenario/stage, so they are dropped and both layouts yield the same frame.
 _PARTITION_COLS = ("scene", "phase")
 
 
 def _output_key(parts: list[str]) -> str | None:
-    """Map a relative output path (split on ``/``) to ``<Class>/<stem>``.
-
-    Handles the three layouts gtopt has produced: legacy single file
-    (``<Class>/<stem>.csv``), CSV shards (``<Class>/<stem>_s0_p0.csv``)
-    and hive Parquet (``<Class>/<stem>.parquet/scene=0/phase=0/part.parquet``).
-    Returns ``None`` for files that are not output tables.
-    """
-    for i, part in enumerate(parts[:-1]):
-        if part.endswith(".parquet"):
-            stem = part[: -len(".parquet")]
-            parent = parts[i - 1] if i > 0 else ""
-            return f"{parent}/{stem}" if parent else stem
-    base = parts[-1]
-    for ext in (*_CSV_EXTS, ".parquet"):
-        if base.lower().endswith(ext):
-            stem = _SHARD_SUFFIX_RE.sub("", base[: -len(ext)])
-            parent = parts[-2] if len(parts) > 1 else ""
-            return f"{parent}/{stem}" if parent else stem
-    return None
+    """Map a relative output path (split on ``/``) to ``<Class>/<stem>``,
+    or ``None`` for files that are not output tables."""
+    return output_reader.stream_key("/".join(parts))
 
 
 def _read_table(name: str, raw: bytes | Path) -> pd.DataFrame:
@@ -339,7 +324,8 @@ def _read_table(name: str, raw: bytes | Path) -> pd.DataFrame:
             compression = "gzip"
         elif name.endswith(".zst"):
             compression = "zstd"
-    return pd.read_csv(src, compression=compression)
+    df = pd.read_csv(src, compression=compression)
+    return df.drop(columns=[c for c in _PARTITION_COLS if c in df.columns])
 
 
 def _collect(

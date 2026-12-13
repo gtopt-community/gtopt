@@ -32,9 +32,14 @@
 #include <gtopt/capacitor.hpp>
 #include <gtopt/capacity_profile.hpp>
 #include <gtopt/carrier_converter.hpp>
+#include <gtopt/carrier_process.hpp>
 #include <gtopt/commitment.hpp>
+#include <gtopt/commodity_demand.hpp>
+#include <gtopt/commodity_node.hpp>
+#include <gtopt/commodity_storage.hpp>
 #include <gtopt/contingency.hpp>
 #include <gtopt/converter.hpp>
+#include <gtopt/datacenter.hpp>
 #include <gtopt/decision_variable.hpp>
 #include <gtopt/demand.hpp>
 #include <gtopt/demand_profile.hpp>
@@ -113,6 +118,11 @@ struct System
   /// JSON; per-owner-kind dispatch via `CapacityProfile::owner_kind`.
   Array<CapacityProfile> capacity_profile_array {};
 
+  // ── Data centers (investable demand with token revenue) ─────────────────
+  /// AI data center sites: GPU cohorts (expanded into sink Demands by
+  /// `expand_datacenters()`), facility envelope and token market.
+  Array<DataCenter> datacenter_array {};
+
   // ── Energy storage ──────────────────────────────────────────────────────
   Array<Battery> battery_array {};  ///< Battery energy storage systems
   /// Shunt capacitor banks (LinDistFlow reactive support).
@@ -148,6 +158,17 @@ struct System
   Array<CarrierConverter>
       carrier_converter_array {};  ///< One-stage flow converters between
                                    ///< any two carrier-typed balance nodes.
+
+  // ── Generic commodities (energy-system models: fuels, services) ─────────
+  Array<CommodityNode>
+      commodity_node_array {};  ///< Balance nodes of generic commodities.
+  Array<CommodityStorage>
+      commodity_storage_array {};  ///< Stocks of a commodity (StorageLP<>).
+  Array<CommodityDemand>
+      commodity_demand_array {};  ///< Exogenous withdrawals of a commodity.
+  Array<CarrierProcess>
+      carrier_process_array {};  ///< Multi-input / multi-output technologies
+                                 ///< (OSeMOSYS TECHNOLOGY, TIMES process).
 
   // ── CO₂ / pollutant allowance pools (cap-and-trade) ─────────────────────
   Array<AllowancePool>
@@ -327,9 +348,10 @@ struct System
    * discharge Generator (`mode = "discharge"`, default) or charge Demand
    * (`mode = "charge"`); this works for unified batteries (expanded here)
    * and for multi-element batteries (through their Converter).  An
-   * explicit discharge-mode Commitment replaces the synthetic
-   * `uc_<bat>_gen`.  The mode floor (`pmin_discharge` / `pmin_charge`)
-   * becomes the commitment `pmin` when the commitment leaves it unset.
+   * explicit discharge-mode Commitment replaces the synthesised
+   * `uc_<bat>_gen` (see `synthetic_commitment` for when that exists).  The mode
+   * floor (`pmin_discharge` / `pmin_charge`) becomes the commitment `pmin` when
+   * the commitment leaves it unset.
    *
    * @param uniform_commitment  `model_options.battery_commitment_model =
    *   "commitment"`: `Battery.commitment = true` expands to two binary
@@ -343,10 +365,22 @@ struct System
    *   signed flow column straight into the `bus` balance, so it keeps its
    *   `bus` and gets no Generator / Demand / Converter / Commitment.
    *
+   * @param synthetic_commitment  legacy always-on battery commitment
+   *   (`model_options.battery_commitment_synthetic`, effective only under
+   *   `method = monolithic`): synthesise the LP-relaxed `uc_<bat>_gen`
+   *   for EVERY battery.  Default false: the discharge Commitment
+   *   `uc_<bat>_gen` exists only when the modeller asks for battery
+   *   commitment — `Battery.commitment = true`, or an explicit
+   *   charge-mode Commitment of the battery (whose charge / discharge
+   *   exclusivity needs the discharge status); an explicit
+   *   discharge-mode Commitment replaces it.  A plain battery gets no
+   *   commitment columns or rows.
+   *
    * This is called automatically by PlanningLP before LP construction.
    */
   void expand_batteries(bool uniform_commitment = false,
-                        const OptName& default_flow_mode = {});
+                        const OptName& default_flow_mode = {},
+                        bool synthetic_commitment = false);
 
   /**
    * @brief Extracts inline reservoir constraints into flat system arrays
@@ -360,6 +394,18 @@ struct System
    * that re-expansion is idempotent.
    */
   void expand_reservoir_constraints();
+
+  /**
+   * @brief Synthesise one sink Demand per DataCenter GPU cohort
+   *
+   * Cohort `c` of data center `dc` becomes the Demand `<dc>_<c>` at
+   * `dc.bus` with `type: "datacenter"`, `sink_price: 0` and the
+   * cohort's expansion / annuity / `lifetime` fields (`active` is the
+   * data center's when the cohort has none).  `DataCenterLP` then
+   * reads those loads.  Idempotent: a Demand of that name that already
+   * exists is kept as is.
+   */
+  void expand_datacenters();
 
   /**
    * @brief Move inline `Generator.emissions[]` entries into the flat
@@ -443,6 +489,32 @@ struct System
   void fold_legacy_emission_rate();
 
   /**
+   * @brief Combustion emissions of the plants fed from an LNG tank.
+   *
+   * A generator linked to an `LngTerminal` (`generators[]`) burns the
+   * tank's gas.  It carries no fuel PRICE (the cargo is paid on the
+   * ship), but it still emits: when no `EmissionSource` references it
+   * after the other expansions (no `emission_rate`, no inline / explicit
+   * source, no `Fuel` emission factor with a heat rate), one `co2`
+   * source per CO₂ zone covering its bus is added, rate
+   * ``link.heat_rate × LngTerminal.combustion_co2_factor`` [tCO₂/MWh]
+   * (fuel basis when the terminal draws along the generator's own fuel
+   * curve, `use_generator_fuel_curve`).  Creates the `co2` emission and
+   * the pure-reporting `default_co2` zone when missing (no LP change in
+   * the cost objective).  Idempotent (auto-generated names).  Run after
+   * `fold_legacy_emission_rate()`.
+   */
+  void expand_lng_plant_emission_sources();
+
+  /// Synthesise the CO₂ of every `GasTurbine` whose generator has no
+  /// emission data of its own (no EmissionSource, `emission_rate` or Fuel
+  /// emission factors): one source per CO₂ zone covering its bus, at
+  /// `heat_rate` [km³/MWh] × `GasNode.combustion_co2_factor` [tCO₂/km³]
+  /// (default 2.113, LHV).  A scheduled heat_rate is skipped with a
+  /// warning.  Idempotent; runs after `expand_lng_plant_emission_sources`.
+  void expand_gas_turbine_emission_sources();
+
+  /**
    * @brief Fold legacy `generator_profile_array` / `demand_profile_array`
    *        entries into the unified `capacity_profile_array`.
    *
@@ -499,6 +571,31 @@ struct System
    * A no-op without those options or fields (LP unchanged).
    */
   void expand_ac_reserve(const class PlanningOptionsLP& options);
+
+  /**
+   * @brief Turn the plants' regulation ponds into cyclic storages
+   *
+   * With `model_options.regulation_ponds = cyclic`, every Turbine with a
+   * `regulation_volume` whose pond energy (`regulation_energy`, else
+   * `regulation_volume × efficiency × production_factor / 0.0036` MWh)
+   * reaches `regulation_pond_min_mwh` gets a Reservoir `<turbine>_pond`
+   * on its intake junction (`junction_a`, or the junction_a of its
+   * waterway): `emin = regulation_vmin` (0), `emax = capacity =
+   * regulation_volume`, `daily_cycle` for `regulation_cycle = daily`
+   * (default), a per-stage close (`use_state_variable = false`) for
+   * `weekly` / `stage`.  The pond is therefore an ordinary ReservoirLP
+   * (StorageLP): volume balance, bounds, cyclic close and outputs come
+   * from the storage base; overflow leaves through the junction's own
+   * outlets (drain / spill waterway, with their travel time).  No state
+   * crosses a phase, so the pond is valid under SDDP too.
+   *
+   * A qualifying pond whose intake junction already holds a Reservoir
+   * (e.g. a `--ror-as-reservoirs` promotion) is not applied, with a
+   * warning: never two storages for one pond.  Throws
+   * std::invalid_argument on an unknown `regulation_ponds` value or bad
+   * pond fields.  A no-op with the option off.
+   */
+  void expand_regulation_ponds(const class PlanningOptionsLP& options);
 };
 
 }  // namespace gtopt

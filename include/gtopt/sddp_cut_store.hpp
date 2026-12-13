@@ -20,6 +20,7 @@
 #pragma once
 
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -72,6 +73,9 @@ struct CutLoadResult
 
   // ── Transfer accounting (see `format_cut_transfer_report`) ──
   int rows_read {};  ///< Unique cut rows read from the file(s)
+  /// Rows not installed because their key is in
+  /// `CutLoadOptions::skip_keys` (already installed); not in `rows_read`.
+  int duplicates_skipped {};
   int cuts_phase_lost {};  ///< Rows on a phase uid this LP lacks
   int cuts_scene_lost {};  ///< Rows on a scene uid this LP lacks
   int cuts_transformed {};  ///< Installed cuts with a by-name / mapped coeff
@@ -178,6 +182,22 @@ struct StoredCut
   }
 };
 
+/// Relative tolerance factor `c` of the duplicate-cut test: two values
+/// `a`, `b` are the same when `|a - b| <= c * eps * max(|a|, |b|)`
+/// (roundoff floor c·eps with c = 1e3, i.e. about 2.2e-13 relative).
+inline constexpr double kDuplicateCutRoundoffFactor = 1e3;
+
+/// True when @p cut (physical row `Σ a_j x_j >= lowb`, upper side free)
+/// is the cut @p stored of type @p type on phase @p phase_uid: same type,
+/// same phase, same columns, and right-hand side and every coefficient
+/// equal within the roundoff floor `kDuplicateCutRoundoffFactor · eps`
+/// relative to their magnitude.  Installing such a cut again adds a
+/// parallel copy of an existing row and changes nothing in the LP.
+[[nodiscard]] bool same_stored_cut(const SparseRow& cut,
+                                   CutType type,
+                                   PhaseUid phase_uid,
+                                   const StoredCut& stored) noexcept;
+
 /// Per-scene container for SDDP Benders cuts (step 1 of the
 /// `docs/analysis/investigations/sddp/sddp_cut_store_split_plan_2026-04-30.md`
 /// refactor).
@@ -282,16 +302,21 @@ public:
   /// @param planning_lp PlanningLP whose cells hold the cut rows.
   /// @param scene_index Scene that owns this store's cuts.
   /// @param keep_feasibility When true (`elastic_filter_mode =
-  ///   state_repair` / `farkas_recursive`),
+  ///   state_repair` / `elastic_recursive`),
   ///   `CutType::Feasibility` rows are EXEMPT from the rollback: PLP's
   ///   feasibility cuts are bound-consistent state-space constraints
   ///   valid independently of the iteration that produced them, and
   ///   PLP keeps them for the whole run.  Only optimality rows are
   ///   deleted; kept cuts get their LP row indices shifted down by
   ///   the number of deleted rows below them.
+  /// @param keep_optimality When true (`forward_infeas_rollback_scope =
+  ///   fcuts_only`), every non-feasibility cut is EXEMPT: optimality
+  ///   cuts come from valid subproblem duals and stay valid whatever the
+  ///   trajectory.  Same row-shift bookkeeping as @p keep_feasibility.
   std::ptrdiff_t clear_with_lp(PlanningLP& planning_lp,
                                SceneIndex scene_index,
-                               bool keep_feasibility = false);
+                               bool keep_feasibility = false,
+                               bool keep_optimality = false);
 
   // ── Direct access to the underlying vector ──────────────────────────
   /// Mutable view; used by call sites that need
@@ -398,8 +423,23 @@ public:
   /// Clear all stored cut metadata (combined + per-scene).
   void clear();
 
-  /// Remove the first @p count cuts from stored cuts and from the LP.
+  /// Remove the first @p count cuts of EACH scene from stored cuts and
+  /// from the LP (a per-scene cap).
   void forget_first_cuts(std::ptrdiff_t count, PlanningLP& planning_lp);
+
+  /// Number of stored cuts of each scene (for `stored_cut_keys_since`).
+  [[nodiscard]] auto stored_cut_counts() const -> std::vector<std::ptrdiff_t>;
+
+  /// Keys of the cuts stored after a `stored_cut_counts()` snapshot
+  /// @p first (scene by scene; a scene missing from it counts from 0).
+  [[nodiscard]] auto stored_cut_keys_since(
+      std::span<const std::ptrdiff_t> first) const -> std::set<CutKey>;
+
+  /// Remove exactly the stored cuts whose key is in @p keys, from the
+  /// store and from their LP rows; the rows of the kept cuts are
+  /// renumbered.  Returns the number of cuts removed.
+  auto forget_cuts(const std::set<CutKey>& keys, PlanningLP& planning_lp)
+      -> std::ptrdiff_t;
 
   /// Discard every cut scene `scene_index` has accumulated.  Deletes
   /// the corresponding rows from the scene's LP cells and clears
@@ -423,9 +463,12 @@ public:
   /// @param keep_feasibility Exempt `CutType::Feasibility` rows from
   ///   the rollback (PLP elastic mode) — see
   ///   `SceneCutStore::clear_with_lp`.
+  /// @param keep_optimality Exempt the non-feasibility (optimality)
+  ///   rows — `forward_infeas_rollback_scope = fcuts_only`.
   std::ptrdiff_t clear_scene_cuts(SceneIndex scene_index,
                                   PlanningLP& planning_lp,
-                                  bool keep_feasibility = false);
+                                  bool keep_feasibility = false,
+                                  bool keep_optimality = false);
 
   /// Prune inactive cuts from all (scene, phase) LPs.
   void prune_inactive_cuts(

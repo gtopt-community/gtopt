@@ -10,11 +10,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pyarrow.csv as pacsv
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import psps_ops_benchmark as pb  # pylint: disable=wrong-import-position
+from gtopt_shared.testing.output_partitions import (  # pylint: disable=wrong-import-position
+    LAYOUTS,
+    long_table,
+    write_stream,
+)
 
 # 3 buses (b3 out of service), 2 gens (g2 off), 3 branches (br3 off).
 _M = """\
@@ -139,24 +145,34 @@ def _write_outputs(  # pylint: disable=too-many-arguments,too-many-positional-ar
     u_gen: dict,
     load: dict,
     z_bus: dict | None = None,
+    layout: str = "flat",
 ):
+    """Single-block outputs as one ``<stem>.csv`` (``layout="flat"``) or in
+    an ``output_partition`` layout (scene 0, phase 0 cell)."""
     for cls, stem, values in (
         ("LineCommitment", "status_sol", u_line),
         ("Commitment", "status_sol", u_gen),
         ("Demand", "load_sol", load),
         ("DecisionVariable", "value_sol", z_bus or {1: 1.0, 2: 1.0}),
     ):
-        (out / cls).mkdir(parents=True, exist_ok=True)
-        rows = ['"scenario","stage","block","uid","value"']
-        rows += [f"1,1,1,{uid},{v}" for uid, v in values.items()]
-        (out / cls / f"{stem}.csv").write_text("\n".join(rows) + "\n", "utf-8")
+        table = long_table([(1, 1, 1, uid, v) for uid, v in values.items()])
+        if layout == "flat":
+            (out / cls).mkdir(parents=True, exist_ok=True)
+            pacsv.write_csv(table, out / cls / f"{stem}.csv")
+        else:
+            write_stream(
+                out, f"{cls}/{stem}", {(0, 0): table}, layout=layout, fmt="csv"
+            )
     (out / "solution.csv").write_text(
         f"scene,status_name,obj_value\n0,{status},1.0\n", encoding="utf-8"
     )
 
 
-def test_evaluate_and_check(tmp_path: Path) -> None:
-    _write_outputs(tmp_path, "optimal", {1: 1.0, 2: 0.0}, {1: 1.0}, {2: 100.0})
+@pytest.mark.parametrize("layout", ("flat", *LAYOUTS))
+def test_evaluate_and_check(tmp_path: Path, layout: str) -> None:
+    _write_outputs(
+        tmp_path, "optimal", {1: 1.0, 2: 0.0}, {1: 1.0}, {2: 100.0}, layout=layout
+    )
     res = pb.evaluate(_net(), tmp_path)
     # buses 1.5 + 2 (all counted) + gen 0.1·1 + 0.1 + line 3 + 1 + 0
     # + load 0.1·0.5 + 0.1

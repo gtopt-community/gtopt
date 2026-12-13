@@ -41,6 +41,8 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -230,17 +232,16 @@ TEST_CASE("deterministic_parallel JSON round-trip")  // NOLINT
 
 TEST_CASE("deterministic_parallel in a planning JSON")  // NOLINT
 {
-  const auto planning = daw::json::from_json<Planning>(
+  const auto planning = gtopt::test_json::planning_from_json_strict(
       std::string_view {R"({"options":{"solver_options":)"
-                        R"({"deterministic_parallel":true}}})"},
-      StrictParsePolicy);
+                        R"({"deterministic_parallel":true}}})"});
   CHECK(planning.options.solver_options.deterministic_parallel_enabled());
 }
 
 TEST_CASE("--set solver_options.deterministic_parallel lands")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      std::string_view {dp_test_json}, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {dp_test_json});
   const auto& so = planning.options.solver_options;
   CHECK_FALSE(so.deterministic_parallel.has_value());
 
@@ -261,8 +262,8 @@ TEST_CASE("--set solver_options.deterministic_parallel lands")  // NOLINT
 
 TEST_CASE("--set deterministic_parallel per pass")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      std::string_view {dp_test_json}, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {dp_test_json});
   REQUIRE(apply_set_options(
       planning,
       {

@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.json_input import load_json
+
 from .parse import PlanSnapshot, SDDPGridTracker
 
 # Display modes -- cycle with Tab, jump with 1/2/3.
@@ -142,8 +144,8 @@ class RunState:  # pylint: disable=too-many-instance-attributes
         """``(text, style)`` of the line above the key hints."""
         if self.quit_pending:
             return (
-                "Terminate gtopt now? Progress of the current iteration is "
-                "lost (use s for a graceful stop).  [y/N]",
+                "Stop gtopt now? It saves cuts and outputs first; press q "
+                "again to hurry it up.  [y/N]",
                 "bold red",
             )
         if self.shutdown_msg:
@@ -167,8 +169,7 @@ def load_system_stats(json_path: Path | None) -> dict[str, Any]:
     if json_path is None or not json_path.is_file():
         return {}
     try:
-        with open(json_path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = load_json(json_path)
     except (OSError, json.JSONDecodeError):
         return {}
 

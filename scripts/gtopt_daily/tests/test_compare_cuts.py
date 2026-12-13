@@ -121,6 +121,20 @@ def test_linear_boundary(tmp_path: Path) -> None:
         linear_boundary(p)
 
 
+def test_linear_boundary_committed_zst(tmp_path: Path) -> None:
+    """``boundary_cuts.csv`` named, ``boundary_cuts.csv.zst`` committed
+    ."""
+    from gtopt_shared.committed_csv import (  # pylint: disable=import-outside-toplevel
+        zstd_compress,
+    )
+
+    (tmp_path / "boundary_cuts.csv.zst").write_bytes(
+        zstd_compress(b"scene,rhs,L_Maule\n0,10.0,-2.0\n")
+    )
+    rhs, rho = linear_boundary(tmp_path / "boundary_cuts.csv")
+    assert rhs == 10.0 and rho == {"L_Maule": -2.0}
+
+
 def _write_long(path: Path, rows: dict[str, list[object]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.table(rows), path)

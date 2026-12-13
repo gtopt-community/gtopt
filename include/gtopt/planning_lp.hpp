@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -19,7 +20,9 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
+#include <gtopt/energy_equivalent_factor.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/lp_name_spill.hpp>  // complete type: unique_ptr member + inline ctor
 #include <gtopt/planning.hpp>
@@ -32,6 +35,8 @@
 
 namespace gtopt
 {
+
+class OutputSceneSink;
 
 /**
  * @class PlanningLP
@@ -56,13 +61,30 @@ public:
       StrongIndexVector<PhaseIndex, std::optional<SystemLP>>;
   using scene_phase_ap_t = StrongIndexVector<SceneIndex, phase_ap_systems_t>;
 
+  /// Tag of the deferred-cells constructor (see `cells_deferred()`).
+  struct DeferCells
+  {
+    explicit DeferCells() = default;
+  };
+
 private:
   static auto create_systems(System& system,
                              SimulationLP& simulation,
                              const PlanningOptionsLP& options,
                              const LpMatrixOptions& flat_opts,
-                             LpNameSpillStore* name_store)
+                             LpNameSpillStore* name_store,
+                             SpillStore* spill_store = nullptr)
       -> scene_phase_systems_t;
+
+  /// The run-lifetime spill store of the `disk` resident storages
+  /// (`output_plan_storage` / `aperture_resident_storage`), or nullptr when
+  /// neither is `disk` or the method is monolithic.  Rooted at a fresh
+  /// `.gtopt-spill-<pid>-<n>` directory under the output directory,
+  /// removed when the PlanningLP goes away (success, exception or a
+  /// tracked forced exit).
+  [[nodiscard]] static auto make_spill_store(const LpMatrixOptions& flat_opts,
+                                             const PlanningOptionsLP& options)
+      -> std::unique_ptr<SpillStore>;
 
   /// Construct the run-lifetime async label-metadata spill store, or return
   /// nullptr when spilling is disabled (names not kept, or monolithic — which
@@ -103,16 +125,6 @@ private:
   /// that PlanningOptionsLP picks up the computed value.
   static void auto_scale_theta(Planning& planning);
 
-  /// `model_options.power_scale_mode = "area"`: per-area power base for
-  /// LinDistFlow zones.  Injects per-element `variable_scales` entries
-  /// (`s_a = 1 / median(|kr| + |kx|)`, power of two, clamped to
-  /// [1e-4, 1e3]) for the power columns of each LinDistFlow area
-  /// (boundary lines: `max(s_a, 1)`) and clamps scalar bound sentinels
-  /// of the area to 100x its load + finite generation.  No-op when the
-  /// mode is `off` (default) or the network model is not LinDistFlow.
-  static void auto_scale_power_areas(Planning& planning,
-                                     double solver_infinity);
-
   /// State variable I/O uses the StateVariable map (ColIndex-based)
   /// directly — no column name strings are needed.  This method is
   /// kept for API compatibility but is now a pass-through.
@@ -125,14 +137,30 @@ private:
   }
 
 public:
+  /// `model_options.power_scale_mode = "area"`: per-area power base for
+  /// LinDistFlow zones.  Injects per-element `variable_scales` entries
+  /// (`s_a = 1 / median(|kr| + |kx|)`, power of two, clamped to
+  /// [1e-4, 1e3]) for the power columns of each LinDistFlow area
+  /// (boundary lines: `max(s_a, 1)`) and clamps scalar bound sentinels
+  /// of the area to 100x its load + finite generation.  No-op when the
+  /// mode is `off` (default) or the network model is not LinDistFlow.
+  /// O(lines + entries): existing entries are hash-indexed.  Public so
+  /// the unit tests can time it on large synthetic feeders.
+  static void auto_scale_power_areas(Planning& planning,
+                                     double solver_infinity);
+
   /// Validate zero / tiny line reactances (`tiny_reactance_mode`).
   ///
   /// Flags every line whose reactance is `0` or whose per-unit
   /// susceptance term `|x_pu| = |X/V²|` falls below the effective floor
   /// `effective_tiny_reactance_threshold` = max(
   /// `model_options.dc_line_reactance_threshold` (default `1e-6`),
-  /// `tiny_reactance_rel_threshold` (default `0.01`) × median `|X/V²|`),
-  /// written back into `dc_line_reactance_threshold`.  Tie lines lose
+  /// `tiny_reactance_rel_threshold` (default `0.01`) × median `|X/V²|`):
+  /// per line voltage level (`tiny_reactance_rel_scope =
+  /// voltage_level`, default; stored in
+  /// `model_options.tie_floor_levels`) or one median over every line
+  /// (`global`, written back into `dc_line_reactance_threshold`).  Tie
+  /// lines lose
   /// their resistance / lossfactor unless `tie_line_losses = true`.  The
   /// check is dimensionally correct (susceptance, not raw `X`) so it
   /// handles per-unit and physical-unit (kV / Ω) inputs and catches
@@ -151,6 +179,21 @@ public:
   /// modes and are not touched.  Static so it can be exercised by unit
   /// tests without standing up a full PlanningLP.
   static void validate_line_reactance(Planning& planning);
+
+  /// One info line on the LinDistFlow zero-impedance ties
+  /// (`PlanningOptionsLP::ldf_tie`, `tiny_reactance_mode = tie`): how many
+  /// LinDistFlow lines collapse to `w_a/t² = w_b` and the `|Z|/V²` range
+  /// of the others (first-stage values).  Silent unless
+  /// `network_model = "lindistflow"`.
+  static void report_ldf_ties(const Planning& planning);
+
+  /// `model_options.ldf_tie_floor = "level"`: the LinDistFlow tie floor
+  /// per line voltage level, `max(dc_line_reactance_threshold,
+  /// tiny_reactance_rel_threshold × median |Z|/V²)` over the LinDistFlow
+  /// lines of the level (V = line voltage, else the receiving bus's),
+  /// written to `model_options.ldf_tie_floor_levels` and logged.  Clears
+  /// it otherwise (`absolute`, `dc`, not LinDistFlow).
+  static void ldf_tie_level_floors(Planning& planning);
 
   /**
    * @brief Pick `node_angle` when `cycle_basis` cannot carry the
@@ -178,14 +221,33 @@ public:
   [[nodiscard]] static std::optional<double> median_line_reactance_pu(
       const Planning& planning);
 
-  /// Effective zero-impedance floor on `|X/V²|`:
+  /// Effective scalar zero-impedance floor on `|X/V²|`:
   /// `max(dc_line_reactance_threshold, tiny_reactance_rel_threshold ×
-  /// median_line_reactance_pu)`.  `validate_line_reactance` writes it
+  /// median_line_reactance_pu)`; just `dc_line_reactance_threshold`
+  /// when per-level floors apply (`tiny_reactance_level_floors`
+  /// non-empty).  `validate_line_reactance` writes it
   /// back into `model_options.dc_line_reactance_threshold` so every later
   /// consumer (KVL assemblers, island detection, `auto_scale_theta`)
   /// classifies lines against the same floor.
   [[nodiscard]] static double effective_tiny_reactance_threshold(
       const Planning& planning);
+
+  /// Per-level zero-impedance floors under `tiny_reactance_rel_scope =
+  /// voltage_level`: `(level [kV], max(dc_line_reactance_threshold,
+  /// tiny_reactance_rel_threshold × median |X/V²| of the level))`
+  /// ascending.  A level is a line voltage (`line_repr_voltage`, 1 when
+  /// unset) rounded to 1e-6 kV.  Empty under `global`, with
+  /// `tiny_reactance_rel_threshold = 0`, or with fewer than two levels
+  /// (one level: the global rule gives the same floor); the scalar
+  /// `effective_tiny_reactance_threshold` then applies.
+  [[nodiscard]] static std::vector<std::pair<double, double>>
+  tiny_reactance_level_floors(const Planning& planning);
+
+  /// Zero-impedance floor on `|X/V²|` of @p line under the options of
+  /// @p planning, as `validate_line_reactance` and the KVL assemblers
+  /// apply it (per level or global).
+  [[nodiscard]] static double tiny_reactance_floor(const Planning& planning,
+                                                   const Line& line);
 
   /// Validate line resistance values and clamp tiny ones to zero.
   ///
@@ -233,6 +295,14 @@ public:
   /// Static so it can be exercised by unit tests without standing up a full
   /// PlanningLP.
   static void validate_line_transmission(Planning& planning);
+
+  /// Global loss switch vs per-line values
+  /// (`line_losses::check_precedence`): one INFO line with the lines
+  /// overridden by `model_options.line_losses_override = true`, or one
+  /// warn-once line counting the lines whose own `use_line_losses` /
+  /// `line_losses_mode` still enable losses while the global switch is
+  /// off.  O(lines), read-only.  Static so unit tests can exercise it.
+  static void check_line_losses_precedence(const Planning& planning);
 
   /// Count the batteries whose `annual_standing_loss` is unset (and therefore
   /// get the planning-wide self-discharge default
@@ -310,6 +380,47 @@ public:
   [[nodiscard]] static double storage_energy_scale(
       double magnitude, double solver_infinity, StorageScaleBand band) noexcept;
 
+  /// How the storage energy scale is chosen
+  /// (`model_options.energy_scale_mode`).
+  enum class EnergyScaleMode : std::uint8_t
+  {
+    /// Power of ten nearest to 1 / energy_equivalent_factor: one LP unit
+    /// ≈ one MWh (effective factor in [0.316, 3.16]).  Default.
+    energy,
+    /// The size rule (`magnitude`) clamped so the effective factor
+    /// `energy_equivalent_factor × scale` stays in
+    /// [`energy_factor_band_lo`, `energy_factor_band_hi`].
+    band,
+    /// The historical size rule only (`storage_energy_scale`).
+    magnitude,
+  };
+
+  /// Allowed range of the effective factor `energy_equivalent_factor ×
+  /// col_scale` [MWh per LP unit]; outside it validation warns.
+  static constexpr double energy_factor_band_lo = 0.1;
+  static constexpr double energy_factor_band_hi = 100.0;
+
+  /// `model_options.energy_scale_mode` of @p planning (default `energy`;
+  /// an unknown name is rejected by validation and read as `energy`).
+  [[nodiscard]] static EnergyScaleMode energy_scale_mode(
+      const Planning& planning);
+
+  /// Energy scale of one storage under @p mode from its energy factor
+  /// @p eef [MWh per physical unit] and the size-rule scale
+  /// @p magnitude_scale.  A non-positive or non-finite @p eef keeps
+  /// @p magnitude_scale.  Result clamped to [1e-6, 1e6].
+  [[nodiscard]] static double energy_factor_scale(
+      double eef, double magnitude_scale, EnergyScaleMode mode) noexcept;
+
+  /// Warnings for every energy state whose effective factor
+  /// `energy_equivalent_factor × energy col_scale` (the explicit or
+  /// automatic `variable_scales` energy entry, else 1) falls outside
+  /// [`energy_factor_band_lo`, `energy_factor_band_hi`], each also
+  /// logged as a warning.  Cheap: one pass over the storages; run by the
+  /// PlanningLP constructor after the auto-scale passes.
+  [[nodiscard]] static std::vector<std::string> check_energy_scale_band(
+      const Planning& planning);
+
   /// Energy auto-scale of batteries (`model_options.auto_scale_batteries`)
   /// and of the other StorageLP-based storages — ThermalStorage,
   /// HydrogenStorage, AmmoniaStorage, AllowancePool
@@ -366,9 +477,17 @@ public:
                                 std::remove_reference_t<PlanningT>>) {
                 validate_line_reactance(planning);
                 validate_line_resistance(planning);
+                ldf_tie_level_floors(planning);
+                report_ldf_ties(planning);
                 validate_power_bounds(planning);
                 validate_line_transmission(planning);
                 resolve_candidate_kirchhoff_mode(planning);
+                // Validation fills `energy_equivalent_factor`; repeat the
+                // (idempotent) fill here so a Planning that skipped
+                // validation (direct construction) never reaches the LP
+                // with the factor unset.  Before auto_scale_*: the energy
+                // scale mode reads the factor.
+                std::ignore = fill_energy_equivalent_factors(planning.system);
                 auto_scale_theta(planning);
                 auto_scale_loss_link(planning);
                 // Query the default solver's `+infinity` value from the
@@ -410,6 +529,7 @@ public:
                 auto_scale_reservoirs(planning, solver_infinity);
                 auto_scale_lng_terminals(planning, solver_infinity);
                 auto_scale_storage(planning, solver_infinity);
+                std::ignore = check_energy_scale_band(planning);
                 auto_scale_power_areas(planning, solver_infinity);
                 // Honour the long-standing contract from Scenario.hpp:
                 // "when probability_factor values across all scenarios do
@@ -425,6 +545,7 @@ public:
                 renormalize_scenario_probabilities(planning);
               }
               log_battery_annual_standing_loss_default(planning);
+              check_line_losses_precedence(planning);
               return std::forward<PlanningT>(planning);
             }())
       , m_options_(m_planning_.options)
@@ -434,12 +555,14 @@ public:
                       plan_nonanticipative_scene_merge(m_planning_))
       , m_flat_opts_(inheritable_flat_options(flat_opts))
       , m_name_store_(make_name_store(flat_opts, m_options_))
+      , m_spill_store_(make_spill_store(flat_opts, m_options_))
       , m_systems_(create_systems(
             m_planning_.system,
             m_simulation_,
             m_options_,
             enforce_names_for_method(flat_opts, m_options_, m_planning_),
-            m_name_store_.get()))
+            m_name_store_.get(),
+            m_spill_store_.get()))
   {
     // Build the optional SDDP backward-pass aperture systems after the
     // forward systems exist (they share m_simulation_ and register into the
@@ -447,6 +570,50 @@ public:
     // aperture_system_file resolves.
     build_aperture_systems(
         enforce_names_for_method(flat_opts, m_options_, m_planning_));
+  }
+
+  /**
+   * @brief Constructs a PlanningLP shell whose cells are never built.
+   *
+   * Holds the planning data, its options and the simulation (scenario
+   * probabilities renormalised, scene merge planned) but runs none of the
+   * system validations / auto-scales and builds no (scene, phase) LP:
+   * `systems()` is empty from the start, as after `release_cells()`.
+   * Used by `build_solve_and_output()` for a cascade whose first level
+   * never reuses the caller's LP (`cascade_options.lazy_base_build`): each
+   * level clones `planning()` and builds (and validates) its own system,
+   * so a level that swaps in a `system_file` never pays for, nor warns
+   * about, the full system it does not solve.
+   */
+  template<typename PlanningT>
+    requires std::same_as<std::remove_cvref_t<PlanningT>, gtopt::Planning>
+  PlanningLP(DeferCells /*tag*/,
+             PlanningT&& planning,
+             const LpMatrixOptions& flat_opts = {})
+      : m_planning_(
+            [&]() -> decltype(auto)
+            {
+              if constexpr (!std::is_const_v<
+                                std::remove_reference_t<PlanningT>>) {
+                renormalize_scenario_probabilities(planning);
+              }
+              return std::forward<PlanningT>(planning);
+            }())
+      , m_options_(m_planning_.options)
+      , m_simulation_(m_planning_.simulation,
+                      m_options_,
+                      {},
+                      plan_nonanticipative_scene_merge(m_planning_))
+      , m_flat_opts_(inheritable_flat_options(flat_opts))
+      , m_cells_deferred_(true)
+  {
+  }
+
+  /// True for a shell built with the `DeferCells` constructor: it never
+  /// had cells, so a cascade must build every level's LP itself.
+  [[nodiscard]] constexpr bool cells_deferred() const noexcept
+  {
+    return m_cells_deferred_;
   }
 
   /**
@@ -470,6 +637,7 @@ public:
       LpMatrixOptions opts)
   {
     opts.name_store = nullptr;
+    opts.spill_store = nullptr;
     opts.dedup_registry.reset();
     opts.flatten_scene_uid.reset();
     opts.flatten_phase_uid.reset();
@@ -544,12 +712,20 @@ public:
    * @param format   Requested format (default LP)
    * @param fallback `strict` (default): fail when the backend cannot write
    *                 `format`; `other_format`: write the other format.
+   * @param requested_output true (default): a file the user asked for
+   *                 (`--lp-file`), whose file-system failure is recorded as
+   *                 an output write failure (exit 7); false: a diagnostic
+   *                 dump, only logged.
    * @return false (after logging an error) when the file could not be written
+   *
+   * The file is compressed with `lp_compression` (unset = zstd:
+   * `<stem>.lp.zst`; `none` = plain `<stem>.lp`).
    */
   [[nodiscard]] bool write_lp(
       const std::string& filename,
       LpFileFormat format = LpFileFormat::lp,
-      LpFormatFallback fallback = LpFormatFallback::strict) const;
+      LpFormatFallback fallback = LpFormatFallback::strict,
+      bool requested_output = true) const;
 
   /**
    * @brief Eagerly build every (scene, phase) LP matrix in parallel.
@@ -593,7 +769,38 @@ public:
    * fast path in isolation without constructing a full PlanningLP
    * grid.
    */
-  static void write_out_cell(SystemLP& system);
+  /// @p sink: the per-scene writer of `output_partition = per_scene`; the
+  /// cell is marked done there on every path (written or skipped).
+  /// @p retire: drop the cell's snapshot / collections after writing
+  /// (default); false keeps them so the cell can be written again (the
+  /// probe cell of a `per_scene` write-out that falls back to
+  /// `per_phase`).
+  static void write_out_cell(SystemLP& system,
+                             OutputSceneSink* sink = nullptr,
+                             bool retire = true);
+
+  /// End-of-life drop of a written cell: its flat-LP snapshot, the
+  /// collections, the replay journal and the cached primal / dual.
+  static void retire_cell(SystemLP& system);
+
+  /// True when the last `write_out()` stopped early on a fast stop (a
+  /// second SIGTERM during the write-out): the remaining cells were not
+  /// written; a `per_scene` file cut short is closed but kept under its
+  /// hidden staging name.
+  [[nodiscard]] bool output_interrupted() const noexcept
+  {
+    return m_output_delegate_ ? m_output_delegate_->output_interrupted()
+                              : m_output_interrupted_;
+  }
+
+  /// The layout `write_out()` actually wrote: the `output_partition`
+  /// option, or `per_phase` after the open-file fallback of `per_scene`
+  /// (recorded in the run manifest).
+  [[nodiscard]] OutputPartition output_partition_effective() const noexcept
+  {
+    return m_output_delegate_ ? m_output_delegate_->output_partition_effective()
+                              : m_output_partition_effective_;
+  }
 
   /**
    * @brief Diagnostic: log the resident-memory breakdown across all cells.
@@ -714,12 +921,36 @@ public:
     /// back to drop because the cut could not be built.
     int aperture_fcuts {0};
     int aperture_fcut_fallbacks {0};
+    /// Renormalised (possibly invalid) expected cuts installed
+    /// (`aperture_drop_weighting = renormalise` with dropped apertures).
+    int aperture_renormalised_cuts {0};
   };
 
   /** @brief Populate the SDDP summary (called by the SDDP solver). */
   void set_sddp_summary(SddpSummary summary) noexcept
   {
     m_sddp_summary_ = summary;
+  }
+
+  /**
+   * @brief Record, per phase, whether the cost-to-go of the phases after it
+   *        is provably >= 0 (`sddp_options.alpha_floor_mode = auto`, #947).
+   *
+   * Written once by the SDDP setup (single-threaded, before any cut is
+   * installed); read concurrently by `apply_alpha_floor`.  Empty = no
+   * proof for any phase (the monolithic path, `box_min`).
+   */
+  void set_future_cost_nonnegative(std::vector<uint8_t> by_phase) noexcept
+  {
+    m_future_cost_nonneg_ = std::move(by_phase);
+  }
+
+  /** @brief True when the α of @p phase_index may be floored at 0 (#947). */
+  [[nodiscard]] bool future_cost_nonnegative(
+      PhaseIndex phase_index) const noexcept
+  {
+    const auto i = to_size(phase_index);
+    return i < m_future_cost_nonneg_.size() && m_future_cost_nonneg_[i] != 0;
   }
 
   /** @brief Read the SDDP summary (populated after a successful SDDP solve). */
@@ -771,6 +1002,9 @@ private:
   /// during `m_systems_`' member-init.  Null when spilling is disabled.  Its
   /// destructor joins the worker and removes the temp dir.
   std::unique_ptr<LpNameSpillStore> m_name_store_;
+  /// Declared before `m_systems_`: the cells' spilled blobs are erased
+  /// before the store (and its directory) goes away.
+  std::unique_ptr<SpillStore> m_spill_store_;
 
   scene_phase_systems_t m_systems_;
 
@@ -788,6 +1022,24 @@ private:
   scene_phase_ap_t m_aperture_systems_;
 
   SddpSummary m_sddp_summary_ {};
+  /// Per phase: the future cost after it is provably >= 0 (#947).
+  std::vector<uint8_t> m_future_cost_nonneg_ {};
+
+  /// Set by the `DeferCells` constructor: see `cells_deferred()`.
+  bool m_cells_deferred_ {false};
+
+  /// Set by `write_out()`: see `output_interrupted()`.
+  bool m_output_interrupted_ {false};
+  /// Set by `write_out()`: see `output_partition_effective()`.
+  OutputPartition m_output_partition_effective_ {
+      PlanningOptionsLP::default_output_partition};
+
+  /// `write_out()` of the `per_phase` layout: chunked cell-parallel.
+  void write_out_cells_per_phase(std::vector<SystemLP*>& cells,
+                                 std::atomic<bool>& interrupted);
+  /// `write_out()` of the `per_scene` layout; false = this run fell back
+  /// to `per_phase` (open-file budget), nothing written yet.
+  [[nodiscard]] bool write_out_cells_per_scene(std::atomic<bool>& interrupted);
 
   /// Surrogate PlanningLP whose systems provide `write_out()` data
   /// when set (see `set_output_delegate`).  nullptr in the common

@@ -345,3 +345,26 @@ def test_log_conversion_stats_plain_fallback(
     assert "=== System statistics ===" in caplog.text
     assert "Buses" in caplog.text
     assert "0.250s" in caplog.text
+
+
+def test_wide_to_long_rejects_unresolved_columns() -> None:
+    """A column that is no index, no uid:N and no element name (#872)."""
+    df = pd.DataFrame({"block": [1], "uid:1": [2.0], "LAJAA": [3.0]})
+    with pytest.raises(ValueError, match=r"'LAJAA' are neither"):
+        ig._wide_to_long(df)
+
+
+def test_typo_in_at_sheet_column_is_an_error(tmp_path: pathlib.Path) -> None:
+    """A misspelt element name in Demand@lmax must not drop its series."""
+    sheets = _basic_sheets()
+    sheets["demand_array"] = pd.DataFrame(
+        {"uid": [1, 2], "name": ["d1", "d2"], "bus": ["b1", "b2"], "lmax": ["lmax"] * 2}
+    )
+    sheets["Demand@lmax"] = pd.DataFrame(
+        {"stage": [1, 1], "block": [1, 2], "d1": [5.0, 6.0], "d22": [1.0, 2.0]}
+    )
+    book = _write_book(tmp_path / "typo.xlsx", sheets)
+    out = tmp_path / "o"
+    rc = _main([str(book), "-j", str(out / "c.json"), "-d", str(out / "in")])
+    assert rc != 0
+    assert not (out / "in" / "Demand" / "lmax.parquet").exists()

@@ -39,17 +39,26 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from gtopt_shared import sealed_file as sf  # pylint: disable=wrong-import-position
+# pylint: disable=wrong-import-position  # after the sys.path setup above
+import check_reserve_market_ieee118 as base
+from gtopt_cuts import signing
+from gtopt_shared import sealed_file as sf
+
+# pylint: enable=wrong-import-position
 
 PRICE_SENTINELS = ("987654.32",)
 SENTINEL_PRICE = 987654.321
@@ -106,8 +115,6 @@ _SIGNER: list = []  # the bidder minisign key of this run (signs every seal)
 def _keys(work: Path) -> tuple[Path, bytes]:
     """Operator X25519 key (``operator.key``) and a bidder minisign key whose
     public half is the allow-list ``signers/`` next to it."""
-    from gtopt_cuts import signing
-
     sk = sf.generate_secret_key()
     key = work / "operator.key"
     if key.exists():
@@ -130,8 +137,6 @@ def _keys(work: Path) -> tuple[Path, bytes]:
 
 def _seal(path: Path, data: bytes, role: str, pk: bytes) -> None:
     """Seal ``data`` to ``pk`` and sign the ciphertext (``.minisig``)."""
-    from gtopt_cuts import signing
-
     path.parent.mkdir(parents=True, exist_ok=True)
     sealed = sf.seal(data, role, [pk])
     path.write_bytes(sealed)
@@ -143,9 +148,6 @@ def _seal(path: Path, data: bytes, role: str, pk: bytes) -> None:
 
 
 def _parquet_bytes(rows: list[dict], numeric: tuple[str, ...]) -> bytes:
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
     cols = list(rows[0].keys())
     arrays = {}
     for c in cols:
@@ -224,12 +226,6 @@ def _table_rows(data: bytes, name: str) -> list[dict[str, str]]:
     """Rows of a market table (Parquet or CSV bytes; the tables follow
     ``output_format``) as ``{column: text}``."""
     if name.endswith(".parquet"):
-        # pylint: disable-next=import-outside-toplevel
-        import pyarrow as pa
-
-        # pylint: disable-next=import-outside-toplevel
-        import pyarrow.parquet as pq
-
         return [
             {k: "" if v is None else str(v) for k, v in row.items()}
             for row in pq.read_table(pa.BufferReader(data)).to_pylist()
@@ -365,6 +361,35 @@ def _solution_equal(a: str, b: str, *, confidential: bool = False) -> bool:
     return True
 
 
+_PER_PHASE_NAME = re.compile(r"(?P<stem>.+_s\d+)_p(?P<phase>\d+)\.csv")
+
+
+def _out_csv(out: Path, rel: Path) -> str | None:
+    """Text of the output ``out / rel`` named as in a golden, whatever the
+    run's ``output_partition``: a golden ``<field>_s<S>_p<P>.csv`` (the
+    per_phase layout) is also found as the per_scene ``<field>_s<S>.csv``,
+    whose rows of phase ``P`` are taken and whose ``phase`` column is
+    dropped.  None when neither exists."""
+    o = out / rel
+    if o.exists():
+        return o.read_text()
+    m = _PER_PHASE_NAME.fullmatch(rel.name)
+    if m is None:
+        return None
+    scene_file = out / rel.parent / f"{m['stem']}.csv"
+    if not scene_file.exists():
+        return None
+    header, rows = _read_csv(scene_file.read_text())
+    if "phase" not in header:
+        return None
+    i = header.index("phase")
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(header)
+    w.writerows(r for r in rows if r[i] == m["phase"])
+    return _drop_column(buf.getvalue(), "phase")
+
+
 def _compare_public(
     out: Path, golden: Path, *, plaintext: bool = False, vertex_exact: bool = True
 ) -> list[str]:
@@ -378,30 +403,28 @@ def _compare_public(
         rel = g.relative_to(golden)
         if plaintext and "_offer_audit" in g.name:
             continue
+        text = _out_csv(out, rel)
         if not plaintext and _confidential(rel):
-            if (out / rel).exists():
+            if text is not None:
                 fails.append(f"confidential output written in plaintext: {rel}")
             continue
-        o = out / rel
-        if not o.exists():
+        if text is None:
             fails.append(f"missing public output {rel}")
             continue
         if g.name == "solution.csv":
-            ok = _solution_equal(
-                o.read_text(), g.read_text(), confidential=not plaintext
-            )
+            ok = _solution_equal(text, g.read_text(), confidential=not plaintext)
         elif not vertex_exact and any(v in g.name for v in VERTEX_OUTPUTS):
             ok = _same_shape(
-                o.read_text(),
+                text,
                 g.read_text(),
                 total=any(v in g.name for v in VERTEX_SUMMED),
             )
         elif "award_sol" in g.name and not plaintext:
-            ok = _award_subset_ok(o.read_text(), g.read_text())
+            ok = _award_subset_ok(text, g.read_text())
         elif "_public_summary" in g.name and not plaintext:
-            ok = _summary_ok(o.read_text(), g.read_text())
+            ok = _summary_ok(text, g.read_text())
         else:
-            ok = _rows_equal(o.read_text(), g.read_text())
+            ok = _rows_equal(text, g.read_text())
         if not ok:
             fails.append(f"public output differs from the golden: {rel}")
     return fails
@@ -478,9 +501,6 @@ def _raw_csv(rows: list[dict]) -> bytes:
 
 
 def _raw_parquet(rows: list[dict]) -> bytes:
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
     types = {"day": pa.int32(), "hour": pa.int32(), "band": pa.int32()}
     types |= {"price": pa.float64()}
     table = pa.table(
@@ -817,8 +837,6 @@ def run_case(gtopt: str, case_json: Path, work: Path) -> list[str]:
 
 
 def run_ieee118(gtopt: str, work: Path) -> list[str]:
-    import check_reserve_market_ieee118 as base
-
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)

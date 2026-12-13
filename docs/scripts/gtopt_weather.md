@@ -179,7 +179,7 @@ gtopt_weather check T/ --planning case.json  # case scenarios / probabilities
 `gtopt_weather [-v] build|check|validate ...`; `-v`, `--verbose`
 before the sub-command enables verbose logs.
 
-`build` (`-o DIR` required):
+`build` (`-o, --output DIR` required):
 
 | Group | Options |
 |-------|---------|

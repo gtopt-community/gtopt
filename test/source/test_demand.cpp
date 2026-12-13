@@ -10,6 +10,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "require_value.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -394,6 +395,7 @@ TEST_CASE("DemandLP - emin with ecost (soft minimum energy constraint)")
           .emin = 80.0,
           .ecost = 200.0,
           .capacity = 100.0,
+          .emin_mode = "lman",
       },
   };
 
@@ -475,6 +477,7 @@ TEST_CASE("DemandLP - emin without ecost falls back to fcost")
           .bus = Uid {1},
           .emin = 50.0,
           .capacity = 100.0,
+          .emin_mode = "lman",
       },
   };
 
@@ -556,6 +559,7 @@ TEST_CASE("DemandLP - emin as hard constraint (no ecost, no fcost)")
           .bus = Uid {1},
           .emin = 60.0,
           .capacity = 100.0,
+          .emin_mode = "lman",
       },
   };
 
@@ -640,6 +644,7 @@ TEST_CASE("DemandLP - lossfactor on demand")
           .emin = 40.0,
           .ecost = 300.0,
           .capacity = 100.0,
+          .emin_mode = "lman",
       },
   };
 
@@ -809,6 +814,7 @@ TEST_CASE("DemandLP - add_to_output with fail and emin variables")
           .expcap = 50.0,
           .expmod = 10.0,
           .annual_capcost = 500.0,
+          .emin_mode = "lman",
       },
   };
 
@@ -845,8 +851,7 @@ TEST_CASE("DemandLP - add_to_output with fail and emin variables")
           },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_demand_output";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_demand_output");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -1010,6 +1015,7 @@ TEST_CASE("DemandLP - emin with fcost and expansion across stages")
           .expcap = 80.0,
           .expmod = 5.0,
           .annual_capcost = 200.0,
+          .emin_mode = "lman",
       },
   };
 

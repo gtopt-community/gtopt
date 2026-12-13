@@ -5,6 +5,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
+#include <numeric>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -16,12 +18,13 @@
 #include <gtopt/line.hpp>
 #include <gtopt/line_losses.hpp>
 #include <gtopt/line_lp.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/model_options.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/std_compat.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::line_losses
 {
@@ -88,6 +91,89 @@ constexpr LineLossesMode resolve_adaptive_dynamic(
 
 }  // namespace
 
+std::optional<LineLossesMode> explicit_global_mode(const ModelOptions& mo)
+{
+  if (!mo.use_line_losses.has_value() && !mo.line_losses_mode.has_value()) {
+    return std::nullopt;
+  }
+  return PlanningOptionsLP::line_losses_mode_of(mo);
+}
+
+LineLossesMode line_own_mode(const Line& line, LineLossesMode global)
+{
+  if (!line.use_line_losses.value_or(true)) {
+    return LineLossesMode::none;
+  }
+  if (auto m = line.line_losses_mode_enum()) {
+    return *m;
+  }
+  if (line.use_line_losses.has_value()) {
+    // Per-line enables losses: use global mode, but if global is also
+    // none fall back to the compiled default (adaptive).
+    return (global != LineLossesMode::none)
+        ? global
+        : PlanningOptionsLP::default_line_losses_mode.value();
+  }
+  return global;
+}
+
+LossPrecedence check_precedence(std::span<const Line> lines,
+                                const ModelOptions& mo)
+{
+  LossPrecedence out {};
+  const auto forced = explicit_global_mode(mo);
+  const bool override_on = mo.line_losses_override.value_or(
+      PlanningOptionsLP::default_line_losses_override);
+  const auto global = PlanningOptionsLP::line_losses_mode_of(mo);
+  const auto own_values = [](const Line& line)
+  {
+    return line.use_line_losses.has_value()
+        || line.line_losses_mode.has_value();
+  };
+
+  if (override_on) {
+    if (!forced.has_value()) {
+      static WarnOnceFlag warned;
+      warn_once(warned,
+                "model_options.line_losses_override = true but neither "
+                "use_line_losses nor line_losses_mode is set globally: "
+                "nothing to force, per-line values apply");
+      return out;
+    }
+    for (const auto& line : lines) {
+      if (own_values(line) && line_own_mode(line, global) != *forced) {
+        ++out.overridden;
+      }
+    }
+    SPDLOG_INFO(
+        "  line_losses_override: global '{}' overrides per-line settings "
+        "on {} line(s)",
+        enum_name(*forced),
+        out.overridden);
+    return out;
+  }
+
+  if (!forced.has_value() || *forced != LineLossesMode::none) {
+    return out;
+  }
+  for (const auto& line : lines) {
+    if (own_values(line) && line_own_mode(line, global) != LineLossesMode::none)
+    {
+      ++out.shadowed;
+    }
+  }
+  if (out.shadowed > 0) {
+    static WarnOnceFlag warned;
+    warn_once(warned,
+              "global line losses are off (use_line_losses = false or "
+              "line_losses_mode = none) but {} line(s) still get losses "
+              "from their own use_line_losses / line_losses_mode; set "
+              "model_options.line_losses_override=true to force",
+              out.shadowed);
+  }
+  return out;
+}
+
 LineLossesMode resolve_mode(const Line& line,
                             const PlanningOptionsLP& options,
                             bool has_expansion)
@@ -103,30 +189,28 @@ LineLossesMode resolve_mode(const Line& line,
     static WarnOnceFlag warned;
     warn_once(warned,
               "model_options.use_line_losses = false: line_losses_mode "
-              "'{}' is ignored (no losses)",
+              "'{}' is ignored (no losses on lines without their own "
+              "use_line_losses / line_losses_mode; "
+              "model_options.line_losses_override = true forces it on "
+              "every line)",
               gm);
   }
-  if (!line.use_line_losses.value_or(true)) {
-    if (const auto lm = line.line_losses_mode.value_or("none"); lm != "none") {
-      static WarnOnceFlag warned;
-      warn_once(warned,
-                "line '{}': use_line_losses = false, its line_losses_mode "
-                "'{}' is ignored (no losses)",
-                line.name,
-                lm);
-    }
-    mode = LineLossesMode::none;
-  } else if (auto m = line.line_losses_mode_enum()) {
-    mode = *m;
-  } else if (line.use_line_losses.has_value()) {
-    // Per-line enables losses: use global mode, but if global is also
-    // none fall back to the compiled default (adaptive).
-    const auto global = options.line_losses_mode();
-    mode = (global != LineLossesMode::none)
-        ? global
-        : PlanningOptionsLP::default_line_losses_mode;
-  } else {
+  if (options.line_losses_override() && explicit_global_mode(mo).has_value()) {
+    // the global switch beats every per-line value
     mode = options.line_losses_mode();
+  } else {
+    if (!line.use_line_losses.value_or(true)) {
+      if (const auto lm = line.line_losses_mode.value_or("none"); lm != "none")
+      {
+        static WarnOnceFlag warned;
+        warn_once(warned,
+                  "line '{}': use_line_losses = false, its line_losses_mode "
+                  "'{}' is ignored (no losses)",
+                  line.name,
+                  lm);
+      }
+    }
+    mode = line_own_mode(line, options.line_losses_mode());
   }
 
   if (mode == LineLossesMode::dynamic) {
@@ -338,20 +422,33 @@ LossConfig make_config(LineLossesMode mode,
   // bus price goes negative.  ``linear`` has no loss column to price
   // (its sink is circulation ``λ·(fp + fn)`` up to ``2·tmax``), so it is
   // exposed whatever the guard; warn once in both situations.
+  //
+  // An UNLIMITED line (no tmax / capacity: ``fmax`` is 0 here, the
+  // per-block cap ``DblMax``) with a decoupled envelope has an unbounded
+  // overflow tier: flow past the envelope is priced the same way, by an
+  // unbounded overflow column (see ``unlimited_overflow`` in the emitters).
+  const bool unlimited_flow =
+      !(fmax > 0.0) || !std::isfinite(fmax) || fmax >= LinearProblem::DblMax;
   const bool has_overflow_tier = loss_envelope > 0.0
-      && fmax > loss_envelope * (1.0 + 1e-9) && std::isfinite(fmax)
-      && fmax < LinearProblem::DblMax;
+      && (unlimited_flow || fmax > loss_envelope * (1.0 + 1e-9));
+  // Formatted only for the two warnings below (make_config runs per
+  // line and stage; the text is never needed without an overflow tier).
+  const auto tmax_text = [&]
+  {
+    return unlimited_flow ? std::string {"unlimited"}
+                          : std::format("{:.6g}", fmax);
+  };
   if (has_overflow_tier && mode == LineLossesMode::linear) {
     static WarnOnceFlag warned_linear_overflow;
     warn_once(warned_linear_overflow,
-              "line_losses: line '{}' uses 'linear' losses with tmax {:.6g} "
+              "line_losses: line '{}' uses 'linear' losses with tmax {} "
               "> loss_envelope {:.6g}.  Linear losses have no loss column, "
               "so neither loss_cost_eps nor loss_overflow_cost applies: under "
               "negative bus prices the LP can circulate fp = fn up to tmax "
               "and burn lossfactor·(fp + fn) MW of fictitious loss.  Use "
               "tangent_signed_flow / bidirectional, or tmax ≤ loss_envelope.",
               line.name,
-              fmax,
+              tmax_text(),
               loss_envelope);
   }
   if (has_overflow_tier && loss_overflow_cost <= 0.0
@@ -359,11 +456,11 @@ LossConfig make_config(LineLossesMode mode,
   {
     static WarnOnceFlag warned_free_overflow;
     warn_once(warned_free_overflow,
-              "line_losses: line '{}' has tmax {:.6g} > loss_envelope {:.6g} "
+              "line_losses: line '{}' has tmax {} > loss_envelope {:.6g} "
               "with loss_overflow_cost = 0: the overflow tier is a FREE "
               "energy sink of up to R·tmax²/V² MW under negative bus prices.",
               line.name,
-              fmax,
+              tmax_text(),
               loss_envelope);
   }
 
@@ -403,17 +500,17 @@ void apply_linear_allocation(SparseRow& sending,
 {
   switch (allocation) {
     case LossAllocationMode::sender:
-      sending[col] = -(1.0 + lf);
-      receiving[col] = +1.0;
+      sending.set_coeff_back(col, -(1.0 + lf));
+      receiving.set_coeff_back(col, +1.0);
       break;
     case LossAllocationMode::split:
-      sending[col] = -(1.0 + (lf / 2.0));
-      receiving[col] = +(1.0 - (lf / 2.0));
+      sending.set_coeff_back(col, -(1.0 + (lf / 2.0)));
+      receiving.set_coeff_back(col, +(1.0 - (lf / 2.0)));
       break;
     case LossAllocationMode::receiver:
     default:
-      sending[col] = -1.0;
-      receiving[col] = +(1.0 - lf);
+      sending.set_coeff_back(col, -1.0);
+      receiving.set_coeff_back(col, +(1.0 - lf));
       break;
   }
 }
@@ -427,15 +524,15 @@ void apply_loss_allocation(SparseRow& sending,
 {
   switch (allocation) {
     case LossAllocationMode::sender:
-      sending[loss_col] = -1.0;
+      sending.set_coeff_back(loss_col, -1.0);
       break;
     case LossAllocationMode::split:
-      sending[loss_col] = -0.5;
-      receiving[loss_col] = -0.5;
+      sending.set_coeff_back(loss_col, -0.5);
+      receiving.set_coeff_back(loss_col, -0.5);
       break;
     case LossAllocationMode::receiver:
     default:
-      receiving[loss_col] = -1.0;
+      receiving.set_coeff_back(loss_col, -1.0);
       break;
   }
 }
@@ -536,6 +633,33 @@ constexpr int kMaxOverflowBreakpoints = 16;
 /// ``[envelope, fmax]``.  Empty when ``fmax ≤ envelope`` (no headroom:
 /// the LP is then byte-identical to the non-decoupled formulation) or
 /// when either bound is non-finite.
+/// True when the flow cap @p cap is unlimited (no tmax / capacity: the
+/// per-block cap is ``DblMax``, or non-finite).
+[[nodiscard]] bool unlimited_cap(double cap) noexcept
+{
+  return !std::isfinite(cap) || cap >= LinearProblem::DblMax;
+}
+
+/// Unbounded overflow tier of a DECOUPLED envelope on an UNLIMITED line.
+///
+/// ``overflow_breakpoints`` needs a finite flow cap to end its geometric
+/// ladder on; with no cap at all (``tmax`` / capacity unset) it is empty
+/// and, before this tier existed, the flow past the envelope was carried
+/// by an unbounded inner segment / an unbounded loss column priced only
+/// at ``loss_cost_eps``: a fictitious-loss sink under bus prices below
+/// ``−loss_cost_eps``.  Every PWL / tangent emitter now adds ONE
+/// unbounded overflow column past the envelope, priced at
+/// ``loss_overflow_cost`` per MWh of loss it carries (the same price as
+/// the finite ladder).  True only for a decoupled envelope, an enforced
+/// cap and an unlimited flow cap — finite-cap LPs are unchanged.
+[[nodiscard]] bool unlimited_overflow(const LossConfig& config,
+                                      bool enforce_capacity,
+                                      double cap) noexcept
+{
+  return config.loss_envelope > 0.0 && enforce_capacity
+      && (config.placeholder_cap || unlimited_cap(cap));
+}
+
 [[nodiscard]] std::vector<double> overflow_breakpoints(double envelope,
                                                        double fmax)
 {
@@ -799,7 +923,8 @@ void add_tangents(LinearProblem& lp,
                   std::optional<ColIndex> fp_col,
                   std::optional<ColIndex> fn_col,
                   double loss_row_scale,
-                  std::span<const double> overflow_points = {})
+                  std::span<const double> overflow_points = {},
+                  bool envelope_tangent = false)
 {
   const double k_loss = resistance / V2;
   if (k_loss < kLossCoeffTolerance / std::max(envelope, 1.0)) {
@@ -816,10 +941,13 @@ void add_tangents(LinearProblem& lp,
   // geometric overflow ladder up to the flow cap — tangent index
   // ``K + 1 + j``.  The extra rows keep ``ℓ`` on the quadratic past the
   // envelope (within ≈ 2.8 %) instead of extrapolating the last inner
-  // tangent linearly.
-  const int n_extra = overflow_points.empty()
-      ? 0
-      : static_cast<int>(overflow_points.size()) + 1;
+  // tangent linearly.  ``envelope_tangent`` (unlimited line, no
+  // ladder) adds the envelope tangent alone, so the loss reaches
+  // ``c·env²`` exactly at the envelope and the overflow column above it.
+  int n_extra = envelope_tangent ? 1 : 0;
+  if (!overflow_points.empty()) {
+    n_extra = static_cast<int>(overflow_points.size()) + 1;
+  }
   for (const auto k : iota_range(1, nseg + n_extra + 1)) {
     double t_k = 0.0;
     if (k <= nseg) {
@@ -959,7 +1087,7 @@ void add_segments(LinearProblem& lp,
             make_block_context(scenario.uid(), stage.uid(), block.uid(), k),
     });
 
-    linkrow[seg_col] = -1.0;
+    linkrow.set_coeff_back(seg_col, -1.0);
     const double scaled_loss = loss_k * loss_row_scale;
     if (std::abs(loss_k) < kLossCoeffTolerance
         || std::abs(scaled_loss) < kLossLpRowTolerance)
@@ -978,13 +1106,17 @@ void add_segments(LinearProblem& lp,
       // warn covers the data-entry outlier case at the line level.
       continue;
     }
-    lossrow[seg_col] = -scaled_loss;
+    lossrow.set_coeff_back(seg_col, -scaled_loss);
   }
 }
 
 /// Column / row label of the split overflow loss of the ``tangent``
 /// layout (``add_piecewise_shared``).
 inline constexpr std::string_view loss_overflow_name = "loss_overflow";
+
+/// Column label of the unbounded |f| overflow of the λ-form
+/// ``tangent_signed_flow`` on an unlimited line (one per live direction).
+inline constexpr std::string_view flow_overflow_name = "flow_overflow";
 
 /// Labels for one direction of the bidirectional model.
 struct DirLabels
@@ -1451,9 +1583,14 @@ BlockResult add_piecewise_shared(const LossConfig& config,
   // for a separate sum-of-segments link row.  See ``add_tangents``
   // for the math.
   if (config.pwl_layout == LinePwlLayout::tangent) {
-    const std::vector<double> overflow_bp = decoupled_envelope
+    const std::vector<double> overflow_bp =
+        (decoupled_envelope && !config.placeholder_cap)
         ? overflow_breakpoints(effective_fmax, fmax)
         : std::vector<double> {};
+    // Unlimited line (no flow cap): no ladder, one unbounded overflow
+    // column above the envelope's loss (see ``unlimited_overflow``).
+    const bool unbounded_tier =
+        unlimited_overflow(config, enforce_capacity, fmax);
     add_tangents(lp,
                  scenario,
                  stage,
@@ -1467,7 +1604,8 @@ BlockResult add_piecewise_shared(const LossConfig& config,
                  result.fp_col,
                  result.fn_col,
                  config.loss_row_scale,
-                 overflow_bp);
+                 overflow_bp,
+                 unbounded_tier);
 
     // Overflow price.  The tangent rows only LOWER-bound ``loss``; its
     // sole upper bound is the column bound ``c·fmax²``, so with headroom
@@ -1477,15 +1615,19 @@ BlockResult add_piecewise_shared(const LossConfig& config,
     //   s·loss − s·loss_ov ≤ s·c·env²,   loss_ov ∈ [0, c·(fmax² − env²)].
     // A genuine overload pays ``loss_overflow_cost`` on its loss above
     // ``c·env²`` — the same price as the other modes' overflow tier.
+    // An unlimited line (``unbounded_tier``) has the same split with an
+    // unbounded ``loss_ov``: its ``loss`` column is unbounded too.
     const double k_loss =
         (config.V2 > 0.0) ? config.resistance / config.V2 : 0.0;
-    if (!overflow_bp.empty() && config.loss_overflow_cost > 0.0 && k_loss > 0.0
-        && loss_ub < LinearProblem::DblMax)
+    if (((!overflow_bp.empty() && loss_ub < LinearProblem::DblMax)
+         || unbounded_tier)
+        && config.loss_overflow_cost > 0.0 && k_loss > 0.0)
     {
       const double env_loss = k_loss * effective_fmax * effective_fmax;
       const auto ov_col = lp.add_col({
           .lowb = 0,
-          .uppb = std::max(0.0, loss_ub - env_loss),
+          .uppb = unbounded_tier ? LinearProblem::DblMax
+                                 : std::max(0.0, loss_ub - env_loss),
           .cost = overflow_unit_cost(config, scenario, stage, block, 1.0),
           .class_name = Line::class_name.full_name(),
           .variable_name = loss_overflow_name,
@@ -1691,11 +1833,19 @@ DirResult add_direction(const LossConfig& config,
       decoupled_envelope ? config.loss_envelope : block_tmax;
   const double seg_width = effective_envelope / nseg;
   const std::vector<double> overflow_bp =
-      (decoupled_envelope && enforce_capacity)
+      (decoupled_envelope && enforce_capacity && !config.placeholder_cap)
       ? overflow_breakpoints(effective_envelope, block_tmax)
       : std::vector<double> {};
+  // Unlimited line (no flow cap): the K inner segments keep their width
+  // cap and ONE unbounded overflow segment past the envelope takes the
+  // flow above it at the last inner segment's slope (the loss the old
+  // unbounded last segment gave), priced at ``loss_overflow_cost`` per
+  // MWh of loss (see ``unlimited_overflow``).
+  const bool unbounded_tier =
+      unlimited_overflow(config, enforce_capacity, block_tmax);
   const double seg_uppb =
-      (enforce_capacity && (!decoupled_envelope || !overflow_bp.empty()))
+      (enforce_capacity
+       && (!decoupled_envelope || !overflow_bp.empty() || unbounded_tier))
       ? seg_width
       : LinearProblem::DblMax;
 
@@ -1744,8 +1894,8 @@ DirResult add_direction(const LossConfig& config,
   });
 
   // Bus balance: flow and loss allocation.
-  sending_brow[flow_col] = -1.0;
-  receiving_brow[flow_col] = +1.0;
+  sending_brow.set_coeff_back(flow_col, -1.0);
+  receiving_brow.set_coeff_back(flow_col, +1.0);
   apply_loss_allocation(
       sending_brow, receiving_brow, loss_col, config.allocation);
 
@@ -1761,7 +1911,7 @@ DirResult add_direction(const LossConfig& config,
       }
           .equal(0);
   linkrow.reserve(reserve_sz);
-  linkrow[flow_col] = +1.0;
+  linkrow.set_coeff_back(flow_col, +1.0);
 
   // Loss tracking: s · loss − Σ s · loss_k · f_seg_k {= 0 | ≥ −s·offset}
   // (s = loss_row_scale).  ``midpoint`` uses the de-biased inequality;
@@ -1786,7 +1936,7 @@ DirResult add_direction(const LossConfig& config,
   auto lossrow =
       debias ? lossrow_proto.bound(debias_rhs, 0.0) : lossrow_proto.equal(0);
   lossrow.reserve(reserve_sz);
-  lossrow[loss_col] = +config.loss_row_scale;
+  lossrow.set_coeff_back(loss_col, +config.loss_row_scale);
 
   add_segments(lp,
                scenario,
@@ -1830,15 +1980,36 @@ DirResult add_direction(const LossConfig& config,
           .context = make_block_context(
               scenario.uid(), stage.uid(), block.uid(), nseg + j),
       });
-      linkrow[ocol] = -1.0;
+      linkrow.set_coeff_back(ocol, -1.0);
       const double loss_j = k_loss * (lo + hi);
       const double scaled_loss = loss_j * config.loss_row_scale;
       if (std::abs(loss_j) >= kLossCoeffTolerance
           && std::abs(scaled_loss) >= kLossLpRowTolerance)
       {
-        lossrow[ocol] = -scaled_loss;
+        lossrow.set_coeff_back(ocol, -scaled_loss);
       }
       lo = hi;
+    }
+    if (unbounded_tier) {
+      const double loss_o = k_loss
+          * seg_geom(effective_envelope, nseg, nseg, config.pwl_layout).slope;
+      const auto ocol = lp.add_col({
+          .lowb = 0,
+          .uppb = LinearProblem::DblMax,
+          .cost = overflow_unit_cost(config, scenario, stage, block, loss_o),
+          .class_name = Line::class_name.full_name(),
+          .variable_name = labels.seg,
+          .variable_uid = uid,
+          .context = make_block_context(
+              scenario.uid(), stage.uid(), block.uid(), nseg + 1),
+      });
+      linkrow.set_coeff_back(ocol, -1.0);
+      const double scaled_loss = loss_o * config.loss_row_scale;
+      if (std::abs(loss_o) >= kLossCoeffTolerance
+          && std::abs(scaled_loss) >= kLossLpRowTolerance)
+      {
+        lossrow.set_coeff_back(ocol, -scaled_loss);
+      }
     }
   }
 
@@ -2104,6 +2275,18 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
     return result;
   }
 
+  // Unlimited line (no flow cap) with a decoupled envelope: no overflow
+  // ladder can end on the cap, so ONE unbounded |f| overflow column past
+  // the envelope (segment form: ``u`` in the abs rows; λ-form: ``u±`` in
+  // the flow row) carries the flow above it.  Its chord slope is the
+  // envelope tangent's ``2·c·env`` (never below any tangent row, so the
+  // chord stays feasible) and it is priced at ``loss_overflow_cost`` per
+  // MWh of that chord loss (see ``unlimited_overflow``).  Without it the
+  // |f| ladder stopped at the envelope (the envelope capped the flow) and
+  // ``ℓ`` had a non-finite column bound.
+  const bool unbounded_tier =
+      unlimited_overflow(config, enforce_capacity, fmax_phys);
+
   const int nseg = config.nseg;
   assert(nseg > 0 && "line_losses: nseg must be positive");
 
@@ -2274,7 +2457,8 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   const std::vector<double> secant_nodes = secant_lower
       ? tsf_secant_nodes(effective_fmax, m_secant)
       : std::vector<double> {};
-  double loss_uppb = k_loss * fmax_phys * fmax_phys;
+  double loss_uppb =
+      unbounded_tier ? LinearProblem::DblMax : k_loss * fmax_phys * fmax_phys;
   if (secant_lower && fmax_phys < effective_fmax) {
     for (std::size_t j = 1; j < secant_nodes.size(); ++j) {
       const double lo = secant_nodes[j - 1];
@@ -2320,21 +2504,13 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   //
   // The only sign-symmetric allocation is ``split`` (each bus pays
   // 50% of ℓ regardless of flow direction), so we force it here.
-  // A one-time warning fires if the caller requested a different
-  // mode so the override is visible.  Per-direction loss accounting
-  // for signed flow would require splitting ℓ into ℓ_p + ℓ_n with
-  // SOS1-style mutual exclusion — out of scope for pure LP.
-  if (config.allocation != LossAllocationMode::split) {
-    static WarnOnceFlag warned;
-    warn_once(
-        warned,
-        "tangent_signed_flow: loss_allocation_mode '{}' is "
-        "direction-blind for signed flow and was overridden to "
-        "'split' (only sign-symmetric mode).  This is the cure for "
-        "the R/A asymmetry observed in the reference case (see task #107).",
-        (config.allocation == LossAllocationMode::sender) ? "sender"
-                                                          : "receiver");
-  }
+  // ``LineLP`` resolves the allocation before this point: an unset
+  // ``loss_allocation_mode`` already arrives as ``split`` for this mode,
+  // and an EXPLICIT ``receiver`` / ``sender`` is reported there (once
+  // per line, or once for the global option) — the cure for the R/A
+  // asymmetry observed in the reference case (task #107).  Per-direction loss
+  // accounting for signed flow would require splitting ℓ into ℓ_p + ℓ_n
+  // with SOS1-style mutual exclusion — out of scope for pure LP.
   apply_loss_allocation(brow_a, brow_b, loss_col, LossAllocationMode::split);
 
   // ── |f|-envelope columns + chord upper bound ───────────────────────
@@ -2418,10 +2594,16 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   // ``enforce_capacity = false`` (retired EL=0 path) keeps the ladder
   // at ``fmax_phys``: the loss column bound ``c·fmax_phys²`` already
   // limits the free flow column there.
-  const std::vector<double> overflow_bp = decoupled_envelope
+  const std::vector<double> overflow_bp =
+      (decoupled_envelope && !config.placeholder_cap)
       ? overflow_breakpoints(effective_fmax, fmax_phys)
       : std::vector<double> {};
   const auto n_over = static_cast<int>(overflow_bp.size());
+  // Chord slope and per-MW price of the unbounded overflow |f| column.
+  const double over_slope = 2.0 * k_loss * effective_fmax;
+  const double over_cost = unbounded_tier
+      ? overflow_unit_cost(config, scenario, stage, block, over_slope)
+      : 0.0;
 
   // |f| proxy columns of the segment form (regimes A/B: the inner
   // ``v_l`` plus the overflow ``u_j``); empty under the λ-form (C) and
@@ -2507,6 +2689,33 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
       }));
     }
 
+    // Unbounded overflow past ``±env`` (unlimited line): ``u⁺`` / ``u⁻``
+    // extend the flow row ``f = Σ b_l·λ_l + u⁺ − u⁻`` and the chord
+    // ``ℓ ≤ Σ c·b_l²·λ_l + 2c·env·(u⁺ + u⁻)``; dead side skipped one-way.
+    std::vector<std::pair<ColIndex, double>> lambda_over;
+    if (unbounded_tier) {
+      for (const double sign : {+1.0, -1.0}) {
+        if (one_sided && s_dir * sign < 0.0) {
+          continue;
+        }
+        lambda_over.emplace_back(
+            lp.add_col({
+                .lowb = 0.0,
+                .uppb = LinearProblem::DblMax,
+                .cost = over_cost,
+                .pin_scale = true,
+                .class_name = Line::class_name.full_name(),
+                .variable_name = flow_overflow_name,
+                .variable_uid = uid,
+                .context = make_block_context(scenario.uid(),
+                                              stage.uid(),
+                                              block.uid(),
+                                              sign > 0.0 ? 1 : 2),
+            }),
+            sign);
+      }
+    }
+
     // Convexity row: Σ λ_l = 1
     {
       auto crow =
@@ -2543,6 +2752,9 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
           frow[lambda_cols[static_cast<std::size_t>(l)]] = b_l;
         }
       }
+      for (const auto& [uc, sign] : lambda_over) {
+        frow[uc] = sign;
+      }
       frow[flow_col] = -1.0;
       [[maybe_unused]] const auto idx = lp.add_row(std::move(frow));
     }
@@ -2570,6 +2782,9 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
           ubrow[lambda_cols[static_cast<std::size_t>(l)]] =
               +coef * config.loss_row_scale;
         }
+      }
+      for (const auto& [uc, sign] : lambda_over) {
+        ubrow[uc] = +over_slope * config.loss_row_scale;
       }
       ubrow[loss_col] = -config.loss_row_scale;
       [[maybe_unused]] const auto idx = lp.add_row(std::move(ubrow));
@@ -2704,7 +2919,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
     // One-way with a single secant and no overflow tier: ``v = s·f``
     // exactly, so the |f| column is substituted out and the chord
     // ``ℓ ≤ c·fmax·s·f`` sits on the flow column (1 col + 2 rows saved).
-    if (one_sided && L == 1 && n_over == 0) {
+    if (one_sided && L == 1 && n_over == 0 && !unbounded_tier) {
       auto ubrow =
           SparseRow {
               .class_name = Line::class_name.full_name(),
@@ -2775,6 +2990,19 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
                   scenario.uid(), stage.uid(), block.uid(), L + j),
           }));
           lo = hi;
+        }
+        if (unbounded_tier) {
+          v_cols.push_back(lp.add_col({
+              .lowb = 0.0,
+              .uppb = LinearProblem::DblMax,
+              .cost = v_cost + over_cost,
+              .pin_scale = true,
+              .class_name = Line::class_name.full_name(),
+              .variable_name = LineLP::FlowAbsName,
+              .variable_uid = uid,
+              .context = make_block_context(
+                  scenario.uid(), stage.uid(), block.uid(), L + 1),
+          }));
         }
       }
 
@@ -2854,6 +3082,9 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
               +k_loss * (lo + hi) * config.loss_row_scale;
           lo = hi;
         }
+        if (unbounded_tier) {
+          ubrow[v_cols.back()] = +over_slope * config.loss_row_scale;
+        }
         ubrow[loss_col] = -config.loss_row_scale;
         [[maybe_unused]] const auto idx = lp.add_row(std::move(ubrow));
       }
@@ -2925,6 +3156,13 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
       tangent_points.push_back(-b);
       tangent_points.push_back(+b);
     }
+  } else if (!secant_lower && unbounded_tier
+             && config.tangent_points != LineLossTangentPoints::rating)
+  {
+    // Unlimited line: the envelope tangents put ``ℓ`` on ``c·env²`` at
+    // the envelope, the overflow column's chord slope continues them.
+    tangent_points.push_back(-effective_fmax);
+    tangent_points.push_back(+effective_fmax);
   }
   for (const auto [ti, f_k] : gtopt::compat::enumerate(tangent_points)) {
     const int k = static_cast<int>(ti) + 1;
@@ -3124,11 +3362,20 @@ BlockResult add_piecewise(const LossConfig& config,
   // Σ widths = ``block_tmax``, so the flow cap is unchanged.  Without
   // headroom the legacy ``tmax``-anchored segments are kept.
   const std::vector<double> overflow_bp =
-      (config.loss_envelope > 0.0 && enforce_capacity)
+      (config.loss_envelope > 0.0 && enforce_capacity
+       && !config.placeholder_cap)
       ? overflow_breakpoints(config.loss_envelope, block_tmax)
       : std::vector<double> {};
-  const double inner_envelope =
-      overflow_bp.empty() ? block_tmax : config.loss_envelope;
+  // Unlimited line (no flow cap): the K segments cover the envelope and
+  // ONE unbounded overflow segment past it carries the last segment's
+  // loss factor, priced at ``loss_overflow_cost`` per MWh of loss (see
+  // ``unlimited_overflow``).  Without it the segments were spread over
+  // ``DblMax`` (non-finite loss factors).
+  const bool unbounded_tier =
+      unlimited_overflow(config, enforce_capacity, block_tmax);
+  const double inner_envelope = (overflow_bp.empty() && !unbounded_tier)
+      ? block_tmax
+      : config.loss_envelope;
   const double seg_width = inner_envelope / nseg;
   const double seg_tcost = block_tcost;
   const double seg_uppb = enforce_capacity ? seg_width : LinearProblem::DblMax;
@@ -3192,6 +3439,25 @@ BlockResult add_piecewise(const LossConfig& config,
       seg_cols.push_back(ocol);
       lf_out.push_back(lf_j);
       lo = hi;
+    }
+    if (unbounded_tier) {
+      const double lf_o = seg_width * config.resistance
+          * static_cast<double>((2 * nseg) - 1) / config.V2;
+      const auto ocol = lp.add_col({
+          .lowb = 0,
+          .uppb = LinearProblem::DblMax,
+          .cost = seg_tcost
+              + overflow_unit_cost(config, scenario, stage, block, lf_o),
+          .class_name = Line::class_name.full_name(),
+          .variable_name = labels.seg,
+          .variable_uid = uid,
+          .context = make_block_context(
+              scenario.uid(), stage.uid(), block.uid(), nseg + 1),
+      });
+      apply_linear_allocation(
+          sending_brow, receiving_brow, ocol, lf_o, config.allocation);
+      seg_cols.push_back(ocol);
+      lf_out.push_back(lf_o);
     }
   }
 
@@ -4007,9 +4273,11 @@ BlockResult dispatch_block(const LossConfig& config,
   // range to spread the PWL over: ``width = DblMax / K`` overflows the
   // segment slopes to ``inf`` and the per-line row scale to 0, stamping
   // ``NaN`` loss coefficients that each solver reads differently (CPLEX
-  // and HiGHS then return different "optimal" objectives).  Model such
-  // a line lossless and say so; rate it or set ``loss_envelope`` to
-  // keep its losses.
+  // and HiGHS then return different "optimal" objectives).  ``LineLP``
+  // normally gives such a line the physical range of the system as its
+  // envelope; only when that is undefined (no
+  // generator capacity, no demand) does it get here.  Model it lossless
+  // and say so; rate it or set ``loss_envelope`` to keep its losses.
   const auto unbounded = [](double cap)
   { return !std::isfinite(cap) || cap >= LinearProblem::DblMax; };
   const bool no_envelope = envelope_mode && config.nseg > 0
@@ -4109,7 +4377,7 @@ BlockResult dispatch_block(const LossConfig& config,
       // missed it.  Promote to a runtime check that survives
       // -DNDEBUG.
       if (capacity_col) [[unlikely]] {
-        spdlog::critical(
+        SPDLOG_CRITICAL(
             "line_losses: piecewise_direct dispatcher reached with "
             "capacity_col (line uid={}); resolve_mode demotion was "
             "bypassed.  Aborting to avoid silently producing an "

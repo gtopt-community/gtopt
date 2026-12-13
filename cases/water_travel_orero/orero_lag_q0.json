@@ -1,0 +1,827 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1,
+      "demand_fail_cost": 10000,
+      "use_water_travel_time": true
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1.0
+      },
+      {
+        "uid": 2,
+        "duration": 1.0
+      },
+      {
+        "uid": 3,
+        "duration": 1.0
+      },
+      {
+        "uid": 4,
+        "duration": 1.0
+      },
+      {
+        "uid": 5,
+        "duration": 1.0
+      },
+      {
+        "uid": 6,
+        "duration": 1.0
+      },
+      {
+        "uid": 7,
+        "duration": 1.0
+      },
+      {
+        "uid": 8,
+        "duration": 1.0
+      },
+      {
+        "uid": 9,
+        "duration": 1.0
+      },
+      {
+        "uid": 10,
+        "duration": 1.0
+      },
+      {
+        "uid": 11,
+        "duration": 1.0
+      },
+      {
+        "uid": 12,
+        "duration": 1.0
+      },
+      {
+        "uid": 13,
+        "duration": 1.0
+      },
+      {
+        "uid": 14,
+        "duration": 1.0
+      },
+      {
+        "uid": 15,
+        "duration": 1.0
+      },
+      {
+        "uid": 16,
+        "duration": 1.0
+      },
+      {
+        "uid": 17,
+        "duration": 1.0
+      },
+      {
+        "uid": 18,
+        "duration": 1.0
+      },
+      {
+        "uid": 19,
+        "duration": 1.0
+      },
+      {
+        "uid": 20,
+        "duration": 1.0
+      },
+      {
+        "uid": 21,
+        "duration": 1.0
+      },
+      {
+        "uid": 22,
+        "duration": 1.0
+      },
+      {
+        "uid": 23,
+        "duration": 1.0
+      },
+      {
+        "uid": 24,
+        "duration": 1.0
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 1
+      },
+      {
+        "uid": 2,
+        "first_block": 1,
+        "count_block": 1
+      },
+      {
+        "uid": 3,
+        "first_block": 2,
+        "count_block": 1
+      },
+      {
+        "uid": 4,
+        "first_block": 3,
+        "count_block": 1
+      },
+      {
+        "uid": 5,
+        "first_block": 4,
+        "count_block": 1
+      },
+      {
+        "uid": 6,
+        "first_block": 5,
+        "count_block": 1
+      },
+      {
+        "uid": 7,
+        "first_block": 6,
+        "count_block": 1
+      },
+      {
+        "uid": 8,
+        "first_block": 7,
+        "count_block": 1
+      },
+      {
+        "uid": 9,
+        "first_block": 8,
+        "count_block": 1
+      },
+      {
+        "uid": 10,
+        "first_block": 9,
+        "count_block": 1
+      },
+      {
+        "uid": 11,
+        "first_block": 10,
+        "count_block": 1
+      },
+      {
+        "uid": 12,
+        "first_block": 11,
+        "count_block": 1
+      },
+      {
+        "uid": 13,
+        "first_block": 12,
+        "count_block": 1
+      },
+      {
+        "uid": 14,
+        "first_block": 13,
+        "count_block": 1
+      },
+      {
+        "uid": 15,
+        "first_block": 14,
+        "count_block": 1
+      },
+      {
+        "uid": 16,
+        "first_block": 15,
+        "count_block": 1
+      },
+      {
+        "uid": 17,
+        "first_block": 16,
+        "count_block": 1
+      },
+      {
+        "uid": 18,
+        "first_block": 17,
+        "count_block": 1
+      },
+      {
+        "uid": 19,
+        "first_block": 18,
+        "count_block": 1
+      },
+      {
+        "uid": 20,
+        "first_block": 19,
+        "count_block": 1
+      },
+      {
+        "uid": 21,
+        "first_block": 20,
+        "count_block": 1
+      },
+      {
+        "uid": 22,
+        "first_block": 21,
+        "count_block": 1
+      },
+      {
+        "uid": 23,
+        "first_block": 22,
+        "count_block": 1
+      },
+      {
+        "uid": 24,
+        "first_block": 23,
+        "count_block": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "orero_lag_q0",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "load",
+        "bus": 1,
+        "capacity": [
+          1370,
+          1390,
+          1360,
+          1290,
+          1290,
+          1410,
+          1650,
+          2000,
+          2240,
+          2320,
+          2230,
+          2310,
+          2230,
+          2200,
+          2130,
+          2070,
+          2130,
+          2140,
+          2240,
+          2280,
+          2240,
+          2120,
+          1850,
+          1590
+        ]
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "h1",
+        "bus": 1,
+        "gcost": 0.0,
+        "capacity": 500.0
+      },
+      {
+        "uid": 2,
+        "name": "h2",
+        "bus": 1,
+        "gcost": 0.0,
+        "capacity": 500.0
+      },
+      {
+        "uid": 3,
+        "name": "h3",
+        "bus": 1,
+        "gcost": 0.0,
+        "capacity": 500.0
+      },
+      {
+        "uid": 4,
+        "name": "h4",
+        "bus": 1,
+        "gcost": 0.0,
+        "capacity": 500.0
+      },
+      {
+        "uid": 9,
+        "name": "thermal",
+        "bus": 1,
+        "gcost": 25.2,
+        "pmin": 500.0,
+        "capacity": 2500.0
+      }
+    ],
+    "junction_array": [
+      {
+        "uid": 1,
+        "name": "j1"
+      },
+      {
+        "uid": 2,
+        "name": "j2"
+      },
+      {
+        "uid": 3,
+        "name": "j3"
+      },
+      {
+        "uid": 4,
+        "name": "j4"
+      },
+      {
+        "uid": 9,
+        "name": "sea",
+        "drain": true
+      }
+    ],
+    "waterway_array": [
+      {
+        "uid": 11,
+        "name": "gen1",
+        "junction_a": 1,
+        "junction_b": 3,
+        "fmin": 13.88888888888889,
+        "fmax": 41.666666666666664,
+        "travel_time": 2.0,
+        "travel_mode": "lag",
+        "initial_transit_flow": 13.88888888888889
+      },
+      {
+        "uid": 21,
+        "name": "spill1",
+        "junction_a": 1,
+        "junction_b": 3,
+        "fmin": 0.0,
+        "travel_time": 2.0,
+        "travel_mode": "lag"
+      },
+      {
+        "uid": 12,
+        "name": "gen2",
+        "junction_a": 2,
+        "junction_b": 3,
+        "fmin": 16.666666666666664,
+        "fmax": 41.666666666666664,
+        "travel_time": 3.0,
+        "travel_mode": "lag",
+        "initial_transit_flow": 16.666666666666664
+      },
+      {
+        "uid": 22,
+        "name": "spill2",
+        "junction_a": 2,
+        "junction_b": 3,
+        "fmin": 0.0,
+        "travel_time": 3.0,
+        "travel_mode": "lag"
+      },
+      {
+        "uid": 13,
+        "name": "gen3",
+        "junction_a": 3,
+        "junction_b": 4,
+        "fmin": 27.77777777777778,
+        "fmax": 83.33333333333333,
+        "travel_time": 4.0,
+        "travel_mode": "lag",
+        "initial_transit_flow": 27.77777777777778
+      },
+      {
+        "uid": 23,
+        "name": "spill3",
+        "junction_a": 3,
+        "junction_b": 4,
+        "fmin": 0.0,
+        "travel_time": 4.0,
+        "travel_mode": "lag"
+      },
+      {
+        "uid": 14,
+        "name": "gen4",
+        "junction_a": 4,
+        "junction_b": 9,
+        "fmin": 36.11111111111111,
+        "fmax": 69.44444444444444
+      },
+      {
+        "uid": 24,
+        "name": "spill4",
+        "junction_a": 4,
+        "junction_b": 9,
+        "fmin": 0.0
+      }
+    ],
+    "turbine_array": [
+      {
+        "uid": 1,
+        "name": "tur1",
+        "waterway": 11,
+        "generator": 1,
+        "production_factor": 3.2563799999999996
+      },
+      {
+        "uid": 2,
+        "name": "tur2",
+        "waterway": 12,
+        "generator": 2,
+        "production_factor": 2.7788571428571434
+      },
+      {
+        "uid": 3,
+        "name": "tur3",
+        "waterway": 13,
+        "generator": 3,
+        "production_factor": 0.80748
+      },
+      {
+        "uid": 4,
+        "name": "tur4",
+        "waterway": 14,
+        "generator": 4,
+        "production_factor": 4.718084210526316
+      }
+    ],
+    "reservoir_array": [
+      {
+        "uid": 1,
+        "name": "r1",
+        "junction": 1,
+        "capacity": 1.5,
+        "emin": 0.8,
+        "emax": 1.5,
+        "eini": 1.0,
+        "efin": 1.2,
+        "flow_conversion_rate": 0.0036
+      },
+      {
+        "uid": 2,
+        "name": "r2",
+        "junction": 2,
+        "capacity": 1.2,
+        "emin": 0.6,
+        "emax": 1.2,
+        "eini": 0.8,
+        "efin": 0.7000000000000001,
+        "flow_conversion_rate": 0.0036
+      },
+      {
+        "uid": 3,
+        "name": "r3",
+        "junction": 3,
+        "capacity": 2.4,
+        "emin": 1.0,
+        "emax": 2.4,
+        "eini": 1.7,
+        "efin": 1.7,
+        "flow_conversion_rate": 0.0036
+      },
+      {
+        "uid": 4,
+        "name": "r4",
+        "junction": 4,
+        "capacity": 1.6,
+        "emin": 0.7000000000000001,
+        "emax": 1.6,
+        "eini": 1.2,
+        "efin": 1.4000000000000001,
+        "flow_conversion_rate": 0.0036
+      }
+    ],
+    "flow_array": [
+      {
+        "uid": 1,
+        "name": "inflow1",
+        "direction": 1,
+        "junction": 1,
+        "discharge": [
+          [
+            [
+              27.77777777777778
+            ],
+            [
+              25.0
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              19.444444444444443
+            ],
+            [
+              16.666666666666664
+            ],
+            [
+              19.444444444444443
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              25.0
+            ],
+            [
+              27.77777777777778
+            ],
+            [
+              30.555555555555554
+            ],
+            [
+              33.33333333333333
+            ],
+            [
+              27.77777777777778
+            ],
+            [
+              30.555555555555554
+            ],
+            [
+              33.33333333333333
+            ],
+            [
+              30.555555555555554
+            ],
+            [
+              27.77777777777778
+            ],
+            [
+              25.0
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              19.444444444444443
+            ],
+            [
+              16.666666666666664
+            ],
+            [
+              19.444444444444443
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              25.0
+            ],
+            [
+              27.77777777777778
+            ]
+          ]
+        ]
+      },
+      {
+        "uid": 2,
+        "name": "inflow2",
+        "direction": 1,
+        "junction": 2,
+        "discharge": [
+          [
+            [
+              22.22222222222222
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              25.0
+            ],
+            [
+              25.0
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              19.444444444444443
+            ],
+            [
+              16.666666666666664
+            ],
+            [
+              19.444444444444443
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              25.0
+            ],
+            [
+              25.0
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              25.0
+            ],
+            [
+              25.0
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              19.444444444444443
+            ],
+            [
+              16.666666666666664
+            ],
+            [
+              19.444444444444443
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              25.0
+            ],
+            [
+              25.0
+            ],
+            [
+              22.22222222222222
+            ],
+            [
+              22.22222222222222
+            ]
+          ]
+        ]
+      },
+      {
+        "uid": 3,
+        "name": "inflow3",
+        "direction": 1,
+        "junction": 3,
+        "discharge": [
+          [
+            [
+              22.499999999999996
+            ],
+            [
+              22.777777777777775
+            ],
+            [
+              11.11111111111111
+            ],
+            [
+              5.555555555555555
+            ],
+            [
+              8.333333333333332
+            ],
+            [
+              11.11111111111111
+            ],
+            [
+              8.333333333333332
+            ],
+            [
+              5.555555555555555
+            ],
+            [
+              2.7777777777777777
+            ],
+            [
+              2.7777777777777777
+            ],
+            [
+              2.7777777777777777
+            ],
+            [
+              5.555555555555555
+            ],
+            [
+              11.11111111111111
+            ],
+            [
+              8.333333333333332
+            ],
+            [
+              8.333333333333332
+            ],
+            [
+              5.555555555555555
+            ],
+            [
+              5.555555555555555
+            ],
+            [
+              5.555555555555555
+            ],
+            [
+              2.7777777777777777
+            ],
+            [
+              2.7777777777777777
+            ],
+            [
+              5.555555555555555
+            ],
+            [
+              5.555555555555555
+            ],
+            [
+              2.7777777777777777
+            ],
+            [
+              0.0
+            ]
+          ]
+        ]
+      },
+      {
+        "uid": 4,
+        "name": "inflow4",
+        "direction": 1,
+        "junction": 4,
+        "discharge": [
+          [
+            [
+              7.777777777777777
+            ],
+            [
+              6.666666666666666
+            ],
+            [
+              4.444444444444445
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ],
+            [
+              0.0
+            ]
+          ]
+        ]
+      }
+    ]
+  }
+}

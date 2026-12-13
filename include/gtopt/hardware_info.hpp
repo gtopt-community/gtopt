@@ -45,7 +45,8 @@ namespace gtopt
 /// Effective physical CPU core count.  Equal to
 /// `detected_physical_concurrency()` unless `set_cpu_quota_pct()` has
 /// been called with a value in (0, 100), in which case the result is
-/// `ceil(detected × pct / 100)` (always at least 1).
+/// `ceil(detected × pct / 100)` (always at least 1).  A thread cap
+/// (`thread_cap()`, `$GTOPT_TEST_THREADS`) bounds the result further.
 ///
 /// All work-pool factories should call this — never
 /// `std::thread::hardware_concurrency()` directly — so the CPU quota
@@ -64,6 +65,26 @@ void set_cpu_quota_pct(double pct) noexcept;
 /// Currently configured CPU quota in percent, or 0 when no clamp is
 /// active.  Useful for logging and tests.
 [[nodiscard]] double get_cpu_quota_pct() noexcept;
+
+/// Environment variable capping the cores a process uses: a positive
+/// integer N makes `physical_concurrency()` (every work pool sized from
+/// it) return at most N, and the solver backends that otherwise take
+/// every core by default (CPLEX, MindOpt with `threads = 0`; HiGHS for a
+/// MIP) use at most N threads.  Meant for test runners: `ctest -jN`
+/// starts many test processes at once, and without a cap each one sizes
+/// its pools and solver threads for the whole host (oversubscription:
+/// a 1 s case took 30-80 s).  Unset / empty / 0 / unparsable = no cap.
+inline constexpr const char* thread_cap_env = "GTOPT_TEST_THREADS";
+
+/// Parse `$GTOPT_TEST_THREADS` now (0 = no cap).
+[[nodiscard]] unsigned thread_cap_from_env() noexcept;
+
+/// Process-global core cap, 0 when none.  Read once from
+/// `$GTOPT_TEST_THREADS` on first use; `set_thread_cap()` overrides it.
+[[nodiscard]] unsigned thread_cap() noexcept;
+
+/// Override the process-global core cap (0 = no cap).
+void set_thread_cap(unsigned cap) noexcept;
 
 /// Ratio of logical to physical cores (1 without HT, typically 2 with HT).
 /// Returns 1 on detection failure.  Always uses

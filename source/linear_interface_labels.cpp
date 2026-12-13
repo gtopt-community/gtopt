@@ -24,16 +24,18 @@
 #include <system_error>
 #include <vector>
 
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/error.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_interface_labels_codec.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_file_format.hpp>
 #include <gtopt/lp_name_spill.hpp>
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -73,8 +75,9 @@ void LinearInterface::generate_labels_from_maps(
 
   // Forced-all LabelMaker: `m_label_maker_` is whatever flatten
   // captured (typically `none`).  Here we want real labels always,
-  // synthesised on demand from metadata.
-  const LabelMaker writer_labels {LpNamesLevel::all};
+  // synthesised on demand from metadata, in the run's label style
+  // (`lp_label_style`, issue #508; compact unless set).
+  const LabelMaker writer_labels = m_label_maker_.with_level(LpNamesLevel::all);
 
   const auto ncols = static_cast<size_t>(m_backend_->get_num_cols());
   col_names.assign(ncols, std::string {});
@@ -150,7 +153,7 @@ void LinearInterface::generate_labels_from_maps(
     view.context = meta.context;
     auto label = writer_labels.make_col_label(view);
     if (label.empty()) {
-      spdlog::error(
+      SPDLOG_ERROR(
           "LinearInterface::generate_labels_from_maps: col {} metadata: "
           "class_name='{}' variable_name='{}' variable_uid={}",
           i,
@@ -336,9 +339,9 @@ namespace
   {
     const auto probe = sandbox_ofstream(path, std::ios::out | std::ios::trunc);
     if (!probe.is_open()) {
-      spdlog::warn("cannot create {}: {}",
-                   path,
-                   std::error_code(errno, std::generic_category()).message());
+      SPDLOG_WARN("cannot create {}: {}",
+                  path,
+                  std::error_code(errno, std::generic_category()).message());
       return false;
     }
   }
@@ -346,9 +349,9 @@ namespace
   try {
     ok = backend.write_lp(stem.c_str(), format);
   } catch (const std::exception& e) {
-    spdlog::warn("writing {} failed: {}", path, e.what());
+    SPDLOG_WARN("writing {} failed: {}", path, e.what());
   } catch (...) {
-    spdlog::warn("writing {} failed with an unknown exception", path);
+    SPDLOG_WARN("writing {} failed with an unknown exception", path);
   }
   std::error_code ec;
   if (ok) {
@@ -368,7 +371,8 @@ namespace
 
 auto LinearInterface::write_lp(const std::string& filename,
                                LpFileFormat format,
-                               LpFormatFallback fallback) const
+                               LpFormatFallback fallback,
+                               std::optional<fio::FileCodec> codec) const
     -> std::expected<std::string, Error>
 {
   if (filename.empty()) {
@@ -413,19 +417,58 @@ auto LinearInterface::write_lp(const std::string& filename,
     });
   }
 
+  // Every model file goes through the file layer: the
+  // backend writes a raw temporary beside the final file (tracked by the
+  // temp registry), which is then compressed (`lp_compression`, default
+  // zstd) or renamed atomically into `<stem>.lp[.zst|.gz]`; the raw
+  // temporary is removed on every path.
+  const auto eff_codec = codec.value_or(fio::lp_file_codec());
+  std::optional<fio::FileError> file_error;
+  const auto attempt = [&](LpFileFormat f) -> std::optional<std::string>
+  {
+    fio::StagedNativeFile staged(lp_file_path(filename, f));
+    if (staged.raw_path().empty()
+        || !backend_write(*m_backend_, staged.raw_stem().string(), f))
+    {
+      // The backend reports only "failed": tell a file-system failure
+      // (directory not writable: an output write failure, exit 7) from
+      // a backend that cannot write the format (try the other one).
+      auto dir =
+          std::filesystem::path {lp_file_path(filename, f)}.parent_path();
+      if (dir.empty()) {
+        dir = ".";
+      }
+      // Never create the directory here (check_writable_dir would): a
+      // missing one is the failure itself.
+      std::error_code dir_ec;
+      if (!std::filesystem::is_directory(dir, dir_ec)) {
+        file_error = fio::make_error(
+            dir, fio::FileOp::open, "no such directory (ENOENT)");
+      } else if (const auto w = check_writable_dir(dir); !w) {
+        file_error = fio::make_error(dir, fio::FileOp::write, w.error());
+      }
+      return std::nullopt;
+    }
+    auto committed = staged.commit(eff_codec, fio::FileClass::bulk);
+    if (!committed) {
+      file_error = std::move(committed.error());
+      return std::nullopt;
+    }
+    return committed->string();
+  };
+
   auto written = format;
-  bool ok = backend_write(*m_backend_, filename, format);
-  if (!ok && fallback == LpFormatFallback::other_format) {
+  auto path = attempt(format);
+  if (!path && !file_error && fallback == LpFormatFallback::other_format) {
     written = other_lp_file_format(format);
-    ok = backend_write(*m_backend_, filename, written);
-    if (ok) {
-      spdlog::warn(
-          "solver backend '{}' could not write '{}{}'; wrote '{}{}' instead",
+    path = attempt(written);
+    if (path) {
+      SPDLOG_WARN(
+          "solver backend '{}' could not write '{}{}'; wrote '{}' instead",
           solver_name(),
           filename,
           lp_file_extension(format),
-          filename,
-          lp_file_extension(written));
+          *path);
     }
   }
 
@@ -438,7 +481,17 @@ auto LinearInterface::write_lp(const std::string& filename,
   // cell, paid only when actually requested.
   drop_formatted_label_caches();
 
-  if (!ok) {
+  if (file_error) {
+    return std::unexpected(Error {
+        .code = ErrorCode::FileIOError,
+        .message = std::format("cannot write the model file '{}{}': {}",
+                               filename,
+                               lp_file_extension(written),
+                               file_error->message()),
+        .status = file_error->errnum,
+    });
+  }
+  if (!path) {
     return std::unexpected(Error {
         .code = ErrorCode::SolverError,
         .message = std::format(
@@ -455,7 +508,7 @@ auto LinearInterface::write_lp(const std::string& filename,
                 : std::string {}),
     });
   }
-  return lp_file_path(filename, written);
+  return *path;
 }
 
 }  // namespace gtopt

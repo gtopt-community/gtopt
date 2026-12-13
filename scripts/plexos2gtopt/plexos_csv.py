@@ -35,6 +35,124 @@ logger = logging.getLogger(__name__)
 DEFAULT_PERIODS = 24
 
 
+class HorizonCoverageError(ValueError):
+    """A dated Data File does not cover the conversion horizon."""
+
+
+def bundle_start(bundle: object) -> date | None:
+    """The horizon start date a bundle's CSVs are aligned on, or ``None``.
+
+    :attr:`plexos_loader.PlexosBundle.horizon_start` (set by
+    ``extract_case`` from the Horizon ``Date From``, or by
+    ``--plexos-start-date``).  Test doubles without it read the legacy
+    way (first date in the file = day 0).
+    """
+    start = getattr(bundle, "horizon_start", None)
+    return start if isinstance(start, date) else None
+
+
+def _row_date(row: dict[str, str | None]) -> date | None:
+    """``date(YEAR, MONTH, DAY)`` of a CSV row, ``None`` when unparseable."""
+    try:
+        return date(
+            int(row.get("YEAR") or ""),
+            int(row.get("MONTH") or ""),
+            int(row.get("DAY") or ""),
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+class _DayAligner:
+    """Maps a CSV row to its horizon day index.
+
+    Without ``start`` (legacy) the first distinct ``(YEAR, MONTH, DAY)``
+    seen is day 0, in file order.  With ``start`` the day index is the
+    calendar distance to ``start`` (``day_offset`` days later), so a file
+    that opens before the horizon (``Nod_Load.csv`` dated two days before
+    a CEN PCP week) is not shifted.  Every date seen is recorded for
+    :meth:`check_coverage`.
+    """
+
+    def __init__(self, start: date | None, day_offset: int) -> None:
+        self.start = start
+        self.day_offset = day_offset
+        self.seen: dict[tuple[str, str, str], int] = {}
+        self.dates: set[date] = set()
+
+    def index(self, row: dict[str, str | None]) -> int | None:
+        """Horizon day index of ``row`` (may be negative / past the end);
+        ``None`` for a row whose date cannot be parsed (start mode)."""
+        if self.start is None:
+            key = (row.get("YEAR") or "", row.get("MONTH") or "", row.get("DAY") or "")
+            if key not in self.seen:
+                self.seen[key] = len(self.seen)
+            return self.seen[key] - self.day_offset
+        when = _row_date(row)
+        if when is None:
+            return None
+        self.dates.add(when)
+        return (when - self.start).days - self.day_offset
+
+    def check_coverage(
+        self, path: Path | str, n_days: int, *, carry_forward: bool
+    ) -> list[int]:
+        """Raise :class:`HorizonCoverageError` when a dated series misses
+        part of the horizon.
+
+        Only multi-date files are time series: a single-date file is a
+        snapshot (``Gen_StartCost.csv`` dated the day before the horizon,
+        ``Hydro_InitialVolume.csv``) whose value carries forward.  A
+        time series read dense (``carry_forward`` False) must hold every
+        horizon day; a carry-forward series (``Lin_MaxRating.csv``) must
+        start on or before the first horizon day.
+
+        A dense series that starts in time but skips days (``Gen_StartCost``
+        2026-04-07 dated 04-07 and 04-10 only) follows the PLEXOS Data File
+        rule, a dated value holds until the next date: the missing horizon
+        day indices are returned (with a warning) for the caller to carry
+        the previous day forward.
+        """
+        if self.start is None or not self.dates:
+            return []
+        first = self.start + timedelta(days=self.day_offset)
+        last = first + timedelta(days=n_days - 1)
+        name = Path(path).name
+        if len(self.dates) == 1:
+            only = next(iter(self.dates))
+            if only > first:
+                logger.warning(
+                    "%s: single-date file dated %s, after the horizon start "
+                    "%s: hours before it have no value",
+                    name,
+                    only,
+                    first,
+                )
+            return []
+        lo, hi = min(self.dates), max(self.dates)
+        if lo > first:
+            raise HorizonCoverageError(
+                f"{name}: dated {lo}..{hi}, starts after the horizon "
+                f"start {first} (horizon {first}..{last})"
+            )
+        if carry_forward:
+            return []
+        missing = [
+            k for k in range(n_days) if first + timedelta(days=k) not in self.dates
+        ]
+        if missing:
+            logger.warning(
+                "%s: dated %s..%s skips %d horizon day(s) (first %s): each "
+                "carries the previous dated day forward (PLEXOS Data File rule)",
+                name,
+                lo,
+                hi,
+                len(missing),
+                first + timedelta(days=missing[0]),
+            )
+        return missing
+
+
 def sniff_delimiter(fh: TextIO) -> str:
     """The field delimiter of an open CSV, from its header line.
 
@@ -49,7 +167,7 @@ def sniff_delimiter(fh: TextIO) -> str:
     return ";" if header.count(";") > header.count(",") else ","
 
 
-def read_long(
+def read_long(  # pylint: disable=too-many-locals,too-many-branches
     path: Path | str,
     *,
     band: int = 1,
@@ -57,6 +175,7 @@ def read_long(
     n_days: int = 1,
     day_offset: int = 0,
     fill_forward: bool = False,
+    start: date | None = None,
 ) -> dict[str, list[float]]:
     """Parse a long-format CEN CSV into ``{name -> [v_t1, v_t2, …]}``.
 
@@ -78,24 +197,38 @@ def read_long(
             that ship only the periods where the rating changes
             (e.g. periods 1, 7, 24 each day).  When False (default,
             legacy behaviour) undefined slots stay 0.0.
+        start: Horizon start date (:func:`bundle_start`).  Rows are
+            placed by their calendar distance to it, never by their
+            order in the file; rows dated before it only seed a series
+            (see below).  ``None`` keeps the legacy rule (first date in
+            the file = day 0).
 
     Returns:
         Dict keyed by ``NAME``; values are lists of length
-        ``periods * n_days``.  Multi-day rows are concatenated in
-        calendar order (first (Y,M,D) tuple seen = day-0).
+        ``periods * n_days``.
+
+    With ``start``, a series with no row inside the horizon but rows
+    before it (a snapshot dated the day before, e.g. ``Fuel_Price.csv``)
+    takes its latest pre-horizon day on day 0; with ``fill_forward`` the
+    latest pre-horizon row also seeds the leading undefined slots of a
+    series (PLEXOS carry-forward).  A multi-date file that starts after
+    the horizon start raises :class:`HorizonCoverageError`; one that skips
+    horizon days carries the previous dated day over them.
     """
     out_len = periods * n_days
     out: dict[str, list[float]] = {}
     # Defined-slot bookkeeping for fill_forward: track which (name, slot)
     # actually had a row in the CSV so we can fill the gaps later.
     defined: dict[str, list[bool]] = {}
-    day_keys_seen: dict[tuple[str, str, str], int] = {}
+    # Latest pre-horizon day per name: (day index, {period: value}).
+    seeds: dict[str, tuple[int, dict[int, float]]] = {}
+    aligner = _DayAligner(start, day_offset)
     other_band_rows = 0
     with Path(path).open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh, delimiter=sniff_delimiter(fh))
         # CEN CSVs sometimes ship a BOM on the first header column.
         if reader.fieldnames:
-            reader.fieldnames = [h.lstrip("﻿") for h in reader.fieldnames]
+            reader.fieldnames = [h.lstrip("\ufeff") for h in reader.fieldnames]
         for row in reader:
             try:
                 row_band = int(row.get("BAND", "1") or "1")
@@ -115,15 +248,16 @@ def read_long(
             if period < 1 or period > periods:
                 logger.debug("%s: skipping out-of-range period %d", path, period)
                 continue
-            day_key = (
-                row.get("YEAR", "") or "",
-                row.get("MONTH", "") or "",
-                row.get("DAY", "") or "",
-            )
-            if day_key not in day_keys_seen:
-                day_keys_seen[day_key] = len(day_keys_seen)
-            day_idx = day_keys_seen[day_key] - day_offset
-            if day_idx < 0 or day_idx >= n_days:
+            day_idx = aligner.index(row)
+            if day_idx is None or day_idx >= n_days:
+                continue
+            if day_idx < 0:
+                if start is not None:
+                    prev = seeds.get(name)
+                    if prev is None or day_idx > prev[0]:
+                        seeds[name] = (day_idx, {period: value})
+                    elif day_idx == prev[0]:
+                        prev[1][period] = value
                 continue
             slot = day_idx * periods + (period - 1)
             series = out.setdefault(name, [0.0] * out_len)
@@ -132,15 +266,39 @@ def read_long(
                 defined.setdefault(name, [False] * out_len)[slot] = True
 
     _warn_other_bands(path, band, other_band_rows)
+    missing_days = aligner.check_coverage(path, n_days, carry_forward=fill_forward)
+    # Series dated only before the horizon: with fill_forward the latest
+    # row carries over the whole horizon; otherwise (a snapshot such as
+    # ``Gen_StartCost.csv`` dated the day before) its latest day lands on
+    # day 0, as the legacy reader did.
+    lead: dict[str, float] = {}
+    for name, (_day, by_period) in seeds.items():
+        lead[name] = by_period[max(by_period)]
+        if name in out:
+            continue
+        series = out[name] = [0.0] * out_len
+        defined[name] = [False] * out_len
+        if not fill_forward:
+            for period, value in by_period.items():
+                series[period - 1] = value
+    for day in missing_days:
+        lo_slot = day * periods
+        for name, series in out.items():
+            if day == 0:
+                for period, value in seeds.get(name, (0, {}))[1].items():
+                    series[period - 1] = value
+            else:
+                series[lo_slot : lo_slot + periods] = series[
+                    lo_slot - periods : lo_slot
+                ]
     if fill_forward:
         # Forward-fill: each undefined slot inherits the most recent
-        # defined slot to its left.  Leading undefined slots (no
-        # defined predecessor) stay at 0.0 — caller's problem if that
-        # matters.
+        # defined slot to its left.  Leading undefined slots take the
+        # latest pre-horizon row (``start`` mode), else stay at 0.0.
         for name, series in out.items():
             flags = defined[name]
-            last_defined = 0.0
-            seen_first = False
+            seen_first = name in lead
+            last_defined = lead.get(name, 0.0)
             for i in range(out_len):
                 if flags[i]:
                     last_defined = series[i]
@@ -218,7 +376,7 @@ def read_long_stepped(
     return out
 
 
-def read_wide(
+def read_wide(  # pylint: disable=too-many-locals,too-many-branches
     path: Path | str,
     *,
     periods: int = DEFAULT_PERIODS,
@@ -226,6 +384,7 @@ def read_wide(
     drop_zero_cols: bool = True,
     n_days: int = 1,
     day_offset: int = 0,
+    start: date | None = None,
 ) -> dict[str, list[float]]:
     """Parse a wide-format CEN CSV into ``{column -> [v_t1, v_t2, …]}``.
 
@@ -240,9 +399,14 @@ def read_wide(
             (default) keeps the legacy day-1-only behavior; ``n_days = 7``
             concatenates a full PCP week into a 168-element profile per
             column.  Rows beyond ``day_offset + n_days`` are ignored.
-        day_offset: 0-indexed offset of the first day to extract.  The
-            FIRST distinct ``(YEAR, MONTH, DAY)`` tuple in the CSV is
-            day-0; ``day_offset = 0`` starts at the bundle's first day.
+        day_offset: 0-indexed offset of the first day to extract.
+        start: Horizon start date (:func:`bundle_start`): rows are placed
+            by their calendar distance to it, so ``Nod_Load.csv`` dated
+            from two days before the horizon is not shifted.  Rows dated
+            before it seed day 0 only when the file has no row inside
+            the horizon (a pre-horizon snapshot).  ``None`` keeps the
+            legacy rule: the FIRST distinct ``(YEAR, MONTH, DAY)`` in
+            the CSV is day 0.
 
     Returns:
         Dict keyed by column name (bus / reservoir / line); values are
@@ -253,23 +417,40 @@ def read_wide(
     interpreted as metadata; everything else is a data column.  When
     ``n_days > 1`` the per-day rows are concatenated in calendar order
     (day-0 fills slots 0..periods-1, day-1 fills periods..2·periods-1,
-    etc.).
+    etc.).  A multi-date file that starts after the horizon start raises
+    :class:`HorizonCoverageError` (``start`` mode); skipped horizon days
+    carry the previous dated day.
     """
     out_len = periods * n_days
     out: dict[str, list[float]] = {}
     meta_cols = {"YEAR", "MONTH", "DAY", "PERIOD", "BAND"}
-    day_keys_seen: dict[tuple[str, str, str], int] = {}
+    aligner = _DayAligner(start, day_offset)
     other_band_rows = 0
+    in_horizon = False
+    # Latest pre-horizon day: its index and its ``(period, row)`` rows.
+    seed_day: int | None = None
+    seed_rows: list[tuple[int, dict[str, str | None]]] = []
     with Path(path).open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh, delimiter=sniff_delimiter(fh))
         if reader.fieldnames is None:
             return out
         # Strip BOM and identify data columns once.
-        reader.fieldnames = [h.lstrip("﻿") for h in reader.fieldnames]
+        reader.fieldnames = [h.lstrip("\ufeff") for h in reader.fieldnames]
         has_band = "BAND" in reader.fieldnames
         data_cols = [h for h in reader.fieldnames if h not in meta_cols]
         for col in data_cols:
             out[col] = [0.0] * out_len
+
+        def _store(slot: int, row: dict[str, str | None]) -> None:
+            for col in data_cols:
+                raw = row.get(col, "")
+                if raw is None or raw == "":
+                    continue
+                try:
+                    out[col][slot] = float(raw)
+                except ValueError:
+                    continue
+
         for row in reader:
             if has_band:
                 try:
@@ -285,34 +466,46 @@ def read_wide(
                 continue
             if period < 1 or period > periods:
                 continue
-            # Identify which day this row belongs to.  CSV row order is
-            # taken as authoritative — the first (Y,M,D) seen is day-0.
-            day_key = (
-                row.get("YEAR", "") or "",
-                row.get("MONTH", "") or "",
-                row.get("DAY", "") or "",
-            )
-            if day_key not in day_keys_seen:
-                day_keys_seen[day_key] = len(day_keys_seen)
-            day_idx = day_keys_seen[day_key] - day_offset
-            if day_idx < 0 or day_idx >= n_days:
+            day_idx = aligner.index(row)
+            if day_idx is None or day_idx >= n_days:
                 continue
-            slot = day_idx * periods + (period - 1)
-            for col in data_cols:
-                raw = row.get(col, "")
-                if raw is None or raw == "":
-                    continue
-                try:
-                    out[col][slot] = float(raw)
-                except ValueError:
-                    continue
+            if day_idx < 0:
+                if start is not None:
+                    if seed_day is None or day_idx > seed_day:
+                        seed_day, seed_rows = day_idx, []
+                    if day_idx == seed_day:
+                        seed_rows.append((period, row))
+                continue
+            in_horizon = True
+            _store(day_idx * periods + (period - 1), row)
+        if not in_horizon:
+            for period, row in seed_rows:
+                _store(period - 1, row)
+        missing_days = aligner.check_coverage(path, n_days, carry_forward=False)
+        for day in missing_days:
+            if day == 0:
+                if in_horizon:
+                    for period, row in seed_rows:
+                        _store(period - 1, row)
+                continue
+            lo_slot = day * periods
+            for series in out.values():
+                series[lo_slot : lo_slot + periods] = series[
+                    lo_slot - periods : lo_slot
+                ]
     _warn_other_bands(path, band, other_band_rows)
     if drop_zero_cols:
         return {k: v for k, v in out.items() if any(x != 0.0 for x in v)}
     return out
 
 
-__all__ = ["DEFAULT_PERIODS", "read_long", "read_wide"]
+__all__ = [
+    "DEFAULT_PERIODS",
+    "HorizonCoverageError",
+    "bundle_start",
+    "read_long",
+    "read_wide",
+]
 
 
 _DATE_COLS = ("YEAR", "MONTH", "DAY", "PERIOD")

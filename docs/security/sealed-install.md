@@ -16,8 +16,16 @@ infrastructure cyber-security programme. It has two parts:
   It is a root-owned, hash-locked, signed tree. Every launcher re-verifies
   the tree before it runs, and a modified file refuses the run.
 
-Both parts are **off by default**: a normal build and the development
-install (`uv pip install -e "./scripts[dev]"`) are unchanged. Both reuse
+Both parts are **off by default**. A normal install is nevertheless
+**closed by default** ([security.md](../security.md#closed-by-default)): its launchers run the venv Python with `-I`, the tools
+run the install's own `gtopt` (never one on `PATH`), an installed gtopt
+loads plugins only from `<prefix>/lib/gtopt/plugins` and warns about
+`LD_PRELOAD` / `LD_AUDIT` / `LD_LIBRARY_PATH`.  The sealed mode adds
+what a closed install does not have: **signatures and verification** of
+every file (signed manifest, `-I -S` launchers that re-verify the tree,
+plugins loaded from the verified descriptor), refusal instead of
+warnings, and a root-owned tree.  The development install (`uv pip
+install -e "./scripts[dev]"`) is unchanged. Both reuse
 the existing integrity features ([security.md](../security.md)): the
 install manifest (in-toto/SLSA, minisign), `--verify-binary`, the release
 trust dir `/etc/gtopt/release_keys.d`, the CycloneDX SBOM

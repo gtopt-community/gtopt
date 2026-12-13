@@ -11,36 +11,24 @@
  * The BendersCut class implementation is also here.
  */
 
-// SPDLOG_ACTIVE_LEVEL must be set BEFORE any header that transitively
-// includes <spdlog/spdlog.h> — otherwise the SPDLOG_TRACE macro is
-// baked to `(void)0` for this whole translation unit and runtime
-// `set_level(trace)` cannot recover the compiled-out calls.
-//
-// CAVEAT (PCH builds): `cmake_local/PrecompiledHeaders.cmake` includes
-// <spdlog/spdlog.h> in the PCH, so this #define is INERT there and the
-// SPDLOG_TRACE / SPDLOG_DEBUG macros stay compiled out at INFO.  Any
-// diagnostic that must be recoverable at runtime has to use the
-// function form (`spdlog::debug(...)` / `spdlog::trace(...)`), which
-// checks the runtime level instead.
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <string_view>
+#include <utility>
 
 #include <gtopt/benders_cut.hpp>
 #include <gtopt/constraint_names.hpp>
 #include <gtopt/fmap.hpp>
 #include <gtopt/label_maker.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/std_compat.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/work_pool.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -230,7 +218,7 @@ auto build_benders_cut_physical(ColIndex alpha_col,
       // from `state_var->reduced_cost_physical(scale_obj)`; v_hat_phys
       // came from `state_var->col_sol_physical()`.  See the per-cut
       // summary line below for the loop-final aggregate.
-      spdlog::trace(
+      SPDLOG_TRACE(
           "build_benders_cut_physical[ovld1]: src_col={} dep_col={} "
           "rc_phys={:.6e} v_hat_phys={:.6e}",
           static_cast<int>(link.source_col),
@@ -243,7 +231,7 @@ auto build_benders_cut_physical(ColIndex alpha_col,
   // Single per-cut summary line — emitted even when the per-link
   // detail is silenced (cheap: O(1) format args, fires O(cuts/iter)).
   if (trace_on) {
-    spdlog::trace(
+    SPDLOG_TRACE(
         "build_benders_cut_physical[ovld1]: alpha_col={} obj_phys={:.6e} "
         "→ row.lowb={:.6e} ({} links, max|coeff|={:.6e})",
         static_cast<int>(alpha_col),
@@ -297,7 +285,7 @@ auto build_benders_cut_physical(ColIndex alpha_col,
     if (trace_on) {
       // (DIAG 2026-04-30) rc_phys: from `rc_source.get_col_cost()[dep_col]`
       // (ScaledView, physical $/unit); v_hat_phys: state_var cache.
-      spdlog::trace(
+      SPDLOG_TRACE(
           "build_benders_cut_physical[ovld2]: src_col={} dep_col={} "
           "rc_phys={:.6e} v_hat_phys={:.6e}",
           static_cast<int>(link.source_col),
@@ -308,7 +296,7 @@ auto build_benders_cut_physical(ColIndex alpha_col,
   }
 
   if (trace_on) {
-    spdlog::trace(
+    SPDLOG_TRACE(
         "build_benders_cut_physical[ovld2]: alpha_col={} obj_phys={:.6e} "
         "→ row.lowb={:.6e} ({} links, max|coeff|={:.6e})",
         static_cast<int>(alpha_col),
@@ -331,8 +319,8 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
   // Classical Benders feasibility cut (PLP convention): no α column,
   // pure state-coupling built from **row duals** of the fixing
   // equations `dep + sup − sdn = v̂` in the elastic clone.  The
-  // dual value π_i at the clone's Phase-1 optimum is the Farkas
-  // ray component for state variable i — matches
+  // dual value π_i at the clone's Phase-1 optimum is the elastic-filter
+  // dual component for state variable i — matches
   // `plp-agrespd.f::AgrElastici` which reads
   // `lp->getRowPrice()[row]`.  Column reduced costs (the old
   // implementation) are zero for basic state columns and produced
@@ -367,7 +355,7 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
     if (!info.relaxed || info.fixing_row == RowIndex {unknown_index}) {
       continue;
     }
-    // Farkas-ray sign convention: PLP's `osi_lp_get_feasible_cut`
+    // Elastic-dual sign convention: PLP's `osi_lp_get_feasible_cut`
     // stores `ray[i] = -dual[row]`.  Our fixing equation is
     // `dep + sup − sdn = v̂` (gtopt's convention) vs PLP's
     // `dep − sp + sn = v̂`, so PLP's sp = our sdn, sn = our sup.
@@ -377,13 +365,16 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
     // `dep_clone = v̂ + sdn` to meet downstream feasibility).  That
     // is the classical "master state must be at least the
     // clone-feasible dep value" Benders fcut.
-    const double pi = -duals[info.fixing_row];
+    // ÷ κ: the duals of an absolutely priced clone in the legacy price
+    // unit (`RelaxedVarInfo::price_scale`), so the row — and every
+    // threshold applied to it — is the legacy one.
+    const double pi = -duals[info.fixing_row] / info.price_scale;
     // NaN guard mirrors build_multi_cuts: a degenerate elastic re-solve
     // can return NaN duals under an optimal status, and `abs(NaN) < eps`
     // is false — without this the NaN lands in the fcut row and poisons the
     // LP (a NaN RHS is infeasible for every master value).
     if (!std::isfinite(pi)) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "build_feasibility_cut_physical: non-finite dual pi={} at "
           "fixing row {} — link skipped",
           pi,
@@ -428,14 +419,17 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
     // — using var_scale alone silently miscomputes the cut RHS whenever
     // the LP is ruiz-equilibrated.  Under `row_max` / `none` the col
     // scale equals var_scale, so this is a no-op there.
-    const double v_hat_phys =
-        (link.state_var != nullptr) ? link.state_var->col_sol_physical() : 0.0;
+    // `trial_nudge`: the clone's fixing row sits at the box-edge nudged
+    // trial, so its duals and dx belong to v̂ + nudge.
     const double dep_scale_phys = rc_source.get_col_scale(link.dependent_col);
+    const double v_hat_phys =
+        ((link.state_var != nullptr) ? link.state_var->col_sol_physical() : 0.0)
+        + (info.trial_nudge * dep_scale_phys);
     const double dep_clone_phys = v_hat_phys + (dx * dep_scale_phys);
     // NaN primal values from the same degenerate re-solve (see
     // build_multi_cuts): `abs(NaN)` passes the filter above.
     if (!std::isfinite(dep_clone_phys)) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "build_feasibility_cut_physical: non-finite cut point (trial={}, "
           "dx={}) at fixing row {} — link skipped",
           v_hat_phys,
@@ -465,7 +459,7 @@ auto build_feasibility_cut_physical(std::span<const StateVarLink> links,
     // scales (auto_scale_reservoirs / variable_scales) the raw π weights
     // each link by its own scale, the aggregated row is no longer a
     // subgradient of w, and it can remove feasible states.  Same
-    // convention as `build_farkas_recursive_cut` (σ_view / col_scale).
+    // convention as `build_elastic_recursive_cut` (σ_view / col_scale).
     const double pi_phys = (dep_scale_phys > 0.0) ? pi / dep_scale_phys : pi;
     row[link.source_col] = pi_phys;
     row.lowb += pi_phys * clamped;
@@ -678,16 +672,14 @@ auto build_strengthened_benders_cut(ColIndex alpha_col,
   } else {
     // Aperture-timeout-style silent fallback: the LP-relaxation cut
     // (already in `result.row`) is valid on its own; the MIP was only
-    // ever a tightening.  Function-form spdlog: the SPDLOG_DEBUG macro
-    // is compiled out under the INFO-baked PCH, and this fallback must
-    // stay observable at --log-level=debug.
-    spdlog::debug(
+    // ever a tightening.
+    SPDLOG_DEBUG(
         "build_strengthened_benders_cut: Lagrangian MIP solve failed / "
         "timed out (status {}) — emitting the LP-relaxation cut",
         mip_clone.get_status());
   }
 
-  spdlog::debug(
+  SPDLOG_DEBUG(
       "build_strengthened_benders_cut: b_LP={:.6e} m*={:.6e} "
       "tightened={} ({} charged link(s))",
       result.lp_rhs,
@@ -748,15 +740,11 @@ RelaxedVarInfo relax_fixed_state_variable(
   // pushes the forward pass ~6 phases deeper than a flat 1.0 price
   // before `forward_max_attempts=100` exhausts (p19 vs p15).
   //
-  // `link.scost` is deliberately NOT used.  It carries the business
-  // `state_violation_cost` (default 5000 in production cases), not a
-  // Phase-1 feasibility price: pricing slacks with it amplified the ray
-  // magnitude 5000× and produced emax-pinning multi-cuts that violated
-  // LP tolerance by `1e-8 × pi × rhs ≈ 0.03` (on a large hydrothermal case).
   // PLP parity: slack obj = 1.0 flat for every relaxed state
-  // (osicallsc.cpp:658; plp-agrespd.f:673 passes `objs = 0`).
-  // `link.scost` stays on the struct for non-SDDP consumers.
-  (void)link.scost;  // intentionally unused here
+  // (osicallsc.cpp:658; plp-agrespd.f:673 passes `objs = 0`).  The money
+  // price of every SDDP elastic solve (`elastic_value_price`) lives in
+  // `compute_relaxation_specs` (the bulk path); this single-link helper
+  // keeps the legacy price.
   // For the D3 slack-bound computation below we use the dep column's
   // *effective* LP-to-physical scale (reused in the ruiz case).  Under
   // `row_max` / `none` this equals `var_scale`; under `ruiz` it
@@ -980,6 +968,11 @@ struct RelaxationSpec
   double sup_uppb {};  ///< Upper bound on the down-pull slack.
   double sdn_uppb {};  ///< Upper bound on the up-lift slack.
   double trial_value {};  ///< LP-raw RHS for the fixing row.
+  /// Inward box-edge nudge already folded into `trial_value`.
+  double trial_nudge {};
+  /// Absolute uniform price / legacy uniform price of this link (`κ`,
+  /// see `RelaxedVarInfo::price_scale`); 0 = priced the legacy way.
+  double price_scale {};
 };
 
 // Pre-pass: walk every link, run the singular relaxability check
@@ -992,6 +985,38 @@ struct RelaxationSpec
 // Returns the per-link specs in iteration order; non-relaxable links
 // are silently skipped (the caller knows their link_idx because the
 // spec carries it).
+/// Phase-1 slack weight of an energy-priced link: the convex blend
+/// `max((1 − α) · base + α · |w|, ε · base)` of the uniform price
+/// @p base and the normalised energy weight @p w
+/// (`ElasticCostPolicy::energy_alpha`).  |w|: a negative energy factor
+/// must never make a slack profitable; the floor ε · base
+/// (`k_elastic_cost_floor`) keeps a zero-factor state strictly positive
+/// at α = 1.  α = 1 returns exactly |w| and α = 0 exactly base whenever
+/// the floor does not bind.
+[[nodiscard]] constexpr double elastic_energy_weight(double w,
+                                                     double alpha,
+                                                     double base) noexcept
+{
+  return std::max(((1.0 - alpha) * base) + (alpha * std::abs(w)),
+                  k_elastic_cost_floor * base);
+}
+
+/// −1 when @p trial sits on the lower edge of [@p low, @p upp] (LP
+/// units, relative tolerance 1e-9), +1 on the upper edge, 0 inside.
+[[nodiscard]] constexpr int trial_at_edge(double trial,
+                                          double low,
+                                          double upp) noexcept
+{
+  const double tol = 1e-9 * std::max(1.0, std::abs(trial));
+  if (trial - low <= tol) {
+    return -1;
+  }
+  if (upp - trial <= tol) {
+    return 1;
+  }
+  return 0;
+}
+
 [[nodiscard]] std::vector<RelaxationSpec> compute_relaxation_specs(
     LinearInterface& li,
     std::span<const StateVarLink> links,
@@ -1000,6 +1025,18 @@ struct RelaxationSpec
 {
   std::vector<RelaxationSpec> specs;
   specs.reserve(links.size());
+  // The absolute price of the states without an energy conversion
+  // (mean absolute energy price of the link set).
+  const double value_fallback = elastic_value_fallback_cost(links);
+  // Uniform weight b: the caller's `elastic_base_cost`, else the mean
+  // energy factor of the link set (`mean_value_energy_weight`, 1 when no
+  // link has one), so the uniform price b · ref is the mean money price.
+  const double base = cost_policy.base_cost > 0.0
+      ? cost_policy.base_cost
+      : mean_value_energy_weight(links);
+  // b of the legacy normalised weight (fixtures without value_cost_ref).
+  const double legacy_base =
+      cost_policy.base_cost > 0.0 ? cost_policy.base_cost : 1.0;
 
   for (const auto& [i, link] : enumerate(links)) {
     const auto dep = link.dependent_col;
@@ -1044,10 +1081,86 @@ struct RelaxationSpec
     // coefficients), and the Phase-1 objective V summed raw units of
     // mixed physical meaning (hm3/10 + hm3).
     double sup_cost = penalty * dep_scale_phys;
+    double price_scale = 0.0;
+    // One price definition for every `penalty_scaled` clone — the
+    // Phase-1 filters (objective zeroed) and `elastic_value_solve`
+    // (objective kept) alike: the absolute VOLL-equivalent energy price
+    // `elastic_value_price` (α blend under `elastic_cost_model =
+    // energy`, the uniform b · ref under `penalty`).
+    //
+    // Unit chain (one link):
+    //   value_cost, value_cost_ref   [obj$ / physical unit]
+    //       = VOLL [$/MWh] × |factor [MWh/unit]| × prob × discount
+    //         (NOT ÷ scale_objective)
+    //   price = elastic_value_price(...)       [obj$ / physical unit]
+    //   SparseCol::cost = price × col_scale(dep)
+    //                                          [obj$ / raw slack unit]
+    //     (one raw slack unit moves dep by one LP-raw unit =
+    //      col_scale(dep) physical units)
+    //   raw LP coefficient = cost / scale_objective (add_col_disposable)
+    //   get_row_dual()[fixing] = raw dual × scale_objective
+    //                                          [obj$ / raw dep unit]
+    //   σ_phys = dual / col_scale(dep)        [obj$ / physical unit]
+    //     = price at an active slack: invariant to col_scale(dep) and
+    //       to scale_objective.
+    //   V = get_obj_value() = raw × scale_objective   [obj$]
+    // The legacy price (`penalty × col_scale(dep)`, penalty =
+    // elastic_penalty × discount, also obj$ per physical unit) differs
+    // from the uniform absolute price by κ = b · ref / penalty (energy
+    // model: ref / penalty, b cancels); the Phase-1 cut builders divide
+    // the duals by κ (`RelaxedVarInfo::price_scale`).
+    if (cost_policy.model == ElasticCostPolicy::Model::penalty_scaled) {
+      const bool energy = link.elastic_cost_ref > 0.0;
+      if (const auto price =
+              elastic_value_price(link,
+                                  energy ? cost_policy.energy_alpha : 0.0,
+                                  base,
+                                  value_fallback))
+      {
+        sup_cost = *price * dep_scale_phys;
+        const double legacy_uniform = penalty * (energy ? base : 1.0);
+        price_scale = legacy_uniform > 0.0
+            ? (base * link.value_cost_ref) / legacy_uniform
+            : 0.0;
+      } else if (energy) {
+        // Test fixtures without an absolute reference: the legacy
+        // normalised energy weight.
+        sup_cost = penalty
+            * elastic_energy_weight(link.elastic_cost / link.elastic_cost_ref,
+                                    cost_policy.energy_alpha,
+                                    legacy_base)
+            * dep_scale_phys;
+      }
+    }
     double sdn_cost = sup_cost;
     // Guard degenerate fixtures that explicitly zero var_scale — the
     // two unit-based policies must never emit a zero (free) slack.
     const double phys_per_raw = dep_scale_phys > 0.0 ? dep_scale_phys : 1.0;
+    // PLP-parity modes on the same money scale (owner decision
+    // 2026-12-09: ALL filters).  Their unit price per physical unit
+    // becomes the money price m_i = `elastic_value_price` (uniform
+    // b · ref under `penalty`, α-blended per state under `energy`), and
+    // κ = b · ref / (energy ? b : 1) is the ratio to the legacy unit
+    // price (1 per physical unit).  The clone is then a κ-multiple of
+    // the legacy clone under `penalty` (installed-cut z slacks priced
+    // at κ too, `elastic_filter_solve`), so σ, ω and V all scale by κ;
+    // `build_plp_feasibility_cuts` / `build_farkas_recursive_cut` divide
+    // them by κ and the rows equal the legacy rows (PLP parity).  Under
+    // `energy` the per-state weights change the Phase-1 objective: a
+    // different positive weighting, still a valid Farkas certificate.
+    const auto unit_money = [&] -> std::optional<double>
+    {
+      const bool energy = link.elastic_cost_ref > 0.0;
+      const auto price = elastic_value_price(
+          link, energy ? cost_policy.energy_alpha : 0.0, base, value_fallback);
+      if (!price) {
+        return std::nullopt;
+      }
+      price_scale = energy ? link.value_cost_ref : base * link.value_cost_ref;
+      // Relative to κ: 1 under `penalty` (uniform price), the energy
+      // weight m_i / κ under `energy`.
+      return price_scale > 0.0 ? *price / price_scale : 1.0;
+    };
     if (cost_policy.model == ElasticCostPolicy::Model::plp_unit_rc_tilt) {
       double tilt = 0.0;
       if (link.state_var != nullptr) {
@@ -1058,6 +1171,10 @@ struct RelaxationSpec
       }
       sdn_cost = (1.0 + std::max(tilt, 0.0)) * phys_per_raw;
       sup_cost = (1.0 - std::min(tilt, 0.0)) * phys_per_raw;
+      if (const auto w = unit_money()) {
+        sdn_cost *= *w * price_scale;
+        sup_cost *= *w * price_scale;
+      }
     } else if (cost_policy.model == ElasticCostPolicy::Model::unit) {
       // Füllner–Rebennack §17.2 Phase-1 objective eᵀy⁺ + eᵀy⁻: flat
       // unit costs per PHYSICAL unit, no rc tilt, no penalty folding.
@@ -1067,6 +1184,25 @@ struct RelaxationSpec
       // scaling.
       sup_cost = phys_per_raw;
       sdn_cost = phys_per_raw;
+      // Energy pricing (`elastic_cost_model = energy`): the flat 1 per
+      // physical unit becomes the dimensionless energy weight
+      // svc_i·f_i / svc_global (MWh per physical unit at the global
+      // price) — still a valid Phase-1 objective wᵀy⁺ + wᵀy⁻ (any
+      // positive weights give a valid elastic-filter certificate), now
+      // repairing the cheapest ENERGY first instead of the cheapest physical
+      // unit.
+      if (link.elastic_cost_ref > 0.0) {
+        const double w =
+            elastic_energy_weight(link.elastic_cost / link.elastic_cost_ref,
+                                  cost_policy.energy_alpha,
+                                  legacy_base);
+        sup_cost = w * phys_per_raw;
+        sdn_cost = w * phys_per_raw;
+      }
+      if (const auto w = unit_money()) {
+        sup_cost = *w * price_scale * phys_per_raw;
+        sdn_cost = sup_cost;
+      }
     }
 
     const bool have_finite_box =
@@ -1076,12 +1212,56 @@ struct RelaxationSpec
         have_finite_box ? link.source_upp / vs : LinearProblem::DblMax;
     const double src_low_lp =
         have_finite_box ? link.source_low / vs : -LinearProblem::DblMax;
-    const double sdn_uppb = have_finite_box
-        ? std::max(0.0, src_upp_lp - link.trial_value)
-        : LinearProblem::DblMax;
-    const double sup_uppb = have_finite_box
-        ? std::max(0.0, link.trial_value - src_low_lp)
-        : LinearProblem::DblMax;
+    // Box-edge nudge (`ElasticCostPolicy::edge_nudge`): a trial ON an
+    // edge of the box gets a degenerate fixing-row dual; move it just
+    // inside so the dual is the true sensitivity.
+    double trial = link.trial_value;
+    if (cost_policy.edge_nudge > 0.0 && have_finite_box) {
+      const double width = src_upp_lp - src_low_lp;
+      // `edge_nudge_abs` (consumed-nudge retry): one
+      // uniform LP-unit nudge for every edge state, capped by the
+      // relative one.  A width-relative nudge sinks below the solver's
+      // feasibility tolerance on narrow boxes and their degenerate edge
+      // duals come back.
+      const double rel_delta = cost_policy.edge_nudge * std::max(1.0, width);
+      const double delta = cost_policy.edge_nudge_abs > 0.0
+          ? std::min(cost_policy.edge_nudge_abs, rel_delta)
+          : rel_delta;
+      const double tol = 1e-9 * std::max(1.0, std::abs(trial));
+      // Gate on the RELATIVE nudge so the retry nudges the same states
+      // whose back-slack cost `edge_cost_raw` counted (review G3).
+      if (width > 4.0 * rel_delta) {
+        if (trial - src_low_lp <= tol) {
+          trial = src_low_lp + delta;
+        } else if (src_upp_lp - trial <= tol) {
+          trial = src_upp_lp - delta;
+        }
+      }
+    }
+    const bool capped = have_finite_box && !cost_policy.uncapped_slacks;
+    double sdn_uppb =
+        capped ? std::max(0.0, src_upp_lp - trial) : LinearProblem::DblMax;
+    double sup_uppb =
+        capped ? std::max(0.0, trial - src_low_lp) : LinearProblem::DblMax;
+    // Box-edge free bound (`ElasticCostPolicy::edge_free_bound`,
+    //): at a lower-edge trial the outward slack is capped
+    // at 0, so `dep = trial + sdn ≥ low` already holds and dep's own
+    // lower bound is redundant.  Its multiplier μ is what makes the
+    // fixing-row dual degenerate (σ = aᵀλ + μ ∈ [aᵀλ, c]; solvers return
+    // c).  Freeing the redundant bound leaves the primal set unchanged,
+    // forces μ = 0 and σ = aᵀλ: the state enters the cut only when the
+    // phase rows really depend on it.  Mirror for an upper-edge trial.
+    if (cost_policy.edge_free_bound && have_finite_box
+        && trial_at_edge(trial, src_low_lp, src_upp_lp) != 0)
+    {
+      if (trial_at_edge(trial, src_low_lp, src_upp_lp) < 0) {
+        sup_uppb = 0.0;
+        li.set_col_low_raw(dep, -LinearProblem::DblMax);
+      } else {
+        sdn_uppb = 0.0;
+        li.set_col_upp_raw(dep, LinearProblem::DblMax);
+      }
+    }
 
     specs.push_back(RelaxationSpec {
         .link_idx = static_cast<std::size_t>(i),
@@ -1091,7 +1271,9 @@ struct RelaxationSpec
         .sdn_cost = sdn_cost,
         .sup_uppb = sup_uppb,
         .sdn_uppb = sdn_uppb,
-        .trial_value = link.trial_value,
+        .trial_value = trial,
+        .trial_nudge = trial - link.trial_value,
+        .price_scale = price_scale,
     });
   }
 
@@ -1165,6 +1347,21 @@ struct RelaxationSpec
   }
   const auto row_indices = li.add_rows_disposable(fixing_rows);
 
+  // One κ per clone (a per-link κ would change the cut's direction):
+  // the mean over the absolutely priced links — equal for all of them
+  // when they share one probability and discount, as every link of one
+  // (scene, phase) does.  1 when none is (legacy fixture pricing).
+  double kappa_sum = 0.0;
+  int kappa_n = 0;
+  for (const auto& s : specs) {
+    if (s.price_scale > 0.0 && std::isfinite(s.price_scale)) {
+      kappa_sum += s.price_scale;
+      ++kappa_n;
+    }
+  }
+  const double kappa =
+      kappa_n > 0 ? kappa_sum / static_cast<double>(kappa_n) : 1.0;
+
   // Fan out into per-link RelaxedVarInfo by the recorded link_idx.
   for (const auto& [k, s] : enumerate(specs)) {
     const auto kk = static_cast<std::size_t>(k);
@@ -1173,13 +1370,15 @@ struct RelaxationSpec
         .sup_col = slack_indices[kk * 2],
         .sdn_col = slack_indices[(kk * 2) + 1],
         .fixing_row = row_indices[kk],
+        .trial_nudge = s.trial_nudge,
+        .price_scale = kappa,
     };
   }
   return infos;
 }
 
 // Elasticize the installed feasibility-cut rows of the clone
-// (`elastic_filter_mode = farkas_recursive`): for each row r with
+// (`elastic_filter_mode = elastic_recursive`): for each row r with
 // sense `a_rᵀx ≥ b_r`, add one slack column z_r ≥ 0 (unbounded above,
 // unit cost — same physical-cost convention as the sup/sdn pair: the
 // cost passes through `add_cols_disposable` which divides by
@@ -1194,7 +1393,7 @@ struct RelaxationSpec
 // Rows outside the clone's current row range are skipped with a WARN —
 // a desynced StoredCut::row would otherwise corrupt an unrelated row.
 [[nodiscard]] std::vector<FcutSlackInfo> apply_fcut_relaxations(
-    LinearInterface& li, std::span<const RowIndex> rows)
+    LinearInterface& li, std::span<const RowIndex> rows, double z_factor = 1.0)
 {
   std::vector<FcutSlackInfo> infos;
   if (rows.empty()) {
@@ -1221,12 +1420,12 @@ struct RelaxationSpec
     // scale_objective), so one raw z unit relaxes the PHYSICAL cut
     // LHS by `row_scale` (the stored composite).  Pricing z at
     // `row_scale` keeps the ω·z* part of the clone objective — the
-    // §17.3 fold the farkas intercept reads through V — in the same
+    // §17.3 fold the elastic_recursive intercept reads through V — in the same
     // physical units as the state-slack costs (which are priced at
     // `col_scale(dep)` per raw unit).  Unit-scale rows (row_scale = 1,
     // every fixture) are unchanged.
     z_cols.push_back(SparseCol {
-        .cost = li.get_row_scale(row),
+        .cost = li.get_row_scale(row) * z_factor,
         .class_name = sddp_alpha_class_name,
         .variable_name = sddp_elastic_zfc_col_name,
         .variable_uid = Uid {row},
@@ -1267,7 +1466,24 @@ struct RelaxationSpec
              });
 }
 
-/// `-dual(fixing_row)` of a relaxed link — the Farkas ray / σ component
+/// κ of an elastic clone (`RelaxedVarInfo::price_scale`, shared by
+/// every relaxed link): the ratio of its money slack price to the
+/// legacy unit price; 1 when no link is relaxed or priced the legacy
+/// way.
+[[nodiscard]] double clone_price_scale(
+    std::span<const RelaxedVarInfo> infos) noexcept
+{
+  for (const auto& info : infos) {
+    if (info.relaxed && info.price_scale > 0.0
+        && std::isfinite(info.price_scale))
+    {
+      return info.price_scale;
+    }
+  }
+  return 1.0;
+}
+
+/// `-dual(fixing_row)` of a relaxed link — the elastic-filter σ component
 /// of its feasibility cut — or nullopt when the solver reported a
 /// non-finite dual.  A degenerate re-solve can report optimal with NaN
 /// duals, and `abs(NaN) < eps` is false, so magnitude filters alone do not
@@ -1283,13 +1499,306 @@ struct RelaxationSpec
   if (std::isfinite(value)) {
     return value;
   }
-  spdlog::warn("{}: non-finite dual {} at fixing row {} — {}",
-               caller,
-               value,
-               static_cast<int>(info.fixing_row),
-               action);
+  SPDLOG_WARN("{}: non-finite dual {} at fixing row {} — {}",
+              caller,
+              value,
+              static_cast<int>(info.fixing_row),
+              action);
   return std::nullopt;
 }
+}  // namespace
+
+namespace
+{
+/// Clone route of the elastic paths (see `elastic_filter_solve`).
+[[nodiscard]] LinearInterface bc_elastic_clone(const LinearInterface& li)
+{
+  const bool can_use_manual = li.has_decompressed_snapshot()
+      && li.low_memory_mode() != LowMemoryMode::off;
+  return can_use_manual
+      ? li.clone_from_flat(LinearInterface::CloneKind::shallow)
+      : li.clone(LinearInterface::CloneKind::shallow);
+}
+
+/// Box-edge nudge consumed (`ElasticCostPolicy::edge_nudge`): the nudge
+/// hands each edge state δ of free water (its fixing row sits δ inside
+/// the box, the slack back to the edge costs).  When the whole repair V
+/// of the solved clone costs no more than that water, the clone repaired
+/// the phase AT THE NUDGED POINT, not at the trial: V(v̂+δ) is ~0 or is
+/// the price of undoing the nudge, the σ are ~0 or point back to the
+/// edge, and the cut — evaluated at v̂+δ — does not cut off v̂
+/// (elastic_recursive HOLGURAS, "backtrack made no progress").  Such an
+/// infeasibility is of the order of the nudge (the 2026-12-07 XM
+/// 20-scene case: a deficit of a few 1e-6 after a backtrack met the
+/// previous cut at equality); the caller re-solves with a smaller nudge
+/// (`retry_consumed_nudge`).
+struct EdgeNudgeWater
+{
+  double v_raw {0.0};  ///< Σ cost × value of the solved clone (V, raw).
+  double nudge_raw {0.0};  ///< Σ back-slack cost × |nudge| (free water).
+  double edge_cost_raw {0.0};  ///< Σ back-slack cost of the nudged links.
+
+  [[nodiscard]] constexpr bool consumed() const noexcept
+  {
+    return nudge_raw > 0.0 && v_raw <= nudge_raw;
+  }
+};
+
+/// Phase-1 repair of a solved clone in raw objective units, Σ c_j x_j
+/// (the clone's objective constant is zeroed by the elastic paths).
+[[nodiscard]] double elastic_repair_raw(const LinearInterface& clone)
+{
+  const auto obj = clone.get_obj_coeff();
+  const auto sol = clone.get_col_sol_raw();
+  double v_raw = 0.0;
+  for (const auto& [c, x] : std::views::zip(obj, sol)) {
+    v_raw += c * x;
+  }
+  return v_raw;
+}
+
+[[nodiscard]] EdgeNudgeWater edge_nudge_water(
+    const LinearInterface& clone, std::span<const RelaxedVarInfo> infos)
+{
+  const auto obj = clone.get_obj_coeff();
+  EdgeNudgeWater water {.v_raw = elastic_repair_raw(clone)};
+  for (const auto& info : infos) {
+    if (!info.relaxed || info.trial_nudge == 0.0) {
+      continue;
+    }
+    // The slack back to the edge: sup for a low-edge trial (nudge > 0),
+    // sdn for an upper-edge one.
+    const auto back = info.trial_nudge > 0.0 ? info.sup_col : info.sdn_col;
+    if (back != ColIndex {unknown_index}) {
+      water.nudge_raw += obj[back] * std::abs(info.trial_nudge);
+      water.edge_cost_raw += obj[back];
+    }
+  }
+  if (water.consumed()) {
+    SPDLOG_DEBUG(
+        "elastic_filter_solve: repair V={:.3e} within the edge-nudge "
+        "water {:.3e} — re-solving with a smaller nudge",
+        water.v_raw,
+        water.nudge_raw);
+  }
+  return water;
+}
+
+/// Second solve of the elastic clone (`ElasticCostPolicy::second_pass`,
+/// `sddp_options.elastic_second_pass`): re-solve the
+/// solved clone warm from its pass-1 basis with the pass-2 algorithm and
+/// read V / duals from it.  A failed pass 2 falls back to re-running
+/// pass 1, so the result is never worse than the legacy single solve.
+/// Returns the solved flag of the clone as it is left.
+[[nodiscard]] bool elastic_second_pass(LinearInterface& cloned,
+                                       const SolverOptions& opts,
+                                       const ElasticCostPolicy& policy,
+                                       ElasticSolveResult& result)
+{
+  if (!policy.second_pass.has_value()) {
+    return true;
+  }
+  result.v_first_pass = cloned.get_obj_value();
+  auto pass2 = opts;
+  pass2.algorithm = *policy.second_pass;
+  // After barrier + crossover, a warm start keeps the crossover vertex
+  // and its central (dense) duals: re-solve cold for a simplex vertex
+  //.
+  if (opts.algorithm == LPAlgo::barrier) {
+    pass2.advanced_basis = false;
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto r2 = cloned.resolve(pass2);
+  result.second_pass_seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  if (r2.has_value() && cloned.is_optimal()) {
+    return true;
+  }
+  SPDLOG_WARN(
+      "elastic_filter_solve: second pass ({}) did not reach optimal; "
+      "re-solving with the pass-1 algorithm",
+      enum_name(*policy.second_pass));
+  const auto r1 = cloned.resolve(opts);
+  return r1.has_value() && cloned.is_optimal();
+}
+
+/// The consumed-nudge retries re-solve fresh clones: run them with the
+/// pass-2 algorithm (dual simplex by default), never a cold barrier.
+[[nodiscard]] SolverOptions elastic_retry_options(
+    const SolverOptions& opts, const ElasticCostPolicy& policy)
+{
+  auto retry = opts;
+  if (policy.second_pass.has_value()) {
+    retry.algorithm = *policy.second_pass;
+  }
+  return retry;
+}
+
+/// Re-solve after a consumed box-edge nudge.
+///
+/// First at the trial itself (no nudge): its optimum V(v̂) is the true
+/// repair, but its fixing-row duals are the degenerate EDGE duals —
+/// every state parked at emin / emax gets the full slack price although
+/// moving it repairs nothing, and the aggregated cut is met by raising
+/// any of them (Colombia s3 p43: V = 1.2e-5 hm3 of Bogotá water, 23 of
+/// 25 reservoirs at emin, cut Σ_24 x ≥ 2604 hm3 with a relative
+/// violation of ~1e-8 at its own trial → forward_no_progress_stop).
+///
+/// Then, with `edge_nudge_shrink = κ > 0`, inside the box again with
+/// ONE uniform LP-unit nudge δ = max(κ·V(v̂) / Σ c_k, floor) on every
+/// edge state (c_k its back-slack price): the free water is κ·V(v̂)
+/// unless the floor binds.  The floor, `kElasticNudgeTolFactor` × the
+/// solver's primal feasibility tolerance (`feasible_eps`, 1e-6 when
+/// unset), keeps δ visible to the solver: at δ ≈ tolerance the edge
+/// duals come back (p43 offline, HiGHS: δ = 1e-7 prices 16 reservoirs,
+/// δ ≥ 3e-7 only the 5 Bogotá ones).  Only coupled states can use the
+/// water, so the repair stays positive even when Σ c_k δ exceeds V(v̂)
+/// (p43, δ = 1e-5: V = 0.87·V(v̂)).  The inside clone is kept when it
+/// still repairs at least half of V(v̂); its duals are the interior
+/// sensitivities (0 for a state that repairs nothing), and the cut,
+/// built at v̂ + δ, is valid and cuts v̂ off by V(v̂+δ) + σ·δ, which by
+/// the Lipschitz bound |V(x) − V(x̃)| ≤ Σ c_k·|x_k − x̃_k| lies in
+/// [(1 − 2κ)·V(v̂), V(v̂)] (κ < 0.5 required; the caller clamps it).
+/// Otherwise (or κ = 0, legacy) the at-trial clone is returned.
+template<typename SolveFn>
+[[nodiscard]] auto retry_consumed_nudge(const ElasticCostPolicy& policy,
+                                        const EdgeNudgeWater& water,
+                                        const SolverOptions& opts,
+                                        SolveFn&& solve)
+    -> std::optional<ElasticSolveResult>
+{
+  auto plain = policy;
+  plain.edge_nudge = 0.0;
+  plain.edge_nudge_shrink = 0.0;
+  plain.edge_nudge_abs = 0.0;
+  auto at_trial = solve(plain);
+  if (policy.edge_nudge_shrink <= 0.0 || !at_trial.has_value()
+      || !at_trial->solved || !(water.edge_cost_raw > 0.0))
+  {
+    return at_trial;
+  }
+  const double v_trial = elastic_repair_raw(at_trial->clone);
+  if (!(v_trial > 0.0)) {
+    return at_trial;
+  }
+  const double floor =
+      kElasticNudgeTolFactor * opts.feasible_eps.value_or(1e-6);
+  auto shrunk = policy;
+  shrunk.edge_nudge_abs =
+      std::max(policy.edge_nudge_shrink * v_trial / water.edge_cost_raw, floor);
+  // Final attempt: no consumed check, no further retry (no loop).
+  shrunk.edge_nudge_shrink = 0.0;
+  shrunk.edge_nudge_final = true;
+  auto inside = std::forward<SolveFn>(solve)(shrunk);
+  if (!inside.has_value() || !inside->solved) {
+    return at_trial;
+  }
+  const double v_inside = elastic_repair_raw(inside->clone);
+  const bool nudged = std::ranges::any_of(inside->link_infos,
+                                          [](const RelaxedVarInfo& info)
+                                          { return info.trial_nudge != 0.0; });
+  SPDLOG_DEBUG(
+      "elastic_filter_solve: consumed edge nudge re-solved with uniform "
+      "nudge {:.3e} (V(trial)={:.3e}, V(inside)={:.3e})",
+      shrunk.edge_nudge_abs,
+      v_trial,
+      v_inside);
+  if (!nudged || v_inside < 0.5 * v_trial) {
+    return at_trial;
+  }
+  return inside;
+}
+
+}  // namespace
+
+auto elastic_value_solve(const LinearInterface& li,
+                         std::span<const StateVarLink> links,
+                         double penalty,
+                         const SolverOptions& opts,
+                         ElasticCostPolicy cost_policy)
+    -> std::optional<ElasticSolveResult>
+{
+  // Same clone + slacks as `elastic_filter_solve`, but the ORIGINAL
+  // objective (coefficients and constant) is kept: the optimum is the
+  // aperture's cost plus the penalised state violation, a relaxation of
+  // the aperture LP (Q_el(x) <= Q(x) wherever Q is finite).
+  auto cloned = bc_elastic_clone(li);
+  ElasticSolveResult result;
+  // Objective kept: every state is priced at the absolute
+  // VOLL-equivalent energy price (`elastic_value_price`, the same
+  // definition as the Phase-1 clones), in the units of the rest of the
+  // objective — never the flat `penalty`.  Only the energy blend
+  // (α, base) of @p cost_policy is honoured (the model is always
+  // `penalty_scaled`); @p penalty prices only links without a
+  // `value_cost_ref` (test fixtures).  The duals are NOT divided by
+  // `price_scale`: the value cut is in objective units.
+  result.link_infos =
+      apply_relaxations_bulk(cloned,
+                             links,
+                             penalty,
+                             ElasticCostPolicy {
+                                 .energy_alpha = cost_policy.energy_alpha,
+                                 .base_cost = cost_policy.base_cost,
+                             });
+  if (std::ranges::none_of(result.link_infos,
+                           [](const auto& info) { return info.relaxed; }))
+  {
+    return std::nullopt;
+  }
+  const auto r = cloned.resolve(opts);
+  result.solved = r.has_value() && cloned.is_optimal();
+  // `elastic_second_pass`: warm re-solve for vertex duals (aperture
+  // elastic value cuts, accepted forward repairs).
+  if (result.solved) {
+    result.solved = elastic_second_pass(cloned, opts, cost_policy, result);
+  }
+  result.clone = std::move(cloned);
+  return result;
+}
+
+namespace
+{
+
+/// Solve an elastic clone with the installed feasibility-cut rows HARD
+///: they are part of the phase's feasible set, so only
+/// the state links are elastic and V(x̂) measures the state repair.
+/// Relaxing them up front let a z slack that is cheaper per unit of
+/// violation than the state move (z = row_scale × factor, a cut row
+/// whose coefficient on the incoming state is below 1/factor) absorb
+/// the repair: V then underestimates, the state duals vanish and the
+/// cut can miss its trial (Colombia s3 p35: repair by z only, cut
+/// violation 0, forward_no_progress_stop).  Only when that clone is
+/// infeasible — an installed cut no state of the box reaches — are the
+/// rows relaxed with z (§17.2 `+ I z`, the kill-chain case) and the
+/// clone solved again; logged.
+[[nodiscard]] bool solve_elastic_clone_fcut_hard_first(
+    LinearInterface& cloned,
+    std::span<const RowIndex> fcut_rows,
+    double z_factor,
+    const SolverOptions& opts,
+    ElasticSolveResult& result)
+{
+  const auto t1 = std::chrono::steady_clock::now();
+  auto r = cloned.resolve(opts);
+  bool solved = r.has_value() && cloned.is_optimal();
+  if (!solved && !fcut_rows.empty()) {
+    result.fcut_infos = apply_fcut_relaxations(cloned, fcut_rows, z_factor);
+    if (!result.fcut_infos.empty()) {
+      SPDLOG_INFO(
+          "elastic clone infeasible with its {} installed feasibility "
+          "cut(s) hard: relaxing them with z (fallback)",
+          result.fcut_infos.size());
+      r = cloned.resolve(opts);
+      solved = r.has_value() && cloned.is_optimal();
+    }
+  }
+  result.first_pass_seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t1)
+          .count();
+  return solved;
+}
+
 }  // namespace
 
 auto elastic_filter_solve(const LinearInterface& li,
@@ -1342,11 +1851,7 @@ auto elastic_filter_solve(const LinearInterface& li,
   // Falling back to native `clone()` here is correct: it reads from the
   // live backend, which has the full LP regardless of snapshot
   // compression state.
-  const bool can_use_manual = li.has_decompressed_snapshot()
-      && li.low_memory_mode() != LowMemoryMode::off;
-  auto cloned = can_use_manual
-      ? li.clone_from_flat(LinearInterface::CloneKind::shallow)
-      : li.clone(LinearInterface::CloneKind::shallow);
+  auto cloned = bc_elastic_clone(li);
 
   // Chinneck Phase-1 feasibility LP: zero every original objective
   // coefficient so the relaxed LP becomes a pure feasibility problem.
@@ -1373,8 +1878,8 @@ auto elastic_filter_solve(const LinearInterface& li,
   // `set_obj_coeffs_raw(zeros)` only touches column coefficients; the
   // offset would otherwise leak verbatim into the clone's
   // `get_obj_value()`, which every feasibility-gap consumer reads
-  // (the farkas_recursive intercept V, the α-bearing fcut RHS).
-  // Observed on the 2-yr case (farkas_recursive, i1): each phase's
+  // (the elastic_recursive intercept V, the α-bearing fcut RHS).
+  // Observed on the 2-yr case (elastic_recursive, i1): each phase's
   // ~1.7e8 demand-fail baseline inflated the frcut RHS, and the §17.2
   // z-fold then re-folded the poisoned RHS plus the NEXT phase's
   // constant at every backtrack — an additive runaway to a 6.2e9 RHS
@@ -1409,17 +1914,56 @@ auto elastic_filter_solve(const LinearInterface& li,
     return std::nullopt;
   }
 
-  // §17.2 `+ I z` term (farkas_recursive only; default empty span is
-  // a no-op): relax every installed feasibility-cut row with a z
-  // slack so a poisoned cut can never wedge the clone.
-  result.fcut_infos = apply_fcut_relaxations(cloned, elastic_fcut_rows);
-
-  // Solve the clone with elastic slack variables
-  const auto r = cloned.resolve(opts);
-  result.solved = r.has_value() && cloned.is_optimal();
+  // Installed feasibility-cut rows hard; the §17.2 `+ I z` relaxation
+  // only when the clone is infeasible with them.
+  result.solved = solve_elastic_clone_fcut_hard_first(
+      cloned,
+      elastic_fcut_rows,
+      cost_policy.fcut_z_factor * clone_price_scale(result.link_infos),
+      opts,
+      result);
   if (result.solved) {
-    spdlog::trace("elastic_filter_solve: solved clone (obj={:.4f})",
-                  cloned.get_obj_value());
+    result.solved = elastic_second_pass(cloned, opts, cost_policy, result);
+  }
+  result.rc_strip = cost_policy.edge_rc_strip;
+
+  // Box-edge nudge consumed (`ElasticCostPolicy::edge_nudge`): the
+  // nudge hands each edge state δ of free water (its fixing row sits δ
+  // inside the box, the outward slack back to the edge costs).  When
+  // the whole repair costs no more than that free water, the clone
+  // repaired the phase AT THE NUDGED POINT, not at the trial: V(v̂+δ)
+  // is ~0, every σ is ~0, and the cut — evaluated at v̂+δ — does not
+  // cut off v̂ (elastic_recursive HOLGURAS, "backtrack made no
+  // progress").  The infeasibility is then of the order of the nudge
+  // (the 2026-12-07 XM hist20 case: a deficit a few 1e-5 of the box
+  // after a backtrack met the previous cut at equality).  Re-solve
+  // WITHOUT the nudge: the legacy duals at the true trial (degenerate
+  // edge duals included) are the only cut that removes it.
+  if (result.solved && cost_policy.edge_nudge > 0.0
+      && !cost_policy.edge_nudge_final)
+  {
+    if (const auto water = edge_nudge_water(cloned, result.link_infos);
+        water.consumed())
+    {
+      return retry_consumed_nudge(cost_policy,
+                                  water,
+                                  opts,
+                                  [&](const ElasticCostPolicy& policy)
+                                  {
+                                    return elastic_filter_solve(
+                                        li,
+                                        links,
+                                        penalty,
+                                        elastic_retry_options(opts, policy),
+                                        policy,
+                                        elastic_fcut_rows);
+                                  });
+    }
+  }
+
+  if (result.solved) {
+    SPDLOG_TRACE("elastic_filter_solve: solved clone (obj={:.4f})",
+                 cloned.get_obj_value());
   } else {
     SPDLOG_DEBUG(
         "elastic_filter_solve: clone did NOT reach optimal — "
@@ -1580,6 +2124,893 @@ auto build_feasibility_cut(const LinearInterface& li,
   };
 }
 
+double link_trial_value(const StateVarLink& link) noexcept
+{
+  return (link.state_var != nullptr) ? link.state_var->col_sol_physical()
+                                     : link.trial_value;
+}
+
+double fcut_trial_violation(const SparseRow& row,
+                            std::span<const StateVarLink> links) noexcept
+{
+  double lhs = 0.0;
+  double scale = 1.0;
+  double abs_sum = 0.0;
+  for (const auto& [col, coef] : row.cmap) {
+    const auto it = std::ranges::find(links, col, &StateVarLink::source_col);
+    if (it == links.end()) {
+      return std::numeric_limits<double>::infinity();
+    }
+    const double term = coef * link_trial_value(*it);
+    lhs += term;
+    abs_sum += std::abs(term);
+  }
+  scale = std::max(scale, abs_sum);
+  constexpr double kInf = 0.5 * LinearProblem::DblMax;
+  double violation = 0.0;
+  if (row.lowb > -kInf) {
+    violation = std::max(violation, row.lowb - lhs);
+    scale = std::max(scale, std::abs(row.lowb));
+  }
+  if (row.uppb < kInf) {
+    violation = std::max(violation, lhs - row.uppb);
+    scale = std::max(scale, std::abs(row.uppb));
+  }
+  if (!std::isfinite(violation)) {
+    return std::numeric_limits<double>::infinity();
+  }
+  return violation / scale;
+}
+
+int apply_fcut_inward_margin(std::span<SparseRow> rows,
+                             std::span<const StateVarLink> links,
+                             const LinearInterface& li,
+                             double margin_factor,
+                             double feas_eps) noexcept
+{
+  if (!(margin_factor > 0.0) || !(feas_eps > 0.0)) {
+    return 0;
+  }
+  constexpr double kInf = 0.5 * LinearProblem::DblMax;
+  const double scale_obj = std::max(1.0, std::abs(li.scale_objective()));
+  int moved = 0;
+  for (auto& row : rows) {
+    double max_act = 0.0;
+    double min_act = 0.0;
+    double amax = 0.0;
+    bool all_states = !row.cmap.empty();
+    for (const auto& [col, coef] : row.cmap) {
+      const auto it = std::ranges::find(links, col, &StateVarLink::source_col);
+      if (it == links.end() || !std::isfinite(coef)
+          || std::abs(it->source_low) >= kInf
+          || std::abs(it->source_upp) >= kInf)
+      {
+        all_states = false;
+        break;
+      }
+      const double t_lo = coef * it->source_low;
+      const double t_hi = coef * it->source_upp;
+      max_act += std::max(t_lo, t_hi);
+      min_act += std::min(t_lo, t_hi);
+      amax = std::max(amax, std::abs(coef) * std::abs(li.get_col_scale(col)));
+    }
+    if (!all_states) {
+      continue;
+    }
+    const double margin =
+        margin_factor * feas_eps * std::max({1.0, scale_obj, amax});
+    bool changed = false;
+    if (row.lowb > -kInf && row.lowb < max_act) {
+      row.lowb = std::min(row.lowb + margin, max_act);
+      changed = true;
+    }
+    if (row.uppb < kInf && row.uppb > min_act) {
+      row.uppb = std::max(row.uppb - margin, min_act);
+      changed = true;
+    }
+    moved += changed ? 1 : 0;
+  }
+  return moved;
+}
+
+double mean_elastic_energy_weight(std::span<const StateVarLink> links) noexcept
+{
+  double sum = 0.0;
+  int n = 0;
+  for (const auto& link : links) {
+    if (link.elastic_cost != 0.0 && link.elastic_cost_ref > 0.0) {
+      sum += std::abs(link.elastic_cost) / link.elastic_cost_ref;
+      ++n;
+    }
+  }
+  return (n > 0) ? sum / static_cast<double>(n) : 1.0;
+}
+
+double mean_value_energy_weight(std::span<const StateVarLink> links) noexcept
+{
+  double sum = 0.0;
+  int n = 0;
+  for (const auto& link : links) {
+    if (link.value_cost > 0.0 && link.value_cost_ref > 0.0) {
+      sum += link.value_cost / link.value_cost_ref;
+      ++n;
+    }
+  }
+  return (n > 0) ? sum / static_cast<double>(n) : 1.0;
+}
+
+double elastic_value_fallback_cost(std::span<const StateVarLink> links) noexcept
+{
+  double sum = 0.0;
+  int n = 0;
+  for (const auto& link : links) {
+    if (link.value_cost > 0.0 && link.value_cost_ref > 0.0) {
+      sum += link.value_cost;
+      ++n;
+    }
+  }
+  return (n > 0) ? sum / static_cast<double>(n) : 0.0;
+}
+
+std::optional<double> elastic_value_price(const StateVarLink& link,
+                                          double alpha,
+                                          double base,
+                                          double fallback) noexcept
+{
+  const double ref = link.value_cost_ref;
+  if (!(ref > 0.0) || !std::isfinite(ref)) {
+    return std::nullopt;
+  }
+  double cost = std::abs(link.value_cost);
+  if (!(cost > 0.0) || !std::isfinite(cost)) {
+    cost = (fallback > 0.0 && std::isfinite(fallback)) ? fallback : ref;
+  }
+  const double b = (base > 0.0 && std::isfinite(base)) ? base : 1.0;
+  const double uniform = b * ref;
+  return std::max(((1.0 - alpha) * uniform) + (alpha * cost),
+                  k_elastic_cost_floor * uniform);
+}
+
+FcutBoxClip fcut_box_clip(std::span<SparseRow> rows,
+                          std::span<const SparseRow> installed,
+                          std::span<const StateVarLink> links,
+                          const SolverOptions& opts,
+                          double tol)
+{
+  constexpr double kInf = 0.5 * LinearProblem::DblMax;
+  FcutBoxClip out;
+  const auto link_of = [&](ColIndex col) -> const StateVarLink*
+  {
+    const auto it = std::ranges::find(links, col, &StateVarLink::source_col);
+    return it == links.end() ? nullptr : &*it;
+  };
+  const auto energy_factor = [](const StateVarLink* link)
+  {
+    return (link != nullptr && link->value_cost > 0.0
+            && link->value_cost_ref > 0.0)
+        ? link->value_cost / link->value_cost_ref
+        : 1.0;
+  };
+  const auto slack = [&](double a, double b)
+  { return tol * std::max({1.0, std::abs(a), std::abs(b)}); };
+
+  // (1) Per row, coordinate-wise.
+  for (auto& row : rows) {
+    double hi = 0.0;
+    double lo = 0.0;
+    bool hi_finite = true;
+    bool lo_finite = true;
+    double norm1 = 0.0;
+    double energy_w = 0.0;
+    for (const auto& [col, coef] : row.cmap) {
+      const auto* link = link_of(col);
+      const double upp = link != nullptr ? link->source_upp : 2.0 * kInf;
+      const double low = link != nullptr ? link->source_low : -2.0 * kInf;
+      const double up_end = coef > 0.0 ? upp : low;
+      const double dn_end = coef > 0.0 ? low : upp;
+      if (std::abs(up_end) >= kInf) {
+        hi_finite = false;
+      } else {
+        hi += coef * up_end;
+      }
+      if (std::abs(dn_end) >= kInf) {
+        lo_finite = false;
+      } else {
+        lo += coef * dn_end;
+      }
+      norm1 += std::abs(coef);
+      energy_w += std::abs(coef) * energy_factor(link);
+    }
+    double excess = 0.0;
+    if (row.lowb > -kInf && hi_finite && hi < row.lowb - slack(hi, row.lowb)) {
+      excess = row.lowb - hi;
+      row.lowb = hi;
+    } else if (row.uppb < kInf && lo_finite
+               && lo > row.uppb + slack(lo, row.uppb))
+    {
+      excess = lo - row.uppb;
+      row.uppb = lo;
+    }
+    if (excess > 0.0) {
+      ++out.n_clipped;
+      out.residual += excess;
+      if (norm1 > 0.0) {
+        out.residual_phys += excess / norm1;
+        out.residual_energy += excess * energy_w / (norm1 * norm1);
+      }
+    }
+  }
+
+  // (2) Jointly over the box.
+  if (rows.empty() || rows.size() + installed.size() < 2) {
+    return out;
+  }
+  LinearProblem lp("fcut_box_clip");
+  std::vector<std::pair<ColIndex, ColIndex>> cols;  // (source col, lp col)
+  const auto lp_col = [&](ColIndex src) -> ColIndex
+  {
+    if (const auto it =
+            std::ranges::find(cols, src, &std::pair<ColIndex, ColIndex>::first);
+        it != cols.end())
+    {
+      return it->second;
+    }
+    const auto* link = link_of(src);
+    const auto c = lp.add_col(SparseCol {
+        .lowb = link != nullptr ? link->source_low : -LinearProblem::DblMax,
+        .uppb = link != nullptr ? link->source_upp : LinearProblem::DblMax,
+    });
+    cols.emplace_back(src, c);
+    return c;
+  };
+  const auto make_row = [&](const SparseRow& row)
+  {
+    SparseRow r {
+        .lowb = row.lowb,
+        .uppb = row.uppb,
+    };
+    for (const auto& [col, coef] : row.cmap) {
+      r[lp_col(col)] = coef;
+    }
+    return r;
+  };
+  // One violation column v_k ≥ 0 per new `≥` / `≤` side.
+  std::vector<std::pair<std::size_t, ColIndex>> vcols;  // (row k, v col)
+  for (const auto& [k, row] : enumerate(rows)) {
+    if (row.cmap.empty()) {
+      continue;
+    }
+    auto r = make_row(row);
+    double norm1 = 0.0;
+    for (const auto& [col, coef] : row.cmap) {
+      norm1 += std::abs(coef);
+    }
+    const auto v = lp.add_col(SparseCol {
+        .cost = 1.0 / std::max(norm1, 1e-12),
+    });
+    // ≥ side: σᵀx + v ≥ r; ≤ side: σᵀx − v ≤ u.  A row with both sides
+    // (never emitted for fcuts) is shifted on its `≥` side only.
+    r[v] = row.lowb > -kInf ? 1.0 : -1.0;
+    std::ignore = lp.add_row(std::move(r));
+    vcols.emplace_back(static_cast<std::size_t>(k), v);
+  }
+  for (const auto& row : installed) {
+    if (!row.cmap.empty()) {
+      std::ignore = lp.add_row(make_row(row));
+    }
+  }
+  LpMatrixOptions mopts;
+  mopts.scale_objective = 1.0;
+  mopts.equilibration_method = LpEquilibrationMethod::none;
+  LinearInterface li("", lp.flatten(mopts));
+  auto box_opts = opts;
+  box_opts.threads = 1;
+  box_opts.presolve = false;
+  std::ignore = li.initial_solve(box_opts);
+  if (!li.is_optimal()) {
+    // Only the hard installed rows can make it infeasible; a solver
+    // failure leaves the rows as they are.
+    out.joint_failed = li.is_prim_infeasible();
+    return out;
+  }
+  const auto sol = li.get_col_sol();
+  for (const auto& [k, v] : vcols) {
+    const double shift = sol[v];
+    auto& row = rows[k];
+    if (shift <= slack(shift, row.lowb > -kInf ? row.lowb : row.uppb)) {
+      continue;
+    }
+    if (row.lowb > -kInf) {
+      row.lowb -= shift;
+    } else {
+      row.uppb += shift;
+    }
+    ++out.n_shifted;
+    out.joint_shift += shift;
+  }
+  return out;
+}
+
+bool fcut_row_implied(const SparseRow& row,
+                      std::span<const std::pair<ColIndex, double>> inst_coefs,
+                      double inst_lowb) noexcept
+{
+  constexpr double kInf = 0.5 * LinearProblem::DblMax;
+  if (row.cmap.empty() || row.cmap.size() != inst_coefs.size()
+      || !(row.lowb > -kInf) || row.uppb < kInf || !(inst_lowb > -kInf)
+      || !std::isfinite(row.lowb) || !std::isfinite(inst_lowb))
+  {
+    return false;
+  }
+  double ratio = 0.0;
+  for (const auto& [col, inst] : inst_coefs) {
+    const auto it = row.cmap.find(col);
+    if (it == row.cmap.end() || inst == 0.0 || !std::isfinite(inst)
+        || !std::isfinite(it->second))
+    {
+      return false;
+    }
+    const double r = it->second / inst;
+    if (!(r > 0.0)) {
+      return false;
+    }
+    if (ratio == 0.0) {
+      ratio = r;
+    } else if (std::abs(r - ratio) > fcut_no_progress_tol * ratio) {
+      return false;
+    }
+  }
+  const double implied = ratio * inst_lowb;
+  return row.lowb
+      <= implied + (fcut_no_progress_tol * std::max(1.0, std::abs(row.lowb)));
+}
+
+bool same_trial_state(std::span<const double> a,
+                      std::span<const double> b) noexcept
+{
+  if (a.size() != b.size()) {
+    return false;
+  }
+  const auto pairs = std::views::zip(a, b);
+  return std::ranges::all_of(pairs,
+                             [](const auto& xy)
+                             {
+                               const auto& [x, y] = xy;
+                               return std::abs(x - y) <= fcut_no_progress_tol
+                                   * std::max(1.0, std::abs(x));
+                             });
+}
+
+std::optional<SnapState> snap_repaired_state(
+    ElasticSolveResult& elastic,
+    std::span<const StateVarLink> links,
+    double tol)
+{
+  if (!elastic.solved || elastic.link_infos.size() != links.size()) {
+    return std::nullopt;
+  }
+  const auto sol_raw = elastic.clone.get_col_sol_raw();
+  SnapState snap;
+  snap.values.reserve(links.size());
+  bool moved_any = false;
+  for (const auto& [link, info] : std::views::zip(links, elastic.link_infos)) {
+    const double trial = link_trial_value(link);
+    double required = trial;
+    if (info.relaxed) {
+      const double sup = info.sup_col != ColIndex {unknown_index}
+          ? sol_raw[info.sup_col]
+          : 0.0;
+      const double sdn = info.sdn_col != ColIndex {unknown_index}
+          ? sol_raw[info.sdn_col]
+          : 0.0;
+      const double dx = sdn - sup;
+      if (dx != 0.0) {
+        required = std::clamp(
+            trial
+                + ((info.trial_nudge + dx)
+                   * elastic.clone.get_col_scale(link.dependent_col)),
+            std::min(link.source_low, link.source_upp),
+            std::max(link.source_low, link.source_upp));
+      }
+    }
+    const double width = link.source_upp - link.source_low;
+    const double move = std::abs(required - trial)
+        / std::max(1.0,
+                   std::isfinite(width) ? std::abs(width) : std::abs(trial));
+    if (move > tol) {
+      return std::nullopt;
+    }
+    moved_any = moved_any || required != trial;
+    snap.max_move = std::max(snap.max_move, move);
+    snap.values.push_back(required);
+  }
+  if (!moved_any) {
+    return std::nullopt;
+  }
+  return snap;
+}
+
+double tolerance_accept_floor(double rhs_abs,
+                              double roundoff_factor,
+                              double tolerance_factor,
+                              double feasible_eps) noexcept
+{
+  return std::max(
+      roundoff_factor * std::numeric_limits<double>::epsilon() * rhs_abs,
+      tolerance_factor * feasible_eps);
+}
+
+bool within_tolerance_floor(double v_unit, double floor) noexcept
+{
+  return floor > 0.0 && std::isfinite(v_unit) && v_unit <= floor;
+}
+
+double elastic_unit_gap(const ElasticSolveResult& elastic)
+{
+  return (elastic.clone.get_obj_value() - elastic.clone.get_obj_constant())
+      / clone_price_scale(elastic.link_infos);
+}
+
+ElasticToleranceGap elastic_tolerance_gap(ElasticSolveResult& elastic,
+                                          std::span<const StateVarLink> links,
+                                          double roundoff_factor,
+                                          double tolerance_factor,
+                                          double feasible_eps)
+{
+  ElasticToleranceGap gap;
+  if (!elastic.solved) {
+    return gap;
+  }
+  const double kappa = clone_price_scale(elastic.link_infos);
+  gap.v_clone =
+      elastic.clone.get_obj_value() - elastic.clone.get_obj_constant();
+  gap.v_unit = gap.v_clone / kappa;
+  // |rhs| of the unit cut, as `build_elastic_recursive_cut` forms it
+  // (before its zero-guard and margin): V + Σ σ_phys · v̂_phys.
+  const auto duals = elastic.clone.get_row_dual();
+  double rhs = gap.v_unit;
+  for (const auto idx :
+       relaxed_fixing_link_indices(elastic.link_infos, links.size()))
+  {
+    const auto& info = elastic.link_infos[idx];
+    const auto& link = links[idx];
+    const double sigma_view = -duals[info.fixing_row] / kappa;
+    const double dep_scale = elastic.clone.get_col_scale(link.dependent_col);
+    if (!std::isfinite(sigma_view) || dep_scale == 0.0) {
+      continue;
+    }
+    const double v_hat_phys =
+        ((link.state_var != nullptr) ? link.state_var->col_sol_physical()
+                                     : link.trial_value * dep_scale)
+        + (info.trial_nudge * dep_scale);
+    rhs += (sigma_view / dep_scale) * v_hat_phys;
+  }
+  gap.rhs_abs = std::abs(rhs);
+  gap.floor = tolerance_accept_floor(
+      gap.rhs_abs, roundoff_factor, tolerance_factor, feasible_eps);
+  gap.within = within_tolerance_floor(gap.v_unit, gap.floor);
+  return gap;
+}
+
+std::optional<ToleranceAcceptState> tolerance_accept_state(
+    ElasticSolveResult& elastic,
+    std::span<const StateVarLink> links,
+    double tau_lp)
+{
+  if (!elastic.solved || elastic.link_infos.size() != links.size()) {
+    return std::nullopt;
+  }
+  const auto sol_raw = elastic.clone.get_col_sol_raw();
+  ToleranceAcceptState state;
+  state.low.reserve(links.size());
+  state.upp.reserve(links.size());
+  for (const auto& [link, info] : std::views::zip(links, elastic.link_infos)) {
+    const double trial = link_trial_value(link);
+    const double box_low = std::min(link.source_low, link.source_upp);
+    const double box_upp = std::max(link.source_low, link.source_upp);
+    if (!info.relaxed) {
+      state.low.push_back(trial);
+      state.upp.push_back(trial);
+      continue;
+    }
+    const double sup =
+        info.sup_col != ColIndex {unknown_index} ? sol_raw[info.sup_col] : 0.0;
+    const double sdn =
+        info.sdn_col != ColIndex {unknown_index} ? sol_raw[info.sdn_col] : 0.0;
+    const double scale = elastic.clone.get_col_scale(link.dependent_col);
+    const double value = std::clamp(
+        trial + ((info.trial_nudge + sdn - sup) * scale), box_low, box_upp);
+    const double tau = std::abs(tau_lp * scale);
+    state.low.push_back(std::max(value - tau, box_low));
+    state.upp.push_back(std::min(value + tau, box_upp));
+    state.max_move = std::max(state.max_move, std::abs(value - trial));
+  }
+  return state;
+}
+
+bool apply_tolerance_state(std::span<const StateVarLink> links,
+                           ToleranceAcceptState& state,
+                           LinearInterface& target_li)
+{
+  if (state.low.empty() || state.low.size() != links.size()
+      || state.upp.size() != links.size())
+  {
+    state = {};
+    return false;
+  }
+  std::vector<ColIndex> idx;
+  idx.reserve(links.size());
+  for (const auto& link : links) {
+    idx.push_back(link.dependent_col);
+  }
+  target_li.set_col_bounds(
+      idx, std::vector<char>(links.size(), 'L'), state.low);
+  target_li.set_col_bounds(
+      idx, std::vector<char>(links.size(), 'U'), state.upp);
+  state = {};
+  return true;
+}
+
+bool apply_snap_state(std::span<const StateVarLink> links,
+                      std::vector<double>& values,
+                      LinearInterface& target_li)
+{
+  if (values.empty() || values.size() != links.size()) {
+    values.clear();
+    return false;
+  }
+  std::vector<ColIndex> idx;
+  idx.reserve(links.size());
+  for (const auto& link : links) {
+    idx.push_back(link.dependent_col);
+  }
+  const std::vector<char> lu(links.size(), 'B');
+  target_li.set_col_bounds(idx, lu, values);
+  values.clear();
+  return true;
+}
+
+std::optional<ElasticAcceptRepair> elastic_accept_repair(
+    const LinearInterface& li,
+    std::span<const StateVarLink> links,
+    double penalty,
+    const SolverOptions& opts,
+    std::optional<LPAlgo> second_pass,
+    std::span<const AcceptRowRelax> rows)
+{
+  // State slacks priced as unserved energy: the money price
+  // `elastic_value_price` with α = 1 is |value_cost| (VOLL × |energy
+  // factor| × cost_factor, physical objective units) × col_scale(dep).
+  // The dependent columns keep their source box.
+  std::vector<StateVarLink> priced(links.begin(), links.end());
+  for (auto& link : priced) {
+    link.elastic_cost = link.value_cost;
+    link.elastic_cost_ref = link.value_cost_ref;
+  }
+  const ElasticCostPolicy policy {
+      .energy_alpha = 1.0,
+      .base_cost = mean_value_energy_weight(priced),
+      .second_pass = second_pass,
+  };
+  auto cloned = bc_elastic_clone(li);
+  ElasticSolveResult result;
+  result.link_infos = apply_relaxations_bulk(cloned, priced, penalty, policy);
+  // Requirement rows: `+z` on each, priced per physical cut unit.
+  std::vector<RowIndex> row_idx;
+  row_idx.reserve(rows.size());
+  for (const auto& r : rows) {
+    row_idx.push_back(r.row);
+  }
+  result.fcut_infos = apply_fcut_relaxations(cloned, row_idx, 1.0);
+  for (const auto& fi : result.fcut_infos) {
+    const auto it = std::ranges::find(rows, fi.row, &AcceptRowRelax::row);
+    const double price = it != rows.end() ? it->price : 0.0;
+    // Never free: a zero price would let the clone drop the requirement
+    // instead of moving an in-box state.
+    cloned.set_obj_coeff_raw(
+        fi.z_col,
+        cloned.get_row_scale(fi.row)
+            * std::max(price, k_elastic_cost_floor * penalty));
+  }
+  const bool any_relaxed = std::ranges::any_of(
+      result.link_infos, [](const auto& info) { return info.relaxed; });
+  if (!any_relaxed && result.fcut_infos.empty()) {
+    return std::nullopt;
+  }
+  const auto r = cloned.resolve(opts);
+  bool solved = r.has_value() && cloned.is_optimal();
+  if (solved) {
+    solved = elastic_second_pass(cloned, opts, policy, result);
+  }
+  if (!solved) {
+    return std::nullopt;
+  }
+  const auto sol_raw = cloned.get_col_sol_raw();
+  // Objective coefficients (NOT `get_col_cost_raw`, the reduced costs).
+  const auto cost_raw = cloned.get_obj_coeff();
+  const double scale_obj = cloned.scale_objective();
+  ElasticAcceptRepair rep;
+  rep.clone_value = cloned.get_obj_value();
+  rep.values.reserve(links.size());
+  for (const auto& [link, info] : std::views::zip(priced, result.link_infos)) {
+    const double trial = link_trial_value(link);
+    double required = trial;
+    if (info.relaxed) {
+      // Slacks are >= 0: a solver may return -1e-7 within its
+      // feasibility tolerance (CPLEX), which would price a phantom move
+      // with a negative penalty.
+      const auto slack = [&](ColIndex col)
+      {
+        return col != ColIndex {unknown_index} ? std::max(sol_raw[col], 0.0)
+                                               : 0.0;
+      };
+      const double sup = slack(info.sup_col);
+      const double sdn = slack(info.sdn_col);
+      if (info.sup_col != ColIndex {unknown_index}) {
+        rep.state_penalty += sup * cost_raw[info.sup_col] * scale_obj;
+      }
+      if (info.sdn_col != ColIndex {unknown_index}) {
+        rep.state_penalty += sdn * cost_raw[info.sdn_col] * scale_obj;
+      }
+      // The clone's dependent column is boxed: clamp only the solver's
+      // tolerance-sized excursions.
+      required = std::clamp(
+          trial + ((sdn - sup) * cloned.get_col_scale(link.dependent_col)),
+          std::min(link.source_low, link.source_upp),
+          std::max(link.source_low, link.source_upp));
+    }
+    const double move = std::abs(required - trial);
+    if (move > 0.0) {
+      ++rep.n_moved;
+      rep.moved_phys += move;
+      if (link.state_var != nullptr) {
+        rep.moved_energy +=
+            move * std::abs(link.state_var->energy_equivalent_factor());
+      }
+    }
+    rep.values.push_back(required);
+  }
+  for (const auto& fi : result.fcut_infos) {
+    const double z_raw = sol_raw[fi.z_col];
+    if (!(z_raw > 0.0)) {
+      continue;
+    }
+    const auto it = std::ranges::find(rows, fi.row, &AcceptRowRelax::row);
+    const double z_phys = z_raw * cloned.get_row_scale(fi.row);
+    AcceptRowShort sh {
+        .row = fi.row,
+        .z_raw = z_raw,
+        .z_phys = z_phys,
+        .mwh = it != rows.end() ? z_phys * it->mwh_per_unit : 0.0,
+        .penalty = z_raw * cost_raw[fi.z_col] * scale_obj,
+        .name = it != rows.end() ? it->name : std::string {},
+    };
+    rep.short_penalty += sh.penalty;
+    rep.short_energy += sh.mwh;
+    rep.shorts.push_back(std::move(sh));
+  }
+  rep.penalty = rep.state_penalty + rep.short_penalty;
+  if (rep.n_moved == 0 && rep.shorts.empty()) {
+    return std::nullopt;
+  }
+  return rep;
+}
+
+namespace
+{
+
+/// The LP whose minima give valid feasibility-cut right-hand sides
+/// (`deepen_feasibility_cut`, `project_multi_cuts`): a copy of the
+/// solved elastic clone in which every incoming state ranges over its
+/// whole box, i.e. the phase's feasible region projected on the states.
+///  - Every elastic fixing row `dep + sup − sdn = trial` is freed: the
+///    Chinneck filter pins its non-essential states at the trial by
+///    zeroing their slack uppers (`chinneck_filter_solve`, Phase 3), and
+///    a minimum over that subset exceeds the true one (an invalid cut;
+///    Fable cut-oracle review 2026-12-06, x1 >= 5 over [0, 8]^2, trial
+///    (0, 5): 10 instead of 5).
+///  - Every relaxed dependent column gets the LIVE box of its source
+///    column in @p source_li (the phase the cut is installed on) when
+///    given, else the box captured in the link: a box that widened
+///    after link collection would otherwise exclude feasible states.
+///  - Integer columns: nullopt (the minimum of a MIP solved to a gap is
+///    not a valid bound; the caller keeps the elastic cut).
+/// The clone is a full copy of the phase LP, so penalised (soft)
+/// bounds keep their slack columns; with the objective replaced those
+/// slacks are free, which only enlarges the region (still valid).
+[[nodiscard]] std::optional<LinearInterface> make_state_projection_clone(
+    const ElasticSolveResult& elastic,
+    std::span<const StateVarLink> links,
+    const LinearInterface* source_li)
+{
+  auto proj = elastic.clone.clone(LinearInterface::CloneKind::shallow);
+  if (proj.has_integer_cols()) {
+    return std::nullopt;
+  }
+  const auto nrows = static_cast<std::size_t>(proj.get_numrows());
+  const auto ncols = static_cast<std::size_t>(proj.get_numcols());
+  for (const auto& [link, info] : std::views::zip(links, elastic.link_infos)) {
+    if (!info.relaxed) {
+      continue;
+    }
+    if (info.fixing_row != RowIndex {unknown_index}
+        && std::cmp_less(static_cast<std::size_t>(info.fixing_row), nrows))
+    {
+      proj.set_row_bounds_raw(
+          info.fixing_row, -LinearProblem::DblMax, LinearProblem::DblMax);
+    }
+    if (std::cmp_greater_equal(static_cast<std::size_t>(link.dependent_col),
+                               ncols))
+    {
+      return std::nullopt;
+    }
+    double lo = link.source_low;
+    double hi = link.source_upp;
+    if (source_li != nullptr) {
+      const auto src = static_cast<std::size_t>(link.source_col);
+      const auto low_raw = source_li->get_col_low_raw();
+      const auto upp_raw = source_li->get_col_upp_raw();
+      if (src >= low_raw.size() || src >= upp_raw.size()) {
+        return std::nullopt;
+      }
+      lo = source_li->is_neg_inf(low_raw[src])
+          ? -LinearProblem::DblMax
+          : source_li->get_col_low()[link.source_col];
+      hi = source_li->is_pos_inf(upp_raw[src])
+          ? LinearProblem::DblMax
+          : source_li->get_col_upp()[link.source_col];
+    }
+    proj.set_col_low(link.dependent_col, lo);
+    proj.set_col_upp(link.dependent_col, hi);
+  }
+  return proj;
+}
+
+/// Support solves need a proven-optimal VERTEX: an interior (barrier,
+/// no crossover) primal can exceed the minimum by more than the safety.
+[[nodiscard]] SolverOptions projection_solve_options(SolverOptions opts)
+{
+  if (opts.crossover == CrossoverMode::none) {
+    opts.crossover = CrossoverMode::automatic;
+  }
+  return opts;
+}
+
+}  // namespace
+
+DeepenStatus deepen_feasibility_cut(const ElasticSolveResult& elastic,
+                                    std::span<const StateVarLink> links,
+                                    SparseRow& cut,
+                                    const SolverOptions& opts,
+                                    const LinearInterface* source_li)
+{
+  constexpr double kInf = 0.5 * LinearProblem::DblMax;
+  if (!elastic.solved) {
+    return DeepenStatus::failed;
+  }
+  if (cut.cmap.empty() || !(cut.lowb > -kInf) || cut.uppb < kInf) {
+    return DeepenStatus::skipped;
+  }
+  auto proj_opt = make_state_projection_clone(elastic, links, source_li);
+  if (!proj_opt.has_value()) {
+    return DeepenStatus::skipped;
+  }
+  auto& proj = *proj_opt;
+  const auto ncols = static_cast<std::size_t>(proj.get_numcols());
+  std::vector<double> obj(ncols, 0.0);
+  std::vector<std::pair<ColIndex, double>> terms;
+  terms.reserve(cut.cmap.size());
+  for (const auto& [col, coef] : cut.cmap) {
+    const auto it = std::ranges::find(links, col, &StateVarLink::source_col);
+    if (it == links.end() || !std::isfinite(coef)) {
+      return DeepenStatus::skipped;
+    }
+    const auto dep = static_cast<std::size_t>(it->dependent_col);
+    if (dep >= ncols) {
+      return DeepenStatus::skipped;
+    }
+    // Objective in LP units: a_i · x_phys = a_i · col_scale · x_LP.
+    obj[dep] = coef * proj.get_col_scale(it->dependent_col);
+    terms.emplace_back(it->dependent_col, coef);
+  }
+  proj.set_obj_coeffs_raw(obj);
+  const auto r = proj.resolve(projection_solve_options(opts));
+  if (!r.has_value() || !proj.is_optimal()) {
+    return DeepenStatus::failed;
+  }
+  const auto sol = proj.get_col_sol();
+  double support = 0.0;
+  double scale = 0.0;
+  for (const auto& [dep, coef] : terms) {
+    const double term = coef * sol[dep];
+    support += term;
+    scale += std::abs(term);
+  }
+  const double safety = fcut_no_progress_tol * std::max(1.0, scale);
+  const double deep = support - safety;
+  if (!(deep > cut.lowb)) {
+    return DeepenStatus::unchanged;
+  }
+  cut.lowb = deep;
+  return DeepenStatus::deepened;
+}
+
+std::vector<SparseRow> project_multi_cuts(const ElasticSolveResult& elastic,
+                                          std::span<const StateVarLink> links,
+                                          std::vector<SparseRow> cuts,
+                                          const SolverOptions& opts,
+                                          MultiCutProjectionStats* stats,
+                                          const LinearInterface* source_li)
+{
+  MultiCutProjectionStats local;
+  auto& st = (stats != nullptr) ? *stats : local;
+  if (cuts.empty()) {
+    return cuts;
+  }
+  if (!elastic.solved) {
+    st.failed += static_cast<int>(cuts.size());
+    return {};
+  }
+
+  // Copy of the clone: the caller still reads the clone's duals (the
+  // aggregated fallback).  Phase-1 slack costs are zeroed so only the
+  // projected state is priced; every state ranges over its live box
+  // with the elastic fixing rows freed (`make_state_projection_clone`).
+  auto proj_opt = make_state_projection_clone(elastic, links, source_li);
+  if (!proj_opt.has_value()) {
+    st.failed += static_cast<int>(cuts.size());
+    return {};
+  }
+  auto& proj = *proj_opt;
+  const auto proj_opts = projection_solve_options(opts);
+  const auto ncols = static_cast<std::size_t>(proj.get_numcols());
+  std::vector<double> obj(ncols, 0.0);
+
+  std::vector<SparseRow> kept;
+  kept.reserve(cuts.size());
+  for (auto& cut : cuts) {
+    if (cut.cmap.size() != 1) {
+      kept.push_back(std::move(cut));  // not a per-state bound
+      continue;
+    }
+    const auto [col, coef] = *cut.cmap.begin();
+    const auto it = std::ranges::find(links, col, &StateVarLink::source_col);
+    if (it == links.end() || coef == 0.0) {
+      ++st.failed;
+      continue;
+    }
+    const auto& link = *it;
+    // coef > 0: the row bounds x from below (min x); < 0: from above.
+    const bool lower = coef > 0.0;
+    obj.assign(ncols, 0.0);
+    obj[static_cast<std::size_t>(link.dependent_col)] = lower ? 1.0 : -1.0;
+    proj.set_obj_coeffs_raw(obj);
+    const auto r = proj.resolve(proj_opts);
+    if (!r.has_value() || !proj.is_optimal()) {
+      ++st.failed;
+      continue;
+    }
+    const double bound = proj.get_col_sol()[link.dependent_col];
+    const double trial = link_trial_value(link);
+    const double width = link.source_upp - link.source_low;
+    const double tol = fcut_no_progress_tol
+        * std::max(1.0,
+                   std::isfinite(width) ? std::abs(width) : std::abs(trial));
+    const bool cuts_trial =
+        lower ? (bound > trial + tol) : (bound < trial - tol);
+    if (!cuts_trial) {
+      ++st.dropped;
+      continue;
+    }
+    // coef · x ≥ coef · bound  ⇔  x ≥ bound (coef > 0) / x ≤ bound.
+    cut.lowb = coef * bound;
+    cut.uppb = LinearProblem::DblMax;
+    ++st.kept;
+    kept.push_back(std::move(cut));
+  }
+  return kept;
+}
+
 auto build_multi_cuts(ElasticSolveResult& elastic,
                       std::span<const StateVarLink> links,
                       const LpContext& context,
@@ -1601,11 +3032,11 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
   // `π` is the row dual on the fixing equation `dep + sup − sdn =
   // trial` at the elastic clone's optimum.  The name `ray` inherited
   // from the legacy PLP `osi_lp_get_feasible_cut` routine is a
-  // misnomer here — this is NOT a Farkas infeasibility ray extracted
+  // misnomer here — this is NOT a solver infeasibility ray extracted
   // from an infeasible-status solver state, but rather a
   // sensitivity dual from an optimal solution of the relaxed clone.
   // (PLP's legacy code dates back to an attempt to extract a solver-
-  // provided Farkas ray; the current form uses the optimal dual on
+  // provided infeasibility ray; the current form uses the optimal dual on
   // the fixing row, which plays an analogous role in the cut.)
   //
   // A single cut per relaxed link (D6).  The cut's DIRECTION is
@@ -1696,7 +3127,9 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
     if (info.fixing_row == RowIndex {unknown_index}) {
       continue;
     }
-    const double pi = -duals[info.fixing_row];
+    // ÷ κ: legacy price unit (`RelaxedVarInfo::price_scale`); the
+    // slack-cost filter below is divided by the same κ.
+    const double pi = -duals[info.fixing_row] / info.price_scale;
 
     // A degenerate basis at the elastic feasibility boundary can make
     // the Phase-4 re-solve report optimal while returning NaN duals
@@ -1706,7 +3139,7 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
     // the fcut row and wedges the solver.  Skipping the link only
     // weakens this fcut, exactly like the eps filter.
     if (!std::isfinite(pi)) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "build_multi_cuts: non-finite dual pi={} at fixing row {} — "
           "link {} skipped",
           pi,
@@ -1754,7 +3187,8 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
     };
     const double slack_cost_sup = slack_cost_phys(info.sup_col);
     const double slack_cost_sdn = slack_cost_phys(info.sdn_col);
-    const double slack_cost_max = std::max(slack_cost_sup, slack_cost_sdn);
+    const double slack_cost_max =
+        std::max(slack_cost_sup, slack_cost_sdn) / info.price_scale;
 
     // `pi == 0` must be dropped explicitly: with `cut_coeff_eps = 0` (or a
     // zero slack cost) the magnitude filter is `0 < 0`, false, and the
@@ -1805,13 +3239,13 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
     // *effective* LP-to-physical scale, which includes any ruiz-added
     // factor on top of the user's `var_scale`.  Using `link.var_scale`
     // alone silently miscomputes the cut RHS under ruiz equilibration
-    // (observed on the large hydrothermal case: elastic clone declared
-    // infeasible because the lifted `dep_clone_phys` was off by the ruiz
-    // factor).
-    const double v_hat_phys =
-        (link.state_var != nullptr) ? link.state_var->col_sol_physical() : 0.0;
+    // (observed on the large hydrothermal case: elastic clone declared infeasible
+    // because the lifted `dep_clone_phys` was off by the ruiz factor).
     const double dep_scale_phys =
         elastic.clone.get_col_scale(link.dependent_col);
+    const double v_hat_phys =
+        ((link.state_var != nullptr) ? link.state_var->col_sol_physical() : 0.0)
+        + (info.trial_nudge * dep_scale_phys);
     const double dep_clone_phys = v_hat_phys + (dx * dep_scale_phys);
 
     // Same degenerate re-solve can also leave NaN primal values (slack
@@ -1820,7 +3254,7 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
     // the previous phase refuse the LP (validation.non_finite_fatal) or
     // wedge the solver, so skip the link like the non-finite `pi` above.
     if (!std::isfinite(dep_clone_phys)) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "build_multi_cuts: non-finite cut point (trial={}, dx={}) at "
           "fixing row {} — link {} skipped",
           v_hat_phys,
@@ -2040,6 +3474,7 @@ auto build_plp_feasibility_cuts(ElasticSolveResult& elastic,
   const auto duals = elastic.clone.get_row_dual();
   const auto sol_raw = elastic.clone.get_col_sol_raw();
   const auto& link_infos = elastic.link_infos;
+  const double kappa = clone_price_scale(link_infos);
 
   // (1) Extraction pass — one (ray, rhsi) pair per relaxed link.
   struct PlpExtract
@@ -2060,9 +3495,12 @@ auto build_plp_feasibility_cuts(ElasticSolveResult& elastic,
     // always solved to a simplex vertex); gtopt guards anyway — a NaN
     // dual would poison the emitted row.  Treated as ray = 0 (link
     // dropped).
+    // ÷ κ: the money-priced clone is a κ-multiple of PLP's unit-cost
+    // LP, so the ray (and the ray-zero threshold) stay in PLP units.
     double ray = negated_fixing_row_dual(
                      duals, info, "build_plp_feasibility_cuts", "ray zeroed")
-                     .value_or(0.0);
+                     .value_or(0.0)
+        / kappa;
     // Ray-zero threshold (osicallsc.cpp:723): |ray| < FactEPS + 2^-36.
     if (std::abs(ray) < ray_eps) {
       ray = 0.0;
@@ -2100,9 +3538,10 @@ auto build_plp_feasibility_cuts(ElasticSolveResult& elastic,
     // itself lifted to physical — exact for the fixtures' unit-scale
     // LPs (production always carries state_var).
     const double dep_scale = elastic.clone.get_col_scale(link.dependent_col);
-    const double v_hat_phys = (link.state_var != nullptr)
-        ? link.state_var->col_sol_physical()
-        : link.trial_value * dep_scale;
+    const double v_hat_phys =
+        ((link.state_var != nullptr) ? link.state_var->col_sol_physical()
+                                     : link.trial_value * dep_scale)
+        + (info.trial_nudge * dep_scale);
     const double nx = v_hat_phys + (dx * dep_scale);
     const double rhsi = ray * nx;
     rhs_total += rhsi;
@@ -2190,15 +3629,15 @@ auto build_plp_feasibility_cuts(ElasticSolveResult& elastic,
   return out;
 }
 
-// ─── Recursive feasibility cut (`elastic_filter_mode = farkas_recursive`) ───
+// ─── Recursive feasibility cut (`elastic_filter_mode = elastic_recursive`) ───
 
-auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
-                                std::span<const StateVarLink> links,
-                                const LpContext& context,
-                                double fact_eps) -> PlpFeasibilityCuts
+auto build_elastic_recursive_cut(ElasticSolveResult& elastic,
+                                 std::span<const StateVarLink> links,
+                                 const LpContext& context,
+                                 double fact_eps) -> PlpFeasibilityCuts
 {
-  // Füllner & Rebennack (SIAM Review 2023) §17.2–17.3 — see the
-  // header docstring for the full mapping (h_t ↔ trial RHS of the
+  // Füllner & Rebennack (SIAM Review 67(3), 2025, doi:10.1137/23M1575093) §17.1
+  // — see the header docstring for the full mapping (h_t ↔ trial RHS of the
   // fixing rows, α^f_r ↔ b_r of the elasticized cut rows) and the
   // strong-duality argument that the eq. (17.3) intercept
   // `σᵀh_t + ωᵀα^f` (+ gtopt's column-box folds) equals the clone
@@ -2207,7 +3646,7 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
   //     Σ_i σ_i·x_i ≥ Σ_i σ_i·v̂_i + V(v̂)
   //
   // Solver-independent by construction: ordinary optimal duals +
-  // objective value only, never a Farkas/ray API.
+  // objective value only, never an infeasibility-ray API.
   PlpFeasibilityCuts out;
 
   // (0) Clone not proven optimal ⇒ the infeasibility is rooted in
@@ -2228,6 +3667,18 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
   const auto duals = elastic.clone.get_row_dual();
   const auto sol_raw = elastic.clone.get_col_sol_raw();
   const auto& link_infos = elastic.link_infos;
+  // rc_strip (Theorem 2 of the review): raw reduced
+  // costs of the dependent columns and their clone bounds.  The fixing
+  // row is LP-raw with unit coefficients and row scale 1, so
+  // rc_raw(dep)·scale_objective is in the σ_view units:
+  // rc = σ − aᵀλ = μˡ − μᵘ.
+  const auto rc_raw = elastic.rc_strip ? elastic.clone.get_col_cost_raw()
+                                       : std::span<const double> {};
+  const auto dep_low_raw = elastic.rc_strip ? elastic.clone.get_col_low_raw()
+                                            : std::span<const double> {};
+  const auto dep_upp_raw = elastic.rc_strip ? elastic.clone.get_col_upp_raw()
+                                            : std::span<const double> {};
+  const double rc_view_factor = elastic.clone.scale_objective();
 
   // V(v̂): the Phase-1 optimum (original objective zeroed; physical
   // sup/sdn/z costs) — the minimum total PHYSICAL violation needed to
@@ -2243,8 +3694,13 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
   // pure-slack objective — a live offset (e.g. the demand-fail
   // baseline, ~1.7e8/phase on the 2-yr case) would inflate every frcut
   // RHS by that constant and compound additively from phase to phase.
+  // ÷ κ (`clone_price_scale`): the clone is priced in money, κ × the
+  // §17.2 unit objective; σ, ω and V all carry κ, the cut is the unit
+  // cut (the installed cuts the z slacks relax are in that form).
+  const double kappa = clone_price_scale(link_infos);
   const double v_gap =
-      elastic.clone.get_obj_value() - elastic.clone.get_obj_constant();
+      (elastic.clone.get_obj_value() - elastic.clone.get_obj_constant())
+      / kappa;
 
   auto cut = SparseRow {
       .lowb = 0.0,
@@ -2272,12 +3728,32 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
     // `build_feasibility_cut_physical` (σ > 0 ⇔ the clone wants the
     // state to INCREASE).  A non-finite dual skips the link.
     const auto sigma = negated_fixing_row_dual(
-        duals, info, "build_farkas_recursive_cut", "link skipped");
+        duals, info, "build_elastic_recursive_cut", "link skipped");
     if (!sigma) {
       continue;
     }
-    const double sigma_view = *sigma;
-    if (std::abs(sigma_view) < dual_eps) {
+    // ÷ κ (`clone_price_scale`): the unit-cut view, like V and ω.
+    double sigma_view = *sigma / kappa;
+    // rc_strip: σ' = σ − rc(dep), intercept + μˡ·(v̂ − l) + μᵘ·(u − v̂)
+    // (LP-raw state units; zero for an edge state).  The stripped cut
+    // is valid on the phase rows alone; the dense one is it plus
+    // μ·(box rows), so it is never weaker.  A side without a finite
+    // bound has no multiplier to strip.
+    double rc_rhs_view = 0.0;
+    if (elastic.rc_strip) {
+      const auto dep = link.dependent_col;
+      const double rc = rc_raw[dep] * rc_view_factor / kappa;
+      const double trial_lp = link.trial_value + info.trial_nudge;
+      if (rc > 0.0 && std::abs(dep_low_raw[dep]) < kInfThreshold) {
+        rc_rhs_view = rc * (trial_lp - dep_low_raw[dep]);
+        sigma_view -= rc;
+      } else if (rc < 0.0 && std::abs(dep_upp_raw[dep]) < kInfThreshold) {
+        rc_rhs_view = -rc * (dep_upp_raw[dep] - trial_lp);
+        sigma_view -= rc;
+      }
+    }
+    if (sigma_view == 0.0) {
+      rhs += rc_rhs_view;
       continue;
     }
 
@@ -2290,12 +3766,29 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
     const double dep_scale = elastic.clone.get_col_scale(link.dependent_col);
     const double sigma_phys =
         (dep_scale != 0.0) ? sigma_view / dep_scale : sigma_view;
-    const double v_hat_phys = (link.state_var != nullptr)
-        ? link.state_var->col_sol_physical()
-        : link.trial_value * dep_scale;
+    const double v_hat_phys =
+        ((link.state_var != nullptr) ? link.state_var->col_sol_physical()
+                                     : link.trial_value * dep_scale)
+        + (info.trial_nudge * dep_scale);
+
+    // Zero-guard drop (review G5 of): removing the term
+    // σ_i·(x_i − v̂_i) from `Σ σ·(x − v̂) ≥ V` stays valid only when the
+    // RHS gives up the term's maximum over the source box,
+    // max(σ_i·(upp − v̂), σ_i·(low − v̂)) ≥ 0.  An unbounded side keeps
+    // the coefficient instead.
+    if (std::abs(sigma_view) < dual_eps) {
+      const double hi = sigma_phys * (link.source_upp - v_hat_phys);
+      const double lo = sigma_phys * (link.source_low - v_hat_phys);
+      if (std::abs(link.source_upp) < kInfThreshold
+          && std::abs(link.source_low) < kInfThreshold)
+      {
+        rhs += rc_rhs_view - std::max({hi, lo, 0.0});
+        continue;
+      }
+    }
 
     cut[link.source_col] = sigma_phys;
-    rhs += sigma_phys * v_hat_phys;
+    rhs += (sigma_phys * v_hat_phys) + rc_rhs_view;
     ++n_coeffs;
 
     // Track the box-top LHS of the growing cut (physical units): for
@@ -2322,10 +3815,10 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
     {
       continue;
     }
-    const double omega = duals[fi.row];
+    const double omega = duals[fi.row] / kappa;
     if (!std::isfinite(omega)) {
-      spdlog::warn(
-          "build_farkas_recursive_cut: non-finite dual {} at "
+      SPDLOG_WARN(
+          "build_elastic_recursive_cut: non-finite dual {} at "
           "elasticized fcut row {} — ignored (fold is carried by V)",
           omega,
           static_cast<int>(fi.row));
@@ -2342,6 +3835,16 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
   // no valid state cut exists (PLP "holguras" semantics — the elastic
   // repaired feasibility without implicating any state variable).
   if (n_coeffs == 0) {
+    // σ = 0 with V > 0 is not slack noise: the cut would read 0 ≥ V, a
+    // certificate that the phase is infeasible for EVERY incoming state
+    // with the installed cuts (review of).
+    if (v_gap > dual_eps) {
+      SPDLOG_WARN(
+          "build_elastic_recursive_cut: no state sensitivity but V={:.6e} "
+          "> 0 — the phase is infeasible for every incoming state "
+          "(certificate 0 >= V)",
+          v_gap);
+    }
     out.status = PlpCutStatus::holguras;
     return out;
   }
@@ -2356,16 +3859,21 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
   // that already exceeds the box-top LHS BEFORE the margin — that is
   // the exact §17.3 unreachability proof (e.g. a folded downstream
   // cut whose requirement no box state can meet; see the kill-chain
-  // pin in test_farkas_recursive_cuts.cpp) and weakening it would
+  // pin in test_elastic_recursive_cuts.cpp) and weakening it would
   // discard the recursion's information.  Diagnosed as a WARN so
   // operators can see genuinely box-unreachable events.
-  const double rhs_margin = rhs + (fact_eps * std::abs(rhs));
+  //
+  // The margin is relative to V, the cut's own violation at the trial,
+  // not to |rhs| = |σ·v̂ + V| (review G4 of): on Colombia
+  // s3 p43 fact_eps·|rhs| = 2.6e-5 hm3 exceeded V = 1.2e-5 hm3, so most
+  // of the "violation" was margin cutting feasible states.
+  const double rhs_margin = rhs + (fact_eps * std::abs(v_gap));
   if (box_top_bounded && rhs <= box_top_lhs) {
     rhs = std::min(rhs_margin, box_top_lhs);
   } else {
     if (box_top_bounded) {
-      spdlog::warn(
-          "build_farkas_recursive_cut: intercept {:.6e} exceeds the "
+      SPDLOG_WARN(
+          "build_elastic_recursive_cut: intercept {:.6e} exceeds the "
           "box-top LHS {:.6e} ({} coeff(s), V={:.6e}) — downstream "
           "unreachable from every previous-phase state; the master "
           "re-solve will backtrack another level",
@@ -2381,11 +3889,8 @@ auto build_farkas_recursive_cut(ElasticSolveResult& elastic,
   out.cuts.push_back(std::move(cut));
   out.status = PlpCutStatus::cuts_added;
 
-  // Function-form spdlog: the SPDLOG_DEBUG macro is compiled out under
-  // the INFO-baked PCH (see the file-top caveat), and the ω-fold
-  // diagnostic must stay observable at --log-level=debug.
-  spdlog::debug(
-      "build_farkas_recursive_cut: 1 aggregated cut ({} sigma coeff(s), "
+  SPDLOG_DEBUG(
+      "build_elastic_recursive_cut: 1 aggregated cut ({} sigma coeff(s), "
       "rhs={:.6e}, V={:.6e}, omega-fold={:.6e} over {} active z row(s), "
       "fact_eps={:.1e})",
       n_coeffs,
@@ -2461,6 +3966,43 @@ auto weighted_average_benders_cut(const std::vector<SparseRow>& cuts,
   return result;
 }
 
+auto probability_weighted_benders_cut(const std::vector<SparseRow>& cuts,
+                                      const std::vector<double>& weights)
+    -> SparseRow
+{
+  if (cuts.empty()) {
+    return {};
+  }
+  if (cuts.size() != weights.size()) {
+    SPDLOG_WARN(
+        "probability_weighted_benders_cut: cuts.size()={} != "
+        "weights.size()={}, returning empty cut",
+        cuts.size(),
+        weights.size());
+    return {};
+  }
+
+  flat_map<ColIndex, double> sum_coeffs;
+  map_reserve(sum_coeffs, cuts.front().cmap.size());
+  double sum_rhs = 0.0;
+  for (const auto& [cut, weight] : std::views::zip(cuts, weights)) {
+    sum_rhs += weight * cut.lowb;
+    for (const auto& [col, coeff] : cut.cmap) {
+      sum_coeffs[col] += weight * coeff;
+    }
+  }
+
+  auto result = SparseRow {
+      .lowb = sum_rhs,
+      .uppb = LinearProblem::DblMax,
+      .scale = cuts.front().scale,
+  };
+  for (const auto& [col, coeff] : sum_coeffs) {
+    result[col] = coeff;
+  }
+  return result;
+}
+
 // ─── BendersCut class ────────────────────────────────────────────────────────
 
 auto BendersCut::elastic_filter_solve(
@@ -2517,7 +4059,7 @@ auto BendersCut::elastic_filter_solve(
   // SDDP always sets one) — divergent from both the free function and
   // every consumer's documented contract ("the clone carries a
   // Chinneck Phase-1 objective", sddp_forward_pass.cpp).  The
-  // farkas_recursive intercept additionally reads the clone OPTIMUM as
+  // elastic_recursive intercept additionally reads the clone OPTIMUM as
   // the feasibility gap V, which requires the pure-slack objective.
   const auto ncols = static_cast<size_t>(cloned.get_numcols());
   const std::vector<double> zeros(ncols, 0.0);
@@ -2527,7 +4069,7 @@ auto BendersCut::elastic_filter_solve(
   // `elastic_filter_solve` (see the long rationale there): the
   // solver-native offset (demand-fail Option-A baseline, boundary-cut
   // c̄, …) is part of the original objective and would otherwise leak
-  // into `get_obj_value()`, inflating the farkas_recursive intercept V
+  // into `get_obj_value()`, inflating the elastic_recursive intercept V
   // by ~1.7e8/phase on the 2-yr case (the p52→p0 RHS runaway).
   if (const double obj_c = cloned.get_obj_constant(); obj_c != 0.0) {
     cloned.add_obj_constant(-obj_c);
@@ -2545,10 +4087,6 @@ auto BendersCut::elastic_filter_solve(
   if (!modified) {
     return std::nullopt;
   }
-
-  // §17.2 `+ I z` term — mirrors the free function (no-op on the
-  // default empty span).
-  result.fcut_infos = apply_fcut_relaxations(cloned, elastic_fcut_rows);
 
   // Resolve the clone IN-THREAD — this method is itself called from a
   // forward-pass pool task (`sddp_forward_pass.cpp` → `elastic_solve` →
@@ -2570,8 +4108,38 @@ auto BendersCut::elastic_filter_solve(
   // level CPU/active-worker monitoring no longer sees the elastic solve
   // as a discrete task — that's an acceptable trade-off (the elastic
   // path is rare, ~1 in 100+ forward solves on convergent runs).
-  const auto r = cloned.resolve(opts);
-  const bool solved = r.has_value() && cloned.is_optimal();
+  // Installed feasibility-cut rows hard, z only as the fallback (see
+  // the free function).
+  bool solved = solve_elastic_clone_fcut_hard_first(
+      cloned,
+      elastic_fcut_rows,
+      cost_policy.fcut_z_factor * clone_price_scale(result.link_infos),
+      opts,
+      result);
+  if (solved) {
+    solved = elastic_second_pass(cloned, opts, cost_policy, result);
+  }
+  result.rc_strip = cost_policy.edge_rc_strip;
+
+  if (solved && cost_policy.edge_nudge > 0.0 && !cost_policy.edge_nudge_final) {
+    if (const auto water = edge_nudge_water(cloned, result.link_infos);
+        water.consumed())
+    {
+      return retry_consumed_nudge(cost_policy,
+                                  water,
+                                  opts,
+                                  [&](const ElasticCostPolicy& policy)
+                                  {
+                                    return this->elastic_filter_solve(
+                                        li,
+                                        links,
+                                        penalty,
+                                        elastic_retry_options(opts, policy),
+                                        policy,
+                                        elastic_fcut_rows);
+                                  });
+    }
+  }
 
   if (solved) {
     m_infeasible_cut_count_.fetch_add(1, std::memory_order_relaxed);

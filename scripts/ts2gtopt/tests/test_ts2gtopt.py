@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from gtopt_shared import case_csv
+from gtopt_shared.committed_csv import read_csv_frame
 from ts2gtopt.main import main as ts2gtopt_main
 
 from ts2gtopt.ts2gtopt import (
@@ -988,7 +990,31 @@ class TestConvertTimeseries:
         h = make_horizon(2023)
         out_dir = tmp_path / "output"
         results = convert_timeseries([ts], out_dir, h, year=2023, output_format="csv")
-        assert results["pmax"].suffix == ".csv"
+        # --compress-csv auto (default): the 288-row table is >= 4 KiB
+        assert results["pmax"].name == "pmax.csv.zst"
+        assert results["pmax"].exists()
+        assert not (out_dir / "pmax.csv").exists()
+
+    def test_output_csv_never_compress(self, tmp_path):
+        ts = self._write_ts_csv(tmp_path / "input" / "pmax.csv")
+        h = make_horizon(2023)
+        case_csv.configure("never")
+        out_dir = tmp_path / "output"
+        results = convert_timeseries([ts], out_dir, h, year=2023, output_format="csv")
+        assert results["pmax"].name == "pmax.csv"
+        assert results["pmax"].exists()
+
+    def test_output_csv_auto_and_never_same_table(self, tmp_path):
+        ts = self._write_ts_csv(tmp_path / "input" / "pmax.csv")
+        h = make_horizon(2023)
+        auto = convert_timeseries(
+            [ts], tmp_path / "a", h, year=2023, output_format="csv"
+        )["pmax"]
+        case_csv.configure("never")
+        never = convert_timeseries(
+            [ts], tmp_path / "n", h, year=2023, output_format="csv"
+        )["pmax"]
+        pd.testing.assert_frame_equal(read_csv_frame(auto), pd.read_csv(never))
 
     def test_output_rows_288(self, tmp_path):
         ts = self._write_ts_csv(tmp_path / "input" / "ts.csv")
@@ -1083,7 +1109,29 @@ class TestMainCLI:
             ["ts2gtopt", str(ts), "-y", "2023", "-o", str(out), "-f", "csv"]
         )
         assert code == 0
+        assert (out / "ts.csv.zst").exists()
+        assert not (out / "ts.csv").exists()
+
+    def test_csv_output_compress_never(self, tmp_path):
+        ts = self._write_ts(tmp_path / "in" / "ts.csv")
+        out = tmp_path / "out"
+        code = self._run_cli(
+            [
+                "ts2gtopt",
+                str(ts),
+                "-y",
+                "2023",
+                "-o",
+                str(out),
+                "-f",
+                "csv",
+                "--compress-csv",
+                "never",
+            ]
+        )
+        assert code == 0
         assert (out / "ts.csv").exists()
+        assert not (out / "ts.csv.zst").exists()
 
     def test_output_horizon(self, tmp_path):
         ts = self._write_ts(tmp_path / "in" / "ts.csv")

@@ -9,6 +9,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "require_value.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -697,7 +698,7 @@ TEST_CASE("ReserveZoneLP - add_to_output writes reserve output files")
   };
 
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_reserve_output";
+      gtopt::test::unique_test_path("gtopt_test_reserve_output");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -1613,7 +1614,7 @@ TEST_CASE(
   };
 
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_reserve_csv_out";
+      gtopt::test::unique_test_path("gtopt_test_reserve_csv_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;

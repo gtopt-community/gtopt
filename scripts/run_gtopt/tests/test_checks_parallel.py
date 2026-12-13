@@ -152,7 +152,7 @@ def test_post_check_lp_buffered(
     logs = results / "logs"
     logs.mkdir(parents=True)
     (logs / "error_1.lp").write_text("", encoding="utf-8")
-    monkeypatch.setattr(_runner.shutil, "which", lambda _n: None)
+    monkeypatch.setattr(_runner, "find_gtopt_tool", lambda _n: None)
     buf = io.StringIO()
     res = post_check_lp(results, gtopt_rc=1, stdout=buf)
     assert res.warnings == ["1 error LP file(s) found"]
@@ -243,7 +243,7 @@ def test_run_check_lp_into_buffer(
     from run_gtopt import _runner  # noqa: PLC0415
 
     lps = [tmp_path / "error_1.lp", tmp_path / "error_2.lp"]
-    monkeypatch.setattr(_runner.shutil, "which", lambda _n: "/bin/check_lp")
+    monkeypatch.setattr(_runner, "find_gtopt_tool", lambda _n: "/bin/check_lp")
     monkeypatch.setattr(
         _runner.subprocess,
         "run",

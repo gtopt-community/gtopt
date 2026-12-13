@@ -32,6 +32,7 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from gtopt_shared.case_csv import store_csv
 
 from dlr2gtopt._ieee738 import Conductor, ampacity, ampacity_to_mw
 from dlr2gtopt._weather import FIELDS, Weather, dir_from_uv, uv_from_dir
@@ -196,6 +197,8 @@ def write_long(
         w.writerow(["scenario", "stage", "block", "uid", "value"])
         for r in rows:
             w.writerow([*r[:4], f"{r[4]:.4f}"])
+    # --compress-csv: >= 4 KiB -> <name>.csv.zst (gtopt reads it by stem)
+    store_csv(path)
 
 
 def emit(

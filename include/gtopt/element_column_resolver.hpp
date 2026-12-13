@@ -17,9 +17,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
+#include <gtopt/constraint_expr.hpp>
+#include <gtopt/hash_map.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/sparse_row.hpp>
 
@@ -49,8 +50,22 @@ struct ElementRefResolution
   bool element_id_was_name {false};
   const AmplVariable* var {nullptr};  ///< direct registration, or nullptr
 };
-using AmplResolveCache =
-    std::unordered_map<const ElementRef*, ElementRefResolution>;
+struct AmplResolveCache
+{
+  /// Per-term resolutions, keyed by the `ElementRef` address.  Probed once
+  /// per (term, block), so open addressing; node storage keeps the
+  /// returned references valid across later inserts.  Never iterated.
+  node_hash_map<const ElementRef*, ElementRefResolution> refs {};
+  /// Members of a `sum(...)` term — the explicit id list, or the
+  /// filtered `all` set — expanded ONCE per build into stable
+  /// `ElementRef`s (keyed by the `SumElementRef` address), so each member
+  /// is itself memoised in `refs` instead of being rebuilt (three string
+  /// copies, an id parse, a name lookup and a registry find) and its
+  /// filter predicates re-evaluated on every block.  The vectors are
+  /// never modified after insertion, so their element addresses stay
+  /// valid while the cache lives.
+  node_hash_map<const SumElementRef*, std::vector<ElementRef>> sum_members {};
+};
 
 /// A resolved LP column together with its physical-to-LP scale factor
 /// and an optional additive offset.
@@ -167,7 +182,7 @@ enum class DroppedTermKind : std::uint8_t
   inactive,  ///< element inactive at this stage
   prev_first_block,  ///< `prev(...)` / `_prev` at the stage's first block
   block_omitted,  ///< column registered at this stage, not this block
-  zero_capacity,  ///< pmax / lmax / tmax = 0 at this block
+  zero_capacity,  ///< pmax / lmax / tmax / fmin = fmax = 0 at this block
   not_materialised,  ///< attribute never built for this element so far
   /// The element is ACTIVE here and its column for this attribute was
   /// registered at an earlier stage of this LP, but not at this one: a
@@ -181,6 +196,14 @@ enum class DroppedTermKind : std::uint8_t
                                                      const ScenarioLP& scenario,
                                                      const StageLP& stage,
                                                      const ElementRef& ref);
+
+/// Uid of the element @p ref names when that element exists: a name in
+/// the AMPL element-name registry, or a bare-uid reference (`uid:N`, `N`)
+/// that the class activity probe finds in this cell's collection.  nullopt
+/// for an unknown name / uid (or a class without an activity probe).
+[[nodiscard]] std::optional<Uid> existing_element_uid(const SystemContext& sc,
+                                                      const StageLP& stage,
+                                                      const ElementRef& ref);
 
 /// Short label of a `DroppedTermKind` (log summaries).
 [[nodiscard]] std::string_view dropped_term_kind_name(
@@ -265,6 +288,10 @@ enum class DroppedTermKind : std::uint8_t
  * folds this onto the row's RHS via the existing `param_shift`
  * mechanism so shifted-variable encodings (Option C demand) compose
  * correctly under `sum(demand(all).load)` predicates.
+ *
+ * With a non-null @p resolve_cache the member list (and each member's
+ * resolution) is computed once per cache lifetime — one constraint build
+ * at a fixed (scenario, stage) — and reused on every block.
  */
 ///
 /// When @p unreachable is non-null, every summed element that contributed no
@@ -280,6 +307,7 @@ enum class DroppedTermKind : std::uint8_t
     double base_coeff,
     SparseRow& row,
     const LinearProblem& lp,
-    std::vector<UnreachableSumElement>* unreachable = nullptr);
+    std::vector<UnreachableSumElement>* unreachable = nullptr,
+    AmplResolveCache* resolve_cache = nullptr);
 
 }  // namespace gtopt

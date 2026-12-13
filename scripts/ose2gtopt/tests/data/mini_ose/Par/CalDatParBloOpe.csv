@@ -1,0 +1,13 @@
+ParInd,ParNom,ParCam01,ParCam02,ParCam03,ParCam04,ParCam05
+1,#Rem,Etapa,Ano,,,
+2,EtaIni,MesFeb,2007,,,
+3,CalNOpt,1,,,,
+4,CalNRel,0,,,,
+5,CalNSim,2,,,,
+6,CalNHid,2,,,,
+7,TasDesOpt,0.1,,,,
+8,#Rem,Sistema,Troncal,
+9,LinFMax,F,T,
+10,LinFN-1,T,,
+11,LinFPer,T,Med,
+12,EmbFFil,T,T,T,T,T

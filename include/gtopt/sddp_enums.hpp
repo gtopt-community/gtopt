@@ -193,6 +193,20 @@ enum class CutSharingMode : uint8_t
                ///< Markov-modulated resampled process (theorem MK1 in
                ///< docs/formulation/sddp-markov.md; singleton states exact,
                ///< multi-scene states valid-but-loose under A2)
+  one_phi = 3,  ///< PLP "one phi" (`PLP_ONEPHI_MODE`, plp-agrespd.f): ONE α
+                ///< per scene-LP, and every scene's cut is installed on
+                ///< every other scene's α, rescaled by p_dest / p_src.
+                ///< Valid ONLY when the scenes share the same future
+                ///< (identical backward apertures and stage data from the
+                ///< next phase on, objectives proportional to p_s); the
+                ///< solver checks it at start-up and refuses otherwise.
+                ///< Opt-in.
+  exchangeable = 4,  ///< Like `one_phi`, but only between scenes PROVEN to
+                     ///< share the same future: the start-up check groups
+                     ///< the scenes and a cut is copied (rescaled by
+                     ///< p_dest / p_src) inside its group only.  Never
+                     ///< refuses: scenes with a future of their own keep
+                     ///< their own cuts (= `none` for them).  Opt-in.
 };
 
 inline constexpr auto cut_sharing_mode_entries =
@@ -200,6 +214,8 @@ inline constexpr auto cut_sharing_mode_entries =
         {.name = "none", .value = CutSharingMode::none},
         {.name = "multicut", .value = CutSharingMode::multicut},
         {.name = "markov", .value = CutSharingMode::markov},
+        {.name = "one_phi", .value = CutSharingMode::one_phi},
+        {.name = "exchangeable", .value = CutSharingMode::exchangeable},
     });
 
 [[nodiscard]] constexpr auto enum_entries(CutSharingMode /*tag*/) noexcept
@@ -344,6 +360,82 @@ inline constexpr auto forward_sampling_mode_entries =
   return std::span {forward_sampling_mode_entries};
 }
 
+// ─── AlphaFloorMode ────────────────────────────────────────────────────────
+
+/**
+ * @brief How the SDDP α (future-cost) column is floored after a cut
+ * (`sddp_options.alpha_floor_mode`).
+ *
+ * Every optimality cut `α + Σ c_j·x_j ≥ rhs` gives the state-independent
+ * floor `rhs − Σ_j max(c_j·x_j)` over the state box (the cut's minimum
+ * over `[x_min, x_max]`); `apply_alpha_floor` sets α's lower bound to the
+ * minimum of those floors.  A steep first cut (trial state near an empty
+ * reservoir) extrapolated to `emax` gives a valid but useless floor far
+ * below zero, and the next master can take it (the LB drops to −2.9e9
+ * on CEN cases before recovering).
+ *
+ *  - `auto` (default): when the future cost is PROVABLY ≥ 0 — every
+ *    objective term `c_j·x_j` of every later phase is ≥ 0 over the
+ *    column box (c_j ≥ 0 with x_j ≥ 0, or c_j ≤ 0 with x_j ≤ 0), no
+ *    negative objective constant, no terminal FutureCost / boundary
+ *    cuts and no user α — the floor is `max(0, box_min)`.  The proof is
+ *    a build-time scan, cached once per SDDP solve.  Otherwise the
+ *    floor is the box minimum (one info line says why).
+ *  - `box_min`: the cut box minimum only (the behaviour before #947).
+ *
+ * An explicit `alpha_min` still raises either floor (max of all floors).
+ */
+enum class AlphaFloorMode : uint8_t
+{
+  auto_nonneg = 0,  ///< max(0, box minimum) when Q ≥ 0 is proven (default).
+  box_min = 1,  ///< Box minimum of the cuts only (legacy).
+};
+
+inline constexpr auto alpha_floor_mode_entries =
+    std::to_array<EnumEntry<AlphaFloorMode>>({
+        {.name = "auto", .value = AlphaFloorMode::auto_nonneg},
+        {.name = "box_min", .value = AlphaFloorMode::box_min},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(AlphaFloorMode /*tag*/) noexcept
+{
+  return std::span {alpha_floor_mode_entries};
+}
+
+// ─── LowerBoundMode ────────────────────────────────────────────────────────
+
+/**
+ * @brief Which SDDP lower bound is reported
+ * (`sddp_options.lower_bound_mode`).
+ *
+ * Every master value is a valid lower bound as long as the cuts and the
+ * α floor are valid, so the best one seen so far is too.
+ *
+ *  - `best` (default): the running maximum of the master values of this
+ *    solve.  The reported LB is monotone; the gap and the ΔLB
+ *    stationarity signal read it.
+ *  - `last`: the master value of the current iteration (before #947).
+ *
+ * The raw master value is always kept as `lower_bound_raw` (iteration
+ * history, `solver_status.json`, iteration log).
+ */
+enum class LowerBoundMode : uint8_t
+{
+  best = 0,  ///< Running maximum of the master values (default).
+  last = 1,  ///< Current master value (legacy).
+};
+
+inline constexpr auto lower_bound_mode_entries =
+    std::to_array<EnumEntry<LowerBoundMode>>({
+        {.name = "best", .value = LowerBoundMode::best},
+        {.name = "last", .value = LowerBoundMode::last},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LowerBoundMode /*tag*/) noexcept
+{
+  return std::span {lower_bound_mode_entries};
+}
+
 // ─── CutDrainMode ──────────────────────────────────────────────────────────
 
 /**
@@ -408,6 +500,129 @@ inline constexpr auto cut_drain_mode_entries =
   return std::span {cut_drain_mode_entries};
 }
 
+// ─── StopSimulationMode ────────────────────────────────────────────────────
+
+/**
+ * @brief What a graceful stop (first SIGTERM, sentinel file, API stop)
+ * leaves of the simulation pass that follows the training loop.
+ *
+ *  - `full` — legacy: the simulation pass always runs after a stop and
+ *    ignores a graceful stop, so a scene stuck in a long forward
+ *    backtrack keeps the process alive until a fast stop.
+ *  - `no_backtrack` — default: no simulation pass when the stop arrived
+ *    before any training iteration of this solve completed (the policy
+ *    is cut-free, as a stop during the setup); otherwise the pass runs,
+ *    but a scene that needs a forward backtrack while a stop is pending
+ *    is cancelled at that attempt (not written out).  Every first stop
+ *    therefore ends within one forward attempt.
+ *  - `skip` — no simulation pass after any stop request.
+ *
+ * Cuts and the status file are saved in every mode.
+ */
+enum class StopSimulationMode : uint8_t
+{
+  full = 0,  ///< Legacy: the simulation pass ignores a graceful stop.
+  no_backtrack = 1,  ///< Default: no pass after a cut-free stop; no
+                     ///< forward backtrack under a pending stop.
+  skip = 2,  ///< No simulation pass after a stop.
+};
+
+inline constexpr auto stop_simulation_mode_entries =
+    std::to_array<EnumEntry<StopSimulationMode>>({
+        {.name = "full", .value = StopSimulationMode::full},
+        {.name = "no_backtrack", .value = StopSimulationMode::no_backtrack},
+        {.name = "skip", .value = StopSimulationMode::skip},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(StopSimulationMode /*tag*/) noexcept
+{
+  return std::span {stop_simulation_mode_entries};
+}
+
+// ─── StatelessMode ─────────────────────────────────────────────────────────
+
+/**
+ * @brief What SDDP does when the problem has no state variables.
+ *
+ * Without state links no phase depends on another: the cost-to-go of
+ * every phase is a constant, the Benders cuts carry no state
+ * coefficient and the optimum is the sum of the phase optima.
+ *
+ *  - `auto` — default: when no (scene, phase) has a state link and no
+ *    cut was loaded (hot start, boundary, inherited cascade cuts), the
+ *    training is skipped and every (scene, phase) LP is solved ONCE in
+ *    the simulation pass, the phases of a scene in parallel; the run
+ *    reports lower bound = upper bound = the sum of the phase costs
+ *    (gap 0, converged).  Otherwise the run trains as usual.
+ *    The single pass also needs the backward pass to see the forward's
+ *    own distribution: no explicit apertures (the synthetic per-scenario
+ *    set only), no dependent hydrology, persistent forward sampling, no
+ *    `skip_simulation_pass` (a cascade intermediate level trains), and
+ *    no resumed iterations.
+ *  - `train` — always train; without a state link and a loaded cut an
+ *    exact zero gap (LB = UB) stops the training (the cuts are
+ *    constants, no later iteration can move the bounds).  `auto` falls
+ *    back to this when the single pass does not apply.
+ *  - `stationary` — always train and stop only by the configured rules
+ *    (no exact-gap stop): the behaviour before `stateless_mode`.
+ */
+enum class StatelessMode : uint8_t
+{
+  automatic = 0,  ///< Default: one simulation pass when stateless.
+  train = 1,  ///< Iterate; an exact zero gap stops a stateless run.
+  stationary = 2,  ///< Iterate; the configured stopping rules only.
+};
+
+inline constexpr auto stateless_mode_entries =
+    std::to_array<EnumEntry<StatelessMode>>({
+        {.name = "auto", .value = StatelessMode::automatic},
+        {.name = "train", .value = StatelessMode::train},
+        {.name = "stationary", .value = StatelessMode::stationary},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(StatelessMode /*tag*/) noexcept
+{
+  return std::span {stateless_mode_entries};
+}
+
+// ─── CutDedupMode ──────────────────────────────────────────────────────────
+
+/**
+ * @brief Which backward optimality cuts equal to an installed one are
+ *        skipped.
+ *
+ * A cut equal (type, phase, columns; right-hand side and coefficients
+ * within c·eps relative, c = 1e3) to one the scene already installed on
+ * that phase is a parallel copy of an existing row: it changes nothing in
+ * the LP.  Never applied under cut sharing across scenes (the shared and
+ * averaged cuts are built from each iteration's stored cuts).
+ *
+ *  - `stateless` — default: only in a problem without state variables,
+ *    whose cuts are constants rebuilt identically every iteration.
+ *  - `all` — every problem (a trial point met again).  The checkpoint of
+ *    an iteration whose cuts were all skipped holds none of its cuts, so
+ *    a resumed level counts fewer iterations done.
+ *  - `off` — install every cut (the behaviour before the option).
+ */
+enum class CutDedupMode : uint8_t
+{
+  stateless = 0,  ///< Default: constant cuts of a stateless problem only.
+  all = 1,  ///< Every problem.
+  off = 2,  ///< Install every cut.
+};
+
+inline constexpr auto cut_dedup_mode_entries =
+    std::to_array<EnumEntry<CutDedupMode>>({
+        {.name = "stateless", .value = CutDedupMode::stateless},
+        {.name = "all", .value = CutDedupMode::all},
+        {.name = "off", .value = CutDedupMode::off},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(CutDedupMode /*tag*/) noexcept
+{
+  return std::span {cut_dedup_mode_entries};
+}
+
 // ─── ElasticFilterMode ──────────────────────────────────────────────────────
 
 /**
@@ -441,22 +656,20 @@ inline constexpr auto cut_drain_mode_entries =
  *   Tolerances: `sddp_options.fact_eps` (PLP FactEPS); cycle cap:
  *   `sddp_options.fact_max_cycles` (PLP FactMXC).  See
  *   `build_plp_feasibility_cuts`.
- * - `farkas_recursive`: the published SDDP-correct RECURSIVE
- *   feasibility cut (Füllner & Rebennack, SIAM Review 2023,
- *   §17.2–17.3).  Elastic Phase-1 clone with flat **unit** slack
- *   costs (the review's eᵀy⁺ + eᵀy⁻, no rc tilt) that ADDITIONALLY
- *   relaxes every feasibility-cut row already installed in the
- *   stage LP with a `+ z_r` slack (the §17.2 `+ I z` term) — so the
- *   clone always solves even when a previously-installed cut is
- *   itself unsatisfiable at the trial (the "relaxed clone
- *   infeasible" kill chain).  Emits ONE aggregated cut per event on
- *   the previous phase, `Σ σ_i·x_i ≥ Σ σ_i·v̂_i + V`, whose
- *   intercept folds the downstream cut intercepts ω_rᵀb_r through
- *   the clone optimum V (strong duality — eq. (17.3)).  Built from
- *   ordinary optimal duals only, never a solver Farkas/ray API
- *   (solver-independence directive).  Shares `fact_eps` /
+ * - `elastic_recursive`: the published SDDP-correct RECURSIVE
+ *   feasibility cut (Füllner & Rebennack, SIAM Review 67(3):415–539, 2025,
+ *   doi:10.1137/23M1575093, §17.1).  Elastic Phase-1 clone with flat **unit**
+ * slack costs (the review's eᵀy⁺ + eᵀy⁻, no rc tilt) that ADDITIONALLY relaxes
+ * every feasibility-cut row already installed in the stage LP with a `+ z_r`
+ * slack (the §17.2 `+ I z` term) — so the clone always solves even when a
+ * previously-installed cut is itself unsatisfiable at the trial (the "relaxed
+ * clone infeasible" kill chain).  Emits ONE aggregated cut per event on the
+ * previous phase, `Σ σ_i·x_i ≥ Σ σ_i·v̂_i + V`, whose intercept folds the
+ * downstream cut intercepts ω_rᵀb_r through the clone optimum V (strong duality
+ * — eq. (17.3)).  Built from ordinary optimal duals only, never a solver
+ * infeasibility-ray API (solver-independence directive).  Shares `fact_eps` /
  *   `fact_max_cycles` and the rollback exemption with
- *   `state_repair`.  See `build_farkas_recursive_cut`.
+ *   `state_repair`.  See `build_elastic_recursive_cut`.
  */
 // NOTE: `backpropagate` (numeric value 2) was a historical fourth
 // mode for PLP-style source-bound updates; it was deleted from the
@@ -471,9 +684,9 @@ enum class ElasticFilterMode : uint8_t
   chinneck = 3,  ///< Build cuts only on the Chinneck IIS (default)
   state_repair = 4,  ///< PLP-exact single-variable cuts (AgrElastici
                      ///< parity; canonical name for the legacy "plp")
-  farkas_recursive = 5,  ///< Füllner–Rebennack §17.2–17.3 recursive
-                         ///< aggregated cut (installed fcut rows
-                         ///< elasticized with +z; ω·b folded via V)
+  elastic_recursive = 5,  ///< Füllner–Rebennack §17.2–17.3 recursive
+                          ///< aggregated cut (installed fcut rows
+                          ///< elasticized with +z; ω·b folded via V)
 };
 
 /// Includes "cut" as a backward-compatible alias for "single_cut",
@@ -498,8 +711,17 @@ inline constexpr auto elastic_filter_mode_entries =
             .is_alias = true,
         },
         {
+            .name = "elastic_recursive",
+            .value = ElasticFilterMode::elastic_recursive,
+        },
+        // Deprecated spelling (the cut comes from the elastic filter's
+        // optimal duals, not from a Farkas ray): still parsed, with a
+        // warning naming the canonical value.
+        {
             .name = "farkas_recursive",
-            .value = ElasticFilterMode::farkas_recursive,
+            .value = ElasticFilterMode::elastic_recursive,
+            .is_alias = true,
+            .deprecated_for = "elastic_recursive",
         },
     });
 
@@ -571,6 +793,94 @@ inline constexpr auto aperture_selection_mode_entries =
     ApertureSelectionMode /*tag*/) noexcept
 {
   return std::span {aperture_selection_mode_entries};
+}
+
+// ─── ApertureSolveOrder ────────────────────────────────────────────────────
+
+/**
+ * @brief Order in which the backward pass solves the apertures of one
+ *        (scene, phase), applied AFTER `num_apertures` picked them.
+ *
+ * The apertures of a cell are solved as a warm chain on one LP clone
+ * (`aperture_chunk_mode`), so the order decides how far each re-solve
+ * starts from its optimum.  The expected cut is a probability-weighted
+ * sum over the same aperture set, so the order changes neither the set
+ * nor the weights — only the pivot path (and, on degenerate LPs, which
+ * optimal vertex each aperture ends on).
+ *
+ * - `given`: the order of `Phase::apertures` (`plp2gtopt`
+ *   emits it wettest → driest).
+ * - `reverse` (default): that list backwards (driest → wettest for `plp2gtopt`
+ *   cases).
+ * - `uid`: ascending aperture uid — PLP's order (`plpidap2.dat` lists the
+ *   apertures of a stage by hydrology index).
+ */
+enum class ApertureSolveOrder : uint8_t
+{
+  given = 0,  ///< `Phase::apertures` order.
+  reverse = 1,  ///< `Phase::apertures` backwards (default).
+  uid = 2,  ///< Ascending aperture uid (PLP's order).
+};
+
+inline constexpr auto aperture_solve_order_entries =
+    std::to_array<EnumEntry<ApertureSolveOrder>>({
+        {.name = "given", .value = ApertureSolveOrder::given},
+        {.name = "reverse", .value = ApertureSolveOrder::reverse},
+        {.name = "uid", .value = ApertureSolveOrder::uid},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ApertureSolveOrder /*tag*/) noexcept
+{
+  return std::span {aperture_solve_order_entries};
+}
+
+// ─── DependentHydrologyMode ────────────────────────────────────────────────
+
+/**
+ * @brief How the backward pass treats stages flagged
+ *        `Stage.dependent_hydrology` (PLP `FDesh = T`, snowmelt stages).
+ *
+ * PLP splits the inflow series of a hydrothermal case in two families.
+ * A rain-fed series (`Hid_Indep = T` → `Flow.independent_hydrology`) is
+ * re-drawn by every backward aperture of every stage.  A snowmelt series
+ * is re-drawn only in stages without the flag; in a dependent stage it
+ * keeps the hydrology of the simulation being solved (`plpidape.dat` lists
+ * that one hydrology for all apertures, `plp-fasedual.f` picks
+ * `ApertInd(IApert, ISimul, IEta)` for it).
+ *
+ * - `off`: the stage flag is ignored — every Flow follows the aperture in
+ *   every stage (the behaviour before the option).
+ * - `apertures` (default): in a dependent stage an aperture re-draws only
+ *   the flows marked `independent_hydrology`; the others keep the scene's
+ *   forward inflow.  A case without flagged stages is unaffected.
+ * - `persistent`: `apertures`, plus PLP's future-cost pricing of a
+ *   dependent phase (`FijaVar`, `plp-fijasimu.f`): under
+ *   `cut_sharing_mode = multicut` the phase LP of scene s prices only its
+ *   own column `varphi_s` (weight 1) instead of every `varphi_r` at
+ *   `p_s`.  The hydrological year of the scene then persists across the
+ *   boundary that leaves a dependent phase (identity transition) and is
+ *   re-drawn at the others (uniform transition), as in PLP.  A phase is
+ *   dependent when its last stage carries the flag.
+ */
+enum class DependentHydrologyMode : uint8_t
+{
+  off = 0,  ///< Ignore `Stage.dependent_hydrology`.
+  apertures = 1,  ///< Dependent stages re-draw only the independent flows.
+  persistent = 2,  ///< `apertures` + own future-cost column in dependent
+                   ///< phases (PLP).
+};
+
+inline constexpr auto dependent_hydrology_mode_entries =
+    std::to_array<EnumEntry<DependentHydrologyMode>>({
+        {.name = "off", .value = DependentHydrologyMode::off},
+        {.name = "apertures", .value = DependentHydrologyMode::apertures},
+        {.name = "persistent", .value = DependentHydrologyMode::persistent},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    DependentHydrologyMode /*tag*/) noexcept
+{
+  return std::span {dependent_hydrology_mode_entries};
 }
 
 // ─── ApertureSolveMode ─────────────────────────────────────────────────────
@@ -741,8 +1051,9 @@ inline constexpr auto aperture_chunk_mode_entries =
  *   learns about the infeasibility (the same trial point and cut repeat),
  *   and an iteration that dropped apertures is never reported converged.
  * - `feasibility_cut` (**default**): once an aperture has been dropped
- *   `aperture_fcut_after_drops` times (default 2) in a (scene, phase) it
- *   switches to "hard" and, from then on, an elastic (Phase-1) clone of
+ *   `aperture_fcut_after_drops` times (default 0: from its first proven
+ *   infeasibility) in a (scene, phase) it switches to "hard" and, from
+ *   then on, an elastic (Phase-1) clone of
  *   the infeasible aperture LP is solved and a Benders feasibility cut
  *   `Σ πᵢ xᵢ ≥ Σ πᵢ (v̂ᵢ + Δᵢ)` over every link with a nonzero dual is
  *   built at phase s and installed
@@ -758,13 +1069,44 @@ inline constexpr auto aperture_chunk_mode_entries =
  *   whose cut cannot be built (elastic clone not optimal, no nonzero
  *   link dual, numerically degenerate row), with one WARNING naming
  *   scene, phase, aperture and reason, counted as an fcut fallback.
+ * - `feasibility_cut_reforward` (alias `reforward`; PLP `plp-fasedual.f`
+ *   parity): every proven-infeasible aperture gets the same elastic
+ *   feasibility cut from its first infeasibility on
+ *   (`aperture_fcut_after_drops` is ignored), but the cut is installed
+ *   on phase s-1 of the scene AT ONCE.  After all apertures of the cell
+ *   were solved, the scene's forward pass is re-run from phase s-1 to
+ *   phase s (iterations below `aperture_fcut_reduced_iterations`, PLP
+ *   "Fase dual reducida", DualFactIter) or to the last phase (later
+ *   iterations; the scene's backward pass then restarts from the last
+ *   phase down to s), and the apertures of phase s are re-solved from the
+ *   new trial state.  The loop repeats until every aperture is feasible;
+ *   the optimality cut of the cell is then built as usual, in the same
+ *   iteration.  At most `fact_max_cycles` (PLP FactMXC) aperture solves
+ *   per (scene, phase) and iteration may emit cuts; past it, a cut that
+ *   cannot be built, or a re-forward that fails, the aperture falls back
+ *   to drop-and-renormalise.  With `aperture_fcut_sharing` the cut is
+ *   also staged for the other scenes (committed at the iteration
+ *   boundary).
  */
 enum class ApertureInfeasibilityMode : uint8_t
 {
   drop = 0,  ///< Drop and renormalise the expected cut (1.2.0 behaviour).
   feasibility_cut = 1,  ///< Elastic feasibility cut on phase s-1, active
                         ///< from the next forward pass (default).
+  /// PLP `fasedual` parity: the feasibility cut is installed on phase s-1
+  /// at once, the scene's forward pass is re-run over phases s-1..s
+  /// (s-1..T after `aperture_fcut_reduced_iterations` iterations) and the
+  /// apertures of phase s are re-solved from the new state before the
+  /// optimality cut is built.
+  feasibility_cut_reforward = 2,
 };
+
+/// True for the modes that build aperture feasibility cuts.
+[[nodiscard]] constexpr bool builds_aperture_fcuts(
+    ApertureInfeasibilityMode mode) noexcept
+{
+  return mode != ApertureInfeasibilityMode::drop;
+}
 
 inline constexpr auto aperture_infeasibility_mode_entries =
     std::to_array<EnumEntry<ApertureInfeasibilityMode>>({
@@ -778,6 +1120,15 @@ inline constexpr auto aperture_infeasibility_mode_entries =
             .value = ApertureInfeasibilityMode::feasibility_cut,
             .is_alias = true,
         },
+        {
+            .name = "feasibility_cut_reforward",
+            .value = ApertureInfeasibilityMode::feasibility_cut_reforward,
+        },
+        {
+            .name = "reforward",
+            .value = ApertureInfeasibilityMode::feasibility_cut_reforward,
+            .is_alias = true,
+        },
     });
 
 [[nodiscard]] constexpr auto enum_entries(
@@ -789,6 +1140,302 @@ inline constexpr auto aperture_infeasibility_mode_entries =
 // The default of `aperture_infeasibility` (feasibility_cut now)
 // is the `[sddp] aperture-infeasibility` entry of the defaults file
 // (`default_aperture_infeasibility_mode`, option_defaults.hpp).
+
+// ─── ApertureDropWeighting ─────────────────────────────────────────────────
+
+/**
+ * @brief How the expected optimality cut of a (scene, phase) cell is built
+ *        when some of its backward apertures were dropped (infeasible, timed
+ *        out, abandoned, or a feasibility cut could not be built).
+ *
+ * With aperture probabilities pₖ (Σₖ pₖ = 1), feasible set F, dropped set
+ * D and per-aperture cuts cₖ(x) ≤ Qₖ(x), the expected cost-to-go is
+ * Q(x) = Σₖ pₖ Qₖ(x).  The legacy cut renormalised over F,
+ *   α ≥ (1/P_F) Σ_{k∈F} pₖ cₖ(x),   P_F = Σ_{k∈F} pₖ,
+ * is a valid under-estimator only if (1 − P_F)·Q_F(x) ≤ Σ_{k∈D} pₖ Qₖ(x),
+ * which nothing guarantees: with a hard storage cap and no spillway the
+ * WET (cheap) apertures are the infeasible ones, so the cut overestimates
+ * Q and inflates the lower bound.
+ *
+ * - `lower_bound` (**default**): keep the probability mass,
+ *   α ≥ Σ_{k∈F} pₖ cₖ(x) + Σ_{k∈D} pₖ L, where L ≤ Qₖ(x) for every k
+ *   and x is the declared floor of the cost-to-go (`alpha_min`).  Valid
+ *   whenever L is.  Without a finite `alpha_min` no L is known and the
+ *   cell falls back to `skip_cut` (logged).
+ * - `skip_cut`: no optimality cut for that cell in that iteration
+ *   (always valid; the cell learns again in a later iteration).
+ * - `renormalise` (alias `renormalize`; the pre-fix behaviour): the cut
+ *   above, renormalised over F.  Possibly INVALID; every such cut is
+ *   tagged `rcut`, counted, and warned about once per run.
+ */
+enum class ApertureDropWeighting : uint8_t
+{
+  lower_bound = 0,  ///< Σ_F pₖcₖ + Σ_D pₖ·alpha_min (default)
+  skip_cut = 1,  ///< no optimality cut for the cell this iteration
+  renormalise = 2,  ///< legacy renormalisation over F (possibly invalid)
+};
+
+inline constexpr auto aperture_drop_weighting_entries =
+    std::to_array<EnumEntry<ApertureDropWeighting>>({
+        {
+            .name = "lower_bound",
+            .value = ApertureDropWeighting::lower_bound,
+        },
+        {.name = "skip_cut", .value = ApertureDropWeighting::skip_cut},
+        {
+            .name = "renormalise",
+            .value = ApertureDropWeighting::renormalise,
+        },
+        {
+            .name = "renormalize",
+            .value = ApertureDropWeighting::renormalise,
+            .is_alias = true,
+        },
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    ApertureDropWeighting /*tag*/) noexcept
+{
+  return std::span {aperture_drop_weighting_entries};
+}
+
+// The default of `aperture_drop_weighting` (lower_bound) is the
+// `[sddp] aperture-drop-weighting` entry of the defaults file
+// (`default_aperture_drop_weighting`, option_defaults.hpp).
+
+// ─── RollbackScope ─────────────────────────────────────────────────────────
+
+/**
+ * @brief Which cuts `forward_infeas_rollback` deletes from a scene whose
+ *        forward pass is infeasible
+ *        (`sddp_options.forward_infeas_rollback_scope`).
+ *
+ * - `all` (default): every cut the scene accumulated (the feasibility
+ *   cuts exempt under `state_repair` / `elastic_recursive`).
+ * - `fcuts_only`: only the feasibility cuts; the optimality cuts stay.
+ *   They are built from valid subproblem duals, so they remain valid
+ *   lower bounds whatever the forward trajectory did, and the scene's
+ *   master does not restart from the α floor.
+ */
+enum class RollbackScope : uint8_t
+{
+  all = 0,  ///< Delete every cut of the scene (default).
+  fcuts_only = 1,  ///< Delete only the feasibility cuts.
+};
+
+inline constexpr auto rollback_scope_entries =
+    std::to_array<EnumEntry<RollbackScope>>({
+        {.name = "all", .value = RollbackScope::all},
+        {.name = "fcuts_only", .value = RollbackScope::fcuts_only},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(RollbackScope /*tag*/) noexcept
+{
+  return std::span {rollback_scope_entries};
+}
+
+// ─── ApertureFailureValue ──────────────────────────────────────────────────
+
+/**
+ * @brief How an aperture that stays failed (no optimality cut: proven
+ *        infeasible past the feasibility-cut path, timed out, abandoned)
+ *        enters the expected cut of its (scene, phase) cell
+ *        (`sddp_options.aperture_failure_value`).
+ *
+ * The aperture keeps its probability mass when a per-aperture value
+ * cᵏ(x) ≤ Qₖ(x) is available; only the last fallback,
+ * `aperture_drop_weighting`, counts it as dropped.
+ *
+ * - `wettest` (**default**, alias `cheapest`): a PROVEN-infeasible
+ *   aperture k TRANSFERS its whole probability p_k onto the per-aperture
+ *   cut of the nearest FEASIBLE aperture on the WET side of the ordered
+ *   wetness list — the feasible aperture with the greatest rank
+ *   strictly smaller than k's in `Phase.apertures` (wettest → driest,
+ *   as written, never in the `aperture_solve_order`) — by ADDING p_k to
+ *   that cut's weight in the cell's expected cut: no new row, no
+ *   renormalisation, the cell keeps its full mass.  Several failed
+ *   apertures collapsing on the same target accumulate there.  Under
+ *   free disposal of water (cost-to-go non-increasing in the inflow) the
+ *   transferred expectation stays ≤ the true cell cost-to-go, since
+ *   c_t(x) ≤ Q_t(x) ≤ Q_k(x) for t wetter than k; with spill O&M costs,
+ *   capped spillways or spill only at vmax it can exceed it by up to the
+ *   disposal cost of the extra water — a modelling proxy, not a proven
+ *   bound.  k's feasibility cut is built the same iteration.  Tighter than
+ * the 1.4.0 wet fill, which valued every failure with the cut of the WETTEST
+ * feasible aperture: the nearest wetter one carries a higher valid cut, so the
+ *   cell's lower bound is at least as good.  When no feasible aperture
+ *   is wetter than k (k is the cell's wettest, or nothing solved) the
+ *   transfer has no target: k falls back to `stale`, then to
+ *   `drop_weighting` (logged; an aperture with a feasibility cut keeps
+ *   today's handling, its mass at the floor of `aperture_fcut_cell_cut`).
+ *   No elastic solve is made.
+ * - `drop_weighting` (the behaviour before 1.4): the aperture is
+ *   dropped and the cell's cut follows `aperture_drop_weighting`.
+ * - `elastic`: every failed aperture left without a feasibility cut
+ *   (proven infeasible past the repeat cap or with an unbuildable cut,
+ *   in the `aperture_fcut_after_drops` soft window, timed out, abandoned,
+ *   non-optimal) is solved elastic (its state links relaxed with
+ *   penalised slacks, original objective KEPT) and its value and
+ *   fixing-row duals give the cut — valid because the elastic LP is a
+ *   relaxation: V_el(x) ≤ Qₖ(x) wherever Qₖ is finite.  Else `stale`,
+ *   else `drop_weighting`.  While a feasibility cut is still built the
+ *   aperture is NOT valued (no double cut).
+ * - `stale`: the last optimality cut of the same (scene, phase,
+ *   aperture) — still ≤ Qₖ (later cuts only raise Qₖ).  Else
+ *   `drop_weighting`.
+ *
+ * The legacy renormalisation stays reachable only as
+ * `aperture_drop_weighting = renormalise`.
+ */
+enum class ApertureFailureValue : uint8_t
+{
+  drop_weighting = 0,  ///< drop; cut per `aperture_drop_weighting`
+  elastic = 1,  ///< elastic value cut, then stale, then drop_weighting
+  stale = 2,  ///< last per-aperture cut, then drop_weighting
+  /// probability transferred onto the next wetter feasible aperture
+  /// (default, owner rule 2026-12-12), then stale, then drop_weighting
+  wettest = 3,
+};
+
+inline constexpr auto aperture_failure_value_entries =
+    std::to_array<EnumEntry<ApertureFailureValue>>({
+        {
+            .name = "drop_weighting",
+            .value = ApertureFailureValue::drop_weighting,
+        },
+        {.name = "elastic", .value = ApertureFailureValue::elastic},
+        {.name = "stale", .value = ApertureFailureValue::stale},
+        {.name = "wettest", .value = ApertureFailureValue::wettest},
+        {
+            .name = "cheapest",
+            .value = ApertureFailureValue::wettest,
+            .is_alias = true,
+        },
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ApertureFailureValue /*tag*/) noexcept
+{
+  return std::span {aperture_failure_value_entries};
+}
+
+// ─── ApertureFcutCellCut ───────────────────────────────────────────────────
+
+/**
+ * @brief Optimality cut of a (scene, phase) cell whose infeasible
+ *        apertures produced feasibility cuts
+ *        (`sddp_options.aperture_fcut_cell_cut`).
+ *
+ * - `lower_bound` (**default**): with `aperture_drop_weighting =
+ *   lower_bound`, the cell also installs the probability-preserving
+ *   optimality cut: the feasible apertures at their ORIGINAL
+ *   probabilities and every failed aperture (infeasible with or without
+ *   a feasibility cut, timed out, abandoned, non-optimal) at the floor L
+ *   of `aperture_drop_weighting`,
+ *     α ≥ Σ_F pₖ cₖ(x) + Σ_D pₖ L,
+ *   next to the feasibility cuts.  Any other weighting, the PLP
+ *   re-forward mode, or no finite L → `skip`.
+ * - `skip`: the classical L-shaped rule — such a cell installs only its
+ *   feasibility cuts in that iteration (the behaviour before).
+ */
+enum class ApertureFcutCellCut : uint8_t
+{
+  lower_bound = 0,  ///< Feasibility cuts + probability-preserving cut.
+  skip = 1,  ///< Feasibility cuts only (L-shaped, previous rule).
+};
+
+inline constexpr auto aperture_fcut_cell_cut_entries =
+    std::to_array<EnumEntry<ApertureFcutCellCut>>({
+        {.name = "lower_bound", .value = ApertureFcutCellCut::lower_bound},
+        {.name = "skip", .value = ApertureFcutCellCut::skip},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ApertureFcutCellCut /*tag*/) noexcept
+{
+  return std::span {aperture_fcut_cell_cut_entries};
+}
+
+// ─── ApertureFailureDump ───────────────────────────────────────────────────
+
+/**
+ * @brief Which failed backward apertures get their LP saved for debugging
+ *        (`sddp_options.aperture_failure_dump`).
+ *
+ * An aperture that solves (optimal, or proven infeasible with a valid
+ * feasibility cut) is never a problem; only a failure that leaves the
+ * cell WITHOUT a valid cut is worth a dump.  The dump is the clone exactly
+ * as solved (aperture bounds / RHS, fixed trial state, installed cuts),
+ * written to `<log_directory>/aperture_failures/` with a JSON sidecar.
+ *
+ * - `none`: never dump.
+ * - `no_cut` (**default**): apertures that produced no valid optimality or
+ *   feasibility cut — timed out, abandoned, non-optimal (after the
+ *   `aperture_rescue` retry, when on) and proven-infeasible apertures whose
+ *   feasibility cut could not be built.
+ * - `all`: `no_cut` plus proven-infeasible apertures that DID get a
+ *   feasibility cut, and proven-infeasible apertures dropped under the
+ *   soft `aperture_fcut_after_drops` phase (debug only).
+ *
+ * Capped by `aperture_failure_dump_max` dumps per run.
+ */
+enum class ApertureFailureDump : uint8_t
+{
+  none = 0,  ///< Never dump.
+  no_cut = 1,  ///< Dump apertures that left no valid cut (default).
+  all = 2,  ///< Also proven-infeasible apertures (debug).
+};
+
+inline constexpr auto aperture_failure_dump_entries =
+    std::to_array<EnumEntry<ApertureFailureDump>>({
+        {.name = "none", .value = ApertureFailureDump::none},
+        {.name = "no_cut", .value = ApertureFailureDump::no_cut},
+        {.name = "all", .value = ApertureFailureDump::all},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ApertureFailureDump /*tag*/) noexcept
+{
+  return std::span {aperture_failure_dump_entries};
+}
+
+// ─── ApertureRescueMode ────────────────────────────────────────────────────
+
+/**
+ * @brief Retry of a backward aperture whose solve ended `abandoned` or
+ *        `non_optimal` (`sddp_options.aperture_rescue`).
+ *
+ * Those are numerical failures, not proofs, so one retry on the same clone
+ * may still produce a valid cut.  A time-out is never retried: an aperture
+ * that cannot be solved within `aperture_timeout` is dropped.
+ *
+ * - `none`: the legacy handling — one cold barrier + crossover retry with
+ *   presolve on, within `aperture_timeout - elapsed` (at least 1 s).
+ * - `numerics` (**default**): one rescue solve with presolve OFF (it
+ *   disambiguates infeasible-or-unbounded), the backend's numerical
+ *   emphasis on (`SolverOptions::numerical_emphasis`: CPLEX
+ *   NUMERICALEMPHASIS + aggressive scaling + Markowitz 0.9; HiGHS
+ *   forced scaling; other backends only the algorithm / presolve
+ *   change) and the other algorithm family (barrier + crossover after a
+ *   simplex solve, dual simplex after a barrier solve), within
+ *   `min(aperture_timeout - elapsed, aperture_timeout / 2)`.  Optimal →
+ *   the cut is used (counted `rescued`); proven infeasible → the normal
+ *   feasibility-cut path; still failing → dropped (and dumped as
+ *   `abandoned_after_rescue` / `non_optimal_after_rescue`).
+ */
+enum class ApertureRescueMode : uint8_t
+{
+  none = 0,  ///< Legacy cold barrier retry.
+  numerics = 1,  ///< Numerics-emphasis rescue solve (default).
+};
+
+inline constexpr auto aperture_rescue_mode_entries =
+    std::to_array<EnumEntry<ApertureRescueMode>>({
+        {.name = "none", .value = ApertureRescueMode::none},
+        {.name = "numerics", .value = ApertureRescueMode::numerics},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ApertureRescueMode /*tag*/) noexcept
+{
+  return std::span {aperture_rescue_mode_entries};
+}
 
 // ─── FeasibilityCutLinks ────────────────────────────────────────────────────
 
@@ -836,10 +1483,9 @@ inline constexpr auto feasibility_cut_links_entries =
 // `[sddp] feasibility-cut-links` entry of the defaults file
 // (`default_feasibility_cut_links`, option_defaults.hpp).
 
-// The default of `aperture_fcut_after_drops` (2: an aperture is dropped on
-// its first 2 proven infeasibilities in a (scene, phase), the early forward
-// trajectories often leave the infeasible region by themselves, and gets
-// feasibility cuts from the 3rd on) is the `[sddp]
+// The default of `aperture_fcut_after_drops` (0: the L-shaped rule from an
+// aperture's first proven infeasibility; N > 0 drops the first N and builds
+// the expected cut with `aperture_drop_weighting`) is the `[sddp]
 // aperture-fcut-after-drops` entry of the defaults file
 // (`default_aperture_fcut_after_drops`, option_defaults.hpp).
 
@@ -871,21 +1517,21 @@ inline constexpr auto feasibility_cut_links_entries =
  *   On the aperture path that is the cell's aperture chain's last optimal
  *   basis (it already prices the cuts just added on α); on the
  *   non-aperture path, the post-cut target re-solve basis.
- * - `full_cross` (**effective default** — an unset option resolves to
- *   `full_cross` in `PlanningOptionsLP::sddp_basis_cross_mode()`, and
- *   plp2gtopt emits it explicitly): both cross directions + forward→forward
+ * - `full_cross` (the default until 2026-12; an unset option now resolves
+ *   to `off` in `PlanningOptionsLP::sddp_basis_cross_mode()`): both cross
+ *   directions + forward→forward
  *   (the forward seed prefers the backward basis, falling back to its own
  *   previous forward basis when no backward basis was captured).
  */
 enum class BasisCrossMode : uint8_t
 {
-  off = 0,  ///< No cross-pass basis reuse.
+  off = 0,  ///< No cross-pass basis reuse.  DEFAULT (unset resolves to
+            ///< `off`; see PlanningOptionsLP::sddp_basis_cross_mode).
   warm = 1,  ///< Reuse only within the same pass (resident basis chain).
   forward_to_backward = 2,  ///< Forward basis seeds the backward solve.
   backward_to_forward = 3,  ///< Backward basis seeds the next forward solve.
-  full_cross = 4,  ///< Bidirectional + per-aperture basis caching.
-                   ///< EFFECTIVE DEFAULT (unset resolves to `full_cross`; see
-                   ///< PlanningOptionsLP::sddp_basis_cross_mode).
+  full_cross = 4,  ///< Bidirectional + per-aperture basis caching (the
+                   ///< default until 2026-12).
 };
 
 /// Includes "fwd2bwd" / "bwd2fwd" / "cross" as convenience aliases.
@@ -922,6 +1568,119 @@ inline constexpr auto basis_cross_mode_entries =
 [[nodiscard]] constexpr auto enum_entries(BasisCrossMode /*tag*/) noexcept
 {
   return std::span {basis_cross_mode_entries};
+}
+
+// ─── ForwardParamProfile ────────────────────────────────────────────────────
+
+/**
+ * @brief Solver parameter profile of a SEEDED SDDP forward solve.
+ *
+ * Only matters when `basis_cross_mode` installs a seed basis on a forward
+ * solve (`warm`, `backward_to_forward`, `full_cross`).  The basis is
+ * installed either way.
+ *
+ * - `main` (default): the forward keeps its own pass options
+ *   — method and parameters from the main `param_file` (e.g.
+ *   `solvers/cplex.prm`) plus the typed `forward_solver_options`.  No
+ *   `advanced_basis` request, so the `<solver>_warmstart` sibling is NOT
+ *   read and neither dual simplex nor presolve-off is forced; CPLEX's
+ *   `ADVIND` stays at its default (1), so a simplex method set by the
+ *   `.prm` or the typed options starts from the installed basis.
+ * - `warm`: the warm re-solve profile — `advanced_basis` + dual simplex +
+ *   presolve off, then the `<solver>_warmstart` sibling (the behaviour
+ *   before this option, where `advanced_basis` reached the backend).
+ */
+enum class ForwardParamProfile : uint8_t
+{
+  main = 0,  ///< Main param file + typed forward options (DEFAULT)
+  warm = 1,  ///< Warm re-solve profile (advanced_basis, dual, sibling)
+};
+
+inline constexpr auto forward_param_profile_entries =
+    std::to_array<EnumEntry<ForwardParamProfile>>({
+        {.name = "main", .value = ForwardParamProfile::main},
+        {.name = "warm", .value = ForwardParamProfile::warm},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ForwardParamProfile /*tag*/) noexcept
+{
+  return std::span {forward_param_profile_entries};
+}
+
+// ─── SimulationStateMode ────────────────────────────────────────────────────
+
+/**
+ * @brief Which state trajectory the final SDDP simulation pass follows.
+ *
+ * - `training` (default): the simulation pass is first run
+ *   free.  When the training converged but the free simulation upper bound
+ *   departs from the last training upper bound by more than
+ *   `convergence_tol`, the pass is re-run on the trajectory of the last
+ *   training forward pass: each phase is solved free (crossover, vertex
+ *   duals); when an OUTGOING state value departs from that pass's value
+ *   (relative 1e-6) the state columns are fixed (lo = hi) to it and the
+ *   phase is re-solved.  The lower bound stays the free pass's.  Runs
+ *   whose free simulation agrees are identical to `free`.  The
+ *   simulated and written policy is the one the training bounds certify,
+ *   even when a phase has a face of equally optimal end states (a spilling
+ *   reservoir) and the crossover vertex lands on an edge where the cuts
+ *   underestimate.  Scenes without a complete trajectory from the last
+ *   training iteration, and phases the pinned solve cannot solve, fall
+ *   back to `free` (logged).
+ * - `free`: the simulation pass re-optimises every phase from the state
+ *   its own previous phase left (the behaviour before this option).
+ */
+enum class SimulationStateMode : uint8_t
+{
+  training = 0,  ///< Reuse the last training forward states (DEFAULT)
+  free = 1,  ///< Re-optimise the states (pre-#973 behaviour)
+};
+
+inline constexpr auto simulation_state_mode_entries =
+    std::to_array<EnumEntry<SimulationStateMode>>({
+        {.name = "training", .value = SimulationStateMode::training},
+        {.name = "free", .value = SimulationStateMode::free},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(SimulationStateMode /*tag*/) noexcept
+{
+  return std::span {simulation_state_mode_entries};
+}
+
+// ─── SimulationUbCheck ──────────────────────────────────────────────────────
+
+/**
+ * @brief Consistency check of the simulation upper bound against the last
+ *        training upper bound.
+ *
+ * After the simulation pass, a relative difference
+ * `|ub_sim - ub_train| / max(1, |ub_train|)` above `convergence_tol` means
+ * the simulated policy is not the one the training bounds certify.
+ *
+ * - `warn_and_unconverge` (default): warn and report the run as not
+ *   converged (`solver_status.json`: `converged = false`,
+ *   `simulation_ub_mismatch = true`).
+ * - `warn`: warn only; the convergence status is kept.
+ * - `off`: no check (an INFO line as before).
+ */
+enum class SimulationUbCheck : uint8_t
+{
+  warn_and_unconverge = 0,  ///< Warn + converged = false (DEFAULT)
+  warn = 1,  ///< Warn only
+  off = 2,  ///< No check
+};
+
+inline constexpr auto simulation_ub_check_entries =
+    std::to_array<EnumEntry<SimulationUbCheck>>({
+        {.name = "warn_and_unconverge",
+         .value = SimulationUbCheck::warn_and_unconverge},
+        {.name = "warn", .value = SimulationUbCheck::warn},
+        {.name = "off", .value = SimulationUbCheck::off},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(SimulationUbCheck /*tag*/) noexcept
+{
+  return std::span {simulation_ub_check_entries};
 }
 
 // ─── HotStartMode ──────────────────────────────────────────────────────────
@@ -980,6 +1739,238 @@ inline constexpr auto recovery_mode_entries =
 [[nodiscard]] constexpr auto enum_entries(RecoveryMode /*tag*/) noexcept
 {
   return std::span {recovery_mode_entries};
+}
+
+// ─── FcutEdgeDualMode ──────────────────────────────────────────────────────
+
+/**
+ * @brief How the elastic clone keeps box-edge degenerate duals out of
+ *        the feasibility cuts (`sddp_options.fcut_edge_dual_mode`,
+ *).
+ *
+ * A state whose trial sits exactly on an edge of its source box has a
+ * degenerate fixing-row dual: σ_i = a_iᵀλ + μ_i with μ_i the multiplier
+ * of the dependent column's box bound, any value in [a_iᵀλ, c_i] is
+ * optimal and solvers return the slack price c_i.  The aggregated cut
+ * then prices every state parked at emin / emax although moving it
+ * repairs nothing.
+ *
+ * By Theorem 2 of the review (σ' = σ − rc(dep) with the corrected
+ * intercept is valid on the phase rows alone, and the dense cut is that
+ * clean cut plus box rows), stripping the box reduced cost is exact:
+ *
+ * - `free_bound` (default): strip it by construction — drop that
+ *   (redundant: the outward slack is capped at 0) bound of the
+ *   dependent column in the clone, so dual feasibility forces
+ *   rc(dep) = 0 and σ_i = a_iᵀλ.  Same primal, same V, no extra solve;
+ *   the cut cuts its trial by exactly V.
+ * - `rc_strip`: post-process the at-trial duals, σ'_i = σ_i − rc(dep_i),
+ *   intercept + μˡ·(v̂ − l) + μᵘ·(u − v̂) (zero at the edge).  No extra
+ *   solve; also cleans near-edge states and states the repair pushes to
+ *   a bound.
+ * - `nudge`: evaluate edge states just inside the box (1e-5 of the box
+ *   width); when that free water covers the whole repair, re-solve at
+ *   the trial and then with a uniform floored nudge
+ *   (`fcut_edge_nudge_shrink`).  Up to three solves; separation
+ *   ≥ (1 − 2κ)·V.
+ * - `both`: `nudge` + `rc_strip`.
+ * - `off`: legacy at-trial clone with trial-capped slacks (degenerate
+ *   edge duals).
+ *
+ * Every mode but `off` also leaves the elastic slacks uncapped (the
+ * dependent column's box bounds the state; a trial-dependent cap that
+ * binds gives |σ| > c and a cut that may not cut its own trial — review
+ * G1).  `fcut_strip_edge_duals = false` forces `off`.  Not applied under
+ * `elastic_mode = state_repair` (PLP parity).
+ */
+enum class FcutEdgeDualMode : uint8_t
+{
+  off = 0,  ///< Legacy: degenerate edge duals enter the cut
+  nudge = 1,  ///< Evaluate edge states just inside the box (default)
+  rc_strip = 2,  ///< Post-process: σ − rc(dep), corrected intercept
+  free_bound = 3,  ///< Drop the redundant edge bound: rc(dep) = 0
+  both = 4,  ///< nudge + rc_strip
+};
+
+inline constexpr auto fcut_edge_dual_mode_entries =
+    std::to_array<EnumEntry<FcutEdgeDualMode>>({
+        {.name = "off", .value = FcutEdgeDualMode::off},
+        {.name = "nudge", .value = FcutEdgeDualMode::nudge},
+        {.name = "rc_strip", .value = FcutEdgeDualMode::rc_strip},
+        {.name = "free_bound", .value = FcutEdgeDualMode::free_bound},
+        {.name = "both", .value = FcutEdgeDualMode::both},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(FcutEdgeDualMode /*tag*/) noexcept
+{
+  return std::span {fcut_edge_dual_mode_entries};
+}
+
+// ─── ElasticAlgorithm ──────────────────────────────────────────────────────
+
+/**
+ * @brief LP algorithm of the forward elastic (Phase-1) clone
+ * (`sddp_options.elastic_algorithm`).
+ *
+ * The clone's fixing-row duals are the feasibility-cut coefficients and
+ * its objective V is the cut's violation.  A barrier solve + crossover
+ * locates V only to the barrier's convergence tolerance (~1e-8 relative)
+ * — the order of a tiny repair such as Colombia s3 p43 (V = 1.2e-8 LP
+ * units) — and the crossover vertex on a degenerate dual face is
+ * arbitrary.  Simplex gives exact vertex duals at the feasibility
+ * tolerance.
+ *
+ * Barrier also lands on the analytic centre of a degenerate dual face:
+ * in the zero-objective Phase-1 clone the bus-balance dual has a whole
+ * optimal range, and its centre prices every electrically coupled
+ * basin through its turbines — the cut spreads over hydraulically
+ * disconnected reservoirs (small case: barrier gives
+ * 3-5 reservoirs per cut, dual simplex the deficit basin alone).
+ *
+ * This is the algorithm of pass 1; `elastic_second_pass` re-solves after
+ * a barrier pass 1 (cold dual simplex by default).
+ *
+ * - `dual` (default): dual simplex, independent of the forward algorithm.
+ * - `inherit`: the forward pass's algorithm.
+ * - `primal`: primal simplex.
+ * - `barrier`: barrier with primal crossover.
+ * - `auto`: the solver's default algorithm (crossover kept on).
+ */
+enum class ElasticAlgorithm : uint8_t
+{
+  inherit = 0,  ///< Same as the forward pass
+  solver_default = 1,  ///< Solver default ("auto")
+  primal = 2,  ///< Primal simplex
+  dual = 3,  ///< Dual simplex (default)
+  barrier = 4,  ///< Barrier + primal crossover
+};
+
+inline constexpr auto elastic_algorithm_entries =
+    std::to_array<EnumEntry<ElasticAlgorithm>>({
+        {.name = "inherit", .value = ElasticAlgorithm::inherit},
+        {.name = "auto", .value = ElasticAlgorithm::solver_default},
+        {.name = "primal", .value = ElasticAlgorithm::primal},
+        {.name = "dual", .value = ElasticAlgorithm::dual},
+        {.name = "barrier", .value = ElasticAlgorithm::barrier},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ElasticAlgorithm /*tag*/) noexcept
+{
+  return std::span {elastic_algorithm_entries};
+}
+
+// ─── ElasticSecondPass ─────────────────────────────────────────────────────
+
+/**
+ * @brief Second solve of the forward elastic clone
+ * (`sddp_options.elastic_second_pass`).
+ *
+ * Pass 1 runs `elastic_algorithm` (default dual simplex) and gives V and
+ * a starting basis.  Pass 2 re-solves the SAME clone; the cut's duals
+ * and V are read from pass 2.  After a barrier pass 1 the re-solve is
+ * COLD (no advanced basis): a warm start keeps the crossover vertex,
+ * which carries barrier's dense central duals.  After a simplex pass 1
+ * it is warm (a no-op confirmation).  The consumed-nudge retries also
+ * run with the pass-2 algorithm, never a cold barrier.
+ *
+ * - `dual` (default): dual simplex.
+ * - `crossover`: warm primal simplex (a crossover-style cleanup of the
+ *   pass-1 vertex).
+ * - `none`: single solve (legacy).
+ */
+enum class ElasticSecondPass : uint8_t
+{
+  none = 0,  ///< Single solve (legacy)
+  crossover = 1,  ///< Warm primal simplex from the pass-1 basis
+  dual = 2,  ///< Warm dual simplex from the pass-1 basis (default)
+};
+
+inline constexpr auto elastic_second_pass_entries =
+    std::to_array<EnumEntry<ElasticSecondPass>>({
+        {.name = "none", .value = ElasticSecondPass::none},
+        {.name = "crossover", .value = ElasticSecondPass::crossover},
+        {.name = "dual", .value = ElasticSecondPass::dual},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ElasticSecondPass /*tag*/) noexcept
+{
+  return std::span {elastic_second_pass_entries};
+}
+
+// ─── ForwardAcceptElastic ──────────────────────────────────────────────────
+
+/**
+ * @brief When the forward pass accepts the elastic repair of a phase
+ *        instead of declaring the scene infeasible
+ * (`sddp_options.forward_accept_elastic`).
+ *
+ * At a no-progress point (`forward_no_progress_stop`: the new fcut on
+ * p-1 repeats a trial already seen or does not cut it off) the phase is
+ * re-solved once at the incoming state repaired by an elastic clone that
+ * KEEPS the objective.  Incoming states stay in their box; the shortfall
+ * no in-box state covers is put on the requirement rows (the phase's
+ * installed fcuts, relaxed for the re-solve only).  Both are priced at
+ * `demand_fail_cost × energy_equivalent_factor` per physical unit (the
+ * value of the energy the repair invents).  The penalty enters the
+ * scene's upper bound; the lower bound is unaffected.
+ *
+ * - `box_clipped` (default): only when this event's fcut was limited to
+ *   the box of p-1 (`fcut_box_check = clip`, a `BOX_CLIPPED` record):
+ *   no state of p-1's box repairs p, the shortfall is physical.
+ * - `always`: at every no-progress point.
+ * - `never`: declare the scene infeasible (legacy).
+ */
+enum class ForwardAcceptElastic : uint8_t
+{
+  never = 0,  ///< Scene infeasible at a no-progress point (legacy)
+  box_clipped = 1,  ///< Accept only after a box-clipped fcut (default)
+  always = 2,  ///< Accept at every no-progress point
+};
+
+inline constexpr auto forward_accept_elastic_entries =
+    std::to_array<EnumEntry<ForwardAcceptElastic>>({
+        {.name = "never", .value = ForwardAcceptElastic::never},
+        {.name = "box_clipped", .value = ForwardAcceptElastic::box_clipped},
+        {.name = "always", .value = ForwardAcceptElastic::always},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ForwardAcceptElastic /*tag*/) noexcept
+{
+  return std::span {forward_accept_elastic_entries};
+}
+
+// ─── FcutBoxMode ───────────────────────────────────────────────────────────
+
+/**
+ * @brief What the forward pass does with new feasibility-cut rows that
+ *        no state of the previous phase's box can satisfy
+ * (`sddp_options.fcut_box_check`).
+ *
+ * - `clip` (default): limit each row to its box — a `≥` row whose
+ *   coordinate-wise box maximum M is below its bound r becomes
+ *   `σᵀx ≥ M` (the strongest version satisfiable in the box: every
+ *   state with σ_i ≠ 0 at its favourable bound); a set of rows (multi_cut,
+ *   or new rows plus the installed fcuts) infeasible over the box gets
+ *   each new bound shifted by its minimal violation (a small box LP,
+ *   min Σ w_k v_k).  The residual is logged (`BOX_CLIPPED` in
+ *   gtopt_fcut.log): it is the physical shortfall the box cannot cover.
+ * - `off`: install the rows unchanged (legacy).
+ */
+enum class FcutBoxMode : uint8_t
+{
+  off = 0,  ///< Install unchanged (legacy)
+  clip = 1,  ///< Limit the rows to the previous phase's box (default)
+};
+
+inline constexpr auto fcut_box_mode_entries =
+    std::to_array<EnumEntry<FcutBoxMode>>({
+        {.name = "off", .value = FcutBoxMode::off},
+        {.name = "clip", .value = FcutBoxMode::clip},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(FcutBoxMode /*tag*/) noexcept
+{
+  return std::span {fcut_box_mode_entries};
 }
 
 // ─── CutMissingKeyMode ─────────────────────────────────────────────────────
@@ -1181,9 +2172,11 @@ inline constexpr auto convergence_mode_entries =
  * `(best_ub[i−w] − best_ub[i]) / max(|best_ub[i−w]|, 1e-10) <
  * stationary_tol`.
  * Every mode is still gated by `stationary_gap_ceiling`,
- * `stationary_gap_floor`, the own-iteration window and `min_iterations`.
+ * `stationary_gap_floor`, the window (`stationary_window_scope`) and
+ * `min_iterations`.
  *
- * - `ub_best`: the best UB stopped improving (default).  We minimise, so
+ * - `ub_best`: the best UB stopped improving (the default until
+ *             2026-12-07).  We minimise, so
  *             the UB (cost of a feasible policy) is what matters; robust
  *             to a noisy UB that oscillates without improving, where
  *             `|ΔUB|` never falls under the tolerance.  Ignores the LB and
@@ -1192,7 +2185,15 @@ inline constexpr auto convergence_mode_entries =
  * - `either`: stop when the UB OR the LB has stalled.
  * - `ub`:     `|ΔUB|` stall only (the behaviour before 2026-12).
  * - `lb`:     LB stall only.
- * - `both`:   both bounds must have stalled.
+ * - `both`:   both bounds must have stalled (raw `|ΔUB|`, not the best
+ *             UB).
+ * - `ub_best_lb`: the best UB stopped improving AND the LB has stalled
+ *             (alias `ub_best_and_lb`).  Stricter than `ub_best`: keeps
+ *             iterating while the LB still rises even though the best UB
+ *             is flat, e.g. a CL-BO run where `ub_best` stops at iter 6
+ *             but the best UB still improves 2.3 % at iter 9 and the LB
+ *             rises until iter 12.  Default since 2026-12-07 (owner
+ * decision).
  * - `off`:    no stationary stop; the primary gap test
  *             (`convergence_tol`) is the stop criterion, like
  *             `stationary_tol = 0`.
@@ -1207,7 +2208,8 @@ enum class StationaryBound : uint8_t
   lb = 2,  ///< LB stalled
   both = 3,  ///< UB and LB stalled
   off = 4,  ///< No stationary stop (gap test only)
-  ub_best = 5,  ///< Best (minimum) UB not improving (default)
+  ub_best = 5,  ///< Best (minimum) UB not improving
+  ub_best_lb = 6,  ///< Best UB not improving AND LB stalled (default)
 };
 
 inline constexpr auto stationary_bound_entries =
@@ -1218,11 +2220,292 @@ inline constexpr auto stationary_bound_entries =
         {.name = "lb", .value = StationaryBound::lb},
         {.name = "both", .value = StationaryBound::both},
         {.name = "off", .value = StationaryBound::off},
+        {.name = "ub_best_lb", .value = StationaryBound::ub_best_lb},
+        {
+            .name = "ub_best_and_lb",
+            .value = StationaryBound::ub_best_lb,
+            .is_alias = true,
+        },
     });
 
 [[nodiscard]] constexpr auto enum_entries(StationaryBound /*tag*/) noexcept
 {
   return std::span {stationary_bound_entries};
+}
+
+// ─── UbBestFilter ──────────────────────────────────────────────────────────
+
+/**
+ * @brief Which iterations the best-UB stall signal (`stationary_bound =
+ *        ub_best` / `ub_best_lb`) may take its minimum over (#975).
+ *
+ * - `none`:  every iteration, raw `upper_bound` (the rule before
+ *            2026-12-07).  One outlier iteration with a UB far below the
+ *            later ones (a lost scene, a wide-open gap) pins the minimum
+ *            and the stop then reduces to the gap ceiling.
+ * - `clean`: only "clean" iterations, ranked on `effective_upper_bound()`:
+ *            finite UB and LB, no scene probability lost, `effective_gap()
+ *            <= stationary_ub_best_max_gap`, and a UB not below the
+ *            current LB (LB-consistent eviction; skipped when the current
+ *            signed gap is at or below `stationary_gap_floor` or when the
+ *            current UB is itself below the current LB, i.e. incoherent /
+ *            foreign cuts).  A no-op on healthy runs.
+ *
+ * Default `none` (`k_default_ub_best_filter`).
+ */
+enum class UbBestFilter : uint8_t
+{
+  none = 0,  ///< Raw minimum over every iteration (default)
+  clean = 1,  ///< Minimum over clean iterations only
+};
+
+inline constexpr auto ub_best_filter_entries =
+    std::to_array<EnumEntry<UbBestFilter>>({
+        {.name = "none", .value = UbBestFilter::none},
+        {.name = "clean", .value = UbBestFilter::clean},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(UbBestFilter /*tag*/) noexcept
+{
+  return std::span {ub_best_filter_entries};
+}
+
+/// THE default of `stationary_ub_best_filter` (#975).  The owner chose
+/// `stationary_bound = ub_best_lb` as the default stop rule and kept this
+/// filter opt-in: `none`.  To make `clean` the default, change it here AND
+/// in the `stationary-ub-best-filter` line of both `gtopt-defaults.conf`
+/// copies (`share/gtopt/`, `scripts/gtopt_shared/data/`).
+inline constexpr UbBestFilter k_default_ub_best_filter = UbBestFilter::none;
+
+// ─── StationaryWindowScope ─────────────────────────────────────────────────
+
+/**
+ * @brief Which iterations the stationary window of a cascade level counts
+ *        (`stationary_window_scope`).
+ *
+ * The cascade seeds every level after the first with the last
+ * `SDDPMethod::STATIONARY_SEED_DEPTH` (UB, LB) pairs of the previous
+ * levels (`SDDPMethod::seed_prior_bounds`, oldest first).
+ *
+ * - `cumulative` (default): the `stationary_window` minimum counts the
+ *   seeded previous-level iterations, so a level that inherits a stable
+ *   policy can stop before it has done `stationary_window` iterations of
+ *   its own (`min_iterations` and the gap ceiling / floor still apply).
+ *   The look-back of iteration `i` is entry `i − w` of the sequence
+ *   `[seed ⧺ own iterations]`.  ΔUB / ΔLB compare the current bound with
+ *   that entry (as in `level`).  The best-UB signal, while `i − w` falls
+ *   in the seed, compares the level's own best UB so far with the best
+ *   seeded UB up to `i − w`, two-sided:
+ *   `|best_own[i] − best_seed[i−w]| / max(|best_seed[i−w]|, 1e-10)`, so a
+ *   cheaper previous model (a relaxed level) does not pin the minimum
+ *   and look stalled; once the level has `w` iterations of its own the
+ *   best-UB signal is the usual one-sided own-iteration one.
+ * - `level`: only the level's own iterations with cuts count (the rule
+ *   before 2026-12-07); the seed feeds ΔUB / ΔLB only.
+ *
+ * Plain (non-cascade) SDDP has no seed: both scopes are identical.
+ */
+enum class StationaryWindowScope : uint8_t
+{
+  level = 0,  ///< Own iterations only (pre-2026-12-07)
+  cumulative = 1,  ///< Seeded previous-level iterations count (default)
+};
+
+inline constexpr auto stationary_window_scope_entries =
+    std::to_array<EnumEntry<StationaryWindowScope>>({
+        {.name = "cumulative", .value = StationaryWindowScope::cumulative},
+        {.name = "level", .value = StationaryWindowScope::level},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    StationaryWindowScope /*tag*/) noexcept
+{
+  return std::span {stationary_window_scope_entries};
+}
+
+// ─── CutSharingSync ────────────────────────────────────────────────────────
+
+/**
+ * @brief When a scene's LP receives the cuts of the other scenes
+ *        (`cut_sharing_mode = one_phi | exchangeable`).
+ *
+ * - `barrier` (default): the backward pass is synchronised per phase —
+ *   every scene finishes phase t+1, the new cuts are copied to all
+ *   scenes, then phase t starts.  Each scene's cut is built from the
+ *   other scenes' cuts of the same iteration, at the price of a wait at
+ *   every phase.
+ * - `lagged`: every scene runs its backward pass on its own, with no
+ *   per-phase wait (as under `cut_sharing_mode = none`); the cuts of the
+ *   iteration are copied to the other scenes when the pass ends, before
+ *   the next forward pass.  A scene sees the other scenes' cuts one
+ *   iteration late.  Reproducible whatever the thread timing.  The cuts
+ *   stay valid: a scene's LP holds a subset of valid cuts.
+ *
+ * Ignored by `multicut` / `markov` (always `barrier`).
+ */
+enum class CutSharingSync : uint8_t
+{
+  barrier = 0,  ///< Per-phase synchronised backward pass (default)
+  lagged = 1,  ///< Share at the end of the backward pass
+};
+
+inline constexpr auto cut_sharing_sync_entries =
+    std::to_array<EnumEntry<CutSharingSync>>({
+        {.name = "barrier", .value = CutSharingSync::barrier},
+        {.name = "lagged", .value = CutSharingSync::lagged},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(CutSharingSync /*tag*/) noexcept
+{
+  return std::span {cut_sharing_sync_entries};
+}
+
+// ─── ExchangeabilityCheck ──────────────────────────────────────────────────
+
+/**
+ * @brief How the scenes are proven to share the same future
+ *        (`cut_sharing_mode = one_phi | exchangeable`).
+ *
+ * - `input` (default): the INPUT check (`check_scene_exchangeability_input`,
+ *   run by `gtopt_main` before any LP is built, O(data)): per phase t >= 1
+ *   every scenario-indexed field (inline 3-D arrays and every input table
+ *   with a `scenario` column) is compared between the scenes where no
+ *   backward aperture overwrites it, together with the in-scene scenario
+ *   probabilities, the per-scene boundary cuts and the user constraints'
+ *   scenario domains.  The groups are written to `Scene.exchange_group`
+ *   (or the declared ones verified); `one_phi` with more than one group
+ *   is a validation error naming the field, scene and phase.  When the
+ *   scenes carry no group (the SDDP method run without `gtopt_main`),
+ *   the start-up LP check `full` runs instead.
+ * - `full`: the start-up LP check only (the behaviour before `input`):
+ *   the phase LPs of every scene are compared (bounds, right-hand sides,
+ *   costs and, for cells up to 5 M rows x cols, coefficients) with each
+ *   backward aperture of each phase applied.
+ * - `sample`: the LP check on every phase, at most three apertures per
+ *   phase (the first, the middle and the last).
+ * - `both`: `input`, then the LP check `full` as an audit; a scene pair
+ *   shares cuts only when both checks put it in one group.
+ * - `off`: no check (`one_phi` only; `exchangeable` needs groups and
+ *   refuses `off`).  The shared cuts are then valid only if the scenes do
+ *   share the same future: the run says so in a warning.
+ */
+enum class ExchangeabilityCheck : uint8_t
+{
+  full = 0,  ///< LP check, every aperture of every phase
+  sample = 1,  ///< LP check, first / middle / last aperture
+  off = 2,  ///< No check (one_phi only)
+  input = 3,  ///< Input-data check before the LP build (default)
+  both = 4,  ///< Input check + LP check `full`
+};
+
+/// True when @p mode runs the input-data check.
+[[nodiscard]] constexpr bool runs_input_exchangeability_check(
+    ExchangeabilityCheck mode) noexcept
+{
+  return mode == ExchangeabilityCheck::input
+      || mode == ExchangeabilityCheck::both;
+}
+
+inline constexpr auto exchangeability_check_entries =
+    std::to_array<EnumEntry<ExchangeabilityCheck>>({
+        {.name = "full", .value = ExchangeabilityCheck::full},
+        {.name = "sample", .value = ExchangeabilityCheck::sample},
+        {.name = "off", .value = ExchangeabilityCheck::off},
+        {.name = "input", .value = ExchangeabilityCheck::input},
+        {.name = "both", .value = ExchangeabilityCheck::both},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ExchangeabilityCheck /*tag*/) noexcept
+{
+  return std::span {exchangeability_check_entries};
+}
+
+// ─── CutAuditOracleMode ────────────────────────────────────────────────────
+
+/**
+ * @brief Run the independent cut-validity oracle during an SDDP solve.
+ *
+ * The oracle (`gtopt/sddp_cut_oracle.hpp`) checks every cut the backward
+ * pass installs against the TRUE cost-to-go of the remaining phases,
+ * computed without the SDDP cut code.  A diagnostic, not part of the
+ * algorithm: it never changes a cut, a bound or the solution.
+ *
+ * - `off` (default): nothing runs.
+ * - `sample`: one-step check at sampled states (the forward trial point,
+ *   the corners of the state box and random interior points).  A cut of
+ *   phase t is compared with the expected value of the phase t+1 LPs —
+ *   their own cuts installed, every backward aperture solved, weights
+ *   normalised over ALL apertures — at each sampled state.  Valid cuts
+ *   pass by induction over the phases.  Cost: about one backward pass per
+ *   sampled state and iteration, so it runs on real cases.
+ * - `full`: exact check.  The phase LPs are stitched into the
+ *   deterministic equivalent of the backward scenario tree and every cut
+ *   is tested with one adversarial LP (`min_x Q(x) - cut(x)`), on the
+ *   reachable states and on the state box; the reported lower bound is
+ *   compared with the tree optimum.  The tree grows as the product of the
+ *   aperture counts and the matrices are read coefficient by
+ *   coefficient: small cases only (the run stops with an error past the
+ *   oracle's size guards).
+ */
+enum class CutAuditOracleMode : uint8_t
+{
+  off = 0,  ///< No audit (default)
+  sample = 1,  ///< One-step check at sampled states
+  full = 2,  ///< Exact deterministic-equivalent check (small cases)
+};
+
+inline constexpr auto cut_audit_oracle_mode_entries =
+    std::to_array<EnumEntry<CutAuditOracleMode>>({
+        {.name = "off", .value = CutAuditOracleMode::off},
+        {.name = "sample", .value = CutAuditOracleMode::sample},
+        {.name = "full", .value = CutAuditOracleMode::full},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(CutAuditOracleMode /*tag*/) noexcept
+{
+  return std::span {cut_audit_oracle_mode_entries};
+}
+
+// ─── CutFilterMode ─────────────────────────────────────────────────────────
+
+/**
+ * @brief Post-iteration filter that deletes dominated SDDP cuts (issue
+ *, "fase A" — the exact box-dominance test).
+ *
+ * A cut `k` DOMINATES a cut `j` of the same (scene, phase) cell with the
+ * same pivot α column when `k`'s hyperplane lies above `j`'s on the whole
+ * state box (the frozen `StateVarLink::source_low/source_upp` domain):
+ * the maximum defining Q̂ is unchanged on every feasible state, so the
+ * deletion is exact — the lower bound does not move (see
+ * `gtopt/cut_dominance_filter.hpp` for the proof).  Only optimality cuts
+ * are candidates; feasibility cuts and the recent-iteration window
+ * (`cut_filter_keep_recent_iters`) are never deleted, and boundary cuts
+ * are model data (not stored cuts) so they are untouched by
+ * construction.
+ *
+ * - `off` (default): nothing runs; byte-identical to the previous
+ *   behaviour (all integration goldens hold unchanged).
+ * - `dominance`: every `cut_filter_interval` iterations each over-threshold
+ *   cell (more than `cut_filter_min_cell_cuts` stored optimality cuts) is
+ *   swept in a round-robin schedule and its dominated cuts are deleted
+ *   through the proven `SDDPCutManager::forget_cuts` path (LP rows, store
+ *   and low-memory replay stay consistent).
+ */
+enum class CutFilterMode : uint8_t
+{
+  off = 0,  ///< No dominance filtering (default)
+  dominance = 1,  ///< Exact box-dominance filter (fase A)
+};
+
+inline constexpr auto cut_filter_mode_entries =
+    std::to_array<EnumEntry<CutFilterMode>>({
+        {.name = "off", .value = CutFilterMode::off},
+        {.name = "dominance", .value = CutFilterMode::dominance},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(CutFilterMode /*tag*/) noexcept
+{
+  return std::span {cut_filter_mode_entries};
 }
 
 // ─── StateVariableLookupMode ───────────────────────────────────────────────
@@ -1317,6 +2600,65 @@ inline constexpr auto low_memory_mode_entries =
 [[nodiscard]] constexpr auto enum_entries(LowMemoryMode /*tag*/) noexcept
 {
   return std::span {low_memory_mode_entries};
+}
+
+// ─── ApiStopAuth / ApiStatusMode (file-based run-control API) ──────────────
+
+/**
+ * @brief Which stop / sentinel files a run trusts
+ *        (`sddp_options.api_stop_auth`).
+ *
+ *  - `owner` — default: the file must be a regular file (not a symlink,
+ *    checked with lstat), owned by the uid running gtopt, not writable by
+ *    others, and writable by its group only when that group is the user's
+ *    primary group (user private groups: `touch` under umask 002).  Any
+ *    other file is ignored, with one warning.
+ *  - `any` — legacy: any directory entry of that name stops the run
+ *    (symlinks followed, any owner, any mode).
+ */
+enum class ApiStopAuth : uint8_t
+{
+  owner = 0,  ///< Own regular file, not world-writable (default).
+  any = 1,  ///< Legacy: existence only.
+};
+
+inline constexpr auto api_stop_auth_entries =
+    std::to_array<EnumEntry<ApiStopAuth>>({
+        {.name = "owner", .value = ApiStopAuth::owner},
+        {.name = "any", .value = ApiStopAuth::any},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ApiStopAuth /*tag*/) noexcept
+{
+  return std::span {api_stop_auth_entries};
+}
+
+/**
+ * @brief File mode of the run-control status files
+ *        (`sddp_options.api_status_mode`: `solver_status.json`, its
+ *        per-level copies).
+ *
+ *  - `owner` — default: 0600, independent of the umask.
+ *  - `group` — 0640 (the members of the file's group may read it).
+ *  - `umask` — legacy: 0666 & ~umask (0640 under a path sandbox).
+ */
+enum class ApiStatusMode : uint8_t
+{
+  owner = 0,  ///< 0600 (default).
+  group = 1,  ///< 0640.
+  umask = 2,  ///< Legacy: the umask (or the sandbox mode).
+};
+
+inline constexpr auto api_status_mode_entries =
+    std::to_array<EnumEntry<ApiStatusMode>>({
+        {.name = "owner", .value = ApiStatusMode::owner},
+        {.name = "group", .value = ApiStatusMode::group},
+        {.name = "umask", .value = ApiStatusMode::umask},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ApiStatusMode /*tag*/) noexcept
+{
+  return std::span {api_status_mode_entries};
 }
 
 }  // namespace gtopt

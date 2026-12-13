@@ -28,13 +28,12 @@ from __future__ import annotations
 
 import csv
 import io
-import lzma
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from gtopt_shared import safe_archive
+from gtopt_shared.compressed_open import compressed_open
 
 from .entities import PlexosCase, ReservoirSpec
 
@@ -44,8 +43,9 @@ logger = logging.getLogger(__name__)
 
 # Compression extensions probed when ``find_compressed_path`` looks
 # for ``embalses.csv`` near a PLEXOS bundle.  Order matters: ``.xz``
-# is the CEN-published default.
-_COMPRESSED_SUFFIXES: tuple[str, ...] = (".xz",)
+# is the CEN-published default; ``.gz`` / ``.zst`` are the committed
+# forms.
+_COMPRESSED_SUFFIXES: tuple[str, ...] = (".xz", ".gz", ".zst")
 
 
 def find_compressed_path(path: Path) -> Path | None:
@@ -67,12 +67,15 @@ def find_compressed_path(path: Path) -> Path | None:
 
 
 def _open_text(path: Path) -> str:
-    """Read ``path`` as text, decompressing ``.xz`` transparently."""
-    if path.suffix.lower() == ".xz":
-        buf = io.BytesIO()
-        with lzma.open(path, "rb") as fh:
-            safe_archive.copy_limited(fh, buf, what=str(path))
-        return buf.getvalue().decode("utf-8", errors="ignore")
+    """Read ``path`` as text, decompressing ``.xz`` / ``.gz`` / ``.zst``.
+
+    The text is held in memory, so the compressed forms go through
+    :func:`compressed_open` (capped at ``$GTOPT_MAX_INPUT_FILE_SIZE``), not
+    the 256 GiB extract-to-disk budget of :mod:`gtopt_shared.safe_archive`.
+    """
+    if path.suffix.lower() in (".gz", ".zst", ".xz"):
+        with compressed_open(path, encoding="utf-8", errors="ignore") as fh:
+            return fh.read()
     return path.read_text(encoding="utf-8", errors="ignore")
 
 

@@ -33,6 +33,9 @@
 
 #include <daw/json/daw_json_link.h>
 #include <gtopt/case_credential.hpp>
+#include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/policy_pubkeys.hpp>
 #include <gtopt/process_util.hpp>
@@ -40,7 +43,6 @@
 #include <gtopt/secure_file.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/std_compat.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -50,22 +52,13 @@ namespace
 
 namespace fs = std::filesystem;
 
-constexpr std::size_t max_key_file_bytes = 64UZ * 1024;
+constexpr std::size_t max_key_file_bytes = trusted_key_file_max_bytes;
 constexpr std::size_t max_signature_bytes = 64UZ * 1024;
 constexpr std::size_t max_policy_bytes = 64UZ * 1024 * 1024;
 
-[[nodiscard]] std::string json_quote(std::string_view s)
+[[nodiscard]] std::string policy_json_quote(std::string_view s)
 {
   return std::format("\"{}\"", json_escape_string(s));
-}
-
-/// A symlink_status result that means "does not exist" (ENOENT only: a
-/// non-directory in the middle of the path stays an error).
-[[nodiscard]] bool missing(const fs::file_status& st,
-                           const std::error_code& ec) noexcept
-{
-  return st.type() == fs::file_type::not_found
-      && (!ec || ec == std::errc::no_such_file_or_directory);
 }
 
 /// Read a whole regular file of at most @p max_bytes.
@@ -123,8 +116,6 @@ constexpr std::size_t max_policy_bytes = 64UZ * 1024 * 1024;
 }
 
 // ── Policy JSON parsing ────────────────────────────────────────────────
-
-using JsonValue = daw::json::json_value;
 
 struct ParseError : std::runtime_error
 {
@@ -355,6 +346,11 @@ void parse_options(const JsonValue& v, RunPolicy& p)
       throw ParseError {"trailing data after the JSON object"};
     }
   }
+  // json_value takes malformed tokens (`-` reads as 0): check the syntax
+  // before any member is read.
+  if (auto err = validate_json_syntax(json)) {
+    throw ParseError {std::format("malformed JSON {}", *err)};
+  }
   RunPolicy p;
   bool have_format = false;
   bool have_version = false;
@@ -440,7 +436,7 @@ void parse_options(const JsonValue& v, RunPolicy& p)
         } else if constexpr (std::is_same_v<T, double>) {
           return std::format("{}", x);
         } else {
-          return json_quote(x);
+          return policy_json_quote(x);
         }
       },
       v);
@@ -475,7 +471,7 @@ void parse_options(const JsonValue& v, RunPolicy& p)
   }
   return std::format("options.{}: is {}, policy requires {}",
                      key,
-                     got.is_string() ? json_quote(got.as<std::string>())
+                     got.is_string() ? policy_json_quote(got.as<std::string>())
                                      : std::string {actual},
                      scalar_to_string(want));
 }
@@ -534,95 +530,6 @@ void case_key_violations(const RunPolicy& policy,
 }  // namespace
 
 // ── Trusted keys ──────────────────────────────────────────────────────
-
-std::expected<std::optional<std::string>, std::string> read_protected_key_file(
-    const fs::path& path, unsigned owner_uid)
-{
-  const auto dir =
-      path.parent_path().empty() ? fs::path {"."} : path.parent_path();
-
-  // Type checks: std::filesystem::symlink_status (portable lstat).  A
-  // missing file or directory is not an error (no key there).
-  std::error_code ec;
-  const auto dst = fs::symlink_status(dir, ec);
-  if (missing(dst, ec)) {
-    return std::nullopt;
-  }
-  if (ec) {
-    return std::unexpected(
-        std::format("cannot stat {}: {}", dir.string(), ec.message()));
-  }
-  if (fs::is_symlink(dst)) {
-    return std::unexpected(
-        std::format("{} is a symlink (refused)", dir.string()));
-  }
-  if (!fs::is_directory(dst)) {
-    return std::unexpected(std::format("{} is not a directory", dir.string()));
-  }
-
-  // Owner / permission checks: POSIX only; Windows has ACLs instead (the
-  // skip is logged once).
-  if (!owner_checks_supported()) {
-    warn_owner_check_skipped("Trusted key files");
-  }
-  const auto dinfo = path_info_nofollow(dir);
-  if (!dinfo) {
-    return std::unexpected(dinfo.error());
-  }
-  if (dinfo->owner) {
-    if (const auto why = owner_problem(*dinfo->owner, owner_uid); !why.empty())
-    {
-      return std::unexpected(
-          std::format("directory {}: {}", dir.string(), why));
-    }
-  }
-
-  const auto lst = fs::symlink_status(path, ec);
-  if (missing(lst, ec)) {
-    return std::nullopt;
-  }
-  if (ec) {
-    return std::unexpected(
-        std::format("cannot stat {}: {}", path.string(), ec.message()));
-  }
-  if (fs::is_symlink(lst)) {
-    return std::unexpected(
-        std::format("{} is a symlink (refused)", path.string()));
-  }
-  if (!fs::is_regular_file(lst)) {
-    return std::unexpected(
-        std::format("{} is not a regular file", path.string()));
-  }
-
-  const auto finfo = path_info_nofollow(path);
-  if (!finfo) {
-    return std::unexpected(finfo.error());
-  }
-  if (finfo->owner) {
-    if (const auto why = owner_problem(*finfo->owner, owner_uid); !why.empty())
-    {
-      return std::unexpected(std::format("{}: {}", path.string(), why));
-    }
-  }
-
-  // Open without following a symlink (O_NOFOLLOW / reparse points refused);
-  // the opened file must be the one checked above (same identity) and is
-  // re-checked through the handle.
-  auto read = read_file_nofollow(path, max_key_file_bytes);
-  if (!read) {
-    return std::unexpected(read.error());
-  }
-  if (finfo->identity && *finfo->identity != read->identity) {
-    return std::unexpected(
-        std::format("{} changed while it was opened (refused)", path.string()));
-  }
-  if (read->owner) {
-    if (const auto why = owner_problem(*read->owner, owner_uid); !why.empty()) {
-      return std::unexpected(std::format("{}: {}", path.string(), why));
-    }
-  }
-  return std::optional<std::string> {std::move(read->content)};
-}
 
 std::expected<TrustedPolicyKeys, std::string> load_trusted_policy_keys(
     std::string_view builtin,
@@ -825,6 +732,11 @@ std::vector<std::string> evaluate_run_policy(const RunPolicy& policy,
   }
 
   if (!policy.options.empty() && state.options_json) {
+    if (auto err = validate_json_syntax(*state.options_json)) {
+      out.push_back(
+          std::format("options: cannot read the run options ({})", *err));
+      return out;
+    }
     try {
       const JsonValue options {daw::string_view {*state.options_json}};
       for (const auto& [key, want] : policy.options) {
@@ -982,6 +894,19 @@ std::expected<void, std::string> PolicyGuard::activate(
       ? fs::path {policy_file.string() + ".minisig"}
       : signature_file;
 
+  // A policy is never read compressed: the signature covers the bytes on
+  // disk, and verifying a decompressed text would put a codec in front of
+  // the check (docs/input-data.md, "Compressed input files").
+  if (const auto name = policy_file.filename().string();
+      name.ends_with(".gz") || name.ends_with(".zst"))
+  {
+    return std::unexpected(std::format(
+        "policy: {} is compressed; policy files are read uncompressed (the "
+        "signature covers the plain bytes): decompress it and sign the "
+        "plain file",
+        policy_file.string()));
+  }
+
   // Read once: the bytes that are verified are the bytes that are parsed.
   auto text = read_small_file(policy_file, max_policy_bytes);
   if (!text) {
@@ -1024,7 +949,7 @@ std::expected<void, std::string> PolicyGuard::activate(
   m_key_source_ = keys.source;
   m_stages_.clear();
   m_violations_.clear();
-  spdlog::info(
+  SPDLOG_INFO(
       "  policy '{}' verified: signed by key {} ({}), sha256 {}, trusted "
       "comment: {}",
       m_policy_->policy_id,
@@ -1064,7 +989,7 @@ std::expected<void, std::string> PolicyGuard::check(std::string_view stage,
   m_stages_.emplace_back(stage);
   for (auto& v : evaluate_run_policy(*m_policy_, state)) {
     if (!std::ranges::contains(m_violations_, v)) {
-      spdlog::error(
+      SPDLOG_ERROR(
           "policy '{}' violated ({}): {}", m_policy_->policy_id, stage, v);
       m_violations_.push_back(std::move(v));
     }
@@ -1102,7 +1027,7 @@ std::expected<void, std::string> PolicyGuard::check_plugin(const fs::path& path)
                          path.string(),
                          digest.empty() ? "unreadable" : digest);
   if (!std::ranges::contains(m_violations_, msg)) {
-    spdlog::error("policy '{}' violated: {}", m_policy_->policy_id, msg);
+    SPDLOG_ERROR("policy '{}' violated: {}", m_policy_->policy_id, msg);
     m_violations_.push_back(msg);
   }
   publish_unlocked();
@@ -1124,7 +1049,7 @@ std::string PolicyGuard::manifest_json_unlocked() const
   {
     std::string s = "[";
     for (const auto& [i, x] : gtopt::compat::enumerate(v)) {
-      s += std::format("{}{}", i == 0 ? "" : ", ", json_quote(x));
+      s += std::format("{}{}", i == 0 ? "" : ", ", policy_json_quote(x));
     }
     return s + "]";
   };
@@ -1134,17 +1059,17 @@ std::string PolicyGuard::manifest_json_unlocked() const
       "\"key_source\": {}, \"algorithm\": {}, \"trusted_comment\": {}, "
       "\"verified\": true, \"test_hooks_compiled\": {}, \"result\": {}, "
       "\"checked\": {}, \"violations\": {}}}",
-      json_quote(m_policy_->policy_id),
-      json_quote(m_policy_path_),
-      json_quote(m_policy_sha256_),
-      json_quote(m_signature_path_),
-      json_quote(m_signature_sha256_),
-      json_quote(m_verified_.key_id),
-      json_quote(m_key_source_),
-      json_quote(m_verified_.algorithm),
-      json_quote(m_verified_.trusted_comment),
+      policy_json_quote(m_policy_->policy_id),
+      policy_json_quote(m_policy_path_),
+      policy_json_quote(m_policy_sha256_),
+      policy_json_quote(m_signature_path_),
+      policy_json_quote(m_signature_sha256_),
+      policy_json_quote(m_verified_.key_id),
+      policy_json_quote(m_key_source_),
+      policy_json_quote(m_verified_.algorithm),
+      policy_json_quote(m_verified_.trusted_comment),
       test_hooks_enabled() ? "true" : "false",
-      json_quote(m_violations_.empty() ? "pass" : "violated"),
+      policy_json_quote(m_violations_.empty() ? "pass" : "violated"),
       list(m_stages_),
       list(m_violations_));
 }

@@ -27,13 +27,11 @@
 #include <arrow/api.h>
 #include <arrow/csv/api.h>
 #include <arrow/io/api.h>
-#include <arrow/io/compressed.h>
 #include <arrow/io/memory.h>
-#include <arrow/util/compression.h>
-#include <gtopt/confidential_mode.hpp>
+#include <gtopt/compressed_text_file.hpp>
 #include <gtopt/csv_table_writer.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
-#include <gtopt/path_sandbox_arrow.hpp>
 
 namespace gtopt
 {
@@ -199,29 +197,35 @@ using ArrayPtr = std::shared_ptr<arrow::Array>;
 }
 
 /// Write @p buffers to @p path (sandboxed, hashed), an empty line between
-/// two of them.  Through `open_output_stream`, so every table written
-/// here follows the confidential output policy: sealed to
-/// `<path>.gtseal` under `integrity_options.encrypt_outputs`, sealed or
-/// omitted when it is a price-revealing output, plain otherwise
-/// (confidential_mode.hpp).
-[[nodiscard]] arrow::Status write_buffers(
+/// two of them.  Through `fio::write_output_atomic`: the staging name
+/// `.<name>.tmp`, renamed only once complete (a direct
+/// write left a truncated / 0-byte `solution.csv` on a full disk), and the
+/// confidential output policy: sealed to `<path>.gtseal` under
+/// `integrity_options.encrypt_outputs`, sealed or omitted when it is a
+/// price-revealing output, plain otherwise (confidential_mode.hpp).
+[[nodiscard]] fio::Result<> write_buffers(
     const std::filesystem::path& path,
     const std::vector<std::shared_ptr<arrow::Buffer>>& buffers,
-    bool confidential)
+    bool confidential,
+    fio::FileClass cls)
 {
-  std::string target = path.string();
-  auto opened = open_output_stream(target, confidential);
-  if (!opened) {
-    return arrow::Status::IOError(opened.error());
+  auto written = fio::write_output_atomic(
+      path,
+      [&buffers](arrow::io::OutputStream& output) -> arrow::Status
+      {
+        for (std::size_t i = 0; i < buffers.size(); ++i) {
+          if (i > 0) {
+            ARROW_RETURN_NOT_OK(output.Write(std::string_view {"\n"}));
+          }
+          ARROW_RETURN_NOT_OK(output.Write(buffers[i]));
+        }
+        return arrow::Status::OK();
+      },
+      {.confidential = confidential, .file_class = cls});
+  if (!written) {
+    return std::unexpected(std::move(written.error()));
   }
-  const auto output = std::move(*opened);
-  for (std::size_t i = 0; i < buffers.size(); ++i) {
-    if (i > 0) {
-      ARROW_RETURN_NOT_OK(output->Write(std::string_view {"\n"}));
-    }
-    ARROW_RETURN_NOT_OK(output->Write(buffers[i]));
-  }
-  return output->Close();
+  return {};
 }
 
 [[nodiscard]] arrow::Result<CsvStrings> read_all_text(
@@ -289,34 +293,14 @@ using InputOpener =
     std::function<arrow::Result<std::shared_ptr<arrow::io::InputStream>>()>;
 
 /// Open the CSV file @p path through the sandbox; a `.gz` / `.zst` name is
-/// decompressed into memory (the codec only lives inside this call, so the
-/// whole file is expanded here rather than streamed).
+/// decompressed whole (`slurp_text_file`: the codec only lives inside that
+/// call, so the file is expanded rather than streamed).  @p max_bytes caps
+/// the decompressed size (a zip bomb is rejected).
 [[nodiscard]] arrow::Result<std::shared_ptr<arrow::io::InputStream>>
-open_csv_file(const std::filesystem::path& path)
+open_csv_file(const std::filesystem::path& path,
+              const std::optional<std::uint64_t> max_bytes)
 {
-  ARROW_ASSIGN_OR_RAISE(auto file, sandbox_open_readable(path.string()));
-  const auto ext = path.extension().string();
-  if (ext != ".gz" && ext != ".zst") {
-    return std::shared_ptr<arrow::io::InputStream> {std::move(file)};
-  }
-  ARROW_ASSIGN_OR_RAISE(
-      const auto codec,
-      arrow::util::Codec::Create(ext == ".gz" ? arrow::Compression::GZIP
-                                              : arrow::Compression::ZSTD));
-  ARROW_ASSIGN_OR_RAISE(
-      const auto stream,
-      arrow::io::CompressedInputStream::Make(codec.get(), file));
-  arrow::BufferBuilder builder;
-  constexpr auto chunk_size = static_cast<int64_t>(1U << 20U);
-  while (true) {
-    ARROW_ASSIGN_OR_RAISE(const auto chunk, stream->Read(chunk_size));
-    if (chunk->size() == 0) {
-      break;
-    }
-    ARROW_RETURN_NOT_OK(builder.Append(chunk->data(), chunk->size()));
-  }
-  ARROW_RETURN_NOT_OK(stream->Close());
-  ARROW_ASSIGN_OR_RAISE(auto buffer, builder.Finish());
+  ARROW_ASSIGN_OR_RAISE(auto buffer, slurp_text_file(path, max_bytes));
   return std::shared_ptr<arrow::io::InputStream> {
       std::make_shared<arrow::io::BufferReader>(std::move(buffer))};
 }
@@ -388,13 +372,13 @@ namespace
 [[nodiscard]] std::expected<void, std::string> write_or_error(
     const std::filesystem::path& path,
     const std::vector<std::shared_ptr<arrow::Buffer>>& buffers,
-    bool confidential)
+    bool confidential,
+    fio::FileClass cls)
 {
-  if (const auto status = write_buffers(path, buffers, confidential);
-      !status.ok())
+  if (auto written = write_buffers(path, buffers, confidential, cls); !written)
   {
     return std::unexpected(
-        std::format("CSV '{}': {}", path.string(), status.ToString()));
+        std::format("CSV '{}': {}", path.string(), written.error().message()));
   }
   return {};
 }
@@ -402,15 +386,18 @@ namespace
 }  // namespace
 
 std::expected<void, std::string> CsvTable::write(
-    const std::filesystem::path& path, bool confidential) const
+    const std::filesystem::path& path,
+    bool confidential,
+    fio::FileClass cls) const
 {
-  return write_csv_sections(path, {this}, confidential);
+  return write_csv_sections(path, {this}, confidential, cls);
 }
 
 std::expected<void, std::string> write_csv_sections(
     const std::filesystem::path& path,
     std::initializer_list<const CsvTable*> tables,
-    bool confidential)
+    bool confidential,
+    fio::FileClass cls)
 {
   std::vector<std::shared_ptr<arrow::Buffer>> buffers;
   for (const auto* const table : tables) {
@@ -428,7 +415,7 @@ std::expected<void, std::string> write_csv_sections(
     }
     buffers.push_back(std::move(buffer).ValueUnsafe());
   }
-  return write_or_error(path, buffers, confidential);
+  return write_or_error(path, buffers, confidential, cls);
 }
 
 // ─── CsvRows ────────────────────────────────────────────────────────────
@@ -560,7 +547,9 @@ std::expected<std::string, std::string> CsvRows::csv() const
 }
 
 std::expected<void, std::string> CsvRows::write(
-    const std::filesystem::path& path, bool confidential) const
+    const std::filesystem::path& path,
+    bool confidential,
+    fio::FileClass cls) const
 {
   auto t = table();
   if (!t) {
@@ -572,7 +561,8 @@ std::expected<void, std::string> CsvRows::write(
     return std::unexpected(
         std::format("CSV '{}': {}", path.string(), buffer.status().ToString()));
   }
-  return write_or_error(path, {std::move(buffer).ValueUnsafe()}, confidential);
+  return write_or_error(
+      path, {std::move(buffer).ValueUnsafe()}, confidential, cls);
 }
 
 std::expected<std::string, std::string> table_to_csv(const arrow::Table& table,
@@ -625,7 +615,11 @@ std::expected<CsvStrings, std::string> read_csv_strings(std::string_view text)
 std::expected<CsvStrings, std::string> read_csv_strings_file(
     const std::filesystem::path& path)
 {
-  auto result = read_all_text([&] { return open_csv_file(path); });
+  auto result = read_all_text(
+      [&]
+      {
+        return open_csv_file(path, ResourceLimits::default_max_input_file_size);
+      });
   if (!result.ok()) {
     return std::unexpected(
         std::format("CSV '{}': {}", path.string(), result.status().ToString()));
@@ -654,14 +648,46 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> read_csv_table(
 
 std::expected<std::shared_ptr<arrow::Table>, std::string> read_csv_table_file(
     const std::filesystem::path& path,
-    const std::shared_ptr<arrow::Schema>& types)
+    const std::shared_ptr<arrow::Schema>& types,
+    const std::optional<std::uint64_t> max_bytes)
 {
-  auto result = read_typed([&] { return open_csv_file(path); }, types);
+  auto result =
+      read_typed([&] { return open_csv_file(path, max_bytes); }, types);
   if (!result.ok()) {
     return std::unexpected(
         std::format("CSV '{}': {}", path.string(), result.status().ToString()));
   }
   return std::move(result).ValueUnsafe();
+}
+
+std::vector<std::filesystem::path> existing_csv_variants(
+    const std::filesystem::path& stem)
+{
+  return existing_text_file_variants(stem, ".csv");
+}
+
+void warn_shadowed_csv_variants(
+    const std::vector<std::filesystem::path>& variants,
+    const std::filesystem::path& chosen)
+{
+  warn_shadowed_text_variants("CSV", variants, chosen);
+}
+
+std::filesystem::path resolve_csv_file(const std::filesystem::path& path)
+{
+  return resolve_text_file(path, ".csv", "CSV");
+}
+
+std::expected<std::string, std::string> read_csv_file_text(
+    const std::filesystem::path& path, std::optional<std::uint64_t> max_bytes)
+{
+  const auto resolved = resolve_csv_file(path);
+  auto result = slurp_text_file(resolved, max_bytes);
+  if (!result.ok()) {
+    return std::unexpected(std::format(
+        "CSV '{}': {}", resolved.string(), result.status().ToString()));
+  }
+  return (*result)->ToString();
 }
 
 std::expected<std::shared_ptr<arrow::Table>, std::string> read_csv_output_table(
@@ -673,18 +699,10 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> read_csv_output_table(
   if (auto ok = sandbox_check(stem, SandboxAccess::read); !ok) {
     return std::unexpected(ok.error());
   }
-  constexpr std::array<std::string_view, 3> suffixes {
-      ".csv",
-      ".csv.gz",
-      ".csv.zst",
-  };
-  for (const auto suffix : suffixes) {
-    auto path = stem;
-    path += suffix;
-    std::error_code ec;
-    if (std::filesystem::exists(path, ec)) {
-      return read_csv_table_file(path, types);
-    }
+  const auto variants = existing_csv_variants(stem);
+  if (!variants.empty()) {
+    warn_shadowed_csv_variants(variants, variants.front());
+    return read_csv_table_file(variants.front(), types);
   }
   return std::unexpected(std::format(
       "CSV output '{0}': none of '{0}.csv', '{0}.csv.gz', '{0}.csv.zst' "

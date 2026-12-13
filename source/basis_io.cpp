@@ -16,6 +16,7 @@
 #include <span>
 
 #include <gtopt/basis_io.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/path_sandbox.hpp>
 
 namespace gtopt
@@ -93,15 +94,15 @@ std::expected<void, Error> save_basis(const std::filesystem::path& path,
     buf.push_back(static_cast<char>(static_cast<uint8_t>(s)));
   }
 
-  auto out = sandbox_ofstream(path, std::ios::binary | std::ios::trunc);
-  if (!out) {
-    return std::unexpected(file_error(std::format(
-        "save_basis: cannot open '{}' for writing", path.string())));
-  }
-  out.write(buf.data(), static_cast<std::streamsize>(buf.size()));
-  if (!out) {
-    return std::unexpected(file_error(
-        std::format("save_basis: write to '{}' failed", path.string())));
+  // Atomic: a full disk keeps the previous basis instead
+  // of truncating it in place (the close / flush error was unchecked).
+  if (auto w = fio::write_atomic(path,
+                                 std::string_view {buf.data(), buf.size()},
+                                 fio::FileClass::bulk);
+      !w)
+  {
+    return std::unexpected(
+        file_error(std::format("save_basis: {}", w.error().message())));
   }
   return {};
 }

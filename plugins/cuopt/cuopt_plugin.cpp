@@ -101,28 +101,31 @@ int gtopt_solver_resource_descriptor(  // NOLINT
 // FindCuOpt (GTOPT_CUOPT_COMPILED_VERSION_*), the runtime one from
 // cuOptGetVersion() of the loaded libcuopt.
 int gtopt_solver_build_info(const char* solver_name,  // NOLINT
-                            gtopt::SolverBuildInfo* out)
+                            gtopt::SolverBuildInfo* out,
+                            int out_size)
 {
-  if (out == nullptr || std::strcmp(solver_name, "cuopt") != 0) {
+  if (std::strcmp(solver_name, "cuopt") != 0) {
     return 0;
   }
   cuopt_int_t major = -1;
   cuopt_int_t minor = -1;
   cuopt_int_t patch = -1;
   cuOptGetVersion(&major, &minor, &patch);
-  *out = gtopt::SolverBuildInfo {
-      .struct_version = gtopt::k_solver_build_info_version,
+  return gtopt::versioned_pod_write(
+      gtopt::SolverBuildInfo {
+          .struct_version = gtopt::k_solver_build_info_version,
 #ifdef GTOPT_CUOPT_COMPILED_VERSION_MAJOR
-      .compiled_major = GTOPT_CUOPT_COMPILED_VERSION_MAJOR,
-      .compiled_minor = GTOPT_CUOPT_COMPILED_VERSION_MINOR,
-      .compiled_patch = GTOPT_CUOPT_COMPILED_VERSION_PATCH,
+          .compiled_major = GTOPT_CUOPT_COMPILED_VERSION_MAJOR,
+          .compiled_minor = GTOPT_CUOPT_COMPILED_VERSION_MINOR,
+          .compiled_patch = GTOPT_CUOPT_COMPILED_VERSION_PATCH,
 #endif
-      .runtime_major = static_cast<int>(major),
-      .runtime_minor = static_cast<int>(minor),
-      .runtime_patch = static_cast<int>(patch),
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      .library_anchor = reinterpret_cast<const void*>(&cuOptGetVersion),
-  };
-  return gtopt::k_solver_build_info_version;
+          .runtime_major = static_cast<int>(major),
+          .runtime_minor = static_cast<int>(minor),
+          .runtime_patch = static_cast<int>(patch),
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+          .library_anchor = reinterpret_cast<const void*>(&cuOptGetVersion),
+      },
+      out,
+      out_size);
 }
 }

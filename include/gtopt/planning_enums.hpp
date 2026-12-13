@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <gtopt/enum_option.hpp>
+#include <gtopt/signal_handling.hpp>
 
 namespace gtopt
 {
@@ -195,6 +196,194 @@ inline constexpr auto compression_codec_entries =
 {
   return std::span {compression_codec_entries};
 }
+
+// --- OutputPartition
+// -----------------------------------------------------------
+
+/**
+ * @brief On-disk layout of the per-element result streams.
+ *
+ * Both layouts keep one hive-partitioned dataset directory per stream,
+ * `<Class>/<field>_<kind>.parquet/` (CSV: `<Class>/<field>_<kind>_s<S>...`),
+ * so a reader that opens the directory as a hive dataset sees the same
+ * columns (`scenario, stage, block, uid, value, phase, scene`) either way.
+ *
+ * - `per_phase`: one file per (stream, scene, phase),
+ *   `scene=<S>/phase=<P>/part.parquet` (CSV `_s<S>_p<P>.csv`); the
+ *   default until 2026-12.
+ * - `per_scene` (default): one file per (stream, scene),
+ *   `scene=<S>/part.parquet` (CSV `_s<S>.csv`), one row group per phase
+ *   in phase order and an explicit int32 `phase` column: ~num_phases x
+ *   fewer files.
+ */
+enum class OutputPartition : uint8_t
+{
+  per_phase = 0,  ///< one file per (stream, scene, phase)
+  per_scene = 1,  ///< one file per (stream, scene), row group per phase
+                  ///< (default)
+};
+
+inline constexpr auto output_partition_entries =
+    std::to_array<EnumEntry<OutputPartition>>({
+        {.name = "per_phase", .value = OutputPartition::per_phase},
+        {.name = "per_scene", .value = OutputPartition::per_scene},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(OutputPartition /*tag*/) noexcept
+{
+  return std::span {output_partition_entries};
+}
+
+// --- OutputKeyEncoding -------------------------------------------------------
+
+/**
+ * @brief Parquet encoding of the int32 key columns of the result streams
+ *        (`scenario`, `stage`, `block`, `uid`, `phase`; JSON
+ *        `output_key_encoding`).
+ *
+ * - `dictionary`: Parquet's default dictionary + RLE encoding (the former
+ *   writer).  Every row group carries its own dictionary page per column.
+ * - `delta` (default): `DELTA_BINARY_PACKED`, no dictionary.  The keys are
+ *   sorted or slowly varying runs, which delta packing stores in a few
+ *   bits per row without a per-row-group dictionary (CEN 2y: key bytes
+ *   2.5x smaller).  Every Parquet reader of the project (pyarrow, polars,
+ *   DuckDB, Arrow C++) decodes it.
+ */
+enum class OutputKeyEncoding : uint8_t
+{
+  dictionary = 0,  ///< dictionary + RLE (former writer)
+  delta = 1,  ///< DELTA_BINARY_PACKED (default)
+};
+
+inline constexpr auto output_key_encoding_entries =
+    std::to_array<EnumEntry<OutputKeyEncoding>>({
+        {.name = "dictionary", .value = OutputKeyEncoding::dictionary},
+        {.name = "delta", .value = OutputKeyEncoding::delta},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(OutputKeyEncoding /*tag*/) noexcept
+{
+  return std::span {output_key_encoding_entries};
+}
+
+// --- OutputValueEncoding -----------------------------------------------------
+
+/**
+ * @brief Parquet encoding of the `value` column of the result streams
+ *        (JSON `output_value_encoding`).  The column never uses a
+ *        dictionary (nearly every value is distinct).
+ *
+ * - `auto` (default): `plain`, except `byte_stream_split` for a float64
+ *   column whose mantissa is trimmed to <= 20 bits (`output_precision =
+ *   bits`, `output_mantissa_bits <= 20`).
+ * - `plain`: the IEEE bytes in row order.  Rows are element-major inside
+ *   a phase, so a unit at the same output in consecutive blocks repeats
+ *   4-byte words that zstd matches; on float32 data this beat the split
+ *   by 10 % (CEN 2y).
+ * - `byte_stream_split`: byte k of every value together (the former
+ *   writer).  Wins only when the low mantissa bytes are zero runs (a
+ *   float64 trimmed to <= 20 bits: 1 % smaller); on full float64 plain
+ *   was 16 % smaller, on 24-bit trimmed 3 % (CEN 2y, new layout).
+ */
+enum class OutputValueEncoding : uint8_t
+{
+  auto_select = 0,  ///< plain; split for float64 trimmed to <= 20 bits
+  plain = 1,
+  byte_stream_split = 2,  ///< the former writer
+};
+
+inline constexpr auto output_value_encoding_entries =
+    std::to_array<EnumEntry<OutputValueEncoding>>({
+        {.name = "auto", .value = OutputValueEncoding::auto_select},
+        {.name = "plain", .value = OutputValueEncoding::plain},
+        {.name = "byte_stream_split",
+         .value = OutputValueEncoding::byte_stream_split},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(OutputValueEncoding /*tag*/) noexcept
+{
+  return std::span {output_value_encoding_entries};
+}
+
+// --- OutputPrecision ---------------------------------------------------------
+
+/**
+ * @brief How the result-stream values are stored (JSON `output_precision`).
+ *
+ * - `float32` (the default, as `output_round_decimals` 1..7 always gave):
+ *   round to `output_round_decimals` decimals, store float32 (24
+ *   significant bits, relative error <= 2^-24 ~ 6e-8 plus the decimal
+ *   grid).
+ * - `bits`: float64 with the mantissa rounded (to nearest, ties to even)
+ *   to `output_mantissa_bits` significant bits (default 24, the float32
+ *   precision with the float64 range: no underflow below 1e-38, no
+ *   overflow); `output_round_decimals` is only an absolute zero floor
+ *   (|x| < 0.5 * 10^-d is stored as 0).  The zeroed low mantissa bytes
+ *   compress to nothing under byte_stream_split + zstd.
+ * - `full`: float64, every bit of the solver value (no rounding).
+ *
+ * Unset: the former rule of `output_round_decimals` alone (`1..7`:
+ * float32, `>= 8`: float64 rounded to d decimals, `<= 0`: full float64).
+ */
+enum class OutputPrecision : uint8_t
+{
+  float32 = 0,  ///< decimals + float32 (default)
+  bits = 1,  ///< float64, mantissa rounded to N significant bits
+  full = 2,  ///< float64, unrounded
+};
+
+inline constexpr auto output_precision_entries =
+    std::to_array<EnumEntry<OutputPrecision>>({
+        {.name = "float32", .value = OutputPrecision::float32},
+        {.name = "bits", .value = OutputPrecision::bits},
+        {.name = "full", .value = OutputPrecision::full},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(OutputPrecision /*tag*/) noexcept
+{
+  return std::span {output_precision_entries};
+}
+
+// --- OutputFsync -------------------------------------------------------------
+
+/**
+ * @brief Which output files are fsync'ed before they are renamed into
+ *        place (JSON `output_fsync`).
+ *
+ * Every output is written to a temporary in its target directory and
+ * renamed only when complete, so a write error never leaves a truncated
+ * file under the final name.  This knob only decides durability against
+ * a crash / power cut AFTER a successful write (data on disk, then the
+ * directory entry):
+ *
+ * - `none`: no fsync at all (scratch runs, benchmarks);
+ * - `critical` (default): the small files a run is judged by --
+ *   `solution.csv`, `gtopt_state.json`, the run manifest and output
+ *   certificate, the final cut save -- get fsync(file) + fsync(dir);
+ *   the bulk result streams do not (an fsync per stream file costs
+ *   seconds on a CEN-size write-out);
+ * - `all`: every output file, bulk result streams included.
+ */
+enum class OutputFsync : uint8_t
+{
+  none = 0,
+  critical = 1,  ///< default
+  all = 2,
+};
+
+inline constexpr auto output_fsync_entries =
+    std::to_array<EnumEntry<OutputFsync>>({
+        {.name = "none", .value = OutputFsync::none},
+        {.name = "critical", .value = OutputFsync::critical},
+        {.name = "all", .value = OutputFsync::all},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(OutputFsync /*tag*/) noexcept
+{
+  return std::span {output_fsync_entries};
+}
+
+// --- SignalHandling: see gtopt/signal_handling.hpp (included above) ------
 
 // --- LpScalesLevel -----------------------------------------------------------
 

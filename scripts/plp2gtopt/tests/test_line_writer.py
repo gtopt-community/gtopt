@@ -256,3 +256,55 @@ def test_write_empty_lines(tmp_path):
         with open(output_path, "r", encoding="utf-8") as f:
             data = json.load(f)
             assert data == []
+
+
+def test_placeholder_rating_emits_no_tmax(tmp_path):
+    """PLP's 9999 MW "no limit" rating -> no tmax.
+    The CEN plp_2y case has 7 such lines (two of them one-way, 9999 / 0);
+    a 0 is a real value and stays, a real rating stays.
+    """
+
+    def _line(number, name, tmax_ab, tmax_ba):
+        return {
+            "number": number,
+            "name": name,
+            "operational": 1,
+            "bus_a": 1,
+            "bus_b": 2,
+            "voltage": 220.0,
+            "r": 1.0,
+            "x": 10.0,
+            "tmax_ab": tmax_ab,
+            "tmax_ba": tmax_ba,
+            "mod_perdidas": True,
+            "num_sections": 3,
+        }
+
+    class MockLineParser:  # pylint: disable=too-few-public-methods
+        loss_allocation_mode = "receiver"
+        _data = [
+            _line(1, "unbounded", 9999.0, 9999.0),
+            _line(2, "oneway", 9999.0, 0.0),
+            _line(3, "rated", 350.0, 300.0),
+        ]
+
+        def get_all(self):
+            return self._data
+
+    mock_parser: typing.Any = MockLineParser()
+    options: dict = {
+        "output_dir": tmp_path,
+        "lift_line_caps": {"unbounded": 2.0, "rated": 2.0},
+    }
+    lines = {
+        ln["name"]: ln
+        for ln in LineWriter(mock_parser, options=options).to_json_array()
+    }
+    assert "tmax_ab" not in lines["unbounded"]
+    assert "tmax_ba" not in lines["unbounded"]
+    assert "loss_envelope" not in lines["unbounded"]  # no 9999-based envelope
+    assert "tmax_ab" not in lines["oneway"]
+    assert lines["oneway"]["tmax_ba"] == 0.0
+    assert lines["rated"]["tmax_ab"] == 350.0
+    assert lines["rated"]["tmax_ba"] == 300.0
+    assert lines["rated"]["loss_envelope"] == 700.0

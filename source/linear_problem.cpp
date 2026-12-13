@@ -15,16 +15,19 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <format>
 #include <ranges>
 #include <stdexcept>
 #include <unordered_map>
 
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lp_build_parallel.hpp>
 #include <gtopt/lp_equilibration.hpp>
+#include <gtopt/lp_label_check.hpp>
+#include <gtopt/lp_validation.hpp>
 #include <gtopt/map_reserve.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -59,8 +62,40 @@ template<typename T, typename IndexT>
 
 }  // namespace
 
+void LinearProblem::throw_on_duplicate_labels() const
+{
+  if (const auto dup = find_duplicate_col_label(cols)) [[unlikely]] {
+    const auto& col = cols[dup->duplicate];
+    throw std::runtime_error(
+        std::format("Duplicate LP column metadata: class='{}' var='{}' "
+                    "uid={} (first at col {}, duplicate at col {})",
+                    col.class_name,
+                    col.variable_name,
+                    col.variable_uid,
+                    dup->first,
+                    dup->duplicate));
+  }
+  if (const auto dup = find_duplicate_row_label(rows)) [[unlikely]] {
+    const auto& row = rows[dup->duplicate];
+    throw std::runtime_error(
+        std::format("Duplicate LP row metadata: class='{}' cons='{}' "
+                    "uid={} (first at row {}, duplicate at row {})",
+                    row.class_name,
+                    row.constraint_name,
+                    row.variable_uid,
+                    dup->first,
+                    dup->duplicate));
+  }
+}
+
 auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
 {
+  // Deferred duplicate-label check (`set_defer_label_check`): the whole
+  // LP at once, before anything else, so a duplicate is reported even
+  // by a `skip_matrix_build` or empty-column flatten.
+  if (m_check_duplicate_labels_ && m_defer_label_check_) {
+    throw_on_duplicate_labels();
+  }
   // Caller-requested bypass: the LinearProblem-builder side has done
   // its work (cols / rows / cmaps populated, XLP per-element index
   // maps stamped via `add_to_lp`), and the caller doesn't want the
@@ -129,15 +164,83 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   // optimization pass and either narrow it down or upstream a GCC
   // bug report.
 
-  // Pass 1: count non-zeros per column to build matbeg
+  // The two matrix passes run over `nchunks` fixed contiguous row chunks
+  // (`lp_matrix_options.lp_build_threads`; 1 = the serial loop).  Chunk c
+  // counts its entries per column, so its write cursor for column j
+  // starts after the entries of chunks < c: each column still receives
+  // its entries in ascending row order, and every value is computed by the
+  // same expression, so the CSC arrays are bit-identical for any thread
+  // count.  Costs `nchunks` int32 count vectors of `ncols` entries.
   const auto eps = opts.eps;
-  for (const auto& row : rows) {
-    for (const auto& [j, v] : row.cmap) {
-      assert(j >= 0 && "column index in row.cmap must be non-negative");
-      if (eps < 0 || std::abs(v) > eps) [[likely]] {
-        ++matbeg[j];
+  const auto nchunks = lp_build_chunks(opts.lp_build_threads.value_or(1),
+                                       ncoeffs,
+                                       opts.lp_build_min_nnz_per_thread);
+  // Pre-pass: collect col_scales before the matrix passes so that matrix
+  // coefficients can be scaled by col_scale during the row traversals.
+  // physical_value = LP_value × col_scale, so LP_coeff = phys_coeff ×
+  // col_scale.
+  std::vector<double> col_scales(ncols, 1.0);
+  for (const auto& [i, col] : enumerate(cols)) {
+    col_scales[i] = col.scale;
+  }
+
+  // Both passes test the eps filter on the SAME value, the LP coefficient
+  // `v_raw * col_scale / row_scale`.  Pass 1 used to test the raw
+  // physical value: with eps > 0 and a non-unit scale an entry could be
+  // counted and then dropped (or the reverse), leaving the column slices
+  // out of step with their counts (unsorted / foreign entries in matind).
+  const auto keep_entry = [eps](double v) noexcept
+  { return eps < 0 || std::abs(v) > eps; };
+  const auto row_inv_scale = [](const SparseRow& row) noexcept
+  { return (row.scale != 1.0) ? 1.0 / row.scale : 1.0; };
+  const auto lp_coeff = [&col_scales](double v_raw, ColIndex j, double inv_rs)
+  { return v_raw * col_scales[static_cast<size_t>(j)] * inv_rs; };
+
+  // Pass 1: count non-zeros per column to build matbeg
+  std::vector<std::vector<fp_index_t>> chunk_cursor;
+  if (nchunks <= 1) {
+    for (const auto& row : rows) {
+      const auto inv_rs = row_inv_scale(row);
+      for (const auto& [j, v] : row.cmap) {
+        assert(j >= 0 && "column index in row.cmap must be non-negative");
+        if (keep_entry(lp_coeff(v, j, inv_rs))) [[likely]] {
+          ++matbeg[j];
+        }
       }
     }
+  } else {
+    chunk_cursor.resize(nchunks);
+    parallel_chunks(nchunks,
+                    [&](std::size_t c)
+                    {
+                      auto& cnt = chunk_cursor[c];
+                      cnt.assign(ncols, 0);
+                      const auto [rb, re] = chunk_range(nrows, nchunks, c);
+                      for (auto r = rb; r < re; ++r) {
+                        const auto inv_rs = row_inv_scale(rows[r]);
+                        for (const auto& [j, v] : rows[r].cmap) {
+                          assert(j >= 0);
+                          if (keep_entry(lp_coeff(v, j, inv_rs))) [[likely]] {
+                            ++cnt[static_cast<std::size_t>(j)];
+                          }
+                        }
+                      }
+                    });
+    // Column totals, and each chunk's offset inside its columns.
+    parallel_ranges(ncols,
+                    nchunks,
+                    [&](std::size_t jb, std::size_t je)
+                    {
+                      for (auto j = jb; j < je; ++j) {
+                        fp_index_t run = 0;
+                        for (auto& cnt : chunk_cursor) {
+                          const auto k = cnt[j];
+                          cnt[j] = run;
+                          run += k;
+                        }
+                        matbeg[j] = run;
+                      }
+                    });
   }
 
   // Convert counts to start offsets (exclusive prefix sum).  The total
@@ -154,25 +257,30 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     matind.resize(nnzero);
     matval.resize(nnzero);
   }
+  if (nchunks > 1) {
+    // Absolute write cursor of each chunk.
+    parallel_ranges(ncols,
+                    nchunks,
+                    [&](std::size_t jb, std::size_t je)
+                    {
+                      for (auto& cnt : chunk_cursor) {
+                        for (auto j = jb; j < je; ++j) {
+                          cnt[j] += matbeg[j];
+                        }
+                      }
+                    });
+  }
 
   // Pass 2: fill matind and matval using column offsets, and extract row
   // bounds in the same traversal to avoid iterating rows a third time.
-  // Reuse matbeg as write cursors (avoids allocating a separate colpos
-  // vector); we reconstruct matbeg from the final cursor positions after
-  // the loop.
-  auto& colpos = matbeg;
+  // The serial path reuses matbeg as write cursors (avoids allocating a
+  // separate colpos vector) and reconstructs matbeg from the final cursor
+  // positions after the loop; the chunked path writes through its own
+  // cursors and leaves matbeg untouched.
 
   // Optionally track coefficient stats during the matrix scan (zero cost
   // when disabled — the branch is predictable and the inner loop is hot).
   const bool do_stats = opts.compute_stats.value_or(false);
-  double stats_max = 0.0;
-  double stats_min = std::numeric_limits<double>::max();
-  size_t stats_nnz = 0;
-  size_t stats_zeroed = 0;
-  std::optional<ColIndex> stats_max_col_idx;
-  std::optional<ColIndex> stats_min_col_idx;
-  std::optional<RowIndex> stats_max_row_idx;
-  std::optional<RowIndex> stats_min_row_idx;
 
   // Effective minimum for stats min/max tracking:
   //   max(eps, stats_eps) — applied after the matrix eps filter.
@@ -181,15 +289,6 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   // (outer if-condition) and the stats_eps floor are respected here.
   const double eff_stats_eps =
       (eps >= 0) ? std::max(eps, opts.stats_eps) : opts.stats_eps;
-
-  // Pre-pass: collect col_scales before Pass 2 so that matrix coefficients
-  // can be scaled by col_scale during the row traversal.
-  // physical_value = LP_value × col_scale, so LP_coeff = phys_coeff ×
-  // col_scale.
-  std::vector<double> col_scales(ncols, 1.0);
-  for (const auto& [i, col] : enumerate(cols)) {
-    col_scales[i] = col.scale;
-  }
 
   // Non-finite entries: NaN anywhere, ±inf in a coefficient
   // or objective cost.  One `isfinite` per entry on the hot path; the
@@ -219,78 +318,149 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   // `+inf` solver infinity cannot let the DblMax sentinel be rescaled.
   const double inf_lim = std::min(m_infinity_, DblMax);
 
-  // `enumerate<RowIndex>` makes the loop counter a strong `RowIndex` so
-  // assignment into `stats_max_row_idx` is direct (no static_cast at the
-  // call site; the strong-type construction lives inside the factory).
-  for (const auto& [i, row] : enumerate<RowIndex>(rows)) {
-    const auto i_sz =
-        i.value_of();  // Index (int32_t) for legacy std::vector indexing
-    const auto rs = row.scale;
-    const auto inv_rs = (rs != 1.0) ? 1.0 / rs : 1.0;
-    rowlb[i_sz] = (rs != 1.0 && row.lowb > -inf_lim && row.lowb < inf_lim)
-        ? row.lowb * inv_rs
-        : row.lowb;
-    rowub[i_sz] = (rs != 1.0 && row.uppb > -inf_lim && row.uppb < inf_lim)
-        ? row.uppb * inv_rs
-        : row.uppb;
-    if (std::isnan(row.lowb) || std::isnan(row.uppb)) [[unlikely]] {
-      non_finite.add("rhs",
-                     std::isnan(row.lowb) ? row.lowb : row.uppb,
-                     [&] { return row_where(i_sz, row); });
-    }
+  /// Per-chunk scan state of Pass 2, merged in chunk order (the serial
+  /// path is one chunk).  Strict `>` / `<` keep the first extreme in row
+  /// order, so the merged stats equal the serial ones.
+  struct ScanState
+  {
+    double stats_max {0.0};
+    double stats_min {std::numeric_limits<double>::max()};
+    size_t stats_nnz {0};
+    size_t stats_zeroed {0};
+    std::optional<ColIndex> stats_max_col_idx;
+    std::optional<ColIndex> stats_min_col_idx;
+    std::optional<RowIndex> stats_max_row_idx;
+    std::optional<RowIndex> stats_min_row_idx;
+    FlatLinearProblem::NonFinite non_finite;
+  };
 
-    for (const auto& [j, v_raw] : row.cmap) {
-      assert(j >= 0 && "column index in row.cmap must be non-negative");
-      const auto cs = col_scales[static_cast<size_t>(j)];
-      const auto v = v_raw * cs * inv_rs;
-      if (!std::isfinite(v)) [[unlikely]] {
-        non_finite.add("coeff",
-                       v,
-                       [&]
-                       {
-                         return std::format("{} {}",
-                                            row_where(i_sz, row),
-                                            col_where(static_cast<size_t>(j)));
-                       });
+  const auto scan_rows =
+      [&](size_t row_begin, size_t row_end, fp_index_t* colpos, ScanState& st)
+  {
+    for (auto i_sz = row_begin; i_sz < row_end; ++i_sz) {
+      const auto i = RowIndex {static_cast<Index>(i_sz)};
+      const auto& row = rows[i_sz];
+      const auto rs = row.scale;
+      const auto inv_rs = row_inv_scale(row);
+      rowlb[i_sz] = (rs != 1.0 && row.lowb > -inf_lim && row.lowb < inf_lim)
+          ? row.lowb * inv_rs
+          : row.lowb;
+      rowub[i_sz] = (rs != 1.0 && row.uppb > -inf_lim && row.uppb < inf_lim)
+          ? row.uppb * inv_rs
+          : row.uppb;
+      if (std::isnan(row.lowb) || std::isnan(row.uppb)) [[unlikely]] {
+        st.non_finite.add("rhs",
+                          std::isnan(row.lowb) ? row.lowb : row.uppb,
+                          [&] { return row_where(i_sz, row); });
       }
-      if (eps < 0 || std::abs(v) > eps) [[likely]] {
-        const auto c = static_cast<size_t>(j);
-        const auto pos = static_cast<size_t>(colpos[c]);
-        matind[pos] = i_sz;  // RowIndex → Index (int32_t) → fp_index_t (int)
-        matval[pos] = v;
-        ++colpos[c];
 
-        if (do_stats) [[unlikely]] {
-          const double abs_v = std::abs(v);
-          ++stats_nnz;
-          // MIN/MAX are computed after applying the effective eps tolerance.
-          // Values in [0, eff_stats_eps] are in the matrix but not counted
-          // for min, ensuring consistent results with external LP analysis
-          // tools that use LP-file precision (typically ~1e-10 floor).
-          if (abs_v > stats_max) {
-            stats_max = abs_v;
-            stats_max_col_idx = j;  // j is ColIndex from row.cmap
-            stats_max_row_idx = i;  // i is RowIndex from enumerate<RowIndex>
-          }
-          if (abs_v >= eff_stats_eps && abs_v < stats_min) {
-            stats_min = abs_v;
-            stats_min_col_idx = j;
-            stats_min_row_idx = i;
-          }
+      for (const auto& [j, v_raw] : row.cmap) {
+        assert(j >= 0 && "column index in row.cmap must be non-negative");
+        const auto v = lp_coeff(v_raw, j, inv_rs);
+        // A coefficient is never an "unbounded" sentinel: reject NaN, ±inf
+        // and anything at or past the solver infinity (e.g. a DblMax
+        // column bound stamped as a big-M), checked on the physical value
+        // BEFORE scaling and again after it (scaling can overflow a finite
+        // value).  Without the pre-scaling test a -DblMax coefficient
+        // passed whenever the scale product kept it finite and reached the
+        // solver as -1.8e308.
+        const auto bad_coeff = [inf_lim](double c)
+        { return !std::isfinite(c) || std::abs(c) >= inf_lim; };
+        if (bad_coeff(v_raw) || bad_coeff(v)) [[unlikely]] {
+          st.non_finite.add("coeff",
+                            bad_coeff(v_raw) ? v_raw : v,
+                            [&]
+                            {
+                              return std::format(
+                                  "{} {}",
+                                  row_where(i_sz, row),
+                                  col_where(static_cast<size_t>(j)));
+                            });
         }
-      } else if (do_stats && eps >= 0 && v != 0.0) [[unlikely]] {
-        // Non-zero entry filtered out (set to zero) by the eps tolerance.
-        ++stats_zeroed;
+        if (keep_entry(v)) [[likely]] {
+          const auto c = static_cast<size_t>(j);
+          const auto pos = static_cast<size_t>(colpos[c]);
+          matind[pos] = static_cast<fp_index_t>(i_sz);
+          matval[pos] = v;
+          ++colpos[c];
+
+          if (do_stats) [[unlikely]] {
+            const double abs_v = std::abs(v);
+            ++st.stats_nnz;
+            // MIN/MAX are computed after applying the effective eps
+            // tolerance.  Values in [0, eff_stats_eps] are in the matrix
+            // but not counted for min, ensuring consistent results with
+            // external LP analysis tools that use LP-file precision
+            // (typically ~1e-10 floor).
+            if (abs_v > st.stats_max) {
+              st.stats_max = abs_v;
+              st.stats_max_col_idx = j;  // j is ColIndex from row.cmap
+              st.stats_max_row_idx = i;
+            }
+            if (abs_v >= eff_stats_eps && abs_v < st.stats_min) {
+              st.stats_min = abs_v;
+              st.stats_min_col_idx = j;
+              st.stats_min_row_idx = i;
+            }
+          }
+        } else if (do_stats && eps >= 0 && v != 0.0) [[unlikely]] {
+          // Non-zero entry filtered out (set to zero) by the eps tolerance.
+          ++st.stats_zeroed;
+        }
+      }
+    }
+  };
+
+  std::vector<ScanState> scan(std::max<std::size_t>(nchunks, 1));
+  if (nchunks <= 1) {
+    scan_rows(0, nrows, matbeg.data(), scan.front());
+    // Reconstruct matbeg from the advanced write cursors: after pass 2,
+    // colpos[c] == original matbeg[c+1].  Shift right and reset position 0.
+    for (size_t c = ncols; c > 0; --c) {
+      matbeg[c] = matbeg[c - 1];
+    }
+    matbeg[0] = 0;
+  } else {
+    parallel_chunks(nchunks,
+                    [&](std::size_t c)
+                    {
+                      const auto [rb, re] = chunk_range(nrows, nchunks, c);
+                      scan_rows(rb, re, chunk_cursor[c].data(), scan[c]);
+                    });
+    chunk_cursor.clear();
+    chunk_cursor.shrink_to_fit();
+  }
+
+  double stats_max = 0.0;
+  double stats_min = std::numeric_limits<double>::max();
+  size_t stats_nnz = 0;
+  size_t stats_zeroed = 0;
+  std::optional<ColIndex> stats_max_col_idx;
+  std::optional<ColIndex> stats_min_col_idx;
+  std::optional<RowIndex> stats_max_row_idx;
+  std::optional<RowIndex> stats_min_row_idx;
+  for (auto& st : scan) {
+    if (st.stats_max > stats_max) {
+      stats_max = st.stats_max;
+      stats_max_col_idx = st.stats_max_col_idx;
+      stats_max_row_idx = st.stats_max_row_idx;
+    }
+    if (st.stats_min < stats_min) {
+      stats_min = st.stats_min;
+      stats_min_col_idx = st.stats_min_col_idx;
+      stats_min_row_idx = st.stats_min_row_idx;
+    }
+    stats_nnz += st.stats_nnz;
+    stats_zeroed += st.stats_zeroed;
+    non_finite.count += st.non_finite.count;
+    for (auto& e : st.non_finite.entries) {
+      if (non_finite.entries.size()
+          < FlatLinearProblem::NonFinite::k_max_entries)
+      {
+        non_finite.entries.push_back(std::move(e));
       }
     }
   }
-
-  // Reconstruct matbeg from the advanced write cursors: after pass 2,
-  // colpos[c] == original matbeg[c+1].  Shift right and reset position 0.
-  for (size_t c = ncols; c > 0; --c) {
-    matbeg[c] = matbeg[c - 1];
-  }
-  matbeg[0] = 0;
 
   // ── matind-sortedness invariant ──────────────────────────────────────
   //
@@ -352,6 +522,12 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   std::vector<fp_index_t> colpin;
   colpin.reserve(colints);
 
+  // ``colfree`` marks the columns the model creates free on purpose
+  // (``SparseCol::structural_free``) so the LP_QUALITY FREE-column check
+  // below can skip them.  Left empty (no allocation) when no column sets
+  // the flag — the common case.
+  std::vector<std::uint8_t> colfree;
+
   for (const auto& [i, col] : enumerate(cols)) {
     // SparseCol bounds are physical; convert to LP units by dividing
     // by the column scale factor.  Infinite bounds are preserved as-is
@@ -381,6 +557,12 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     if (col.is_integer || col.pin_scale) [[unlikely]] {
       colpin.push_back(static_cast<fp_index_t>(i));
     }
+    if (col.structural_free) [[unlikely]] {
+      if (colfree.empty()) {
+        colfree.resize(ncols, 0);
+      }
+      colfree[i] = 1;
+    }
   }
 
   // Name vectors — delegated to LabelMaker which honors LpNamesLevel and
@@ -404,7 +586,10 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     const auto lvl = (opts.row_with_name_map || opts.col_with_names)
         ? LpNamesLevel::all
         : LpNamesLevel::none;
-    return LabelMaker {lvl};
+    // Keep the label style and its name cache (#508): only the level is
+    // derived here.  A bare LabelMaker {lvl} rendered compact labels in
+    // every names-off run, also when lp_label_style = extended.
+    return m_label_maker_.with_level(lvl);
   }();
 
   using fp_name_vec_t = FlatLinearProblem::name_vec_t;
@@ -579,21 +764,25 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     // Pass ``colpin`` (= integer ∪ pin_scale) instead of ``colint``
     // alone so Ruiz pins both integers AND semantically-binary
     // continuous cols (task #50).
-    row_scales_vec = apply_ruiz_scaling(matbeg,
-                                        matind,
-                                        matval,
-                                        rowlb,
-                                        rowub,
-                                        collb,
-                                        colub,
-                                        objval,
-                                        col_scales,
-                                        colpin,
-                                        m_infinity_,
-                                        sqrt_method,
-                                        ruiz_max_iterations,
-                                        ruiz_tolerance,
-                                        rowpin);
+    row_scales_vec =
+        apply_ruiz_scaling(matbeg,
+                           matind,
+                           matval,
+                           rowlb,
+                           rowub,
+                           collb,
+                           colub,
+                           objval,
+                           col_scales,
+                           colpin,
+                           m_infinity_,
+                           sqrt_method,
+                           ruiz_max_iterations,
+                           ruiz_tolerance,
+                           rowpin,
+                           lp_build_chunks(opts.lp_build_threads.value_or(1),
+                                           matval.size(),
+                                           opts.lp_build_min_nnz_per_thread));
   }
 
   // Compose SparseRow scales with equilibration scales.
@@ -848,55 +1037,93 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
       // a level check (no formatting) when debug logging is off.
       const auto emit_full = [&](spdlog::level::level_enum lvl)
       {
-        spdlog::log(lvl,
-                    "{}LP_QUALITY: nnz={} max={:.2e} [col={} {}[{}].{} row={} "
-                    "{}[{}].{}] min={:.2e} [col={} {}[{}].{} row={} {}[{}].{}] "
-                    "ratio={:.2e}",
-                    ctx_prefix,
-                    stats_nnz,
-                    stats_max,
-                    stats_max_col_idx->value_of(),
-                    cmax->class_name,
-                    cmax->variable_uid,
-                    cmax->variable_name,
-                    stats_max_row_idx->value_of(),
-                    rmax->class_name,
-                    rmax->variable_uid,
-                    rmax->constraint_name,
-                    effective_min,
-                    stats_min_col_idx->value_of(),
-                    cmin->class_name,
-                    cmin->variable_uid,
-                    cmin->variable_name,
-                    stats_min_row_idx->value_of(),
-                    rmin->class_name,
-                    rmin->variable_uid,
-                    rmin->constraint_name,
-                    ratio);
+        GTOPT_LOG(lvl,
+                  "{}LP_QUALITY: nnz={} max={:.2e} [col={} {}[{}].{} row={} "
+                  "{}[{}].{}] min={:.2e} [col={} {}[{}].{} row={} {}[{}].{}] "
+                  "ratio={:.2e}",
+                  ctx_prefix,
+                  stats_nnz,
+                  stats_max,
+                  stats_max_col_idx->value_of(),
+                  cmax->class_name,
+                  cmax->variable_uid,
+                  cmax->variable_name,
+                  stats_max_row_idx->value_of(),
+                  rmax->class_name,
+                  rmax->variable_uid,
+                  rmax->constraint_name,
+                  effective_min,
+                  stats_min_col_idx->value_of(),
+                  cmin->class_name,
+                  cmin->variable_uid,
+                  cmin->variable_name,
+                  stats_min_row_idx->value_of(),
+                  rmin->class_name,
+                  rmin->variable_uid,
+                  rmin->constraint_name,
+                  ratio);
       };
       const auto emit_short = [&](spdlog::level::level_enum lvl)
       {
-        spdlog::log(lvl,
-                    "{}LP_QUALITY: nnz={} max={:.2e} min={:.2e} ratio={:.2e}",
-                    ctx_prefix,
-                    stats_nnz,
-                    stats_max,
-                    effective_min,
-                    ratio);
+        GTOPT_LOG(lvl,
+                  "{}LP_QUALITY: nnz={} max={:.2e} min={:.2e} ratio={:.2e}",
+                  ctx_prefix,
+                  stats_nnz,
+                  stats_max,
+                  effective_min,
+                  ratio);
       };
 
-      const auto level =
-          any_threshold_hit ? spdlog::level::warn : spdlog::level::debug;
+      // `aggregate_warnings` (default): a threshold hit is logged per cell
+      // at DEBUG and counted in `LpDiagTally`, which emits ONE summary
+      // WARN per run instead of one per (scene, phase) cell.
+      const bool aggregate = opts.validation.effective_aggregate_warnings();
+      const auto level = (any_threshold_hit && !aggregate)
+          ? spdlog::level::warn
+          : spdlog::level::debug;
       if (have_full) {
         emit_full(level);
       } else {
         emit_short(level);
       }
-      if (any_threshold_hit) {
+      if (any_threshold_hit && aggregate) {
+        auto& tally = LpDiagTally::instance();
+        if (max_exceeds) {
+          tally.record(
+              "LP_QUALITY max |coeff| EXCEEDS threshold",
+              1,
+              /*new_cell=*/true,
+              have_full ? std::format("{}max |coeff|={:.2e} [col {}[{}].{} row "
+                                      "{}[{}].{}] > {:.2e}",
+                                      ctx_prefix,
+                                      stats_max,
+                                      cmax->class_name,
+                                      cmax->variable_uid,
+                                      cmax->variable_name,
+                                      rmax->class_name,
+                                      rmax->variable_uid,
+                                      rmax->constraint_name,
+                                      max_threshold)
+                        : std::format("{}max |coeff|={:.2e} > {:.2e}",
+                                      ctx_prefix,
+                                      stats_max,
+                                      max_threshold));
+        }
+        if (ratio_exceeds) {
+          tally.record("LP_QUALITY coefficient ratio EXCEEDS threshold",
+                       1,
+                       /*new_cell=*/true,
+                       std::format("{}ratio={:.2e} > {:.2e}",
+                                   ctx_prefix,
+                                   ratio,
+                                   ratio_threshold));
+        }
+      }
+      if (any_threshold_hit && !aggregate) {
         // Spell out which threshold tripped on warn-level lines.
         if (max_exceeds) {
           if (have_full) {
-            spdlog::warn(
+            SPDLOG_WARN(
                 "{}LP_QUALITY: max |coeff|={:.2e} [col={} {}[{}].{} row={} "
                 "{}[{}].{}] EXCEEDS threshold {:.2e}",
                 ctx_prefix,
@@ -911,7 +1138,7 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
                 rmax->constraint_name,
                 max_threshold);
           } else {
-            spdlog::warn(
+            SPDLOG_WARN(
                 "{}LP_QUALITY: max |coeff|={:.2e} EXCEEDS threshold {:.2e}",
                 ctx_prefix,
                 stats_max,
@@ -919,10 +1146,10 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
           }
         }
         if (ratio_exceeds) {
-          spdlog::warn("{}LP_QUALITY: ratio={:.2e} EXCEEDS threshold {:.2e}",
-                       ctx_prefix,
-                       ratio,
-                       ratio_threshold);
+          SPDLOG_WARN("{}LP_QUALITY: ratio={:.2e} EXCEEDS threshold {:.2e}",
+                      ctx_prefix,
+                      ratio,
+                      ratio_threshold);
         }
       }
     }
@@ -942,14 +1169,30 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   // gated by the same validation toggle as the coefficient verdict.
   if (opts.validation.effective_enable()) {
     constexpr double kLargeBound = 1.0e7;
+    // Structurally free columns (`SparseCol::structural_free`, e.g.
+    // `Reservoir.extraction` with fmin / fmax unset) are expected free:
+    // skipped by the FREE-column count unless `warn_structural_free`.
+    const std::span<const std::uint8_t> expected_free =
+        opts.validation.effective_warn_structural_free()
+        ? std::span<const std::uint8_t> {}
+        : std::span<const std::uint8_t> {colfree};
     const auto envelope = scan_bound_envelope(
-        collb, colub, rowlb, rowub, m_infinity_, kLargeBound);
+        collb, colub, rowlb, rowub, m_infinity_, kLargeBound, expected_free);
     const auto [free_cols,
                 first_free_col,
                 big_cols,
                 first_big_col,
                 big_rows,
-                first_big_row] = envelope;
+                first_big_row,
+                structural_free_cols] = envelope;
+
+    if (structural_free_cols > 0) {
+      SPDLOG_DEBUG(
+          "LP_QUALITY: {} structurally free column(s) (bounded by their "
+          "rows, e.g. Reservoir.extraction with fmin/fmax unset) not "
+          "reported",
+          structural_free_cols);
+    }
 
     if (envelope.any()) {
       const std::string ctx_prefix = (opts.flatten_scene_uid.has_value()
@@ -981,34 +1224,55 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
         return std::format("row#{}", r);
       };
 
+      // `aggregate_warnings` (default): per-cell line at DEBUG plus one
+      // `LpDiagTally` record; the run emits one summary WARN per kind.
+      const bool aggregate = opts.validation.effective_aggregate_warnings();
+      const auto level = aggregate ? spdlog::level::debug : spdlog::level::warn;
+      const auto report = [&](std::string_view kind,
+                              std::size_t count,
+                              const std::string& line,
+                              const std::string& example)
+      {
+        GTOPT_LOG(level, "{}LP_QUALITY: {}", ctx_prefix, line);
+        if (aggregate) {
+          LpDiagTally::instance().record(
+              kind, count, /*new_cell=*/true, ctx_prefix + example);
+        }
+      };
       if (free_cols > 0) {
-        spdlog::warn(
-            "{}LP_QUALITY: {} FREE column(s) [both bounds infinite] "
-            "— first {} (col {})",
-            ctx_prefix,
-            free_cols,
-            col_name(first_free_col),
-            first_free_col);
+        const auto first = std::format(
+            "{} (col {})", col_name(first_free_col), first_free_col);
+        report("LP_QUALITY FREE column(s) [both bounds infinite]",
+               free_cols,
+               std::format("{} FREE column(s) [both bounds infinite] "
+                           "— first {}",
+                           free_cols,
+                           first),
+               first);
       }
       if (big_cols > 0) {
-        spdlog::warn(
-            "{}LP_QUALITY: {} column(s) with |bound| >= {:.0e} "
-            "— first {} (col {})",
-            ctx_prefix,
-            big_cols,
-            kLargeBound,
-            col_name(first_big_col),
-            first_big_col);
+        const auto first =
+            std::format("{} (col {})", col_name(first_big_col), first_big_col);
+        report(std::format("LP_QUALITY column(s) with |bound| >= {:.0e}",
+                           kLargeBound),
+               big_cols,
+               std::format("{} column(s) with |bound| >= {:.0e} — first {}",
+                           big_cols,
+                           kLargeBound,
+                           first),
+               first);
       }
       if (big_rows > 0) {
-        spdlog::warn(
-            "{}LP_QUALITY: {} row(s) with |bound| >= {:.0e} "
-            "— first {} (row {})",
-            ctx_prefix,
-            big_rows,
-            kLargeBound,
-            row_name(first_big_row),
-            first_big_row);
+        const auto first =
+            std::format("{} (row {})", row_name(first_big_row), first_big_row);
+        report(std::format("LP_QUALITY row(s) with |bound| >= {:.0e}",
+                           kLargeBound),
+               big_rows,
+               std::format("{} row(s) with |bound| >= {:.0e} — first {}",
+                           big_rows,
+                           kLargeBound,
+                           first),
+               first);
       }
     }
   }
@@ -1037,6 +1301,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
       .row_scales = std::move(row_scales_vec),
       .equilibration_method = eq_method,
       .pin_logic_rows = pin_rows,
+      .drop_tiny_cut_coeffs = opts.drop_tiny_cut_coeffs.value_or(
+          LpMatrixOptions::default_drop_tiny_cut_coeffs),
       .scale_objective = scale_obj,
       // `m_obj_constant_` is on the physical (user-facing) cost
       // scale; convert to the LP raw scale so that
@@ -1154,17 +1420,25 @@ std::vector<FlatLinearProblem::RowTypeStatsEntry> compute_row_type_stats(
             (b.min_abs > 0.0 && b.min_abs < std::numeric_limits<double>::max())
             ? b.max_abs / b.min_abs
             : 1.0;
-        return ra > rb;
+        // Ties (e.g. every all-unit row type has ratio 1) break by type
+        // name: `type_map` is a hash map, so its iteration order must not
+        // decide the order of the stats table and its log lines.
+        if (ra != rb) {
+          return ra > rb;
+        }
+        return a.type < b.type;
       });
   return stats;
 }
 
-BoundEnvelopeReport scan_bound_envelope(std::span<const double> collb,
-                                        std::span<const double> colub,
-                                        std::span<const double> rowlb,
-                                        std::span<const double> rowub,
-                                        double infinity,
-                                        double large_bound) noexcept
+BoundEnvelopeReport scan_bound_envelope(
+    std::span<const double> collb,
+    std::span<const double> colub,
+    std::span<const double> rowlb,
+    std::span<const double> rowub,
+    double infinity,
+    double large_bound,
+    std::span<const std::uint8_t> expected_free) noexcept
 {
   const auto is_inf = [infinity](double b) { return std::abs(b) >= infinity; };
   const auto is_big = [&](double b)
@@ -1172,10 +1446,12 @@ BoundEnvelopeReport scan_bound_envelope(std::span<const double> collb,
 
   BoundEnvelopeReport report;
   for (std::size_t c = 0; c < collb.size(); ++c) {
-    if (collb[c] <= -infinity && colub[c] >= infinity
-        && report.free_cols++ == 0)
-    {
-      report.first_free_col = c;
+    if (collb[c] <= -infinity && colub[c] >= infinity) {
+      if (c < expected_free.size() && expected_free[c] != 0) {
+        ++report.structural_free_cols;
+      } else if (report.free_cols++ == 0) {
+        report.first_free_col = c;
+      }
     }
     if ((is_big(collb[c]) || is_big(colub[c])) && report.big_cols++ == 0) {
       report.first_big_col = c;

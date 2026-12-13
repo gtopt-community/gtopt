@@ -36,43 +36,51 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <optional>
 #include <ranges>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/attestation.hpp>
 #include <gtopt/builtin_defaults.hpp>
 #include <gtopt/case_credential.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/csv_table_writer.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/future_cost_aliases.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/gtopt_lp_runner.hpp>
 #include <gtopt/gtopt_main.hpp>
 #include <gtopt/install_manifest.hpp>
+#include <gtopt/log_async.hpp>
 #include <gtopt/log_flush.hpp>
 #include <gtopt/log_redact.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/main_options.hpp>
+#include <gtopt/names_registry.hpp>
 #include <gtopt/output_cert.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/output_write_status.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/process_util.hpp>
-#include <gtopt/reserve_market_book.hpp>
 #include <gtopt/resolve_planning_args.hpp>
 #include <gtopt/resource_limits.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/run_policy.hpp>
+#include <gtopt/scene_exchangeability_input.hpp>
 #include <gtopt/security_checks.hpp>
 #include <gtopt/sha256.hpp>
+#include <gtopt/signal_manager.hpp>
+#include <gtopt/system_file_loader.hpp>
+#include <gtopt/temp_registry.hpp>
 #include <gtopt/validate_planning.hpp>
 #include <gtopt/work_pool.hpp>
-#include <spdlog/async.h>
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
-#include <spdlog/spdlog.h>
 #include <spdlog/stopwatch.h>
 
 // jemalloc's runtime-config entry point, declared weak so this TU links with
@@ -109,7 +117,7 @@ bool enable_jemalloc_background_thread() noexcept
   if (&::mallctl != nullptr
       && ::mallctl("background_thread", nullptr, nullptr, &on, sizeof(on)) == 0)
   {
-    spdlog::info("jemalloc: background_thread purge enabled");
+    SPDLOG_INFO("jemalloc: background_thread purge enabled");
     return true;
   }
   return false;
@@ -146,7 +154,7 @@ bool enable_jemalloc_background_thread() noexcept
   try {
     sandbox_create_directories_or_throw(log_dir);
   } catch (const std::exception& fe) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "could not create log directory '{}': {}", log_dir.string(), fe.what());
   }
   constexpr int max_files = 10000;
@@ -177,84 +185,65 @@ bool enable_jemalloc_background_thread() noexcept
       .string();
 }
 
-/// Name of the async default logger we register; reused as the idempotent
-/// guard so a second call to ``ensure_default_logger_async`` is a no-op.
-constexpr std::string_view kAsyncLoggerName = "gtopt_async";
-
-/// Initialise spdlog's async thread pool exactly once per process.
-///
-/// All sinks attached to async loggers afterwards dispatch their writes
-/// through a background thread pool + bounded message queue, so the
-/// application's hot threads never block on disk I/O nor on the sink
-/// mutex.  Queue size = 65536 messages, 2 worker threads.
-///
-/// **Overflow policy** is set to ``overrun_oldest`` in
-/// ``ensure_default_logger_async`` (NOT ``block``): under the
-/// burst-y log pattern of cascade level transitions (every parallel
-/// scene-build emits LP-element log lines simultaneously) a
-/// ``block`` policy would freeze producer threads — including the
-/// main thread — when the queue fills, deadlocking the solve.
-/// Observed on the large hydrothermal case L1→L2 with the original 8192/1/block
-/// config: main thread parked in ``hrtimer_nanosleep`` indefinitely
-/// while 71 worker threads waited on the queue futex.  Losing a
-/// few oldest log lines under sustained backpressure is strictly
-/// preferable to halting the solve.
-///
-/// The pool must be initialised before any async logger is created;
-/// guarded with a function-local flag so subsequent calls are no-ops.
-void ensure_async_thread_pool()
+/// The policy an async default logger is built with: the process-wide
+/// `--log-async-policy`, or its default when that is `sync` (the caller
+/// asked for async explicitly).
+[[nodiscard]] LogAsyncPolicy async_policy_or_default() noexcept
 {
-  static const bool initialised = []
-  {
-    constexpr std::size_t queue_size = 65536;
-    constexpr std::size_t worker_threads = 2;
-    spdlog::init_thread_pool(queue_size, worker_threads);
-    return true;
-  }();
-  (void)initialised;
+  const auto policy = log_async_policy();
+  return policy == LogAsyncPolicy::sync ? default_log_async_policy : policy;
 }
 
-/// Replace spdlog's default logger with an `async_logger` wrapping the
-/// current sinks.  All subsequent ``spdlog::info(...)`` /
-/// ``spdlog::warn(...)`` / etc. calls — including the stdout console
-/// stream — dispatch via the background thread pool.  Idempotent: a
-/// second call is a no-op (detected by the registered name).
+/// The current default logger's sinks (copied) and level.
+[[nodiscard]] std::pair<std::vector<spdlog::sink_ptr>,
+                        spdlog::level::level_enum>
+current_sinks_and_level()
+{
+  std::vector<spdlog::sink_ptr> sinks;
+  auto level = spdlog::level::info;
+  if (const auto current = spdlog::default_logger()) {
+    sinks.assign(current->sinks().begin(), current->sinks().end());
+    level = current->level();
+  }
+  return {std::move(sinks), level};
+}
+
+/// Replace spdlog's default logger with gtopt's async logger
+/// (`GtoptAsyncLogger`, see gtopt/log_async.hpp) wrapping the current
+/// sinks.  All subsequent `SPDLOG_*` calls — including the stdout
+/// console sink — dispatch through ONE bounded queue drained by ONE
+/// worker thread (`log_async_queue_size`, `log_async_worker_threads`).
 ///
-/// Must be called early in ``gtopt_main`` so every later sink-attaching
-/// helper (``setup_file_logging``, ``setup_trace_log``) just pushes onto
-/// the already-async default logger.
+/// Overflow policy: the process-wide `--log-async-policy` (default
+/// `nonblocking`: a producer never waits more than a few ms; below-warn
+/// lines are discarded and counted when the queue is full, warnings go
+/// to stderr instead, see gtopt/log_async.hpp).  `overrun_oldest`, the
+/// policy before, and `block` (which stalled the large hydrothermal case with
+/// an 8192-slot queue: every producer waited on the queue) are opt-ins.
+///
+/// Idempotent: a no-op when the default logger already is a gtopt async
+/// logger with the same policy.
 void ensure_default_logger_async()
 {
-  const auto current = spdlog::default_logger();
-  if (current && current->name() == kAsyncLoggerName) {
-    return;  // already async
+  const auto policy = async_policy_or_default();
+  if (logger_async_policy(spdlog::default_logger_raw()) == policy
+      && dynamic_cast<const GtoptAsyncLogger*>(spdlog::default_logger_raw())
+          != nullptr)
+  {
+    return;  // already async with this policy
   }
-  ensure_async_thread_pool();
-  const auto previous_level = current ? current->level() : spdlog::level::info;
-  std::vector<spdlog::sink_ptr> sinks;
-  if (current) {
-    const auto& current_sinks = current->sinks();
-    sinks.assign(current_sinks.begin(), current_sinks.end());
+  try {
+    auto [sinks, level] = current_sinks_and_level();
+    if (const auto current = spdlog::default_logger()) {
+      // Drain the outgoing logger so its tail lands before the new one.
+      std::ignore = flush_logger_and_wait(*current, log_phase_flush_timeout);
+    }
+    install_default_logger(make_gtopt_logger(sinks, policy, level));
+  } catch (const std::exception& ex) {
+    // The current logger stays: logging continues, just not async.
+    note_log_error(std::string {"cannot install the async logger: "}
+                   + ex.what());
   }
-  // ``overrun_oldest``: when the bounded queue is full, the new
-  // message overwrites the oldest one rather than blocking the
-  // producer thread.  This trades occasional log-line loss under
-  // sustained backpressure for guaranteed solver forward
-  // progress — see the ``ensure_async_thread_pool`` docstring for
-  // the large hydrothermal case deadlock that motivated the switch from
-  // ``block``.  The 65536-slot queue + 2 workers means the
-  // overrun window only opens during truly sustained bursts
-  // (level transitions × 16 scenes × many LP-element log lines);
-  // normal iteration logging fits comfortably.
-  const auto async = std::make_shared<spdlog::async_logger>(
-      std::string {kAsyncLoggerName},
-      sinks.begin(),
-      sinks.end(),
-      spdlog::thread_pool(),
-      spdlog::async_overflow_policy::overrun_oldest);
-  async->set_level(previous_level);
-  spdlog::set_default_logger(async);
-  log_flush_retarget(async);
 }
 
 /// Set up trace-level file sink for detailed SPDLOG_TRACE output.
@@ -270,34 +259,26 @@ void ensure_default_logger_async()
 ///   - `-T`       → write to auto-numbered `<log_dir>/trace_<N>.log`
 ///                 (same `N` as the matching `gtopt_<N>.log`)
 ///
-/// Assumes the default logger has already been upgraded to async via
-/// ``ensure_default_logger_async`` (called at the top of
-/// ``gtopt_main``).  Just appends the new trace sink to the existing
-/// default logger and raises its level to ``trace``.
+/// Rebuilds the default logger (same policy) with the trace sink
+/// appended and raises its level to ``trace``.
 void setup_trace_log(const MainOptions& opts)
 {
   if (!opts.trace_log.has_value()) {
     return;  // ← gated; keep global level at INFO
   }
-  // Empty string means "user passed -T without an argument" → auto-name.
-  const std::string trace_path = opts.trace_log.value().empty()
-      ? numbered_log_path(resolve_log_dir(opts), "trace")
-      : opts.trace_log.value();
-
+  std::string trace_path = opts.trace_log.value();
   try {
+    // Empty string means "user passed -T without an argument" → auto-name.
+    if (trace_path.empty()) {
+      trace_path = numbered_log_path(resolve_log_dir(opts), "trace");
+    }
     const auto parent = std::filesystem::path(trace_path).parent_path();
     if (!parent.empty()) {
       sandbox_create_directories_or_throw(parent);
     }
-    // NOTE: do NOT call `ensure_default_logger_async()` here.  The
-    // gtopt_main entry point already installs the async wrapper; if
-    // the caller subsequently asked for sync mode (via
-    // `--no-async-logger` or `-T`), `gtopt_main` invoked
-    // `switch_to_sync_default_logger()` immediately afterwards.
-    // Re-asserting async here would silently undo that switch — and
-    // under `-T` it would re-enable the very `overrun_oldest` policy
-    // that drops trace lines under load.  Just attach the sink to
-    // whichever default logger is currently registered.
+    // NOTE: do NOT call `ensure_default_logger_async()` here: under
+    // `-T` gtopt_main has already switched to the sync logger (every
+    // trace line must reach disk) and re-asserting async would undo it.
     sandbox_require_write(trace_path, "trace log");
     auto trace_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
         trace_path, /*truncate=*/true);
@@ -307,18 +288,31 @@ void setup_trace_log(const MainOptions& opts)
     // SPDLOG_WARN macros.  End-users don't care about source location;
     // a uniform `[date time] [level] message` is easier to scan and
     // matches the stdout sink's terse pattern (`[%H:%M:%S.%e] %v`).
-    // TRACE-level lines emitted via `spdlog::trace(...)` (function form)
-    // never carried source-location anyway, so this is a no-op for them.
     trace_sink->set_formatter(
         make_log_formatter("[%Y-%m-%d %H:%M:%S.%e] [%l] %v"));
-    const auto logger = spdlog::default_logger();
-    logger->sinks().push_back(std::move(trace_sink));
-    logger->set_level(spdlog::level::trace);
-    spdlog::info("trace log file: {}", trace_path);
-  } catch (const spdlog::spdlog_ex& ex) {
-    spdlog::warn("could not open trace log file: {}", ex.what());
+    // Build a new default logger with the trace sink appended, never
+    // `sinks().push_back` on the live one: an async worker iterates that
+    // vector concurrently.  Same policy as the current logger (`-T`
+    // normally runs under the sync logger, see gtopt_main).
+    auto sinks = current_sinks_and_level().first;
+    sinks.push_back(std::move(trace_sink));
+    const auto policy = logger_async_policy(spdlog::default_logger_raw())
+                            .value_or(LogAsyncPolicy::sync);
+    if (const auto current = spdlog::default_logger()) {
+      std::ignore = flush_logger_and_wait(*current, log_exit_flush_timeout);
+    }
+    install_default_logger(
+        make_gtopt_logger(sinks, policy, spdlog::level::trace));
+    SPDLOG_INFO("trace log file: {}", trace_path);
   } catch (const SandboxViolation& ex) {
-    spdlog::error("{}", ex.what());
+    SPDLOG_ERROR("{}", ex.what());
+  } catch (const std::exception& ex) {
+    SPDLOG_WARN("could not open the trace log file '{}': {}; tracing off",
+                trace_path,
+                ex.what());
+  } catch (...) {
+    SPDLOG_WARN("could not open the trace log file '{}'; tracing off",
+                trace_path);
   }
 }
 
@@ -353,7 +347,7 @@ void apply_deterministic_mode(PlanningOptions& options)
   integrity.fingerprint_level =
       std::max<Int>(integrity.fingerprint_level.value_or(0), 3);
   integrity.manifest = true;
-  spdlog::info(
+  SPDLOG_INFO(
       "deterministic mode: solver threads=1, fingerprint level {}, run "
       "manifest on",
       *integrity.fingerprint_level);
@@ -380,7 +374,7 @@ void apply_deterministic_mode(PlanningOptions& options)
     if (const auto path = manifest.write(out_dir, "policy_rejected");
         !path.empty())
     {
-      spdlog::info("  run manifest (policy_rejected): {}", path.string());
+      SPDLOG_INFO("  run manifest (policy_rejected): {}", path.string());
     }
     return std::unexpected(std::move(message));
   };
@@ -462,7 +456,7 @@ void apply_deterministic_mode(PlanningOptions& options)
             "fingerprint but integrity_options.fingerprint_level = 0 under "
             "input_verify = strict");
       }
-      spdlog::warn(
+      SPDLOG_WARN(
           "Case: the credential pins the LP fingerprint but "
           "fingerprint_level = 0: the fingerprint is not compared");
       return {};
@@ -471,7 +465,7 @@ void apply_deterministic_mode(PlanningOptions& options)
         < act->required_fingerprint_level)
     {
       integrity.fingerprint_level = act->required_fingerprint_level;
-      spdlog::info(
+      SPDLOG_INFO(
           "Case: the credential pins the LP fingerprint: fingerprint level "
           "raised to {}",
           *integrity.fingerprint_level);
@@ -507,6 +501,12 @@ void apply_deterministic_mode(PlanningOptions& options)
 
   // Specific CLI flags override --set
   apply_cli_options(planning, opts);
+
+  if (auto err = unknown_naming_dialect_error(
+          planning.options.model_options.naming_dialect.value_or("")))
+  {
+    return std::unexpected(std::move(*err));
+  }
 
   if (planning.options.integrity_options.effective_deterministic()) {
     apply_deterministic_mode(planning.options);
@@ -545,20 +545,18 @@ void apply_deterministic_mode(PlanningOptions& options)
         require_enum<LpScalesLevel>("lp-scales", *opts.lp_scales);
   }
 
-  // Load user constraints from external file(s)
-  if (auto uc_result = load_user_constraints(planning); !uc_result) {
-    return std::unexpected(std::move(uc_result.error()));
-  }
-
-  // Reserve-market book tables and the operator δ table (input tables).
-  if (auto rm_result = load_reserve_market_tables(planning); !rm_result) {
-    return std::unexpected(std::move(rm_result.error()));
+  // File-backed System content: user constraint files (PAMPL / JSON),
+  // reserve-market book tables and the operator δ table.  The same helper
+  // finishes every System loaded from a file (cascade `system_file`,
+  // aperture systems), so the expansions cannot diverge.
+  if (auto fin = finish_loading_system(planning); !fin) {
+    return std::unexpected(std::move(fin.error()));
   }
 
   // Warn when there is no demand-shedding penalty anywhere in the
   // model.  See `has_no_shedding_penalty` for the full rule.
   if (has_no_shedding_penalty(planning)) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "demand_fail_cost is 0 and no demand carries a `fcost` "
         "or `ecost` field: unserved load has no penalty.  Set "
         "the global `demand_fail_cost > 0` OR a per-demand "
@@ -579,6 +577,29 @@ void apply_deterministic_mode(PlanningOptions& options)
 
   return 0;
 }
+
+/// Restores the process-wide file-layer settings that one gtopt_main()
+/// run sets from its options (`lp_compression`, `output_fsync`), so a
+/// second run in the same process (tests, embedding callers) starts from
+/// the caller's values, never from the codec of the previous case.
+class FileIoSettingsRestore
+{
+public:
+  FileIoSettingsRestore() noexcept = default;
+  FileIoSettingsRestore(const FileIoSettingsRestore&) = delete;
+  FileIoSettingsRestore(FileIoSettingsRestore&&) = delete;
+  FileIoSettingsRestore& operator=(const FileIoSettingsRestore&) = delete;
+  FileIoSettingsRestore& operator=(FileIoSettingsRestore&&) = delete;
+  ~FileIoSettingsRestore() noexcept
+  {
+    fio::set_lp_file_codec(m_codec_);
+    fio::set_fsync_policy(m_fsync_);
+  }
+
+private:
+  fio::FileCodec m_codec_ {fio::lp_file_codec()};
+  OutputFsync m_fsync_ {fio::fsync_policy()};
+};
 
 }  // namespace
 
@@ -612,39 +633,94 @@ void switch_to_sync_default_logger()
   if (!current) {
     return;
   }
-  if (current->name() != kAsyncLoggerName) {
+  if (logger_async_policy(current.get()) == LogAsyncPolicy::sync) {
     return;  // already synchronous
   }
-  // Drain any messages already enqueued on the async wrapper before we
-  // detach its sinks.  Otherwise messages "logged" up to this point
-  // might never reach disk because we're about to drop the only owner
-  // of the async_logger handle.
+  // Drain everything already queued (and wait for it: a plain `flush()`
+  // of an async logger only posts the request) before the sinks change
+  // owner, so no line logged up to here is lost.
+  std::ignore = flush_logger_and_wait(*current, log_exit_flush_timeout);
   try {
-    current->flush();
-  } catch (...) {
+    auto [sinks, level] = current_sinks_and_level();
+    install_default_logger(
+        make_gtopt_logger(sinks, LogAsyncPolicy::sync, level));
+  } catch (const std::exception& ex) {
+    note_log_error(std::string {"cannot install the sync logger: "}
+                   + ex.what());
   }
-  const auto previous_level = current->level();
-  std::vector<spdlog::sink_ptr> sinks;
-  {
-    const auto& current_sinks = current->sinks();
-    sinks.assign(current_sinks.begin(), current_sinks.end());
-  }
-  const auto sync = std::make_shared<spdlog::logger>(
-      "gtopt_sync", sinks.begin(), sinks.end());
-  sync->set_level(previous_level);
-  spdlog::set_default_logger(sync);
-  log_flush_retarget(sync);
 }
 
-void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
+std::expected<LogAsyncPolicy, std::string> resolve_log_async_policy(
+    const MainOptions& opts)
 {
-  const auto log_dir = resolve_log_dir(opts);
+  auto policy = default_log_async_policy;
+  if (opts.log_async_policy.has_value()) {
+    const auto parsed = parse_log_async_policy(*opts.log_async_policy);
+    if (!parsed) {
+      return std::unexpected(
+          std::format("--log-async-policy: unknown policy '{}' ({})",
+                      *opts.log_async_policy,
+                      log_async_policy_choices()));
+    }
+    policy = *parsed;
+  }
+  // `--no-async-logger` and `--trace-log` force the synchronous logger,
+  // as before the policy option existed.
+  if (!opts.async_logger.value_or(true) || opts.trace_log.has_value()) {
+    policy = LogAsyncPolicy::sync;
+  }
+  return policy;
+}
 
-  // Pick `gtopt_N.log` with the same `N` that `setup_trace_log` will
-  // use for `trace_N.log` — so the user can pair the two by suffix.
-  const std::string log_path = numbered_log_path(log_dir, "gtopt");
+void apply_log_async_policy(LogAsyncPolicy policy)
+{
+  set_log_async_policy(policy);
+  if (policy == LogAsyncPolicy::sync) {
+    switch_to_sync_default_logger();
+  } else {
+    ensure_default_logger_async();
+  }
+}
 
+namespace
+{
+
+/// The log file could not be opened: keep logging, on stderr when stdout
+/// is reserved for the caller (`suppress_stdout`), with one warning.
+/// Never throws.
+void log_file_fallback(bool suppress_stdout, std::string_view reason) noexcept
+{
   try {
+    if (suppress_stdout) {
+      const auto current = spdlog::default_logger();
+      const auto level = current ? current->level() : spdlog::level::info;
+      auto stderr_sink =
+          std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
+      stderr_sink->set_formatter(make_log_formatter("gtopt: [%l] %v"));
+      install_default_logger(make_gtopt_logger(
+          {std::move(stderr_sink)}, log_async_policy(), level));
+    }
+    SPDLOG_WARN("could not open the log file ({}): logging to {} instead",
+                reason,
+                suppress_stdout ? "stderr" : "the console");
+  } catch (...) {
+    note_log_error("could not open the log file, nor fall back to stderr");
+  }
+}
+
+/// `setup_file_logging` proper: an error string when the file could not
+/// be set up (the caller falls back), every exception included.
+[[nodiscard]] std::optional<std::string> setup_file_logging_unchecked(
+    const MainOptions& opts, bool suppress_stdout)
+{
+  std::string log_path;
+  try {
+    const auto log_dir = resolve_log_dir(opts);
+
+    // Pick `gtopt_N.log` with the same `N` that `setup_trace_log` will
+    // use for `trace_N.log` — so the user can pair the two by suffix.
+    log_path = numbered_log_path(log_dir, "gtopt");
+
     sandbox_require_write(log_path, "log file");
     auto file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
         log_path, /*truncate=*/true);
@@ -669,10 +745,7 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
     // `switch_to_sync_default_logger`: the outgoing logger and its sinks
     // stay alive via the queued async messages' `shared_ptr` until the
     // backend drains them, while the new logger owns a freshly-built
-    // sink vector that no other thread touches yet.  Forces async, as
-    // the previous `ensure_default_logger_async()` call did (this is a
-    // public API that may run standalone, e.g. from the webservice).
-    ensure_async_thread_pool();
+    // sink vector that no other thread touches yet.
     const auto current = spdlog::default_logger();
     const auto level = current ? current->level() : spdlog::level::info;
 
@@ -697,25 +770,44 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
     // Drain the outgoing logger so its queued tail lands before it is
     // replaced (its sinks live on, via the queued messages, until done).
     if (current) {
-      try {
-        current->flush();
-      } catch (...) {
-      }
+      std::ignore = flush_logger_and_wait(*current, log_exit_flush_timeout);
     }
 
-    const auto async = std::make_shared<spdlog::async_logger>(
-        std::string {kAsyncLoggerName},
-        sinks.begin(),
-        sinks.end(),
-        spdlog::thread_pool(),
-        spdlog::async_overflow_policy::overrun_oldest);
-    async->set_level(level);
-    spdlog::set_default_logger(async);
-    log_flush_retarget(async);
-  } catch (const spdlog::spdlog_ex& ex) {
-    spdlog::warn("could not open log file '{}': {}", log_path, ex.what());
+    // The process-wide `--log-async-policy` (`sync` included: the CLI
+    // selects it before calling here).
+    install_default_logger(make_gtopt_logger(sinks, log_async_policy(), level));
+    return std::nullopt;
   } catch (const SandboxViolation& ex) {
-    spdlog::error("{}", ex.what());
+    SPDLOG_ERROR("{}", ex.what());
+    return std::format("'{}': {}", log_path, ex.what());
+  } catch (const std::exception& ex) {
+    return std::format("'{}': {}", log_path, ex.what());
+  } catch (...) {
+    return std::format("'{}': unknown error", log_path);
+  }
+}
+
+}  // namespace
+
+void setup_trace_log_file(const MainOptions& opts)
+{
+  try {
+    setup_trace_log(opts);
+  } catch (...) {
+    note_log_error("could not set up the trace log");
+  }
+}
+
+void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
+{
+  std::optional<std::string> error;
+  try {
+    error = setup_file_logging_unchecked(opts, suppress_stdout);
+  } catch (...) {
+    error = "unknown error";
+  }
+  if (error) {
+    log_file_fallback(suppress_stdout, *error);
   }
 }
 
@@ -781,6 +873,56 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
   return out_dir / "logs";
 }
 
+/// `<output_directory>/README.md`: self-documenting output-directory guide
+/// (same `<tool>_state.json` convention as the Python converters).
+constexpr std::string_view gtopt_readme_text = R"MD(# gtopt output directory
+
+This directory contains the output of a `gtopt` run.
+
+| File / dir | Purpose |
+|---|---|
+| `planning.json` | Post-solve planning sidecar (Planning as gtopt left it after solving — useful for downstream tooling). |
+| `gtopt_state.json` | **Pre-solve state snapshot** — fully-merged Planning (all `-s` inputs unified + every CLI override applied) written immediately BEFORE solve.  See *Reproducing this run* below. |
+| `solver_status.json` | One-line solver outcome (status, method, elapsed time, scenes done). |
+| `<Class>/` | Per-LP-class output Parquet streams (`Generator/generation_sol.parquet`, `Bus/balance_dual.parquet`, `Line/flowp_sol.parquet`, …).  Which fields appear depends on `--write-out`. |
+| `logs/` | Per-(scene, phase) solver logs (`cplex_sc0_ph0.log`, `gtopt_1.log`). |
+| `block_time.csv` | Only with point-sampled stages (`Stage.sampling = "point"`): node time of each block — values are samples at `time`, `duration` is a quadrature weight. |
+| `README.md` | This file. |
+
+## Reproducing this run
+
+`gtopt` writes a **pre-solve state snapshot** to `gtopt_state.json` at the
+START of every run, capturing the fully-merged Planning (all `-s` input
+files unified + every CLI override applied — `--set`, `--no-mip`,
+`--solver`, `--no-scale`, `--method`, etc.).
+
+### Re-run with the same options
+
+```bash
+gtopt -s gtopt_state.json
+```
+
+The snapshot is self-contained; PAMPL `user_constraint_file` references
+are stripped before write (constraints are inlined into
+`user_constraint_array`), so a reload doesn't re-parse them on top of
+already-merged constraints.
+
+### Reproducibility contract
+
+Re-running with no other CLI flags produces a **stable** LP across
+iterations: snapshot N=2 vs snapshot N=3 written from a snapshot reload
+are byte-identical, including the per-block LP coefficients.  Use the
+snapshot for bug reports, audit trails, and regression-test fixtures.
+
+### Inspect the snapshot
+
+```bash
+jq '.options' gtopt_state.json
+jq '.simulation' gtopt_state.json
+jq '.system | keys' gtopt_state.json
+```
+)MD";
+
 [[nodiscard]] std::expected<int, std::string> gtopt_main(
     const MainOptions& raw_opts)
 {
@@ -808,6 +950,9 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
   // FILE comes from --decrypt-key-file, else $GTOPT_DECRYPT_KEY_FILE
   // (the JSON option is offered while the planning files are parsed).
   ConfidentialMode::instance().reset();
+  // `lp_compression` / `output_fsync` are process-wide: put the caller's
+  // values back when this run returns.
+  const FileIoSettingsRestore fio_settings_restore;
   if (opts.decrypt_key_file) {
     ConfidentialMode::instance().offer_key_file(
         *opts.decrypt_key_file, ConfidentialMode::KeySource::cli);
@@ -821,11 +966,17 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
   ConfidentialMode::instance().offer_signer_policy(
       opts.bidder_keys_dir, std::nullopt, ConfidentialMode::KeySource::cli);
 
-  // Upgrade the default logger to async once, before any sink-attaching
-  // helper runs.  All subsequent spdlog::info / warn / trace calls
-  // (including the stdout colour sink) dispatch via the background
-  // thread pool, so SDDP workers don't block on the sink mutex.
-  ensure_default_logger_async();
+  // Default logger: async under `--log-async-policy` (default
+  // nonblocking), or synchronous under `sync`, `--no-async-logger` and
+  // `--trace-log` (every trace line must reach disk).  Applied once,
+  // before any sink-attaching helper runs.
+  {
+    const auto policy = resolve_log_async_policy(opts);
+    if (!policy) {
+      return std::unexpected(policy.error());
+    }
+    apply_log_async_policy(*policy);
+  }
 
   // Enable jemalloc's background purge thread once per process (no-op under
   // glibc / when jemalloc isn't linked).  The function-local static runs the
@@ -837,30 +988,14 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
   // Every GTOPT_* variable can change behaviour: make them visible.
   log_gtopt_environment();
   if (const auto& defaults = try_builtin_defaults(); defaults) {
-    spdlog::info("defaults file: {} (schema {}, sha256 {}{})",
-                 defaults->path().string(),
-                 defaults->schema_version(),
-                 defaults->sha256().substr(0, 16),
-                 defaults->hash_verified() ? "" : ", hash NOT verified");
+    SPDLOG_INFO("defaults file: {} (schema {}, sha256 {}{})",
+                defaults->path().string(),
+                defaults->schema_version(),
+                defaults->sha256().substr(0, 16),
+                defaults->hash_verified() ? "" : ", hash NOT verified");
   }
 
-  // Two cases force the default logger back to synchronous:
-  //   1. The user explicitly disabled async via `--no-async-logger` /
-  //      `--async-logger=false`.
-  //   2. Trace mode is enabled (`--trace-log` / `-T`).  The async
-  //      wrapper's bounded queue + `overrun_oldest` policy silently
-  //      drops trace bursts, which defeats the purpose of trace mode
-  //      (we want EVERY trace line on disk for post-mortem analysis).
-  //      Sync mode takes a sink mutex per log call — slower under
-  //      load but deterministic.
-  // Idempotent: no-op when the default logger is already sync.
-  const bool async_disabled = !opts.async_logger.value_or(true);
-  const bool trace_enabled = opts.trace_log.has_value();
-  if (async_disabled || trace_enabled) {
-    switch_to_sync_default_logger();
-  }
-
-  setup_trace_log(opts);
+  setup_trace_log_file(opts);
 
   // Keep gtopt_N.log on disk during long runs: periodic
   // flush + flush_on(warn) + phase-boundary flushes, all off with
@@ -889,6 +1024,9 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
     const std::string_view enforce_dialect = opts.naming_dialect.has_value()
         ? std::string_view {*opts.naming_dialect}
         : std::string_view {};
+    if (auto err = unknown_naming_dialect_error(enforce_dialect)) {
+      return std::unexpected(std::move(*err));
+    }
     // Planning-file fallback lookup dir: CLI --input-directory, else the
     // config-file `input-directory` default.
     auto file_search_dir = opts.input_directory;
@@ -904,8 +1042,21 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
     {
       return std::unexpected(std::move(*err));
     }
-    auto parse_result = parse_planning_files(
-        opts.planning_files, file_search_dir, enforce_dialect);
+    auto merge_rule = PlanningMergeRule::legacy;
+    if (opts.merge_rule) {
+      const auto rule = parse_planning_merge_rule(*opts.merge_rule);
+      if (!rule) {
+        return std::unexpected(
+            std::format("--merge-rule: unknown rule '{}' (legacy, by-uid)",
+                        *opts.merge_rule));
+      }
+      merge_rule = *rule;
+    }
+    auto parse_result = parse_planning_files(opts.planning_files,
+                                             file_search_dir,
+                                             enforce_dialect,
+                                             merge_rule,
+                                             opts.set_options);
     if (!parse_result) {
       return std::unexpected(std::move(parse_result.error()));
     }
@@ -918,7 +1069,7 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       if (const auto& id = my_planning.provenance->manifest_id;
           id && !id->empty())
       {
-        spdlog::info("  input planning was produced by run manifest {}", *id);
+        SPDLOG_INFO("  input planning was produced by run manifest {}", *id);
         RunManifest::instance().set_parent_manifest_id(*id);
       }
       my_planning.provenance.reset();
@@ -931,6 +1082,23 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
     }
     if (*cfg != 0) {
       return *cfg;
+    }
+
+    // Signal handling: the JSON / --set value can only switch the running
+    // dispatcher's policy (the threads already exist); `os` makes it
+    // re-raise every signal with its default action.  The suspended-time
+    // rule of the time-limit budgets applies to every embedder.
+    {
+      const PlanningOptionsLP sig_opts(my_planning.options);
+      ProcessControl::instance().set_time_limits_count_suspended(
+          sig_opts.time_limits_count_suspended());
+      if (SignalManager::active()
+          && sig_opts.signal_handling() != SignalManager::mode())
+      {
+        SignalManager::set_mode(sig_opts.signal_handling());
+        SPDLOG_INFO("signal handling: {}",
+                    enum_name(sig_opts.signal_handling()));
+      }
     }
 
     // Confidential market mode (a sealed input was opened): refuse every
@@ -973,7 +1141,7 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       }
       set_security_checks_option(option_mode);
       const auto resolved_checks = effective_security_checks();
-      spdlog::info("{}", resolved_checks.describe());
+      SPDLOG_INFO("{}", resolved_checks.describe());
       log_security_checks_marker(resolved_checks);
     }
 
@@ -1001,8 +1169,8 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
     // PAMPL, config file) and every input read from here on.
     if (my_planning.options.integrity_options.effective_manifest()) {
       RunManifest::instance().enable();
-      spdlog::info("  run manifest enabled (id {})",
-                   RunManifest::instance().manifest_id());
+      SPDLOG_INFO("  run manifest enabled (id {})",
+                  RunManifest::instance().manifest_id());
     }
 
     // ── Resolve relative input_directory against JSON file location ──
@@ -1062,10 +1230,10 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       ValidationResult bres;
       const auto inversions = check_bound_consistency(bres, my_planning);
       for (const auto& warn : bres.warnings) {
-        spdlog::warn("Validation: {}", warn);
+        SPDLOG_WARN("Validation: {}", warn);
       }
       for (const auto& err : bres.errors) {
-        spdlog::error("Validation: {}", err);
+        SPDLOG_ERROR("Validation: {}", err);
       }
       if (!bres.ok()) {
         return std::unexpected(
@@ -1074,6 +1242,32 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
                         "bound inversion(s) (sanity_options.bound_check = "
                         "strict)",
                         inversions));
+      }
+    }
+
+    // ── Scene exchangeability from the input (SDDP cut sharing) ──
+    //
+    // `cut_sharing_mode = one_phi | exchangeable` shares cuts between
+    // scenes that face the same future.  Decided here from the input data
+    // (scenario-indexed fields not overwritten by apertures, boundary
+    // cuts), O(data), before any LP is built; the groups land in
+    // `Scene.exchange_group` for the SDDP method.  Also warns about
+    // deshielo (dependent-hydrology) phases.
+    {
+      ValidationResult eres;
+      static_cast<void>(check_scene_exchangeability_input(eres, my_planning));
+      for (const auto& warn : eres.warnings) {
+        SPDLOG_WARN("Validation: {}", warn);
+      }
+      for (const auto& err : eres.errors) {
+        SPDLOG_ERROR("Validation: {}", err);
+      }
+      if (!eres.ok()) {
+        return std::unexpected(
+            // "Invalid" maps to exit code 2 (input error).
+            std::string {"Invalid planning: scene exchangeability check "
+                         "failed (sddp_options.exchangeability_check = "
+                         "input)"});
       }
     }
 
@@ -1101,6 +1295,10 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
         return std::unexpected(std::move(wr.error()));
       }
     }
+
+    // Output failures recorded before this run's own outputs (a library
+    // caller may run several cases in one process).
+    const auto output_failures_at_start = output_write_failure_count();
 
     // Save pre-solve state snapshot:
     // ``<output_directory>/gtopt_state.json``.
@@ -1159,6 +1357,91 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
           }
         }
       }
+      // fsync policy of every output file (`output_fsync`).
+      fio::set_fsync_policy(my_planning.options.output_fsync.value_or(
+          PlanningOptionsLP::default_output_fsync));
+      // Codec of every LP / MPS model file (`lp_compression`; unset =
+      // zstd, `none` = plain files).
+      fio::set_lp_file_codec(my_planning.options.lp_compression.has_value()
+                                 ? fio::codec_from_name(enum_name(
+                                       *my_planning.options.lp_compression))
+                                 : fio::FileCodec::zstd);
+      // Output pre-flight (`output_preflight`, default on,
+      // O(1)): the directory is created and a probe file written, fsync'ed
+      // and removed BEFORE the LP build, so an unwritable output directory
+      // stops the run here (exit 2), never after hours of solve.  Low free
+      // space is a warning only.
+      if (my_planning.options.output_preflight.value_or(true)) {
+        const auto min_free_mb =
+            my_planning.options.output_min_free_mb.value_or(
+                PlanningOptionsLP::default_output_min_free_mb);
+        const auto min_free_bytes = min_free_mb > 0
+            ? static_cast<std::uint64_t>(min_free_mb) * 1024U * 1024U
+            : std::uint64_t {0};
+        auto pf = fio::preflight_output_dir(out_dir, min_free_bytes);
+        if (!pf) {
+          return std::unexpected(std::format(
+              "output pre-flight failed: {} (the output directory must be "
+              "writable; --set output_preflight=false skips this check)",
+              pf.error().message()));
+        }
+        if (pf->low_space) {
+          SPDLOG_WARN(
+              "output directory {}: only {} MiB free (below "
+              "output_min_free_mb = {}); the write-out may fail",
+              out_dir,
+              pf->space.available_bytes / (std::uint64_t {1024} * 1024U),
+              min_free_mb);
+        }
+      }
+      // No file traces. `keep_partial_outputs` keeps a
+      // result file cut short by an interrupted write-out under its
+      // hidden staging name; never in confidential mode.
+      const bool keep_partial =
+          my_planning.options.keep_partial_outputs.value_or(false);
+      if (keep_partial && confidential_mode_active()) {
+        return std::unexpected(std::string {
+            "invalid options: keep_partial_outputs = true is refused in "
+            "confidential mode (it would leave partial outputs behind)"});
+      }
+      fio::set_keep_partial_outputs(keep_partial);
+      // Anonymous O_TMPFILE staging of the result streams (always on in
+      // confidential mode): nothing named exists before a file is done.
+      set_output_anonymous_staging(
+          my_planning.options.output_anonymous_staging.value_or(false));
+      // A forced exit (third SIGTERM / second Ctrl-C) or an `os`-mode
+      // re-raise removes every tracked temporary first.
+      SignalManager::set_exit_cleanup(&temp_registry::cleanup_all_noexcept);
+      temp_registry::install_exit_hooks();
+      // Start-up sweep: temporaries of DEAD gtopt runs (SIGKILL, power
+      // loss) in the output tree.  The pid-less staging files
+      // `.<name>.tmp` are swept only while this run holds the directory
+      // lock (no other gtopt writes there).  Readdir only: O(entries).
+      {
+        const bool locked = fio::lock_output_dir(out_dir);
+        if (!locked) {
+          SPDLOG_DEBUG(
+              "output directory {}: lock not taken (another gtopt run, or "
+              "a file system without flock); staging files are not swept",
+              out_dir);
+        }
+        if (auto swept = fio::sweep_stale(out_dir,
+                                          fio::SweepOptions {
+                                              .recursive = true,
+                                              .staging_files = locked,
+                                              .cascade_dirs = true,
+                                          });
+            swept && !swept->empty())
+        {
+          SPDLOG_WARN(
+              "output directory {}: removed {} temporar{} of an earlier "
+              "run that did not finish (first: {})",
+              out_dir,
+              swept->size(),
+              swept->size() == 1 ? "y" : "ies",
+              swept->front().string());
+        }
+      }
       const auto snapshot_path =
           (std::filesystem::path(out_dir) / "gtopt_state.json").string();
       // Best-effort: ensure the directory exists (the post-solve
@@ -1196,7 +1479,7 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       }
       auto snap = write_json_output(snapshot_planning, snapshot_path);
       if (snap) {
-        spdlog::info("  pre-solve state snapshot: {}", snapshot_path);
+        SPDLOG_INFO("  pre-solve state snapshot: {}", snapshot_path);
         // The snapshot is the canonical "what was solved": its SHA-256 is
         // the model input hash of the manifest.
         if (auto& manifest = RunManifest::instance(); manifest.enabled()) {
@@ -1208,9 +1491,9 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
               planning_options_to_json(snapshot_planning.options));
         }
       } else {
-        spdlog::warn("  failed to save pre-solve state snapshot {}: {}",
-                     snapshot_path,
-                     snap.error());
+        // Not fatal (the solve goes on), but recorded for the run result
+        //; the file itself is never left truncated.
+        record_output_write_failure("gtopt_state.json", snap.error());
       }
 
       // README.md — self-documenting output-directory guide.  Same
@@ -1221,60 +1504,13 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
       // warning, not a fatal.
       const auto readme_path =
           (std::filesystem::path(out_dir) / "README.md").string();
-      try {
-        auto f = sandbox_ofstream(readme_path, std::ios::trunc);
-        f << R"MD(# gtopt output directory
-
-This directory contains the output of a `gtopt` run.
-
-| File / dir | Purpose |
-|---|---|
-| `planning.json` | Post-solve planning sidecar (Planning as gtopt left it after solving — useful for downstream tooling). |
-| `gtopt_state.json` | **Pre-solve state snapshot** — fully-merged Planning (all `-s` inputs unified + every CLI override applied) written immediately BEFORE solve.  See *Reproducing this run* below. |
-| `solver_status.json` | One-line solver outcome (status, method, elapsed time, scenes done). |
-| `<Class>/` | Per-LP-class output Parquet streams (`Generator/generation_sol.parquet`, `Bus/balance_dual.parquet`, `Line/flowp_sol.parquet`, …).  Which fields appear depends on `--write-out`. |
-| `logs/` | Per-(scene, phase) solver logs (`cplex_sc0_ph0.log`, `gtopt_1.log`). |
-| `block_time.csv` | Only with point-sampled stages (`Stage.sampling = "point"`): node time of each block — values are samples at `time`, `duration` is a quadrature weight. |
-| `README.md` | This file. |
-
-## Reproducing this run
-
-`gtopt` writes a **pre-solve state snapshot** to `gtopt_state.json` at the
-START of every run, capturing the fully-merged Planning (all `-s` input
-files unified + every CLI override applied — `--set`, `--no-mip`,
-`--solver`, `--no-scale`, `--method`, etc.).
-
-### Re-run with the same options
-
-```bash
-gtopt -s gtopt_state.json
-```
-
-The snapshot is self-contained; PAMPL `user_constraint_file` references
-are stripped before write (constraints are inlined into
-`user_constraint_array`), so a reload doesn't re-parse them on top of
-already-merged constraints.
-
-### Reproducibility contract
-
-Re-running with no other CLI flags produces a **stable** LP across
-iterations: snapshot N=2 vs snapshot N=3 written from a snapshot reload
-are byte-identical, including the per-block LP coefficients.  Use the
-snapshot for bug reports, audit trails, and regression-test fixtures.
-
-### Inspect the snapshot
-
-```bash
-jq '.options' gtopt_state.json
-jq '.simulation' gtopt_state.json
-jq '.system | keys' gtopt_state.json
-```
-)MD";
-        if (f) {
-          spdlog::info("  output README: {}", readme_path);
-        }
-      } catch (const std::exception& ex) {
-        spdlog::warn("  failed to write README {}: {}", readme_path, ex.what());
+      // Atomic (never truncated); a failure is recorded, not fatal.
+      if (auto written = write_file_atomic(readme_path, gtopt_readme_text);
+          written)
+      {
+        SPDLOG_INFO("  output README: {}", readme_path);
+      } else {
+        record_output_write_failure("README.md", written.error());
       }
 
       // block_time.csv — node time of every block when some stage is
@@ -1318,15 +1554,29 @@ jq '.system | keys' gtopt_state.json
           }
         }
         if (auto written = table.write(bt_path); written) {
-          spdlog::info("  block times: {}", bt_path);
+          SPDLOG_INFO("  block times: {}", bt_path);
         } else {
-          spdlog::warn("  failed to write block times: {}", written.error());
+          SPDLOG_WARN("  failed to write block times: {}", written.error());
         }
       }
     }
 
     // Build, solve, and write output
-    return build_solve_and_output(std::move(my_planning), opts);
+    auto rc = build_solve_and_output(std::move(my_planning), opts);
+    // The pre-solve sidecars (gtopt_state.json, README.md, block_time.csv)
+    // are outputs too: their failures count towards exit 7, like the
+    // write-out's own (build_solve_and_output counts only from its solve).
+    if (rc && (*rc == exit_code::success || *rc == exit_code::stopped)
+        && output_write_failure_count() > output_failures_at_start)
+    {
+      SPDLOG_ERROR(
+          "{} output write failure(s) since the start of the run: the "
+          "outputs are incomplete (exit code {})",
+          output_write_failure_count() - output_failures_at_start,
+          exit_code::output_failure);
+      return exit_code::output_failure;
+    }
+    return rc;
 
   } catch (const std::exception& ex) {
     return std::unexpected(

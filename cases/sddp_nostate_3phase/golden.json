@@ -1,0 +1,38 @@
+{
+  "// description": [
+    "Golden reference for sddp_nostate_3phase: no storage, no state",
+    "variable.  With sddp_options.stateless_mode = auto (default) the",
+    "training is skipped and each phase is solved once in the simulation",
+    "pass: cheap_gen runs at 25 MW, thermal_gen covers 75 MW, so every",
+    "phase costs 24 h x (25 x 5 + 75 x 50) USD = 93 000 USD and",
+    "LB = UB = 279 000 USD, gap 0, converged.  As in a trained run, each",
+    "phase's obj_value carries its future cost (alpha = the later phases):",
+    "279 000, 186 000 and 93 000 USD."
+  ],
+  "tolerance": {
+    "abs": 1.0,
+    "rel": 1.0e-6
+  },
+  "objective_value": 279000.0,
+  "solver_status": {
+    "converged": true,
+    "lower_bound": 279000.0,
+    "upper_bound": 279000.0,
+    "gap": 0.0
+  },
+  "solution_csv_rows": [
+    {"scene": 0, "phase": 1, "status": 0, "obj_value": 279000.0},
+    {"scene": 0, "phase": 2, "status": 0, "obj_value": 186000.0},
+    {"scene": 0, "phase": 3, "status": 0, "obj_value": 93000.0}
+  ],
+  "element_samples": [
+    {
+      "// Bus balance dual = marginal cost = thermal gcost (USD/MWh):": "",
+      "class": "Bus",
+      "stem": "balance_dual",
+      "filter": {"scene": 0, "phase": 1, "stage": 1, "block": 1},
+      "value_column": "uid:1",
+      "expected": 50.0
+    }
+  ]
+}

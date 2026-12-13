@@ -13,7 +13,6 @@ earlier releases.
 
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 from pathlib import Path
@@ -25,6 +24,7 @@ from gtopt_shared.derived_input import (
     derived_path_for,
     write_derived,
 )
+from gtopt_shared.json_input import load_json
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ def export_provenance(
     exists.  Returns the statement path.
     """
     try:
-        source = json.loads(json_file.read_text(encoding="utf-8"))
+        source = load_json(json_file)
     except (OSError, ValueError) as exc:
         log.warning("export provenance: cannot read %s: %s", json_file, exc)
         return None

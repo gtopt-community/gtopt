@@ -15,7 +15,6 @@ golden-value comparison, see ``gtopt_ots_ieee118.py``'s docstring.
 
 from __future__ import annotations
 
-import csv
 import json
 import os
 import shutil
@@ -202,14 +201,11 @@ def _assert_open_lines_carry_no_flow(workspace: Path) -> None:
     }
     out = workspace / "out_ots"
     closed = {
-        int(row["uid"])
-        for row in _read_csv(out / "LineCommitment" / "status_sol_s0_p0.csv")
-        if float(row["value"]) > 0.5
+        uid
+        for uid, value in _read_uid_values(out, "LineCommitment/status_sol").items()
+        if value > 0.5
     }
-    flow = {
-        int(row["uid"]): float(row["value"])
-        for row in _read_csv(out / "Line" / "flow_sol_s0_p0.csv")
-    }
+    flow = _read_uid_values(out, "Line/flow_sol")
     opened = [uid for uid in lc_line if uid not in closed]
     assert opened, "OTS opened no candidate line; no switching was found"
     for uid in opened:
@@ -219,6 +215,15 @@ def _assert_open_lines_carry_no_flow(workspace: Path) -> None:
         )
 
 
-def _read_csv(path: Path) -> list[dict[str, str]]:
-    with path.open(newline="") as fh:
-        return list(csv.DictReader(fh))
+def _read_uid_values(out: Path, stem: str) -> dict[int, float]:
+    """``{uid: value}`` of single-block stream @p stem in any output layout
+    (``per_scene`` / ``per_phase``, CSV or Parquet; scripts/ is on sys.path
+    via tools/conftest.py)."""
+    from gtopt_shared import output_reader  # pylint: disable=import-outside-toplevel
+
+    df = output_reader.read_stream_pandas(out, stem)
+    assert df is not None, f"{stem} missing under {out}"
+    return {
+        int(u): float(v)
+        for u, v in zip(df["uid"], df["value"].fillna(0.0), strict=True)
+    }

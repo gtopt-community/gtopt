@@ -17,10 +17,15 @@ MainOptions                    (CLI-only, not in JSON)
         |     +-- SolverOptions        (JSON key: "forward_solver_options")
         |     +-- SolverOptions        (JSON key: "backward_solver_options")
         +-- CascadeOptions         (JSON key: "cascade_options")
+        |     +-- CascadeLevel[]       (JSON key: "level_array")
+        |           +-- CascadeLevelMethod   (JSON key: "sddp_options")
+        |           +-- CascadeTransition    (JSON key: "transition")
         +-- SolverOptions          (JSON key: "solver_options")
         +-- LpMatrixOptions        (JSON key: "lp_matrix_options")
         +-- SanityOptions          (JSON key: "sanity_options")
+        |     +-- PamplLimits          (JSON key: "pampl_limits")
         +-- ResourceLimits         (JSON key: "resource_limits")
+        +-- InputOptions           (JSON key: "input_options")
         +-- IntegrityOptions       (JSON key: "integrity_options")
         +-- ReserveMarketOptions   (JSON key: "reserve_market_options")
         +-- GasOptions             (JSON key: "gas_options")
@@ -42,8 +47,11 @@ MainOptions                    (CLI-only, not in JSON)
 | `LpMatrixOptions` | `lp_matrix_options.hpp` |
 | `SanityOptions` | `sanity_options.hpp` |
 | `ResourceLimits` | `resource_limits.hpp` |
+| `InputOptions` | `input_options.hpp` |
 | `IntegrityOptions` | `integrity_options.hpp` |
 | `GasOptions` | `gas_options.hpp` |
+| `ReserveMarketOptions` | `reserve_market_options.hpp` |
+| `PamplLimits` | `pampl_limits.hpp` |
 | `VariableScale` | `variable_scale.hpp` |
 
 > **Backward-compatibility aliases**: `Options` = `PlanningOptions`,
@@ -78,6 +86,7 @@ comments only.
 | `[defaults]` | -- | `schema-version = 1` | -- |
 | `[model]` | `model_options` | `demand-fail-cost = 1000.0` | `model_options.demand_fail_cost` |
 | `[sddp]` | `sddp_options` | `max-iterations = 100` | `sddp_options.max_iterations`, `--sddp-max-iterations` |
+| `[sddp]` | `sddp_options` | `max-iterations-level0 = 500` | `--sddp-max-iterations-level0` (cascade level 0 only, when no other cap is set) |
 | `[cascade]` | `cascade_options` (incl. `level_array[].transition`) | `inherit-cuts-missing-key = drop` | `cascade_options.level_array.N.transition.inherit_cuts_missing_key` |
 | `[sanity]` | `sanity_options` (bound check only) | `bound-check = strict` | `sanity_options.bound_check` |
 
@@ -158,8 +167,28 @@ All fields are `std::optional` -- absent fields inherit built-in defaults
 | `output_format` | string | `"parquet"` | Output format: `"parquet"` or `"csv"` |
 | `output_compression` | string | `"zstd"` | Compression codec for output files |
 | `use_uid_fname` | bool | `true` | Use UIDs instead of names in filenames |
+| `output_compression_level` | int | `3` with zstd | Level of the output codec, for the Parquet result streams and the compressed CSV files.  Unset = 3 for zstd (Arrow's own default is 1; on CEN 2y level 3 was 5 % smaller at the same write time, level 19 12 % smaller at 2.6x the time) and the codec's default for any other codec; `0` = the codec's default (the former writer); other values are clamped to the codec's range.  Ignored by codecs without levels (snappy, lz4). CLI: `--set output_compression_level=9` |
 | `output_round_decimals` | int | `7` | Round the written value columns to N decimals (better zstd ratio); `0` or a negative value writes full precision. CLI: `--set output_round_decimals=N` |
+| `output_drop_rounded_zeros` | bool | `true` | Sparse result streams (`_sol`, `_cost`; not duals, not dense integer streams) drop a row whose stored value is 0 after rounding / narrowing, not only an exact solver 0.  Solver noise below the rounding grid (CEN 2y: 24.7k `_sol` and 18.1k `_cost` rows, e.g. `Demand/fail_sol` at 1e-13 MW) otherwise became explicit 0 rows.  `false` = the former writer. CLI: `--set output_drop_rounded_zeros=false` |
+| `output_precision` | string | unset (= `float32`) | How result values are stored. `float32`: round to `output_round_decimals` decimals, store float32 (24 significant bits, relative error <= 6e-8; today's behaviour). `bits`: float64 with the mantissa rounded (to nearest, ties to even) to `output_mantissa_bits` significant bits; `output_round_decimals` is then only an absolute zero floor (\|x\| < 0.5·10^-d stored as 0). `full`: float64, unrounded. Unset = the former rule of `output_round_decimals` alone (1..7 float32, >= 8 rounded float64, <= 0 full). See [Output file layout and precision](usage.md#output-file-layout-and-precision). CLI: `--set output_precision=bits` |
+| `output_mantissa_bits` | int | `24` | Significant mantissa bits kept with `output_precision = bits`, counting the implicit 1, clamped to [1, 53].  24 = the float32 precision (relative error <= 2^-24 ~ 6e-8) with the float64 range (no underflow / overflow); 20 = 9.5e-7, the smallest still inside the solver's 1e-6 tolerances (CEN 2y, new layout: 5 % smaller than the float32 default). CLI: `--set output_mantissa_bits=20` |
+| `output_write_empty` | bool | `true` | Write a result file for a stream without rows (a Parquet file of a schema and a footer only, ~440 B; CEN 2y with the new defaults: 392 of its 4,578 per_phase files, 6 of 98 per_scene files), as the former writer did; downstream tools expect every stream's file.  `false` (opt-in): such a stream gets no file, and a file an earlier run left for the same leaf is removed; `gtopt_shared.output_reader`, `gtopt_compare_runs`, `gtopt_check_output` and the GUI read a missing stream as all zeros. CLI: `--set output_write_empty=false` |
+| `output_partition` | string | `"per_scene"` | On-disk layout of the result streams: `per_scene` (one file per stream and scene, one row group per phase, explicit `phase` column; the default since 2026-12) or `per_phase` (one file per stream, scene and phase; the former default).  See [Output layout on disk](usage.md#output-layout-on-disk). CLI: `--set output_partition=per_phase` |
+| `output_buffer_cells` | int | `512` | `per_scene` layout: most (scene, phase) cells pending at once during the write-out (dispatched and not yet fully written).  Bounds the tables queued in memory (at most this many cells' worth) and the files open at once (at most `min(scenes, N + 1)` x streams).  Unset or `<= 0` = 512 (the former default was `2 x` physical cores, at least 4; set it explicitly to restore).  CLI: `--set output_buffer_cells=N` |
+| `output_row_group_rows` | int | `65536` | `per_scene` layout: rows of a Parquet row group.  A row group holds whole phases and is closed once it has at least this many rows, so small phases share one compression context and one set of column dictionaries; the `phase` / `stage` statistics of each row group still let a filtered read skip it.  The write-out logs the peak rows / MiB held in open row groups.  `0` = one row group per phase (the former writer).  See [Output file layout and precision](usage.md#output-file-layout-and-precision). CLI: `--set output_row_group_rows=0` |
+| `output_key_encoding` | string | `"delta"` | Parquet encoding of the int32 key columns (`scenario`, `stage`, `block`, `uid`, `phase`) of the result streams, both layouts: `delta` (`DELTA_BINARY_PACKED`, no dictionary) or `dictionary` (dictionary + RLE, the former writer; every row group repeats its dictionary pages).  Readable by pyarrow, polars, DuckDB and Arrow C++. CLI: `--set output_key_encoding=dictionary` |
+| `output_value_encoding` | string | `"auto"` | Parquet encoding of the result-stream `value` column (never a dictionary): `auto` = `plain`, except `byte_stream_split` for a float64 column trimmed to <= 20 mantissa bits (`output_precision = bits`); `plain`; `byte_stream_split` (the former writer, for every type).  CEN 2y: on float32 plain was 10 % smaller (element-major rows repeat whole 4-byte words that zstd matches; the split cuts them into four streams), on full float64 16 % and on 24-bit trimmed values 3 % smaller; the split wins (1 %) only at 20 bits, where the low mantissa bytes are zero runs. CLI: `--set output_value_encoding=byte_stream_split` |
+| `output_probe_overlap` | bool | `true` | `per_scene` layout: the first cells of the write-out (up to `min(output_buffer_cells, physical cores)`) are dispatched together with the probe cells, which learn the streams per scene for the open-file budget, so the pool works while the probes run.  None of them is retired before the layout is decided; a `per_phase` fallback writes them again.  `false` = the probes alone, before any other cell (the former behaviour).  CLI: `--set output_probe_overlap=false` |
+| `output_flush_parallel` | bool | `false` | `per_scene` layout: the files that are ready to take their next phase are written in parallel, one write-out pool task per file (ahead of the queued cells), instead of one after the other by the thread that finished the cell and, at the end, by `finish`.  Files are byte-for-byte the same.  Off by default: on CEN 2y the encoding is 1-3 thread-seconds in all and the parallel drain gained nothing measurable.  CLI: `--set output_flush_parallel=true` |
+| `output_fsync` | string | `"critical"` | fsync policy of the output files.  Every output is written to a temporary in its directory and renamed only when complete, so a write error never leaves a truncated file; this knob only sets durability against a crash or power cut after a successful write.  `critical`: `solution.csv`, `gtopt_state.json`, the run manifest / output certificate and the final cut save get fsync(file) + fsync(directory, best effort); the bulk result streams do not.  `all`: every result stream too (slower write-out).  `none`: no fsync.  See [Write failures](usage.md#write-failures-and-the-output-directory).  CLI: `--set output_fsync=all` |
+| `output_preflight` | bool | `true` | Before the LP build, create the output directory and write, fsync and remove a probe file there.  An unwritable output directory stops the run with exit code 2 before any solve.  O(1).  CLI: `--set output_preflight=false` |
+| `output_min_free_mb` | int | `1024` | The pre-flight logs a WARNING when the output file system has less free space (MiB).  Never fatal; `0` = no check.  CLI: `--set output_min_free_mb=10000` |
+| `keep_partial_outputs` | bool | `false` | A result file cut short by an interrupted write-out (fast stop) is removed like every other temporary.  `true` keeps it under its hidden staging name `.<name>.tmp` (the behaviour before 2026-12); it is listed in the log and the run manifest either way.  Refused in confidential mode.  CLI: `--set keep_partial_outputs=true` |
+| `output_anonymous_staging` | bool | `false` | Stage the result files as anonymous `O_TMPFILE` inodes that get a name only at the commit: nothing is visible before a file is complete, and a SIGKILL or power loss leaves no trace.  Always on in confidential mode.  Where the file system lacks `O_TMPFILE` (NFS), named staging is used, with one WARNING.  CLI: `--set output_anonymous_staging=true` |
+| `signal_handling` | string | `"graceful"` | Signal handling of the standalone binary: `graceful` (SIGTERM / SIGINT / SIGHUP save cuts, outputs and status, then stop; SIGUSR1 checkpoint; SIGUSR2 status line; Ctrl-Z suspends) or `os` (operating-system defaults).  See [Signals and graceful stop](usage.md#signals-and-graceful-stop). CLI: `--signal-handling os` (also `$GTOPT_SIGNAL_HANDLING`) |
+| `time_limits_count_suspended` | bool | `false` | Whether the time-limit budgets gtopt measures itself (MIP-start stages, algorithm fallbacks) count time spent suspended (Ctrl-Z / SIGSTOP).  CLI: `--set time_limits_count_suspended=true` |
 | `output_usage_metrics` | bool | `false` | Write the per-block usage-accounting streams (`Generator/usage_on`, `Generator/usage_ramp`, `Commitment/usage_pmin`, `Commitment/usage_at_pmin`) read by `gtopt_usage`; output only, the LP is unchanged. See [usage.md](usage.md#usage-accounting-output-output_usage_metrics). CLI: `--set output_usage_metrics=true` |
+| `output_dense_integer` | bool | `true` | Write the `_sol` streams of integer / binary LP columns (`Commitment/status`, `startup`, `shutdown`, `LineCommitment/status`, battery mode binaries, any column declared integer) dense, with explicit `0` rows; continuous streams keep omitting exact zeros. `false` restores the former all-sparse output. See [usage.md](usage.md#output-in-parquet-format). CLI: `--set output_dense_integer=false` |
 | `write_out` | string | `sol,dual,rc:Generator,Line` | Which result kinds to write: comma list of `solution` (`sol`), `dual`, `reduced_cost` (`rc`, `rcost`, `cost`), `extras` (`extra`: Generator `capacity_dual`, heat-rate slacks, VOM / fuel cost split; Line segment flows, `loss_sol`, overload slacks), `all` (the four) or `none`, each optionally restricted to element classes, e.g. `"sol,dual,rc:Generator,Line"`.  Unset: every primal solution and dual, reduced costs of Generator and Line only, no extras. CLI: `--write-out` |
 
 ### Model parameters (moved to `model_options`)
@@ -202,10 +231,10 @@ present values stay at the social rate (see
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `log_directory` | string | `"logs"` | Directory for log and trace files |
+| `log_directory` | string | `<output_directory>/logs` | Directory for log and trace files (unset: the `logs` subdirectory of `output_directory`) |
 | `lp_debug` | bool | `false` | Save LP debug files before solving |
 | `lp_error` | bool | `false` | Write an error LP file to `log_directory` when a cell is infeasible, and keep the row / column name metadata needed for it; independent of `lp_debug` |
-| `lp_compression` | string | -- | Compression codec of the LP debug files (`zstd`, `lz4`, `gzip`, `snappy`, ..., `uncompressed` / `none`) |
+| `lp_compression` | string | `zstd` | Codec of EVERY LP / MPS model file gtopt writes (`--lp-file`, `lp_debug`, error / elastic / kappa / aperture-failure dumps): `zstd` (`.lp.zst`), `gzip` (`.lp.gz`), `none` / `uncompressed` (plain `.lp`); other names fall back to `zstd`.  Written atomically through the file layer; no raw temporary is ever left |
 | `lp_only` | bool | `false` | Build LP matrices without solving (CLI: `--lp-only` / `-c`) |
 | `lp_scales` | string | `none` | Write the [LP scales](lp-scales.md) next to each LP file written by `--lp-file`: `summary` (JSON) or `full` (JSON plus Parquet tables); `true`/`false` mean `full`/`none` (CLI: `--lp-scales`) |
 | `lp_fingerprint` | bool | `false` | Write [LP fingerprint](lp-fingerprint.md) JSON for formulation audit |
@@ -232,8 +261,9 @@ present values stay at the social rate (see
 | `lp_matrix_options` | `LpMatrixOptions` | LP assembly / equilibration / stats configuration |
 | `sanity_options` | `SanityOptions` | Thresholds of the data-quality warnings emitted at load time |
 | `resource_limits` | `ResourceLimits` | Opt-in size limits for services running untrusted cases (all unset = unlimited); see [ResourceLimits Fields](#resourcelimits-fields) |
+| `input_options` | `InputOptions` | How input tables are read: empty cells, CSV dialect of spreadsheet exports, holes in long tables, a missing FutureCost `cuts_file`; strict by default (see [InputOptions Fields](#inputoptions-fields)) |
 | `integrity_options` | `IntegrityOptions` | Opt-in run manifest, LP fingerprint level, deterministic mode (see [Security](security.md) and [Cut auditing](cut-auditing.md)) |
-| `reserve_market_options` | `ReserveMarketOptions` | Clearing rule (`hard_priority` / `cap_penalty`), priority right-hand side, stage-1 costs, operator δ, stage-2 settlement of `ReserveMarket` elements (see [Reserve Market](reserve-market.md#4-engine-options-optionsreserve_market_options)) |
+| `reserve_market_options` | `ReserveMarketOptions` | Clearing rule (`hard_priority` / `cap_penalty`), priority right-hand side, stage-1 costs, operator δ, stage-2 settlement of `ReserveMarket` elements (see [ReserveMarketOptions Fields](#reservemarketoptions-fields) and [Reserve Market](reserve-market.md#4-engine-options-optionsreserve_market_options)) |
 | `gas_options` | `GasOptions` | Gas-network physical constants and the Weymouth SLP loop (see [Input Data — Gas Network](input-data.md#327-gas-network)) |
 | `variable_scales` | `VariableScale[]` | Per-class/variable LP scale overrides |
 
@@ -253,12 +283,16 @@ solver configurations.
 | `use_single_bus` | bool | `false` | Collapse network to single bus (copper-plate) |
 | `use_kirchhoff` | bool | `true` | Apply DC Kirchhoff voltage-law constraints |
 | `use_line_losses` | bool | `true` | **Deprecated** — use `line_losses_mode` instead. Model resistive line losses (on/off).  An explicit `false` always means no losses: it wins over a `line_losses_mode` of the same scope (a warning names the ignored mode); a per-line `line_losses_mode` or `use_line_losses = true` still enables that line |
+| `line_losses_override` | bool | `false` | Precedence of the global loss switch.  `false`: per-line `use_line_losses` / `line_losses_mode` win over the global ones (a case may switch the global off and enable losses on selected lines; when the global is off and lines still enable losses, one warning counts them).  `true`: the global `use_line_losses` / `line_losses_mode`, when either is set, applies to every line and the per-line values are ignored: `use_line_losses = false` (or mode `none`) runs the case without losses, a global mode is forced on every line (one INFO line counts the overridden lines).  CLI `--no-line-losses` = `use_line_losses = false` + `line_losses_override = true` |
 | `line_losses_mode` | string | `"adaptive"` | Line loss formulation: `"none"`, `"linear"`, `"piecewise"`, `"bidirectional"`, `"adaptive"` (piecewise for fixed lines, bidirectional for expandable ones), `"dynamic"` (falls back to piecewise), `"piecewise_direct"`, `"tangent_signed_flow"`. Per-line `Line.line_losses_mode` overrides. See [formulation §5.5](formulation/mathematical-formulation.md) |
 | `kirchhoff_threshold` | float | `0.0` | Min bus voltage [kV] for Kirchhoff activation |
 | `kirchhoff_mode` | string | `"node_angle"` | KVL formulation: `"node_angle"` (B–θ) or `"cycle_basis"` (loop flow) |
-| `dc_line_reactance_threshold` | float | `1e-6` | Per-unit floor `\|X/V²\|` below which a line's KVL flow term is dropped (see `tiny_reactance_mode`); `0` disables |
-| `tiny_reactance_mode` | string | `"tie"` | Lines with `reactance` 0 or below `dc_line_reactance_threshold`: `"tie"` = zero-impedance tie, KVL forces the two bus angles equal (`θ_a − θ_b = φ`), flow free within `tmax`; `"dc"` = legacy free-flow DC link. Lines without `reactance` are always DC links |
-| `tiny_reactance_rel_threshold` | float | `0.01` | Relative tie floor: tie when `\|X/V²\|` < max(`dc_line_reactance_threshold`, this × median `\|X/V²\|`); `0` = absolute floor only |
+| `dc_line_reactance_threshold` | float | `1e-6` | Per-unit floor `\|X/V²\|` below which a line's KVL flow term is dropped (see `tiny_reactance_mode`); `0` disables. Under LinDistFlow the same floor applies to `\|R/V²\|` and `\|X/V²\|` (V = line voltage, else the receiving bus voltage): both below → zero-impedance tie |
+| `tiny_reactance_mode` | string | `"tie"` | Lines with `reactance` 0 or below `dc_line_reactance_threshold`: `"tie"` = zero-impedance tie, KVL forces the two bus angles equal (`θ_a − θ_b = φ`), flow free within `tmax`; `"dc"` = legacy free-flow DC link. Lines without `reactance` are always DC links. An exact `reactance: 0` is a declared tie (bus coupler, auxiliary-bus link) and is logged at info; a nonzero value below the floor is warned about as ambiguous data. LinDistFlow lines: `"tie"` collapses a line whose `\|R/V²\|` and `\|X/V²\|` are both below `dc_line_reactance_threshold` to `w_a/t² = w_b` (no drop terms, lossless unless `tie_line_losses`, merged by the AC check); `"dc"` keeps the full drop row |
+| `line_impedance_units` | string | unset | Declared unit convention of `Line.resistance`/`reactance`: `"ohm_kv"` = Ω on `Line.voltage` [kV] (every AC line must have `voltage` > 0); `"pu"` = per unit on the system base (`ac_check_base_mva`; no line may set `voltage`): the DC LP then stamps `x_τ = X/S_base`, the loss `R·f²/S_base` and `angle_max_deg` / `phase_shift_deg` in rad on that base; otherwise a line without voltage uses V = 1 (a 1 MVA base). Unset = per-line rule (voltage set → Ω/kV, else p.u.) plus the mixed-units diagnostic (V ≤ 2 kV next to V ≥ 10 kV). Merged files declaring different values are an error. The network fingerprint and the coherence validators work in physical units (Ω, S, kV, MVA) either way |
+| `tiny_reactance_rel_threshold` | float | `0.01` | Relative tie floor: tie when `\|X/V²\|` < max(`dc_line_reactance_threshold`, this × median `\|X/V²\|` of its voltage level, see `tiny_reactance_rel_scope`); `0` = absolute floor only |
+| `tiny_reactance_rel_scope` | string | `"voltage_level"` | Median population of `tiny_reactance_rel_threshold`: `"voltage_level"` compares a line with the median `\|X/V²\|` of the lines of its own voltage (an LV cable or a distribution transformer sits decades above an MV section, so a pooled median ties real MV sections); `"global"` (legacy) takes one median over every line. |
+| `tie_cycle_mode` | string | `"split"` | Cycles of zero-impedance ties (two parallel ties, a loop of ties; Kirchhoff and LinDistFlow ties alike): `"split"` adds one row per tie cycle and block, `Σ ε·f/w = 0` with `w` the tie rating, so the tie flows are unique — parallel ties share in proportion to their ratings, no free circulation; `"keep"` (legacy) leaves the degenerate LP and warns once with the list of cycles. Angles, balances and LMPs are the same in both modes. |
 | `tie_line_losses` | bool | `false` | `false`: zero-impedance ties are lossless; `true`: legacy, ties keep their loss model |
 | `loss_segment_bound` | bool | `true` | Ordered-fill upper bound on PWL loss segment columns (valid tightening cut); `false` = width-only bounds |
 | `loss_segments` | int | `4` | Piecewise-linear segments (tangents under `tangent_signed_flow`) for the quadratic loss `R·f²/V²`. `1` is the previous default: one secant `R·fmax·\|f\|/V²`, which books 2-3× the AC loss at usual loadings ([line-loss accuracy](methods/line-loss-accuracy.md)). Per-line `Line.loss_segments` overrides. Unit depends on the mode: under `tangent_signed_flow` K counts pieces in total over the signed range, K = 8 (4 per direction); under `piecewise` / `bidirectional` / `adaptive` it counts segments **per direction**. |
@@ -266,26 +300,33 @@ solver configurations.
 | `loss_flow_abs_cost` | float | `0.001` | $/MWh (real units, before `scale_objective`) on the `tangent_signed_flow` abs-flow proxy columns `v` (Σv ≥ \|f\|). Degeneracy pin forcing Σv = \|f\| at the optimum, which keeps the secant chord on the losses anchored. Shifts LMP differences by at most ≈ its value per lossy line (flow direction). Applied only when `loss_cost_eps > 0`. Per-line `Line.loss_flow_abs_cost` overrides; `0` disables; `1e-6` reproduces the pre-option internal pin |
 | `loss_overflow_cost` | float | `demand_fail_cost` | $/MWh on the loss carried by the overflow tier past a decoupled `Line.loss_envelope` (flow between the envelope and `tmax`); stops the tier from being a free energy sink under negative bus prices. Genuine overloads pay it on their loss above `R·env²/V²`. Per-line `Line.loss_overflow_cost` overrides; `0` disables. Unset default: the case's `demand_fail_cost` (global `model_options` value; per-demand `fcost` is not consulted), itself 1000 when unset; 1000 with a warning when it is an explicit 0. Inert without headroom past the envelope |
 | `prev_stage_link` | string | `stage` | What a user-constraint `<attr>_prev` term reads at the first block of a stage whose previous stage is in the same phase: `stage` = that stage's last block; `none` = the constant 0 (legacy); `period` = as `stage`, except on a periodic stage (`Stage.periodic`, ≥ 2 blocks) the first block reads the LAST block of the same stage (the typical period wraps). The horizon start always reads `initial_<attr>` (e.g. `Generator.initial_generation`); a later-phase start reads 0 (see user-constraints.md). Also `--set model_options.prev_stage_link=none` |
+| `loss_allocation_mode` | string | follows the losses mode | Default loss allocation of every line: `receiver`, `sender` or `split` (50/50).  Unset: `split` for `tangent_signed_flow` (the only sign-symmetric allocation of a single signed flow column) and `receiver` for the other modes.  An explicit `receiver` / `sender` with `tangent_signed_flow` is overridden to `split` with one warning.  Per-line `Line.loss_allocation_mode` overrides |
 | `line_thermal_limit_mode` | string | `flow` | How the line thermal limit treats losses: `flow` (flow variable only, no extra row), `sending` (sending-end power `f + a·ℓ ≤ tmax`, `a` = sending-bus loss share), `full` (`f + ℓ ≤ tmax` per direction; PyPSA convention). Per-line `Line.line_thermal_limit_mode` overrides. Also `--set model_options.line_thermal_limit_mode=full` |
+| `unlimited_line_losses` | string | `none` | Loss model of an unlimited line (no `tmax` / capacity, or a cap >= the 9999 MW placeholder; no `loss_envelope`; not expandable): `none` (lossless, one free signed flow column, whatever the loss mode; one info line per run lists them), `tangent_signed_flow` (losses with `tangent_signed_flow` over the physical range of the system, the mode proven without a cap), `keep` (the line's own loss mode over the physical range; historical) |
 | `line_losses_pwl` | string | `tangent` | PWL shape of the `tangent_signed_flow` loss rows: `tangent` (outer approximation, underestimates by at most `c·(F/K)²`) \| `secant` (inner approximation, overestimates by at most `c·F²/(4m²)`; exact at 0, at the nodes and at the rating) \| `centered` (the secant rows shifted down by `c·w²/8`, `w = F/m`; error ±`c·F²/(8m²)` equi-oscillating, exact at 0 via `ℓ ≥ 0`, under by `c·w²/8` at the rating; same rows as `secant`; targets `c·f²`, which on IEEE 118 / 300 is 0.91–0.95× the AC loss); ⌈K/2⌉ secants per direction on the \|f\| proxy. All are stamped as `ℓ ≥` rows; since `ℓ` is minimized it equals the chosen PWL. Deprecated alias: `line_losses_lower_bound` (warning; both keys on one object is an error). `loss_segments` = K counts pieces over the whole signed range (K = 8 (4 per direction)). Per-line `Line.line_losses_pwl` overrides |
 | `line_losses_tangent_points` | string | `midpoint` | Tangent points of `tangent_signed_flow` (only with `line_losses_pwl = tangent`), m = ⌈K/2⌉ per direction: `midpoint` (`F·(2k−K−1)/K`, error `c·(F/K)²`), `rating` (`±j·F/m`: exact at 0 and at F), `minimax` (`±j·F/(m+½)`: error `c·F²/(2m+1)²`). Per-line `Line.line_losses_tangent_points` overrides |
-| `line_direction_mode` | string | `off` | Radial-line flow-direction certificate. `off` (default) builds today's LP; `report` logs the classification of radial lines (bridges of the transport graph) as one-way `ab`/`ba`, dead-end or both; `structural` applies it: certified one-way lines lose their reverse columns and dead-end lines are not built. Lines in user constraints / line commitments stay untouched. Per-line `Line.flow_direction` overrides. Preview with `gtopt_check_topology --directions`. Also `--set model_options.line_direction_mode=structural` |
-| `seepage_mode` | string | `max_of_lines` | Piecewise `ReservoirSeepage` formulation. `max_of_lines` (default): one row `q ≥ c_k + s_k·efin` per segment, the curve evaluated at the end-of-stage volume as the upper envelope of its lines; no per-stage volume floor, no state-dependent coefficients. `segment_at_start`: PLP form, the segment selected at the start-of-stage volume and frozen for the stage (one equality row; a negative constant is a per-stage floor). See [§ Filtration](formulation/mathematical-formulation.md#filtration-water-seepage). Also `--set model_options.seepage_mode=segment_at_start` |
+| `line_direction_mode` | string | `off` | Radial-line flow-direction certificate. `off` (default) builds today's LP; `report` logs the classification of radial lines (bridges of the transport graph) as one-way `ab`/`ba`, dead-end or both; `structural` applies it: certified one-way lines lose their reverse columns and dead-end lines are not built; under `lindistflow` the reactive flow of radial lines is certified the same way on the buses' reactive-sign classes (Q one-way: `qflow` in [0, Qmax] or [−Qmax, 0], one reactive-loss piece; off under `ldf_ac_check = slp` / `ac_check = derate`). Lines in user constraints / line commitments stay untouched. Per-line `Line.flow_direction` overrides. Preview with `gtopt_check_topology --directions`. Also `--set model_options.line_direction_mode=structural` |
+| `production_factor_mode` | string | `iterative` | How a `ReservoirProductionFactor` curve `pf(V)` enters the turbine conversion row. `iterative` (default): `update_lp` sets the coefficient `pf(V0)`, `V0 = (vini + vfin)/2` of the last solve; constant inside one LP (no head value). `fixed`: the turbine's `production_factor`, the curve is ignored. `taylor`: first-order plane `gen ≤ pf(V0)·q + pf'(V0)·q0·(V − V0)` on the reservoir volume `V = (eini + efin)/2` (`q0` = last solved flow) plus the guard row `gen ≤ pf_max·q`; stored water gets the head value `pf'(V0)·q0` per hm³ and the SDDP cuts carry it through the state column. See formulation §5.10. |
+| `seepage_mode` | string | `convex_hull` | Piecewise `ReservoirSeepage` formulation. `convex_hull` (default since 2026-12-06) is described below. `max_of_lines`: one row `q ≥ c_k + s_k·efin` per segment, the curve evaluated at the end-of-stage volume as the upper envelope of its lines; no per-stage volume floor, no state-dependent coefficients. `segment_at_start`: PLP form, the segment selected at the start-of-stage volume and frozen for the stage (one equality row; a negative constant is a per-stage floor). `convex_hull` (default): the convex hull of the curve over the stage's efin range (any curve shape; for a convex curve the same rows as `max_of_lines`, for a concave one `chord ≤ q ≤ curve`; fixed rows, SDDP-valid; the hull gaps are logged). `exact_mip`: `q = curve(efin)` with one binary per piece of the curve (monolithic only). `segment_at_start_hull`: `segment_at_start` on the first stage of each phase, `convex_hull` on its later stages (a one-phase monolithic run otherwise freezes the segment of the case `eini` for every stage). See [§ Filtration](formulation/mathematical-formulation.md#filtration-water-seepage). Also `--set model_options.seepage_mode=segment_at_start` |
+| `seepage_mode_reservoirs` | array of uid \| name | all | Reservoirs that `seepage_mode` applies to: unset, `[]` or an entry `"all"` = every reservoir; any other reservoir keeps `max_of_lines`.  An entry that is not a reservoir is an input error.  See [Input Data §3.12](input-data.md#312-reservoir-seepage-formerly-filtration) |
 | `network_model` | string | `dc` | Network power-flow model. `dc` (default) builds today's transport / DC power-flow LP; `lindistflow` adds squared bus voltages, reactive power, the voltage-drop rows, optimised taps and MVA polygons for radial distribution feeders and turns the DC angle rows off ([§5.6 bis](formulation/mathematical-formulation.md#56-bis-lindistflow-distribution-network)). |
 | `mva_polygon_sides` | integer | `8` | Sides of the polygon approximating the line MVA circle under `lindistflow`; it circumscribes the circle (over-estimate ≤ 1/cos(π/n) − 1); `0` keeps only the active-power `tmax`. |
 | `mva_polygon_inscribed` | bool | `false` | Inscribe the `lindistflow` MVA polygons (line, `Generator.smax`, `s_rating_pu`) in the circle: radius × cos(π/n), so √(P²+Q²) ≤ S holds exactly (costs up to 1 − cos(π/n) of the rating, 7.6 % at n = 8). `false` keeps the circumscribed polygon. |
 | `ldf_radiality` | bool | `false` | Radiality under `lindistflow`: the in-service lines (switchable lines, built candidates, replaced lines) form a spanning forest rooted at the source buses (single-commodity-flow rows). |
 | `ldf_loop_rows` | string | `"off"` | Loop (KVL) rows under `lindistflow` on meshed networks: `"auto"` imposes the linearised angle drop `θ_a − θ_b = (x·P − r·Q)/(V²·v0²) + φ` on the lines of every loop (none on a radial network), so the flow split around a loop follows the impedances. |
+| `ldf_qflow_bound` | string | `"free"` | Bounds of the reactive-flow column `Line.qflow` under `lindistflow`: `"free"` (default, today's LP) or `"rating"`, `−S_Q ≤ Q ≤ S_Q` with `S_Q` the MVA polygon's extent along Q (the radius `S`, i.e. `smax` / direction rating / capacity upper bound times `ldf_rating_factor`, times `f(n) = max_k sin(2π(k+½)/n)/cos(π/n)`, the polygon's exact extent: 1 when 4 divides n, `1/cos(π/n)` for n ≡ 2 mod 4, in between for odd n).  The bound is implied by the polygon rows, so the optimum is unchanged; it removes free columns, which hurt barrier solvers.  A line with an unbounded or non-positive rating, or with no polygon (`mva_polygon_sides < 3`), keeps Q free. |
 | `ldf_mesh_form` | string | `"angle"` | Form of the loop rows: `"angle"` (an angle column per meshed bus and block, one row per meshed line; disjunctive big-M per candidate / switchable line, the MIP form) or `"cycle"` (one row per fundamental cycle, no angle columns; exact only when every line in a loop is fixed: with candidate or switchable lines in loops it is a relaxation, so keep `"angle"` for MIPs). |
 | `ldf_voltage_max` | real | unset | Mixed per-zone model under `lindistflow`: buses above this nominal voltage [kV] keep the DC model (angles, KVL rows), the others LinDistFlow; a line between the zones is a boundary branch (`Bus.network_model` overrides per bus).  Unset: every bus is LinDistFlow. |
 | `ldf_boundary_q` | string | `"pf_band"` | Reactive power of the mixed-model boundary branches: `"pf_band"` (`\|Q\| ≤ tan(acos pf)·\|P\|`) or `"free"` (only the MVA polygon). |
 | `ldf_boundary_pf` | real | `0.95` | Power factor of the boundary band (an assumption: set it from the grid code of the connection point). |
 | `ldf_boundary_q_cost` | real | `0` | Cost of `\|Q\|` at the boundary branches [$/MVArh]. |
 | `ldf_big_m` | string | `"bounds"` | Big-M of the LinDistFlow replacement drop rows: `"bounds"` (from the voltage bounds) or `"circuit"`: while an alternative carries the section, the replaced line's row is off by at most that alternative's largest drop `S·√(k_r² + k_x²)/cos(π/n)`, and an unbuilt alternative's row by the largest drop of the other circuits (equal fixed taps only; assumes whole builds).  Under `ldf_radiality` it also bounds the fictitious flow per edge (exact on bridges). |
+| `ldf_isolated_bus_mode` | string | `"drop"` | LinDistFlow buses with no electrical path to a voltage source (no bus with `reference_voltage` / `reference_theta`, no generator and no DC-zone bus in their island): `"drop"` keeps their active balance (load unserved through `demand_fail`, as an islanded bus of the DC model) but builds no `w` column, voltage bounds, reactive balance or voltage-drop rows for them, and warns once with the count and up to 10 names; `"keep"` (legacy) builds the full rows, which are infeasible when such a bus has `vmin_pu` and a shunt or a reactive load. |
 | `ldf_q_loss_segments` | integer | `0` | Reactive series losses `r·Q²/V²` under `lindistflow`: this many secant segments of \|Q\| up to the line rating, half the loss at each end's active balance (0: off; the P part is `use_line_losses`). |
 | `ldf_q_loss_guard` | boolean | `false` | With `ldf_q_loss_segments`: a direction binary per line and block so \|Q\| is exact (no fictitious two-way Q that inflates the losses at negative prices). |
 | `ldf_radiality_form` | string | `"scf"` | Radiality rows with `ldf_radiality`: `"scf"` (single-commodity flow + edge count), `"st_scf"` (spanning-tree parent rows + directed SCF) or `"mcf_st"` (spanning tree + one commodity per bus). |
 | `ldf_disjunction` | string | `"big_m"` | Replacement alternatives (`Line.replaces`) under `lindistflow`: `"big_m"` (each line's drop row relaxed by big-M when not in service) or `"hull"` (one exact drop row over the replaced line and its alternatives: the convex hull, a tighter LP bound).  The hull needs fixed, equal taps on the alternative and the replaced line; elsewhere, and for parallel candidates and switchable lines, big-M stays. |
+| `ldf_tie_floor` | string | `"absolute"` | Floor of the LinDistFlow zero-impedance tie test (a line ties when \|R\|/V² and \|X\|/V² are both below it): `"absolute"` (`dc_line_reactance_threshold`) or `"level"` (per voltage level, `max(dc_line_reactance_threshold, tiny_reactance_rel_threshold × median \|Z\|/V²)` of the LinDistFlow lines of the level; the floors are logged) |
 | `ldf_vmin_margin` | real | `0` | Margin [p.u.] added to every bus `vmin_pu` under `lindistflow`, to cover the LinDistFlow far-end optimism (no series losses in the drop). |
 | `ldf_vmax_margin` | real | `0` | Margin [p.u.] subtracted from every bus `vmax_pu` under `lindistflow`, to cover the AC voltage rise LinDistFlow misses (the series-loss term). Calibrate it from the AC check of a first solve (`tools/der_vad_study.py --vmax-margin auto`). |
 | `ldf_ac_check` | string | `off` | In-process AC power flow of the LinDistFlow solution: `off`, `report` (AC check: Bus `vac_sol`, Line `iac_sol`/`lossac_sol`, `ac_check_*.csv`), `slp` (sequential LP to AC agreement). |
@@ -298,6 +339,7 @@ solver configurations.
 | `ac_check` | string | `off` | AC validation of the DC dispatch (blocks of `ac_check_blocks`): `off`, `report`, `derate` (derate line limits by the AC Q flow, book the AC losses, re-solve). |
 | `ac_check_slack` | string | `headroom` | AC mismatch participation: `single`, `headroom` (pmax − p), `pmax`. |
 | `ac_check_q_limits` | bool | `true` | PV → PQ switching at the unit Q limits. |
+| `ac_check_emit_operating_points` | bool | `false` | Write the AC operating point of every checked block for gtopt-stability: `ac_check_op_{bus,generator,demand,line,capacitor,meta}_s<scene>_p<phase>` (`output_format`), keyed by scenario / stage / block / planning uid, with the stage's network fingerprint (see docs/gtopt-stability-coherence.md). |
 | `ac_check_shunt_control` | bool | `true` | Switch Capacitor steps within their vmin_pu/vmax_pu band. |
 | `ac_check_shunt_dispatch` | string | `auto` | `auto`: a switched Capacitor with `integer_steps: false` is dispatched continuously, Q ∈ [0, capacity]·\|V\|² (a reactor: [−capacity, 0]), holding its bus at the band edge (vmin of a capacitor, vmax of a reactor) like an SVC and backing off to 0 inside the band; the other banks switch steps. `steps`: every bank switches `q_step` steps (the previous behaviour). Per-block Q in `ac_check_shunts_s*_p*.csv`. |
 | `ac_check_tolerance` | real | `1e-8` | AC power-flow tolerance [MVA]. |
@@ -307,12 +349,19 @@ solver configurations.
 | `ac_check_warm_start` | string | `none` | Newton start: `none` (flat), `previous_iteration` (the same block of the previous derate check), `scenario` (the first scenario's same block), `neighbor_block` (the previous block of the task), `auto` (the first that exists).  A warm start that diverges, exceeds `ac_check_warm_max_iterations` or ends below 0.5 p.u. is redone flat. |
 | `ac_check_warm_max_iterations` | int | `30` | Newton iterations after which a warm start is redone from a flat start. |
 | `ac_check_vmin_floor` | real | `0.7` | A Newton solution with an energised bus below this \|V\| [p.u.] is a low-voltage branch (the lower power-flow solution of a loaded corridor): it is redone from the next, higher-voltage start (warm → DC → flat, shunt banks all in) and, when every start lands there, the block is AC-unsolvable, so it never feeds the derate, the loss targets or the voltage rows. `0` accepts it (the previous behaviour, which only redid warm starts below 0.5 p.u.). |
-| `ac_check_cold_start` | string | `dc` | Newton start of a block without a warm start: `dc` (the DC power-flow angles, B'·θ = P on the island, with flat magnitudes and the PV setpoints) or `flat` (θ = 0).  A DC start that fails (as a suspicious warm start) is redone flat.  The flat start diverges on large meshed networks with wide angle spreads (ACTIVSg10k: 0/24 blocks flat, 24/24 from DC). |
+| `ac_check_cold_start` | string | `dc` (`ldf` with `ac_check_lindistflow = system`) | Newton start of a block without a warm start: `dc` (the DC power-flow angles, B'·θ = P on the island, with flat magnitudes and the PV setpoints), `flat` (θ = 0) or `ldf` (the DC angles on the LP's LinDistFlow magnitudes √w at the PQ buses of the LinDistFlow zone; then `dc`, then flat).  A DC start that fails (as a suspicious warm start) is redone flat.  The flat start diverges on large meshed networks with wide angle spreads (ACTIVSg10k: 0/24 blocks flat, 24/24 from DC). |
 | `ac_check_validator` | string | `power_flow` | Who solves a checked block: `power_flow` (a Newton power flow at the LP dispatch: the AC check and the derate loop as described here) or `opf` (a per-block AC-OPF through the same block pool: its redispatch cost, binding limits and multipliers, the OPF point to re-linearise at and its infeasibility slack feed the loop).  `opf` is the minimal-redispatch AC-OPF with the `ac_opf_*` solver options (unit P/Q limits and bus \|V\| bands enforced, line ratings left to the derate).  The final validation of a plan is a power flow on every block (`ac_check_blocks = all`); it can also be `opf` on every block. |
 | `ac_check_linear_solver` | string | `auto` | Sparse LU of the Newton Jacobian (also `ldf_ac_check`): `builtin`, `klu`, `eigen`, `superlu` (`gtopt --list-linear-solvers`; an unavailable one is an input error).  Only `builtin` is always built: `klu`, `superlu` and `eigen` are opt-in at configure time (`-DGTOPT_SPARSE_LU_KLU=ON`, `-DGTOPT_SPARSE_LU_SUPERLU=ON`, `-DGTOPT_SPARSE_LU_EIGEN=ON`; BUILDING.md).  `auto` = `builtin` at every size and thread count: see the rule below. |
 | `ac_check_lu_pivot_mode` | string | `relative` | Pivot test of the `builtin` LU (also `ldf_ac_check`): `relative` = a pivot fails when `\|d_k\| <= 1e-12 · s_k`, `s_k` the largest entry of row k of the Jacobian and of the reduced row k of U (invariant under row scaling); `absolute` = `\|d_k\| <= 1e-12` (the behaviour before `relative`).  A failing (or NaN / Inf) pivot takes the dense-LU fallback.  See the paragraph below |
+| `ac_check_tie_mode` | string | `merge` | The lines the LP treats as zero-impedance ties (`tiny_reactance_mode = tie`, X = 0 or \|X/V²\| below the resolved tie floor; the one test `PlanningOptionsLP::classify_line_reactance`): `merge` joins their buses before the Newton solve, so the AC network is the LP's network, and reports each tie's AC flow from the bus balance of its two planning buses (`Line/op_line`, `p_ac`; `q_ac` NaN; a tie closing a loop of ties gets 0); `floor` stamps them with their own impedance, \|z\| floored at 1e-9 p.u. (the behaviour before: a near-singular Jacobian that diverges or stalls on large networks with many ties) |
+| `ac_check_lindistflow` | string | `skip` | `ac_check` under `network_model = "lindistflow"`. `skip` (default, the behaviour before): skipped with a warning; LinDistFlow has `ldf_ac_check`, which in the mixed model checks the LinDistFlow areas only, each from a reference bus. `system`: one AC power flow per checked block over the whole network — the DC zone and the LinDistFlow zone together, with the boundary transformers. P of every bus comes from the LP's balance rows (the lines' own terms removed, as for the DC model); the reactive load of a LinDistFlow bus is the LP's reactive balance (demand Q, PQ units' LP Q, shunts and line charging given back to the AC model), a DC-zone bus takes `qload` / `power_factor` as in the DC check; a transformer with an optimised tap (`tap_ratio_min`/`max`) is at its solved tap √(w_a/y). Units with `vset` are PV buses in both zones. Block selection, the slack, the pool and the outputs are those of `ac_check`; `derate` and `ac_check_calibrate` run as `report` (they act on the DC LP). With `ldf_ac_check = slp` the SLP's booked loss corrections would be read as bus loads (warned): use `report` or `off` there. No LP change. |
+| `ac_check_slack_buses` | string | — | Comma-separated bus names / uids.  The slack of each AC island is the first listed bus in it (held at its unit's `vset`, else its `reference_voltage`, else 1 p.u.); an island without a listed bus takes the `reference_theta` bus, then the PV bus with the most capacity, then the bus with the most generation.  The log names each island's slack and why (`AC check: island of N bus(es): slack 'X' (reason)`). |
+| `ac_check_voltage_control` | bool | `true` | Units with `Generator::vset` are PV buses (Q within `qmin`/`qmax`, else ±√(smax² − P²), switched to PQ at the limit with `ac_check_q_limits`).  `false` treats every unit as PQ: the no-voltage-control reference of a study. |
+| `ac_check_pv_dispatched` | bool | `false` | A unit with `vset` holds its bus only when dispatched (P > 0); an offline unit is PQ at Q = 0.  Default `false`: every unit with a generation column in the block holds its bus (the behaviour before). |
+| `ac_check_q_limits_retry` | bool | system: `true`, else `false` | With `ac_check_q_limits`: a power flow that fails with every PV bus at its set point is re-solved with the PV buses beyond their Q range at the best Newton iterate held at that limit (PQ), round after round.  A PV bus at the receiving end of a resistive line cannot hold its \|V\| and import its P whatever Q it injects; switching only after convergence (MATPOWER, pandapower; `false`) leaves such a flow without a solution.  Default on under `ac_check_lindistflow = system`, off otherwise (the behaviour before). |
 | `ac_check_lu_growth_limit` | number | `1e8` | Element-growth check of the `builtin` LU: `max\|U\| > limit · max\|J\|` takes the dense-LU fallback (catches Wilkinson-type growth).  `0` = off, else >= 1.  `absolute` + `0` reproduces the old builtin exactly |
 | `ac_check_base_mva` | real | `100` | Base [MVA] of per-unit line impedances (lines without a voltage). |
+| `f_base` | real | unset | Nominal system frequency [Hz] published in the operating-point hand-off (column `f_base` of `ac_check_op_meta_*`), so gtopt-stability does not fall back to its built-in default. Unset or `0` = not fixed (the emitted value is NaN). |
 | `ac_check_iterations` | int | `5` | Max re-solves of `ac_check = derate`. |
 | `ac_check_derate_tolerance` | real | `0.1` | `derate` stop: max limit / loss change [MW]. |
 | `ac_check_derate_damping` | real | `0.5` | `derate` step after the first iteration in (0, 1]; halved while the change grows. |
@@ -346,7 +395,7 @@ solver configurations.
 | `ac_opf_tolerance` | real | `1e-6` | Mismatch / KKT tolerance [p.u. of 100 MVA]. |
 | `ac_opf_max_iterations` | int | `300` | Max SLP iterations per block. |
 | `ac_opf_nlp_max_iterations` | int | `3000` | Max Ipopt iterations per block (Ipopt `max_iter`). |
-| `ac_opf_load_shed` | bool | `false` | Offer load shedding at `demand_fail_cost` (else infeasibility shows as P/Q slack). |
+| `ac_opf_load_shed` | bool | `false` | Offer load shedding at `demand_fail_cost` (else infeasibility shows as P/Q slack).  When VOLL is absent or below 1 USD/MWh (`demand_fail_cost: 0`) shedding uses the 1 USD/MWh fallback price (one warning), so the shed columns exist instead of disappearing. |
 | `ac_opf_redispatch_premium` | real | `1` | `redispatch`: cost [$/MWh] of each MW moved. |
 | `ac_opf_vmin` | real | `0.9` | Bus |V| minimum [p.u.] where `Bus.vmin_pu` is unset. |
 | `ac_opf_vmax` | real | `1.1` | Bus |V| maximum [p.u.] where `Bus.vmax_pu` is unset. |
@@ -354,6 +403,18 @@ solver configurations.
 | `ac_check_calibrate_zones` | string | `reserve` | Zones when none has an explicit reactive requirement: `reserve` (the case's reserve zones, else one system-wide zone), `system`, `explicit`. |
 | `ac_check_calibrate_margin` | real | `0` | Margin [MVAr] added to every calibrated reactive requirement. |
 | `ac_check_calibrate_slack_q` | bool | `false` | Also raise the reactive requirement, at the zone's weakest bus, by the injection that brings a slack unit beyond its qmax back to it (only while every \|V\| is in band and the excess falls by ≥ 10 % per pass). |
+| `contingency_mode` | string | `off` | Security-constrained dispatch (preventive branch N-1 via LODF), monolithic method only: `off` (LP and outputs untouched), `report` (post-solve DC check of the listed contingencies, no row added) or `preventive` (lazy post-contingency rows and a warm re-solve until no violation); `corrective` is reserved (rejected).  See [Input Data §3.37 Contingency](input-data.md#337-contingency) |
+| `contingency_auto` | string | `none` | Contingency list: `none` (only `contingency_array`) or `lines` (also every AC branch, filtered by `contingency_min_kv`) |
+| `contingency_min_kv` | real [kV] | unset | `contingency_auto = lines`: only branches with `Line.voltage` at or above this value; unset = every branch |
+| `contingency_phases` | string | `operational` | Phases screened under SDDP / cascade: `operational` or `all`.  Reserved: the check runs on the monolithic method only |
+| `contingency_screening` | string | `lazy` | `lazy` (violated rows added round by round) or `full` (a row for every checked (contingency, monitored line, block) pair before the first re-solve; same optimum, for tests and small cases) |
+| `contingency_rating` | string | `ste` | Post-contingency rating: `normal`, `lte` or `ste`; per line the fallback is ste → lte → normal limit.  `Contingency.rating` overrides |
+| `contingency_penalty` | real [$/MWh] | unset | Soft-row price of a post-contingency overload; unset (or `0`) = hard rows.  `Contingency.penalty` overrides |
+| `contingency_tolerance` | real [MW] | `0.1` | Overload above which a (contingency, monitored line, block) pair is a violation |
+| `contingency_max_rows_per_round` | int | `5` | Rows added per block and round, worst first (one per monitored line); must be ≥ 1 |
+| `contingency_max_rounds` | int | `20` | Re-solve cap of `preventive`; residual violations are reported when it is hit |
+| `contingency_lodf_threshold` | real | `1e-4` | \|LODF\| below which the check skips a pair; added rows keep the exact factors |
+| `contingency_islanding` | string | `skip` | A contingency that splits an island: `skip` (warn) or `error`; `shed` is reserved (rejected) |
 | `ldf_slp_tolerance` | real | `1e-4` | SLP stop: max \|V_LDF − V_AC\| [p.u.]. |
 | `ldf_slp_obj_tolerance` | real | `1e-4` | SLP stop: relative objective change. |
 | `ldf_slp_damping` | real | `1` | SLP under-relaxation of the AC terms in (0, 1]. |
@@ -375,9 +436,9 @@ solver configurations.
 | `dlr_limit_mode` | string | unset | How a `Line.dlr` rating combines with the static limits: `replace` = the DLR rating replaces `conductor_rating_*` (without one, `max_rating`/`min_rating`) and `tmax_normal_*`; `min` = `min(static, DLR rating)` in every block. Unset: `replace` on lines with a `conductor_rating_*`, `min` otherwise (historical `min(tmax, DLR)`). Flow, outage, equipment and security limits always apply. Per-line `Line.dlr.limit_mode` overrides |
 | `scale_objective` | float | `1000` | Objective coefficient divisor, the same default for every method (monolithic, SDDP, cascade).  `1` turns the division off (the SDDP / cascade default from 2026-05 to 2026-11; lower basis kappa on some cut-heavy SDDP runs, same solution) |
 | `scale_theta` | float | auto | Voltage-angle enlargement: θ_LP = scale_theta · θ (rad); auto = 1/(3·median(X/V²)); 1 = radians; 1000 = milliradians. `auto_scale = false` and unset ⇒ 1. Values < 1 shrink θ and log a warning (the meaning was inverted before 2026-11). A manual value always wins over auto (`theta_max` is still auto-computed); set it with `--set model_options.scale_theta=1000` or the converters' opt-in `--scale-theta FACTOR` (`plp2gtopt`, `plexos2gtopt`), which emit nothing by default |
-| `demand_fail_cost` | float | `1000` | Penalty $/MWh for unserved demand (value of lost load) for every demand without its own `fcost`. `0` = unpenalized (freely sheddable) load; for non-sheddable load set `Demand.forced = true`. See [Unserved-demand cost](input-data.md#unserved-demand-cost-and-hard-demand) |
+| `demand_fail_cost` | float | `1000` | Penalty $/MWh for unserved demand (value of lost load) for every demand without its own `fcost`. `0` = unpenalized (freely sheddable) load; for non-sheddable load set `Demand.forced = true`. It is also the VOLL that prices the SDDP elastic slacks; when it is absent or below 1 USD/MWh they use the 1 USD/MWh fallback price, `max(1, demand_fail_cost)`, not a default of this option.  E.g. hard demand (`Demand.forced`) with `demand_fail_cost: 0`: the elastic slacks still need a price, so the 1 USD/MWh fallback applies (one validation warning; the demand is not affected). See [Unserved-demand cost](input-data.md#unserved-demand-cost-and-hard-demand) |
 | `demand_fail_segments` | array | -- | Default stepwise curtailment curve `[{fraction, cost}, …]` (scalar costs) for demands with neither `fcost` nor `fail_segments`; takes precedence over `demand_fail_cost`. See input-data §3.3 |
-| `battery_cost_eps` | float | `0` | 0 (off); 0.1 \$/MWh recommended to suppress simultaneous charge/discharge under negative prices.  \$/MWh on BOTH the charge and the discharge column of every Battery without its own `cost_eps` (block-duration weighted, like `loss_cost_eps`). Simultaneous charge + discharge is unprofitable while the bus price stays above `−ε·(1+η_rt)/(1−η_rt)` (−0.95 \$/MWh at η_rt = 0.81). `0` is the model without the cost |
+| `battery_cost_eps` | float | `0` | 0 (off); 0.1 \$/MWh recommended to suppress simultaneous charge/discharge under negative prices.  \$/MWh on BOTH the charge and the discharge column of every Battery without its own `cost_eps` (block-duration weighted, like `loss_cost_eps`). Simultaneous charge + discharge is unprofitable while the bus price stays above `−ε·(1+η_rt)/(1−η_rt)` (−0.95 \$/MWh at η_rt = 0.81). `0` is the model without the cost.  Under `battery_flow_mode = single` it prices \|p\| through one `throughput` column u ≥ ±p per block (+1 column, +2 rows, built only when > 0): charging to spill pays only below a bus price of −ε |
 | `battery_annual_standing_loss` | float | `0.48` | Self-discharge [p.u./year] for every Battery whose `annual_standing_loss` is unset (4 %/month, Li-ion cell + BMS; linear hourly drain = value/8760). `0` restores the legacy lossless default. Explicit per-battery values win; Reservoir/other storage unaffected |
 | `reserve_coupling` | string | `"warn"` | How `validate_planning` treats a ReserveZone requirement coupled to dispatch (endogenous load term, `flow_coef`, endogenous inertia, commitment inertia with a relaxed Commitment, line contingencies, `contingency_includes_reserve`): `"warn"`, `"error"` (reject the case) or `"off"`.  Such a coupling puts a $\beta\mu$ credit into the LMPs and can price buses negative (formulation §5.9) |
 | `outage_reserve_mode` | string | `"none"` | Reserve reaction to `Generator.outage_fraction` (maintenance): `"none"` (the headroom rows follow the outage-scaled generation bounds; `urmax` / `drmax` untouched), `"proportional"` (`urmax` / `drmax` also scaled by `1 − f`: the unit offers reserve only for the share of the block it is in service) or `"exclude"` (no reserve in a block with `f > 0`; a `urmin` floor is clamped to 0). Inert without an outage schedule. CLI: `--set model_options.outage_reserve_mode=NAME` |
@@ -385,22 +446,29 @@ solver configurations.
 | `battery_energy_envelope` | bool | `false` | Emit the single-period convex-hull facets `a·e_{k−1} + η_in·Δ·p_charge ≤ emax` and `a·e_{k−1} − Δ·p_discharge/η_out ≥ emin` per battery block (`Battery/envelope_up`, `Battery/envelope_dn`; Elgersma et al. 2024).  Valid for every non-simultaneous schedule; removes simultaneous charge + discharge when one direction alone would overflow / underflow the store (formulation §5.7) |
 | `battery_simultaneity_check` | bool | `true` | Post-solve report of battery blocks with `min(p_charge, p_discharge) > battery_simultaneity_tol`: warning with count, MWh cycled / burned and worst blocks, plus `Battery/simultaneous_sol` [MW] and `Battery/simultaneous_loss_sol` [MWh] for the flagged blocks.  Report-only |
 | `battery_simultaneity_tol` | float | `1e-4` | Tolerance [MW] of `battery_simultaneity_check` |
-| `battery_flow_mode` | string | `split` | Battery formulation: `split` (charge + discharge columns, SoC equality) or `single` (one signed flow in the bus balance, two SoC rows; exact at non-negative prices, may spill energy under negative prices).  Per-battery `Battery.flow_mode` overrides.  Features `single` cannot represent are rejected by validation |
+| `battery_flow_mode` | string | `split` | Battery formulation: `split` (charge + discharge columns, SoC equality) or `single` (one signed flow in the bus balance, two SoC rows; exact at non-negative prices, may spill energy under negative prices; `battery_cost_eps` = ε > 0 stops the spill while prices stay ≥ −ε).  Per-battery `Battery.flow_mode` overrides.  Features `single` cannot represent are rejected by validation |
 | `battery_spill_check` | string | `warn` | Post-solve energy-spill check of `single` batteries: `warn` (log count, worst block and bus LMP; write `Battery/spill_sol` [MWh]), `error` (also fail the run) or `off`; spills at a zero bus price are degenerate (no cost impact), logged at info level and never fail the run |
 | `battery_spill_tol` | float | `1e-6` | Tolerance of `battery_spill_check`, relative to the block energy capacity `max(emax, 1 MWh)` |
+| `demand_emin_mode` | string | `served` | Demand `emin` formulation: `served` (the floor acts on the served load, `Σ Δ·load + eshort ≥ emin` per stage or day, the shortfall priced at `ecost`, hard without `ecost`) or `lman` (the legacy PLP extra load `lman`, independent of `lmax`, rewarded at `ecost` with the fallback `fcost` → `demand_fail_cost`; when that is below 1 USD/MWh, e.g. `demand_fail_cost: 0` and no `ecost` / `fcost`, the emin uses the 1 USD/MWh fallback price, one warning, instead of being vacuous).  Per-demand `Demand.emin_mode` overrides; a demand with `emin_period` is `served`.  `plp2gtopt` emits `lman` |
 | `reserve_shortage_cost` | float | -- | Penalty $/MWh for unserved reserve (formerly `reserve_fail_cost`) |
 | `hydro_spill_cost` | float | -- | Default penalty $/m³ for unmet hydro rights (falls back to `0.0` when unset; formerly `hydro_fail_cost`). Overridden by per-element `fail_cost` |
 | `hydro_use_value` | float | -- | Default benefit $/m³ for exercising hydro rights (falls back to `0.0` when unset). Overridden by per-element `use_value` |
-| `state_violation_cost` | float | -- | Penalty $/MWh for state-variable violations in the SDDP elastic filter (formerly `state_fail_cost`). Fallback when an element (reservoir, etc.) does not define its own `scost`. Converted to physical units via the element's `mean_production_factor` |
+| `spill_om_cost` | float | `1` | Spill O&M cost [\$/hm³] of each reservoir's own spill (gates, tunnel): added to its spill column, the drain of its junction and its `_ver` / `Vert_` / `type = "spill"` waterways (on top of any user cost), as `c × 0.0036` \$/(m³/s)·h per block (physical hm³, whatever the reservoir's `flow_conversion_rate` / volume unit). Capped per reservoir at `0.01 \$/MWh × E_chain / 0.0036` (`E_chain` = downstream production-factor sum, MW/(m³/s)) so its energy equivalent `c × 0.0036 / E_chain` stays below 0.01 \$/MWh; no cap when no plant is downstream. Per-reservoir `Reservoir.spill_om_cost` overrides (uncapped). `0` = off (byte-identical LP). Breaks spill-degenerate SDDP faces. Default from the defaults-file line `[model] spill-om-cost`. Cases written by the converters carry `0.1` (their `--spill-om-cost`, see [usage](usage.md#reservoir-spill-om-cost)) |
+| `elastic_cost_model` | string | `penalty` | Weighting of the SDDP elastic slacks between states.  Every elastic slack, in every elastic filter (forward filter, aperture feasibility cuts, chinneck) and in the elastic value cut (`sddp_options.aperture_failure_value = elastic`), is priced in money as energy valued at VOLL: `demand_fail_cost`, or the 1 USD/MWh fallback price when VOLL is absent or below 1 USD/MWh (e.g. hard demand with `demand_fail_cost: 0`; one validation warning; the demand itself is unchanged) × `energy_equivalent_factor` × cost_factor(probability, discount) per physical unit (÷ `scale_objective` × col_scale on the raw LP), the same units as every other objective coefficient.  `energy` = per-state price, α-blended with the uniform price by `sddp_options.elastic_energy_alpha`; `penalty` (default) = the uniform price `b` × VOLL × cost_factor on every state (b = `elastic_base_cost`, default the mean energy factor of the phase's states).  A state without an energy factor takes the phase's mean energy price (warned once).  Phase-1 cuts are homogeneous in the price, so their rows are unchanged; the elastic value cut changes.  `elastic_mode = state_repair` / `farkas_recursive` use the same money scale (z slacks too); their cuts are divided by κ, so under `penalty` they equal the PLP / Füllner–Rebennack unit-price cuts |
 | `demand_fail_rhs_shift` | bool | `false` | Write unserved demand as `load − lmax ∈ [−lmax, 0]` and move the `fail_cost·lmax` baseline into the bus-balance / capacity right-hand sides instead of the objective constant (same optimum, no large constant). Legacy alias `demand_option_c` |
 | `allow_oversupply` | bool | `false` | Relax the bus balance to `≥` (free disposal of surplus energy): over-supplied buses price at 0 instead of negative. Changes the reported LMPs |
 | `strict_storage_emin` | bool | `true` | Enforce the per-stage reservoir `emin` as a hard bound on the stage-start and stage-end volumes; `false` = PLP style (only the energy balance, SDDP keeps the trajectory above `emin`) |
+| `use_water_travel_time` | bool | `false` | Apply the water travel times of the hydro links (`Waterway` / `Turbine` / `FlowRight` `travel_*`, `Reservoir.spill_travel_*`; lag / buffer routing) in `method = monolithic` (hourly UC) solves. Never applied under `sddp` / `cascade` (one info line). `false` (default) keeps every link instantaneous: the travel-time data stays in the case but the LP is unchanged |
+| `regulation_ponds` | string | `off` | Regulation ponds of the hydro plants (`Turbine.regulation_*`): `off` keeps every plant run-of-river; `cyclic` turns each pond whose energy reaches `regulation_pond_min_mwh` into a cyclic storage (a Reservoir `<turbine>_pond` on the plant intake: volume balance, bounds and daily / weekly / stage close from the storage base). No cross-phase state, so it is valid under SDDP too |
+| `regulation_pond_min_mwh` | number | `0.5` | Pond energy threshold [MWh] of `regulation_ponds = cyclic`; smaller ponds stay run-of-river |
+| `emin_ramp` | string | `"none"` | Default `Reservoir.emin_ramp`: `none` or `from_eini`. With `strict_storage_emin`, a reservoir starting below `emin` gets the deliverable hard floor `min(emin, ramp level from eini)` (no penalty); see [emin ramp](formulation/mathematical-formulation.md#emin-ramp-from-eini) |
 | `periodic_storage` | bool | `false` | Storages on periodic stages (`Stage.periodic`, default `period_hours` set or point sampling): `daily_cycle` storages start each typical period free and close on themselves; state storages run one real cycle and move by `n · Δ_cycle` (`n = duration / period_hours`). `false` keeps the legacy chain / stretched balance |
 | `auto_relax_unchargeable_close` | bool | `false` | A battery stage that cannot meet `efin == eini` for lack of charging (charge capability `min(pmax_charge, co-located source pmax)` 0 on every block, or a full start: none in the trailing blocks with `eini` near `emax`) and `eini > 0` closes with `efin <= eini` (the equal close is infeasible there under a standing loss). Only where the battery gives no explicit `Battery.cycle_close` for the stage and its start level is pinned by `eini`; each relaxed (battery, stage) is logged. `false` keeps the equal close |
 | `lp_reduction` | bool | `false` | Skip provably-zero columns / rows at assembly (e.g. a generator with `pmax = pmin = 0` and its commitment). Helps solvers with a weak presolve; can shift the optimum slightly because such units also lose their commitment. CLI: `--lp-reduction` |
 | `auto_scale` | bool | `true` | Automatic per-element scaling (reservoir energy, LNG energy, battery / storage energy, bus angle). `false` (CLI `--no-scale`) keeps raw physical units (debugging; much higher kappa) and disables the two switches below |
 | `auto_scale_batteries` | bool | `true` | Battery energy auto-scale: `s = 10^ceil(log10(E/1000))` above 1000 MWh, `s = 10^floor(log10(E))` below 1 MWh, `s = 1` in between, clamped to [1e-3, 1e6]; `E` = `emax`, else `capacity`, else `capmax` (file-backed values are not read). An explicit `variable_scales` energy entry (per element or class-wide) wins. Only LP conditioning changes; solutions, duals, outputs and cuts stay physical. `false` = no battery scale (pre-2026-11 behaviour) |
 | `auto_scale_storage` | bool | `true` | The same rule for ThermalStorage, HydrogenStorage, AmmoniaStorage and AllowancePool. Reservoirs and LNG terminals keep their own rule (above 1000 only) under `auto_scale` |
+| `energy_scale_mode` | string | `energy` | Carrier scaling of the storage energy columns under `auto_scale`. `energy`: the power of ten `s` nearest to `1 / energy_equivalent_factor`, so one LP unit ≈ one MWh for every carrier (water at ~1000 MWh/hm³ → `s = 1e-3`, LNG at ~5 MWh/m³ → `s = 0.1`, batteries → 1); `band`: the size rules above, clamped so `energy_equivalent_factor × s` stays in [0.1, 100]; `magnitude`: the size rules only (pre-2026-12 behaviour). An explicit `variable_scales` entry wins; AllowancePool (no energy factor) keeps the size rule. After the scales are set, every storage whose effective factor `energy_equivalent_factor × s` is outside [0.1, 100] gets a warning. Inputs and outputs stay in physical units |
 | `theta_max` | float | auto | Bound of the voltage-angle columns, `θ ∈ [−theta_max, theta_max]`. Auto: `Σ tmax·x_τ` over the lines (never caps a flow below `tmax`); `2π` when `auto_scale = false` |
 | `dc_line_resistance_threshold` | float | `1e-7` | Per-unit floor `\|R/V²\|` below which a line is lossless (its loss model is dropped). `0` disables |
 | `scale_loss_link` | float | auto | Row factor of the loss link row `loss − Σ loss_k·seg_k = 0`; auto = a power of 10 from `median(R/V²)`; `1` disables. Not used by `linear`, `piecewise_direct`, `none` |
@@ -409,10 +477,12 @@ solver configurations.
 | `sos2_fallback` | string | `error` | SOS2 on a solver without native SOS2 (HiGHS, CBC, MindOpt): `error` = LP load fails with a clear message; `binary` = equivalent binary segment-selector encoding (a MIP); `binary_always` = binary encoding on every solver. See [solvers](solvers.md#sos2-special-ordered-sets) |
 | `units_mode` | string | `strict` | Strictness of unit strings read from files (SI unit catalog `share/gtopt/units_catalog.json`): `strict` rejects unknown units, case-variants (`KWh`, `kwh`) and deprecated aliases; `lenient` accepts deprecated aliases (`$`, `hm³`, `tCO2`, …) with a warning and normalizes them. Case-variants are rejected in both modes. CLI: `--set model_options.units_mode=lenient` |
 | `naming_dialect` | string | -- | Naming dialect to enforce (`gtopt`, `plp`, `sddp`, `plexos`, `pypsa`, `pandapower`; see `share/gtopt/naming_dialects.json`): warns on keys from another dialect and writes `planning.json` keys in that dialect. CLI: `--naming-dialect` |
-| `objective_mode` | string | `"cost"` | `"emissions"` minimises total emissions: generator dispatch cost coefficients (`gcost`, fuel, piecewise heat-rate segments) are zeroed and each emission source is charged at its zone weight `price_z / price_ref` (1 when unset); every other cost is read as tCO₂-eq of the reference zone (`emission_slack_zone`), so the objective and all duals are in tCO₂-eq. Emission prices and caps are not model options; set `price`, `cap` and `cap_cost` on an `EmissionZone` (see [Emissions](emissions.md)). The former `emission_cost` / `emission_cap` options were removed |
+| `lp_label_style` | string | `compact` | Render style of LP column / row labels (issue #508): `compact` puts the element UID in the id segment (`line_flowp_307_1_1_111`, the labels of earlier versions, byte-identical); `extended` puts the ASCII-fied element name there (`[A-Za-z0-9_]` kept, every other byte → `_`, case kept: `line_flowp_Jadresic220_II___MonteMina220_1_1_111`); an element without a name keeps the UID. Only rendered labels change (`--lp-file`, `--lp-debug`); a run that renders none pays nothing. See [design](design/lp-extended-labels.md). CLI: `--lp-label-style` |
+| `objective_mode` | string | `"cost"` | `"emissions"` minimises total emissions: generator dispatch cost coefficients (`gcost`, fuel, piecewise heat-rate segments) are zeroed and each emission source is charged at its zone weight `price_z / price_ref` (1 when unset); every other cost is read as tCO₂-eq of the reference zone (`emission_slack_zone`), so the objective and all duals are in tCO₂-eq. Emissions that the cost objective only reports (the LNG flare: CO₂ + 29.8 × CH₄ slip) are counted here, and the carrier purchase / conversion money costs (`GasSupply.cost`, `CarrierProcess.vcost`, `CarrierConverter.ocost`, LNG cargo / spot / reroute) count 0: fuels emit where they are burnt. Emission prices and caps are not model options; set `price`, `cap` and `cap_cost` on an `EmissionZone` (see [Emissions](emissions.md)). The former `emission_cost` / `emission_cap` options were removed |
 | `emission_slack_zone` | string | auto | Reference `EmissionZone` of the emissions objective: unset = the only zone of a one-zone system; a zone name; `"none"` = absolute zone prices and segment fuel cost kept (the earlier objective) |
 | `continuous_phases` | string | `"none"` | Phase-range expression controlling which phases run LP-relaxed (integers become continuous: expansion modules, commitments, and under `lindistflow` the discrete tap selectors, switched capacitor steps, switch status and radiality edges). Syntax: `"all"`, `"none"`, `"0"`, `"1,3:5,8:"`, `":3"`. Settable per cascade level |
 | `pricing_mode` | string | `"fixed"` | MIP only: which LP supplies the duals (nodal prices) after the MIP; the dispatch is the same in every mode. `"fixed"` = all integers fixed at the incumbent (the polish LP); `"relaxed"` = LP relaxation of the full MIP; `"fast_start"` (alias `"fast-start"`) = integers fixed except fast-start commitments, whose status is relaxed to [0, 1]. A non-optimal pricing LP falls back to `fixed` with a warning; every (scene, phase) is recorded in `pricing.csv`. CLI: `--pricing-mode`. See formulation §5.15 "Pricing" |
+| `price_convention` | string | — | Market price convention preset: `"default"`, `"cl"` (Chile, CEN), `"pe"` (Peru, COES), `"bo"` (Bolivia, CNDC), `"pjm"`, `"nyiso"`, `"ercot"` (aliases `chile`, `peru`, `bolivia`). Supplies `pricing_mode` when that is unset (`pjm` / `nyiso`: `"fast_start"`, the others: `"fixed"`); an explicit `pricing_mode` wins. CLI: `--price-convention`. Sources and unsupported dimensions: [Market price conventions](market-price-conventions.md) |
 | `transition_integrality` | string | `"auto"` | Integrality of the commitment startup / shutdown columns (v / w) on a MIP build: `"auto"` = binary (exact); `"continuous"` = always continuous in [0, 1] (not exact with start / stop ramps); `"binary"` = always binary. The status u is always integer; `relax`, `continuous_phases` and `--no-mip` relax u, v, w together. `Commitment.transition_integrality` overrides it per unit |
 | `startup_tier_integrality` | string | `"continuous"` | Integrality of the commitment hot / warm / cold start selectors: `"continuous"` (the tier rows are totally unimodular once v / w are integral) or `"integer"`. Integer selectors are relaxed with u in `pricing_mode = "fast_start"`. `Commitment.startup_tier_integrality` overrides it per unit |
 | `fast_start_max_hours` | float | `1` | Auto rule for `pricing_mode = "fast_start"`: a commitment without an explicit `fast_start` is fast-start when `min_up_time` and `min_down_time` are both ≤ this value [h] (unset = 0). Must be ≥ 0 |
@@ -420,16 +490,20 @@ solver configurations.
 | `cvar_alpha` | float | `0.95` | Tail level α ∈ [0, 1): the tail is the (1 − α) share of probability mass. `cvar`: 0 = expectation, → 1 = worst scenario. `trim`: must be > 0 |
 | `cvar_weight` | float | `0.5` | Weight λ ∈ [0, 1] of the tail term. 0 = expected cost; 1 = pure tail measure (`cvar` then gives the scenarios outside the tail zero weight and unpriced dispatch) |
 | `risk_rank_by` | string | `"cost"` | How the tail is ranked: `"cost"` = endogenous system cost at the optimum (Rockafellar–Uryasev rows; only `cvar` with `risk_tail = "upper"` is convex and allowed); `"index"` = exogenous `Scenario.risk_index` (e.g. a hydrology index wet → dry, or a supply-risk metric), fixed risk-adjusted weights, no extra rows |
+| `datacenter_priority` | string | `"below_public"` | Priority of `DataCenter` load against public demand. `"below_public"`: the LP values data-center energy below 0.9 × `demand_fail_cost` (token prices clipped to 0.9·`demand_fail_cost` / max `tokens_per_mwh`; firm-share and curtailment-budget rows soft at that price per MWh), so public demand is never curtailed while a data center is served. `"economic"`: token prices and firm rows as given — a data center may outbid public load. No effect without a `DataCenter`. See formulation §5.21 |
 | `risk_tail` | string | `"upper"` | Side of the ranking that forms the tail: `"upper"` (highest cost / index) or `"lower"` (lowest index). With `"index"` the user decides which hydrologies are the supply risk (e.g. the dry tail) |
 | `uc_formulation` | string | `"energy_block"` | Unit-commitment formulation: `"energy_block"` (block-average power) or `"power_based"` (power at block boundaries, trapezoid energy, start-up / shut-down trajectories; Morales-España et al.). `Commitment.uc_formulation` overrides it per unit. See [Unit Commitment §4.6](unit-commitment.md#46-power-based-formulation-uc_formulation--power_based) |
 | `ramp_formula` | string | `"backward"` | Ramp discretisation: `"backward"` (interval slope; on point stages the step is the node spacing `t_k − t_{k−1}`) or `"central2"` (second-order node derivative; opt-in, not recommended, warns) |
 | `ramp_wrap` | bool | `false` | `central2` only: wrap the first / last node around the period |
+| `commitment_cross_stage` | bool | `true` | Commitment status carried across consecutive stages of the same phase: the first period continues the previous stage's last one (no restart from `initial_status`), a boundary that is not a `commitment_breaks` hour is one cell (no start / stop there), min up / down and ramps look back; never across a phase.  `false` = per-stage restart (old LP) |
 | `long_transition` | string | -- | Planning default of `Commitment.long_transition` (`"on"`, `"off"`, `"no_uc"`) for cyclic units whose min up / down time or start window exceeds the typical period. Unset: such undeclared units are a validation error |
 | `battery_commitment_model` | string | `"converter"` | Expansion of `Battery.commitment = true`: `"converter"` = discharge Commitment `uc_<bat>_gen` + the Converter's per-block `u_charge` binary (legacy LP); `"commitment"` = two binary battery-mode Commitments `uc_<bat>_gen` / `uc_<bat>_dem`, so every Commitment option applies to both modes |
+| `battery_commitment_synthetic` | bool | `false` | Legacy always-on battery commitment: synthesise the LP-relaxed, cost-free discharge Commitment `uc_<bat>_gen` (u ∈ [0, 1], `gen_upper` / `gen_lower` rows every block) for **every** bus-form battery. Default `false`: battery unit commitment is opt-in — a battery gets `uc_<bat>_gen` only with `Battery.commitment = true`, an explicit battery-mode Commitment, or this option. Use it for inputs whose user constraints reference `commitment("uc_<bat>_gen")` of plain batteries (PLEXOS *Units*; `plexos2gtopt` sets it when it emits such a reference). `method = monolithic` only: under `sddp` / `cascade` it is ignored with a warning. See formulation §5.8 *Charge / Discharge Rate Floors* |
 | `commitment_breaks` | number[] | -- | Planning default of the daily (non-uniform) commitment grid: cell boundaries in hours of the day, [0, 24), strictly increasing (e.g. `[3.5, 7.5, 10.5, 14.5, 17.5, 23.5]`), for units without their own `commitment_breaks` / `commitment_period` / `commitment_grid` `"block"` / `"cells"`; `Stage.commitment_breaks` overrides it per stage. Nodes map by their clock time `Stage.start_hour + t`. See [Typical-week sampling §4c](methods/typical-week-sampling.md) |
 | `transition_status_rows` | bool | -- | **Removed**: the rows `v ≤ u` / `w ≤ 1 − u` no longer exist (binary v / w make them redundant). Still parsed so old files load; a warning is logged and the value ignored |
 | `storage_integration` | string | per type | Point-sampled stages only (`Stage.sampling = "point"`; block stages always use `block`): storage-balance time integration. `block` (alias `cc` / `clenshaw_curtis`: block weights, which are the Clenshaw–Curtis weights on a Chebyshev grid), `trapezoid`, `lg4` / `lg6` (banded Lagrange rules), `lg4_pos` / `lg6_pos` (same with non-negative weights). Resolution: element `storage_integration` → `reservoir_storage_integration` / `battery_storage_integration` → this value → `lg4_pos` (reservoirs) / `block` (other storages). See [Typical-week sampling](methods/typical-week-sampling.md) |
 | `reservoir_storage_integration` | string | `"lg4_pos"` | Point-stage rule of reservoirs (see `storage_integration`) |
+| `reservoir_spill_mode` | string | `"free"` | Default `Reservoir.spill_mode`: `free` (spill at any level), `overflow` (uncontrolled overflow spillway at `spill_crest`: LP hull, no cost) or `overflow_mip` (exact, binaries; monolithic only) |
 | `battery_storage_integration` | string | `"block"` | Point-stage rule of batteries and the hydrogen / thermal / ammonia storages (see `storage_integration`) |
 
 **`ac_check_linear_solver = auto`.**  The rule comes from the bake-off of
@@ -481,6 +555,89 @@ and the results do not change.  `absolute` with `ac_check_lu_growth_limit
 = 0` reproduces the previous builtin exactly (except that a NaN / Inf
 pivot now fails).
 
+**Transpose solve (`Numeric::solve_transpose`).**  The sparse LU API
+solves A^T x = b on the factors of the last `factor` / `refactor`: the
+transposed triangular sweeps (U^T, then L^T) with the row and column
+permutations applied in reverse, O(nnz(L + U)), no new factor and no
+allocation.  Backends: builtin, KLU (`klu_tsolve`), SuperLU (a
+transposed supernodal sweep on the same workspace as `solve`); Eigen
+returns `unavailable`.  The backend table gained the entry
+(`Symbolic::Ops::solve_transpose`, `k_backend_abi` 2: a v1 plugin is
+refused).  Used by condition estimators (Hager–Higham needs A^-T) and
+adjoints (gtopt-stability `--newton-condest`).  Tests:
+`test/source/test_sparse_lu_transpose.cpp`.
+
+**Iterative refinement (`Options::refine_max_iter`, `refine_tol`).**
+`Numeric::solve(values, rhs)` and `solve_transpose(values, rhs)` refine
+the solution on the factors in place, for every backend: at most
+`refine_max_iter` corrections x += A^-1 (b − A x), each judged by the
+componentwise backward error berr = max_i |r_i| / (|A||x| + |b|)_i
+(Oettli–Prager; Arioli, Demmel and Duff 1989).  The loop stops when berr
+<= `refine_tol` (default eps), when a correction does not halve berr, or
+after `refine_max_iter`; a correction that does not lower berr is undone,
+so the returned x never has a larger berr than the plain solve.  One step
+in working precision gives componentwise stability when the factors are
+not too bad (Skeel 1980): it repairs the element growth of the static
+pivot order (berr ~ eps·growth) and, with `values` newer than the
+factored matrix, it is a Richardson iteration on the new matrix.  Cost per
+step: one O(nnz) residual and one solve; workspace 4·n doubles,
+allocated on the first refined solve.  `NumericStats` reports the refined
+solves, the steps, and the berr before and after of the last one.
+`refine_max_iter = 0` (default) is off: the two-argument solves are the
+plain ones bit for bit.  `sparse_lu::multiply` (A x, A^T x) and
+`sparse_lu::backward_error` are public.  Tests:
+`test/source/test_sparse_lu_refine.cpp`.
+
+**Static-pivot perturbation (`Options::pivot_perturbation`,
+`perturbation_limit`, `caller_refines`).**  Builtin only (Li and Demmel,
+SuperLU_DIST).  A finite pivot that fails the `relative` test
+(`|d_k| <= tol · s_k`) is replaced by `copysign(sqrt(eps) · s_k, d_k)`,
+s_k the row scale of that test, instead of failing the factor; at most
+`perturbation_limit` (default 32) pivots per factor.  Past the cap, and
+for a NaN / Inf pivot or an all-zero row (s_k = 0), the factor fails as
+without the option, so a structurally rank-deficient matrix (an island
+without a voltage former, a collapse point) is still reported.  The
+factors are then those of A + E, E diagonal with |e_kk| <= sqrt(eps)·s_k:
+the solves need a correction, so `analyze` rejects the option (status
+`invalid`, the message says why) unless `refine_max_iter >= 1` or
+`caller_refines` (the caller corrects every solve itself, e.g. FGMRES
+preconditioned by these factors); it also needs `pivot_mode = relative`
+and `pivot_tolerance < sqrt(eps)`.  `NumericStats::last_perturbations` /
+`perturbations` count them.  Off by default: the factor of before.
+Tests: `test/source/test_sparse_lu_perturbation.cpp`.
+
+**2x2 block pivots (`Options::block_pivot_starts`).**  Builtin only.
+The caller declares pairs (k, k+1) of its static order (gtopt-stability:
+each bus's Vr / Vi, a machine's delta / omega).  When the scalar pivot d_k
+of a pair fails the `relative` test, row k+1 is eliminated by the rows
+before k only and the 2x2 block B of rows k, k+1 becomes the pivot if
+`|det B| > pivot_tolerance · s_k · s_{k+1}` (row scales of the relative
+test, so the test stays row-scale invariant).  The block is factored with
+partial pivoting inside it (the real form of the complex Y_kk pivot of
+the classic network solvers, a local Bunch–Kaufman step); later rows
+eliminate both columns at once.  A block that fails its test hands over
+to the scalar remedies (perturbation if on, else the factor fails at k).
+`analyze` puts the union of each pair's patterns into the symbolic
+structure (a row that reaches k or k+1 reaches both), so the fill may
+grow a little even when no block is ever used; the values do not change.
+Requirements (`invalid` otherwise): increasing starts in [0, n − 2],
+disjoint pairs, `pivot_mode = relative`.  `NumericStats::
+last_block_pivots` / `block_pivots` count them.  Empty (default): off,
+the LU of before.  Tests: `test/source/test_sparse_lu_block_pivots.cpp`.
+
+**Growth statistics (`NumericStats::last_growth`, `max_growth`,
+`last_row_growth`).**  Every builtin factor reports its element growth
+max|U| / max|A| (U with its diagonal; a 2x2 block counts its entries) and
+the worst per-row ratio max(|d_k|, max_j |u_kj|) / max_j |a_kj| with its
+row (row-scale invariant, as the relative pivot test).  They come from the
+row maxima the pivot tests take anyway: no extra pass and no memory, so
+they are always on when `pivot_mode = relative` or `growth_limit > 0`
+(the defaults); otherwise -1.  A factor that fails its growth test still
+reports the growth; one that fails a pivot first reports -1.  A per-column
+maximum is not offered: the up-looking LU works by rows, and the column
+maxima would need an n-vector updated on every U entry.  Tests:
+`test/source/test_sparse_lu_growth_stats.cpp`.
+
 **Testing the builtin LU against external matrices.**  Besides the
 generated cases of `test/source/test_sparse_lu_builtin.cpp`, the test
 `sparse LU builtin: SuiteSparse power matrices` runs the builtin on
@@ -522,7 +679,7 @@ forward / backward passes turn a remaining `"default"` algorithm into
 | `barrier_eps` | float | -- | Barrier convergence tolerance (nullopt = solver default) |
 | `mip_gap` | float | -- | MIP only: target relative optimality gap (unset = solver default; HiGHS `mip_rel_gap`, CPLEX `EPGAP`, CBC `ratioGap`, …) |
 | `mip_gap_abs` | float | -- | MIP only: target absolute gap in physical objective units, $ (divided by `scale_objective` before it reaches the solver; unset = solver default). Unlike `mip_gap`, insensitive to a large constant in the objective (e.g. a future-cost term) |
-| `memory_emphasis` | bool | -- | Ask the backend for its memory-saving mode (CPLEX `MEMORYEMPHASIS`; other solvers ignore it). Unset leaves the solver default. Independent of `sddp_options.low_memory_mode` |
+| `memory_emphasis` | bool | -- | Ask the backend for its memory-saving mode (CPLEX `MEMORYEMPHASIS`; other solvers ignore it). Unset leaves the solver default. Independent of `sddp_options.low_memory_mode`. Measured on plp_2y SDDP (CPLEX 22.1.1, one iteration, two runs each way, 2026-12-05): peak RSS 2.53-2.55 GiB with it vs 2.50-2.57 GiB without, instructions +0.3 %, same lower bound and a slightly different upper bound (another vertex of degenerate LPs): no gain under `low_memory_mode = compress`, where the solver's copy of each LP is short-lived, so it stays an opt-in for runs that keep LPs loaded |
 | `time_limit` | float | -- | Wall-clock budget in seconds for the whole solve of one LP/MIP (0 = no limit): MIP-start stages and algorithm-fallback retries share it — each retry gets the remaining time and retries stop once < 1 s is left.  For a MIP with `mip_polish` on, min(5 % of the budget, 300 s) is reserved for the integer-fixed LP re-solve (the polish gets the remaining time, at least 10 s) |
 | `mip_polish` | bool | `true` | MIP only.  After the MIP stops — optimal, or non-optimal at a time / node / solution / memory limit or abort while holding a feasible incumbent — fix every integer column at its incumbent value and re-solve the remaining LP (CPLEX: `CPXPROB_FIXEDMILP`).  The reported objective, primal and duals are those of the fixed LP, which is never worse than the incumbent.  Runs whether or not duals are written.  A limit stop stays non-optimal: the run still exits 1 and `solution.csv` reports status `5` / `limit_polished`; the log prints the incumbent and polished objectives.  If the fixed LP fails, the incumbent is kept and a warning is logged.  `false` reports the raw incumbent (and, on a limit stop, no duals) |
 | `scaling` | string | `"automatic"` | Internal solver scaling strategy: `"none"`, `"automatic"`, `"aggressive"` (or the codes `0` / `1` / `2`).  Unset in a JSON `solver_options` object, and in the SDDP passes: `"automatic"`; otherwise the solver default |
@@ -530,13 +687,15 @@ forward / backward passes turn a remaining `"default"` algorithm into
 | `barrier_solver` | string | `"auto"` | Which interior-point code runs `algorithm=barrier` (HiGHS only; other solvers ignore it). `"auto"`: HiPO (parallel) when HiGHS was built with HiPO, else IPX; `"hipo"`: HiPO (falls back to IPX like `auto`); `"ipx"`: IPX (serial), the barrier before HiPO builds. Also selects the IPM a HiGHS MIP falls back to (`mip_ipm_solver`) |
 | `mip_lp_algorithm` | string | -- | MIP only: algorithm of the root LP relaxation, `"default"`, `"primal"`, `"dual"` or `"barrier"` (the `barrier_solver` IPM on HiGHS). Unset: the solver default (HiGHS `mip_lp_solver=choose`; CPLEX `StartAlgorithm` untouched). HiGHS `mip_lp_solver`, CPLEX `CPX_PARAM_STARTALG`; other solvers ignore it |
 | `kappa_mode` | string | compiled default | Basis condition number read after each solve: `"estimate"` (HiGHS Hager estimate, CPLEX `CPX_KAPPA`), `"exact"` (HiGHS exact, one FTRAN per row, very slow on large LPs; CPLEX `CPX_EXACT_KAPPA`; for verification and studies), `"off"` (kappa is neither queried nor printed: no solver call, no `kappa` / `max_kappa` columns in `solution.csv`, no kappa in logs, stats or high-kappa warnings). Gurobi: `Kappa` / `KappaExact`; CLP: its dual-error proxy for both; MindOpt, SCIP, cuOpt have no kappa. Read once per solve. When unset: `$GTOPT_KAPPA_MODE`, else the compiled default (CMake `GTOPT_KAPPA_MODE_DEFAULT`; `auto` = `off` in release builds, `estimate` in Debug / CIFast; shown by `gtopt --version`). `run_gtopt --kappa-mode MODE` forwards it |
-| `advanced_basis` | bool | `false` | Warm re-solve from the basis resident on the backend (simplex only: `primal` / `dual` from `algorithm`, primal for `default` / `barrier`).  CPLEX: `CPX_PARAM_ADVIND = 1` + `LPMETHOD`, applied after the parameter file; HiGHS: simplex, presolve and crossover off (see `cold_solve_without_basis`); Gurobi, MindOpt and CLP / CBC use their own warm-start settings.  On a backend without a basis it is a cold solve.  Mostly set internally (SDDP, MIP start); the per-pass objects do not carry it |
+| `advanced_basis` | bool | `false` | Warm re-solve from the basis resident on the backend (simplex only: `primal` / `dual` from `algorithm`, primal for `default` / `barrier`).  CPLEX: `CPX_PARAM_ADVIND = 1` + `LPMETHOD`, applied after the parameter file; HiGHS: simplex, presolve and crossover off (see `cold_solve_without_basis`); Gurobi, MindOpt and CLP / CBC use their own warm-start settings.  On a backend without a basis it is a cold solve.  Set internally only (SDDP warm re-solves, root-basis cache, MIP start): a value in a case's `solver_options` or a per-pass block is dropped with a warning |
 | `cold_solve_without_basis` | bool | `true` | HiGHS: when `advanced_basis` is requested but the LP holds no basis yet (first SDDP forward solve of a cell), solve cold with the normal settings (`algorithm`, `presolve`). `false` applies the warm settings anyway (simplex, presolve off), the behaviour before 2026-11, several times slower on the first solve of a cell |
 | `deterministic_parallel` | bool | `false` | Reproducible multi-threaded solves. CPLEX: `true` sets `CPX_PARAM_PARALLELMODE` to deterministic, so the same LP, thread count and machine always give the same solution whatever the machine load; unset / `false` keeps opportunistic mode (faster, but on a degenerate LP the optimal basis, hence duals and reduced costs, can change from run to run under load). The e2e golden tests set it (`integration_test/cmake/run_gtopt.cmake`). Other solvers ignore it |
+| `dual_pricing` | string | -- | Dual simplex pricing rule: `auto`, `dantzig`, `devex`, `steepest`. CPLEX `CPXPARAM_Simplex_DGradient` (0 / 1 / 5 / 2), HiGHS `simplex_dual_edge_weight_strategy` (-1 / 0 / 1 / 2); other solvers ignore it with one warning. Unset: no parameter written (the `param_file` / solver default stands). Written after `param_file` and before the warm-start sibling, which still wins for the keys it lists. Only dual simplex reads it, so barrier solves are unaffected; for the SDDP aperture warm re-solves set it in `sddp_options.backward_solver_options`. Devex cut CPLEX ticks per warm aperture re-solve by 16-22 % on CEN 2y |
 | `accept_optimal_infeas` | bool | `true` | CPLEX LP status `CPX_STAT_OPTIMAL_INFEAS` (5, "optimal with unscaled infeasibilities"). Unset / `true`: accepted as optimal with one warning per solve giving the max unscaled primal / dual infeasibility, no fallback re-solve. `false`: not optimal, so the `max_fallbacks` cycle re-solves and the cell fails when no attempt reaches OPTIMAL (the behaviour before this option). Other solvers ignore it |
+| `reset_native_params` | bool | `true` | Reset the solver's native parameters to their defaults before every option apply, then apply `param_file` and the typed fields. One solver instance runs many solves (a MIP then its fixed-LP duals, SDDP passes, robust retries); without the reset a field an earlier bundle set and a later one leaves unset (MIP gap, time limit, barrier tolerance, scaling, memory emphasis, MIP root algorithm) stays in force. Screen output and an engaged robust solve are kept. `false`: the behaviour before this option (CPLEX reset only with a `param_file`). CPLEX `CPXsetdefaults`, HiGHS the options a bundle may leave unset; other solvers ignore it |
 | `mip_heuristic_effort` | float | -- | MIP only, HiGHS only: share of the MIP effort spent in primal heuristics, 0–1 (HiGHS default 0.05; 0.5 under `monolithic_options.mip_start.inject.effort = repair` unless this is set). Other solvers ignore it (use `param_file`) |
 | `max_fallbacks` | int | `2` | On non-optimal exit, cycle through barrier → dual → primal up to this many times. `0` disables fallback. Each cycle logs one WARN line with every attempt's algorithm and native solver status (code and name) and the outcome |
-| `param_file` | string | -- | Backend-native parameter file (CPLEX `.prm`, …), read before the typed fields above. A relative path is resolved against `input_directory` first (the case directory wins, so `"solvers/cplex.prm"` works when gtopt runs from an output directory); the working directory is only a fallback when the case has no such file.  The resolved path and which location supplied it are logged; a missing file is reported at WARN.  Unset: `<input_directory>/solvers/<solver>.prm` is used when it exists (auto-discovery).  Warm-start siblings in the same directory (`cplex_warmstart.prm`, `gurobi_warmstart.prm`, `mindopt_warmstart.prm`, `highs_warmstart.opts`) are applied last on advanced-basis solves; one that pins a simplex method (`CPXPARAM_LPMethod`, `Method`, `simplex_strategy`, `solver = ipm`) differing from the method the configured `algorithm` selects (dual for `dual`, primal otherwise) is reported at WARN at startup, per options bundle |
+| `param_file` | string | -- | Backend-native parameter file (CPLEX `.prm`, …), read before the typed fields above, which win: with CPLEX a `.prm` `Preprocessing_Presolve` never takes effect (`presolve` is always written), nor `LPMethod` in the SDDP passes (they resolve `algorithm` to `barrier`); gtopt warns once about such lines (see [usage](usage.md#what-the-cplex-prm-controls-and-what-it-cannot)). A relative path is resolved against `input_directory` first (the case directory wins, so `"solvers/cplex.prm"` works when gtopt runs from an output directory); the working directory is only a fallback when the case has no such file.  The resolved path and which location supplied it are logged; a missing file is reported at WARN.  Unset: `<input_directory>/solvers/<solver>.prm` is used when it exists (auto-discovery).  Warm-start siblings in the same directory (`cplex_warmstart.prm`, `gurobi_warmstart.prm`, `mindopt_warmstart.prm`, `highs_warmstart.opts`) are applied last on advanced-basis solves; one that pins a simplex method (`CPXPARAM_LPMethod`, `Method`, `simplex_strategy`, `solver = ipm`) differing from the method the configured `algorithm` selects (dual for `dual`, primal otherwise) is reported at WARN at startup, per options bundle.  Entries that name files or servers (HiGHS `log_file`, `read_basis_file`, CPLEX `CPXPARAM_WorkDir`, Gurobi `LogFile`, ...) are dropped from case-supplied parameter files by default — files resolved against `input_directory` (including the auto-discovery) and warm-start siblings next to them; operator-supplied files (absolute paths outside `input_directory`, working-directory fallback) keep them.  `GTOPT_PLUGIN_TRUST=strict` drops them from every parameter file, `GTOPT_PLUGIN_TRUST=permissive` / `--solver-param-allowlist` keep them (see [security.md](security.md#solver-parameter-files)) |
 
 ## MonolithicOptions Fields
 
@@ -555,7 +714,7 @@ forward / backward passes turn a remaining `"default"` algorithm into
 | `boundary_cuts_mode` | string | -- | Deprecated alias → `future_cost_array[].mode` |
 | `boundary_cut_sharing_mode` | string | -- | Deprecated alias → `future_cost_array[].sharing` |
 | `boundary_max_iterations` | int | -- | Deprecated alias → `future_cost_array[].iteration_limit` |
-| `mip_start` | `MipStartOptions` | off | Feasible MIP starting point for unit-commitment MIPs (LP relaxation, rounding, propagation dive, repair, injection; `enabled`, `relax`, `round`, `domain_rules`, `dive`, `scip_repair`, `inject`, `from_file`, `dump_file`, `seed_solution_file`, `skip_relaxation`, `root_basis_cache_file`, `root_basis_cache_refresh` (re-save after a warm run: rolling windows start from the previous basis), `root_basis_cache_algorithm` (`primal` default / `dual` on the loaded basis)). CLI: `--mip-start`. See [Monolithic §4.5](methods/monolithic.md#45-mip-warm-start-pipeline-mip_start) |
+| `mip_start` | `MipStartOptions` | off | Feasible MIP starting point for unit-commitment MIPs (LP relaxation, rounding, propagation dive, repair, injection; `enabled`, `relax`, `round`, `domain_rules`, `dive`, `scip_repair`, `unserved_guard`, `unserved_check`, `inject`, `from_file`, `dump_file`, `seed_solution_file`, `skip_relaxation`, `root_basis_cache_file`, `root_basis_cache_refresh` (re-save after a warm run: rolling windows start from the previous basis), `root_basis_cache_algorithm` (`primal` default / `dual` on the loaded basis)). CLI: `--mip-start`. See [Monolithic §4.5](methods/monolithic.md#45-mip-warm-start-pipeline-mip_start) |
 
 ### MipStartOptions (`monolithic_options.mip_start`)
 
@@ -592,7 +751,7 @@ Every field is optional; the defaults below apply at the point of use.
 | `unserved_check.min_gap` | float | `1e-6` | Floor of the tightened relative gap |
 | `unserved_check.min_unserved` | float [MWh] | `1e-3` | Unserved energy below this is ignored |
 | `unserved_check.tolerance` | float | `1e-6` | Per-column shedding below the reference that is ignored [raw LP units] |
-| `inject.effort` | string | `"repair"` | Backend effort for the injected start: `"check_feasibility"`, `"solve_fixed"`, `"solve_mip"`, `"repair"`, `"no_check"` |
+| `inject.effort` | string | `"solve_fixed"` (verified start), else `"repair"` | Backend effort for the injected start: `"check_feasibility"`, `"solve_fixed"`, `"solve_mip"`, `"repair"`, `"no_check"` |
 | `from_file` | string | -- | Replay a complete solution dumped by `dump_file` instead of building a candidate (cross-solver hand-off; never guarded) |
 | `dump_file` | string | -- | Write this solve's complete solution (every column) for a later `from_file` replay |
 | `seed_solution_file` | string | -- | External commitment seed, CSV `generator_uid,block_uid,u`: its statuses seed the rounded commitment of the units it names; the domain rules then repair transitions and run lengths |
@@ -603,39 +762,47 @@ Every field is optional; the defaults below apply at the point of use.
 
 ## CascadeOptions Fields
 
-`cascade_options` holds `model_options`, `sddp_options` (global defaults
-of every level; `max_iterations` is the global budget), `level_array`
-(one `CascadeLevel` per level: `uid`, `name`, `active`, `model_options`,
-`model_options_inherit`, `system_file`, `aperture_system_file`,
-`sddp_options`, `transition`), `write_level_outputs` (default `false`)
-and `model_options_inherit`.  Each level's `sddp_options` accepts the
-iteration, aperture, convergence and elastic fields plus its own
-`forward_solver_options` / `backward_solver_options`.
+`options.cascade_options` configures the cascade method (see
+[Cascade Method §4](methods/cascade.md#4-configuration-reference)).
 
-- `model_options_inherit` (cascade-wide and per level): `"cumulative"`
-  (default) merges a level's `model_options` onto the previous level's
-  effective options and warns, per level, naming every option inherited
-  from an earlier level's override; `"base"` merges onto the cascade
-  base only.
-- `transition.inherit_optimality_cuts` (default `0`): carry the
-  previous level's optimality cuts into this level: `0` (or unset) does
-  not inherit, `-1` inherits and keeps them, `N > 0` drops them after
-  `N` training iterations.
-- `transition.inherit_cuts_missing_key`: `"skip_cut"` (default), `"drop"`
-  or `"error"` for inherited cuts whose state key does not resolve in
-  the level (renumbered or aggregated elements).  `"drop"` can
-  over-tighten the bound; `"skip_cut"` keeps it valid.
-- `transition.inherit_cuts_key_match`: `"uid_or_name"` (default, a
-  renumbered element keeps its cuts by name) or `"uid"`.
-- `transition.inherit_cuts_key_mismatch`: `"error"` (default) or
-  `"warn"` when a uid resolves to an element of another name.
-- `transition.inherit_cuts_state_map_file`: CSV state map
-  `x_prev = M · x_this` for aggregated or split elements
-  (`gtopt-net reduce` writes `<out>.state_map.csv`).
-- `transition.inherit_cuts_max_loss` (default `0.10`) and
-  `transition.inherit_cuts_lb_tol` (default `1e-4`): the loss fraction
-  that escalates the transfer report to ERROR, and the inherited-bound
-  check tolerance.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `model_options` | `ModelOptions` | -- | Model defaults of every level |
+| `sddp_options` | `SddpOptions` | -- | SDDP defaults of every level; `max_iterations` is the global budget |
+| `level_array` | `CascadeLevel[]` | `[]` | One entry per level, run in order (fields below) |
+| `write_level_outputs` | bool | `false` | Write a full output set per intermediate level to `<output_directory>/<level name>/` ([Cascade §2.6](methods/cascade.md#26-per-level-outputs)) |
+| `model_options_inherit` | string | `cumulative` | Default of every level's `model_options_inherit` |
+| `reenter_changed_levels` | bool | `true` | Restart (`--recover` / `--hot-start`) on a checkpoint whose `done` level ran with other stopping options: `true` re-enters the first such level with its own cuts, `false` skips it; the changed options are logged either way |
+| `lazy_base_build` | bool | `true` | No full-system base LP when level 0 has a `system_file` or is inactive: each level builds its own LP ([Cascade §2.5](methods/cascade.md#25-reduced-networks-per-level)); `false` restores the eager base build |
+
+**`CascadeLevel` fields** (`cascade_options.level_array[]`):
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `uid` | int | auto | Level identifier |
+| `name` | string | auto | Level name (logs, per-level output directory) |
+| `active` | bool | `true` | `false` skips the level |
+| `model_options` | `ModelOptions` | -- | LP formulation overrides of the level; absent = reuse the previous level's LP |
+| `model_options_inherit` | string | `cascade_options.model_options_inherit` | `"cumulative"`: merge the level's `model_options` onto the previous level's effective options and warn, per level, naming every option inherited from an earlier override; `"base"`: merge onto the cascade base only ([Cascade §4.6](methods/cascade.md#46-level-model-options-cumulative-or-base)) |
+| `system_file` | string | -- | Planning JSON whose `system` replaces the network of the level ([Cascade §2.5](methods/cascade.md#25-reduced-networks-per-level)) |
+| `aperture_system_file` | string | -- | Simplified system of the level's backward-pass apertures |
+| `sddp_options` | `CascadeLevelMethod` | -- | Per-level SDDP fields: `max_iterations`, `min_iterations`, the `aperture_*` fields, `convergence_tol`, the `stationary_*` fields, `elastic_mode`, `elastic_penalty`, `forward_solver_options`, `backward_solver_options`, `cuts_input_file`; unset fields come from `cascade_options.sddp_options` (meaning as in [SddpOptions Fields](#sddpoptions-fields); [Cascade §4.4](methods/cascade.md#44-cascadelevelmethod-fields)) |
+| `transition` | `CascadeTransition` | -- | Transfer rules from the previous level (fields below) |
+
+**`CascadeTransition` fields**
+(`cascade_options.level_array[].transition`; [Cascade §4.5](methods/cascade.md#45-cascadetransition-fields)
+and [§4.7](methods/cascade.md#47-inherited-cut-transfer-keys-report-and-checks)):
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `inherit_optimality_cuts` | int | `0` | Carry the previous level's optimality cuts into this level: `0` does not inherit, `-1` inherits and keeps them, `N > 0` drops them after `N` training iterations |
+| `inherit_feasibility_cuts` | int | `0` | Carry the previous level's feasibility cuts (elastic-filter fcuts of hard rules) into this level, installed on the state variables with no α; same values as `inherit_optimality_cuts` (two positive values must be equal) |
+| `inherit_cuts_missing_key` | string | `skip_cut` | Inherited cut whose state key `(class, var, uid)` does not resolve in the level (renumbered, aggregated or dropped element): `skip_cut` leaves the whole cut out (the inherited set stays a valid relaxation), `drop` drops only the coefficient (can over-tighten the bound), `error` fails the level |
+| `inherit_cuts_key_match` | string | `uid_or_name` | How a state key is matched: `uid_or_name` (by uid, then by the element name recorded in the cut file, so a renumbered element keeps its cuts) or `uid` |
+| `inherit_cuts_key_mismatch` | string | `error` | A uid that resolves to an element of another name (a reused uid): `error` fails the level, `warn` re-resolves it by name |
+| `inherit_cuts_state_map_file` | string | -- | CSV state map `x_prev = M · x_this` of the transition for aggregated or split elements (relative paths resolve against the input directory; `gtopt-net reduce` writes `<out>.state_map.csv`); [Cascade §4.8](methods/cascade.md#48-state-maps-between-levels) |
+| `inherit_cuts_max_loss` | real | `0.10` | Fraction of the inherited cuts that may be lost (unresolved keys, unknown phases or scenes) before the transfer report is logged at ERROR level |
+| `inherit_cuts_lb_tol` | real | `1e-4` | Inherited-bound check: after the level's first iteration, an inherited lower bound above the upper bound by more than this (relative to \|UB\|) is reported as an ERROR naming the transition; negative disables the check |
 
 Full reference: [Cascade Method §4](methods/cascade.md#42-cascadeoptions-fields).
 
@@ -677,18 +844,28 @@ or JSON).
 | `ruiz_max_iterations` | int | `5` | Ruiz iteration cap |
 | `ruiz_tolerance` | float | `1e-3` | Ruiz convergence tolerance |
 | `pin_logic_rows` | bool | `false` | Keep pure commitment-logic rows (u / v / w transition, exclusion, start-up tiers, start limits, converter charge / discharge exclusivity, plant unit counts with unit coefficients: ±1 rows on binary columns; not min up / down, whose window-length coefficient still needs balancing) out of row equilibration: their row factor stays 1 under `row_max`, `ruiz` and incremental `add_row`. Column scales still apply. Off by default: it left kappa unchanged on the benchmark cases and slowed some MIPs down considerably |
+| `drop_tiny_cut_coeffs` | bool | `true` | Post-build cut rows (SDDP optimality / feasibility and boundary cuts, which normalise on the α pivot): drop a non-pivot coefficient whose LP-space magnitude is below `validation.coeff_warn_min` (1e-10) and move the row's finite side by `\|a\| · max(\|lb\|, \|ub\|)` of that column, so the installed row is implied by the original (valid, marginally weaker). Such coefficients are dual noise below every solver tolerance, e.g. a 3e-6 $/hm³ water value under an α scale of 1e5; they used to raise one `LP_VALIDATION tiny coefficient` warning per scene LP. Kept when the column has an infinite bound or the row is ranged / equality. `false` installs every coefficient as before |
 | `water_dual_target` | float | unset (off) | Target `\|y_LP\|` for reservoir energy-balance rows; see below |
 | `water_dual_clamp` | float | `1e3` | Symmetric clamp `c in [1/k, k]` for the water-row factor (finite, >= 1) |
 | `kvl_row_scale` | bool | off | EXPERIMENTAL: post-equilibration factor on node-angle KVL rows; see below |
+| `kvl_theta_row_scale` | bool | unset | node_angle KVL rows stored in rad with row scale `1/scale_theta` (LP coefficients ±1 on θ, ≈1/3 on the median flow, any impedance base); `false` = natural row, numerics only (a degenerate LP may pick another optimal vertex). Unset = `true` under `model_options.line_impedance_units = "pu"`, else `false` |
 | `kvl_row_clamp` | float | `100` | Clamp `c in [1/k, k]` of the KVL row factor (finite, >= 1) |
 | `kvl_x_ref` | float | median(X/V²) | Reference `x_tau` of the KVL factor `c = x_ref / x_tau` (setting it also enables the factor) |
 | `compute_stats` | bool | `false` | Compute and log coefficient min/max/ratio during `flatten()` |
 | `label_meta_without_names` | bool | `false` | Keep each cell's label metadata even when LP names are off. Default drops it (diagnostics fall back to row / column indices); `true` restores the previous behaviour |
 | `share_label_meta` | bool | `true` | Share the label metadata between a cell's LP and its flat-LP snapshot; `false` restores the previous per-LP copy |
+| `deferred_label_check` | bool | `true` | Run the duplicate LP label check once at `flatten()` (sorted 64-bit label hashes, exact compare on equal hashes) instead of a label hash-map insert per column / row; same detected set and message.  `false` restores the eager per-insert check |
+| `lp_build_threads` | int | auto | Threads of the CSC passes of `flatten()` and of the Ruiz equilibration of one LP cell, over fixed row / column chunks: bit-identical to the serial loops.  Auto = physical cores / cells built at once (all cores for a single-cell run, 1 when cells >= cores); `1` = the serial loops; a loop splits only with >= 262144 nonzeros per thread |
 | `drop_element_collections` | bool | `true` | SDDP / cascade under `low_memory_mode = off`: drop the disposable element wrappers after the build and rebuild them for output, as `compress` does; `false` keeps them resident (previous behaviour). Monolithic always keeps them |
+| `output_plan` | string | `capture` | Write-out source of a cell whose element wrappers were dropped (SDDP / cascade, `compress`): `capture` (default) records a compact output plan (stream keys, uids, grid slots, LP indices, factor family) at the first build and replays it against the solved LP; `rebuild` re-creates the wrappers with a throw-away flatten at write-out (the previous behaviour). Types whose output reads solution values stay resident and are visited live; a cell whose plan cannot be used (cross-element lookups, evicted cell) falls back to `rebuild`. Same tables either way. CEN 2y (104 cells): write-out 2.7–4.2 s → 0.8–1.5 s, write-out rebuild 51–72 → ~0.1 thread-s, peak RSS 1.40 → 1.27–1.32 GB, plan 47.3 MiB, all 147 Parquet files identical at 1e-12 |
+| `output_plan_max_cells` | int | `1024` | `output_plan = capture` applies only to runs with at most this many (scene, phase) cells; above it every cell writes out through `rebuild` (one INFO line says so).  A captured cell keeps the element types its plan cannot replay (those whose output reads the solution: generators, demands, lines, ...) resident from the build until write-out, so that memory grows with the cell count: PNCP 2024-1 (4998 cells) kept ~53 MB per cell, ~260 GB in all, and was killed at 75.6 GB.  A 60-cell sub-case of it, SDDP `compress`, after the LP build: 3.9 GiB with `capture`, 0.76 GiB with `rebuild`.  `0` = no cap (capture on every cell, the previous behaviour).  Same tables either way |
+| `output_plan_storage` | string | `compressed` | Where a captured output plan (`output_plan = capture`) waits between the cell's LP build and its write-out.  `memory` = the previous behaviour (resident; its entry arrays zstd-packed only under `low_memory = compress`).  `compressed` = the whole plan (stream keys, element names, streams, entry arrays) packed per cell with the low_memory snapshot codec (`memory_codec`, zstd level 1 by default) and its XXH3-64 checksum (`memory_checksum`).  `disk` = packed the same way, then written to the run's spill directory `<output_directory>/.gtopt-spill-<pid>-<n>/` by the shared spill store's background thread, and read back at write-out.  Disk data are always compressed.  A corrupted buffer or file stops the run with `MemoryChecksumError`.  The spill directory is removed when the run ends, including on an error and on a forced exit.  Same tables in every mode.  The element types the plan cannot replay stay resident in every mode (see `output_plan_max_cells`) |
+| `aperture_resident_storage` | string | `memory` | Where the aperture state of the aperture-resident element types (`aperture_resident_collections`: `Flow` and the generator / demand / capacity profiles) waits between SDDP aperture visits.  `memory` = the previous behaviour (their column / row index maps resident).  `compressed` = after the build the index maps of those elements are written to one buffer per cell, zstd-packed with an XXH3-64 checksum, and freed.  Before each aperture visit, sampled forward realization or write-out they are read back, and freed again afterwards; the element objects themselves stay.  `disk` = the same buffer kept as a file in the run's spill directory.  Same cuts, bounds and tables in every mode |
+| `solution_cache_storage` | string | `memory` | Where the solution cache of a released SDDP cell waits under `low_memory = compress / snapshot` (col_sol, reduced costs, row duals and the clamp bounds, kept for the readers that run while the solver backend is gone: cut pruning, write-out, the investment master, the `update_lp` fallbacks).  `memory` = the previous behaviour.  `compressed` = at each release point the five vectors are packed into one buffer (`memory_codec`, XXH3-64 checksum with `memory_checksum`) and freed; the first read restores them, the next release frees them again.  `disk` = the same buffer kept as a file in the run's spill directory.  No effect under `low_memory = off` (the backend stays).  Same cuts, bounds and tables in every mode |
+| `aperture_resident_collections` | bool | `true` | When the disposable element wrappers are dropped (SDDP / cascade, `compress`), keep the types an SDDP aperture step updates (`Flow` incl. its AR rows, generator / demand / capacity profiles) resident, so the backward aperture pass needs no per-visit collection rebuild; an evicted cell still rebuilds. `false` drops them too and rebuilds on every aperture visit (previous behaviour). Same cuts and bounds either way. Estimate (to be measured) for CEN 2y, 1 SDDP iteration, `compress`: removes the 102 aperture rebuilds per iteration, ≈ 47–76 thread-s at -O0 on the backward pass's critical path (≈ 25–35 s wall per iteration at -O0, ≈ 3–7 s optimised), for an RSS cost of the kept types, logged as `Collections: … aperture-resident types kept on N cells (X MiB, Y KiB/cell)` |
 | `lp_coeff_ratio_threshold` | float | `1e7` | When global max/min coefficient ratio exceeds this, print a per-scene/phase breakdown |
 | `solver_name` | string | -- | Solver backend pin (`--solver` wins; beats `.gtopt.conf` `solver`, `$GTOPT_SOLVER` and plugin priority).  gtopt writes the solver it resolved here in `gtopt_state.json`, so replaying the snapshot uses the same backend |
-| `validation` | `LpValidationOptions` | on | Incremental checks while the LP is assembled; one warning per offending entry, at most `max_warnings_per_kind` per kind. Fields: `enable` (`true`), `coeff_warn_max` (`1e10`), `coeff_warn_min` (`1e-10`, non-zero coefficients below it), `bound_warn_max` (`1e12`, finite bounds), `rhs_warn_max` (`1e12`), `obj_warn_max` (`1e10`), `max_warnings_per_kind` (`50`), `non_finite_fatal` (`true`: an LP holding a NaN anywhere, or `±Inf` in a coefficient / objective cost, is logged at ERROR and its solve is refused with an error naming the first offenders; `false` logs and solves anyway (the previous behaviour); `±Inf` bounds / RHS are the normal no-bound sentinel and never count). CLI: `--set lp_matrix_options.validation.non_finite_fatal=false` |
+| `validation` | `LpValidationOptions` | on | Incremental checks while the LP is assembled; one warning per offending entry, at most `max_warnings_per_kind` per kind. Fields: `enable` (`true`), `coeff_warn_max` (`1e10`), `coeff_warn_min` (`1e-10`, non-zero coefficients below it), `bound_warn_max` (`1e12`, finite bounds), `rhs_warn_max` (`1e12`), `obj_warn_max` (`1e10`), `max_warnings_per_kind` (`50`), `non_finite_fatal` (`true`: an LP holding a NaN anywhere, or `±Inf` in a coefficient / objective cost, is logged at ERROR and its solve is refused with an error naming the first offenders; `false` logs and solves anyway (the previous behaviour); `±Inf` bounds / RHS are the normal no-bound sentinel and never count), `aggregate_warnings` (`true`: every LP_VALIDATION finding and every LP_QUALITY verdict of the cell build — FREE column, large bound, max \|coeff\| / ratio over threshold — is logged per cell at DEBUG and summarised as ONE warning per kind and run, "N in M cell(s) — first: ...", after the build and after the solve; coefficients dropped by `cut_coeff_eps` are an intended action and are summarised at INFO; `false`: one warning per entry and cell, the previous behaviour), `warn_structural_free` (`false`: columns that are free by design, today `Reservoir.extraction` with `fmin` / `fmax` unset, are not reported as FREE columns; `true` reports them). CLI: `--set lp_matrix_options.validation.non_finite_fatal=false` |
 
 These fields are resolved for every LP build
 (`PlanningOptionsLP::resolve_lp_matrix_options`): the `gtopt` binary,
@@ -723,7 +900,8 @@ files).
 | profile range | `GeneratorProfile` / `DemandProfile` / `CapacityProfile` values outside `[0, 1]` (per-unit factors) |
 | dead commitment | generators with `pmax` (or `capacity`, no `expcap`) `<= 0` over the whole horizon that still have a `Commitment` or `pmin > 0`; batteries with zero `pmax_charge` and `pmax_discharge` that keep `commitment` or a `pmin_*` |
 | negative pmin | generators with `pmin < 0`: the LP clamps it to 0 (a generator cannot absorb power), so an intended export direction is lost; model export with a `Demand` whose `sink_price` is the export price.  The LP build also warns once per generator, file-backed `pmin` included |
-| line X/R | `\|X\| / R > line_xr_max` |
+| line X/R | `\|X\| / R > line_xr_max` (same-kV branches) |
+| transformer X/R | `\|X\| / R > transformer_xr_max` (`type: "transformer"`, or both bus voltages set and different: R carries only the copper loss, so large units exceed the line ceiling) |
 | line x p.u. | `100·\|X\|/V² > line_x_pu_max` (100 MVA base; lines with `voltage` set) |
 | line x outlier | `\|X\|/V²` more than `line_x_outlier_factor` times off the median of its kV class (bus voltage, else line voltage; both bus voltages set and different = `transformer` class) — mistyped kV, impedance read in the wrong unit |
 | reserve level | a reservoir without `emin` (unset or 0) whose volume drives a `FlowRight` / `VolumeRight` `bound_rule` with a breakpoint above 0 (an agreement reserve level the LP may cross) |
@@ -736,17 +914,45 @@ files).
 | `line_x_outlier_factor` | float | `50` | Allowed ratio to the kV-class median of `\|X\|/V²` |
 | `line_x_min_class_size` | int | `5` | Minimum lines in a kV class for the outlier test |
 | `line_x_pu_max` | float | `5.0` | Reactance ceiling [p.u., 100 MVA base] |
-| `line_xr_max` | float | `100` | X/R ceiling |
+| `line_xr_max` | float | `100` | X/R ceiling of same-kV branches |
+| `transformer_xr_max` | float | `300` | X/R ceiling of transformers (`type: "transformer"`, or bus voltages differ > 5 %) |
 | `max_offenders` | int | `5` | Offenders named per summary line |
 | `seepage_check` | string | `"warn"` | Reservoir seepage-line check: `off`, `warn` or `strict` (see [input-data](input-data.md#312-reservoir-seepage-formerly-filtration)).  Independent of `enable`: an empty volume band is an input error under `warn` too |
 | `seepage_tolerance` | float | `1e-3` | Slack of the seepage-line check: volume comparisons [hm³] and continuity at the break-points [m³/s] |
 | `bound_check` | string | `"strict"` | Load-time bound-consistency check: `off`, `warn` or `strict` (see [Bound-consistency check](#bound-consistency-check)).  Independent of `enable` |
 | `bound_check_max_lines` | int | `20` | Bound-check offenders listed one per line before the rest is summarised as a count |
-| `pampl_limits` | object | all on | Limits and checks of the PAMPL / user-constraint expression parsers (file size, statements, tokens, nesting, identifier / string length, expansion, value magnitude, reserved names, trivial constraints, UTF-8); `enable = false` keeps only the crash / NaN guards.  Field list: [User constraints, Limits and validation](user-constraints.md#limits-and-validation) |
+| `state_bound_rule_check` | bool | `true` | Under `method = sddp` / `cascade`, warn once when FlowRight / VolumeRight `bound_rule`s are driven by a reservoir volume: the cuts do not see that state dependence, so LB > UB can appear (see [SDDP §8.1](methods/sddp.md#81-hydrothermal-coordination-with-non-convex-irrigation-rules)).  `false` for cases that use such rules on purpose |
+| `validation_threads` | int | `0` | Worker threads of the load-time validation passes (`validate_planning`, the bound check): `0` = the work pool's physical-core target, `1` = serial (the historical path), `N` = at most `N`.  The findings, their order and their text do not depend on it; small cases stay serial (see [Validation framework](validation-framework.md)).  Independent of `enable` |
+| `pampl_limits` | object | all on | Limits and checks of the PAMPL / user-constraint expression parsers (file size, statements, tokens, nesting, identifier / string length, expansion, value magnitude, reserved names, trivial constraints, UTF-8); `enable = false` keeps only the crash / NaN guards.  Fields: [PamplLimits](#pampllimits-sanity_optionspampl_limits); details: [User constraints, Limits and validation](user-constraints.md#limits-and-validation) |
 
 ```json
 { "options": { "sanity_options": { "line_xr_max": 200, "max_offenders": 10 } } }
 ```
+
+### PamplLimits (`sanity_options.pampl_limits`)
+
+Size, depth and value limits of the PAMPL and user-constraint expression
+parsers, which treat their input as untrusted.  Every field is optional;
+a non-positive size value means the default.  `enable = false` lifts the
+size limits and the semantic checks but keeps the guards whose absence
+is a crash or a poisoned LP (nesting-depth cap, expansion cap, NaN / Inf,
+trailing input).  Details and diagnostics:
+[User Constraints — Limits and validation](user-constraints.md#limits-and-validation).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enable` | bool | `true` | Master switch of the limits and checks below |
+| `max_file_bytes` | int [bytes] | `67108864` | Largest `.pampl` file (or in-memory source), checked before it is read (64 MiB) |
+| `max_statements` | int | `1000000` | Most statements (constraints + params + sets + var names) per file |
+| `max_expression_tokens` | int | `1000000` | Most tokens of one constraint expression |
+| `max_nesting_depth` | int | `256` | Deepest expression nesting (parentheses, unary signs, `abs` / `min` / `max` / `if` / `sum` bodies, param value expressions); clamped to 1..1024, also with `enable = false` |
+| `max_identifier_length` | int | `256` | Longest param, set, var, constraint or attribute name |
+| `max_string_length` | int [bytes] | `4096` | Longest quoted string (element names, descriptions) |
+| `max_expansion_size` | int | `1000000` | Most entries an index range, an `if ... in {a..b}` set, a stage set, a coefficient profile or an `rhs [...]` list may expand to; clamped to 10000000, also with `enable = false` |
+| `max_abs_value` | real | `1e15` | Largest absolute value of a literal, a folded coefficient, an RHS / bound or a param value (NaN and Inf are always rejected) |
+| `reject_reserved_names` | bool | `true` | Reject a param / set / var named after a keyword, an element type or a singleton class |
+| `reject_trivial_constraints` | bool | `true` | Reject a constraint without any variable or param term, and a range whose lower bound exceeds its upper bound |
+| `require_utf8` | bool | `true` | Reject input that is not valid UTF-8 |
 
 ### Bound-consistency check
 
@@ -814,7 +1020,9 @@ instead of letting it exhaust memory or disk.  It is meant for services
 that run user-submitted cases.  **Every limit is unset by default
 (unlimited)**, and a value `<= 0` also means unlimited, so no legitimate
 run is cut short unless the operator asks for it.  There is no time
-limit.
+limit.  The one exception is the read-time cap on a single input text
+file described below: an unset limit there means a finite
+decompression-bomb cap, not unlimited.
 
 | Field | Type | Default | Checked |
 |-------|------|---------|---------|
@@ -824,7 +1032,31 @@ limit.
 | `max_lp_rows` | int | unset | Rows of each (scene, phase) LP, right after it is assembled (the build fails) |
 | `max_lp_cols` | int | unset | Columns of each (scene, phase) LP |
 | `max_lp_nonzeros` | int | unset | Matrix non-zeros of each (scene, phase) LP |
-| `max_input_file_size` | float [bytes] | unset | Every Parquet / CSV input data file (each `.parquet[.gz\|.zst]` / `.csv[.gz\|.zst]` candidate) before it is read. Given on the command line it also covers the planning JSON files, which are read before the case options are known |
+| `max_input_file_size` | float [bytes] | unset (read-time cap 8 GiB, below) | Every Parquet / CSV input data file (each `.parquet[.gz\|.zst]` / `.csv[.gz\|.zst]` candidate) before it is read. Given on the command line it also covers the planning JSON files, which are read before the case options are known |
+
+**Read-time cap on one input text file.**  A planning JSON, a
+`system_file`, a JSON `user_constraint_file`, a merged case
+(`--dump-case`) and a CSV are read into memory whole and may be stored
+compressed (`.gz` / `.zst`), so at read time an unset
+`max_input_file_size` does **not** mean unlimited: the readers cap the
+DECOMPRESSED content at 8 GiB (`ResourceLimits::default_max_input_file_size`,
+generous on purpose — the cap only stops decompression bombs, where a
+~1 KB `.gz` / `.zst` expands towards 1 TB).  Setting
+`max_input_file_size` overrides the default; an explicit value `<= 0`
+(or beyond `uint64`) restores the historical unlimited behaviour.
+Because the case options are only known after the JSON is parsed, the
+command-line form is what a read-time override uses:
+
+```bash
+gtopt case.json --set resource_limits.max_input_file_size=16e9
+```
+
+A file past the cap stops the read with a capacity error that names the
+limit and how to raise it, e.g.
+`case.json: content exceeds the input size limit of 8589934592 bytes
+(options.resource_limits.max_input_file_size; raise it, or set it to
+<= 0 for unlimited)`.  An explicit `<= 0` also skips the pre-read size
+check of the planning files (it used to be an error).
 
 ```json
 { "options": { "resource_limits": { "max_blocks": 100000, "max_lp_nonzeros": 50000000 } } }
@@ -835,10 +1067,44 @@ gtopt case.json --set resource_limits.max_input_file_size=2e9 \
                 --set resource_limits.max_lp_rows=20000000
 ```
 
+The Python tools (converters, checkers, `gtopt_shared`) apply the same
+idea to every compressed input they read (`.gz` / `.xz` / `.bz2` /
+`.zst` / `.lz4`, split parts included): the DECOMPRESSED size is counted
+while reading and capped at `$GTOPT_MAX_INPUT_FILE_SIZE` bytes (default
+16 GiB, since they hold the file in memory; `0` = unlimited).  Past it
+they stop with `DecompressedSizeError` naming the file and the limit.
+Plain files are not capped there.
+
+```bash
+GTOPT_MAX_INPUT_FILE_SIZE=64e9 plp2gtopt -i plp_case -o gtopt_case
+```
+
 Memory and CPU time are best bounded by the operating system, outside
 gtopt: `prlimit --as=<bytes> gtopt ...` (address space), or a systemd
 unit / cgroup with `MemoryMax=` and `CPUQuota=` for a service
 (`systemd-run --scope -p MemoryMax=32G gtopt ...`).
+
+## InputOptions Fields
+
+`options.input_options` says how gtopt reads its input tables.  By
+default an input that does not say what gtopt should read is an error
+or a warning naming the file, never a silent 0.  Each option keeps the
+former behaviour reachable.
+
+| Field | Type | Default | Effect |
+|-------|------|---------|--------|
+| `csv_delimiter` | string | `"auto"` | Field separator of CSV input tables.  `auto`: `,` silently; `;` = the semicolon / decimal-comma dialect, read with one warning naming the file; a header with both (or neither while the rows have `;`) is an error.  `comma` / `semicolon` force one (`semicolon` implies a decimal comma).  See [CSV dialect](input-data.md#csv-dialect) |
+| `csv_decimal` | string | `"auto"` | Decimal mark of CSV input tables.  `auto`: comma in a `;` file when its numbers use one, point otherwise; a decimal comma in a `,` file is an error.  `point` / `comma` force one.  A thousands separator (`1.234,5`) and mixed marks are always errors |
+| `null_cells` | string | `"error"` | An empty, `NA` or `NaN` cell of an input table (CSV or Parquet null).  `error` names the file, column and data row; `zero` = the legacy read (the cell silently became 0) |
+| `missing_rows` | string | `"warn"` | An element of a long input table with fewer (scenario, stage, block) rows than the file has keys.  Its absent cells read as 0 (the long format drops exact zeros); `warn` names the file and an example uid once per file, `error` rejects the table, `zero` is silent |
+| `missing_cuts_file` | string | `"error"` | A FutureCost `cuts_file` (relative to `input_directory`) that does not exist or cannot be read: the run fails naming it.  `warn` = the legacy run without a future-cost function (SDDP: α of the last phase pinned at 0).  To run without the cuts on purpose, set the FutureCost's `boundary_cuts_mode` to `noload` |
+| `long_index_build` | string | `"sorted"` | How the per-element row index of a long input table is built.  The index is built once per file and shared by every (scene, phase) cell.  `sorted` buckets the rows by element `uid` and sorts each bucket once: *O(rows · log rows)* for any row order.  Once every uid is indexed it releases the `scenario` / `stage` / `block` / `uid` columns; only `value` stays resident.  `incremental` = the legacy row-by-row insert that keeps the whole table.  It is quadratic per element when the file is not written in (scenario, stage, block) order per element: a 34 M-row inflow table took ~25 min under the build lock.  Both build the same index and read the same values |
+| `schedule_value_cache` | boolean | `true` | Resolve the value column of a file schedule (chunk 0, type check) once, when the schedule is built, and keep a pointer into the column the schedule's row index already holds (8 bytes per schedule; float columns are not cached).  `false` = the legacy path that fetches and type-checks the column on every read.  Same values and LP either way.  The 8-byte pointer field is part of every schedule whether the option is on or off, so `false` restores the legacy reads but not the legacy memory layout (uc1k_p52, 52 cells: +3.9 MB heap) |
+| `uc_expression_cache` | boolean | `true` | Parse each user-constraint expression once per run and share the immutable parse tree across every (scene, phase) cell.  `false` = the legacy per-cell parse.  Same LP either way |
+
+```json
+{ "options": { "input_options": { "null_cells": "error" } } }
+```
 
 ## IntegrityOptions Fields
 
@@ -868,6 +1134,7 @@ by default: a run without them writes the same files as before.  See
 | `hot_start_cut_state_map` | string | unset | State renames `old:new,...` (empty new = drop) |
 | `hot_start_cut_source_discount_rate` | number | manifest | Source annual discount rate of the hot-start cuts |
 | `hot_start_cut_pv_offset_hours` | number | `0` | Hours from the source start to this case's start |
+| `hot_start_cut_target_discount` | string | `"stage"` | Target PV factor: `"stage"` (annual factor x the stage `discount_factor` override at each phase end) or `"annual"` (the behaviour before 1.4.0) |
 | `security_checks` | string | `auto` | Security-check profile: `full` (every integrity check, including the full-file SHA-256 of the solver plugins and libraries at every start), `light` (only the cheap checks) or `auto` (`full` for an installed gtopt, detected by the `share/gtopt/gtopt-installed` marker `cmake --install` writes; `light` in a build tree).  `--security-checks` and `$GTOPT_SECURITY_CHECKS` take precedence.  See [Security](security.md#security-check-profile---security-checks) |
 | `input_verify` | string | `warn` | Case credential check: `off`, `warn` (log a missing, unsigned, untrusted, expired or mismatching `gtopt_case.cred.json`, continue) or `strict` (refuse; exit 2).  CLI: `--input-verify`.  See [Run integrity, section 7](design/integrity.md#7-case-credentials-and-run-certificates) |
 | `case_trust_dir` | string | `$GTOPT_CASE_TRUST_DIR`, else `/etc/gtopt/case_keys.d` | Trusted minisign public keys (`*.pub`, optional `revoked.list`) for case credentials; separate from `cut_trust_dir` |
@@ -885,6 +1152,33 @@ by default: a run without them writes the same files as before.  See
 { "options": { "integrity_options": { "manifest": true, "fingerprint_level": 2 } } }
 ```
 
+## ReserveMarketOptions Fields
+
+Engine options of the reserve auction (`options.reserve_market_options`),
+applied to every `ReserveMarket` element of the case; none belongs to an
+offer book.  Full description, the two clearing rules and the stage-2
+settlement: [Reserve Market §4](reserve-market.md#4-engine-options-optionsreserve_market_options).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `clearing_rule` | string | `hard_priority` | How bidders get priority over non-bidders: `hard_priority` (priority cut Σ r_bidders ≥ min(Σ Ō·d·u, Req) with one binary per (service, hour); non-bidders cost ε, bidders a discounted ε·b/T_max) or `cap_penalty` (soft priority: non-bidders priced at the cap θ of their technology, bidders at their offer price; no cut, no binary) |
+| `priority_rhs` | string | `committed` | `hard_priority` only: right-hand side of the priority cut, `committed` (A = Σ Ō·d·u: no unit is switched on just because it bids) or `constant` (A = Σ Ō·d: forces commitment) |
+| `epsilon` | real [$/MW·h] | `0.1` | ε of the stage-1 reserve cost |
+| `bid_cost` | string | `scaled` | `hard_priority` stage-1 cost of a bidder: `scaled` (ε·b/T_max: merit order kept, below every non-bidder) or `price` (the offer price b) |
+| `semicontinuous` | bool | `true` | Model the service minimum `min_mw` as semi-continuous (a binary per column and hour); `false` drops the binaries (LP) |
+| `settlement` | bool | `true` | Run the stage-2 pay-as-bid settlement after the stage-1 solve (monolithic method only; SDDP / cascade skip it with a warning) |
+| `settlement_nonbidder_cost` | real [$/MW·h] | `1e-3` | Stage-2 cost of a non-bidder's reserve (tie-break: non-bidders are never paid) |
+| `cap_margin` | real | `0` | Margin m of the non-pivotal cap VMres = θ·(1 + m) + δ |
+| `delta_array` | `ReserveMarketDelta[]` | `[]` | Operator margins δ [offer price units], rows `{market?, service, block, delta}` (`market` unset = every market); confidential operator input, keep it in its own planning file.  Without it δ = 0 |
+| `delta_table` | string | -- | Input table of more δ rows, read from `<input_directory>/ReserveMarket/<name>` (columns `service`, `block`, `delta`, optional `market`) |
+| `offer_time_scope` | bool | `true` | Honour the `day` of offers, capacities and pivotal flags; `false` applies every row to every day |
+| `offer_quantity_source` | string | `availability` | `availability` (price-only offers, quantity = the computed availability Ō·d) or `offer` (each offer carries `mw`, the maximum per hour; award ≤ min(mw, availability)) |
+| `raw_bands` | string | `first` | Raw offers (`ReserveMarket.raw_offer_table`): rows of a band above 1 are dropped (`first`) or invalid (`error`) |
+| `raw_zero_price` | string | `keep` | Raw offers priced 0: `keep` or `drop` |
+| `raw_invalid_rows` | string | `error` (`discard` in confidential mode) | Invalid raw rows: `error` stops the run, `discard` drops them into the rejects audit |
+| `raw_hour_base` | int | `0` | First hour number of the raw `hour` column: `0` or `1` |
+| `publish_requirement_dual` | bool | `false` | Confidential market mode only: publish the reserve-requirement duals and the clearing price in plaintext (otherwise sealed: they reveal the marginal offer price); see [Encrypted inputs §6](security/encrypted-inputs.md#6-outputs) |
+
 ## SddpOptions Fields
 
 See [SDDP Method](methods/sddp.md) for full documentation with examples.
@@ -893,7 +1187,7 @@ See [SDDP Method](methods/sddp.md) for full documentation with examples.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_iterations` | int | `100` | Maximum forward/backward iterations |
+| `max_iterations` | int | `100` | Maximum forward/backward iterations. In a cascade, level 0 with no explicit cap and no global budget falls back to `[sddp] max-iterations-level0` (500) |
 | `min_iterations` | int | `1` | Minimum iterations before convergence is checked |
 | `convergence_tol` | float | `0.01` | Relative gap tolerance; the stop criterion only when ΔUB stationarity is disabled (`stationary_tol = 0`) |
 
@@ -905,7 +1199,13 @@ See [SDDP Method](methods/sddp.md) for full documentation with examples.
 | `stationary_tol` | float | `0.005` | ΔUB stationarity tolerance (0 = disabled) |
 | `stationary_window` | int | `4` | Look-back window (iterations) for the stationarity check |
 | `stationary_gap_ceiling` | float | `0.02` | A stationary stop needs signed gap below this and `stationary_window` own iterations with cuts; `1.0` disables |
-| `stationary_bound` | string | `"ub_best"` | Signal the stationary stop watches: `"ub_best"` stops when the best (minimum) UB seen so far has not improved by more than `stationary_tol` (relative) over the last `stationary_window` iterations — robust to a noisy UB, ignores the LB and the gap sign; `"ub"` is the pre-2026-12 `\|ΔUB\|` rule; `"lb"` (LB stalled), `"either"` (UB or LB stalled), `"both"`; `"off"` disables the stationary stop (`convergence_tol` decides). The gap ceiling / floor, the own window and `min_iterations` gate every mode. Per cascade level: `cascade_options.level_array.N.sddp_options.stationary_bound` |
+| `stationary_bound` | string | `"ub_best_lb"` | Signal the stationary stop watches: `"ub_best_lb"` (default since 2026-12-07; alias `"ub_best_and_lb"`) stops when the best (minimum) UB seen so far has not improved by more than `stationary_tol` (relative) over the last `stationary_window` iterations AND the LB has stalled; `"ub_best"` watches the best UB alone (robust to a noisy UB, ignores the LB and the gap sign); `"ub"` is the pre-2026-12 `\|ΔUB\|` rule; `"lb"` (LB stalled), `"either"` (UB or LB stalled), `"both"`; `"off"` disables the stationary stop (`convergence_tol` decides). The gap ceiling / floor, the window and `min_iterations` gate every mode. Per cascade level: `cascade_options.level_array.N.sddp_options.stationary_bound` |
+| `stationary_ub_best_filter` | string | `"none"` | Iterations the best-UB signal ranks: `"none"` = raw minimum over every iteration; `"clean"` = only iterations with no lost scene probability, an effective gap `<= stationary_ub_best_max_gap` and a UB not below the current LB (eviction skipped when the gap is `<= stationary_gap_floor` or LB is above UB), ranked on the effective (boundary-corrected) UB. Per cascade level: `cascade_options.level_array.N.sddp_options.stationary_ub_best_filter` |
+| `stationary_ub_best_max_gap` | number | `0.10` | Largest effective gap of a best-UB eligible iteration under `stationary_ub_best_filter = "clean"`; `<= 0` disables the clause. Per cascade level likewise |
+| `stationary_window_scope` | string | `"cumulative"` | Which iterations a cascade level's `stationary_window` counts: `"cumulative"` = the (UB, LB) pairs seeded from the previous levels count toward the minimum and the look-back (the best-UB signal is two-sided across the level boundary); `"level"` = the level's own iterations with cuts only (pre-2026-12-07). No effect outside a cascade. Per cascade level likewise |
+| `cut_sharing_sync` | string | `"barrier"` | With `cut_sharing_mode = "one_phi"` / `"exchangeable"`: `"barrier"` synchronises the backward pass per phase (every scene finishes phase t+1 and the cuts are copied before phase t starts); `"lagged"` lets every scene run its backward pass without waiting and copies the iteration's cuts when the pass ends (the other scenes see them one iteration late; reproducible; cuts stay valid). See [cut sharing note](formulation/sddp-cut-sharing.md) |
+| `exchangeability_check` | string | `"input"` | Check that the scenes share the same future under `cut_sharing_mode = "one_phi"` / `"exchangeable"`. `"input"` (default): decided from the input data before the LP is built (scene-indexed fields of phases >= 1 not overwritten by the apertures, deshielo phases, in-scene probabilities, user-constraint scenario domains, per-scene boundary cuts) and written to `Scene.exchange_group`; declared groups are verified; `one_phi` over several groups is a validation error naming field, scenes and phase.  `"full"` / `"sample"`: the former LP comparison only (every aperture / first, middle and last aperture of every phase).  `"both"`: input check, then the LP `full` comparison as an audit (groups intersected).  `"off"` skips it (`one_phi` only, with a warning). See [cut validity](formulation/sddp-cut-validity.md#71-one_phi-cross-scene-sharing-under-exchangeability) |
+| `cut_audit_oracle` | string | `"off"` | Independent cut-validity oracle (diagnostic, never changes a cut or a bound): `"sample"` compares each new cut with the expected value of the next-phase LPs over all apertures at sampled states (forward trial point, state-box corners, random points; about one extra backward pass per sampled state); `"full"` checks every cut against the exact deterministic equivalent of the backward tree and the lower bound against its optimum (small cases only). Violations are logged at WARNING and counted per iteration. See [SDDP §4.16](methods/sddp.md#416-cut-validity-oracle-cut_audit_oracle) |
 | `stationary_gap_floor` | float | `-1e30` (off) | A stationary stop needs signed gap above this; e.g. `-0.05` refuses LB more than 5 % above UB (opt-in) and keeps iterating. LB above UB is expected when the loaded cuts come from a different system (foreign boundary / hot-start base cuts); a stationary stop with LB more than 5 % above UB logs an INFO note |
 | `convergence_confidence` | float | `0.0` | Confidence level for the PLP-style statistical criterion (0 = disabled) |
 
@@ -914,16 +1214,23 @@ See [SDDP Method](methods/sddp.md) for full documentation with examples.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `cut_directory` | string | `"cuts"` | Directory for Benders cut files |
-| `cut_sharing_mode` | string | `"none"` | Cut sharing between scenes: `"none"`, `"multicut"` (one α per source scene) or `"markov"` (experimental; see `markov_states` / `markov_transition` and [SDDP Markov](formulation/sddp-markov.md)). The removed `"expected"`, `"broadcast_mean"`, `"accumulate"`, `"max"` names are rejected |
+| `cut_sharing_mode` | string | `"none"` | Cut sharing between scenes: `"none"`, `"multicut"` (one α per source scene), `"markov"` (experimental; see `markov_states` / `markov_transition` and [SDDP Markov](formulation/sddp-markov.md)) or `"one_phi"` (PLP one-phi: a single α per scene and every scene's cut installed on every other scene's α, rescaled by the probability ratio; valid only when the scenes share the same future — same backward apertures and stage data — which the solver checks at start-up and otherwise refuses; see [SDDP §4.6](methods/sddp.md#46-cut-sharing-optional)). The removed `"expected"`, `"broadcast_mean"`, `"accumulate"`, `"max"` names are rejected |
 | `markov_states` | int array | -- | `markov` only: Markov state of each scene, in `[0, M)` |
 | `markov_transition` | float array | -- | `markov` only: row-major M×M row-stochastic transition matrix |
 | `forward_sampling_mode` | string | `"persistent"` | `"persistent"` (each scene follows its own path) or `"resampled"` (probability-weighted re-draw at each phase boundary, matching the `multicut` bound) |
 | `integer_cuts_mode` | string | `"none"` | Cuts on cells with integer columns: `"none"` or `"strengthened"` (LP-relaxation cut with a Lagrangian intercept from one MIP; needs a MIP-capable solver) |
 | `strengthened_mip_time_limit` | real (s) | `30` | Time limit of the auxiliary Lagrangian MIP of each strengthened cut.  An administrative limit on that one sub-solve, not on the forward or backward solves: on expiry the cell keeps the valid LP-relaxation cut and the iteration goes on.  Unset: 30 s, or the backward `solver_options.time_limit` when set; `0` (or negative): no limit |
 | `cut_drain_mode` | string | `"iteration"` | Asynchronous runs: which in-flight cuts are kept after the stop signal: `"iteration"` (cuts of certified iterations; deterministic), `"count"`, `"all"` |
-| `cut_coeff_eps` | float | `1e-8` | Drop cut coefficients below this absolute value (and their RHS term) |
+| `stop_simulation_mode` | string | `"no_backtrack"` | Simulation pass after a graceful stop (first SIGTERM, sentinel, API stop): `"no_backtrack"` (no pass when no training iteration completed; otherwise a scene that needs a forward backtrack under the pending stop is cancelled, so the first stop ends within one forward attempt), `"full"` (legacy: the pass ignores a graceful stop), `"skip"` (no pass after a stop); cuts and status are saved in every mode |
+| `stateless_mode` | string | `"auto"` | Problem without state variables (no state link in any scene or phase: no storage, no expansion, nothing carried between phases): `"auto"` skips the training when no cut is loaded either (hot start, boundary, inherited cascade cuts), `max_iterations > 0`, the backward pass sees the forward's own distribution (no explicit apertures, no dependent hydrology, persistent forward sampling), the level runs its simulation pass and no iteration is resumed; it then solves every (scene, phase) once in the simulation pass, the phases in parallel, and reports LB = UB = the sum of the phase costs (gap 0, converged; no cuts).  Otherwise it trains as `"train"`.  `"train"` iterates; without state links and loaded cuts an exact zero gap stops it.  `"stationary"` (legacy) iterates and stops only by the configured rules |
+| `cut_dedup` | string | `"stateless"` | Skip a backward optimality cut equal (c·eps relative, c = 1e3) to one the scene already installed on that phase (a parallel copy of a row): `"stateless"` only in a problem without state variables (its constant cuts repeat every iteration), `"all"` in every problem (an iteration whose cuts were all skipped leaves none in the checkpoint, so a resumed level counts fewer iterations done), `"off"` installs every cut.  Never under cut sharing across scenes (shared and averaged cuts are built from each iteration's stored cuts) |
+| `cut_coeff_eps` | float | `1e-8` | Drop cut coefficients below this absolute value; with `cut_coeff_safe_drop` the row bound is relaxed by the term's worst case over the column box (kept when the box is unbounded) |
+| `cut_coeff_rel_eps` | float | `1e-9` | Drop a cut term when abs(coef) × box width is below this fraction of the row's largest such product (terms with a finite box), relaxing the row bound by the term's worst case over the box so the cut stays valid; `0` disables |
+| `cut_coeff_safe_drop` | bool | `true` | Validity-preserving drop of tiny cut coefficients (see `cut_coeff_eps`); `false`: the legacy plain drop, which can cut off feasible points |
 | `scale_alpha` | float | `0` (auto) | Divisor of the future-cost column α (auto = the largest state-variable scale) |
 | `alpha_min` | float | -- | Lower bound on α [$]; set `0` when every stage cost is non-negative. Not valid with negative-cost elements or `boundary_cuts_mean_shift` |
+| `alpha_floor_mode` | string | `"auto"` | α floor after a cut: `"auto"` = max(0, cut box minimum) when the future cost is provably ≥ 0 (no negative objective term in later phases, no terminal FutureCost, no user α), else the box minimum; `"box_min"` = box minimum only. See [SDDP](methods/sddp.md) |
+| `lower_bound_mode` | string | `"best"` | Reported SDDP LB: `"best"` = running maximum of the master values (monotone), `"last"` = current master value. The raw value is `lower_bound_raw` |
 | `max_cuts_per_phase` | int | `0` | Maximum stored cuts per (scene, phase) (0 = unlimited) |
 | `cut_prune_interval` | int | `10` | Iterations between cut pruning passes |
 | `prune_dual_threshold` | float | `1e-8` | Dual threshold for inactive cut detection |
@@ -932,7 +1239,7 @@ See [SDDP Method](methods/sddp.md) for full documentation with examples.
 | `save_per_iteration` | bool | `true` | Save cuts after every iteration (not just at end) |
 | `cut_recovery_mode` | string | `"none"` | Cut persistence: `"none"`, `"keep"`, `"append"`, `"replace"` |
 | `recovery_mode` | string | `"full"` | Recovery from a previous run (with `cut_recovery_mode`): `"none"`, `"cuts"`, `"full"` |
-| `cuts_input_file` | string | -- | CSV file for hot-start cuts |
+| `cuts_input_file` | string | -- | Hot-start cut file (Parquet), loaded under `--recover` (`recovery_mode >= cuts`); in a cascade at every level. Per cascade level: `cascade_options.level_array.N.sddp_options.cuts_input_file` loads into that level only, without `--recover`, and replaces the base file there (`""` = none); see [Cascade §2.5](methods/cascade.md#25-reduced-networks-per-level) |
 | `boundary_cuts_file` | string | -- | Deprecated alias → `future_cost_array[].cuts_file` (sddp/cascade only) |
 | `boundary_cuts_mode` | string | -- | Deprecated alias → `future_cost_array[].mode` (sddp/cascade only) |
 | `boundary_cut_sharing_mode` | string | -- | Deprecated alias → `future_cost_array[].sharing` (sddp/cascade only) |
@@ -949,15 +1256,33 @@ The FCF boundary cuts are configured on the FutureCost element
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `elastic_penalty` | float | `1.0` | Penalty for elastic slack variables in feasibility |
-| `elastic_mode` | string | `"farkas_recursive"` | Elastic filter mode: `"chinneck"` (alias `"iis"`), `"single_cut"` (alias `"cut"`), `"multi_cut"`, `"state_repair"` (alias `"plp"`), `"farkas_recursive"` (see `docs/methods/sddp.md` §5.4) |
-| `fact_eps` | float | `1e-8` | PLP FactEPS tolerance for `state_repair` / `farkas_recursive` |
-| `fact_max_cycles` | int | `500` | PLP FactMXC per-(scene, phase) solve-cycle cap for `state_repair` / `farkas_recursive` |
+| `elastic_mode` | string | `"elastic_recursive"` | Elastic filter mode: `"chinneck"` (alias `"iis"`), `"single_cut"` (alias `"cut"`), `"multi_cut"`, `"state_repair"` (alias `"plp"`), `"elastic_recursive"` (see `docs/methods/sddp.md` §5.4) |
+| `fact_eps` | float | `1e-8` | PLP FactEPS tolerance for `state_repair` / `elastic_recursive` |
+| `fact_max_cycles` | int | `500` | PLP FactMXC per-(scene, phase) solve-cycle cap for `state_repair` / `elastic_recursive`; also the per-(scene, phase, iteration) aperture cut-cycle cap of `aperture_infeasibility = "feasibility_cut_reforward"` (PLP's compiled default is 5000; CEN runs use 500) |
 | `fcut_log` | bool | `false` | Write the PLP-style feasibility-cut debug log `gtopt_fcut.log` (`plpfact.log` analogue) to `log_directory`; CLI shorthand `--fcut-log` (see `docs/methods/sddp.md` §5.4) |
 | `multi_cut_threshold` | int | `100` | Persistent cumulative infeasibility count at a (scene, phase) before switching to multi_cut (0 = always; <0 = disabled) |
 | `feasibility_cut_links` | string | `"all"` | State links in the aggregated forward-pass feasibility cut (`single_cut`, and the aggregated fallback of `multi_cut` / `chinneck`): `"all"` keeps every link with a nonzero fixing-row dual (the classical L-shaped cut, valid with coupled reservoirs); `"plp"` (PLP parity) also drops links whose slack barely moved, valid only with a single reservoir (see `docs/methods/sddp.md` §5.4) |
 | `terminal_failure_threshold` | int | `2` | Consecutive iterations in which the elastic filter produced no feasibility cut for a scene before that scene's forward pass is skipped until new cuts arrive (0 = off) |
 | `forward_fail_stop` | bool | `false` | `true`: an infeasible phase installs its feasibility cut and ends the scene's forward pass for this iteration; `false`: PLP-style backtracking (re-solve the previous phase under the new cut) |
-| `forward_infeas_rollback` | bool | `true` | Delete the cuts of a scene declared infeasible in the forward pass; the run aborts if every failed scene stalls without new cuts |
+| `forward_no_progress_stop` | bool | `true` | Backtracking forward pass (`forward_fail_stop = false`): declare the scene infeasible for the iteration when a feasibility cut cannot move the previous phase's trial state (no installed row cuts it off, or the trial repeats); the warning names the phase and the required state values. `false`: loop until `forward_max_attempts` (see `docs/methods/sddp.md` §5.7) |
+| `forward_snap_tol` | float | `1e-6` | Tolerance snap of a no-progress backtrack: when the elastic repair of an infeasible forward phase moves every state link by at most `forward_snap_tol × max(1, box width)`, the phase is re-solved once, cold, at the repaired state before `forward_no_progress_stop` may declare the scene infeasible; `0` disables (see `docs/methods/sddp.md` §5.7) |
+| `forward_tolerance_factor` | float | `10` | Forward tolerance accept, solver-tolerance factor k: an infeasible forward phase whose elastic repair V, in the units of the feasibility cut it would emit, is at most `max(forward_roundoff_factor · eps · \|rhs\|, k · feasible_eps)` is feasible within tolerance — no fcut, no backtrack; it is re-solved once, cold, at the elastic solution (incoming state within ±k·feasible_eps of the clone's, never outside the source box), log `TOLERANCE_ACCEPT`; `0` drops this part (see `docs/methods/sddp.md` §5.7) |
+| `forward_roundoff_factor` | float | `1000` | Forward tolerance accept, roundoff factor c: V ≤ c · eps · \|rhs\| is roundoff of the cut itself (it cannot separate its trial); `0` drops this part, both factors `0` disable the accept |
+| `fcut_inward_margin` | float | `0` | Inward safety margin of forward feasibility cuts, in solver feasibility tolerances ε: the cut bound moves inward by `margin × ε × max(1, max abs(π_i)·col_scale_i)`, capped at the row's maximum over the state box, so the next trial state lands strictly inside instead of ε short; cuts off only states within that margin of the boundary, so a case whose only feasible state lies on the boundary becomes infeasible (opt-in; the tolerance snap handles such cycles by default); `0` disables (see `docs/methods/sddp.md` §5.7) |
+| `multi_cut_projection` | bool | `true` | Make the `multi_cut` per-state feasibility bounds valid: each bound is replaced by the min / max of that state over the infeasible phase's feasible region with every other incoming state free in its box, and dropped when it no longer cuts off the trial state (another state can supply the shortfall). `false`: the legacy bounds at the elastic repair's values, which can cut off feasible states (see `docs/methods/sddp.md` §5.7) |
+| `fcut_deepen` | bool | `true` | Raise the right-hand side of every aggregated forward feasibility cut `π·x ≥ r` to `min π·x` over the infeasible phase's feasible region with every incoming state free in its source box (one LP re-solve per cut): the cut then supports that region instead of shaving the current vertex, which ends the vertex-by-vertex backtrack over many substitutable states; `false` keeps the elastic right-hand side (see `docs/methods/sddp.md` §5.7) |
+| `fcut_skip_implied` | bool | `true` | Skip a forward feasibility-cut row an installed fcut on the same phase already implies (same columns, proportional coefficients, right-hand side no tighter than 1e-7 relative); it is neither installed nor counted as backtrack progress, so the aggregated fallback and the no-progress escalation still act when the previous phase keeps the installed row only to its solver tolerance.  `false` = legacy (see `docs/methods/sddp.md` §5.7) |
+| `elastic_energy_alpha` | float | `1.0` | Energy share α ∈ [0, 1] of the elastic slack price under `model_options.elastic_cost_model = energy`, blended WITHIN money units: state i's slack costs `max((1 − α)·b·VOLL + α·VOLL·|f_i|, 1e-3·b·VOLL)` × cost_factor per physical unit (VOLL = `max(1 USD/MWh, demand_fail_cost)`, f_i its energy_equivalent_factor, b = `elastic_base_cost`).  `1` = the per-state energy price, `0` = the uniform price (the `penalty` model); the same price in the Phase-1 filters and the elastic value cut; validated in [0, 1] |
+| `elastic_base_cost` | float | unset | Dimensionless uniform weight b of the elastic slack price: the uniform price is `b × VOLL × cost_factor` per physical unit (one scalar shared by all states, > 0).  Unset: the mean |energy_equivalent_factor| over the phase's incoming states with a factor (computed per elastic solve), so the uniform price is VOLL × the mean energy factor; an explicit number overrides it |
+| `fcut_box_check` | string | `"clip"` | Box limit of new forward feasibility-cut rows before they are installed on phase p−1. `"clip"`: a row `σᵀx ≥ r` whose coordinate-wise maximum M over p−1's physical state box is below r is installed as `σᵀx ≥ M` (every state with σ ≠ 0 at its favourable bound; state_repair per-link bounds become emin / emax); a set of rows (multi_cut, or new rows plus the fcuts already on p−1) infeasible over that box gets each new bound shifted by its minimal violation (small box LP, min Σ w_k v_k, w_k = 1/‖σ_k‖₁). The residual r − M is the physical shortfall the box cannot cover; it is logged as `BOX_CLIPPED` in `gtopt_fcut.log` (cut units, physical, MWh). `"off"`: install unchanged (legacy) |
+| `elastic_algorithm` | string | `"dual"` | LP algorithm of pass 1 of the forward elastic (Phase-1) clone, independent of the forward algorithm: `"dual"` simplex (default; a vertex — barrier's analytic centre of the degenerate bus-dual face prices every electrically coupled basin and spreads the cut over disconnected reservoirs), `"inherit"` (the forward algorithm), `"primal"` simplex, `"barrier"` (primal crossover), `"auto"` (solver default) |
+| `elastic_second_pass` | string | `"dual"` | Second solve of the forward elastic clone (cold after a barrier pass 1 — a warm start keeps the crossover vertex and its dense central duals —, warm after a simplex pass 1); the cut's duals and V are read from it, and the consumed-nudge retries run with it, never a cold barrier. Barrier + crossover locates a tiny repair V only to its convergence tolerance (~1e-8 relative; Colombia s3 p43 V = 1.2e-8 LP units) and its vertex on a degenerate dual face is arbitrary. `"dual"`: warm dual simplex; `"crossover"`: warm primal simplex; `"none"`: single solve (legacy) |
+| `forward_accept_elastic` | string | `"box_clipped"` | What the forward pass does at a no-progress point (`forward_no_progress_stop`: the new fcut on p−1 repeats a trial already seen or does not cut it off). The phase is re-solved once at the incoming state repaired by an elastic clone that keeps the objective. The incoming states stay inside their box [emin, emax]; the shortfall no in-box state can cover is put on the requirement that cannot be met — the phase's installed feasibility cuts (the next phases' requirements, e.g. a withdrawal) get a `+z` slack — so the reading is "the requirement is short by X (Y MWh)", never water above emax. State moves and requirement shortfalls are priced at `demand_fail_cost` × `energy_equivalent_factor` per physical unit (× probability, discount; a requirement row at its cheapest state); the requirement rows are relaxed for the re-solve only, the next phase then repairs the short incoming state without paying that water twice. The penalty is added to the phase opex, so it enters the upper bound (the lower bound is unaffected). Logged as `ELASTIC_ACCEPT` in `gtopt_fcut.log` (physical, MWh, cost). `"box_clipped"`: accept only when this event's fcut was limited to the box of p−1 (`fcut_box_check = clip`, a `BOX_CLIPPED` record: no state of the box repairs p). `"always"`: every no-progress point. `"never"`: declare the scene infeasible (legacy) |
+| `fcut_strip_edge_duals` | bool | `true` | Keep box-edge degenerate duals out of the elastic feasibility cuts: a state whose trial sits exactly at its emin / emax is evaluated just inside its box in the elastic clone (1e-5 of the box width). At the edge every dual between 0 and the slack price is optimal and CPLEX / HiGHS return the slack price, so the cut priced states whose move repairs nothing and the previous phase met it by moving one of them (500 fcut cycles on the XM weekly case). The cut stays valid. Not applied under `elastic_mode = state_repair` (PLP parity). `false` = legacy clone |
+| `fcut_slack_cost_factor` | float | `2` | Cost factor of the elastic slacks on the phase's installed feasibility-cut rows, relative to the state slack (`row_scale`).  At `1` a cut the incoming state relieves 1:1 ties with the state slack, the fixing-row dual is degenerate (zero) and the scene can end with no usable cut; any factor > 1 breaks the tie and the cut stays valid.  Applied with `fcut_strip_edge_duals`, not under `state_repair`.  `1` = legacy. |
+| `fcut_edge_dual_mode` | string | `"nudge"` | Box-edge dual handling of the elastic feasibility cuts (with `fcut_strip_edge_duals`, not under `state_repair`). A state whose trial sits on an edge of its source box has a degenerate fixing-row dual `σ = aᵀλ + μ` (μ = the dependent column's box reduced cost); solvers return the slack price, so every state parked at emin / emax entered the cut. `"nudge"` (default): evaluate edge states just inside the box (`fcut_edge_nudge_shrink`, κ = 0.05: separation ≥ 0.9·V, one extra solve); the only mode with sparse support under every solver (the exact modes below can still return the degenerate bus-balance duals of the electrical coupling: CPLEX dual simplex, any barrier). `"free_bound"`: drop that bound in the clone (redundant there: the outward slack is capped at 0), so μ = 0; same primal and V, no extra solve. `"rc_strip"`: post-process σ − rc(dep) with the corrected intercept; no extra solve. `"both"`: nudge + rc_strip. `"off"`: legacy, also with trial-capped slacks (every other mode leaves the slacks uncapped: a binding cap gives \|σ\| > c and a cut that may not cut its trial). |
+| `fcut_edge_nudge_shrink` | float ≥ 0 | `0.05` | When the `fcut_strip_edge_duals` nudge covers the whole elastic repair (a deficit smaller than the nudge), re-solve the clone at the trial for the true repair V, then inside the box with one uniform nudge `max(κ·V / Σ c_k, 10 × feasible_eps)` (LP units; `c_k` the slack prices of the edge states, `feasible_eps` 1e-6 when unset); kept when it still repairs ≥ V/2; the cut cuts the trial by at least (1 − 2κ)·V (0.9·V at the default). The duals are then the interior sensitivities and the cut prices only the states that can repair. Used by `fcut_edge_dual_mode = "nudge"`. `0` = keep the at-trial clone, whose box-edge duals price every state parked at emin / emax (Colombia s3: a 24-reservoir cut met by raising unrelated reservoirs, `forward_no_progress_stop`). Set with `--set sddp_options.fcut_edge_nudge_shrink=K` || `share_cut_own_scene` | bool | `false` | `cut_sharing_mode = multicut` / `markov`: the broadcast also re-installs each backward cut on the scene that produced it, which already has it (a repeated row); `false` skips that copy, `true` restores the legacy duplicate || `forward_infeas_rollback` | bool | `true` | Delete the cuts of a scene declared infeasible in the forward pass; the run aborts if every failed scene stalls without new cuts |
+| `forward_infeas_rollback_scope` | string | `"all"` | Cuts the rollback deletes: `"all"` (every cut of the scene; its master restarts from the α floor, so its raw LB falls) or `"fcuts_only"` (only the feasibility cuts; the optimality cuts come from valid subproblem duals and stay valid whatever the trajectory).  The reported LB is already monotone under `lower_bound_mode = "best"`; `fcuts_only` keeps the master itself from losing its cuts |
 | `forward_max_fallbacks` | int | `solver_options.max_fallbacks` | Algorithm-fallback attempts for forward-pass solves |
 | `backward_max_fallbacks` | int | `0` | Algorithm-fallback attempts for backward-pass and aperture solves (0 = fail at once) |
 | `backward_resolve_target` | bool | `true` | Re-solve phase t at the trial state before building the cut for phase t−1, so cuts added earlier in the same backward pass are reflected |
@@ -971,13 +1296,36 @@ The FCF boundary cuts are configured on the FutureCost element
 | `aperture_directory` | string | -- | Alternate data directory for aperture scenarios |
 | `num_apertures` | int | -- | First-N selector on each phase's `Phase.apertures` (unset = all, `0` = pure Benders). With the wettest-first order written by `plp2gtopt`, picks the N wettest |
 | `aperture_selection_mode` | string | `"head"` | How `num_apertures` picks: `"head"` (first N), `"stride"` (alias `interleave` / `spread`: evenly spaced), `"tail"` (alias `last`: last N) |
+| `aperture_solve_order` | string | `"reverse"` | Order in which the picked apertures of a (scene, phase) are solved (the warm chain): `"given"` (the `Phase.apertures` order), `"reverse"`, `"uid"` (ascending uid, PLP's order). Same aperture set and weights; only the pivot path changes |
+| `dependent_hydrology_mode` | string | `"apertures"` | How the backward pass treats stages flagged `Stage.dependent_hydrology` (PLP `FDesh`): `"apertures"` re-draws only the flows marked `Flow.independent_hydrology` there, every other flow keeps the scene's forward inflow; `"off"` ignores the flag (every flow follows the aperture in every stage). No effect without flagged stages; `persistent` = `apertures` plus PLP's pricing of a dependent phase (only the scene's own future-cost column under `multicut`) |
 | `aperture_system_file` | string | -- | Planning JSON whose `system` replaces the forward system in the backward aperture solves (a cheaper model with the same state elements). Overridden by `CascadeLevel` / `Phase.aperture_system_file` |
-| `aperture_solve_mode` | string | `"warm"` | Per-aperture solve and cut recovery: `"cold"`, `"warm"` (re-optimise the chunk-resident basis), `"reduced_cost"` (barrier without crossover), `"dual_shared"` (one representative solve, the other cuts synthesised), `"screened"` (`dual_shared` plus exact re-solves of the loosest cuts). See [SDDP §4.4](methods/sddp.md) |
+| `aperture_solve_mode` | string | `"warm"` | Per-aperture solve and cut recovery: `"cold"`, `"warm"` (re-optimise the chunk-resident basis), `"reduced_cost"` (barrier without crossover), `"dual_shared"` (one representative solve, the other cuts synthesised), `"screened"` (`dual_shared` plus exact re-solves of the loosest cuts). `cold` / `reduced_cost` clear the basis between apertures, so HiGHS solves them really cold (bounds and paths can differ from releases before 1.4). Under `warm`, `aperture_dedup` and `aperture_solve_order` change the warm-start chain and can change the SDDP path at dual-degenerate trial states; the cuts stay valid. See [SDDP §4.4](methods/sddp.md) |
 | `aperture_screen_count` | int | `2` | `screened` only: synthesised cuts re-solved exactly |
 | `aperture_seed_basis` | bool | `false` | Seed each iteration's first aperture from the previous iteration's basis (vertex modes only) |
-| `aperture_infeasibility` | string | `"feasibility_cut"` | Proven-infeasible backward aperture: `"feasibility_cut"` (alias `"fcut"`): elastic feasibility cut built at phase s and installed on phase s-1 at the iteration boundary (active from the next forward pass); the cell installs no optimality cut that iteration; when the cut cannot be built the aperture falls back to drop with a WARNING.  `"drop"`: drop and renormalise the expected cut (the 1.2.0 behaviour). See [SDDP §4.4](methods/sddp.md#feasibility-cuts-for-infeasible-apertures-aperture_infeasibility) |
-| `aperture_fcut_after_drops` | int | `2` | With `feasibility_cut`: an aperture is dropped on its first N proven infeasibilities in a (scene, phase) and gets feasibility cuts from the (N+1)-th on (default: cut at the 3rd infeasibility; INFO when it switches); `0` = cut from the first infeasibility. Counters restart per solve / cascade level |
+| `aperture_warm_presolve` | bool | `false` | Keep solver presolve on for the warm aperture re-solves (apertures 2..N of a chunk). CPLEX crushes the resident basis through presolve; HiGHS drops it, so keep `false` there. Measured 2026-12-06 with CPLEX 22.1.1 on a 2-year national case (2 iterations, `basis_cross_mode = off`; CPLEX calls logged): `true` does set `PREIND = 1` on every warm solve, but the deterministic work is identical to `false` (same ticks, same simplex iterations per aperture, same bounds to the last digit): with `ADVIND = 1` and a resident basis CPLEX re-optimizes without presolving. Neutral, so the default stays `false` |
+| `backward_update_lp` | bool | `false` | Re-evaluate the volume-dependent coefficients (turbine production factor, seepage, discharge limit) at the forward solution before the backward / aperture solves of the same iteration (legacy). Default `false`: the backward LPs keep the coefficients the forward LP solved with, so each cut is built from the LP the forward solved; they are refreshed by the next forward pass, like PLP `Rendim` |
+| `aperture_dedup` | bool | `true` | Solve identical backward apertures of a (scene, phase) once, with the summed weight of the copies (same expected cut; exact comparison of every value the aperture writes, after the dependent-hydrology rule). Phases whose aperture list repeats a hydrology are reported (N apertures, K distinct): a modelling problem of the case. `false` solves every listed aperture and reports nothing |
+| `aperture_infeasibility` | string | `"feasibility_cut"` | Proven-infeasible backward aperture: `"feasibility_cut"` (alias `"fcut"`): elastic feasibility cut built at phase s and installed on phase s-1 at the iteration boundary (active from the next forward pass); the cell's optimality cut follows `aperture_fcut_cell_cut`; when the cut cannot be built the aperture falls back to drop with a WARNING.  `"feasibility_cut_reforward"` (alias `"reforward"`): PLP `plp-fasedual.f` handling — the cut is installed at once on phase s-1 of the same scene, the scene's forward pass is re-run (s-1..s, or s-1..T after `aperture_fcut_reduced_iterations`) and the apertures of s are re-solved before the optimality cut is built; capped by `fact_max_cycles`, then drop.  `"drop"`: drop the aperture; the cell's expected cut follows `aperture_drop_weighting` (the 1.2.0 behaviour renormalised it). See [SDDP §4.4](methods/sddp.md#feasibility-cuts-for-infeasible-apertures-aperture_infeasibility) |
+| `aperture_fcut_reduced_iterations` | int | `10` | With `feasibility_cut_reforward`: iterations (0-based, counted from the solve's first) whose re-forward covers phases s-1..s only (PLP `DualFactIter`); later iterations re-forward s-1..T and restart the scene's backward at T.  `0` = always the full window |
+| `aperture_fcut_after_drops` | int | `0` | With `feasibility_cut`: an aperture is dropped on its first N proven infeasibilities in a (scene, phase) and gets feasibility cuts from the (N+1)-th on (INFO when it switches); `0` (default since 2026-12, was `2`) = the L-shaped rule from the first infeasibility. The dropped cells of the soft window follow `aperture_drop_weighting`. Counters restart per solve / cascade level |
+| `aperture_failure_value` | string | `"wettest"` | Value of an aperture that stays failed (no optimality cut: proven infeasible, past the repeat cap, timed out, abandoned).  `"wettest"` (default since 1.4, alias `"cheapest"`): a PROVEN-infeasible aperture TRANSFERS its whole probability to the per-aperture cut of the nearest FEASIBLE aperture on the wet side of its cell's ordered wetness list — the feasible aperture with the greatest rank strictly smaller than the failed one's in the wettest → driest `Phase.apertures` list — by ADDING its probability to that cut's weight in the cell's expected optimality cut: no new row, no renormalisation, the cell keeps its full mass (several failures may collapse on one target, accumulating there; a memo-hit duplicate uid transfers once).  A proven-infeasible aperture still gets its feasibility cut in the same iteration; the infeasibility is the feasibility cut's job, the optimality cut keeps the low feasible values, never a value inflated by elastic penalties or a pessimistic guess.  Valid under-estimator: the cost-to-go is non-increasing in the inflow, so for a wetter target t c_t(x) ≤ Q_t(x) ≤ Q_k(x) and the transferred expectation stays below the true cell cost-to-go; tighter than the 1.4.0 wet fill, which valued every failure with the cut of the WETTEST feasible aperture — the nearest wetter one carries a higher valid cut.  When no feasible aperture is wetter than the failed one (it is the cell's wettest, or nothing solved): `stale`, else `drop_weighting` (WARNING per cell).  `"drop_weighting"` (before 1.4): dropped, cell cut per `aperture_drop_weighting`.  `"elastic"`: every failed aperture left without a feasibility cut (proven infeasible past `aperture_fcut_max_repeats` or with an unbuildable cut, in the `aperture_fcut_after_drops` soft window, timed out, abandoned, non-optimal) is solved elastic (state links relaxed with slacks priced in money at VOLL = `demand_fail_cost` × energy factor × probability × discount, the `elastic_cost_model` / `elastic_energy_alpha` price, original objective kept) and its value + fixing-row duals give a valid cut (the elastic LP is a relaxation); else `"stale"`; else `drop_weighting`.  While the aperture still gets a feasibility cut it is not valued (no double cut); a valued soft-window infeasibility still counts toward `aperture_fcut_after_drops`.  `"stale"`: the last optimality cut of the same (scene, phase, aperture); else `drop_weighting`.  A valued aperture keeps its full probability and is not counted as dropped (`aperture_drop_tolerance`, weight lost); the run summary counts them.  Default = the `aperture-failure-value` line of `gtopt-defaults.conf` |
+| `aperture_drop_weighting` | string | `"lower_bound"` | Expected optimality cut of a (scene, phase) cell with dropped apertures (`drop` mode, the soft window of `aperture_fcut_after_drops`, and every fallback: cut not buildable, time-out, abandoned solve). `"lower_bound"`: keep the probability mass, α ≥ Σ_F pₖcₖ + Σ_D pₖ·L, L = 0 when `alpha_floor_mode = "auto"` proves the future cost ≥ 0 (`alpha_min` too, the larger that holds, only with `aperture_drop_floor_alpha_min`); without a floor the cell installs no cut that iteration.  Apertures with no source scenario count as dropped mass.  `"skip_cut"`: no optimality cut.  `"renormalise"` (alias `"renormalize"`): the pre-2026-12 cut renormalised over the feasible apertures — possibly invalid (overestimates Q when the cheap apertures are the infeasible ones), tagged `rcut`, counted in the run summary / `solver_status.json`, WARNING once per run. See [SDDP §4.4](methods/sddp.md#infeasible-apertures-drop-and-rescale) |
+| `aperture_fcut_cell_cut` | string | `"lower_bound"` | Optimality cut of a (scene, phase) cell whose infeasible apertures produced feasibility cuts.  `"lower_bound"`: with `aperture_drop_weighting = "lower_bound"`, the cell ALSO installs α ≥ Σ_F pₖcₖ(x) + Σ_D pₖ·L next to its feasibility cuts — original probabilities, every failed aperture (infeasible with or without a cut, timed out, abandoned, non-optimal) at the floor L (0 when `alpha_floor_mode = "auto"` proves the future cost ≥ 0; `alpha_min` only with `aperture_drop_floor_alpha_min`); valid under the expected value.  `"skip"`: feasibility cuts only (the L-shaped rule before 2026-12). See [SDDP §4.4](methods/sddp.md#feasibility-cuts-for-infeasible-apertures-aperture_infeasibility) |
+| `aperture_fcut_eps` | real | `0` | With `feasibility_cut` / `feasibility_cut_reforward`: outward margin of repeated aperture feasibility cuts (PLP `FactEPS` style).  Only a cut that repeats the previous cut of its (scene, phase, aperture) within `aperture_fcut_repeat_tol` is relaxed: its k-th consecutive repeat, `Σ πᵢxᵢ ≥ r`, gets `r + k·eps·max(1, \|r\|) + \|Δ\|` (Δ = elastic repair distance of the trial state on that aperture), so the next trial lands strictly inside the aperture's feasible set; a changed cut is a new cut (no margin, k restarts).  A repeated cut with separation ~0 is kept once the margin separates it.  `0` = off (the cut unchanged). See [SDDP §4.4](methods/sddp.md#feasibility-cuts-for-infeasible-apertures-aperture_infeasibility) |
+| `aperture_fcut_max_repeats` | int | `-1` | With `aperture_fcut_eps > 0`: feasibility cuts per (scene, phase, aperture); past it the aperture is dropped (`aperture_drop_weighting`, fallback reason `repetition cap`), or valued by its elastic solve under `"elastic"`.  Counts every proven infeasibility of the triple, changed cut or not; past the cap nothing more is added (no cut, margin or dump).  `-1` = auto = state variables coupling into the phase × 2; `0` = never cut |
+| `aperture_fcut_repeat_tol` | real | `1e-4` | With `aperture_fcut_eps > 0`: max normalised distance between a new aperture feasibility cut and the previous one of the same aperture for the new cut to count as a repeat (each row divided by its largest \|coefficient\|; max of the coefficient differences and the relative rhs difference).  1e-4 (to be tuned on real dumps): above the solvers' 1e-6 feasibility tolerance, so cuts from the same elastic vertex are one cut while a vertex change stays a new cut |
+| `aperture_fcut_dump_after` | int | `-1` | With `aperture_fcut_eps > 0`: the aperture LP and trial state are saved to `log_directory/aperture_failures` on every proven infeasibility from this count up to `aperture_fcut_max_repeats` (sidecar field `infeasible_repeats`).  `-1` = auto = floor(state variables / 2) + 1; `0` = off.  Independent of `aperture_failure_dump`; same `aperture_failure_dump_max` caps |
+| `aperture_drop_tolerance` | real | `0` | Largest fraction of an iteration's backward aperture solves that may be infeasible — dropped (any failure) or replaced by a feasibility cut — and still let a convergence stop (gap, stationary, statistical) through; the stop is logged with the count and fraction.  `0` = strict (any infeasible aperture blocks the stop); e.g. `0.001` = 0.1 % |
+| `aperture_drop_floor_alpha_min` | bool | `false` | Use `alpha_min` as the per-aperture floor L of the probability-preserving cut (`aperture_drop_weighting`, `aperture_fcut_cell_cut`).  Off by default: `alpha_min` bounds the EXPECTED cost-to-go, not each aperture's (two apertures at 0.5 with Q = 0 and 100: α ≥ 50 holds, yet the dropped cheap one at 50 gives 75 > 50), and it is not folded by the scene probability.  Set it only when `alpha_min` ≤ Qₖ(x) for every aperture k and state x |
 | `aperture_fcut_sharing` | bool | `false` | With `feasibility_cut`: install each aperture feasibility cut on every scene (synchronous path only; valid when scenes differ only in data the apertures overwrite) |
+| `aperture_rescue` | string | `"numerics"` | Retry of an `abandoned` / `non_optimal` aperture solve: `"numerics"` = one rescue solve on the same clone with presolve off, the backend's robust mode (CPLEX: numerical emphasis, aggressive scaling, Markowitz 0.9, looser tolerances; restored afterwards) and the other algorithm family (barrier + crossover after simplex, dual simplex after barrier), within min(`aperture_timeout` - elapsed, `aperture_timeout` / 2); `"none"` = the legacy cold barrier retry. A timed-out aperture is never retried. CLI: `--aperture-rescue` |
+| `aperture_failure_dump` | string | `"no_cut"` | Failed apertures whose clone LP (as solved) is saved to `<log_directory>/aperture_failures/i<it>_s<scene>_p<phase>_a<ap>.lp.zst` with a JSON sidecar (kind, solver, status, solve time, limit, rescue, solver options, trial state, repetition count): `"no_cut"` = apertures that left no valid cut (timed out, abandoned / non-optimal after the rescue, proven infeasible without a feasibility cut); `"all"` = also proven-infeasible apertures; `"none"` = off. CLI: `--aperture-failure-dump` |
+| `aperture_failure_dump_max` | int | `20` | Aperture-failure dumps per run (one WARNING when reached), counted separately for the apertures without a valid cut and (`all`) the cut infeasible ones; also the separate count cap of the infeasibility-loop dumps. CLI: `--aperture-failure-dump-max` |
+| `infeasibility_dump_after` | int | `-1` (auto) | Infeasibility-loop dumps: a (scene, phase) with T forward elastic events, or a (scene, phase, aperture) with T proven-infeasible solves, is dumped at T, 2T, 3T, ... to `<log_directory>/infeasibility_loops/<pass>_s<scene>_p<phase>[_a<ap>]/n<count>_i<it>/` (compressed LP with the trial state fixed, JSON sidecar with the trial state, the feasibility cuts installed on the source phase and whether the trial state violates each, CPLEX conflict refiner rows). `-1` = auto, T = ceil(`infeasibility_dump_factor` x M), M = the state variables coupling into the phase; N > 0 = explicit T; `0` = off. CLI: `--infeasibility-dump-after` |
+| `infeasibility_dump_factor` | float | `1.0` | k of the auto threshold ceil(k x M): a cut loop that has already produced M feasibility cuts for an M-dimensional state is not converging |
+| `infeasibility_dump_keep` | int | `3` | Loop dumps kept per key: the first plus the latest K-1 (older ones are deleted) |
+| `infeasibility_dump_max_mb` | int | `2048` | Size cap of all loop dumps of a run, MiB; past it (or the count cap) one WARNING, loops are still counted and logged but not written |
+| `infeasibility_dump_iis` | bool | `true` | Add the conflict refiner output (CPLEX `CPXrefineconflict`) to the loop dump sidecar |
 | `aperture_use_manual_clone` | bool | `true` | Build aperture clones from the flat-LP snapshot (`load_flat`) instead of the backend's native clone, so clones are built in parallel; falls back to the native clone when no snapshot is held |
 | `aperture_drop_fcuts` | bool | -- | Deprecated and ignored (a warning is logged) |
 | `aperture_timeout` | float | `30.0` | Per-aperture LP solve timeout in seconds (0 = no limit) |
@@ -991,10 +1339,12 @@ yields a feasibility cut on the previous phase (see below).  With
 `aperture_infeasibility = "drop"`, for a timed-out aperture, and for an
 infeasible aperture whose cut cannot be built (WARNING, counted as an
 fcut fallback in the end-of-run aperture summary) the aperture is
-dropped and the expected cut renormalised over the remaining ones.  With
-a hard terminal target (`efin` without `efin_cost`) the model lacks
+dropped and the cell's expected cut follows `aperture_drop_weighting`
+(default `lower_bound`: dropped apertures enter at `alpha_min`, or the
+cut is skipped; the legacy renormalised cut is not a valid lower bound).
+With a hard terminal target (`efin` without `efin_cost`) the model lacks
 relatively complete recourse and the same aperture is dropped every
-iteration: the LB is then over a rescaled distribution.  gtopt warns once
+iteration.  gtopt warns once
 per (scene, phase, aperture) after 3 consecutive drops, reports
 `apertures_dropped` per iteration, and never reports `converged` for an
 iteration that dropped apertures.  For aperture runs prefer a soft `efin`
@@ -1003,10 +1353,17 @@ soft target the solution may never reach `efin` (it just pays the
 penalty, so the target is silently unmet).  The default
 `aperture_infeasibility = "feasibility_cut"` keeps a hard target: once
 an aperture has been dropped `aperture_fcut_after_drops` times (default
-2, so from its 3rd infeasibility) the backward pass emits feasibility
+0, so from its first infeasibility) the backward pass emits feasibility
 cuts for it that steer the policy
 to states from which every aperture is feasible.  Details:
 [SDDP §4.4, *Infeasible apertures*](methods/sddp.md#infeasible-apertures-drop-and-rescale).
+
+Apertures that fail without proving anything (abandoned, non-optimal)
+are retried once (`aperture_rescue`); every failure that leaves the cell
+without a valid cut can be saved for debugging (`aperture_failure_dump`),
+and a (scene, phase) whose feasibility cuts do not remove the trial state
+is dumped with its cuts (`infeasibility_dump_after`).  Taxonomy:
+[SDDP §4.4, *Aperture failures, rescue and dumps*](methods/sddp.md#aperture-failures-rescue-and-dumps).
 
 ### LP Updates and State Variables
 
@@ -1018,9 +1375,18 @@ to states from which every aperture is feasible.  Details:
 | `memory_codec` | string | `"auto"` | Compression codec for `compress` mode: `auto` (= zstd level 1), `zstd`, `lz4`, `snappy`, `gzip`, `uncompressed` (alias `none`) |
 | `memory_checksum` | bool | `true` | Integrity checksum of the in-memory LP snapshots: each compressed snapshot stores the XXH3-64 of its original bytes (before the cross-scene XOR delta and the codec), and every restore re-hashes the reconstructed bytes and stops the run on a mismatch (RAM bit flip, dedup bug) instead of solving a different LP. `false` keeps the legacy unchecked buffers. CLI: `--memory-checksum on\|off` |
 | `release_backends` | bool | `true` | Under `low_memory_mode = off`, release each solver backend after its solve and rebuild it from an uncompressed flat-LP snapshot on the next visit, warm-starting from the saved basis (same as `compress` with `memory_codec = uncompressed`). `false` keeps every LP live (the behaviour before this became the default) |
+| `hot_start_cuts_persist` | bool | `true` | The cuts a directory hot start loads (`cut_recovery_mode` != `none`, no `cuts_input_file`) enter the cut store, so `replace` rewrites them into the cut files and the cascade transition hands them over. `false`: LP rows only (the previous behaviour). Never under `append` |
+| `setup_honours_stop` | bool | `true` | A stop request (SIGTERM / SIGINT / SIGHUP, sentinel or API stop file) during the α / state-link setup, or between it and the first iteration, ends the run at once: the remaining cells are skipped, nothing is solved, no simulation pass or solution output (exit 5). `false` restores the previous behaviour (the setup runs to completion, then the simulation pass and the output) |
 | `release_after_alpha` | bool | `true` | Release each low-memory backend right after α registration; `false` keeps them live until the post-initialisation sweep (previous behaviour) |
+| `share_cell_scales` | bool | `true` | Under `compress`, the scenes of a phase share one copy of the cell scale metadata (column / row scale vectors, objective scale types) instead of one private copy per (scene, phase) cell, which each cell's first restore used to create and keep. Every pass hands a released cell's copy back at once. Same values and results; `false` restores one copy per cell |
 | `free_solver_scratch` | bool | `true` | Under `off`, free the CPLEX / Gurobi / MindOpt copy-out getter buffers after each forward solve and each iteration; `false` keeps them (previous behaviour) |
-| `basis_cross_mode` | string | `"full_cross"` | Simplex-basis reuse between the forward and backward solves of a (scene, phase): `off`, `warm`, `forward_to_backward`, `backward_to_forward`, `full_cross`. Correctness-neutral |
+| `forward_param_profile` | string | `"main"` | Solver parameters of a forward solve that got a seed basis (`basis_cross_mode` `warm` / `backward_to_forward` / `full_cross`). `main`: the forward pass's own method and parameters (main `param_file`, e.g. `solvers/cplex.prm`, plus the typed `forward_solver_options`); the basis is installed and used by a simplex method (CPLEX `ADVIND` default 1), the warm-start sibling (`cplex_warmstart.prm`, `highs_warmstart.opts`) is not read. `warm`: dual simplex, presolve off and the warm-start sibling (the warm re-solve profile of the apertures 2..N) |
+| `forward_crossover_with_simulation` | bool | `true` | Training forward pass crosses over (`auto`) when a simulation pass follows, so training and simulation walk the same vertex (the 2026-12-06 behaviour, default). `false`: barrier without crossover unless the vertex is consumed (see [Forward-pass crossover](#forward-pass-crossover)); the final simulation pass always crosses over |
+| `algorithm_switch_iteration` | int | `0` | Mixed LP algorithm schedule. `N > 0`: the first `N` training iterations of the run (of each cascade level: the count restarts at every level) solve with the configured forward / backward algorithms (e.g. barrier); from iteration `N` on both passes solve with `algorithm_after_switch` and `advanced_basis` on, warm-started from the bases saved per (scene, phase) cell. With `basis_cross_mode = off` the run uses `full_cross` from iteration `N - 1` on, and that iteration crosses over when its solve would stay interior, so the first post-switch solves start from a vertex basis. One INFO line marks the switch; the `SDDP Effort` lines name the algorithm of each pass. `0` = off. See [SDDP, Mixed algorithm schedule](methods/sddp.md#mixed-algorithm-schedule) |
+| `algorithm_after_switch` | string | `"dual"` | LP algorithm of both passes from `algorithm_switch_iteration` on: `dual` (default), `primal`, `barrier`, `default` |
+| `simulation_state_mode` | string | `"training"` | State trajectory of the final simulation pass. `training`: when the training converged but the free simulation upper bound departs from the last training one by more than `convergence_tol`, re-run the simulation on the last training forward trajectory (a phase whose outgoing states depart from that pass's values, relative 1e-6, is re-solved with them fixed, lo = hi), so the simulated policy is the one the training bounds certify (see [Simulation pass states](#simulation-pass-states)). `free`: re-optimise the states (previous behaviour) |
+| `simulation_ub_check` | string | `"warn_and_unconverge"` | Simulation vs last training upper bound: a relative departure above `convergence_tol` warns; `warn_and_unconverge` also reports the run as not converged (`solver_status.json` `converged: false`, `simulation_ub_mismatch: true`), `warn` keeps the status, `off` skips the check |
+| `basis_cross_mode` | string | `"off"`, except HiGHS where an unset value defaults to `"full_cross"` (issue #1076) | Simplex-basis reuse between the forward and backward solves of a (scene, phase): `off`, `warm`, `forward_to_backward`, `backward_to_forward`, `full_cross`. Correctness-neutral. The HiGHS-conditional default: with `off` HiGHS re-solves every pass cold (`choose` → IPM+crossover, ~2 s per phase cell on guatemala sddp_plp) while a cross-pass seed makes the same solve a warm dual re-solve — measured -30..-32 % solver time, identical convergence (gtopt 1.4 + HiGHS 1.16.1 A/B, unit_study_demo and emin_ramp inflow_sddp); the `off` default stays for the other backends (on CPLEX + a national 2y case the forward seeds cost ~7.8k dual pivots). An explicit value, even `off`, always wins |
 | `lp_debug_passes` | string | `"forward,aperture"` | With `lp_debug = true`: SDDP passes whose LPs are dumped (`forward`, `backward`, `aperture`, `all`) |
 
 ### Work Pool Swap Gate
@@ -1052,6 +1418,8 @@ this run; the host-wide swap I/O rate is not used.
 |-------|------|---------|-------------|
 | `api_enabled` | bool | `true` | Write JSON status file each iteration (for monitoring tools) |
 | `sentinel_file` | string | -- | File path; if it exists, solver stops gracefully after current iteration |
+| `api_stop_auth` | string | `owner` | Which stop files are trusted (`sentinel_file`, `<output>/sddp_stop_request.json`, every method): `owner` = an own regular file, not a symlink, not world-writable, group-writable only when its group is the user's primary group (others are ignored with one warning); `any` = legacy existence test. See [usage.md](usage.md#stopping-a-run-gracefully-stop-file) |
+| `api_status_mode` | string | `owner` | Mode of `solver_status.json`: `owner` = 0600, `group` = 0640, `umask` = legacy (`0666 & ~umask`, 0640 under a path sandbox) |
 | `simulation_mode` | bool | `false` | Skip training (max_iterations=0), run forward-only policy evaluation |
 
 ### Per-Pass Solver Options
@@ -1066,15 +1434,35 @@ this run; the host-wide swap I/O rate is not used.
 With a barrier (or solver-default) forward algorithm, the forward pass
 runs crossover (`auto`) only where its vertex solution is consumed:
 
-- **Benders cuts from the forward duals**: no aperture set resolves
-  (`apertures: []`, or no `aperture_array` / per-phase apertures), so
-  the backward pass builds the cut from the forward reduced costs;
+- **plain Benders** (no aperture set resolves: `apertures: []`, or no
+  `aperture_array` / per-phase apertures): the cut comes from the forward
+  duals or, with `backward_resolve_target: true` (default), from the
+  backward re-solve at the forward trial state.  The trial states, the
+  upper bound and the re-solve fallback are still the forward solution,
+  so the forward stays at the vertex: with an interior forward a CPLEX
+  cascade stalled at a 1e-8 gap (UB 0.5 % above the optimum after 200
+  iterations);
 - **forward basis capture**: `basis_cross_mode` is `warm`,
-  `forward_to_backward` or `full_cross` (the default).
+  `forward_to_backward` or `full_cross`;
+- **simulation pass** (default): with
+  `sddp_options.forward_crossover_with_simulation: true` and a final
+  simulation pass, the training forward pass crosses over too, so it
+  walks the same vertex trajectory as the simulation.  On a degenerate
+  phase the barrier centre and the crossover vertex are different
+  optimal points, and cuts built only around the centre can
+  under-estimate the future cost at the vertex: the simulation upper
+  bound then overshoots the converged training bound (gtopt2sddp round
+  trip: +26.7 % under `simulation_state_mode: free`).  Default `true`;
+  `false` (crossover is the expensive part of the forward solve) relies
+  on the default `simulation_state_mode: training` to keep the simulation
+  on the training trajectory (see below), but the interior forward gives
+  weaker cuts on degenerate cases (hydro_thermal_eflow fixed_soft SDDP,
+  30 iterations: gap 18.06 % and a −5.22 % simulation/training mismatch,
+  vs 13.01 % and 0 % with crossover).
 
 Otherwise (aperture cuts with `basis_cross_mode` `off` or
-`backward_to_forward`) the forward pass is barrier with `crossover:
-none`.  An explicit non-`auto` crossover (`primal` / `dual` / `none`)
+`backward_to_forward`) the training forward pass is barrier with
+`crossover: none`, whether or not a simulation pass follows.  An explicit non-`auto` crossover (`primal` / `dual` / `none`)
 in the global `solver_options` (the forward pass takes `crossover` from
 it, see [Solver Options Precedence](#solver-options-precedence)) always
 wins; simplex algorithms are left
@@ -1085,6 +1473,54 @@ no basis to capture, so `crossover: none` there only affects cold
 solves — pair it with `basis_cross_mode: off` to run the forward pass
 by barrier throughout.  The final simulation pass always crosses over (output duals).
 The rule applies per cascade level.
+
+### Simulation pass states
+
+The final simulation pass writes the solution and its duals.  With
+`simulation_state_mode: training` (default) the pass runs free first,
+as before.  If the training converged but the free simulation upper
+bound departs from the last training upper bound by more than
+`convergence_tol`, the pass is run again on the trajectory of the last
+training forward pass; otherwise the free pass stands and the output is
+byte-identical to `free`.  In the re-run each (scene, phase) is first
+solved free, with crossover, from the incoming state the previous phase
+left.  When its outgoing state values (reservoir `efin`, battery and other
+state-variable sources) match the training forward values within a
+relative 1e-6, that solve is kept: a phase with unique optimal states
+keeps its free vertex and duals, byte for byte.  When they depart, the
+outgoing state columns are fixed, lo = hi, to the training values and
+the phase is re-solved; its output duals are then vertex duals of the
+state-fixed problem.  Either way the next phase starts from the training
+state, the simulation upper bound equals the training one, and the
+written policy is the one the training bounds certify.  The lower bound
+stays the free pass's (phase 0 solved free against the final cuts; a
+state-fixed phase-0 objective is not a lower bound).  The re-run costs
+one more simulation pass, only when the check fails.
+
+Why: a phase can have a face of equally optimal end states (a spilling
+reservoir: any end volume above some level costs the same against the
+current cuts).  The barrier training forward lands in the middle of the
+face and the cuts are built there; a free crossover vertex can land on
+the edge of the face, where the cuts still underestimate the true future
+cost.  On the gtopt2sddp tiny round trip (2 phases, phase 1 spills) the
+training converged to LB = UB = 690,563.10 USD (the 1-phase monolithic
+optimum) while the free simulation, at `efin = 100.98`, reported
+875,234.83 USD (+27 %) with unserved demand in phase 2.
+
+Fallbacks, each logged: a scene without a complete trajectory from the
+last training iteration (e.g. a scene the last training pass did not
+solve) and a phase whose state-fixed solve is not optimal re-optimise
+their states as under `free`.  Async SDDP (`max_async_spread > 0`) keeps
+the free simulation.  The pins live on the LP cell; any later solve of
+the cell (a cascade level reusing the LP) restores the original bounds
+first.
+
+`simulation_ub_check` (default `warn_and_unconverge`) compares the
+simulation upper bound with the last training one: a relative departure
+above `convergence_tol` is a warning, and the default also reports the
+run as not converged (`solver_status.json`: `"converged": false`,
+`"simulation_ub_mismatch": true`).  `warn` keeps the convergence status;
+`off` skips the check.
 
 Cuts built from interior forward data — the aperture pass's fallback
 cut, or Benders cuts under an explicit `crossover: none` — have their
@@ -1102,19 +1538,30 @@ global `solver_options`.  The merge chain (highest priority first):
 | SDDP forward | `sddp_options.forward_solver_options` -> `solver_options` |
 | SDDP backward | `sddp_options.backward_solver_options` -> `solver_options` |
 
-Only the optional fields are layered per pass: tolerances
+Every field is layered per pass.  The optional fields — tolerances
 (`optimal_eps`, `feasible_eps`, `barrier_eps`), `mip_gap`, `mip_gap_abs`,
 `time_limit`, `log_mode`, `scaling`, `memory_emphasis`, `mip_polish`,
 `barrier_solver`, `mip_lp_algorithm`, `mip_heuristic_effort`,
 `kappa_mode`, `cold_solve_without_basis`, `deterministic_parallel`,
-`accept_optimal_infeas` and `param_file`.  A per-pass value wins when
-set; otherwise the global value applies.  The plain fields
-(`algorithm`, `threads`, `presolve`, `log_level`, `crossover`,
-`max_fallbacks`, `advanced_basis`) always come from the global
-`solver_options`; the SDDP passes take their fallback counts from
-`sddp_options.forward_max_fallbacks` / `backward_max_fallbacks`.  The
-same rule applies to the per-level `forward_solver_options` /
-`backward_solver_options` of a cascade level.
+`accept_optimal_infeas` and `param_file` — win when set.  The plain
+fields win when they differ from their "unset" value: `algorithm` other
+than `default`, `threads` other than 0, `presolve: false`, `crossover`
+other than `auto`, `log_level` other than 0, `max_fallbacks` other than
+2, `advanced_basis: true` and `force_barrier_crossover: true`.  A field
+omitted in a per-pass block keeps the global value (and, for the SDDP
+passes, the pass defaults: barrier, 1 thread).  The SDDP passes take
+their fallback counts from `sddp_options.forward_max_fallbacks` /
+`backward_max_fallbacks` when set.  The same rule applies to the
+per-level `forward_solver_options` / `backward_solver_options` of a
+cascade level, and to `--set <pass>.solver_options.<field>=…`.  SDDP logs
+the resolved options of each pass at start (`SDDP: forward solver
+options: …`).
+
+Before 1.4.0 the plain fields of a per-pass block were silently
+ignored.  A case that carries an old plp2gtopt block such as
+`forward_solver_options: {algorithm: dual, advanced_basis: true}` now
+runs that pass by dual simplex; drop the block to keep the previous
+(barrier) behaviour.
 
 ### JSON Example
 

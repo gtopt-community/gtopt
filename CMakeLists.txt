@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.31.6)
 
 project(
   gtopt
-  VERSION 1.3.0
+  VERSION 1.4.0
   DESCRIPTION
     "GTOpt - Generation, Transmission and storage Optimization: optimization and analysis of power-system generation, transmission and storage"
   LANGUAGES CXX
@@ -222,6 +222,16 @@ target_compile_definitions(daw::daw-json-link INTERFACE
   DAW_NO_FORCED_INLINE
   DAW_JSON_NO_SSE42
 )
+# gtopt::JsonValue (json_parse_policy.hpp) reads reals exactly
+# (IEEE754Precise): daw's default policy got 0.86 % of the numbers in
+# cases/ wrong by an ulp or more. OFF restores the old
+# default policy; kept for one release cycle.
+option(GTOPT_JSON_VALUE_PRECISE
+       "gtopt::JsonValue parses reals exactly (daw IEEE754Precise)" ON)
+if(NOT GTOPT_JSON_VALUE_PRECISE)
+  target_compile_definitions(daw::daw-json-link INTERFACE
+                             GTOPT_JSON_VALUE_PRECISE=0)
+endif()
 
 CPMAddPackage(
   NAME strong_type
@@ -430,6 +440,11 @@ file(GLOB_RECURSE sources CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/source/[a-zA-Z]*.cpp"
 )
 
+# gtopt_core: the shared infrastructure (cmake_local/GtoptCoreSources.cmake)
+# is its own library; libgtopt links it.  Its files leave the glob.
+include(cmake_local/GtoptCoreSources.cmake)
+list(REMOVE_ITEM sources ${GTOPT_CORE_SOURCES})
+
 # ---- Naming-dialects registry: compiled-in default dictionary ----
 # The JSON is embedded at configure time below and is the registry's
 # default: it always matches the binary, so a stale copy in an install
@@ -445,6 +460,38 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${GTOPT_NAMING_DIALECTS_SOURCE_PATH}")
 file(READ "${GTOPT_NAMING_DIALECTS_SOURCE_PATH}"
      GTOPT_NAMING_DIALECTS_JSON_CONTENT)
+# Embed the dictionary as raw-string chunks cut at line ends: a single
+# literal must stay below the 65536 characters every C++ compiler has to
+# support (clang `-Woverlength-strings`, MSVC's hard limit), and the
+# dictionary (with its `passthrough[]` declarations) is larger than that.
+set(_gtopt_names_rest "${GTOPT_NAMING_DIALECTS_JSON_CONTENT}")
+set(GTOPT_NAMING_DIALECTS_JSON_CHUNKS "")
+set(_gtopt_names_chunk_max 60000)
+while(TRUE)
+  string(LENGTH "${_gtopt_names_rest}" _gtopt_names_len)
+  if(_gtopt_names_len LESS_EQUAL _gtopt_names_chunk_max)
+    set(_gtopt_names_chunk "${_gtopt_names_rest}")
+    set(_gtopt_names_rest "")
+  else()
+    string(SUBSTRING "${_gtopt_names_rest}" 0 ${_gtopt_names_chunk_max}
+                     _gtopt_names_head)
+    string(FIND "${_gtopt_names_head}" "\n" _gtopt_names_nl REVERSE)
+    if(_gtopt_names_nl LESS 0)
+      message(FATAL_ERROR "naming_dialects.json: a line is longer than "
+                          "${_gtopt_names_chunk_max} bytes")
+    endif()
+    math(EXPR _gtopt_names_cut "${_gtopt_names_nl} + 1")
+    string(SUBSTRING "${_gtopt_names_rest}" 0 ${_gtopt_names_cut}
+                     _gtopt_names_chunk)
+    string(SUBSTRING "${_gtopt_names_rest}" ${_gtopt_names_cut} -1
+                     _gtopt_names_rest)
+  endif()
+  string(APPEND GTOPT_NAMING_DIALECTS_JSON_CHUNKS
+         "    std::string_view {R\"gtopt_names_v1(${_gtopt_names_chunk})gtopt_names_v1\"},\n")
+  if(_gtopt_names_rest STREQUAL "")
+    break()
+  endif()
+endwhile()
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/include/gtopt/names_builtin.hpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/gtopt/names_builtin.hpp"
@@ -736,11 +783,37 @@ set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/source/builtin_defaults.cpp"
   PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
 )
+# Standalone under GTOPT_UNITY_BUILD=ON (g++-15):
+# - ac_power_flow.cpp: a type of its anonymous namespace is a member of
+#   the exported Solver::Impl.  Inside a unity batch the .cpp is an
+#   included file, so g++ raises -Werror=subobject-linkage;
+# - gpu_monitor.cpp: g++-15 hits an internal compiler error on
+#   GpuMonitor::Nvml inside its unity batch.
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/source/ac_power_flow.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/source/gpu_monitor.cpp"
+  PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
+)
 
 # ---- Create library ----
 
+# gtopt_core (libgtopt_core.a): the infrastructure shared with
+# gtopt-stability (JSON canonical form + merge_by_uid, PluginLoader,
+# ResourcePool, AC power flow, sparse LU, integrity / sealed steps).  It
+# carries every PUBLIC usage requirement below (include dirs, third-party
+# libraries, definitions); libgtopt links it PUBLIC and inherits them.
+add_library(gtopt_core STATIC ${GTOPT_CORE_SOURCES})
+add_library(gtopt::gtopt_core ALIAS gtopt_core)
+add_dependencies(gtopt_core gtopt_git_revision)
+set_target_properties(gtopt_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# gtopt/version.hpp (build_info.cpp): written by package_target() below.
+target_include_directories(
+  gtopt_core PUBLIC "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/PackageProjectInclude>"
+)
+
 add_library(${PROJECT_NAME} ${headers} ${sources})
 add_dependencies(${PROJECT_NAME} gtopt_git_revision)
+target_link_libraries(${PROJECT_NAME} PUBLIC gtopt_core)
 
 # PIC is required because the static libgtopt.a is linked into shared
 # library solver plugins (libgtopt_solver_*.so).  Without PIC, linkers
@@ -749,7 +822,7 @@ set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # being a cross-platform target, we enforce standards conformance on MSVC
 target_compile_options(
-  ${PROJECT_NAME} PUBLIC "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/permissive->"
+  gtopt_core PUBLIC "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/permissive->"
 )
 
 # Work around g++-15 tree-DSE bug exposed by the LP build path
@@ -773,14 +846,14 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
    AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15
    AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
   target_compile_options(
-    ${PROJECT_NAME}
+    gtopt_core
     PUBLIC
       "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-fno-tree-dse>"
   )
 endif()
 
 target_include_directories(
-  ${PROJECT_NAME} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+  gtopt_core PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
                          $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/generated>
 )
 
@@ -801,7 +874,7 @@ install(FILES "${GTOPT_DEFAULTS_SOURCE_PATH}"
         PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
 
 target_include_directories(
-  ${PROJECT_NAME} SYSTEM PUBLIC ${Boost_INCLUDE_DIRS}
+  gtopt_core SYSTEM PUBLIC ${Boost_INCLUDE_DIRS}
 )
 # xxHash is an implementation detail of memory_compress.cpp (header-only).
 target_include_directories(
@@ -819,7 +892,7 @@ else()
       $<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>)
 endif()
 target_link_libraries(
-  ${PROJECT_NAME}
+  gtopt_core
   PUBLIC spdlog::spdlog
          daw::daw-json-link
          strong_type::strong_type
@@ -857,21 +930,21 @@ endforeach()
 
 # Required: libsodium (Ed25519 verification of signed run policies)
 if(TARGET PkgConfig::SODIUM)
-  target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::SODIUM)
+  target_link_libraries(gtopt_core PUBLIC PkgConfig::SODIUM)
 else()
-  target_link_libraries(${PROJECT_NAME} PUBLIC ${SODIUM_LIBRARY})
-  target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC ${SODIUM_INCLUDE_DIR})
+  target_link_libraries(gtopt_core PUBLIC ${SODIUM_LIBRARY})
+  target_include_directories(gtopt_core SYSTEM PUBLIC ${SODIUM_INCLUDE_DIR})
 endif()
 
 # Required compression codec for low_memory mode (in-memory LP snapshots)
 if(TARGET PkgConfig::LZ4)
-  target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::LZ4)
-  target_compile_definitions(${PROJECT_NAME} PUBLIC GTOPT_HAS_LZ4=1)
+  target_link_libraries(gtopt_core PUBLIC PkgConfig::LZ4)
+  target_compile_definitions(gtopt_core PUBLIC GTOPT_HAS_LZ4=1)
   message(STATUS "LZ4 found — in-memory codec lz4 enabled")
 elseif(LZ4_FOUND)
-  target_link_libraries(${PROJECT_NAME} PUBLIC ${LZ4_LIBRARY})
-  target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC ${LZ4_INCLUDE_DIR})
-  target_compile_definitions(${PROJECT_NAME} PUBLIC GTOPT_HAS_LZ4=1)
+  target_link_libraries(gtopt_core PUBLIC ${LZ4_LIBRARY})
+  target_include_directories(gtopt_core SYSTEM PUBLIC ${LZ4_INCLUDE_DIR})
+  target_compile_definitions(gtopt_core PUBLIC GTOPT_HAS_LZ4=1)
   message(STATUS "LZ4 found — in-memory codec lz4 enabled")
 endif()
 
@@ -894,12 +967,37 @@ else()
   set(_gtopt_test_hooks_cond "0")
 endif()
 target_compile_definitions(
-  ${PROJECT_NAME} PUBLIC "$<${_gtopt_test_hooks_cond}:GTOPT_TEST_HOOKS=1>")
+  gtopt_core PUBLIC "$<${_gtopt_test_hooks_cond}:GTOPT_TEST_HOOKS=1>")
 message(STATUS "gtopt: GTOPT_TEST_* hooks: ${GTOPT_TEST_HOOKS}")
+
+# ---- Compile-time log level (SPDLOG_ACTIVE_LEVEL) ----
+# The one place that sets SPDLOG_ACTIVE_LEVEL (include/gtopt/logging.hpp
+# documents it).  PUBLIC on gtopt_core, so the library, the precompiled
+# header, the tests, the standalone binary and the plugins all see the same
+# value.  Default `trace` keeps every SPDLOG_DEBUG / SPDLOG_TRACE line
+# compiled in (`--log-level debug|trace` works everywhere); `info` drops
+# them at compile time, arguments included (e.g. a lean Release build).
+set(GTOPT_LOG_ACTIVE_LEVEL "trace" CACHE STRING
+    "Lowest log level compiled in: trace, debug, info, warn, error, critical, off")
+set_property(CACHE GTOPT_LOG_ACTIVE_LEVEL
+             PROPERTY STRINGS trace debug info warn error critical off)
+string(TOUPPER "${GTOPT_LOG_ACTIVE_LEVEL}" _gtopt_log_level)
+if(NOT _gtopt_log_level MATCHES "^(TRACE|DEBUG|INFO|WARN|ERROR|CRITICAL|OFF)$")
+  message(FATAL_ERROR "GTOPT_LOG_ACTIVE_LEVEL='${GTOPT_LOG_ACTIVE_LEVEL}': "
+                      "expected trace, debug, info, warn, error, critical or off")
+endif()
+target_compile_definitions(
+  gtopt_core PUBLIC "SPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_${_gtopt_log_level}")
+message(STATUS "gtopt: compile-time log level: ${GTOPT_LOG_ACTIVE_LEVEL}")
 
 # Optional compression codec for low_memory mode
 if(TARGET PkgConfig::SNAPPY)
-  target_link_libraries(${PROJECT_NAME} PUBLIC PkgConfig::SNAPPY)
+  target_link_libraries(gtopt_core PUBLIC PkgConfig::SNAPPY)
+  target_compile_definitions(gtopt_core PUBLIC GTOPT_HAS_SNAPPY=1)
+  message(STATUS "Snappy found — in-memory codec snappy enabled")
+elseif(TARGET Snappy::snappy)
+  # CMake package fallback (Homebrew: SnappyConfig.cmake, no snappy.pc).
+  target_link_libraries(${PROJECT_NAME} PUBLIC Snappy::snappy)
   target_compile_definitions(${PROJECT_NAME} PUBLIC GTOPT_HAS_SNAPPY=1)
   message(STATUS "Snappy found — in-memory codec snappy enabled")
 elseif(TARGET Snappy::snappy)
@@ -908,9 +1006,9 @@ elseif(TARGET Snappy::snappy)
   target_compile_definitions(${PROJECT_NAME} PUBLIC GTOPT_HAS_SNAPPY=1)
   message(STATUS "Snappy found — in-memory codec snappy enabled")
 elseif(SNAPPY_FOUND)
-  target_link_libraries(${PROJECT_NAME} PUBLIC ${SNAPPY_LIBRARY})
-  target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC ${SNAPPY_INCLUDE_DIR})
-  target_compile_definitions(${PROJECT_NAME} PUBLIC GTOPT_HAS_SNAPPY=1)
+  target_link_libraries(gtopt_core PUBLIC ${SNAPPY_LIBRARY})
+  target_include_directories(gtopt_core SYSTEM PUBLIC ${SNAPPY_INCLUDE_DIR})
+  target_compile_definitions(gtopt_core PUBLIC GTOPT_HAS_SNAPPY=1)
   message(STATUS "Snappy found — in-memory codec snappy enabled")
 endif()
 
@@ -921,7 +1019,26 @@ endif()
 # symbols referenced by the static libgtopt.a.  Explicitly link libstdc++ on
 # non-Apple platforms where Clang uses libstdc++ by default.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT APPLE)
-  target_link_libraries(${PROJECT_NAME} PUBLIC stdc++)
+  target_link_libraries(gtopt_core PUBLIC stdc++)
+endif()
+
+# Mach-O: the library holds two weak undefined references that an ELF link
+# resolves to null when nothing defines them: gtopt_sealed_marker
+# (sealed_mode.cpp; defined only by the Linux sealed link) and mallctl
+# (gtopt_main.cpp; jemalloc, off on macOS).  ld64 rejects an undefined
+# symbol, weak or not, unless told to leave it for dyld (-U); dyld then
+# binds the weak import to null, as on Linux.
+if(APPLE)
+  target_link_options(${PROJECT_NAME} PUBLIC "LINKER:-U,_gtopt_sealed_marker"
+                      "LINKER:-U,_mallctl")
+endif()
+
+# MinGW-w64 libstdc++ keeps std::print's Windows console helpers
+# (std::__open_terminal, std::__write_to_terminal) in libstdc++exp, which
+# g++ does not link by default (the clang cross toolchain file adds it
+# through CMAKE_CXX_STANDARD_LIBRARIES; a duplicate is harmless).
+if(MINGW)
+  target_link_libraries(${PROJECT_NAME} PUBLIC stdc++exp)
 endif()
 
 # Mach-O: the library holds two weak undefined references that an ELF link
@@ -1010,15 +1127,19 @@ if(GTOPT_XXHASH_DISPATCH_ACTIVE)
 endif()
 
 include(UnityBuild)
+target_enable_unity_build(gtopt_core)
 target_enable_unity_build(${PROJECT_NAME})
 
 # ---- Precompiled headers ----
 include(PrecompiledHeaders)
+target_gtopt_pch(gtopt_core)
 target_gtopt_pch(${PROJECT_NAME})
 
 # enable compiler warnings
 include(cmake_local/CompilerWarnings.cmake)
+target_set_warnings(gtopt_core)
 target_set_warnings(${PROJECT_NAME})
+
 
 # ---- Solver plugins (dlopen-loaded at runtime) ----
 add_subdirectory(plugins)
@@ -1027,6 +1148,43 @@ add_subdirectory(plugins)
 # this allows users to install and find the library via `find_package()`. When
 # included as a subproject (e.g. from standalone), only the namespaced alias and
 # version header are created; install rules are skipped.
+
+# ---- What an installed gtopt::gtopt_core needs (gtoptConfig.cmake.in) ----
+# libgtopt_core.a is static: the consumer links every library it uses.
+# The pkg-config ones (libsodium, lz4, snappy) are recorded as the plain
+# library paths found here; the definitions that change public headers
+# (GTOPT_TEST_HOOKS: process_util.hpp) as this build had them.
+set(GTOPT_CONFIG_EXTRA_LIBS)
+foreach(_gtopt_pc IN ITEMS SODIUM LZ4 SNAPPY)
+  if(TARGET PkgConfig::${_gtopt_pc})
+    get_target_property(_gtopt_pc_libs PkgConfig::${_gtopt_pc}
+                        INTERFACE_LINK_LIBRARIES)
+    if(_gtopt_pc_libs)
+      list(APPEND GTOPT_CONFIG_EXTRA_LIBS ${_gtopt_pc_libs})
+    endif()
+  elseif(${_gtopt_pc}_LIBRARY)
+    list(APPEND GTOPT_CONFIG_EXTRA_LIBS ${${_gtopt_pc}_LIBRARY})
+  endif()
+endforeach()
+unset(_gtopt_pc)
+unset(_gtopt_pc_libs)
+set(GTOPT_CONFIG_DEFINITIONS)
+if(TARGET PkgConfig::LZ4 OR LZ4_FOUND)
+  list(APPEND GTOPT_CONFIG_DEFINITIONS GTOPT_HAS_LZ4=1)
+endif()
+if(TARGET PkgConfig::SNAPPY OR SNAPPY_FOUND)
+  list(APPEND GTOPT_CONFIG_DEFINITIONS GTOPT_HAS_SNAPPY=1)
+endif()
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _gtopt_bt)
+if(_gtopt_test_hooks_cond STREQUAL "1"
+   OR (_gtopt_test_hooks_mode STREQUAL "AUTO"
+       AND NOT _gtopt_bt MATCHES "^(RELEASE|MINSIZEREL)$"))
+  list(APPEND GTOPT_CONFIG_DEFINITIONS GTOPT_TEST_HOOKS=1)
+endif()
+unset(_gtopt_bt)
+if(NOT GTOPT_JSON_VALUE_PRECISE)
+  list(APPEND GTOPT_CONFIG_DEFINITIONS GTOPT_JSON_VALUE_PRECISE=0)
+endif()
 
 string(TOLOWER ${PROJECT_NAME}/version.hpp VERSION_HEADER_LOCATION)
 
@@ -1055,3 +1213,45 @@ package_target(
   "strong_type 15"
   "daw 3.31.0"
 )
+
+# gtopt_core is installed next to libgtopt (gtoptConfig.cmake makes
+# gtopt::gtopt_core and links gtopt::gtopt to it).
+if(GTOPT_INSTALL_LIBRARY)
+  include(GNUInstallDirs)
+  install(TARGETS gtopt_core
+          LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+          ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+          RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+  if(GTOPT_INSTALL_HEADERS)
+    # Configure-generated headers (kappa_mode_default.hpp, names_builtin,
+    # ...): public headers include them.
+    install(DIRECTORY "${PROJECT_BINARY_DIR}/generated/gtopt/"
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/gtopt"
+            FILES_MATCHING PATTERN "*.hpp")
+    # The header-only dependencies gtopt was compiled with, at their
+    # pinned versions: daw_json_link 3.31.0 WITH gtopt's patch (the
+    # public gtopt/json/ headers instantiate it, so a consumer must use
+    # the same copy) + daw_header_libraries + daw_utf_range, and
+    # strong_type v15.  gtoptConfig.cmake makes daw::daw-json-link and
+    # strong_type::strong_type from them unless the consumer has them.
+    set(_gtopt_deps_dir "${CMAKE_INSTALL_INCLUDEDIR}/gtopt-deps")
+    foreach(_gtopt_dep_inc IN ITEMS "${daw_SOURCE_DIR}/include"
+                                    "${daw_header_libraries_SOURCE_DIR}/include"
+                                    "${daw_utf_range_SOURCE_DIR}/include")
+      # A CPM *local* package leaves <pkg>_SOURCE_DIR empty: the entry
+      # would read "/include" and abort the whole install.
+      # The dependency's headers are then taken from the consumer's own
+      # copy, exactly what the local package means.
+      if(IS_DIRECTORY "${_gtopt_dep_inc}")
+        install(DIRECTORY "${_gtopt_dep_inc}/"
+                DESTINATION "${_gtopt_deps_dir}/daw-json-link")
+      endif()
+    endforeach()
+    if(IS_DIRECTORY "${strong_type_SOURCE_DIR}/include")
+      install(DIRECTORY "${strong_type_SOURCE_DIR}/include/"
+              DESTINATION "${_gtopt_deps_dir}/strong_type")
+    endif()
+    unset(_gtopt_dep_inc)
+    unset(_gtopt_deps_dir)
+  endif()
+endif()

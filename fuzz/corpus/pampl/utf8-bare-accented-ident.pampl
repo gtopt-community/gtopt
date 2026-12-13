@@ -1,0 +1,2 @@
+constraint límite_Ñuble: generator('Ñuble').generation <= 1;
+param año = 2026;

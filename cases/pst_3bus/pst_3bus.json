@@ -1,0 +1,156 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "kirchhoff_mode": "node_angle",
+      "line_losses_mode": "none",
+      "scale_objective": 1,
+      "demand_fail_cost": 1000
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "pst_3bus",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      },
+      {
+        "uid": 2,
+        "name": "b2"
+      },
+      {
+        "uid": 3,
+        "name": "b3"
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "A",
+        "bus": "b1",
+        "pmin": 0,
+        "pmax": 140,
+        "gcost": 7.5,
+        "capacity": 140
+      },
+      {
+        "uid": 2,
+        "name": "B",
+        "bus": "b1",
+        "pmin": 0,
+        "pmax": 285,
+        "gcost": 6.0,
+        "capacity": 285
+      },
+      {
+        "uid": 3,
+        "name": "C",
+        "bus": "b2",
+        "pmin": 0,
+        "pmax": 90,
+        "gcost": 14.0,
+        "capacity": 90
+      },
+      {
+        "uid": 4,
+        "name": "D",
+        "bus": "b3",
+        "pmin": 0,
+        "pmax": 85,
+        "gcost": 10.0,
+        "capacity": 85
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": "b1",
+        "lmax": [
+          [
+            50.0
+          ]
+        ]
+      },
+      {
+        "uid": 2,
+        "name": "d2",
+        "bus": "b2",
+        "lmax": [
+          [
+            60.0
+          ]
+        ]
+      },
+      {
+        "uid": 3,
+        "name": "d3",
+        "bus": "b3",
+        "lmax": [
+          [
+            300.0
+          ]
+        ]
+      }
+    ],
+    "line_array": [
+      {
+        "uid": 1,
+        "name": "l1_2",
+        "bus_a": "b1",
+        "bus_b": "b2",
+        "reactance": 0.002,
+        "tmax_ab": 126,
+        "tmax_ba": 126,
+        "type": "transformer",
+        "phase_shift_mode": "controllable",
+        "phase_shift_min_deg": -5.729577951308232,
+        "phase_shift_max_deg": 5.729577951308232
+      },
+      {
+        "uid": 2,
+        "name": "l1_3",
+        "bus_a": "b1",
+        "bus_b": "b3",
+        "reactance": 0.002,
+        "tmax_ab": 250,
+        "tmax_ba": 250
+      },
+      {
+        "uid": 3,
+        "name": "l2_3",
+        "bus_a": "b2",
+        "bus_b": "b3",
+        "reactance": 0.001,
+        "tmax_ab": 130,
+        "tmax_ba": 130
+      }
+    ]
+  }
+}

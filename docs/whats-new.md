@@ -1,11 +1,107 @@
 # What's New in GTOpt
 
 An overview of the capabilities added since October 2026 (releases
-1.1.0, 1.2.0 and 1.3.0), with links to the pages that document them.
-The first section summarises the 1.3.0 line; the sections after it are
-grouped by area and cover all three releases.  The authoritative list of
-changes, including behaviour changes and fixes, is the
+1.1.0, 1.2.0, 1.3.0 and 1.4.0), with links to the pages that document
+them.  The first section summarises the 1.4.0 line; the sections after
+it are grouped by area and cover all four releases.  The authoritative
+list of changes, including behaviour changes and fixes, is the
 [Changelog](../CHANGELOG.md).
+
+## New in 1.4.0
+
+- **Fewer, smaller result files.**  Each result stream is one file per
+  scene (`output_partition = "per_scene"`, the new default) with compact
+  Parquet encodings; on a 2-year national case the output shrinks from
+  12.2 MB to 4.7 MB.  `gtopt_shared.output_reader` and every gtopt tool
+  read both layouts.  Scripts that hard-code `_s0_p0` paths must read
+  through the layout-agnostic reader or set `output_partition:
+  "per_phase"`.  See
+  [Output file layout and precision](usage.md#output-file-layout-and-precision).
+- **Leaner SDDP.**  Output plans are captured at build time and replayed
+  at write-out (`output_plan`), the aperture-resident state can stay in
+  memory, be compressed, or spill to a checksummed on-disk store
+  (`output_plan_storage`, `aperture_resident_storage`), and the LP scale
+  vectors are shared per phase (`share_cell_scales`), which keeps a
+  5000-cell monthly national case from running out of memory.  See
+  [SDDP](methods/sddp.md).
+- **Closed by default.**  Plugins load only from gtopt's own install
+  tree, Python launchers run isolated (`python -I`), and the tools run
+  the executables of their own install, never a bare `PATH` search;
+  every opening to external code is an explicit, warned opt-in.  See
+  [Security, closed by default](security.md#closed-by-default).
+- **Robust files.**  Atomic writes for every result, cut and state file,
+  an output pre-flight before the LP build, an `output_fsync` policy, no
+  temporary left behind and truncated files detected; output write
+  failures are recorded and reported (exit code 7).  See
+  [Write failures and the output directory](usage.md#write-failures-and-the-output-directory).
+- **Clean stops.**  A central signal manager: SIGTERM ends SDDP, cascade
+  and monolithic runs at the next safe point with complete outputs
+  (cuts saved hot-start-loadable); a second SIGTERM is a fast stop and a
+  third an immediate exit, and usage errors now exit with code 2.  See
+  [Signals and graceful stop](usage.md#signals-and-graceful-stop).
+- **Compressed and spreadsheet-style inputs.**  Planning files may be
+  stored as `.json.zst` / `.json.gz`, converter CSV tables as
+  `.csv.zst`, and `;`-separated, decimal-comma CSV files are read with a
+  warning.  See [Compressed JSON files](input-data.md#compressed-json-files)
+  and [CSV dialect](input-data.md#csv-dialect).
+- **Stricter input checks.**  Empty / `NA` cells, missing rows, a
+  missing FutureCost `cuts_file` and unreadable tables are errors, and
+  the converters report the data they used to fill silently.  See
+  [Input Data](input-data.md).
+- **Generic commodities and OSeMOSYS-style technologies**: commodity
+  nodes, storages and demands, and conversion technologies with any
+  number of inputs and outputs per unit of activity
+  (`carrier_process_array`); the `osemosys2gtopt` converter and the
+  OSeMOSYS UTOPIA validation case.  See
+  [osemosys2gtopt](scripts/osemosys2gtopt.md).
+- **New converters**: `leap2gtopt` (LEAP energy-platform databases),
+  `ose2gtopt` (CNE OSE2000 databases, with network reduction and a
+  cascade over network fidelities), and `gtopt_node_price` (expected
+  nodal marginal cost and node-price formulas).  See
+  [leap2gtopt](scripts/leap2gtopt.md),
+  [ose2gtopt](scripts/ose2gtopt.md) and
+  [gtopt_node_price](scripts/gtopt_node_price.md).
+- **Maps and wildfire risk.**  Optional WGS84 coordinates on buses and
+  point elements, line routes with towers (`Line.waypoints`), a GUI map
+  view with result overlays, and the `gtopt-wildfire` prototype that
+  turns per-span wildfire risk into PSPS switching costs.  See
+  [Geographic metadata](input-data.md#30-geographic-metadata-optional)
+  and [Wildfire span risk](methods/wildfire-span-risk.md).
+- **LNG cargo arrival and release.**  `delivery_mode = "arrival"` lands
+  each stage delivery as one cargo, with a hard room bound; a share of a
+  scheduled cargo can be released (diverted or cancelled) at its
+  avoidable cost.  See [Gas Network](gas-network.md).
+- **Line pack across stages.**  The GasPipe line pack is carried across
+  the stages of a phase and is an SDDP state variable across phases;
+  emission-zone `cap_window` totals share the same common storage base.
+- **SDDP fixes that change bounds**: per-pass
+  `forward_solver_options` / `backward_solver_options` now take effect,
+  `basis_cross_mode` defaults to `off`, the simulation bound matches the
+  training bound, the hot-start cut splice honours the target's stage
+  discount, and resampled forward draws apply under `compress`.  Read
+  *Changes that affect your results* in the [Changelog](../CHANGELOG.md)
+  before comparing with 1.3.0.  See [SDDP](methods/sddp.md).
+- **Batteries**: the synthetic battery unit commitment is gone unless
+  asked for (`Battery.commitment` or
+  `model_options.battery_commitment_synthetic`, monolithic only), and a
+  throughput cost (`Battery.cost_eps`) prices cycling of single-flow
+  batteries.
+- **More modelling**: regulation ponds of hydro plants
+  (`Turbine.regulation_volume`), water travel time on waterways
+  (`Waterway.travel_time`, monolithic only), overflow-only reservoir
+  spill (`Reservoir.spill_mode`), the `convex_hull` seepage default,
+  hydrology-dependent minimum flows (`fmin_rule`), controllable
+  phase-shifting transformers (`Line.phase_shift_mode`), market price
+  presets (`model_options.price_convention`), mixed DC + LinDistFlow AC
+  checks (`ac_check_lindistflow`), and staging of an SDDP run into a MIP
+  (`run_gtopt --stage sddp|mip`).  See [SDDP](methods/sddp.md),
+  [Cascade](methods/cascade.md), [Gas Network](gas-network.md) and the
+  [Scripts Guide](scripts-guide.md).
+- **Exports and telemetry**: `gtopt2pf` exports a solved network to
+  DIgSILENT PowerFactory (DGS), and `gtopt_opsim` can carry its SCADA
+  loop over IEC 60870-5-104 or DNP3 telemetry.  See
+  [gtopt2pf](scripts/gtopt2pf.md) and
+  [gtopt_opsim](scripts/gtopt_opsim.md).
 
 ## New in 1.3.0
 

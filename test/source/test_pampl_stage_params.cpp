@@ -90,12 +90,60 @@ constexpr std::string_view stage_param_case_json = R"json(
   }
 )json";
 
+/// Same 3 x 80 MW case, but the stages carry calendar months
+/// (january, april, may) so monthly params resolve per stage.
+constexpr std::string_view month_param_case_json = R"json(
+  {
+    "options": {
+      "annual_discount_rate": 0.0,
+      "output_format": "csv",
+      "output_compression": "uncompressed",
+      "model_options": {
+        "use_single_bus": true,
+        "scale_objective": 1,
+        "demand_fail_cost": 1000
+      }
+    },
+    "simulation": {
+      "block_array": [
+        {"uid": 1, "duration": 1},
+        {"uid": 2, "duration": 1},
+        {"uid": 3, "duration": 1}
+      ],
+      "stage_array": [
+        {"uid": 1, "first_block": 0, "count_block": 1, "month": "january"},
+        {"uid": 2, "first_block": 1, "count_block": 1, "month": "april"},
+        {"uid": 3, "first_block": 2, "count_block": 1, "month": "may"}
+      ],
+      "scenario_array": [
+        {"uid": 1, "probability_factor": 1}
+      ]
+    },
+    "system": {
+      "name": "pampl_month_params",
+      "bus_array": [
+        {"uid": 1, "name": "b1"}
+      ],
+      "demand_array": [
+        {"uid": 1, "name": "d1", "bus": "b1", "lmax": 80.0}
+      ],
+      "generator_array": [
+        {"uid": 1, "name": "g1", "bus": "b1", "pmin": 0, "pmax": 500,
+         "gcost": 20, "capacity": 500},
+        {"uid": 2, "name": "g2", "bus": "b1", "pmin": 0, "pmax": 500,
+         "gcost": 100, "capacity": 500}
+      ]
+    }
+  }
+)json";
+
 // clang-format on
 
 /// Merge a PAMPL source into the case and solve; returns the raw objective.
-[[nodiscard]] double solve_with_pampl(std::string_view pampl)
+[[nodiscard]] double solve_with_pampl(
+    std::string_view pampl, std::string_view case_json = stage_param_case_json)
 {
-  auto planning = parse_planning_json(stage_param_case_json);
+  auto planning = parse_planning_json(case_json);
   auto parsed = PamplParser::parse(pampl);
   for (auto& uc : parsed.constraints) {
     planning.system.user_constraint_array.push_back(std::move(uc));
@@ -275,5 +323,186 @@ TEST_SUITE("PamplStageParams")
     )");
     // g1 = 30 + 80 + 50 = 160 @ $20, g2 = 80 @ $100.
     CHECK(obj == doctest::Approx((160 * 20.0) + (80 * 100.0)));
+  }
+
+  // ── Param products (params are coefficients, resolved per stage) ──────
+
+  TEST_CASE("param * param on the RHS resolves to the product")  // NOLINT
+  {
+    // cap = 2 * 15 = 30 every stage: g1 = 90 @ $20, g2 = 150 @ $100.
+    const double obj = solve_with_pampl(R"(
+      param a = 2;
+      param b = 15;
+      constraint g1_cap: generator('g1').generation <= a * b;
+    )");
+    CHECK(obj == doctest::Approx((90 * 20.0) + (150 * 100.0)));
+  }
+
+  TEST_CASE("param * stage-indexed param * variable: per-stage coefficient")
+  // NOLINT
+  {
+    // Coefficient k * f = 2 * {1, 2, 3} on g1 per stage; 2*f*g1 <= 60
+    // caps g1 at 30, 15, 10: g1 = 55 @ $20, g2 = 185 @ $100.  A constant
+    // coefficient (any single stage's value) would give another split.
+    const double obj = solve_with_pampl(R"(
+      set S within stage := 1 2 3;
+      param k = 2;
+      param f{S} := 1 1  2 2  3 3;
+      constraint g1_cap: k * f * generator('g1').generation <= 60;
+    )");
+    CHECK(obj == doctest::Approx((55 * 20.0) + (185 * 100.0)));
+  }
+
+  TEST_CASE("monthly param * param, bare and [month] spellings")  // NOLINT
+  {
+    // seasonal: jan 40, apr 100, may 120; cap = 0.5 * seasonal =
+    // 20, 50, 60: g1 = 130 @ $20, g2 = 110 @ $100.
+    constexpr double expected = (130 * 20.0) + (110 * 100.0);
+    const std::string decls = R"(
+      param pct_elec = 0.5;
+      param seasonal[month] = [40, 0, 0, 100, 120, 0, 0, 0, 0, 0, 0, 0];
+    )";
+    CHECK(solve_with_pampl(decls + R"(
+      constraint g1_cap: generator('g1').generation <= pct_elec * seasonal;
+    )",
+                           month_param_case_json)
+          == doctest::Approx(expected));
+    CHECK(solve_with_pampl(decls + R"(
+      constraint g1_cap:
+        generator('g1').generation <= pct_elec * seasonal[month];
+    )",
+                           month_param_case_json)
+          == doctest::Approx(expected));
+    // Constants mixed into the param product fold the same way.
+    CHECK(solve_with_pampl(decls + R"(
+      constraint g1_cap:
+        100 * generator('g1').generation
+          <= 100 * pct_elec * seasonal[month];
+    )",
+                           month_param_case_json)
+          == doctest::Approx(expected));
+  }
+
+  TEST_CASE("monthly param as a per-stage variable coefficient")  // NOLINT
+  {
+    // w: jan 1, apr 2, may 4; w * g1 <= 40 caps g1 at 40, 20, 10:
+    // g1 = 70 @ $20, g2 = 170 @ $100.
+    const double obj = solve_with_pampl(R"(
+      param w[month] = [1, 0, 0, 2, 4, 0, 0, 0, 0, 0, 0, 0];
+      constraint g1_cap: w[month] * generator('g1').generation <= 40;
+    )",
+                                        month_param_case_json);
+    CHECK(obj == doctest::Approx((70 * 20.0) + (170 * 100.0)));
+  }
+
+  TEST_CASE("p[month] on a non-monthly param is an LP-build error")  // NOLINT
+  {
+    std::string msg;
+    try {
+      (void)solve_with_pampl(R"(
+        param cap = 30;
+        constraint g1_cap: generator('g1').generation <= cap[month];
+      )",
+                             month_param_case_json);
+    } catch (const std::exception& e) {
+      msg = e.what();
+    }
+    INFO(msg);
+    CHECK(msg.find("cap") != std::string::npos);
+    CHECK(msg.find("not a monthly param") != std::string::npos);
+  }
+
+  TEST_CASE("monthly param on a stage without month names param and stage")
+  // NOLINT
+  {
+    // stage_param_case_json has no Stage.month: a monthly param factor
+    // must fail with a clear error, never silently pick a month.
+    std::string msg;
+    try {
+      (void)solve_with_pampl(R"(
+        param pct = 0.5;
+        param seasonal[month] = [40, 0, 0, 100, 120, 0, 0, 0, 0, 0, 0, 0];
+        constraint g1_cap: generator('g1').generation <= pct * seasonal;
+      )");
+    } catch (const std::exception& e) {
+      msg = e.what();
+    }
+    INFO(msg);
+    CHECK(msg.find("seasonal") != std::string::npos);
+    CHECK(msg.find("stage uid=1") != std::string::npos);
+    CHECK(msg.find("month") != std::string::npos);
+  }
+
+  TEST_CASE("unknown param factor is an LP-build error")  // NOLINT
+  {
+    std::string msg;
+    try {
+      (void)solve_with_pampl(R"(
+        param a = 2;
+        constraint g1_cap: a * nope * generator('g1').generation <= 60;
+      )");
+    } catch (const std::exception& e) {
+      msg = e.what();
+    }
+    INFO(msg);
+    CHECK(msg.find("unknown parameter 'nope'") != std::string::npos);
+  }
+}
+
+TEST_CASE(
+    "PAMPL rhs [...] header: broadcast, single row, wrong count")  // NOLINT
+{
+  // The case has 3 stages of one block each; demand 80 per block, g1 at
+  // $20, g2 at $100.
+  SUBCASE("a single value broadcasts to every stage")
+  {
+    // g1 <= 30 in every stage: 3 x (30 @ $20 + 50 @ $100).
+    const double obj = solve_with_pampl(R"(
+      constraint g1_sched rhs [30]: generator('g1').generation <= 0;
+    )");
+    CHECK(obj == doctest::Approx(3 * ((30 * 20.0) + (50 * 100.0))));
+  }
+
+  SUBCASE("a single value on a single-stage domain")
+  {
+    // g1 <= 30 in stage 1 only: g1 = 30 + 80 + 80 @ $20, g2 = 50 @ $100.
+    const double obj = solve_with_pampl(R"(
+      constraint g1_sched rhs [30]: generator('g1').generation <= 0,
+        for(stage in {1});
+    )");
+    CHECK(obj == doctest::Approx((190 * 20.0) + (50 * 100.0)));
+  }
+
+  SUBCASE("several values on a multi-stage case name the gap")
+  {
+    // `rhs [v0, v1]` is ONE row of the [stage][block] schedule (one value
+    // per block of the stage): stage 2 has no entry.  The build used to
+    // fail with a bare `vector::_M_range_check`; the message names the
+    // constraint, the stage and the fix.
+    std::string msg;
+    try {
+      (void)solve_with_pampl(R"(
+        constraint g1_sched rhs [30, 40]: generator('g1').generation <= 0;
+      )");
+    } catch (const std::exception& e) {
+      msg = e.what();
+    }
+    INFO(msg);
+    CHECK(msg.find("user_constraint 'g1_sched': the rhs schedule has no "
+                   "value for stage uid=2")
+          != std::string::npos);
+    CHECK(msg.find("single-stage case only") != std::string::npos);
+    CHECK(msg.find("a single value `rhs [v]` applies to every stage")
+          != std::string::npos);
+  }
+
+  SUBCASE("several values restricted to the stage the row covers")
+  {
+    // Stage 1 has one block: rhs [30, 40] reads 30 there.
+    const double obj = solve_with_pampl(R"(
+      constraint g1_sched rhs [30, 40]: generator('g1').generation <= 0,
+        for(stage in {1});
+    )");
+    CHECK(obj == doctest::Approx((190 * 20.0) + (50 * 100.0)));
   }
 }

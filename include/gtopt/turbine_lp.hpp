@@ -18,6 +18,7 @@
 #include <gtopt/reservoir_lp.hpp>
 #include <gtopt/turbine.hpp>
 #include <gtopt/utils.hpp>
+#include <gtopt/water_travel_route.hpp>
 #include <gtopt/waterway_lp.hpp>
 
 namespace gtopt
@@ -140,12 +141,24 @@ public:
   [[nodiscard]] auto param_capacity(StageUid s) const { return capacity.at(s); }
   /// @}
 
-  [[nodiscard]] bool add_to_lp(const SystemContext& sc,
+  [[nodiscard]] bool add_to_lp(SystemContext& sc,
                                const ScenarioLP& scenario,
                                const StageLP& stage,
                                LinearProblem& lp);
 
   [[nodiscard]] bool add_to_output(OutputContext& out) const;
+
+  /// Resolved travel-time model of the built-in outlet (``none`` unless
+  /// the turbine uses junctions, has ``junction_b`` and ``travel_time >
+  /// 0`` with ``use_water_travel_time`` on).
+  [[nodiscard]] WaterTravelMode travel_mode(const SystemContext& sc) const;
+
+  /// Routing of the built-in outlet `junction_a → junction_b` (empty
+  /// unless a travel time is active).
+  [[nodiscard]] const WaterTravelRoute& route() const noexcept
+  {
+    return m_route_;
+  }
 
   /// Access conversion-rate constraint row indices for a (scenario, stage)
   [[nodiscard]] auto conversion_rows_at(const ScenarioLP& scenario,
@@ -190,6 +203,11 @@ private:
   STBIndexHolder<RowIndex> conversion_rows;
   STBIndexHolder<RowIndex> capacity_rows;
   STBIndexHolder<ColIndex> flow_cols;
+  WaterTravelRoute m_route_;
+
+  /// Built-in outlet in service on `stage` (turbine and both junctions).
+  [[nodiscard]] bool outlet_active(const SystemContext& sc,
+                                   const StageLP& stage) const;
 };
 
 // Pin the data-struct constant value so an accidental rename of the

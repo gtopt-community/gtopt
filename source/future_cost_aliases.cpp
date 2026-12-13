@@ -20,8 +20,8 @@
 
 #include <gtopt/enum_option.hpp>
 #include <gtopt/future_cost_aliases.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -112,9 +112,9 @@ public:
       m_origin_.insert_or_assign(std::string {field_name},
                                  std::format("deprecated {}", legacy_key));
     }
-    spdlog::warn("Deprecated option '{}' → use '{}' (FutureCost element)",
-                 legacy_key,
-                 fc_key);
+    SPDLOG_WARN("Deprecated option '{}' → use '{}' (FutureCost element)",
+                legacy_key,
+                fc_key);
     return {};
   }
 
@@ -154,7 +154,7 @@ void drop_foreign(std::optional<T>& legacy,
                   std::string_view method)
 {
   if (legacy.has_value()) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "Option '{}' is ignored under method={} (a method never reads "
         "another method's options) — configure the boundary cuts on the "
         "FutureCost element (system.future_cost_array) instead",

@@ -20,6 +20,7 @@
 #include <gtopt/cascade_model_options.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/json/json_model_options.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/option_defaults.hpp>
 #include <gtopt/path_sandbox.hpp>
 
@@ -118,7 +119,7 @@ auto split_json_object(std::string_view js)
 auto model_option_values(const ModelOptions& opts)
     -> std::map<std::string, std::string, std::less<>>
 {
-  return split_json_object(daw::json::to_json(opts));
+  return split_json_object(to_json_text(opts, "cascade model options"));
 }
 
 auto cascade_level_name_error(const CascadeLevel& level, std::size_t index)

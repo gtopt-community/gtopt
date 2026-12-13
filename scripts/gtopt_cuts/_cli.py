@@ -231,6 +231,7 @@ def _overrides(args: argparse.Namespace) -> SpliceOverrides:
         pv_offset_hours=args.pv_offset_hours,
         target_currency=args.target_currency or "",
         fail_on_missing_state=args.missing_state == "fail",
+        target_stage_discount=getattr(args, "target_discount", "stage") == "stage",
     )
 
 
@@ -278,6 +279,7 @@ def cmd_transform(args: argparse.Namespace) -> int:
     if args.auto and plan.hot_start:
         m["discount"] = dict(m.get("discount", {}))
         m["discount"]["annual_discount_rate"] = target.annual_discount_rate
+        m["discount"]["stage_discount_overrides"] = target.stage_discount_overrides
         m.setdefault("horizon", {})["phases"] = [
             {
                 "uid": p.uid,
@@ -286,7 +288,8 @@ def cmd_transform(args: argparse.Namespace) -> int:
                 "num_stages": p.num_stages,
                 "discount_factor_end": discount_factor_at(
                     target.annual_discount_rate, p.end_hours
-                ),
+                )
+                * p.discount_override_end,
             }
             for p in target.phases
         ]
@@ -402,6 +405,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--state-map")
     s.add_argument("--source-discount-rate", type=float)
     s.add_argument("--target-discount-rate", type=float)
+    s.add_argument(
+        "--target-discount",
+        choices=("stage", "annual"),
+        default="stage",
+        help="target PV factor: annual factor x the stage discount_factor "
+        "override (stage, default) or the annual factor only (annual)",
+    )
     s.add_argument("--pv-offset-hours", type=float)
     s.add_argument("--target-currency")
     s.add_argument("--missing-state", choices=("drop", "fail"), default="drop")

@@ -12,11 +12,14 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -25,11 +28,14 @@
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/as_label.hpp>
 #include <gtopt/field_sched.hpp>
+#include <gtopt/input_options.hpp>
 #include <gtopt/input_traits.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/logging.hpp>
 
 namespace gtopt
 {
+
+class SystemContext;
 
 /**
  * @brief Read an Arrow table from a CSV file.
@@ -41,10 +47,17 @@ namespace gtopt
 /// @p max_decompressed_bytes (opt-in, `resource_limits.max_input_file_size`)
 /// caps what a `.csv.gz` / `.csv.zst` variant may expand to, so a small
 /// compressed file cannot bypass the input size limit (decompression bomb).
+///
+/// @p input_options selects the CSV dialect (`csv_delimiter`, `csv_decimal`):
+/// the first 64 KiB are sniffed; by default a `;` file is read as the
+/// semicolon / decimal-comma dialect with one warning, and what cannot
+/// be read unambiguously is an error naming the file, the line and the
+/// fix (csv_dialect_sniff.hpp).
 [[nodiscard]] auto csv_read_table(
     const std::filesystem::path& fpath,
     std::string_view record_role = {},
-    std::optional<std::uint64_t> max_decompressed_bytes = std::nullopt)
+    std::optional<std::uint64_t> max_decompressed_bytes = std::nullopt,
+    const InputOptions& input_options = {})
     -> std::expected<ArrowTable, std::string>;
 
 /**
@@ -124,8 +137,20 @@ namespace gtopt
 [[nodiscard]] auto try_read_table(
     const std::filesystem::path& fpath,
     std::string_view format,
-    std::optional<std::uint64_t> max_decompressed_bytes = std::nullopt)
+    std::optional<std::uint64_t> max_decompressed_bytes = std::nullopt,
+    const InputOptions& input_options = {})
     -> std::expected<ArrowTable, std::string>;
+
+/// Report the elements of a long input table @p table (`<cname>/<fname>`)
+/// that have fewer rows than the file has (scenario, stage, block) keys:
+/// their absent cells read as 0 (the long format drops exact zeros).
+/// @p policy (`input_options.missing_rows`): `warn` logs a warning naming
+/// the file and an example element, `error` throws std::runtime_error,
+/// `zero` skips the check.
+void check_long_table_holes(const arrow::Table& table,
+                            MissingRowsPolicy policy,
+                            std::string_view cname,
+                            std::string_view fname);
 
 /// True when the index builder for these UID axes provides a long-direct
 /// (sparse, per-uid) variant.  Only the (Scenario, Stage, Block) reader does
@@ -176,6 +201,40 @@ struct ArrayIndexBase
                                                 std::string_view fname)
       -> ArrowChunkedArray;
 
+  /// Read @p cname / @p fname, require the long layout and collapse it to
+  /// a single chunk (so per-uid row indices address `chunk(0)`).  Throws
+  /// std::runtime_error (logged critical) when the table is not long or
+  /// cannot be read; @p name only labels that error.
+  [[nodiscard]] static auto load_long_table(const SystemContext& sc,
+                                            std::string_view cname,
+                                            std::string_view fname,
+                                            std::string_view name)
+      -> ArrowTable;
+
+  /// Log and throw "the requested uid has no rows in the long input file".
+  [[noreturn]] static void throw_missing_long_uid(std::string_view name,
+                                                  Uid uid,
+                                                  std::string_view fname);
+
+  /// `input_options.long_index_build` of the run (out of line: this
+  /// header only sees SystemContext forward-declared).
+  [[nodiscard]] static auto long_index_build(const SystemContext& sc)
+      -> LongIndexBuild;
+
+  /// Process-wide number of long input tables read by `load_long_table`
+  /// (test hook: the shared index reads each file once per run, however
+  /// many (scene, phase) cells use it).
+  [[nodiscard]] static auto long_table_loads() noexcept -> std::uint64_t;
+
+  /// The `value` column of the long @p table, coerced to @p kind
+  /// (`coerce_value_column`).  Throws std::runtime_error when the column
+  /// is missing or cannot be coerced.
+  [[nodiscard]] static auto long_value_column(const ArrowTable& table,
+                                              ValueKind kind,
+                                              std::string_view cname,
+                                              std::string_view fname)
+      -> ArrowChunkedArray;
+
   template<typename Type, typename... Uid>
   [[nodiscard]] static constexpr auto get_arrow_index(
       const SystemContext& system_context,
@@ -217,39 +276,20 @@ struct ArrayIndexBase
     static_assert(HasArrowLongIndex<Uid...>,
                   "input requires a long-direct index builder for this arity");
 
+    const auto table_key = table_map_key {cname, fname};
     auto table = [&]() -> ArrowTable
     {
-      const auto table_key = table_map_key {cname, fname};
-
       if (auto titer = table_map.find(table_key); titer != table_map.end()) {
+        // `long_index_build = sorted` releases the table once every uid of
+        // the file is indexed (null entry): an array_map miss then means
+        // the uid has no rows, with no need to re-scan the file.
+        if (!std::get<0>(titer->second)) {
+          throw_missing_long_uid(name, uid, fname);
+        }
         return std::get<0>(titer->second);
       }
 
-      auto loaded = read_arrow_table(system_context, cname, fname);
-
-      if (!is_long_layout(loaded)) [[unlikely]] {
-        const auto msg = std::format(
-            "Input table '{}/{}' is not in long layout (it has no `uid` + "
-            "`value` columns).  Wide-format input is no longer supported — "
-            "convert the file to long layout (rows of scenario, stage, block, "
-            "uid, value) before running, e.g. with the gtopt Python tooling.",
-            cname,
-            fname);
-        SPDLOG_CRITICAL(msg);
-        throw std::runtime_error(msg);
-      }
-
-      // Collapse to a single chunk so the per-uid row indices built below
-      // address `value_col->chunk(0)` directly.
-      if (auto combined = loaded->CombineChunks(); combined.ok()) {
-        loaded = *combined;
-      }
-      if (!loaded) [[unlikely]] {
-        const auto msg =
-            std::format("Can't read long table for '{}:{}'", fname, name);
-        SPDLOG_CRITICAL(msg);
-        throw std::runtime_error(msg);
-      }
+      auto loaded = load_long_table(system_context, cname, fname, name);
 
       auto [res, ok] = table_map.emplace(
           table_key,
@@ -270,37 +310,76 @@ struct ArrayIndexBase
     // array = the shared `value` column (single chunk); index = this uid's
     // submap; mask carries kArrowSparseZeroFillBit so absent cells resolve
     // to 0.  No wide table is ever materialised.
-    auto value_col = table->GetColumnByName("value");
-    if (!value_col) [[unlikely]] {
-      const auto msg = std::format(
-          "Long input table for '{}/{}' has no 'value' column", cname, fname);
-      SPDLOG_CRITICAL(msg);
-      throw std::runtime_error(msg);
-    }
-    // Normalise the column to the schedule's value type once, here, where
-    // the file is known — so a mismatch is reported against the file
-    // instead of failing per access with an anonymous type error.
-    value_col =
-        coerce_value_column(value_col, value_kind_v<Type>, cname, fname);
+    // Normalised to the schedule's value type once, here, where the file is
+    // known — so a mismatch is reported against the file instead of failing
+    // per access with an anonymous type error.
+    const auto build = long_index_build(system_context);
+    auto value_col = long_value_column(table, value_kind_v<Type>, cname, fname);
     auto [groups, long_mask] =
-        UidToArrowIdx<Uid...>::make_arrow_uids_idx_long(table);
+        UidToArrowIdx<Uid...>::make_arrow_uids_idx_long(table, build);
     for (auto&& [euid, submap] : groups) {
       array_map.emplace(array_map_key {cname, fname, euid},
                         std::tuple {value_col, std::move(submap), long_mask});
     }
+    if (build == LongIndexBuild::sorted) {
+      // Every uid of the file is indexed and holds the `value` column;
+      // the scenario / stage / block / uid columns are dead weight (16
+      // bytes a row: 0.5 GB for a 34 M-row inflow table), so drop the
+      // cached table.  `incremental` keeps it (legacy).
+      std::get<0>(table_map.find(table_key)->second) = nullptr;
+      table = nullptr;
+    }
     if (auto it = array_map.find(array_key); it != array_map.end()) {
       return it->second;
     }
-    // The requested uid has no rows in the long input file.
-    const auto msg =
-        std::format("Can't find element '{}:{}' in long input table '{}'",
-                    name,
-                    uid,
-                    fname);
-    SPDLOG_CRITICAL(msg);
-    throw std::runtime_error(msg);
+    throw_missing_long_uid(name, uid, fname);
   }
 };
+
+/// How `make_array_index` locks the shared arrow input-index cache
+/// (`SimulationLP::array_index_mutex()`).
+enum class ArrayIndexLockMode : std::uint8_t
+{
+  /// Cache hits under a shared lock, scalar schedules under none; the
+  /// exclusive lock only for a first load.  Default.
+  shared,
+  /// Legacy: the exclusive lock around every call, scalars included.
+  exclusive,
+};
+
+namespace detail
+{
+/// Process-wide `ArrayIndexLockMode`; `exclusive` when the environment
+/// variable `GTOPT_ARRAY_INDEX_EXCLUSIVE_LOCK` is set to a non-empty value
+/// other than `0`.
+[[nodiscard]] inline std::atomic<ArrayIndexLockMode>&
+array_index_lock_mode_ref() noexcept
+{
+  static std::atomic<ArrayIndexLockMode> mode {
+      [] noexcept -> ArrayIndexLockMode
+      {
+        // NOLINTNEXTLINE(concurrency-mt-unsafe)
+        const char* const env = std::getenv("GTOPT_ARRAY_INDEX_EXCLUSIVE_LOCK");
+        const bool exclusive =
+            env != nullptr && env[0] != '\0' && env[0] != '0';
+        return exclusive ? ArrayIndexLockMode::exclusive
+                         : ArrayIndexLockMode::shared;
+      }(),
+  };
+  return mode;
+}
+}  // namespace detail
+
+[[nodiscard]] inline ArrayIndexLockMode array_index_lock_mode() noexcept
+{
+  return detail::array_index_lock_mode_ref().load(std::memory_order_relaxed);
+}
+
+/// Override the process-wide lock mode (A/B runs and tests).
+inline void set_array_index_lock_mode(ArrayIndexLockMode mode) noexcept
+{
+  detail::array_index_lock_mode_ref().store(mode, std::memory_order_relaxed);
+}
 
 template<typename Type, typename Map, typename FSched, typename... Uid>
 struct ArrayIndexTraits
@@ -315,6 +394,53 @@ public:
   using vector_type = InputTraits::idx_vector_t<value_type, Uid...>;
   using file_sched = FileSched;
   using array_vector_uid_idx_v = InputTraits::array_vector_uid_idx_v<Uid...>;
+
+  /// Read-only lookup of the entry `make_array_index` would return, when
+  /// producing it needs no write to the shared cache: a scalar schedule
+  /// (no index), a vector schedule whose (Stage, Block) index is already
+  /// built, or a file schedule whose `(class, field, uid)` entry is
+  /// already cached.  `nullopt` means "take the exclusive path".  Safe
+  /// under a shared lock: it only reads @p array_table_map.
+  [[nodiscard]] static constexpr auto find_array_index(
+      std::string_view class_name,
+      const Map& array_table_map,
+      const FSched& sched,
+      const Id& id) -> std::optional<array_vector_uid_idx_v>
+  {
+    using map_type = array_table_vector_uid_idx_t<Uid...>;
+    using result_t = std::optional<array_vector_uid_idx_v>;
+
+    const auto& [array_map, table_map, vector_idx] =
+        std::get<map_type>(array_table_map);
+    using array_map_key = std::decay_t<decltype(array_map)>::key_type;
+
+    return std::visit(
+        Overload {
+            [](const value_type&) -> result_t
+            { return array_vector_uid_idx_v {}; },
+            [&](const vector_type&) -> result_t
+            {
+              if (!vector_idx) {
+                return std::nullopt;
+              }
+              return array_vector_uid_idx_v {vector_idx};
+            },
+            [&](const file_sched& fsched) -> result_t
+            {
+              // Keys compare by content, so the (not yet interned) views
+              // of this call find the interned entry.
+              const auto ref = parse_file_sched_ref(class_name, fsched);
+              const auto uid = ref.uid.value_or(id.first);
+              const auto aiter = array_map.find(
+                  array_map_key {ref.class_name, ref.field_name, uid});
+              if (aiter == array_map.end()) {
+                return std::nullopt;
+              }
+              return array_vector_uid_idx_v {aiter->second};
+            },
+        },
+        sched);
+  }
 
   static constexpr auto make_array_index(const auto& system_context,
                                          std::string_view class_name,
@@ -413,12 +539,36 @@ constexpr auto make_array_index(const auto& system_context,
   // The cache access lives here (where `system_context` is a deduced
   // template parameter) so InputContext need not see SimulationLP complete.
   auto& sim = system_context.simulation();
+  using Map = decltype(ArrowIndexCache::maps);
+  using Traits = ArrayIndexTraits<Type, Map, FieldSched, Uid...>;
+
+  // Fast path (ArrayIndexLockMode::shared, the default): every cell build
+  // asks for the index of every scheduled field of every element, and
+  // after the first cell almost all of those are cache hits or scalars.
+  // Serving them under a SHARED lock (scalars under no lock at all) keeps
+  // the concurrent per-cell builds from queueing on one mutex.  Only a
+  // first load (parquet read + index build) or the lazy creation of the
+  // cache / vector index takes the exclusive lock below.
+  if (array_index_lock_mode() == ArrayIndexLockMode::shared) {
+    if (std::holds_alternative<Type>(sched)) {
+      // Scalar schedule: no index and no shared state involved.
+      return typename Traits::array_vector_uid_idx_v {};
+    }
+    const std::shared_lock rlock {sim.array_index_mutex()};
+    if (const auto* const cache = sim.arrow_index_cache_peek()) {
+      if (auto hit =
+              Traits::find_array_index(class_name, cache->maps, sched, id))
+      {
+        return std::move(*hit);
+      }
+    }
+  }
+
   const std::scoped_lock lock {sim.array_index_mutex()};
   // arrow_index_cache() lazily creates the cache; calling it under the lock
   // serialises that creation too.
   auto& array_table_map = sim.arrow_index_cache().maps;
-  using Map = std::remove_reference_t<decltype(array_table_map)>;
-  return ArrayIndexTraits<Type, Map, FieldSched, Uid...>::make_array_index(
+  return Traits::make_array_index(
       system_context, class_name, array_table_map, sched, id);
 }
 

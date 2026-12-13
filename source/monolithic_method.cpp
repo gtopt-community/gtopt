@@ -7,13 +7,20 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <format>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
+#include <thread>
+#include <tuple>
 #include <vector>
 
 #include <gtopt/as_label.hpp>
@@ -21,19 +28,21 @@
 #include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/label_maker.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/monolithic_method.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/run_control.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_types.hpp>
+#include <gtopt/signal_manager.hpp>
 #include <gtopt/solver_monitor.hpp>
 #include <gtopt/solver_status.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/work_pool.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -46,6 +55,70 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
   const auto num_scenes = static_cast<Index>(planning_lp.systems().size());
 
   SPDLOG_INFO("MonolithicMethod: starting {} scene(s)", num_scenes);
+
+  // Signal manager: a stop request (SIGTERM / SIGINT / SIGHUP) during
+  // this solve raises the solver interrupt word, so a running LP / MIP
+  // returns at once with its incumbent (plugins that support it, see
+  // `gtopt_solver_set_interrupt_flag`).  SIGUSR2 prints the elapsed time.
+  const ProcessControl::InterruptScope interrupt_scope;
+  const auto status_reporter = ProcessControl::instance().add_status_reporter(
+      [solve_start, num_scenes]
+      {
+        return std::format("monolithic: solving {} scene(s) for {:.1f} s",
+                           num_scenes,
+                           std::chrono::duration<double>(
+                               std::chrono::steady_clock::now() - solve_start)
+                               .count());
+      });
+
+  // ── Run-control API: stop files ──
+  // The API stop file (`<output>/sddp_stop_request.json`) and the
+  // sentinel file raise the same graceful stop as the first SIGTERM: the
+  // running LP / MIP returns its incumbent (InterruptScope above) and the
+  // status file ends as "stopped".  Polled every `api_update_interval`;
+  // a file the `api_stop_auth` policy does not trust is ignored (one
+  // warning).
+  std::jthread stop_file_poller;
+  if (!api_stop_request_file.empty() || !sentinel_file.empty()) {
+    const auto watches = std::make_shared<const std::array<StopFileWatch, 2>>(
+        std::array<StopFileWatch, 2> {
+            StopFileWatch {
+                api_stop_request_file, api_stop_auth, "API stop file"},
+            StopFileWatch {sentinel_file, api_stop_auth, "sentinel file"},
+        });
+    const auto poll = [watches]
+    {
+      if (!(*watches)[0].requested() && !(*watches)[1].requested()) {
+        return false;
+      }
+      SPDLOG_INFO(
+          "MonolithicMethod: stop file found, requesting a graceful stop");
+      ProcessControl::instance().request_stop(StopLevel::graceful, "stop file");
+      return true;
+    };
+    // First check on this thread: a file present before the solve stops
+    // it deterministically (no race with the poller's start).
+    if (!poll()) {
+      const auto interval =
+          std::max(api_update_interval, std::chrono::milliseconds {50});
+      stop_file_poller = std::jthread(
+          [poll, interval](const std::stop_token& stoken)
+          {
+            std::mutex mtx;
+            std::condition_variable_any cv;
+            while (!stoken.stop_requested()) {
+              {
+                std::unique_lock lock(mtx);
+                std::ignore =
+                    cv.wait_for(lock, stoken, interval, [] { return false; });
+              }
+              if (!stoken.stop_requested() && poll()) {
+                return;
+              }
+            }
+          });
+    }
+  }
 
   // ── Boundary cuts (FutureCost element) ──
   // The active FutureCost element is the ONLY source of the monolithic
@@ -278,8 +351,27 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
                           /*bound_above=*/true);
       }
     } else {
-      SPDLOG_WARN("MonolithicMethod: failed to load boundary cuts: {}",
-                  bc_result.error().message);
+      // A FutureCost the case names but that is missing or unreadable is
+      // an error by default (`input_options.missing_cuts_file`): running
+      // on silently drops the future-cost function.
+      const auto msg =
+          std::format("FutureCost cuts_file '{}' ({}) could not be loaded: {}",
+                      bc_opts.boundary_cuts_file,
+                      boundary_cuts_file,
+                      bc_result.error().message);
+      if (planning_lp.options().input_options().effective_missing_cuts_file()
+          == MissingCutsFilePolicy::error)
+      {
+        return std::unexpected(Error {
+            .code = ErrorCode::FileIOError,
+            .message = std::format(
+                "{} (fix the path, which is relative to input_directory; "
+                "set boundary_cuts_mode = \"noload\" on the FutureCost, or "
+                "options.input_options.missing_cuts_file = \"warn\")",
+                msg),
+        });
+      }
+      SPDLOG_WARN("MonolithicMethod: {}", msg);
     }
   }
 
@@ -309,12 +401,53 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
     monitor.start(*pool, solve_start, "MonolithicMonitor");
   }
 
+  // Terminal status document.  `final_status` is "done", or "stopped"
+  // when a stop request (SIGTERM / SIGINT / SIGHUP) cut the solve short —
+  // written on the error path too, so the file never stays "running".
+  const auto write_terminal_status = [&](std::string_view final_status)
+  {
+    if (!enable_api || api_status_file.empty()) {
+      return;
+    }
+    const double elapsed = std::chrono::duration<double>(
+                               std::chrono::steady_clock::now() - solve_start)
+                               .count();
+
+    SolverStatusDocument doc {
+        .elapsed_s = status_rounded(elapsed, 3),
+        .status = std::string {final_status},
+        .total_scenes = num_scenes,
+        .scenes_done = scenes_done.load(),
+        .method = std::string {"monolithic"},
+    };
+    // Version, run-manifest audit reference and loaded solver plugins.
+    fill_status_header(doc);
+    // Query the actual solver identity from the first available LP
+    if (!planning_lp.systems().empty()
+        && !planning_lp.systems().front().empty())
+    {
+      const auto& li = planning_lp.systems().front().front().linear_interface();
+      doc.solver = std::string {li.solver_id()};
+    }
+    {
+      const std::scoped_lock lk(times_mutex);
+      std::vector<double> times;
+      times.reserve(scene_times.size());
+      for (const auto t : scene_times) {
+        times.push_back(status_rounded(t, 4));
+      }
+      doc.scene_times = std::move(times);
+    }
+    doc.realtime = monitor.realtime_status();
+
+    SolverMonitor::write_status(solver_status_to_json(doc), api_status_file);
+  };
+
   try {
     using future_t = std::future<std::expected<void, Error>>;
 
-    LpDebugWriter lp_writer(lp_debug ? lp_debug_directory : std::string {},
-                            lp_debug_compression,
-                            pool.get());
+    const LpDebugWriter lp_writer(
+        lp_debug ? lp_debug_directory : std::string {}, lp_debug_compression);
     if (lp_writer.is_active()) {
       std::error_code dir_ec;  // a failure surfaces as a write warning
       sandbox_create_directories(lp_debug_directory, dir_ec);
@@ -333,20 +466,19 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
           {
             continue;
           }
-          if (auto lp_result = system.write_lp(lp_stem)) {
-            lp_writer.compress_async(*lp_result);
-          } else {
-            spdlog::warn("{}", lp_result.error().message);
+          if (auto lp_result = system.write_lp(lp_stem,
+                                               LpFileFormat::lp,
+                                               LpFormatFallback::other_format,
+                                               lp_writer.codec());
+              !lp_result)
+          {
+            SPDLOG_WARN("{}", lp_result.error().message);
           }
         }
       }
-      spdlog::info(
-          "MonolithicMethod: wrote LP debug file(s) to {}_*.lp{}",
-          lp_stem,
-          (lp_debug_compression.empty() || lp_debug_compression == "none"
-           || lp_debug_compression == "uncompressed")
-              ? ""
-              : " (compressing async)");
+      SPDLOG_INFO("MonolithicMethod: wrote LP debug file(s) to {}_*.lp{}",
+                  lp_stem,
+                  fio::codec_extension(lp_writer.codec()));
     }
 
     std::vector<future_t> futures;
@@ -412,6 +544,9 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
     }
     if (first_error.has_value()) {
       monitor.stop();
+      if (ProcessControl::instance().stop_requested()) {
+        write_terminal_status("stopped");
+      }
       return std::unexpected(std::move(*first_error));
     }
 
@@ -440,7 +575,7 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
             const double kappa = *kappa_opt;
             max_kappa = std::max(max_kappa, kappa);
             if (kappa > threshold) {
-              spdlog::warn(
+              SPDLOG_WARN(
                   "High kappa {:.2e} (threshold {:.2e}) at scene {} phase {}",
                   kappa,
                   threshold,
@@ -460,9 +595,9 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
                          "kappa", system.scene().uid(), system.phase().uid()))
                         .string();
                 if (auto r = li.write_lp(stem)) {
-                  spdlog::warn("Saved high-kappa LP to {}", *r);
+                  SPDLOG_WARN("Saved high-kappa LP to {}", *r);
                 } else {
-                  spdlog::warn("{}", r.error().message);
+                  SPDLOG_WARN("{}", r.error().message);
                 }
               }
             }
@@ -473,9 +608,6 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
         });
       }
     }
-
-    // Drain LP compression tasks (run in parallel with solve)
-    lp_writer.drain();
 
     // ── Write monitoring status file ──
     monitor.stop();
@@ -488,57 +620,16 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
                   num_scenes,
                   total_elapsed);
     }
-    if (enable_api && !api_status_file.empty()) {
-      const double elapsed = std::chrono::duration<double>(
-                                 std::chrono::steady_clock::now() - solve_start)
-                                 .count();
-
-      std::string json;
-      json.reserve(1024);
-      json += "{\n";
-      json += std::format("  \"version\": 1,\n");
-      const auto build = build_info();
-      json += std::format("  \"gtopt_version\": \"{}\",\n", build.version);
-      json +=
-          std::format("  \"gtopt_revision\": \"{}\",\n", build.git_revision);
-      // Run-manifest audit block (empty unless the manifest is on).
-      if (const auto audit = RunManifest::instance().audit_json_member("  ");
-          !audit.empty())
-      {
-        json += audit;
-        json += ",\n";
-      }
-      json += std::format("  \"status\": \"done\",\n");
-      json += std::format("  \"method\": \"monolithic\",\n");
-      // Query the actual solver identity from the first available LP
-      if (!planning_lp.systems().empty()
-          && !planning_lp.systems().front().empty())
-      {
-        const auto& li =
-            planning_lp.systems().front().front().linear_interface();
-        json += std::format("  \"solver\": \"{}\",\n", li.solver_id());
-      }
-      json += solver_plugins_status_json();
-      json += std::format("  \"elapsed_s\": {:.3f},\n", elapsed);
-      json += std::format("  \"total_scenes\": {},\n", num_scenes);
-      json += std::format("  \"scenes_done\": {},\n", scenes_done.load());
-
-      json += "  \"scene_times\": [";
-      {
-        const std::scoped_lock lk(times_mutex);
-        for (const auto& [i, t] : enumerate(scene_times)) {
-          if (i > 0) {
-            json += ", ";
-          }
-          json += std::format("{:.4f}", t);
-        }
-      }
-      json += "],\n";
-
-      monitor.append_history_json(json);
-      json += "}\n";
-
-      SolverMonitor::write_status(json, api_status_file);
+    write_terminal_status(
+        ProcessControl::instance().stop_requested() ? "stopped" : "done");
+    // SIGUSR1 has no safe point here (one LP / MIP per scene, no cuts):
+    // consume a request made during the solve so it does not fire in a
+    // later method of the process, and say so.
+    if (ProcessControl::instance().take_checkpoint()) {
+      SPDLOG_INFO(
+          "MonolithicMethod: SIGUSR1 checkpoint request ignored — the "
+          "monolithic method has no intermediate cuts to save; its outputs "
+          "are written at the end of the solve");
     }
 
     return static_cast<int>(futures.size());

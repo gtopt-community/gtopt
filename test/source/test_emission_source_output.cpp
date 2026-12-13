@@ -26,12 +26,12 @@
 #include <utility>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
+
+#include "json_parse_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -140,12 +140,12 @@ double read_uid_value(const std::filesystem::path& path, int uid, bool& found)
 TEST_CASE("EmissionSource writes its emission streams")  // NOLINT
 {
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_emission_source_output";
+      gtopt::test::unique_test_path("gtopt_emission_source_output");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   auto planning =
-      daw::json::from_json<Planning>(emission_output_json, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(emission_output_json);
   planning.options.output_directory = tmpdir.string();
   PlanningLP planning_lp(std::move(planning));
   auto result = planning_lp.resolve();

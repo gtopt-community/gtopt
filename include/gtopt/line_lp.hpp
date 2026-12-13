@@ -185,6 +185,15 @@ public:
     double bound {0.0};
   };
   static constexpr std::string_view ThetaName {"theta"};
+  /// Controllable PST angle α [degrees] per block
+  /// (`Line.phase_shift_mode = "controllable"`); its reduced cost is the
+  /// marginal value of the angle range.
+  static constexpr std::string_view PhaseShiftAngleName {"phase_shift_angle"};
+  /// |α| auxiliary column of the optional `Line.phase_shift_cost`
+  /// tie-breaker, and its two defining rows `|α| ∓ α ≥ 0`.
+  static constexpr std::string_view PhaseShiftAbsName {"phase_shift_abs"};
+  static constexpr std::string_view PhaseShiftAbsPName {"phase_shift_absp"};
+  static constexpr std::string_view PhaseShiftAbsNName {"phase_shift_absn"};
   /// ``≥`` half of the disjunctive KVL pair of a candidate line
   /// (``model_options.candidate_line_kvl_disjunctive``).
   static constexpr std::string_view ThetaMinusName {"theta_minus"};
@@ -246,14 +255,14 @@ public:
     return self.object();
   }
 
-  [[nodiscard]] constexpr auto bus_a_sid() const noexcept -> BusLPSId
+  [[nodiscard]] constexpr auto bus_a_sid() const noexcept -> const BusLPSId&
   {
-    return BusLPSId {line().bus_a};
+    return m_bus_a_sid_;
   }
 
-  [[nodiscard]] constexpr auto bus_b_sid() const noexcept -> BusLPSId
+  [[nodiscard]] constexpr auto bus_b_sid() const noexcept -> const BusLPSId&
   {
-    return BusLPSId {line().bus_b};
+    return m_bus_b_sid_;
   }
 
   [[nodiscard]] constexpr bool is_loop() const
@@ -297,6 +306,14 @@ public:
                                               LinearProblem& lp,
                                               std::string_view reason) const;
 
+  /// Active in @p stage AND every part the element needs to build is
+  /// active (its bus / junction / node ends).  `add_to_lp` builds
+  /// nothing when this is false, and the UserConstraint resolver's
+  /// activity probe reads it, so a term on such an element is an
+  /// implicit 0 (active audit; ).
+  [[nodiscard]] bool is_built(const SystemContext& sc,
+                              const StageLP& stage) const;
+
   bool add_to_lp(SystemContext& sc,
                  const ScenarioLP& scenario,
                  const StageLP& stage,
@@ -320,6 +337,13 @@ public:
                                                     const StageLP& stage) const
   {
     return find_or_empty_inner(qflow_cols, scenario, stage);
+  }
+  /// LinDistFlow voltage-drop rows (`Line.vdrop`, per block; empty when
+  /// the model is off; a hull-form alternative has none of its own).
+  [[nodiscard]] constexpr const auto& vdrop_rows_at(const ScenarioLP& scenario,
+                                                    const StageLP& stage) const
+  {
+    return find_or_empty_inner(vdrop_rows, scenario, stage);
   }
   /// In-service status of the line in the LinDistFlow radiality rows:
   /// `constant + Σ coef·col` ∈ [0, 1] (1 for a fixed line, the switch
@@ -617,6 +641,7 @@ public:
       return out;
     }
     const auto nspan = m_dlr_->spans().size();
+    map_reserve(out, it->second.size());
     for (const auto& [buid, refs] : it->second) {
       auto& v = out[buid];
       v.assign(nspan, 0.0);
@@ -858,6 +883,53 @@ public:
     return reactance.at(s);
   }
   [[nodiscard]] auto param_voltage(StageUid s) const { return voltage.at(s); }
+
+  /// Impedance base V² [kV² on 1 MVA, i.e. Ω per p.u. of a 1 MVA base]
+  /// of the line's R / X in the DC LP: `voltage²` when
+  /// the line has a voltage (R / X in Ω), else @p pu_base_mva, the
+  /// impedance base of a per-unit line
+  /// (`PlanningOptionsLP::line_pu_base_mva`: the system base under
+  /// `line_impedance_units = "pu"`, else 1, the historical V = 1 rule).
+  /// With it `x_τ = τ·X/V²` [rad/MW]: `f = Δθ/x_τ` [MW], the loss is
+  /// `R·f²/V²` [MW], and `phase_shift_deg` / `angle_max_deg` act in rad.  (The
+  /// reactance classification — DC link / tie — keeps reading `X` with V = 1 on
+  /// a per-unit line.)
+  [[nodiscard]] double impedance_v2(StageUid s, double pu_base_mva) const
+  {
+    const auto v = voltage.at(s);
+    return v.has_value() ? *v * *v : pu_base_mva;
+  }
+
+  /// KVL treatment of the line at stage @p s (AC / zero-impedance tie /
+  /// DC link): `PlanningOptionsLP::classify_line_reactance` on `X` and
+  /// the line voltage, V = 1 on a per-unit line, so the tie floor reads
+  /// `X` in p.u. (the classification is NOT on the `impedance_v2` base,
+  ///). The ONE call of every consumer — LP KVL emitters,
+  /// contingency LODF, the AC check branch / tie-merge set — so the LP
+  /// tie set and the AC merge set cannot drift apart.
+  [[nodiscard]] LineKvlKind kvl_kind(StageUid s,
+                                     const PlanningOptionsLP& opts) const
+  {
+    return opts.classify_line_reactance(param_reactance(s),
+                                        kvl_class_voltage(s));
+  }
+  /// LinDistFlow zero-impedance tie at stage @p s: a LinDistFlow branch
+  /// between @p bus_a and @p bus_b (`PlanningOptionsLP::ldf_branch`)
+  /// whose R and X are both below the tie floor
+  /// (`PlanningOptionsLP::ldf_tie`, V = the line voltage, else the
+  /// receiving bus's, as the LinDistFlow rows use it).  The ONE call of
+  /// the LinDistFlow rows, the line's loss model and the AC check
+  /// tie-merge set, so they cannot drift apart.
+  [[nodiscard]] bool ldf_tie(StageUid s,
+                             const PlanningOptionsLP& opts,
+                             const Bus& bus_a,
+                             const Bus& bus_b) const;
+  /// The voltage `kvl_kind` classifies with: the line voltage, 1 on a
+  /// per-unit line.
+  [[nodiscard]] double kvl_class_voltage(StageUid s) const
+  {
+    return voltage.at(s).value_or(1.0);
+  }
   [[nodiscard]] auto param_tap_ratio(StageUid s) const
   {
     return tap_ratio.at(s);
@@ -865,6 +937,35 @@ public:
   [[nodiscard]] auto param_phase_shift_deg(StageUid s) const
   {
     return phase_shift_deg.at(s);
+  }
+  [[nodiscard]] auto param_phase_shift_min_deg(StageUid s) const
+  {
+    return phase_shift_min_deg.at(s);
+  }
+  [[nodiscard]] auto param_phase_shift_max_deg(StageUid s) const
+  {
+    return phase_shift_max_deg.at(s);
+  }
+  [[nodiscard]] auto param_phase_shift_cost(StageUid s) const
+  {
+    return phase_shift_cost.at(s);
+  }
+  /// True for a controllable phase-shifting transformer
+  /// (`Line.phase_shift_mode = "controllable"`).
+  [[nodiscard]] constexpr bool is_controllable_pst() const noexcept
+  {
+    return m_pst_controllable_;
+  }
+  /// Largest |α| [rad] the controllable PST may take at stage @p s
+  /// (`max(|phase_shift_min_deg|, |phase_shift_max_deg|)`), 0 for a
+  /// fixed-angle line.  Used by the big-M bounds of disjunctive KVL rows.
+  [[nodiscard]] double pst_abs_max_rad(StageUid s) const;
+  /// Per-block PST angle columns α [degrees] of one (scenario, stage);
+  /// empty unless the line is a controllable PST with a KVL row.
+  [[nodiscard]] const auto& phase_shift_cols_at(const ScenarioLP& scenario,
+                                                const StageLP& stage) const
+  {
+    return find_or_empty_inner(phase_shift_cols, scenario, stage);
   }
   [[nodiscard]] auto param_lossfactor(StageUid s, BlockUid b) const
   {
@@ -874,6 +975,16 @@ public:
   {
     return resistance.at(s);
   }
+  /// Reactive loss booked at bus A / B [MVAr] (`Line::ldf_qloss_a` /
+  /// `ldf_qloss_b`): a fixed withdrawal in that bus's Q balance.
+  [[nodiscard]] auto param_ldf_qloss_a(StageUid s, BlockUid b) const
+  {
+    return ldf_qloss_a.at(s, b);
+  }
+  [[nodiscard]] auto param_ldf_qloss_b(StageUid s, BlockUid b) const
+  {
+    return ldf_qloss_b.at(s, b);
+  }
   [[nodiscard]] auto param_loss_envelope(StageUid s) const
   {
     return loss_envelope.at(s);
@@ -881,6 +992,14 @@ public:
   /// @}
 
 private:
+  // The bus reference(s), built once: `BusLPSId {object().bus}` per call
+  // copied the `SingleId` (a `Name` string for name-referenced buses) on
+  // every `sc.element<BusLP>(bus_sid())` of the per-stage build.
+  // (`object()`, not `line()`: a deduced-return member cannot be used in
+  // a default member initializer of its own class.)
+  BusLPSId m_bus_a_sid_ {object().bus_a};
+  BusLPSId m_bus_b_sid_ {object().bus_b};
+
   /// LinDistFlow columns and rows of one (scenario, stage); see
   /// `line_lindistflow.cpp`.  `flow` = the signed active flow as a
   /// weighted column sum per block.
@@ -959,6 +1078,16 @@ private:
   OptTRealSched loss_envelope;
   OptTRealSched tap_ratio;
   OptTRealSched phase_shift_deg;
+  OptTRealSched phase_shift_min_deg;
+  OptTRealSched phase_shift_max_deg;
+  OptTRealSched phase_shift_cost;
+  bool m_pst_controllable_ {false};
+  /// Emit the controllable-PST angle columns α of one (scenario, stage)
+  /// (and the optional |α| cost columns); no-op for a fixed-angle line.
+  void add_phase_shift_cols(const SystemContext& sc,
+                            const ScenarioLP& scenario,
+                            const StageLP& stage,
+                            LinearProblem& lp);
   /// AC correction terms of the LinDistFlow rows (`Line::ldf_*`).
   OptTBRealSched ldf_drop_offset;
   OptTBRealSched ldf_ploss_a;
@@ -1071,6 +1200,8 @@ private:
   STBIndexHolder<RowIndex> thermaln_rows;
 
   STBIndexHolder<RowIndex> theta_rows;
+  /// Controllable PST angle columns α [deg] (`phase_shift_cols_at`).
+  STBIndexHolder<ColIndex> phase_shift_cols;
 
   /// Dynamic line rating (``Line.dlr``); nullopt when unset.
   std::optional<LineDlrLP> m_dlr_;
@@ -1084,7 +1215,25 @@ private:
   STBIndexHolder<std::pair<double, double>> normal_limits;
   STBIndexHolder<LimitRef> limitn_refs;
   bool m_dlr_never_critical_logged_ {false};
+  /// The LinDistFlow "ldf_q_loss_segments needs a finite rating" warning
+  /// was logged for this line (once per line, not per block).
+  bool m_ldf_q_loss_unrated_logged_ {false};
 };
+
+// Defined after the class: the deduced `param_*` accessors must be
+// complete.  Inline (not in line_lindistflow.cpp): `ac_network.cpp`, a
+// gtopt_core source, calls it and may not reach into libgtopt.
+inline bool LineLP::ldf_tie(StageUid s,
+                            const PlanningOptionsLP& opts,
+                            const Bus& bus_a,
+                            const Bus& bus_b) const
+{
+  return opts.ldf_branch(bus_a, bus_b)
+      && opts.ldf_tie(param_resistance(s),
+                      param_reactance(s),
+                      param_voltage(s),
+                      bus_b.voltage.value_or(1.0));
+}
 
 // Pin the data-struct constant value so an accidental rename of the
 // `Line::class_name` literal fails the build (LP row labels and

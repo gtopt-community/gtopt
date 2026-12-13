@@ -35,11 +35,12 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from gtopt_shared.gtopt_binary import find_gtopt_binary, not_found_hint
 
 from .checks import (
     RunSpec,
@@ -116,9 +117,12 @@ def main(argv: list[str] | None = None) -> int:
     if not (repo / "catalog.json").is_file():
         print(f"{repo}: no catalog.json", file=sys.stderr)
         return 2
-    exe = args.gtopt or os.environ.get("GTOPT_BIN") or shutil.which("gtopt")
+    exe = args.gtopt or find_gtopt_binary()
     if not exe:
-        print("gtopt binary not found: pass --gtopt or set $GTOPT_BIN", file=sys.stderr)
+        print(
+            "gtopt binary not found: pass --gtopt or " + not_found_hint(),
+            file=sys.stderr,
+        )
         return 2
     workdir = args.workdir or Path(tempfile.mkdtemp(prefix="gtopt-check-cases-"))
     refs = _references(args.results)

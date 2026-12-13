@@ -14,9 +14,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# pylint: disable=wrong-import-position
+# pylint: disable=wrong-import-position,wrong-import-order
 import n1_cases as nc
 import n1_reference as ref
+from gtopt_shared.committed_csv import read_csv_dicts
 from n1_reference import Contingency, FlowLimit
 
 FAST = [
@@ -241,10 +242,9 @@ def test_pandapower_cross_check(tmp_path: Path) -> None:
     )
     assert s.cross["pandapower_err"] < 1e-6
     nc.write_case(nc.case_hard_soft(), tmp_path, pandapower=True)
-    with (tmp_path / "ntsycs_hard_soft" / "reference" / "pandapower_check.csv").open(
-        newline="", encoding="utf-8"
-    ) as fh:
-        rows = list(csv.DictReader(fh))
+    rows = read_csv_dicts(
+        tmp_path / "ntsycs_hard_soft" / "reference" / "pandapower_check.csv"
+    )
     assert [r["variant"] for r in rows] == ["hs_soft_100", "hs_soft_10"]
     assert all(r["within_1e-6"] == "1" for r in rows)
 
@@ -256,10 +256,9 @@ def test_fmt_and_summary(tmp_path: Path) -> None:
     solved = nc.write_case(case, tmp_path)
     lines = nc.summary_lines(solved)
     assert lines[2].startswith("| `hs_hard` | infeasible")
-    with (
+    rows = read_csv_dicts(
         tmp_path / case.directory / "reference" / "hs_soft_100_post_contingency.csv"
-    ).open(newline="", encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
+    )
     assert {r["violation"] for r in rows} == {"50"}
     assert not (
         tmp_path / case.directory / "reference" / "hs_hard_dispatch.csv"

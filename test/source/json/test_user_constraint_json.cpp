@@ -16,6 +16,8 @@
 #include <gtopt/json/json_user_constraint.hpp>
 #include <gtopt/user_constraint.hpp>
 
+#include "../json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("UserConstraint JSON deserialization")
@@ -168,7 +170,7 @@ TEST_CASE("System JSON with user_constraint_array")
     ]
   })json";
 
-  const auto sys = daw::json::from_json<System>(json_data, StrictParsePolicy);
+  const auto sys = gtopt::test_json::system_from_json_strict(json_data);
 
   CHECK(sys.name == "test_system");
   CHECK(sys.bus_array.size() == 1);
@@ -189,7 +191,7 @@ TEST_CASE("System JSON with user_constraint_file")
     "user_constraint_file": "constraints.json"
   })";
 
-  const auto sys = daw::json::from_json<System>(json_data, StrictParsePolicy);
+  const auto sys = gtopt::test_json::system_from_json_strict(json_data);
 
   CHECK(sys.user_constraint_array.empty());
   REQUIRE(sys.user_constraint_file.has_value());
@@ -220,7 +222,7 @@ TEST_CASE("System JSON round-trip preserves user constraints")
   sys.user_constraint_file = "external.json";
 
   auto json = daw::json::to_json(sys);
-  const auto roundtrip = daw::json::from_json<System>(json, StrictParsePolicy);
+  const auto roundtrip = gtopt::test_json::system_from_json_strict(json);
 
   REQUIRE(roundtrip.user_constraint_array.size() == 1);
   CHECK(roundtrip.user_constraint_array[0].uid == 1);

@@ -26,7 +26,7 @@
 #include <string>
 #include <utility>
 
-#include <spdlog/spdlog.h>
+#include <gtopt/logging.hpp>
 
 namespace gtopt
 {
@@ -36,7 +36,7 @@ namespace gtopt
 /// brace in already-formatted text is never reinterpreted as a placeholder.
 [[noreturn]] inline void log_and_throw(std::string msg)
 {
-  spdlog::error("{}", msg);
+  SPDLOG_ERROR("{}", msg);
   throw std::runtime_error(std::move(msg));
 }
 

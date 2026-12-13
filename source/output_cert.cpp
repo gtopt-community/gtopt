@@ -12,11 +12,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <expected>
 #include <format>
 #include <fstream>
 #include <optional>
@@ -35,12 +37,13 @@
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/integrity_options.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/minisign.hpp>
 #include <gtopt/output_cert.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sha256.hpp>
-#include <spdlog/spdlog.h>
 
 #ifdef __linux__
 #  include <elf.h>
@@ -57,6 +60,13 @@ namespace
 {
 
 namespace fs = std::filesystem;
+
+/// fd-handoff cap of the signing key, the same limit run_policy.cpp puts
+/// on a policy signature: a minisign secret key is a few hundred bytes.
+constexpr std::size_t max_signature_bytes = 64UZ * 1024;
+/// `solution.csv` / `solver_status.json` are embedded into the certificate
+/// from an output directory that, at verification time, may not be trusted.
+constexpr std::size_t max_cert_sidecar_bytes = 64UZ * 1024 * 1024;
 
 [[nodiscard]] std::string q(std::string_view s)
 {
@@ -81,16 +91,36 @@ namespace fs = std::filesystem;
   return ss.str();
 }
 
+/// `solution.csv` / `solver_status.json` under a hard byte cap: when the
+/// file is missing the certificate degrades to "no data" as before; when
+/// it is over the cap it degrades the same way, with a warning note.
+[[nodiscard]] std::optional<std::string> read_text_capped(const fs::path& p)
+{
+  std::error_code ec;
+  const auto size = fs::file_size(p, ec);
+  if (!ec && size > max_cert_sidecar_bytes) {
+    SPDLOG_WARN("output cert: {} is {} bytes (limit {}): not embedded",
+                p.string(),
+                size,
+                max_cert_sidecar_bytes);
+    return std::nullopt;
+  }
+  return read_text(p);
+}
+
 #ifndef _WIN32
 /// Read everything from the inherited descriptor named by @p num, then
-/// close it.
-[[nodiscard]] std::optional<std::string> read_fd(std::string_view num)
+/// close it.  Capped at max_signature_bytes: the fd is handed down by
+/// run_gtopt, but a wrong fd (a pipe, a huge file) must be an early
+/// error, never an unbounded read into memory.
+[[nodiscard]] std::expected<std::string, std::string> read_fd(
+    std::string_view num)
 {
   int fd = -1;
   const auto [ptr, ec] =
       std::from_chars(num.data(), num.data() + num.size(), fd);
   if (ec != std::errc {} || ptr != num.data() + num.size() || fd < 3) {
-    return std::nullopt;
+    return std::unexpected("invalid fd:N descriptor");
   }
   std::string out;
   std::array<char, 4096> buf {};
@@ -98,10 +128,18 @@ namespace fs = std::filesystem;
     const auto n = ::read(fd, buf.data(), buf.size());
     if (n < 0) {
       ::close(fd);
-      return std::nullopt;
+      return std::unexpected(
+          std::format("cannot read fd {}: {}", fd, std::strerror(errno)));
     }
     if (n == 0) {
       break;
+    }
+    if (out.size() + static_cast<std::size_t>(n) > max_signature_bytes) {
+      ::close(fd);
+      return std::unexpected(
+          std::format("fd {} delivers more than the {}-byte signature limit",
+                      fd,
+                      max_signature_bytes));
     }
     out.append(buf.data(), static_cast<std::size_t>(n));
   }
@@ -109,9 +147,11 @@ namespace fs = std::filesystem;
   return out;
 }
 #else
-[[nodiscard]] std::optional<std::string> read_fd(std::string_view /*num*/)
+[[nodiscard]] std::expected<std::string, std::string> read_fd(
+    std::string_view /*num*/)
 {
-  return std::nullopt;  // no fd handoff on Windows: use a 0600 key file
+  // no fd handoff on Windows: use a 0600 key file
+  return std::unexpected("no fd handoff on this platform");
 }
 #endif
 
@@ -121,85 +161,6 @@ namespace fs = std::filesystem;
       std::chrono::system_clock::now());
   return std::format("{:%FT%TZ}", now);
 }
-
-/// Arrow output stream that hashes what it forwards.
-class HashingOutputStream final : public arrow::io::OutputStream
-{
-public:
-  HashingOutputStream(std::shared_ptr<arrow::io::OutputStream> inner,
-                      std::string path)
-      : m_inner_(std::move(inner))
-      , m_path_(std::move(path))
-  {
-  }
-
-  HashingOutputStream(const HashingOutputStream&) = delete;
-  HashingOutputStream& operator=(const HashingOutputStream&) = delete;
-  HashingOutputStream(HashingOutputStream&&) = delete;
-  HashingOutputStream& operator=(HashingOutputStream&&) = delete;
-
-  // A destructor must not throw: finish() allocates (digest text, the
-  // registry's normalised path) and an exception here is std::terminate.
-  ~HashingOutputStream() override
-  {
-    try {
-      finish();
-    } catch (const std::exception& e) {
-      SPDLOG_ERROR(
-          "output cert: cannot record the digest of {}: {}", m_path_, e.what());
-    }
-  }
-
-  arrow::Status Write(const void* data, int64_t nbytes) override
-  {
-    if (nbytes < 0) {
-      return arrow::Status::Invalid("negative write size");
-    }
-    auto st = m_inner_->Write(data, nbytes);
-    if (st.ok()) {
-      // Hash what was actually written.
-      m_sha_.update(std::span {static_cast<const std::byte*>(data),
-                               static_cast<std::size_t>(nbytes)});
-      m_size_ += static_cast<std::uint64_t>(nbytes);
-    }
-    return st;
-  }
-
-  arrow::Status Write(const std::shared_ptr<arrow::Buffer>& data) override
-  {
-    return Write(data->data(), data->size());
-  }
-
-  arrow::Status Flush() override { return m_inner_->Flush(); }
-
-  arrow::Status Close() override
-  {
-    auto st = m_inner_->Close();
-    finish();
-    return st;
-  }
-
-  arrow::Result<int64_t> Tell() const override { return m_inner_->Tell(); }
-
-  [[nodiscard]] bool closed() const override { return m_inner_->closed(); }
-
-private:
-  void finish()
-  {
-    if (m_done_) {
-      return;
-    }
-    m_done_ = true;
-    OutputHashRegistry::instance().record(
-        m_path_, m_sha_.hex_digest(), m_size_);
-  }
-
-  std::shared_ptr<arrow::io::OutputStream> m_inner_;
-  std::string m_path_;
-  Sha256 m_sha_;
-  std::uint64_t m_size_ {0};
-  bool m_done_ {false};
-};
 
 #ifdef __linux__
 struct BuildIdCtx
@@ -263,7 +224,7 @@ int build_id_cb(dl_phdr_info* info, std::size_t /*size*/, void* data)
 /// every cell as a JSON string.  The CSV is parsed by `arrow::csv`.
 [[nodiscard]] std::string solution_rows_json(const fs::path& out_dir)
 {
-  const auto text = read_text(out_dir / "solution.csv");
+  const auto text = read_text_capped(out_dir / "solution.csv");
   if (!text) {
     return "[]";
   }
@@ -290,7 +251,7 @@ int build_id_cb(dl_phdr_info* info, std::size_t /*size*/, void* data)
 /// numbers canonical), never spliced verbatim into the signed text.
 [[nodiscard]] std::string solver_status_members(const fs::path& out_dir)
 {
-  auto text = read_text(out_dir / "solver_status.json");
+  auto text = read_text_capped(out_dir / "solver_status.json");
   if (!text) {
     return {};
   }
@@ -304,10 +265,13 @@ int build_id_cb(dl_phdr_info* info, std::size_t /*size*/, void* data)
       "iterations",
   };
   std::array<std::optional<std::string>, keys.size()> values;
+  if (auto err = validate_json_syntax(*text)) {
+    SPDLOG_WARN("output cert: solver_status.json is not valid JSON {}", *err);
+    return {};
+  }
   try {
     const auto view = json_document(*text);
-    const daw::json::json_value root {
-        daw::string_view {view.data(), view.size()}};
+    const JsonValue root {daw::string_view {view.data(), view.size()}};
     if (!root.is_class()) {
       return {};
     }
@@ -363,55 +327,6 @@ bool resolve_output_cert(const IntegrityOptions& integrity)
   }
   return integrity.effective_manifest()
       || integrity.input_verify.value_or("") == "strict";
-}
-
-OutputHashRegistry& OutputHashRegistry::instance()
-{
-  static OutputHashRegistry reg;
-  return reg;
-}
-
-void OutputHashRegistry::reset(bool active)
-{
-  const std::scoped_lock lock(m_mutex_);
-  m_active_ = active;
-  m_entries_.clear();
-}
-
-bool OutputHashRegistry::active() const
-{
-  const std::scoped_lock lock(m_mutex_);
-  return m_active_;
-}
-
-void OutputHashRegistry::record(const fs::path& path,
-                                std::string sha256,
-                                std::uint64_t size)
-{
-  const std::scoped_lock lock(m_mutex_);
-  if (!m_active_) {
-    return;
-  }
-  m_entries_[absolute_normal(path)] = Entry {
-      .sha256 = std::move(sha256),
-      .size = size,
-  };
-}
-
-std::map<std::string, OutputHashRegistry::Entry> OutputHashRegistry::entries()
-    const
-{
-  const std::scoped_lock lock(m_mutex_);
-  return m_entries_;
-}
-
-std::shared_ptr<arrow::io::OutputStream> hashing_stream(
-    std::shared_ptr<arrow::io::OutputStream> inner, const fs::path& path)
-{
-  if (!OutputHashRegistry::instance().active()) {
-    return inner;
-  }
-  return std::make_shared<HashingOutputStream>(std::move(inner), path.string());
 }
 
 std::vector<std::pair<std::string, std::string>> loaded_build_ids(
@@ -492,13 +407,24 @@ std::expected<fs::path, std::string> write_certificate(
     // `fd:N`: the key arrives on an inherited descriptor (run_gtopt's
     // ephemeral run key), never on argv or in the environment.  The
     // portable fallback is a private 0600 file the caller deletes.
-    auto text = key_path.starts_with("fd:") ? read_fd(key_path.substr(3))
-                                            : read_text(key_path);
+    std::optional<std::string> text;
+    std::string read_error = "cannot read it";
+    if (key_path.starts_with("fd:")) {
+      auto r = read_fd(key_path.substr(3));
+      if (r) {
+        text = std::move(*r);
+      } else {
+        read_error = r.error();
+      }
+    } else {
+      text = read_text(key_path);
+    }
     if (!text) {
-      return std::unexpected(std::format(
-          "output_sign_key {}: cannot read it (a minisign secret key file, "
-          "or fd:N from run_gtopt)",
-          key_path));
+      return std::unexpected(
+          std::format("output_sign_key {}: {} (a minisign secret key file, "
+                      "or fd:N from run_gtopt)",
+                      key_path,
+                      read_error));
     }
     auto k = parse_minisign_secret_key(*text);
     std::ranges::fill(*text, '\0');
@@ -708,7 +634,18 @@ std::expected<fs::path, std::string> write_certificate(
         skipped.push_back(rel);
         continue;
       }
-      const auto size = e.file_size(ec);
+      std::error_code size_ec;
+      const auto size = e.file_size(size_ec);
+      if (size_ec) {
+        // Unreadable mid-walk (racy permissions): skip the file with a
+        // note instead of hashing it with the bogus uintmax_t(-1) size
+        // the standard returns on error.
+        skipped.push_back(rel);
+        SPDLOG_WARN("output certificate: cannot stat {}: {}",
+                    e.path().string(),
+                    size_ec.message());
+        continue;
+      }
       if (const auto it = streamed.find(abs);
           it != streamed.end() && it->second.size == size)
       {

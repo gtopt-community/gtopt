@@ -463,6 +463,31 @@ def _resolve_block_totals_from_file(
     return _BlockTotalsResult(result, len(uid_cols))
 
 
+def _peak_from_file(
+    base_dir: str | None,
+    input_dir: str,
+    class_name: str,
+    elem: dict[str, Any],
+    field_name: str,
+) -> float | None:
+    """Peak of a file-referenced FieldSched (``"pmax_discharge"``,
+    ``"Generator@capacity"``) for one element, or ``None``.
+
+    Nameplate of an element whose rating is a schedule (maintenance,
+    commissioning, an availability profile): the maximum over the file.
+    """
+    fval = elem.get(field_name)
+    if not isinstance(fval, str) or not base_dir:
+        return None
+    from ._file_reader import resolve_file_sched_series  # noqa: PLC0415
+
+    root = str(Path(base_dir) / input_dir) if input_dir != "." else base_dir
+    values = resolve_file_sched_series(
+        root, class_name, fval, elem.get("uid"), elem.get("name")
+    )
+    return max(values) if values else None
+
+
 # ---------------------------------------------------------------------------
 # Indicator computation
 # ---------------------------------------------------------------------------
@@ -646,6 +671,10 @@ def compute_indicators(
         cap = _peak_scalar(gen.get("capacity"))
         if cap is None:
             cap = _peak_scalar(gen.get("pmax"))
+        if cap is None:  # file-referenced rating: its peak (needs base_dir)
+            cap = _peak_from_file(
+                base_dir, input_dir, "Generator", gen, "capacity"
+            ) or _peak_from_file(base_dir, input_dir, "Generator", gen, "pmax")
         if cap is not None:
             total_gen_cap += cap
             num_gen += 1
@@ -669,6 +698,10 @@ def compute_indicators(
     batteries = sys_data.get("battery_array", [])
     for bat in batteries:
         pmax_d = _first_scalar(bat.get("pmax_discharge"))
+        if pmax_d is None:  # scheduled discharge rating: its peak
+            pmax_d = _peak_from_file(
+                base_dir, input_dir, "Battery", bat, "pmax_discharge"
+            )
         if pmax_d is not None:
             total_gen_cap += pmax_d
             num_gen += 1

@@ -171,7 +171,9 @@
       "purpose": "generation",
       "direction": 1,
       "target": 0,
-      "fmax": {{ vol_max }},
+      {# vol_max, or the PLP NumCaudalToro forced flows in the first
+         stages (irrigation option laja_forced_flows = apply). #}
+      "fmax": {{ turbinado_fmax }},
       "use_average": true
     },
 
@@ -350,6 +352,26 @@
     {# the lake's ReservoirSeepage curve; otherwise laja_qdefm       #}
     {# carries the static QFiltLaja = QFiltHist approximation.       #}
     {# ============================================================= #}
+    {% if econ_reserve_cancel %}
+    ,{
+      "name": "laja_colchon_inferior",
+      {# Stage-start gate: 1 while the lake is in the lower cushion
+         (V <= vol_muerto + zone_widths[0]), 0 above (PLP
+         ColchonInferiorActivo, genpdlaja.f:763).  fmin = fmax = 1
+         clamped by the bound_rule. #}
+      "purpose": "carrier",
+      "fmin": 1,
+      "fmax": 1,
+      "bound_rule": {
+        "reservoir": {{ central }},
+        "segments": [
+          {"volume": 0, "slope": 0, "constant": 1},
+          {"volume": {{ colchon_top }}, "slope": 0, "constant": 0}
+        ]
+      }
+    }
+    {% endif %}
+
     {% if qdefm_sched is not none and filtration_segments %}
     ,{
       "name": "laja_qfilt",
@@ -558,6 +580,12 @@
       "purpose": "economy",
       "eini": {{ ini_econ_reserve }},
       "saving_rate": {{ saving_rate_econ }},
+      {% if econ_reserve_cancel %}
+      {# cancel (1958 cl. 6, PLP FijaLaja): free disposal lets the
+         laja_econ_reserva_cancelada row drop the balance above the
+         lower cushion. #}
+      "forfeit": true,
+      {% endif %}
       "use_state_variable": true
     },
 

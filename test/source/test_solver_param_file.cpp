@@ -12,12 +12,14 @@
  */
 
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <system_error>
 
 #include <doctest/doctest.h>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/solver_param_file.hpp>
 
 #include "test_paths.hpp"
@@ -66,6 +68,46 @@ private:
   SolverOptions so;
   so.param_file = path;
   return so;
+}
+
+/// Restores an environment variable on scope exit (unity-build-safe:
+/// file-local helper, distinct from the one in test_plugin_trust.cpp).
+struct PrmFileEnvGuard
+{
+  std::string name;
+  std::optional<std::string> saved;
+  explicit PrmFileEnvGuard(std::string n)
+      : name(std::move(n))
+  {
+    if (const auto* v = std::getenv(name.c_str()); v != nullptr) {
+      saved = v;
+    }
+  }
+  PrmFileEnvGuard(const PrmFileEnvGuard&) = delete;
+  PrmFileEnvGuard& operator=(const PrmFileEnvGuard&) = delete;
+  PrmFileEnvGuard(PrmFileEnvGuard&&) = delete;
+  PrmFileEnvGuard& operator=(PrmFileEnvGuard&&) = delete;
+  ~PrmFileEnvGuard()
+  {
+    if (saved) {
+      platform::set_env(name, *saved);
+    } else {
+      platform::unset_env(name);
+    }
+  }
+};
+
+[[nodiscard]] std::string case_param_dirs_record()
+{
+  const auto* v = std::getenv(k_case_solver_param_dirs_env.data());
+  return v != nullptr ? std::string {v} : std::string {};
+}
+
+/// True when @p dir appears as an entry of the `:`-separated record.
+[[nodiscard]] bool record_contains(const std::string& record,
+                                   const std::string& dir)
+{
+  return record.find(dir) != std::string::npos;
 }
 
 }  // namespace
@@ -218,6 +260,49 @@ TEST_CASE(
   }
 
   std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("resolve_solver_param_file: case-supplied directories are recorded")
+{
+  using namespace solver_param_file_test;
+  const PrmFileEnvGuard guard {std::string {k_case_solver_param_dirs_env}};
+  platform::unset_env(std::string {k_case_solver_param_dirs_env});
+
+  // 1. A relative parameter file resolved against input_directory (the
+  //    converters' "solvers/cplex.prm" shape): its directory is recorded
+  //    as case-supplied, so the plugins drop the file/server entries from
+  //    it under the default policy mode.
+  const auto dir = make_case_dir("recorded");
+  SolverOptions so = with_param_file("solvers/cplex.prm");
+  REQUIRE(resolve_solver_param_file(so, dir.string(), "solver_options"));
+  CHECK(record_contains(case_param_dirs_record(),
+                        (dir / "solvers").lexically_normal().string()));
+
+  // 2. An absolute path INSIDE input_directory — the shape gtopt's
+  //    auto-discovery (<input_directory>/solvers/<solver>.prm) produces:
+  //    the source is `absolute`, but the file is still case data.
+  SolverOptions abs_so =
+      with_param_file((dir / "solvers" / "cplex.prm").string());
+  REQUIRE(resolve_solver_param_file(abs_so, dir.string(), "solver_options"));
+  CHECK(record_contains(case_param_dirs_record(),
+                        (dir / "solvers").lexically_normal().string()));
+
+  // 3. The working-directory fallback (the case has no such file, the
+  //    operator's cwd copy is used): NOT recorded — the operator's own
+  //    parameter files keep the default-mode escape hatches working.
+  const auto wd_dir = make_case_dir("operator_wd");
+  const ScopedCwd cwd {wd_dir};
+  SolverOptions wd_so = with_param_file("solvers/cplex.prm");
+  REQUIRE(resolve_solver_param_file(wd_so, "/nonexistent", "solver_options"));
+  REQUIRE(wd_so.param_file.has_value());
+  CHECK(std::filesystem::equivalent(std::filesystem::path {*wd_so.param_file},
+                                    wd_dir / "solvers" / "cplex.prm"));
+  CHECK_FALSE(
+      record_contains(case_param_dirs_record(),
+                      (wd_dir / "solvers").lexically_normal().string()));
+
+  std::filesystem::remove_all(dir);
+  std::filesystem::remove_all(wd_dir);
 }
 
 // ─── Warm-start file vs typed algorithm ─────────────────────────

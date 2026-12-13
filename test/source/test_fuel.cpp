@@ -27,6 +27,8 @@
 #include <gtopt/user_constraint.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -118,7 +120,7 @@ TEST_CASE("Fuel construction and JSON round-trip")  // NOLINT
           }
         ]
       })";
-    const auto sys = daw::json::from_json<System>(json);
+    const auto sys = gtopt::test_json::system_from_json(json);
     REQUIRE(sys.fuel_array.size() == 2);
     CHECK(sys.fuel_array[0].name == "diesel");
     CHECK(sys.fuel_array[1].name == "coal");

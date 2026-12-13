@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,31 @@ enum class CascadeLevelStatus : std::uint8_t
   done = 2,  ///< Solve finished (converged OR budget exhausted).
 };
 
+/// The options of a level that decide when it stops and whether it
+/// trains, as the level ran them. A `done` level whose
+/// current options differ is re-entered on a restart instead of skipped
+/// (`cascade_options.reenter_changed_levels`).  `max_iterations` is the
+/// level's own cap, before the global budget clamps it.
+struct CascadeLevelFingerprint
+{
+  int max_iterations {0};
+  int min_iterations {0};
+  double convergence_tol {0.0};
+  double stationary_tol {0.0};
+  int stationary_window {0};
+  double stationary_gap_ceiling {0.0};
+  bool simulation_mode {false};
+
+  [[nodiscard]] constexpr bool operator==(
+      const CascadeLevelFingerprint&) const noexcept = default;
+};
+
+/// "max_iterations 4 -> 0, simulation_mode false -> true": the members
+/// of @p now that differ from @p before (empty when equal).
+[[nodiscard]] auto describe_fingerprint_change(
+    const CascadeLevelFingerprint& before, const CascadeLevelFingerprint& now)
+    -> std::string;
+
 /// One entry of `CascadeProgress::levels`.
 struct CascadeProgressLevel
 {
@@ -50,6 +76,9 @@ struct CascadeProgressLevel
   Index global_iter_after {-1};
   /// Path to this level's cuts parquet (resolved by the cascade method).
   std::string cuts_file;
+  /// The level's options as it ran (nullopt: a checkpoint written
+  /// before, or a level that never started).
+  std::optional<CascadeLevelFingerprint> options {};
 };
 
 /// Top-level checkpoint payload.

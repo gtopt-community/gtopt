@@ -40,6 +40,7 @@ against finite differences in ``tests/test_vad_decomp_gtopt.py``.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import logging
 import subprocess
@@ -61,22 +62,22 @@ from .vad_decomp import (
     LOAD_SHAPES,
     SOURCE,
     UP_MV,
+    UPSTREAM_MODELS,
     Cut,
     DecompOptions,
     FeederCase,
     FeederSpec,
     HeadProfile,
-    UPSTREAM_MODELS,
     UpstreamNet,
     alpha_name,
     build_feeder_case,
+    build_lagrangian,
     build_monolithic,
     build_upstream,
     dn_name,
     set_capped,
     set_priced,
     substation_net,
-    build_lagrangian,
     up_name,
 )
 from .vad_layers import (
@@ -140,14 +141,13 @@ class Solved:
 
 def read_solution(planning: dict[str, Any], out: Path, seconds: float) -> Solved:
     """Read ``solution.csv`` of a gtopt output directory."""
-    lines = (out / "solution.csv").read_text(encoding="utf-8").splitlines()
-    hdr = lines[0].split(",")
-    row = lines[1].split(",")
-    status = row[hdr.index("status_name")] if "status_name" in hdr else "optimal"
+    with (out / "solution.csv").open(newline="", encoding="utf-8") as fh:
+        row = next(csv.DictReader(fh))
+    status = row.get("status_name") or "optimal"
     return Solved(
         planning=planning,
         out=out,
-        obj=float(row[hdr.index("obj_value")]),
+        obj=float(row["obj_value"]),
         seconds=seconds,
         status=status,
     )
@@ -364,6 +364,9 @@ def read_feeder(case: FeederCase, sol: Solved) -> FeederResult:
     gcost = flat_profile(src.get("gcost", 0.0), nb)
     pmax = src.get("pmax")
     p = sol.block("Generator", "generation_sol", case.src_gen_uid)
+    if case.export_uid is not None:  # signed head: net import
+        ex = sol.block("Demand", "load_sol", case.export_uid)
+        p = [a - b for a, b in zip(p, ex)]
     q = sol.block("Generator", "qgen_sol", case.src_gen_uid)
     lam_p = sol.block("Bus", "balance_dual", case.src_bus_uid)
     lam_q = sol.block("Bus", "qbalance_dual", case.src_bus_uid)
@@ -428,7 +431,11 @@ def read_upstream(
             u = sol.block(
                 "Demand", "load_sol", _uid(pl, "demand_array", up_name(h.tag))
             )
-            p_head[h.tag] = [max(pt + ut - gt, 0.0) for pt, ut, gt in zip(h.p, u, g)]
+            # P < 0 only under signed_head (g <= p otherwise): keep the sign
+            p_head[h.tag] = [
+                v if v < -1e-7 else max(v, 0.0)
+                for v in (pt + ut - gt for pt, ut, gt in zip(h.p, u, g))
+            ]
     lam = {
         h.tag: sol.block(
             "Bus",
@@ -1129,6 +1136,19 @@ def make_parser() -> argparse.ArgumentParser:
         help="write the monolithic and feeder cases, do not solve",
     )
     p.add_argument("--json", type=Path, default=None, help="results JSON")
+    p.add_argument(
+        "--signed-head",
+        action="store_true",
+        help="the head may export (P < 0): an export sink at head_src and "
+        "a signed head adjustment in the Benders master",
+    )
+    p.add_argument(
+        "--cut-form",
+        choices=("accumulator", "compact"),
+        default="accumulator",
+        help="Benders cut rows: per-block running sum (default) or one "
+        "stage-scope row per cut (single-stage cases)",
+    )
     return p
 
 
@@ -1147,6 +1167,8 @@ def options_from_args(args: argparse.Namespace) -> DecompOptions:
         time_mode=args.time_mode,
         years=args.years,
         growth_rate=args.growth_rate,
+        signed_head=args.signed_head,
+        cut_form=args.cut_form,
     )
     if args.typical_days is not None:
         opt.days = tuple(load_days_csv(args.typical_days))

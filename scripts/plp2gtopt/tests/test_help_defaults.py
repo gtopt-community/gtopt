@@ -15,7 +15,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from plp2gtopt._parsers import DEFAULT_LINE_LOSSES_MODE, DEFAULT_METHOD
-from plp2gtopt.falla_segments import DEFAULT_GLOBAL_DEMAND_FAIL_COST
 from plp2gtopt.gtopt_writer import GTOptWriter
 
 # ``plp2gtopt.main`` the attribute is the entry function; get the module.
@@ -115,16 +114,23 @@ def test_line_losses_mode_help_default_is_emitted(
 def test_demand_fail_cost_help_default_is_written(
     parser: argparse.ArgumentParser,
 ) -> None:
-    """The global demand_fail_cost in the help is the one the writer emits."""
-    shown = _help_default(parser, "--demand-fail-cost")
-    assert float(shown) == pytest.approx(DEFAULT_GLOBAL_DEMAND_FAIL_COST)
+    """The help names the cheapest FALLA cost, and the writer emits it."""
+    help_text = _rendered_help(_action(parser, "--demand-fail-cost"))
+    assert "cheapest FALLA cost" in help_text
     args = parser.parse_args(["case"])
     assert args.demand_fail_cost is None
     opts = plp_main.build_options(args)
-    writer = GTOptWriter(MagicMock())
+    central_parser = MagicMock()
+    central_parser.centrals = [
+        {"type": "falla", "bus": 1, "name": "F1", "gcost": 742.1},
+        {"type": "falla", "bus": 1, "name": "F2", "gcost": 492.4},
+    ]
+    plp = MagicMock()
+    plp.parsed_data = {"central_parser": central_parser}
+    writer = GTOptWriter(plp)
     writer.process_options({**opts, "output_dir": "out"})
     written = writer.planning["options"]["model_options"]["demand_fail_cost"]
-    assert written == pytest.approx(DEFAULT_GLOBAL_DEMAND_FAIL_COST)
+    assert written == pytest.approx(492.4)
 
 
 def test_epilog_uses_only_registered_flags(parser: argparse.ArgumentParser) -> None:

@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include <arrow/api.h>
 #include <doctest/doctest.h>
 #include <gtopt/battery_lp.hpp>
 #include <gtopt/bus_lp.hpp>
@@ -31,6 +32,7 @@
 #include <gtopt/reservoir_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "output_stream_paths.hpp"
 #include "test_csv_helpers.hpp"
 
 using namespace gtopt;
@@ -445,12 +447,11 @@ using BlockValues = std::map<std::pair<int, int>, double>;
   BlockValues out;
   auto tbl = read_csv_output_table(path);
   if (!tbl.has_value()) {
-    auto sharded = path;
-    sharded += "_s0_p0";
-    tbl = read_csv_output_table(sharded);
+    // Scene 0 / phase 0 shard of either `output_partition` layout.
+    tbl = read_csv_output_table(gtopt::test::osp_csv_shard_stem(path));
   }
   REQUIRE(tbl.has_value());
-  const auto& table = *tbl;
+  const auto table = gtopt::test::osp_phase_rows(*tbl, 0);
   const auto blk = table->GetColumnByName("block")->chunk(0);
   const auto uid = table->GetColumnByName("uid")->chunk(0);
   const auto val = table->GetColumnByName("value")->chunk(0);

@@ -41,6 +41,7 @@ CHECK_DEFAULTS: dict[str, str] = {
     "capacity_adequacy": "true",
     "battery_efficiency": "true",
     "cascade_levels": "true",
+    "state_bound_rules": "true",
     "simulation_mode": "true",
     "sddp_options": "true",
     "cascade_solver_type": "true",

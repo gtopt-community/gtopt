@@ -70,6 +70,9 @@ participation-factor LME on those buses).
 | `--clamp-negative-lmp` | Floor negative LMPs at 0 (default off) |
 | `--neg-lmp-emissions {walk_up,zero,sensitivity}` | Emission factor of a negative-LMP cell (default `walk_up`) |
 | `--lme-method {zone,sensitivity}` | Marginal emission method on every bus (default `zone`); `sensitivity` needs `Line/flow_cost` and `Generator/generation_cost` |
+| `--lng-emission-value DIR` | λ of LNG tanks [tCO₂-eq/m³] from an emissions-objective run (default: from the cost run's `LngTerminal/energy_dual` outlet); tank-fed plants take `e_own + h/(1−α)(e_regas − λ)` ([emissions](../emissions.md#lng-tank-fed-plants)) |
+| `--lng-reroute-boundary {national,global}` | Boundary of a rerouted cargo (default `national`: λ = 0; `global`: 1.268 tCO₂/m³) |
+| `--lng-regas-own-use A`, `--lng-regas-rate E` | Regasifier own use α [p.u.] and emissions [tCO₂-eq/m³_LNG] (default 0) |
 | `--report FILE` | Write a Markdown report |
 | `--report-top-marginal N`, `--report-top-lines N`, `--report-top-reasons N` | Table sizes of the report (10, 10, 5) |
 | `--require-reduced-cost` / `--no-require-reduced-cost` | Require `Generator/generation_cost` under `--output` (default on), or fall back to the declared marginal cost |
@@ -80,7 +83,7 @@ participation-factor LME on those buses).
 | Sub-command | Purpose |
 |-------------|---------|
 | `storage-impact --project-output DIR --mer DIR [--baseline-output DIR]` | Emission impact of storage dispatch valued at the marginal emission rate of its bus: project, baseline and reduction (`--planning`, `--csv`, `--json`) |
-| `bess-screen` | Rank buses for stand-alone batteries by price spread and arbitrage value; see [BESS siting screen](bess_siting_screen.md) |
+| `bess-screen` | Rank buses for stand-alone batteries by price spread and arbitrage value; options `--gtopt-output`, `--hourly-prices`, `--cen-cmg`, `--planning`, `--block-hour-map`, `--source-weight`, `--power-mw`, `--durations`, `--rte`, `--cycles`, `--solar-hours`, `--night-hours`, `--zero-price`, `--min-kv`, `--exclude-bus`, `--weights`, `--extra-batteries`, `--top`, `--diversify`, `--annex`, `--jobs`, `--no-excel`, `-o`; `bess-screen fetch-cen --months YYMM,...` downloads CEN real marginal costs; see [BESS siting screen](bess_siting_screen.md#options) |
 
 Run `gtopt-marginal-units <sub-command> --help` for their options.
 

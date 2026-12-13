@@ -484,3 +484,89 @@ def test_677_no_token_keeps_mini_hydro_fallback(tmp_path):
 def test_677_autodetect_off_keeps_thermal(tmp_path):
     gen = _one_zero_cost_unit(tmp_path, "NEHUENCO_1-FA_GN_C", auto=False)
     assert gen["type"] == "thermal"
+
+
+# ── capacity vs plpmance.dat pmax (CEN ANGAMOS_2) ──────────────────────
+
+
+def test_max_mance_capacity_raises_rounded_nominal():
+    """plpcnfce PotMax 234.3 MW vs plpmance 234.33 MW per block: the
+    capacity must cover every block pmax."""
+    # pylint: disable=import-outside-toplevel
+    import numpy as np
+
+    from ..central_writer import max_mance_capacity
+
+    mance = {"name": "ANGAMOS_2", "pmax": np.array([234.33, 234.33, 200.0])}
+    assert max_mance_capacity(234.3, mance) == pytest.approx(234.33)
+    # Block pmax below the nominal: capacity unchanged (same object).
+    low = {"pmax": np.array([100.0, np.nan, 0.0])}
+    assert max_mance_capacity(234.3, low) == 234.3
+    # No maintenance entry / schedule nominal / empty pmax: unchanged.
+    assert max_mance_capacity(234.3, None) == 234.3
+    assert max_mance_capacity("pmax", mance) == "pmax"
+    assert max_mance_capacity(50.0, {"pmax": None}) == 50.0
+    assert max_mance_capacity(50.0, {"pmax": [float("inf"), 60.0]}) == 60.0
+
+
+def test_capacity_of_uses_mance_parser():
+    """``CentralWriter.capacity_of`` >= max block pmax of plpmance.dat."""
+
+    class _Mance:
+        def get_mance_by_name(self, name):
+            return {"pmax": [234.33, 234.33]} if name == "ANGAMOS_2" else None
+
+    parser: typing.Any = _make_central_parser_from_list([])
+    mance: typing.Any = _Mance()
+    writer = CentralWriter(parser, mance_parser=mance, options={})
+    assert writer.capacity_of("ANGAMOS_2", 234.3) == pytest.approx(234.33)
+    assert writer.capacity_of("OTHER", 100.0) == 100.0
+    no_mance = CentralWriter(parser, options={})
+    assert no_mance.capacity_of("ANGAMOS_2", 234.3) == 234.3
+
+
+def test_generator_capacity_covers_mance_pmax_e2e(tmp_path):
+    """End to end: plp_min_mance with block 1 PotMax 100.03 MW in
+    plpmance.dat above the 100 MW plpcnfce.dat PotMax (the ANGAMOS_2
+    rounding pattern): capacity = 100.03 MW >= every written pmax."""
+    # pylint: disable=import-outside-toplevel
+    import shutil
+
+    import pandas as pd
+
+    from ..plp2gtopt import convert_plp_case
+
+    src = tmp_path / "plp"
+    shutil.copytree(
+        Path(__file__).resolve().parents[2] / "cases" / "plp_min_mance", src
+    )
+    mance = src / "plpmance.dat"
+    text = mance.read_text(encoding="latin-1")
+    assert "10.00    90.00" in text
+    mance.write_text(text.replace("10.00    90.00", "10.00   100.03"), "latin-1")
+    out = tmp_path / "out"
+    out.mkdir()
+    convert_plp_case(
+        {
+            "input_dir": src,
+            "output_dir": out,
+            "output_file": out / "case.json",
+            "hydrologies": "1",
+            "last_stage": -1,
+            "last_time": -1,
+            "compression": "snappy",
+            "probability_factors": None,
+            "discount_rate": 0.0,
+            "management_factor": 0.0,
+            "method": "monolithic",
+            "output_format": "csv",
+        }
+    )
+    planning = json.loads((out / "case.json").read_text(encoding="utf-8"))
+    [gen] = planning["system"]["generator_array"]
+    assert gen["pmax"] == "pmax"
+    assert gen["capacity"] == pytest.approx(100.03)
+    df = pd.read_csv(out / "Generator" / "pmax.csv")
+    block_pmax = df.loc[df["uid"] == gen["uid"], "value"]
+    assert not block_pmax.empty
+    assert float(gen["capacity"]) >= float(block_pmax.max())

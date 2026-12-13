@@ -94,6 +94,12 @@ struct CriticalSpan
   OptName name {};  ///< Span name (default `"<line>_s<position>"`)
   OptReal azimuth {};  ///< Span axis bearing [deg from North] (default 0)
   OptReal elevation {};  ///< Altitude above sea level [m] (default 0)
+  /// Optional metadata link to the line route: span k (1-based) joins
+  /// the k-th and (k+1)-th towers (`kind: "tower"`) of `Line.waypoints`,
+  /// the numbering of `dlr2gtopt`.  Only used by a validation warning
+  /// that compares `azimuth` with the bearing of those two towers; the
+  /// rating never reads it.
+  OptInt span {};
 
   OptSTBRealFieldSched ambient_temperature {};  ///< T_a [°C]
   OptSTBRealFieldSched wind_speed {};  ///< V_w [m/s]

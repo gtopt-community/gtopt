@@ -189,7 +189,9 @@ def test_extract_accdb_paths(tmp_path: Path) -> None:
     # Decompressed size above $GTOPT_MAX_EXTRACT_BYTES: refused, no crash.
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("GTOPT_MAX_EXTRACT_BYTES", "8")
-        assert pbl.extract_accdb_from_res_zip(xz) is None
+        # Fresh cache root: the default one already holds this bundle.
+        assert pbl.extract_accdb_from_res_zip(xz, tmp_path / "fresh") is None
+        assert not list((tmp_path / "fresh").iterdir())
     bad_xz = tmp_path / "RES3.zip.xz"
     bad_xz.write_bytes(b"garbage")
     assert pbl.extract_accdb_from_res_zip(bad_xz) is None

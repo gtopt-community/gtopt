@@ -6,6 +6,7 @@ import gzip
 import io
 import logging
 import os
+import re
 import sys
 import zipfile
 from unittest.mock import MagicMock, patch
@@ -140,31 +141,37 @@ class TestAuthGuard:
     def test_open_by_default_on_loopback(self, client):
         assert client.get("/api/solve/config").status_code == 200
 
-    def test_api_requires_token(self, client, authed):
+    @pytest.mark.usefixtures("authed")
+    def test_api_requires_token(self, client):
         resp = client.get("/api/solve/config")
         assert resp.status_code == 401
         assert resp.get_json()["error"] == "authentication required"
 
-    def test_page_requires_token(self, client, authed):
+    @pytest.mark.usefixtures("authed")
+    def test_page_requires_token(self, client):
         resp = client.get("/")
         assert resp.status_code == 401
         assert b"login link" in resp.data
 
-    def test_static_exempt(self, client, authed):
+    @pytest.mark.usefixtures("authed")
+    def test_static_exempt(self, client):
         assert client.get("/static/js/app.js").status_code == 200
 
-    def test_bearer_header(self, client, authed):
+    @pytest.mark.usefixtures("authed")
+    def test_bearer_header(self, client):
         resp = client.get("/api/solve/config", headers={"Authorization": f"Bearer {TOKEN}"})
         assert resp.status_code == 200
         resp = client.get("/api/solve/config", headers={security.AUTH_HEADER: TOKEN})
         assert resp.status_code == 200
 
-    def test_wrong_token(self, client, authed):
+    @pytest.mark.usefixtures("authed")
+    def test_wrong_token(self, client):
         resp = client.get("/api/solve/config", headers={"Authorization": "Bearer nope"})
         assert resp.status_code == 401
         assert client.get("/?token=nope").status_code == 401
 
-    def test_login_link_sets_cookie_and_redirects(self, client, authed):
+    @pytest.mark.usefixtures("authed")
+    def test_login_link_sets_cookie_and_redirects(self, client):
         resp = client.get(f"/?token={TOKEN}&tab=x")
         assert resp.status_code == 302
         assert resp.headers["Location"] == "/?tab=x"
@@ -175,7 +182,8 @@ class TestAuthGuard:
         assert client.get("/api/solve/config").status_code == 200
 
     @pytest.mark.parametrize("path", ["//evil.com", "///evil.com", "/\\evil.com"])
-    def test_login_redirect_stays_local(self, client, authed, path):
+    @pytest.mark.usefixtures("authed")
+    def test_login_redirect_stays_local(self, client, path):
         # Code scanning py/url-redirection: "//evil.com?token=T" must not
         # redirect to the protocol-relative URL //evil.com.
         resp = client.get(
@@ -188,18 +196,21 @@ class TestAuthGuard:
         assert location == "/evil.com?tab=x"
         assert not location.startswith(("//", "/\\"))
 
-    def test_login_only_via_get(self, client, authed):
+    @pytest.mark.usefixtures("authed")
+    def test_login_only_via_get(self, client):
         resp = client.post(f"/api/solve/config?token={TOKEN}", json={})
         assert resp.status_code == 401
 
-    def test_shutdown_token_still_works(self, client, authed, monkeypatch):
+    @pytest.mark.usefixtures("authed")
+    def test_shutdown_token_still_works(self, client, monkeypatch):
         monkeypatch.setenv("GTOPT_GUI_SHUTDOWN_TOKEN", "sd-token")
         with patch.object(gui_app, "_schedule_shutdown", create=True):
             with patch("os.kill"):
                 resp = client.post("/api/shutdown", headers={"X-GTOpt-Shutdown-Token": "sd-token"})
         assert resp.status_code != 401
 
-    def test_shutdown_without_any_token(self, client, authed, monkeypatch):
+    @pytest.mark.usefixtures("authed")
+    def test_shutdown_without_any_token(self, client, monkeypatch):
         monkeypatch.delenv("GTOPT_GUI_SHUTDOWN_TOKEN", raising=False)
         assert client.post("/api/shutdown").status_code == 401
 
@@ -231,7 +242,7 @@ class TestCurrentAuthToken:
 
 
 class TestRunServer:
-    def test_public_host_prints_login(self, monkeypatch, capsys):
+    def test_public_host_prints_login(self, capsys):
         with patch.object(app, "run") as run:
             gui_app.run_server("0.0.0.0", 5001)  # noqa: S104
         run.assert_called_once()
@@ -317,10 +328,24 @@ class TestSecurityHeaders:
         resp = client.get("/api/solve/config")
         assert resp.headers["Cache-Control"] == "no-store"
 
-    def test_page_scripts_local_or_sri(self, client):
+    def test_page_scripts_all_local(self, client):
+        """Every library is vendored: the GUI works offline, no CDN."""
         html = client.get("/").get_data(as_text=True)
-        assert "cdn.jsdelivr.net/npm/chart.js" not in html
-        assert 'integrity="sha384-' in html
+        assert "cdn.jsdelivr.net" not in html
+        assert re.findall(r'<script[^>]+src="(?!/static/)', html) == []
+        assert "/static/vendor/vis-network/vis-network.min.js" in html
+        assert "/static/vendor/leaflet/leaflet.js" in html
+
+    def test_csp_admits_configured_tile_origins(self, client, monkeypatch):
+        monkeypatch.setenv("GTOPT_GUI_TILE_LAYERS", "osm")
+        csp = client.get("/").headers["Content-Security-Policy"]
+        assert "https://tile.openstreetmap.org" in csp
+        assert "script-src 'self' 'unsafe-inline'" in csp
+        api_csp = client.get("/api/map/config").headers["Content-Security-Policy"]
+        assert "tile.openstreetmap.org" not in api_csp
+        monkeypatch.setenv("GTOPT_GUI_TILES", "off")
+        csp = client.get("/").headers["Content-Security-Policy"]
+        assert "openstreetmap" not in csp
 
 
 # ---------------------------------------------------------------------------

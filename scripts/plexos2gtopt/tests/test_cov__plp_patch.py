@@ -49,3 +49,29 @@ def test_auto_detect_inside_bundle_dir(tmp_path: Path) -> None:
     bundle.mkdir()
     (bundle / "embalses.csv").write_text(_EMB_CSV_TEXT, encoding="utf-8")
     assert auto_detect_embalses(bundle) == bundle / "embalses.csv"
+
+
+def test_open_text_compressed_forms_are_capped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``.xz`` / ``.gz`` / ``.zst`` go through the capped compressed_open."""
+    import gzip  # pylint: disable=import-outside-toplevel
+    import lzma  # pylint: disable=import-outside-toplevel
+
+    from gtopt_shared.input_limits import (  # pylint: disable=import-outside-toplevel
+        ENV_MAX_INPUT_FILE_SIZE,
+        DecompressedSizeError,
+    )
+    from plexos2gtopt._plp_patch import (  # pylint: disable=import-outside-toplevel
+        _open_text,
+    )
+
+    monkeypatch.setenv(ENV_MAX_INPUT_FILE_SIZE, str(64 * 1024))
+    for name, pack in (("a.dat.xz", lzma.compress), ("a.dat.gz", gzip.compress)):
+        ok = tmp_path / f"ok_{name}"
+        ok.write_bytes(pack(b"1 ELTORO\n"))
+        assert _open_text(ok) == "1 ELTORO\n"
+        bomb = tmp_path / name
+        bomb.write_bytes(pack(b" " * 2_000_000))
+        with pytest.raises(DecompressedSizeError, match=name):
+            _open_text(bomb)

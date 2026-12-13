@@ -38,6 +38,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared import output_reader
+from gtopt_shared.gtopt_binary import require_gtopt_binary
+
 from . import atd_bench, atd_data, atd_vad
 from .atd_feeders import (
     TX_SIZES_KVA,
@@ -507,16 +510,16 @@ def read_objective(out_dir: Path) -> float | None:
 def read_long(
     out_dir: Path, cls: str, field: str
 ) -> dict[int, list[tuple[int, float]]]:
-    """``(block, value)`` rows by element uid of a gtopt long-format CSV
-    output ``<out_dir>/<cls>/<field>*.csv`` (columns scenario, stage,
-    block, uid, value); missing output -> empty."""
+    """``(block, value)`` rows by element uid of the gtopt output stream
+    ``<cls>/<field>`` of @p out_dir (every ``output_partition`` / format
+    layout, through :mod:`gtopt_shared.output_reader`); missing output ->
+    empty."""
     out: dict[int, list[tuple[int, float]]] = {}
-    for path in sorted((out_dir / cls).glob(f"{field}*.csv")):
-        with open(path, encoding="utf-8") as fh:
-            for row in csv.DictReader(fh):
-                out.setdefault(int(row["uid"]), []).append(
-                    (int(row["block"]), float(row["value"]))
-                )
+    df = output_reader.read_stream_pandas(out_dir, f"{cls}/{field}")
+    if df is None:
+        return out
+    for uid, block, value in zip(df["uid"], df["block"], df["value"], strict=True):
+        out.setdefault(int(uid), []).append((int(block), float(value)))
     return out
 
 
@@ -1137,7 +1140,11 @@ def make_parser() -> argparse.ArgumentParser:
         "--work-dir", type=Path, default=Path("vad_atd"), help="case / result directory"
     )
     ap.add_argument("--atd", type=int, nargs="*", default=list(range(1, 13)))
-    ap.add_argument("--gtopt", default=os.environ.get("GTOPT_BIN", "gtopt"))
+    ap.add_argument(
+        "--gtopt",
+        default=None,
+        help="gtopt binary (default: $GTOPT_BIN, else this install's gtopt)",
+    )
     ap.add_argument("--solver", default="cplex")
     ap.add_argument(
         "--runner-prefix",
@@ -1226,8 +1233,16 @@ def main(argv: list[str] | None = None) -> None:  # pylint: disable=too-many-loc
             )
         )
         return
-    runner = GtoptRunner(
-        args.gtopt, args.solver, args.threads, shlex.split(args.runner_prefix)
+    # only ``run`` solves: ``build`` / ``compare`` need no gtopt binary
+    runner = (
+        GtoptRunner(
+            require_gtopt_binary(args.gtopt),
+            args.solver,
+            args.threads,
+            shlex.split(args.runner_prefix),
+        )
+        if args.command == "run"
+        else None
     )
     rows = []
     for p in params:
@@ -1246,7 +1261,7 @@ def main(argv: list[str] | None = None) -> None:  # pylint: disable=too-many-loc
                 (work / "feeder.dss").write_text(script, encoding="utf-8")
                 continue
             done = work / "result.json"
-            if args.command == "compare" or (args.feeder and i not in args.feeder):
+            if runner is None or (args.feeder and i not in args.feeder):
                 if done.is_file():
                     results.append(json.loads(done.read_text(encoding="utf-8")))
                 else:

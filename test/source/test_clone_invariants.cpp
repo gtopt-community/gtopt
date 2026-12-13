@@ -42,6 +42,8 @@
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
 
+#include "lp_file_helpers.hpp"
+
 using namespace gtopt;
 // NOLINTBEGIN(modernize-use-designated-initializers)
 
@@ -191,6 +193,7 @@ TEST_CASE(
     "clone + add_col_disposable + add_row_disposable + write_lp "
     "produces gtopt-formatted labels for the disposable inserts")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Mirrors the elastic-filter call shape: clone the source LP, add a
   // pair of slack cols and a fixing row on the clone via the
   // disposable APIs, write the clone's LP and verify the labels.
@@ -333,6 +336,7 @@ TEST_CASE("clone(shallow) preserves all invariants of clone(deep)")
 
 TEST_CASE("clone(shallow) + add_*_disposable + write_lp on cloned LP")
 {
+  const test::PlainLpFiles plain_lp_files;
   // The actual hot-path scenario: shallow clone (no metadata copy),
   // add disposable cols/rows on the clone, write_lp produces
   // gtopt-formatted labels for both the shared production cols/rows
@@ -404,6 +408,7 @@ TEST_CASE(
     "clone is independent — disposable adds on one clone don't bleed "
     "into a sibling clone")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Two concurrent clones from the same source mirror the aperture
   // pattern (multiple aperture tasks active).  Disposable cols added
   // on clone A must not be visible to clone B (or to the source).
@@ -457,6 +462,7 @@ TEST_CASE(
 
 TEST_CASE("clone propagates LabelMaker — solver-plugin AND manual routes")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Regression guard: prior to the fix, `clone()` left
   // `cloned.m_label_maker_` default-constructed (LpNamesLevel::none).
   // A source configured with `LpNamesLevel::all` would silently produce

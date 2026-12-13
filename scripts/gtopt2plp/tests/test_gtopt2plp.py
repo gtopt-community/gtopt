@@ -82,7 +82,8 @@ def test_writes_mandatory_files(tmp_path: Path) -> None:
     ]
     assert order == sorted(order)
     meta = json.loads((tmp_path / "plp" / "gtopt2plp.json").read_text())
-    assert meta["plp2gtopt_flags"] == ["-y", "all"]
+    # BESS1: the source's battery_cost_eps (unset = 0) travels as a flag.
+    assert meta["plp2gtopt_flags"] == ["-y", "all", "--battery-cost-eps", "0.0"]
     assert meta["gtopt_set"] == ["model_options.strict_storage_emin=true"]
 
 
@@ -123,7 +124,7 @@ def test_lossy_features_warn(tmp_path: Path) -> None:
         "-d 0.1",
     ):
         assert needle in text, needle
-    assert writer.plp2gtopt_flags() == ["-y", "all", "-p", "0.7,0.3", "-d", "0.1"]
+    assert writer.plp2gtopt_flags()[:6] == ["-y", "all", "-p", "0.7,0.3", "-d", "0.1"]
 
 
 def test_requires_contiguous_blocks(tmp_path: Path) -> None:

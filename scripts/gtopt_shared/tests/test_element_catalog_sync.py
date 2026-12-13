@@ -187,3 +187,19 @@ def test_domain_of() -> None:
     domain = ec.domain_of("bus_array")
     assert domain is not None and domain.slug == "network"
     assert ec.domain_of("no_such_array") is None
+
+
+@pytest.mark.parametrize(
+    ("description", "unit"),
+    [
+        ("Rating [MW]", "MW"),
+        ("Cost [$/MWh]; see [loss accuracy](methods/x.md)", "$/MWh"),
+        ("See [loss accuracy](methods/x.md) for details", None),
+        ("See [Candidate lines][cand] for details", None),
+        ("Segments (see [line-loss accuracy](a.md)) [count]", "count"),
+    ],
+)
+def test_unit_tag_skips_markdown_link_labels(description: str, unit: str | None):
+    """A short Markdown link label inside a description is not a unit."""
+    m = ec._UNIT_TAG_RE.search(description)  # pylint: disable=protected-access
+    assert (m.group(1) if m else None) == unit

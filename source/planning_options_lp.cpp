@@ -10,13 +10,58 @@
  */
 
 #include <cstdlib>
+#include <mutex>
+#include <string>
+#include <vector>
 
 #include <gtopt/enum_option.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/sddp_enums.hpp>
 
 namespace gtopt
 {
+
+auto PlanningOptionsLP::drop_user_advanced_basis(PlanningOptions opts)
+    -> PlanningOptions
+{
+  std::vector<std::string> where;
+  const auto clear = [&where](SolverOptions& so, const char* name)
+  {
+    if (so.advanced_basis) {
+      so.advanced_basis = false;
+      where.emplace_back(name);
+    }
+  };
+  clear(opts.solver_options, "solver_options");
+  if (auto& fwd = opts.sddp_options.forward_solver_options) {
+    clear(*fwd, "sddp_options.forward_solver_options");
+  }
+  if (auto& bwd = opts.sddp_options.backward_solver_options) {
+    clear(*bwd, "sddp_options.backward_solver_options");
+  }
+  if (auto& mono = opts.monolithic_options.solver_options) {
+    clear(*mono, "monolithic_options.solver_options");
+  }
+  if (!where.empty()) {
+    static std::once_flag once;
+    std::call_once(once,
+                   [&where]
+                   {
+                     std::string list;
+                     for (const auto& w : where) {
+                       list += list.empty() ? w : ", " + w;
+                     }
+                     SPDLOG_WARN(
+                         "advanced_basis in {} ignored: warm-start re-solves "
+                         "are requested internally (SDDP apertures, seeded "
+                         "forward); a case-level value would turn the cold "
+                         "solves warm ",
+                         list);
+                   });
+  }
+  return opts;
+}
 
 auto PlanningOptionsLP::sddp_low_memory() const -> LowMemoryMode
 {

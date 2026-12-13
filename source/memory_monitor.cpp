@@ -8,8 +8,8 @@
 #include <fstream>
 #include <string>
 
+#include <gtopt/logging.hpp>
 #include <gtopt/memory_monitor.hpp>
-#include <spdlog/spdlog.h>
 
 #ifdef __APPLE__
 #  include <cstdint>

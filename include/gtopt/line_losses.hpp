@@ -78,6 +78,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <utility>
@@ -90,6 +93,7 @@ namespace gtopt
 {
 
 class PlanningOptionsLP;
+struct ModelOptions;
 class SystemContext;
 class ScenarioLP;
 class StageLP;
@@ -110,6 +114,51 @@ namespace line_losses
 /// line: 20 % of every MW booked as loss, far above any real
 /// line at its rating.
 inline constexpr double secant_lossfactor_warn = 0.2;
+
+/// Flow cap [MW] at or above which a line counts as UNRATED for the
+/// loss model: ``tmax = 9999`` (and larger round numbers) is the
+/// "unlimited" placeholder of MATPOWER / PSS/E / PLP style data, never a
+/// physical range.  Such a line, like one with no ``tmax`` at all, gets
+/// its loss PWL spread over `physical_loss_range` instead.
+/// The flow cap itself is not changed.
+inline constexpr double tmax_placeholder = 9999.0;
+
+/// True when the flow cap @p fmax [MW] gives no physical range for the
+/// loss model: unset (0), non-finite, or a placeholder
+/// (≥ `tmax_placeholder`).
+[[nodiscard]] constexpr bool is_unrated_flow_cap(double fmax) noexcept
+{
+  return !(fmax > 0.0) || !(fmax < tmax_placeholder);
+}
+
+/// Physical flow range [MW] of an unrated line in one stage
+///: ``min(G, D)`` with
+///   - ``G = Σ_g max_b pmax_g`` (generator ``pmax``, else ``capacity``):
+///     no line carries more than every unit together injects;
+///   - ``D = kLossRangeDemandMargin · max_b Σ_d lmax_d``: in a DC
+///     network without circulation (no phase shifter loops) every MW on
+///     a line is delivered to a load or lost on the way, so no line
+///     carries more than the peak system demand plus the losses (the
+///     margin, 20 %, bounds them).
+/// A side that is not defined (≤ 0 or non-finite) is skipped; ``0``
+/// (no range) when neither is.  Flow above the range (a phase-shifter
+/// loop, storage charging) keeps a quadratic loss through the overflow
+/// ladder of the decoupled envelope, priced at ``loss_overflow_cost``.
+inline constexpr double kLossRangeDemandMargin = 1.2;
+
+[[nodiscard]] inline double physical_loss_range(double gen_mw,
+                                                double peak_demand_mw) noexcept
+{
+  const auto ok = [](double v) { return v > 0.0 && std::isfinite(v); };
+  const double demand_mw = kLossRangeDemandMargin * peak_demand_mw;
+  if (ok(gen_mw) && ok(demand_mw)) {
+    return std::min(gen_mw, demand_mw);
+  }
+  if (ok(gen_mw)) {
+    return gen_mw;
+  }
+  return ok(demand_mw) ? demand_mw : 0.0;
+}
 
 struct LossConfig
 {
@@ -208,6 +257,15 @@ struct LossConfig
   /// ``demand_fail_cost``) disables it.  Inert when
   /// there is no overflow tier (no envelope or ``fmax ≤ envelope``).
   double loss_overflow_cost {0.0};
+  /// The flow cap is a PLACEHOLDER, not a rating (no
+  /// ``tmax`` or one >= `tmax_placeholder`, loss envelope from
+  /// `physical_loss_range`).  The overflow tier past the envelope is
+  /// then the ONE unbounded column of an unlimited line, never a
+  /// geometric ladder ending on the placeholder: a ladder to 1e6 / 1e30
+  /// MW put chord slopes ``c·(b_{j−1}+b_j)`` up to ~1e26 and loss
+  /// bounds ``c·F²`` into the matrix (1e30: the solve failed).  The flow
+  /// column keeps the placeholder bound.  Set by `LineLP`.
+  bool placeholder_cap {false};
   /// How the thermal limit treats the loss (see ``LineThermalLimitMode``,
   /// line_enums.hpp).  ``flow`` (default) leaves the LP untouched;
   /// ``sending`` / ``full`` bound ``f_dir + a·ℓ_dir ≤ T_dir`` per
@@ -584,6 +642,9 @@ struct BlockResult
  * @brief Resolve the effective LineLossesMode for a line.
  *
  * Fallback chain:
+ *   0. `model_options.line_losses_override = true` and the global
+ *      options set `use_line_losses` or `line_losses_mode`: the global
+ *      `line_losses_mode()` on every line (per-line values ignored)
  *   1. Per-line `line_losses_mode` (string → enum)
  *   2. Per-line `use_line_losses` (deprecated bool: false → none)
  *   3. Global `line_losses_mode()` from PlanningOptionsLP
@@ -608,6 +669,40 @@ struct BlockResult
 [[nodiscard]] LineLossesMode resolve_mode(const Line& line,
                                           const PlanningOptionsLP& options,
                                           bool has_expansion);
+
+/// The global loss mode set explicitly by the model options:
+/// `line_losses_mode_of(mo)` when `use_line_losses` or
+/// `line_losses_mode` is set, `std::nullopt` when neither is (the
+/// compiled default then applies, and there is nothing to override).
+[[nodiscard]] std::optional<LineLossesMode> explicit_global_mode(
+    const ModelOptions& mo);
+
+/// The mode a line gets from its own `use_line_losses` /
+/// `line_losses_mode` (steps 1-3 of `resolve_mode`, before the
+/// adaptive / dynamic mapping), with `global` the global mode.
+[[nodiscard]] LineLossesMode line_own_mode(const Line& line,
+                                           LineLossesMode global);
+
+/// Counts of the precedence check between the global loss switch and
+/// the per-line values (`check_precedence`).
+struct LossPrecedence
+{
+  /// Lines whose own values resolve to another mode than the global
+  /// one forced by `line_losses_override = true`.
+  std::size_t overridden {0};
+  /// `line_losses_override = false` and the global switch is off
+  /// (`use_line_losses = false` or mode `none`): lines that still get
+  /// losses from their own values.
+  std::size_t shadowed {0};
+};
+
+/// O(lines) build-time check of the global-vs-per-line loss precedence.
+/// Logs one INFO line with the count of overridden lines
+/// (`line_losses_override = true`) or one warn-once line with the count
+/// of lines whose own values still enable losses while the global
+/// switch is off (`line_losses_override = false`).
+LossPrecedence check_precedence(std::span<const Line> lines,
+                                const ModelOptions& mo);
 
 /**
  * @brief Build a LossConfig for the given line and stage parameters.

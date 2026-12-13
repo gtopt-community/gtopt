@@ -50,6 +50,8 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -201,7 +203,11 @@ struct Solved
 
 [[nodiscard]] Solved solve(const NetSpec& n)
 {
-  auto planning = daw::json::from_json<Planning>(to_json(n), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(to_json(n));
+  // The tie model itself: a tie flow sits in its two bus balances only.
+  // Tie cycles (parallel ties, tie loops) get one more row under the
+  // default tie_cycle_mode = split, covered by test_tie_cycle.cpp.
+  planning.options.model_options.tie_cycle_mode = OptName {"keep"};
   LpMatrixOptions flat_opts;
   flat_opts.compute_stats = OptBool {true};
   PlanningLP planning_lp(std::move(planning), flat_opts);
@@ -637,8 +643,8 @@ TEST_CASE("tie LP — losses on ties and tiny-R lines")  // NOLINT
 
 TEST_CASE("tie floor — relative to the system median")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      to_json(NetSpec {.lines = base_lines()}), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      to_json(NetSpec {.lines = base_lines()}));
   auto& lines = planning.system.line_array;
 
   SUBCASE("median and effective floor")
@@ -693,10 +699,148 @@ TEST_CASE("tie floor — relative to the system median")  // NOLINT
   }
 }
 
+TEST_CASE("tie floor — per voltage level on a mixed MV+LV network")  // NOLINT
+{
+  // A distribution feeder: 6 LV service drops at 0.208 kV (X = 2 mΩ,
+  // |X/V²| = 4.6e-2), 4 MV sections at 12.47 kV (X = 0.05 Ω, 3.2e-4)
+  // and an MV switch (X = 10 µΩ, 6.4e-8).  The pooled median is an LV
+  // line, so the global floor 0.01 × 4.6e-2 = 4.6e-4 ties the 4 MV
+  // sections; per level the MV floor is max(1e-6, 0.01 × 3.2e-4).
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      to_json(NetSpec {.lines = base_lines()}));
+  auto& lines = planning.system.line_array;
+  lines.clear();
+  const auto add_line = [&](std::string name, double v_kv, double x_ohm)
+  {
+    lines.push_back(Line {
+        .uid = Uid {static_cast<int>(lines.size()) + 1},
+        .name = std::move(name),
+        .bus_a = Name {"b1"},
+        .bus_b = Name {"b2"},
+        .voltage = v_kv,
+        .resistance = 2.0 * x_ohm,
+        .reactance = x_ohm,
+    });
+  };
+  for (int i = 0; i < 6; ++i) {
+    add_line(std::format("lv{}", i), 0.208, 2e-3);
+  }
+  for (int i = 0; i < 4; ++i) {
+    add_line(std::format("mv{}", i), 12.47, 0.05);
+  }
+  add_line("mv_switch", 12.47, 1e-5);
+
+  const auto kinds = [](const Planning& p)
+  {
+    const PlanningOptionsLP opts {p.options};
+    std::map<std::string, LineKvlKind> out;
+    for (const auto& l : p.system.line_array) {
+      const auto v = std::get<double>(l.voltage.value_or(1.0));
+      out[l.name] = opts.classify_line_reactance(
+          std::get<double>(l.reactance.value_or(0.0)), v);
+    }
+    return out;
+  };
+  const double x_mv = 0.05 / (12.47 * 12.47);
+  const double x_lv = 2e-3 / (0.208 * 0.208);
+
+  SUBCASE("default voltage_level: MV sections stay AC lines")
+  {
+    const auto floors = PlanningLP::tiny_reactance_level_floors(planning);
+    REQUIRE(floors.size() == 2);
+    CHECK(floors[0].first == doctest::Approx(0.208));
+    CHECK(floors[0].second == doctest::Approx(0.01 * x_lv));
+    CHECK(floors[1].first == doctest::Approx(12.47));
+    CHECK(floors[1].second == doctest::Approx(0.01 * x_mv));
+    CHECK(PlanningLP::effective_tiny_reactance_threshold(planning)
+          == doctest::Approx(1e-6));
+
+    PlanningLP::validate_line_reactance(planning);
+    CHECK(planning.options.model_options.tie_floor_levels.size() == 2);
+    CHECK_FALSE(
+        planning.options.model_options.dc_line_reactance_threshold.has_value());
+    const auto k = kinds(planning);
+    for (int i = 0; i < 4; ++i) {
+      CHECK(k.at(std::format("mv{}", i)) == LineKvlKind::ac);
+      // the resistance (loss model) of a real section is kept
+      CHECK(planning.system.line_array[static_cast<std::size_t>(6 + i)]
+                .resistance.has_value());
+    }
+    for (int i = 0; i < 6; ++i) {
+      CHECK(k.at(std::format("lv{}", i)) == LineKvlKind::ac);
+    }
+    CHECK(k.at("mv_switch") == LineKvlKind::tie);
+    CHECK_FALSE(planning.system.line_array.back().resistance.has_value());
+
+    // The floors ride in the options: every PlanningOptionsLP built from
+    // them (cascade levels, validators) classifies the same way, also at
+    // a per-stage voltage off the levels (nearest level in log scale).
+    const PlanningOptionsLP opts {planning.options};
+    CHECK(opts.tie_floor(12.47) == doctest::Approx(0.01 * x_mv));
+    CHECK(opts.tie_floor(13.2) == doctest::Approx(0.01 * x_mv));
+    CHECK(opts.tie_floor(0.24) == doctest::Approx(0.01 * x_lv));
+    CHECK(opts.tie_floor(400.0) == doctest::Approx(0.01 * x_mv));
+    CHECK(opts.tie_floor(0.1) == doctest::Approx(0.01 * x_lv));
+  }
+
+  SUBCASE("global (legacy): the LV median ties the MV sections")
+  {
+    planning.options.model_options.tiny_reactance_rel_scope = "global";
+    CHECK(PlanningLP::tiny_reactance_level_floors(planning).empty());
+    CHECK(PlanningLP::effective_tiny_reactance_threshold(planning)
+          == doctest::Approx(0.01 * x_lv));
+    PlanningLP::validate_line_reactance(planning);
+    CHECK(planning.options.model_options.tie_floor_levels.empty());
+    const auto k = kinds(planning);
+    for (int i = 0; i < 4; ++i) {
+      CHECK(k.at(std::format("mv{}", i)) == LineKvlKind::tie);
+    }
+    CHECK(k.at("lv0") == LineKvlKind::ac);
+  }
+
+  SUBCASE("tiny_reactance_rel_threshold = 0: absolute floor only")
+  {
+    planning.options.model_options.tiny_reactance_rel_threshold = 0.0;
+    CHECK(PlanningLP::tiny_reactance_level_floors(planning).empty());
+    PlanningLP::validate_line_reactance(planning);
+    const auto k = kinds(planning);
+    CHECK(k.at("mv0") == LineKvlKind::ac);
+    CHECK(k.at("mv_switch") == LineKvlKind::tie);
+  }
+
+  SUBCASE("tiny_reactance_mode = dc clamps per level")
+  {
+    planning.options.model_options.tiny_reactance_mode = "dc";
+    PlanningLP::validate_line_reactance(planning);
+    const auto k = kinds(planning);
+    CHECK(k.at("mv0") == LineKvlKind::ac);
+    CHECK(k.at("mv_switch") == LineKvlKind::dc);
+  }
+}
+
+TEST_CASE("tie_floor_at - level lookup")  // NOLINT
+{
+  const std::vector<std::pair<double, double>> levels {
+      {0.4, 1e-3},
+      {13.2, 1e-5},
+      {220.0, 1e-6},
+  };
+  CHECK(tie_floor_at({}, 13.2, 7.0) == doctest::Approx(7.0));
+  CHECK(tie_floor_at(levels, 0.0, 7.0) == doctest::Approx(7.0));
+  CHECK(tie_floor_at(levels, 13.2, 7.0) == doctest::Approx(1e-5));
+  CHECK(tie_floor_at(levels, 13.2 * (1.0 + 1e-9), 7.0)
+        == doctest::Approx(1e-5));
+  CHECK(tie_floor_at(levels, 0.1, 7.0) == doctest::Approx(1e-3));
+  CHECK(tie_floor_at(levels, 500.0, 7.0) == doctest::Approx(1e-6));
+  // between 13.2 and 220: geometric mean ~53.9 splits them
+  CHECK(tie_floor_at(levels, 50.0, 7.0) == doctest::Approx(1e-5));
+  CHECK(tie_floor_at(levels, 60.0, 7.0) == doctest::Approx(1e-6));
+}
+
 TEST_CASE("auto scale_theta — ties excluded, X = 0 safe")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      to_json(NetSpec {.lines = base_lines()}), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      to_json(NetSpec {.lines = base_lines()}));
   auto& lines = planning.system.line_array;
 
   SUBCASE("ties stay out of the median")

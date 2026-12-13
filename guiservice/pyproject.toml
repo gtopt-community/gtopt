@@ -6,8 +6,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gtopt-guiservice"
-version = "1.3.0"
-description = "GTOpt GUI service (Flask web app for case management)"
+version = "1.4.0"
+description = "gtopt GUI service (Flask web app for case management)"
 requires-python = ">=3.10"
 dependencies = [
     "flask>=3.1.3",
@@ -17,6 +17,8 @@ dependencies = [
     "pyarrow>=26,<27",
     "requests>=2.33.0",
     "waitress>=3.0.2",
+    "networkx>=3.2",
+    "simplekml>=1.3.6",
 ]
 
 [project.optional-dependencies]
@@ -89,30 +91,8 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "B"]
 
-# ---------------------------------------------------------------------------
-# pylint (inherits root .pylintrc; these settings are additive)
-# ---------------------------------------------------------------------------
-
-[tool.pylint.format]
-max-line-length = 150
-
-[tool.pylint.design]
-max-args = 12
-max-locals = 25
-max-branches = 16
-max-statements = 60
-
-[tool.pylint."messages control"]
-disable = [
-    "missing-docstring",
-    "too-few-public-methods",
-    "import-error",
-    "redefined-outer-name",
-    "global-statement",
-    "duplicate-code",
-    "protected-access",
-    "too-many-positional-arguments",
-]
+# pylint: the root .pylintrc only (the one CI runs), no guiservice
+# overrides.
 
 # ---------------------------------------------------------------------------
 # mypy

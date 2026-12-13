@@ -120,7 +120,9 @@ bool BusLP::add_to_lp(const SystemContext& sc,
   theta_cols.erase(std::tuple {scenario.uid(), stage.uid()});
 
   // F9: register filter metadata for sum(...) predicates.
-  if (const auto& t = bus().type) {
+  if (const auto& t = bus().type;
+      t && sc.need_ampl_element_metadata(ampl_name, uid()))
+  {
     AmplElementMetadata metadata;
     metadata.emplace_back(TypeKey, *t);
     sc.register_ampl_element_metadata(ampl_name, uid(), std::move(metadata));
@@ -160,12 +162,25 @@ bool BusLP::add_to_lp(const SystemContext& sc,
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
   balance_rows[st_key] = std::move(brows);
 
-  if (sc.options().use_lindistflow() && !ldf_dc_zone(sc)) {
+  // `ldf_isolated_bus_mode = drop`: a bus whose island has no voltage
+  // source keeps its P balance (load unserved through demand_fail, as in
+  // the DC model) but gets no w column, voltage bounds or Q balance, so
+  // its lines get no voltage-drop rows either.
+  if (sc.options().use_lindistflow() && !ldf_dc_zone(sc)
+      && !sc.ldf_isolated_bus(uid()))
+  {
     add_lindistflow(scenario,
                     stage,
                     lp,
                     sc.options().ldf_vmin_margin(),
                     sc.options().ldf_vmax_margin());
+    // `bus.vsq` in user constraints (registration only: no LP change).
+    // The fixed `w` of a DC-zone bus of the mixed model is created
+    // lazily by its boundary lines (`ldf_vsq_cols`) and resolved by the
+    // bespoke `lookup_vsq_col` fallback, like `bus.theta`.
+    if (const auto& wcols = vsq_cols_at(scenario, stage); !wcols.empty()) {
+      sc.add_ampl_variable(ampl_name, uid(), VsqName, scenario, stage, wcols);
+    }
   }
 
   return true;
@@ -227,6 +242,7 @@ void BusLP::add_lindistflow(const ScenarioLP& scenario,
 
   BIndexHolder<ColIndex> wcols;
   BIndexHolder<RowIndex> qrows;
+  map_reserve_all(stage.blocks().size(), wcols, qrows);
   for (const auto& block : stage.blocks()) {
     const auto ctx =
         make_block_context(scenario.uid(), stage.uid(), block.uid());
@@ -276,6 +292,7 @@ auto BusLP::ldf_vsq_cols(const SystemContext& sc,
   }
   const double v = bus().reference_voltage.value_or(1.0);
   BIndexHolder<ColIndex> wcols;
+  map_reserve(wcols, stage.blocks().size());
   for (const auto& block : stage.blocks()) {
     wcols[block.uid()] = lp.add_col(SparseCol {
         .lowb = v * v,

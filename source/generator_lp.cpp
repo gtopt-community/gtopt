@@ -25,17 +25,18 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/active_ref.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/fuel_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/lindistflow.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -94,6 +95,11 @@ GeneratorLP::GeneratorLP(const Generator& generator, const InputContext& ic)
  * - Generation costs in the objective function
  * - Capacity constraints when capacity expansion is modeled
  */
+bool GeneratorLP::is_built(const SystemContext& sc, const StageLP& stage) const
+{
+  return is_active(stage) && sc.element<BusLP>(bus_sid()).is_active(stage);
+}
+
 bool GeneratorLP::add_to_lp(SystemContext& sc,
                             const ScenarioLP& scenario,
                             const StageLP& stage,
@@ -113,13 +119,23 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
 
   // Register filter metadata (F9) so `sum(generator(all : type="hydro")...)`
   // predicates can be evaluated at row-assembly time.
-  {
+  // `fuel` is the static `Generator.fuel` reference, published twice so
+  // `fuel = "GAS"` (name) and `fuel = 3` (uid) both match; a predicate
+  // only ever matches the entry of its own value type.  The per-block
+  // `fuel_per_block` override is not a filter key (a sum member set is
+  // fixed per stage).
+  if (sc.need_ampl_element_metadata(ampl_name, uid())) {
     AmplElementMetadata metadata;
-    metadata.reserve(2);
+    metadata.reserve(4);
     if (const auto& t = generator().type) {
       metadata.emplace_back(TypeKey, *t);
     }
     metadata.emplace_back(BusKey, ampl_metadata_uid(bus.uid()));
+    if (const auto& fuel_ref = generator().fuel; fuel_ref.has_value()) {
+      const auto& fuel = sc.element<FuelLP>(FuelLPSId {fuel_ref.value()});
+      metadata.emplace_back(FuelKey, std::string {fuel.object().name});
+      metadata.emplace_back(FuelKey, ampl_metadata_uid(fuel.uid()));
+    }
     sc.register_ampl_element_metadata(ampl_name, uid(), std::move(metadata));
   }
 
@@ -128,6 +144,12 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
   }
 
   if (!bus.is_active(stage)) [[unlikely]] {
+    // Active generator on an out-of-service bus: nothing to inject into,
+    // so it builds nothing (no free supply); said once per element.
+    warn_ref_once(Element::class_name.full_name(),
+                  uid(),
+                  "generator (bus out of service)",
+                  bus.uid());
     return true;
   }
 
@@ -280,6 +302,12 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
     check_inverter(scenario, stage, opt_capacity, capacity_col.has_value());
   }
   const auto& blocks = stage.blocks();
+  if (inverter
+      || (!qbalance_rows.empty()
+          && (generator().qmin.has_value() || generator().qmax.has_value())))
+  {
+    map_reserve(qcols, blocks.size());
+  }
 
   BIndexHolder<ColIndex> gcols;
   BIndexHolder<ColIndex> ucols;  // soft-pmin `unserved` slack columns
@@ -316,7 +344,7 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
         raw_pmin.has_value() && raw_pmin.value() < 0.0) [[unlikely]]
     {
       warn_once_per_key(
-          std::format("Generator:{}:negative_pmin", guid),
+          WarnKey {"Generator:negative_pmin", guid},
           "Generator '{}' (uid {}): pmin = {:g} < 0 is clamped to 0 — a "
           "generator cannot absorb power; model export or consumption "
           "with a Demand sink_price (export price) or a Battery.  Logged "
@@ -398,7 +426,7 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
     {
       warned_heat_rate_and_segments = true;  // build the key once per call
       warn_once_per_key(
-          std::format("Generator:{}:heat_rate_and_segments", uid()),
+          WarnKey {"Generator:heat_rate_and_segments", uid()},
           "GeneratorLP uid={}: both `heat_rate` and `heat_rate_segments` "
           "are set — using segments, ignoring scalar heat_rate.  Logged "
           "once per element.",
@@ -697,6 +725,9 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
   }
   if (!qcols.empty()) {
     qgen_cols[st_key] = std::move(qcols);
+    // `generator.qgen` in user constraints (registration only).
+    sc.add_ampl_variable(
+        ampl_name, guid, QgenName, scenario, stage, qgen_cols.at(st_key));
   }
   if (!ucols.empty()) {
     unserved_cols[st_key] = std::move(ucols);
@@ -1028,10 +1059,16 @@ bool GeneratorLP::add_to_output(OutputContext& out) const
   //                                    `gtopt_marginal_units` for
   //                                    piecewise / time-varying SRMC
   //                                    attribution.
-  //   Generator/vom_cost_sol.parquet  — `gcost(s, t, b) · dispatch`
-  //                                    decomposition (PLEXOS `VOM Cost`).
-  //   Generator/fuel_cost_sol.parquet — `heat_rate · fuel.price · dispatch`
-  //                                    decomposition (PLEXOS `Fuel Cost`).
+  //   Generator/vom_cost_sol.parquet  — VOM part of the SRMC [$/MWh]:
+  //                                    the per-MWh coefficient
+  //                                    `gcost(s, t, b)` (PLEXOS `VOM
+  //                                    Charge`), NOT multiplied by the
+  //                                    dispatch.
+  //   Generator/fuel_cost_sol.parquet — fuel part of the SRMC [$/MWh]:
+  //                                    the active-segment coefficient
+  //                                    minus `gcost` (`heat_rate ·
+  //                                    fuel.price`), NOT multiplied by
+  //                                    the dispatch.
   //
   // VOM and fuel are demoted to `extras`: `srmc_sol` already gives the
   // active-segment marginal cost (`srmc = vom + fuel`), and total
@@ -1043,8 +1080,10 @@ bool GeneratorLP::add_to_output(OutputContext& out) const
   if (!available_fraction_.empty()) {
     // Applied maintenance outage fraction f = 1 − available, per block.
     STBIndexHolder<double> outage;
+    map_reserve(outage, available_fraction_.size());
     for (const auto& [st_key, bvals] : available_fraction_) {
       auto& ost = outage[st_key];
+      map_reserve(ost, bvals.size());
       for (const auto& [buid, avail] : bvals) {
         ost[buid] = 1.0 - avail;
       }
@@ -1088,12 +1127,14 @@ bool GeneratorLP::add_to_output(OutputContext& out) const
 void GeneratorLP::add_usage_to_output(OutputContext& out) const
 {
   static constexpr std::string_view cname = Element::class_name.full_name();
-  const auto& sys = out.system_context().system();
+  // Cell scene / phase only (no cross-collection reach).
+  const auto& cell_scene = out.cell_scene();
+  const auto& cell_phase = out.cell_phase();
 
   STBIndexHolder<double> on_values;
   STBIndexHolder<double> ramp_values;
-  for (const auto& scenario : sys.scene().scenarios()) {
-    for (const auto& stage : sys.phase().stages()) {
+  for (const auto& scenario : cell_scene.scenarios()) {
+    for (const auto& stage : cell_phase.stages()) {
       const auto& cols = lookup_generation_cols(scenario, stage);
       if (cols.empty()) {
         continue;
@@ -1102,6 +1143,10 @@ void GeneratorLP::add_usage_to_output(OutputContext& out) const
       auto& on_st = on_values[st_key];
       auto& ramp_st = ramp_values[st_key];
       const bool chrono = stage.is_chronological();
+      map_reserve(on_st, stage.blocks().size());
+      if (chrono) {
+        map_reserve(ramp_st, stage.blocks().size());
+      }
       std::optional<double> prev;
       for (const auto& block : stage.blocks()) {
         const auto buid = block.uid();

@@ -26,12 +26,13 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/closed_runtime.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/platform/file_security.hpp>
 #include <gtopt/platform/platform.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/solver_cfg.hpp>
-#include <spdlog/spdlog.h>
 
 #if GTOPT_PLATFORM_POSIX
 #  include <sys/stat.h>
@@ -81,7 +82,7 @@ constexpr std::size_t align_up(std::size_t v, std::size_t a) noexcept
   return (v + a - 1) / a * a;
 }
 
-std::string to_hex(std::span<const unsigned char> bytes)
+std::string integrity_to_hex(std::span<const unsigned char> bytes)
 {
   static constexpr std::string_view digits = "0123456789abcdef";
   std::string out;
@@ -116,7 +117,7 @@ std::string find_gnu_build_id(std::span<const unsigned char> notes,
     if (nh.n_type == NT_GNU_BUILD_ID && nh.n_namesz == 4
         && std::memcmp(name.data(), "GNU", 4) == 0 && nh.n_descsz > 0)
     {
-      return to_hex(notes.subspan(desc_off, nh.n_descsz));
+      return integrity_to_hex(notes.subspan(desc_off, nh.n_descsz));
     }
     off = align_up(desc_end, align);
   }
@@ -1018,33 +1019,10 @@ IntegrityDecision overridable_finding(std::string_view solver,
 
 }  // namespace
 
-std::optional<bool> parse_env_flag(std::string_view text)
-{
-  std::string s(text);
-  std::ranges::transform(
-      s, s.begin(), [](unsigned char c) { return std::tolower(c); });
-  if (s == "1" || s == "true" || s == "yes" || s == "on") {
-    return true;
-  }
-  if (s.empty() || s == "0" || s == "false" || s == "no" || s == "off") {
-    return false;
-  }
-  return std::nullopt;
-}
-
 bool solver_allow_unpinned_from_env(std::string_view solver)
 {
   const auto name = solver_allow_unpinned_env(solver);
-  const char* v = std::getenv(name.c_str());
-  if (v == nullptr) {
-    return false;
-  }
-  const auto flag = parse_env_flag(v);
-  if (!flag) {
-    SPDLOG_WARN(
-        "Ignoring {}='{}': expected 1/true/yes/on or 0/false/no/off", name, v);
-  }
-  return flag.value_or(false);
+  return env_flag_on(std::getenv(name.c_str()), name);
 }
 
 IntegrityDecision check_solver_version_pin(std::string_view solver,
@@ -1360,7 +1338,7 @@ std::optional<PluginTrustMode> parse_plugin_trust_mode(std::string_view text)
     lower.push_back(
         static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
   }
-  if (lower == "standard" || lower == "default") {
+  if (lower == "standard" || lower == "default" || lower == "permissive") {
     return PluginTrustMode::standard;
   }
   if (lower == "strict") {
@@ -1400,9 +1378,9 @@ PluginTrustMode plugin_trust_mode_from_env()
   if (const auto mode = parse_plugin_trust_mode(env)) {
     return *mode;
   }
-  spdlog::warn("${}='{}' is not 'standard' or 'strict'; using 'strict'",
-               k_plugin_trust_env,
-               env);
+  SPDLOG_WARN("${}='{}' is not 'standard' or 'strict'; using 'strict'",
+              k_plugin_trust_env,
+              env);
   return PluginTrustMode::strict;
 }
 

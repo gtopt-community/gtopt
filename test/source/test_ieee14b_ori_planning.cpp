@@ -30,6 +30,7 @@
 #include <gtopt/planning_lp.hpp>
 
 #include "test_csv_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 using gtopt::test_helpers::read_uid_values_long;
@@ -519,7 +520,7 @@ TEST_CASE("IEEE 14-bus original - solution correctness")
   constexpr double total_demand = 259.0;  // sum of all lmax values
 
   const auto out_dir =
-      std::filesystem::temp_directory_path() / "gtopt_ieee14b_correctness";
+      gtopt::test::unique_test_path("gtopt_ieee14b_correctness");
   std::filesystem::create_directories(out_dir);
 
   Planning base;

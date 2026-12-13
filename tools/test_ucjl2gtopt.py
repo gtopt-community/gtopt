@@ -306,6 +306,30 @@ def _read_solution_status(results_dir: Path) -> tuple[int | None, float | None]:
     return status, obj
 
 
+def _cell_csv(out_dir: Path, stem: str) -> Path:
+    """The CSV of result stream @p stem (``"<Class>/<field>"``) of a
+    single-scene monolithic solve, in whichever ``output_partition`` the
+    run used: ``<field>_s0.csv`` (``per_scene``, the default; extra
+    ``phase`` column), ``<field>_s0_p0.csv`` (``per_phase``) or a single
+    ``<field>.csv``.  The ``per_scene`` path when none exists.  Every
+    reader here picks columns by NAME, so the extra column is harmless."""
+    cls, _, field = stem.rpartition("/")
+    folder = out_dir / cls
+    candidates = [folder / f"{field}{sfx}.csv" for sfx in ("_s0", "_s0_p0", "")]
+    return next((c for c in candidates if c.is_file()), candidates[0])
+
+
+def _value_cells(rows: list[list[str]]) -> list[str]:
+    """Value strings of a CSV output (header first): the ``value`` column of
+    the long layout, else every ``uid:<N>`` column of the wide one."""
+    header = rows[0]
+    if "value" in header:
+        idx = [header.index("value")]
+    else:
+        idx = [i for i, h in enumerate(header) if h.startswith("uid:")]
+    return [row[i] for row in rows[1:] for i in idx if i < len(row)]
+
+
 def _read_uid_column_csv(
     csv_path: Path, gen_uid: int, expected_blocks: int | None = None
 ) -> list[float]:
@@ -372,7 +396,7 @@ def _read_long_uid_rows(
         # entire block can be all-zero across every uid (no rows at all)
         # — so the dense per-block grid must come from the known block
         # count, not the file.  Blocks are 1-based per (scenario, stage);
-        # these ``*_s0_p0`` files hold a single scenario/stage.
+        # these single-cell files hold a single scenario/stage.
         vec = [0.0] * expected_blocks
         for r in body:
             if not r[uid_idx] or not r[val_idx]:
@@ -430,12 +454,12 @@ def _read_commitment_status(
     """Per-block ``status_sol`` values for the Commitment matching `gen_uid`.
 
     Layout-aware via :func:`_read_uid_column_csv`.  Reads from
-    ``Commitment/status_sol_s0_p0.csv`` and returns the values
+    ``Commitment/status_sol`` (:func:`_cell_csv`) and returns the values
     pinned to that uid, in block order, or `[]` when the file is
     absent or the uid has no rows.
     """
     return _read_uid_column_csv(
-        results_dir / "Commitment" / "status_sol_s0_p0.csv",
+        _cell_csv(results_dir, "Commitment/status_sol"),
         gen_uid,
         expected_blocks=expected_blocks,
     )
@@ -510,7 +534,7 @@ def _read_generation_dispatch(
     Layout-aware via :func:`_read_uid_column_csv`.
     """
     return _read_uid_column_csv(
-        results_dir / "Generator" / "generation_sol_s0_p0.csv",
+        _cell_csv(results_dir, "Generator/generation_sol"),
         gen_uid,
         expected_blocks=expected_blocks,
     )
@@ -1617,6 +1641,15 @@ def test_real_base_with_storage_tep_lump_investment_cost(tmp_path: Path) -> None
     assert "annual_capcost" not in lines["l1"]
 
 
+# sum(charge_cost x pmax_charge x dt) of base_with_storage: su1 2 $/MW x
+# 50 MW x 4 h + su2 3 $/MW x 80 MW x 4 h = 1 360 $.  The objective used
+# to carry its negative as a constant (the synthetic charge demand's
+# ``fcost = -charge_cost`` demand-failure baseline); since charge_cost
+# rides on the charge demand as a sink price it no longer does, so the
+# expected values below are the older pins plus this amount.
+_BASE_WITH_STORAGE_CHARGE_BASELINE = 2.0 * 50.0 * 4 + 3.0 * 80.0 * 4
+
+
 def _base_with_storage_soft_r2(tmp_path: Path) -> Path:
     """base_with_storage with r2's shortfall penalty -5 replaced by +5.
 
@@ -1703,7 +1736,14 @@ def test_real_base_with_storage_solves_lprelax(tmp_path: Path) -> None:
     # Was 143 294.99 while su1's ``Loss factor`` was folded into its
     # efficiencies (a throughput tax); UC.jl decays the whole SoC every
     # hour, now mapped exactly via ``annual_standing_loss``.
-    assert obj == pytest.approx(143_323.96, rel=1e-6)
+    # Was 143 323.96 while each synthetic charge demand carried
+    # ``fcost = -charge_cost``, whose demand-failure baseline added
+    # -sum(charge_cost x pmax_charge x dt) to the objective constant:
+    # su1 2 x 50 x 4 + su2 3 x 80 x 4 = 1 360 $; dispatch and prices
+    # unchanged, so the value moved by exactly +1 360.
+    assert obj == pytest.approx(
+        143_323.96 + _BASE_WITH_STORAGE_CHARGE_BASELINE, rel=1e-6
+    )
 
     # Battery output dir confirms the LP build instantiated the BESS
     # variables (efin / efmax / charge / discharge cols + balance rows).
@@ -1777,13 +1817,17 @@ def test_real_base_with_storage_mip_clean_binary(tmp_path: Path) -> None:
     # of the original-formulation incumbent (≈ $31 on the
     # base-with-storage ~$359 K objective).  See the matching comment
     # on ``test_real_case14_flex_mip_full_network``.  Was 143 846.38
-    # before su1's ``Loss factor`` became an exact SoC decay.
-    assert obj == pytest.approx(143_873.68, rel=1e-4)
+    # before su1's ``Loss factor`` became an exact SoC decay, then
+    # 143 873.68 until the charge-cost baseline constant was dropped
+    # (+1 360 $, see the LP-relax test above).
+    assert obj == pytest.approx(
+        143_873.68 + _BASE_WITH_STORAGE_CHARGE_BASELINE, rel=1e-4
+    )
 
     # The TEP decisions behind that value: one l21 circuit and p2 built,
     # l22 not.  (Before the fix the MIP bought a whole 99 999 MW "module"
     # of l21 for 45 662 $ and read 189 344.56.)
-    expmod_csv = tmp_path / "run" / "output" / "Line" / "expmod_sol_s0_p0.csv"
+    expmod_csv = _cell_csv(tmp_path / "run" / "output", "Line/expmod_sol")
     assert _read_uid_column_csv(expmod_csv, 21) == pytest.approx([1.0], abs=1e-6)
     assert _read_uid_column_csv(expmod_csv, 22) == pytest.approx([0.0], abs=1e-6)
 
@@ -2021,10 +2065,10 @@ def test_real_tep_ieee24_solves_with_expansion(tmp_path: Path) -> None:
         my earlier ``capacity = tmax, capmax = 2·tmax`` mis-mapping —
         would surface as infeasible here, because ``capainst ≥
         stage_capacity`` would force every candidate line built).
-      * ``Line/expmod_sol_s0_p0.csv`` exists — proves
+      * ``Line/expmod_sol`` exists — proves
         ``CapacityObjectLP::add_to_lp`` saw ``expcap × expmod > 0``
         and instantiated the expansion column.
-      * ``Line/capainst_sol_s0_p0.csv`` exists.
+      * ``Line/capainst_sol`` exists.
       * 40 expansion columns are present (one per candidate line whose
         ``expmod_var`` couldn't be eliminated by presolve — some
         candidates are degenerate at this scale).
@@ -2053,18 +2097,19 @@ def test_real_tep_ieee24_solves_with_expansion(tmp_path: Path) -> None:
     assert obj is not None and math.isfinite(obj)
 
     # Expansion LP columns instantiated for the candidate lines.
-    line_out = tmp_path / "run" / "output" / "Line"
-    assert (line_out / "expmod_sol_s0_p0.csv").is_file(), (
+    run_out = tmp_path / "run" / "output"
+    expmod_csv = _cell_csv(run_out, "Line/expmod_sol")
+    assert expmod_csv.is_file(), (
         "Line/expmod_sol missing — _expansion_fields didn't reach the LP build"
     )
-    assert (line_out / "capainst_sol_s0_p0.csv").is_file()
+    assert _cell_csv(run_out, "Line/capainst_sol").is_file()
 
     # Sanity: ``capainst`` is finite (within ``[0, tmax]`` for every
     # candidate) and ``expmod`` is in ``[0, 1]``.  Layout-aware: handles
     # both `output_layout = wide` (cols `scenario, stage, block, uid:N…`)
     # and the post-2026-05-19 default `output_layout = long` (cols
     # `scenario, stage, block, uid, value`).
-    with (line_out / "expmod_sol_s0_p0.csv").open(encoding="utf-8") as fh:
+    with expmod_csv.open(encoding="utf-8") as fh:
         rows = list(csv.reader(fh))
     header = rows[0]
     if "uid" in header and "value" in header:
@@ -2815,25 +2860,25 @@ def test_real_case14_interface_constraints_active_in_lp(tmp_path: Path) -> None:
     )
 
     # Slacks must be ≥ 0 (soft constraints can be violated but not negatively).
-    with (uc_dir / "slack_sol_s0_p0.csv").open(encoding="utf-8") as fh:
+    with _cell_csv(uc_dir.parent, "UserConstraint/slack_sol").open(
+        encoding="utf-8"
+    ) as fh:
         slack_rows = list(csv.reader(fh))
-    for row in slack_rows[1:]:
-        for value_str in row[3:]:
-            if value_str == "":
-                continue  # per-block constraint, doesn't apply to other blocks
-            assert float(value_str) >= -1e-6, (
-                f"negative slack {value_str} — PAMPL slack column has wrong sign"
-            )
+    for value_str in _value_cells(slack_rows):
+        if value_str == "":
+            continue  # per-block constraint, doesn't apply to other blocks
+        assert float(value_str) >= -1e-6, (
+            f"negative slack {value_str} — PAMPL slack column has wrong sign"
+        )
 
     # At least one constraint must have a non-zero dual (Interface is binding).
-    with (uc_dir / "constraint_dual_s0_p0.csv").open(encoding="utf-8") as fh:
+    with _cell_csv(uc_dir.parent, "UserConstraint/constraint_dual").open(
+        encoding="utf-8"
+    ) as fh:
         dual_rows = list(csv.reader(fh))
-    any_binding = False
-    for row in dual_rows[1:]:
-        for value_str in row[3:]:
-            if value_str and abs(float(value_str)) > 1e-3:
-                any_binding = True
-                break
+    # Value cells only: the old ``row[3:]`` scan also read the long
+    # layout's ``uid`` column (>= 1), so it passed even with no binding row.
+    any_binding = any(v and abs(float(v)) > 1e-3 for v in _value_cells(dual_rows))
     assert any_binding, (
         "no Interface constraint was binding — the fixture should bite l1+l2"
     )
@@ -3545,11 +3590,12 @@ def test_case14_storage_mip_matches_ucjl_storage(tmp_path: Path) -> None:
     discharging`` (UC.jl default true) was ignored.  With those mapped
     the storage levels equal UC.jl's (HiGHS solve of the fixture).
 
-    Objective: gtopt's equals the UC.jl golden plus two constants of
-    the demand-failure substitution, neither touching the optimum:
-    +20 000 (ps1 served at 100 $/MW × 50 MW × 4 h) and −291.74
-    (each synthetic charge demand carries ``fcost = −charge_cost``, so
-    its baseline ``fcost · lmax`` is −Σ charge_cost · pmax_charge · Δt).
+    Objective: gtopt's equals the UC.jl golden plus one constant of
+    the demand-failure substitution, not touching the optimum: +20 000
+    (ps1 served at 100 $/MW × 50 MW × 4 h).  The battery charge cost
+    rides on the synthetic charge demand as a sink price (no baseline
+    constant); until #1005 it was a negative ``fcost`` whose baseline
+    added −Σ charge_cost · pmax_charge · Δt = −291.74.
     """
     if not _VENDORED_CASE14_STORAGE.is_file():
         pytest.skip(f"vendored UC.jl fixture missing: {_VENDORED_CASE14_STORAGE}")
@@ -3592,7 +3638,7 @@ def test_case14_storage_mip_matches_ucjl_storage(tmp_path: Path) -> None:
     assert status == 0, f"gtopt solve status = {status} (MIP infeasible?)"
 
     # Storage levels of UC.jl's own solve (UnitCommitment.jl + HiGHS).
-    energy_csv = tmp_path / "run" / "output" / "Battery" / "energy_sol_s0_p0.csv"
+    energy_csv = _cell_csv(tmp_path / "run" / "output", "Battery/energy_sol")
     ucjl_levels = {
         2: [69.3, 68.607, 72.72727, 80.0],
         3: [13.52376, 13.52376, 13.52376, 21.0],
@@ -3604,13 +3650,7 @@ def test_case14_storage_mip_matches_ucjl_storage(tmp_path: Path) -> None:
     # su1 never stores energy (no initial level, no incentive).
     assert max(_read_uid_column_csv(energy_csv, 1, 4), default=0.0) <= 1e-6
 
-    charge_baseline = (
-        2.0 * 10.0 * 4  # su1
-        + 3.0 * 10.0 * 4  # su2
-        + (2.0 * 10.0 + 2.1 * 10.1 + 2.2 * 10.2 + 2.3 * 10.3)  # su3
-        + 0.11 * 10.0 * 4  # su4
-    )
-    expected = golden["objective"] + 20_000.0 - charge_baseline
+    expected = golden["objective"] + 20_000.0
     assert obj == pytest.approx(expected, rel=1e-6)
 
 

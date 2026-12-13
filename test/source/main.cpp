@@ -45,7 +45,9 @@
 #include <system_error>
 
 #include <doctest/doctest.h>
+#include <gtopt/log_async.hpp>
 #include <gtopt/platform/process.hpp>
+#include <gtopt/solver_registry.hpp>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 #include <unistd.h>
@@ -175,6 +177,17 @@ std::filesystem::path gtopt_make_private_tmpdir(int argc, char** argv)
         fs::remove(dir, ec);
         return {};
       }
+      if constexpr (gtopt::platform::is_windows) {
+        // temp_directory_path() on Windows (GetTempPathW) reads TMP, then
+        // TEMP, never TMPDIR: point both at the private dir too, or every
+        // test writes to the shared %TMP%.
+        if (!gtopt::platform::set_env("TMP", dir.string())
+            || !gtopt::platform::set_env("TEMP", dir.string()))
+        {
+          fs::remove(dir, ec);
+          return {};
+        }
+      }
       return dir;
     }
   }
@@ -219,6 +232,18 @@ std::shared_ptr<spdlog::logger> gtopt_test_logger()
 void install_test_logger()
 {
   spdlog::set_default_logger(gtopt_test_logger());
+  // A test that selected another `--log-async-policy` must not leak it,
+  // and the loggers `install_default_logger` retired (kept alive for
+  // threads still logging through them) can go now: no test thread is
+  // logging between two test cases.  Closing their file sinks lets
+  // Windows delete the test's log directories.
+  gtopt::set_log_async_policy(gtopt::default_log_async_policy);
+  gtopt::release_retired_loggers();
+  // Logging-robustness tests redirect the fallback fd, inject a pool
+  // failure or time a flush out (no-wait mode): none of it may leak.
+  gtopt::set_log_fallback_fd(2);
+  gtopt::set_log_thread_pool_failure_for_testing(/*fail=*/false);
+  gtopt::reset_log_flush_no_wait_mode();
 }
 
 /// doctest listener that resets the default logger before each test case,
@@ -288,8 +313,10 @@ int main(int argc, char** argv)
     static_cast<void>(std::fputs("\n", stderr));
   }
 #if GTOPT_PLATFORM_WINDOWS
-  // Join the async logger's workers while they run (see standalone main:
-  // ExitProcess kills them before spdlog.dll's destructors join them).
+  // Join the solver plugins' worker threads (HiGHS' task executor) and
+  // the async logger's workers while they run (see standalone main:
+  // ExitProcess kills them before the DLLs' destructors join them).
+  gtopt::SolverRegistry::instance().shutdown_plugins();
   spdlog::shutdown();
 #endif
   return rc;

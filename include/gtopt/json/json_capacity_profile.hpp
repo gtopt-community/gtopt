@@ -34,6 +34,7 @@
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_single_id.hpp>
+#include <gtopt/json/json_write.hpp>
 
 namespace daw::json
 {
@@ -85,13 +86,13 @@ struct json_data_contract<CapacityProfile>
 
   static auto to_json_data(CapacityProfile const& p)
   {
-    return std::make_tuple(p.uid,
-                           p.name,
-                           p.active,
-                           std::string(gtopt::enum_name(p.owner_kind)),
-                           p.owner,
-                           p.profile,
-                           p.scost);
+    return gtopt::json_tuple(p.uid,
+                             p.name,
+                             p.active,
+                             std::string(gtopt::enum_name(p.owner_kind)),
+                             p.owner,
+                             p.profile,
+                             p.scost);
   }
 };
 

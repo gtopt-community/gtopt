@@ -12,7 +12,7 @@ baseline file:
     the SDDP per-iteration ``kappa=`` clause: growth from the first to the
     worst iteration (``kappa_growth``, decades); solver numerical
     warnings (``unscaled infeasibilities``, ``numerical trouble``, ...).
-``lp/*.lp``
+``lp/*.lp.zst`` (or ``.lp.gz`` / plain ``.lp``)
     the LP of every cell as built (``--lp-file``): ranges of the matrix,
     objective, RHS and column bounds in decades (``log10 max/min`` over
     nonzero finite entries), and the count of tiny / huge matrix entries.
@@ -42,6 +42,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from gtopt_shared.json_input import load_json, logical_json_path, resolve_json_path
+from gtopt_shared.lp_files import glob_model_files, read_model_text
 
 SKIP = 77
 
@@ -333,16 +336,10 @@ def analyze_lp_text(text: str) -> LpNumerics:
 
 
 def analyze_lp_files(paths: list[Path]) -> LpNumerics:
-    """Merged numerics of several LP files (plain or ``.gz``)."""
+    """Merged numerics of several LP files (plain, ``.lp.zst`` or ``.lp.gz``)."""
     total = LpNumerics()
     for path in paths:
-        if path.suffix == ".gz":
-            import gzip  # noqa: PLC0415
-
-            text = gzip.decompress(path.read_bytes()).decode("utf-8", "replace")
-        else:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        total.merge(analyze_lp_text(text))
+        total.merge(analyze_lp_text(read_model_text(path)))
     return total
 
 
@@ -444,7 +441,7 @@ def measure(
         run.failures.append(f"missing {solution}")
     logs = [work_dir / "gtopt.log", *sorted((work_dir / "out" / "logs").glob("*.log"))]
     read_logs([p for p in logs if p.is_file()], run, patterns)
-    lp_files = sorted((work_dir / "lp").glob("*.lp*"))
+    lp_files = glob_model_files(work_dir / "lp")
     if lp_files:
         lp = analyze_lp_files(lp_files)
         run.lp = lp
@@ -623,7 +620,7 @@ def truncate_phases(planning: dict[str, Any], num_phases: int) -> None:
 
 def run_gtopt(args: argparse.Namespace, work_dir: Path) -> int:
     """Solve the case into ``work_dir``; 0 ok, 1 failure, 77 skip."""
-    case_json = Path(args.case_json).resolve()
+    case_json = resolve_json_path(Path(args.case_json).resolve())
     if not case_json.is_file():
         print(f"SKIP: case not available: {case_json}")
         return SKIP
@@ -642,14 +639,14 @@ def run_gtopt(args: argparse.Namespace, work_dir: Path) -> int:
 
     planning_file = case_json
     if args.phases > 0:
-        planning = json.loads(case_json.read_text(encoding="utf-8"))
+        planning = load_json(case_json)
         truncate_phases(planning, args.phases)
-        planning_file = work_dir / f"{case_json.stem}_phases{args.phases}.json"
+        stem = logical_json_path(case_json).stem
+        planning_file = work_dir / f"{stem}_phases{args.phases}.json"
         planning_file.write_text(json.dumps(planning), encoding="utf-8")
 
     input_dir = case_dir
-    with case_json.open(encoding="utf-8") as fh:
-        opts = json.load(fh).get("options", {})
+    opts = load_json(case_json).get("options", {})
     if opts.get("input_directory"):
         input_dir = case_dir / opts["input_directory"]
 

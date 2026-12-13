@@ -274,6 +274,49 @@ inline constexpr auto barrier_solver_entries =
   return std::span {barrier_solver_entries};
 }
 
+// --- DualPricing -------------------------------------------------------------
+
+/**
+ * @brief Dual simplex pricing (edge-weight) rule.
+ *
+ * Picks how the dual simplex chooses the leaving row.  Acts on dual simplex
+ * solves only (barrier and primal simplex ignore it), so on the SDDP passes
+ * it matters for the warm aperture / forward re-solves, which are dual
+ * simplex.  Backend mapping:
+ *
+ * | DualPricing | CPLEX `Simplex_DGradient` | HiGHS dual edge weight |
+ * |-------------|---------------------------|------------------------|
+ * | automatic   | 0                         | -1 (choose)            |
+ * | dantzig     | 1 (standard)              | 0                      |
+ * | devex       | 5                         | 1                      |
+ * | steepest    | 2                         | 2                      |
+ *
+ * (HiGHS: `simplex_dual_edge_weight_strategy`.)  Other backends ignore it
+ * (one warning per process).  Unset, the `SolverOptions` default, touches
+ * no parameter.
+ */
+enum class DualPricing : uint8_t
+{
+  automatic = 0,  ///< Solver's own choice (explicitly requested)
+  dantzig = 1,  ///< Dantzig (largest infeasibility), cheapest per pivot
+  devex = 2,  ///< Devex approximate steepest edge
+  steepest = 3,  ///< Steepest edge (exact norms)
+};
+
+inline constexpr auto dual_pricing_entries =
+    std::to_array<EnumEntry<DualPricing>>({
+        {.name = "auto", .value = DualPricing::automatic},
+        {.name = "dantzig", .value = DualPricing::dantzig},
+        {.name = "devex", .value = DualPricing::devex},
+        {.name = "steepest", .value = DualPricing::steepest},
+    });
+
+/// ADL customization point for NamedEnum concept
+[[nodiscard]] constexpr auto enum_entries(DualPricing /*tag*/) noexcept
+{
+  return std::span {dual_pricing_entries};
+}
+
 // --- MipStartEffort ----------------------------------------------------------
 
 /**

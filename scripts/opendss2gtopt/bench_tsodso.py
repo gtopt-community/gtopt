@@ -41,6 +41,7 @@ reduced|bes] [--coordinated]`` writes ``tsodso.json`` (and, with
 from __future__ import annotations
 
 import argparse
+import csv
 import heapq
 import json
 import math
@@ -52,6 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared import output_reader
 from opendss2gtopt.tsodso_ops import add_paper_operation
 
 ARCHIVE_URL = "https://wp.kntu.ac.ir/amraee/InputTSODSO.rar"
@@ -732,8 +734,13 @@ def coordinated(
     price: float = 25.0,
     feeder_model: str = "lindistflow",
     kvl: str = "builtin",
+    signed_head: bool = False,
 ) -> tuple[Any, list[Any]]:
     """The T&D split: transmission upstream (DC) + 4 feeder cases.
+
+    *signed_head* lets a feeder export to transmission (the substation
+    window becomes ``[-4, 4]`` MW and the Benders head flow is signed);
+    off, the substation imports only (``tmax_ba = 0``).
 
     *feeder_model* ``"dc"`` puts the feeders on the DC power flow too, so
     one monolithic gtopt case can hold the whole T&D system (gtopt has a
@@ -743,7 +750,9 @@ def coordinated(
     # pylint: disable=import-outside-toplevel
     from .vad_decomp import DecompOptions, UpstreamNet, attach_head
 
-    opt = DecompOptions(head_pu=1.0, energy_price=price, mv_kv=None)
+    opt = DecompOptions(
+        head_pu=1.0, energy_price=price, mv_kv=None, signed_head=signed_head
+    )
     system = transmission(data, variant=variant, coordinated=True, kvl=kvl)
     kvl_mo = dict(KVL_OPTIONS) if kvl == "builtin" else None
     net = UpstreamNet(
@@ -774,23 +783,19 @@ def coordinated(
         # substation import 0..4 MW (Node data d1: Pg_min 0, Pg_max 4):
         # no export to transmission, as the head equivalent (P >= 0)
         link["tmax_ab"] = SUB_MW
-        link["tmax_ba"] = 0.0
+        link["tmax_ba"] = SUB_MW if signed_head else 0.0
         cases.append(fc)
     return (opt, net), cases
 
 
 def _stage_values(out: Path, cls: str, uid: int) -> list[float]:
     """capainst per stage (1..STAGES) of element *uid* (0 when absent)."""
-    import csv  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-
     vals = [0.0] * STAGES
-    path = out / cls / "capainst_sol_s0_p0.csv"
-    if not path.is_file():
+    df = output_reader.read_stream_pandas(out, f"{cls}/capainst_sol", uid=uid)
+    if df is None:
         return vals
-    with open(path, encoding="utf-8") as fh:
-        for row in csv.DictReader(fh):
-            if int(row["uid"]) == uid:
-                vals[int(row["stage"]) - 1] = float(row["value"])
+    for stage, value in zip(df["stage"], df["value"], strict=True):
+        vals[int(stage) - 1] = float(value)
     return vals
 
 
@@ -857,6 +862,7 @@ def _run_coordinated(args: argparse.Namespace, data: Data) -> int:
         variant=args.variant,
         feeder_model=args.feeder_model,
         kvl=args.candidate_kvl,
+        signed_head=args.signed_head,
     )
     for fc in cases:
         (args.output / f"feeder_{fc.tag}.json").write_text(
@@ -930,6 +936,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-iter", type=int, default=20)
     p.add_argument("--lp", action="store_true", help="LP relaxation study")
     p.add_argument(
+        "--signed-head",
+        action="store_true",
+        help="coordinated study: feeders may export to transmission "
+        "(substation window [-4, 4] MW instead of [0, 4] MW)",
+    )
+    p.add_argument(
         "--paper-ops",
         action="store_true",
         help="add the paper's ramp limits, flexible-ramp reserve, wind "
@@ -953,9 +965,8 @@ def main(argv: list[str] | None = None) -> int:
     out = args.output / f"tsodso_{args.variant}.json"
     out.write_text(json.dumps(pl, indent=1) + "\n", encoding="utf-8")
     if args.summarize is not None:
-        sol = (args.summarize / "solution.csv").read_text(encoding="utf-8").splitlines()
-        head, row = sol[0].split(","), sol[1].split(",")
-        obj = float(row[head.index("obj_value")])
+        with (args.summarize / "solution.csv").open(newline="", encoding="utf-8") as fh:
+            obj = float(next(csv.DictReader(fh))["obj_value"])
         print(json.dumps(summarize(pl, args.summarize, obj), indent=1))
         return 0
     print(

@@ -9,6 +9,9 @@
  * This module contains unit tests for the Options class.
  */
 
+#include <filesystem>
+#include <string>
+
 #include <doctest/doctest.h>
 #include <gtopt/planning_options.hpp>
 #include <gtopt/planning_options_lp.hpp>
@@ -581,13 +584,15 @@ TEST_CASE("Options - Solver options merge")  // NOLINT
   };
   base.merge(std::move(overlay));
 
-  // Non-optional fields keep base values (merge only touches optional fields)
-  CHECK(base.solver_options.algorithm == LPAlgo::primal);
-  CHECK(base.solver_options.threads == 0);
+  // Overlay semantics: the later file's explicit non-optional fields win
+  CHECK(base.solver_options.algorithm == LPAlgo::dual);
+  CHECK(base.solver_options.threads == 4);
   CHECK(base.solver_options.presolve == true);
-  // Optional field already set in base: keeps base value
+  // Optional field set in both: the overlay (later file) wins.  scale(0):
+  // a plain Approx treats 1e-8 and 1e-6 as equal.
   REQUIRE(base.solver_options.optimal_eps.has_value());
-  CHECK(base.solver_options.optimal_eps.value_or(0.0) == doctest::Approx(1e-8));
+  CHECK(base.solver_options.optimal_eps.value_or(0.0)
+        == doctest::Approx(1e-6).scale(0.0));
   // Optional field not set in base: gains overlay value
   REQUIRE(base.solver_options.feasible_eps.has_value());
   CHECK(base.solver_options.feasible_eps.value_or(0.0)
@@ -792,4 +797,37 @@ TEST_CASE(
   CHECK(options_lp.solver_options().algorithm == LPAlgo::barrier);
   CHECK(options_lp.solver_options().threads == 4);
   CHECK(options_lp.solver_options().presolve == false);
+}
+
+TEST_CASE(  // NOLINT
+    "PlanningOptionsLP - log directory and LP compression defaults")
+{
+  using namespace gtopt;
+
+  SUBCASE("log_directory defaults to <output_directory>/logs")
+  {
+    PlanningOptions opts;
+    opts.output_directory = "out_dir";
+    const PlanningOptionsLP options_lp {opts};
+    CHECK(options_lp.log_directory()
+          == (std::filesystem::path {"out_dir"}
+              / PlanningOptionsLP::default_log_subdirectory)
+                 .string());
+    CHECK(PlanningOptionsLP::default_log_subdirectory == "logs");
+  }
+  SUBCASE("an explicit log_directory is used as-is")
+  {
+    PlanningOptions opts;
+    opts.output_directory = "out_dir";
+    opts.log_directory = "my_logs";
+    const PlanningOptionsLP options_lp {opts};
+    CHECK(options_lp.log_directory() == std::string {"my_logs"});
+  }
+  SUBCASE("lp_compression unset means uncompressed LP files")
+  {
+    // Not zstd and not inherited from output_compression: empty.
+    const PlanningOptionsLP options_lp {};
+    CHECK(options_lp.lp_compression().empty());
+    CHECK_FALSE(options_lp.lp_compression_enum().has_value());
+  }
 }

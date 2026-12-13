@@ -218,6 +218,13 @@ public:
   /// @return Calendar month for this stage (if set)
   [[nodiscard]] constexpr auto month() const noexcept { return stage().month; }
 
+  /// @return Whether the backward apertures of this stage re-draw only
+  /// the flows marked `Flow.independent_hydrology` (PLP `FDesh = T`).
+  [[nodiscard]] constexpr bool is_dependent_hydrology() const noexcept
+  {
+    return stage().dependent_hydrology.value_or(false);
+  }
+
   /// @return Whether this stage has chronologically ordered blocks
   [[nodiscard]] constexpr bool is_chronological() const noexcept
   {

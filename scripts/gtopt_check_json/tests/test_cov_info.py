@@ -347,3 +347,33 @@ def test_counts_sections_unknown_family() -> None:
     counts.uc_by_family = {"zz_custom": 2}
     sections = dict(inf._build_counts_sections(counts))  # noqa: SLF001
     assert ("  zz_custom", "2") in sections["User Constraints"]
+
+
+def test_file_referenced_ratings_count_at_their_peak(tmp_path: Path):
+    """A scheduled battery ``pmax_discharge`` / generator ``capacity`` counts
+    at its peak (nameplate) when ``base_dir`` resolves the file; without it
+    the element is skipped as before."""
+    planning = {
+        "options": {"input_directory": "."},
+        "simulation": {"block_array": [{"uid": 1, "duration": 1.0}]},
+        "system": {
+            "generator_array": [
+                {"uid": 1, "name": "g", "type": "termica", "capacity": "capacity"},
+                {"uid": 2, "name": "nf", "type": "termica", "pmax": "missing"},
+            ],
+            "battery_array": [
+                {"uid": 7, "name": "bat", "pmax_discharge": "pmax_discharge"},
+            ],
+        },
+    }
+    _csv(
+        tmp_path / "Generator" / "capacity.csv",
+        pd.DataFrame({"stage": [1, 2], "uid:1": [80.0, 120.0]}),
+    )
+    _csv(
+        tmp_path / "Battery" / "pmax_discharge.csv",
+        pd.DataFrame({"stage": [1, 2], "uid:7": [0.0, 300.0]}),
+    )
+    ind = inf.compute_indicators(planning, base_dir=str(tmp_path))
+    assert ind.total_gen_capacity_mw == 120.0 + 300.0
+    assert inf.compute_indicators(planning).total_gen_capacity_mw == 0.0

@@ -54,7 +54,7 @@ TEST_CASE(  // NOLINT
       .scene_index = SceneIndex {0},
       .phase_index = PhaseIndex {0},
   };
-  const StateVariable svar {lp_key, ColIndex {0}, 0.0, 1.0, LpContext {}};
+  const StateVariable svar {lp_key, ColIndex {0}, 1.0, LpContext {}};
   svar.set_reduced_cost(7.25, 1.0);
   REQUIRE(svar.reduced_cost() == doctest::Approx(7.25));
 
@@ -94,7 +94,7 @@ TEST_CASE(  // NOLINT
       .scene_index = SceneIndex {0},
       .phase_index = PhaseIndex {0},
   };
-  const StateVariable svar {lp_key, ColIndex {1}, 0.0, 1.0, LpContext {}};
+  const StateVariable svar {lp_key, ColIndex {1}, 1.0, LpContext {}};
   svar.set_reduced_cost(3.0, 1.0);
   // Physical trial value = col_sol * var_scale = 10 * 1 = 10.
   svar.set_col_sol(10.0);

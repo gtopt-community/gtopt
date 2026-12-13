@@ -17,9 +17,19 @@ Rebuild the whole ``cases/cheby_small`` library::
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
+from gtopt_shared.cli_flags import add_spill_om_cost_argument
+from gtopt_shared.element_options import (
+    ElementValueAction,
+    add_strict_names_argument,
+    on_unknown_policy,
+    parse_name_values,
+    expand_values,
+)
 from gtopt_shared.point_sampling import (
     parse_commitment_breaks,
     read_commitment_breaks_file,
@@ -60,6 +70,7 @@ def _parser() -> argparse.ArgumentParser:
     cv.add_argument("--start-hour", type=float, default=0.0)
     cv.add_argument("--point-values", choices=("wcell", "interp"), default="wcell")
     cv.add_argument("--drop-hydro-pmin", action="store_true")
+    add_spill_om_cost_argument(cv)
     cv.add_argument(
         "--commitment-period-rule",
         choices=("class", "none"),
@@ -76,10 +87,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     cv.add_argument(
         "--commitment-period",
-        action="append",
-        default=[],
+        action=ElementValueAction,
+        value_type=float,
+        default=None,
         metavar="NAME=H",
-        help="point stages: commitment grid [h] of unit NAME (repeatable); "
+        help="point stages: commitment grid [h] of unit NAME (repeatable or "
+        "comma list, globs allowed; unknown names warn, --strict-names "
+        "errors); "
         "default by class: min(MUT, MDT) >= 8 h -> 4 h, >= 4 h -> 3 h, else 1 h",
     )
     cv.add_argument(
@@ -114,11 +128,35 @@ def _parser() -> argparse.ArgumentParser:
     cv.add_argument(
         "--line-losses", action="store_true", help="emit line resistance (losses)"
     )
+    add_strict_names_argument(cv)
 
     lib = sub.add_parser("library", help="rebuild cases/cheby_small")
     lib.add_argument("--src", type=Path, help="tcheby tests/test_dbs")
     lib.add_argument("--out", type=Path, required=True)
     return ap
+
+
+def commitment_periods(
+    args: argparse.Namespace, commitments: Iterable[Any]
+) -> dict[str, float]:
+    """``--commitment-period NAME=H`` resolved against the committed units.
+
+    Globs expand; a name that is no committed unit logs a WARNING with the
+    closest names (an error under ``--strict-names``).
+    """
+    raw = getattr(args, "commitment_period", None)
+    spec = (
+        raw
+        if isinstance(raw, dict)
+        else parse_name_values(raw, float, option="--commitment-period")
+    )
+    return expand_values(
+        spec,
+        [c.name for c in commitments],
+        option="--commitment-period",
+        kind="committed unit",
+        on_unknown=on_unknown_policy(args),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -137,12 +175,10 @@ def main(argv: list[str] | None = None) -> int:
         drop_hydro_pmin=args.drop_hydro_pmin,
         pmin_mode=args.pmin,
         line_losses=args.line_losses,
+        spill_om_cost=args.spill_om_cost,
         commitment_period_rule=args.commitment_period_rule,
         point_storage_integration=args.point_storage_integration,
-        commitment_periods={
-            k: float(v)
-            for k, _, v in (s.partition("=") for s in args.commitment_period)
-        },
+        commitment_periods=commitment_periods(args, sysm.commitments),
         commitment_breaks=args.commitment_breaks,
         commitment_breaks_by_month=(
             read_commitment_breaks_file(args.commitment_breaks_file)

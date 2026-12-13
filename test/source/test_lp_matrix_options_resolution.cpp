@@ -11,15 +11,14 @@
 #include <string_view>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/lp_matrix_options.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -78,7 +77,7 @@ constexpr std::string_view three_bus_json = R"json(
 
 [[nodiscard]] auto make_planning() -> Planning
 {
-  return daw::json::from_json<Planning>(three_bus_json, StrictParsePolicy);
+  return gtopt::test_json::planning_from_json_strict(three_bus_json);
 }
 
 struct BuildResult

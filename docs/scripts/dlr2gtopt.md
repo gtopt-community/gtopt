@@ -1,5 +1,9 @@
 # dlr2gtopt — dynamic line rating inputs (critical spans) → GTOpt `Line.dlr`
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 `dlr2gtopt` builds the inputs of GTOpt's dynamic line rating
 ([`Line.dlr`](../input-data.md#dynamic-line-rating-dlr)) from tower
 coordinates and weather:
@@ -200,6 +204,7 @@ plus the conductor options:
 | `--v-pu`, `--power-factor`, `--safety-factor` | 1, 1, 1 | written to the `dlr` object (`safety_factor` 1 = off) |
 | `--line-uid N`, `--uid-base N` | 1, `1000·uid` | line uid; span uid base |
 | `--prefix P`, `--format {parquet,csv}` | `dlr`, `parquet` | schedule file names and format |
+| `--compress-csv {auto,never,always}` | `auto` | with `--format csv` (`emit`, `to-blocks`, `repeat`): schedules >= 4 KiB as `<name>.csv.zst` ([Compressed CSV files](../input-data.md#compressed-csv-files)) |
 | `-o DIR` | required | case directory |
 
 plus the conductor options of `ampacity`.  When the weather has no solar
@@ -217,6 +222,22 @@ critical-span weather instead of a forecast:
 | `to-blocks` | typical year → blocks + `Line.dlr` schedules | `--block-map`, `--planning`, `--map-hour-base {0,1}`, `--hour-bands`, `--block-hours`, `--block-stat`, `--history`, `--spans`, `--mode {weather,rating,both}`, `--tmax-profile`, `--scenarios`, `--stages`, `--first-month`, `--first-stage`, `--stage-months`, `--first-block`, `--line-uid`, `--uid-base`, `--prefix`, `--format`, `-o`, plus the `emit` and conductor options |
 | `repeat` | tile a month template over a horizon | `--spans`, `--mode`, `--tmax-profile`, `--scenarios`, `--stages`, `--first-month`, `--first-stage`, `--stage-months`, `--first-block`, `--prefix`, `--format`, `-o`, plus the `emit` and conductor options |
 
+Further options of the typical-year workflow:
+
+| Sub-command | Option | Default | Meaning |
+|-------------|--------|---------|---------|
+| `history` | `--wind-angle-wrf LIST` | `wrf2010,wrf2015` | Explorador Eólico WRF models pooled for `--wind-angle-source explorador-eolico` |
+| `history` | `--era5-ghi-lead H` | `1` | Hours to move ERA5 GHI back (its label ends the averaging hour) |
+| `typical-year` | `--source-hours FILE` | — | Align with another typical year (e.g. the renewable P50 year): a table with `hour_of_year` and `source_time`; overrides the methods |
+| `typical-year` | `--condition-k K` | `60` | `--align conditional`: pool size of hours with the same month, hour and wind |
+| `typical-year`, `to-blocks` | `--tolerance R` | `0.02` | `--selection knn-mean`: largest relative rating error |
+| `typical-year` | `--fs-weights SPEC` | `rating_mean=0.4,rating_min=0.4,wind_speed=0.1,temperature=0.1` | Finkelstein-Schafer weights of the TMY month selection |
+| `typical-year` | `--tmy-candidates N` | `5` | Among the N best TMY months (FS statistic), take the one whose mean rating is closest to the long-term mean (`1` = pure FS) |
+| `typical-year` | `--source-columns on\|off` | `on` | Write `source_time_2` (blend partner) and `knn_sources` |
+| `to-blocks` | `--source-columns on\|off` | `on` | Write `source_time` / `source_year` per block |
+| `to-blocks` | `--selection {nearest,rotate,knn-mean}`, `--analogues K` | `nearest`, `5` | With `--history`: analogue selection of each block |
+
+`-o, --output` is the output file or directory of every sub-command.
 `dlr2gtopt <sub-command> --help` lists every option.  The same hours
 and blocks feed the wind and PV profiles of
 [re2gtopt](re2gtopt.md).

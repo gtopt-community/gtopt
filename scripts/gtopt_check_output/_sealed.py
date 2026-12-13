@@ -49,6 +49,7 @@ import pyarrow.csv as pacsv
 import pyarrow.dataset as pads
 import pyarrow.parquet as pq
 
+from gtopt_shared import output_reader
 from gtopt_shared import sealed_file as sf
 
 log = logging.getLogger(__name__)
@@ -374,13 +375,26 @@ def stream_files(directory: Path, stem: str) -> list[Path] | None:
     parent = directory / Path(stem).parent
     name = Path(stem).name
     for ext in _CSV_EXTS:
-        shards = sorted(parent.glob(f"{name}_s*_p*{ext}{SEALED_SUFFIX}"))
+        shards = sorted(
+            p
+            for p in parent.glob(f"{name}_s*{ext}{SEALED_SUFFIX}")
+            if _is_sealed_shard_of(p, name, ext)
+        )
         if shards:
             return shards
         whole = directory / (stem + ext + SEALED_SUFFIX)
         if whole.is_file():
             return [whole]
     return None
+
+
+def _is_sealed_shard_of(path: Path, name: str, ext: str) -> bool:
+    """True for ``<name>_s<S>[_p<P>]<ext>.gtseal`` (either layout)."""
+    split = output_reader.strip_csv_ext(path.name.removesuffix(SEALED_SUFFIX))
+    if split is None or split[1] != ext:
+        return False
+    stem, scene, _ = output_reader.split_shard(split[0])
+    return stem == name and scene is not None
 
 
 def stream_present(directory: Path, stem: str) -> bool:
@@ -393,6 +407,14 @@ def _hive_parts(path: Path, base: Path) -> dict[str, int]:
     try:
         rel = path.relative_to(base)
     except ValueError:
+        # CSV shard: scene / phase from ``_s<S>[_p<P>]`` in the name.
+        _, scene, phase = output_reader.split_shard(
+            path.name.removesuffix(SEALED_SUFFIX)
+        )
+        if scene is not None:
+            out["scene"] = scene
+        if phase is not None:
+            out["phase"] = phase
         return out
     for part in rel.parts[:-1]:
         key, sep, value = part.partition("=")

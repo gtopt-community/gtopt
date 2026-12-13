@@ -544,3 +544,106 @@ def test_put_keeps_non_formula_values(tmp_path):
     assert _put(ws, 1, 2, "LAJA").data_type == "s"
     assert _put(ws, 1, 3, "=A1").data_type == "s"
     assert ws.cell(row=1, column=3).value == "=A1"
+
+
+# ---------------------------------------------------------------------------
+# Contract coverage: every array sheet, igtopt-routable option keys
+# ---------------------------------------------------------------------------
+
+
+def test_sheet_lists_are_the_contract_arrays():
+    """The writer knows every Simulation / System array gtopt accepts."""
+    from gtopt_shared.json_contracts import array_types  # pylint: disable=import-outside-toplevel
+    from plp2gtopt import excel_writer as ew  # pylint: disable=import-outside-toplevel
+
+    assert ew._SIM_SHEETS == list(array_types("Simulation"))  # pylint: disable=protected-access
+    assert ew._SYS_SHEETS == list(array_types("System"))  # pylint: disable=protected-access
+
+
+def test_flatten_options_uses_igtopt_prefixes():
+    """Prefix-routed sub-objects keep their sheet prefix; others are bare."""
+    opts = {
+        "solver_options": {"time_limit": 60, "algorithm": "barrier"},
+        "monolithic_options": {"solve_mode": "single"},
+        "cascade_options": {"level_array": [{"name": "l0"}]},
+        "sanity_options": {"enable": False},
+        "model_options": {"use_kirchhoff": True},
+        "lp_matrix_options": {"equilibration_method": "row_max"},
+    }
+    pairs = dict(_flatten_options(opts))
+    assert pairs["solver_time_limit"] == 60
+    assert pairs["solver_algorithm"] == "barrier"
+    assert pairs["monolithic_solve_mode"] == "single"
+    assert json.loads(pairs["cascade_level_array"]) == [{"name": "l0"}]
+    assert pairs["sanity_enable"] is False
+    assert pairs["use_kirchhoff"] is True
+    assert pairs["equilibration_method"] == "row_max"
+
+
+def test_flatten_options_round_trips_through_igtopt():
+    """The flat pairs nest back into the original options via igtopt."""
+    from igtopt.igtopt import (  # pylint: disable=import-outside-toplevel
+        _nest_sub_options,
+        _try_parse_json,
+    )
+    from gtopt_shared.json_contracts import find_schema_problems  # pylint: disable=import-outside-toplevel
+
+    opts = {
+        "input_directory": "input",
+        "method": "sddp",
+        "solver_options": {"time_limit": 60.0},
+        "monolithic_options": {"solve_mode": "single"},
+        "sddp_options": {"max_iterations": 5},
+        "model_options": {"use_kirchhoff": False, "demand_fail_cost": 1000.0},
+        "cascade_options": {"level_array": [{"name": "l0"}]},
+        "sanity_options": {"enable": False},
+    }
+    flat = {k: _try_parse_json(v) for k, v in _flatten_options(opts)}
+    nested = _nest_sub_options(flat)
+    assert nested == opts
+    assert not find_schema_problems({"options": nested})
+
+
+def test_build_plp_excel_writes_every_nonempty_array(tmp_path):
+    """Arrays beyond the classic electric/hydro set get their own sheet."""
+    openpyxl = pytest.importorskip("openpyxl")
+    planning = _minimal_planning()
+    planning["system"]["flow_right_array"] = [{"uid": 1, "name": "fr1"}]
+    planning["system"]["volume_right_array"] = [{"uid": 1, "name": "vr1"}]
+    planning["system"]["reservoir_seepage_array"] = [{"uid": 1, "name": "s1"}]
+    planning["system"]["lng_terminal_array"] = [{"uid": 1, "name": "t1"}]
+    planning["system"]["user_constraint_array"] = [{"uid": 1, "name": "uc1"}]
+    output_path = tmp_path / "out.xlsx"
+    build_plp_excel(planning, tmp_path, output_path, {})
+    wb = openpyxl.load_workbook(output_path)
+    for sheet in (
+        "flow_right_array",
+        "volume_right_array",
+        "reservoir_seepage_array",
+        "lng_terminal_array",
+        "user_constraint_array",
+    ):
+        assert sheet in wb.sheetnames
+    guide = {
+        row[0]: row[2]
+        for row in wb[".introduction"].iter_rows(values_only=True)
+        if row and row[0]
+    }
+    assert guide["lng_terminal_array"]
+    assert guide["flow_right_array"]
+    assert "battery_array" not in guide  # only sheets actually written
+
+
+def test_build_plp_excel_options_have_descriptions(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    planning = _minimal_planning()
+    planning["options"] = {"model_options": {"demand_fail_cost": 1000.0}}
+    output_path = tmp_path / "out.xlsx"
+    build_plp_excel(planning, tmp_path, output_path, {})
+    rows = {
+        r[0]: r
+        for r in openpyxl.load_workbook(output_path)["options"].iter_rows(
+            min_row=2, values_only=True
+        )
+    }
+    assert rows["demand_fail_cost"][2]

@@ -1,9 +1,10 @@
 # Design note: native Windows port
 
-Status: **in progress** (owner request 2026-12-04).  M1 started: a
-platform layer, CMake presets, a vcpkg manifest and a manual Windows
-workflow are in the tree; a first native compile of the core library
-ran on a Windows 11 host (results below).
+Status: **in progress** (owner request 2026-12-04).  Branch
+`feat/windows-build`.  M1 started: a platform layer, CMake
+presets, a vcpkg manifest and a manual Windows workflow are in the
+branch; a first native compile of the core library ran on a Windows 11
+host (results below).
 
 Today gtopt runs on Windows only through WSL2 (`install-wsl.ps1`).  The
 goal is a native `gtopt.exe` with the same LP, the same results and the

@@ -31,10 +31,11 @@ import argparse
 import datetime
 import json
 import logging
-import os
 import sys
 from pathlib import Path
 from typing import Any
+
+from gtopt_shared.atomic_write import write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -102,9 +103,7 @@ def write_state_snapshot(
         "args": _jsonable(vars(args)),
         "extra": _jsonable(extra or {}),
     }
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
-    os.replace(tmp, path)
+    write_text_atomic(path, json.dumps(payload, indent=2, ensure_ascii=False))
     logger.info("pre-run state snapshot: %s", path)
     return path
 
@@ -228,9 +227,18 @@ def apply_state_to_args(
     # filled + any per-invocation override applied + correct types.
     cli_ns = parser.parse_args(filtered_argv)
 
-    # Build merged namespace: state first, overlay explicit CLI.
-    merged = argparse.Namespace(**state_args)
-    for dest, _ in explicit.items():
+    # Build the merged namespace in the documented precedence
+    # (argparse defaults < state < explicit CLI):
+    #   1. base layer = every argparse default (the parsed CLI namespace).
+    #      A snapshot written before an option existed has no key for it;
+    #      without this layer the merged Namespace lacks that dest and the
+    #      first ``args.<new_option>`` read raises ``AttributeError``.
+    #   2. the snapshot's stored values;
+    #   3. the dests the operator passed explicitly on this command line.
+    merged = argparse.Namespace(**vars(cli_ns))
+    for key, value in state_args.items():
+        setattr(merged, key, value)
+    for dest in explicit:
         if hasattr(cli_ns, dest):
             setattr(merged, dest, getattr(cli_ns, dest))
 
@@ -293,9 +301,7 @@ def _write_readme(output_dir: Path, body: str) -> Path:
     """Atomic write of ``output_dir/README.md`` with the given body."""
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / "README.md"
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(body)
-    os.replace(tmp, path)
+    write_text_atomic(path, body)
     return path
 
 

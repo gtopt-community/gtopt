@@ -17,15 +17,17 @@
 #include <string_view>
 
 #include <gtopt/build_info.hpp>
+#include <gtopt/closed_runtime.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/nlp_registry.hpp>
 #include <gtopt/platform/dynlib.hpp>
 #include <gtopt/platform/platform.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_integrity.hpp>
+#include <gtopt/plugin_loader.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sealed_mode.hpp>
 #include <gtopt/solver_registry.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -34,11 +36,31 @@ namespace
 {
 
 using abi_fn = int (*)();
-using name_fn = const char* (*)();
 using names_fn = const char* const* (*)();
 using create_fn = NlpBackend* (*)(const char*);
 
-[[nodiscard]] std::filesystem::path exe_directory()
+/// The NLP plugin kind (plugin_loader.hpp); messages as before the
+/// shared loader.
+struct NlpPluginKind
+{
+  static constexpr std::string_view label = "NLP plugin";
+  static constexpr std::string_view prefix = "libgtopt_nlp_";
+
+  [[nodiscard]] static std::string refusal_message(
+      PluginLoadStage stage,
+      const std::filesystem::path& path,
+      std::string_view detail)
+  {
+    if (stage == PluginLoadStage::open) {
+      return std::format("NLP plugin {}: dlopen failed: {}",
+                         path.string(),
+                         detail.empty() ? std::string_view {"?"} : detail);
+    }
+    return default_plugin_refusal(label, stage, path, detail);
+  }
+};
+
+[[nodiscard]] std::filesystem::path nlp_exe_directory()
 {
   return platform::executable_path().parent_path();
 }
@@ -128,34 +150,27 @@ NlpRegistry& NlpRegistry::instance()
   return registry;
 }
 
-NlpRegistry::NlpRegistry()
+std::vector<std::filesystem::path> NlpRegistry::search_dirs()
 {
   // Sealed: the install's plugin directory only ($GTOPT_PLUGIN_DIR only
   // inside the install); every file is verified when it is loaded.
   if (sealed::active()) {
     const auto* env = std::getenv("GTOPT_PLUGIN_DIR");
     const auto& trusted = sealed::running_trusted_files();
-    for (const auto& dir :
-         sealed::plugin_search_dirs(env != nullptr ? env : "",
-                                    exe_directory(),
-                                    trusted ? &*trusted : nullptr))
-    {
-      discover_plugins(dir);
-    }
-    return;
+    return sealed::plugin_search_dirs(env != nullptr ? env : "",
+                                      nlp_exe_directory(),
+                                      trusted ? &*trusted : nullptr);
   }
-  if (const auto* env = std::getenv("GTOPT_PLUGIN_DIR");
-      env != nullptr && *env != '\0')
-  {
-    discover_plugins(env);
+  // Closed by default: the same search path as the LP solver plugins
+  // (closed_runtime.hpp).
+  return closed_plugin_search_dirs(nlp_exe_directory());
+}
+
+NlpRegistry::NlpRegistry()
+{
+  for (const auto& dir : search_dirs()) {
+    discover_plugins(dir);
   }
-  if (const auto exe = exe_directory(); !exe.empty()) {
-    discover_plugins(exe / ".." / "lib" / "gtopt" / "plugins");
-    discover_plugins(exe / "plugins");
-    discover_plugins(exe / ".." / "plugins");
-    discover_plugins(exe);
-  }
-  discover_plugins("/usr/local/lib/gtopt/plugins");
 }
 
 // Plugins stay loaded for the process lifetime (backends may outlive a
@@ -165,28 +180,16 @@ NlpRegistry::~NlpRegistry() = default;
 void NlpRegistry::discover_plugins(const std::filesystem::path& dir)
 {
   const std::scoped_lock lock(m_mutex_);
-  std::error_code ec;
-  const auto canon = std::filesystem::weakly_canonical(dir, ec);
-  const auto& d = ec ? dir : canon;
-  m_searched_.push_back(d.string());
-  if (!std::filesystem::is_directory(d, ec)) {
-    return;
-  }
-  for (const auto& e : std::filesystem::directory_iterator(d, ec)) {
-    const auto fn = e.path().filename().string();
-    if (!e.is_regular_file() || !fn.starts_with("libgtopt_nlp_")
-        || !fn.ends_with(platform::plugin_suffix))
-    {
-      continue;
-    }
-    const auto p = std::filesystem::weakly_canonical(e.path(), ec);
-    const auto& path = ec ? e.path() : p;
-    const auto known = [&](const auto& q) { return q == path; };
-    if (std::ranges::none_of(m_pending_, known)
-        && std::ranges::none_of(
-            m_plugins_, [&](const auto& pl) { return pl->path == path; }))
-    {
-      m_pending_.push_back(path);
+  auto found =
+      PluginLoader<NlpPluginKind>::discover(dir, m_pending_, &m_searched_);
+  const auto loaded = [&](const auto& p)
+  {
+    return std::ranges::any_of(m_plugins_,
+                               [&](const auto& pl) { return pl->path == p; });
+  };
+  for (auto& p : found) {
+    if (!loaded(p)) {
+      m_pending_.push_back(std::move(p));
     }
   }
 }
@@ -200,56 +203,15 @@ bool NlpRegistry::load(const std::filesystem::path& path)
     m_errors_.push_back(std::move(msg));
     return false;
   };
-  // Sealed: an unlisted file is refused before any check below opens or
-  // parses it (the hash is verified at dlopen).
-  if (sealed::active()) {
-    if (const auto why = sealed::running_listing_problem(path); !why.empty()) {
-      return refuse(sealed::load_refusal("NLP plugin", path, why));
-    }
+  // Sealed listing, location, build-id, then dlopen (plugin_loader.hpp).
+  auto opened = PluginLoader<NlpPluginKind>::open(path, policy);
+  if (!opened) {
+    return refuse(std::move(opened.error().message));
   }
-  if (auto why = insecure_plugin_location(path); !why.empty()) {
-    return refuse(std::format(
-        "NLP plugin {} {}: {}", path.string(), k_plugin_refused_marker, why));
-  }
-  // ELF build-id, or the LC_UUID of a Mach-O plugin (macOS).
-  if (const auto own_id = read_file_build_id(path)) {
-    const auto manifest = read_build_id_manifest(path);
-    const auto d = check_plugin_build_id(
-        path.string(),
-        manifest ? std::optional<std::string_view> {*manifest} : std::nullopt,
-        own_id->empty() ? std::nullopt
-                        : std::optional<std::string_view> {*own_id},
-        policy);
-    if (d.verdict == IntegrityVerdict::refuse) {
-      return refuse(d.message);
-    }
-    if (d.verdict == IntegrityVerdict::warn) {
-      SPDLOG_WARN("{}", d.message);
-    }
-  }
-  void* h = nullptr;
-  if (sealed::active()) {
-    // Verified against the signed install manifest, loaded from the
-    // verified descriptor (include/gtopt/sealed_loader.hpp).
-    auto verified = sealed::dlopen_running(path, platform::dynlib_now_local);
-    if (!verified) {
-      return refuse(sealed::load_refusal("NLP plugin", path, verified.error()));
-    }
-    h = *verified;
-  } else {
-    h = platform::dynlib_open(path);
-  }
-  if (h == nullptr) {
-    const auto err = platform::dynlib_last_error();
-    return refuse(std::format("NLP plugin {}: dlopen failed: {}",
-                              path.string(),
-                              err.empty() ? std::string {"?"} : err));
-  }
-  auto* abi = platform::dynlib_function<abi_fn>(h, "gtopt_nlp_abi_version");
-  auto* tag = platform::dynlib_function<name_fn>(h, "gtopt_plugin_build_tag");
-  auto* names = platform::dynlib_function<names_fn>(h, "gtopt_nlp_names");
-  auto* create =
-      platform::dynlib_function<create_fn>(h, "gtopt_create_nlp_backend");
+  void* h = *opened;
+  auto* abi = plugin_load::symbol<abi_fn>(h, "gtopt_nlp_abi_version");
+  auto* names = plugin_load::symbol<names_fn>(h, "gtopt_nlp_names");
+  auto* create = plugin_load::symbol<create_fn>(h, "gtopt_create_nlp_backend");
   // A refused plugin is never dlclose()d (the SolverRegistry policy,
   // solver_registry.cpp: handles stay open for the process lifetime).
   // dlopen already ran the initialisers of the plugin and its
@@ -269,18 +231,11 @@ bool NlpRegistry::load(const std::filesystem::path& path)
                               got,
                               k_nlp_abi_version));
   }
-  const char* t = tag != nullptr ? tag() : nullptr;
-  const auto d = check_plugin_build_tag(
-      path.string(),
-      build_info().build_tag,
-      t != nullptr ? std::optional<std::string_view> {t} : std::nullopt,
-      policy);
+  const auto d = plugin_load::check_build_tag(h, path, policy);
   if (d.verdict == IntegrityVerdict::refuse) {
     return refuse(d.message);  // kept mapped, see above
   }
-  if (d.verdict == IntegrityVerdict::warn) {
-    SPDLOG_WARN("{}", d.message);
-  }
+  plugin_load::log_warning(d);
   auto pl = std::make_unique<Plugin>();
   pl->path = path;
   pl->handle = h;

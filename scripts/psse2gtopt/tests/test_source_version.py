@@ -15,13 +15,16 @@ from psse2gtopt.raw_parser import SOURCE_FORMAT, detect_version
 
 
 def test_detect_fixture_revisions(
-    ieee14_raw: Path, ieee39_raw: Path, synthetic_raw: Path
+    ieee14_raw: Path, ieee39_raw: Path, synthetic_raw: Path, data_dir: Path
 ) -> None:
     assert detect_version(ieee14_raw) == "32"
     assert detect_version(ieee39_raw) == "33"
     assert detect_version(synthetic_raw) == "33"
+    assert detect_version(data_dir / "rev36_case.raw") == "36"
+    assert detect_version(data_dir / "synth7_v34.raw") == "34"
+    assert detect_version(data_dir / "synth7_v35.raw") == "35"
     # Every declared tested revision is exercised by a fixture.
-    assert set(SOURCE_FORMAT.tested) == {"32", "33"}
+    assert set(SOURCE_FORMAT.tested) == {"32", "33", "34", "35", "36"}
 
 
 def test_detect_v35_header(tmp_path: Path) -> None:
@@ -49,7 +52,9 @@ def test_help_lists_versions(capsys: pytest.CaptureFixture[str]) -> None:
         make_parser().parse_args(["--help"])
     out = " ".join(capsys.readouterr().out.split())
     assert format_source_versions(SOURCE_FORMAT) in out
-    assert "Supported: 32, 33 (tested: 32, 33; default 33)" in out
+    assert (
+        "Supported: 32, 33, 34, 35, 36 (tested: 32, 33, 34, 35, 36; default 33)" in out
+    )
 
 
 def test_cli_override_logged(

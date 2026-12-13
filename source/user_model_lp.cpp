@@ -28,6 +28,7 @@
  * `UserConstraintLP::add_to_output` already does (it never emits aux cols).
  */
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -65,7 +66,15 @@ UserModelLP::UserModelLP(const UserModel& um, InputContext& ic)
   m_var_fields_.reserve(um.variable_array.size());
   for (const auto& dv : um.variable_array) {
     m_var_fields_.emplace_back(make_field(m_tag_, dv.name));
-    m_variables_.emplace_back(dv, ic);
+    // A bundled variable with no schedule of its own follows the model's
+    // `active`, so its own (coarse / state) logic sees the same schedule.
+    if (!dv.active.has_value() && um.active.has_value()) {
+      auto inherited = dv;
+      inherited.active = um.active;
+      m_variables_.emplace_back(inherited, ic);
+    } else {
+      m_variables_.emplace_back(dv, ic);
+    }
   }
 
   m_constraints_.reserve(um.constraint_array.size());
@@ -73,10 +82,12 @@ UserModelLP::UserModelLP(const UserModel& um, InputContext& ic)
   for (const auto& uc : um.constraint_array) {
     auto field = make_field(m_tag_, uc.name);
     auto slack = field + "/slack";
+    auto slack_pos = field + "/slack_pos";
     auto slack_neg = field + "/slack_neg";
     m_con_fields_.emplace_back(ConFields {
         .field = std::move(field),
         .slack = std::move(slack),
+        .slack_pos = std::move(slack_pos),
         .slack_neg = std::move(slack_neg),
     });
     m_constraints_.emplace_back(uc, ic);
@@ -91,18 +102,39 @@ bool UserModelLP::add_to_lp(SystemContext& sc,
   // Variables first so any constraint that references
   // `decision_variable("X").value` resolves the column the variable just
   // registered (the standalone collection order DecisionVariableLP →
-  // UserConstraintLP, reproduced inside the bundle).
-  for (auto& dv : m_variables_) {
-    if (!dv.add_to_lp(sc, scenario, stage, lp)) {
-      return false;
-    }
+  // UserConstraintLP, reproduced inside the bundle).  `SystemLP` calls the
+  // two halves separately (all models' variables before any standalone
+  // constraint); this combined form serves direct callers.
+  return add_variables_to_lp(sc, scenario, stage, lp)
+      && add_constraints_to_lp(sc, scenario, stage, lp);
+}
+
+bool UserModelLP::add_variables_to_lp(SystemContext& sc,
+                                      const ScenarioLP& scenario,
+                                      const StageLP& stage,
+                                      LinearProblem& lp)
+{
+  // The model's `active` gates every bundled variable and constraint: an
+ // inactive model builds nothing in the stage (active audit: before this, `UserModel.active` was parsed and ignored).
+  if (!is_active(stage)) {
+    return true;
   }
-  for (auto& uc : m_constraints_) {
-    if (!uc.add_to_lp(sc, scenario, stage, lp)) {
-      return false;
-    }
+  return std::ranges::all_of(m_variables_,
+                             [&](auto& dv)
+                             { return dv.add_to_lp(sc, scenario, stage, lp); });
+}
+
+bool UserModelLP::add_constraints_to_lp(SystemContext& sc,
+                                        const ScenarioLP& scenario,
+                                        const StageLP& stage,
+                                        LinearProblem& lp)
+{
+  if (!is_active(stage)) {
+    return true;
   }
-  return true;
+  return std::ranges::all_of(m_constraints_,
+                             [&](auto& uc)
+                             { return uc.add_to_lp(sc, scenario, stage, lp); });
 }
 
 bool UserModelLP::add_cell_cols(SystemContext& sc,
@@ -110,6 +142,9 @@ bool UserModelLP::add_cell_cols(SystemContext& sc,
                                 const PhaseLP& phase,
                                 LinearProblem& lp)
 {
+  if (!active_in_phase(phase)) {
+    return true;
+  }
   // A coarse `phase` / `global` variable (incl. an AMPL `state` α) builds its
   // single (scene, phase) column here, before the operational sweep, so every
   // constraint scope can reference it; block/stage variables no-op.
@@ -126,6 +161,9 @@ bool UserModelLP::add_to_phase_lp(SystemContext& sc,
                                   const PhaseLP& phase,
                                   LinearProblem& lp)
 {
+  if (!active_in_phase(phase)) {
+    return true;
+  }
   // Bundled variables were all built earlier (block/stage in `add_to_lp`,
   // phase/global in the `add_cell_cols` pre-pass); only the coarse
   // constraint rows are emitted here.
@@ -142,6 +180,9 @@ bool UserModelLP::add_to_global_lp(SystemContext& sc,
                                    const PhaseLP& phase,
                                    LinearProblem& lp)
 {
+  if (!active_in_phase(phase)) {
+    return true;
+  }
   for (auto& uc : m_constraints_) {
     if (!uc.add_to_global_lp(sc, scene, phase, lp)) {
       return false;
@@ -186,11 +227,15 @@ bool UserModelLP::add_to_output(OutputContext& out) const
     // Auto-created soft slacks — same visible-slack contract as the
     // standalone UserConstraintLP (primal value + realized cost), under the
     // `<tag>/<constraint-name>/slack` sub-stem (owned string, solve-long view).
+    // A two-sided soft row (equality / range) names its positive slack
+    // `slack_pos`, next to `slack_neg`, exactly as UserConstraintLP does.
     const auto& slack = uc.slack_cols_holder();
     const auto& slack_neg = uc.slack_neg_cols_holder();
     if (!slack.empty()) {
-      out.add_col_sol(cname, fields.slack, cid, slack);
-      out.add_col_cost(cname, fields.slack, cid, slack);
+      const auto& slack_field =
+          slack_neg.empty() ? fields.slack : fields.slack_pos;
+      out.add_col_sol(cname, slack_field, cid, slack);
+      out.add_col_cost(cname, slack_field, cid, slack);
     }
     if (!slack_neg.empty()) {
       out.add_col_sol(cname, fields.slack_neg, cid, slack_neg);

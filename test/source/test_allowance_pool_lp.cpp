@@ -107,7 +107,6 @@ TEST_CASE("AllowancePoolLP registers on SystemLP + LP assembles")  // NOLINT
           .eini = 100.0,  // 100 tCO₂ initial bank
           .efin = 200.0,  // must reach 200 tCO₂ by horizon end
           .delivery = 50.0,  // 50 tCO₂/stage free allocation
-          .capacity = 1000.0,  // cap row needs a finite capacity
           .use_state_variable = true,
           .daily_cycle = false,
       },
@@ -177,7 +176,6 @@ TEST_CASE(  // NOLINT
           .efin = 300.0,  // need 300 — short by 100
           .efin_cost = 5.0,  // $5/tCO₂ shortfall penalty
           .delivery = 50.0,  // 50/stage × 2 = +100 → ends at 200
-          .capacity = 1000.0,
           .use_state_variable = true,
           .daily_cycle = false,
       },

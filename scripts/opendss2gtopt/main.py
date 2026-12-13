@@ -12,6 +12,12 @@ from pathlib import Path
 from gtopt_config import add_color_argument
 from gtopt_shared.json_planning import write_planning
 
+from .buscoords import (
+    apply_bus_positions,
+    buscoords_files,
+    check_crs,
+    read_buscoords,
+)
 from .convert import NETWORK_MODELS, TIME_MODES, build_planning
 from .dss_parser import parse_dss
 from .dss_values import DssValueError
@@ -343,6 +349,22 @@ def make_parser() -> argparse.ArgumentParser:
         help="hosting: comma-separated PV candidate buses (default: feeder end)",
     )
     parser.add_argument(
+        "--buscoords-crs",
+        default="none",
+        metavar="CRS",
+        help="reference system of the BusCoords file, to write the buses' "
+        "WGS84 lat/lon (map metadata, not read by the LP): none (default; "
+        "IEEE feeders use an abstract plane), lonlat, latlon or "
+        "utm:<zone><N|S>",
+    )
+    parser.add_argument(
+        "--buscoords",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="bus coordinate file (default: the script's BusCoords command)",
+    )
+    parser.add_argument(
         "--info", action="store_true", help="print a summary of the circuit and exit"
     )
     parser.add_argument(
@@ -446,6 +468,11 @@ def run(args: argparse.Namespace) -> int:
         loss_segments=args.loss_segments,
         ldf_loop_rows=args.ldf_loop_rows,
     )
+    try:
+        _place_buses(planning, circuit, net, args)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     if args.study == "vad":
         multi = args.vad_time == "multiyear"
         add_vad_candidates(
@@ -512,6 +539,33 @@ def run(args: argparse.Namespace) -> int:
     )
     logging.getLogger(__name__).info("wrote %s", out)
     return 0
+
+
+def _place_buses(
+    planning: dict, circuit: object, net: Network, args: argparse.Namespace
+) -> None:
+    """Bus ``lat`` / ``lon`` from the BusCoords file (``--buscoords-crs``)."""
+    if check_crs(args.buscoords_crs) == "none":
+        return
+    files = (
+        [args.buscoords]
+        if args.buscoords is not None
+        else buscoords_files(
+            getattr(circuit, "commands", []), getattr(circuit, "files", [])
+        )
+    )
+    if not files:
+        raise ValueError("--buscoords-crs needs a BusCoords command or --buscoords")
+    coords: dict[str, tuple[float, float]] = {}
+    for f in files:
+        coords.update(read_buscoords(f))
+    src = str(net.source_bus).lower()
+    placed = apply_bus_positions(
+        planning, coords, args.buscoords_crs, aliases={f"{src}_src": src}
+    )
+    logging.getLogger(__name__).info(
+        "placed %d of %d buses", placed, len(planning["system"]["bus_array"])
+    )
 
 
 def _export_sink(args: argparse.Namespace) -> bool:

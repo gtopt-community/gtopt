@@ -25,7 +25,14 @@
  *          (inspect eini column bounds via the registry)
  *   10.3 — canal coupling constraint binds when canal_x is over-
  *          provisioned (district-cap analogue)
+ *   10.x — the rule through a one-element `reservoirs` sum is the
+ *          single-reservoir rule (LP, optimum, update_lp refresh)
  */
+
+#include <cstddef>
+#include <string_view>
+#include <tuple>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/linear_interface.hpp>
@@ -581,6 +588,94 @@ TEST_CASE(  // NOLINT
     // Capped allocation respects 0.7·x ≤ 0.3·y (with small tolerance).
     CHECK(0.7 * x_cap - 0.3 * y_cap <= 1e-6);
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Tier 10.x — the Laja rule through a one-element `reservoirs` sum
+// ─────────────────────────────────────────────────────────────────────────
+
+TEST_CASE(  // NOLINT
+    "Laja agreement - bound_rule.reservoirs = [laja] equals reservoir = laja")
+{
+  // The same agreement (FlowRight AND VolumeRight driven by the Laja
+  // rule) built once with `reservoir = 1` and once with the sum axis
+  // listing only that reservoir: identical LP, identical optimum, and
+  // identical update_lp refresh + re-solve.
+  const LajaFixture fx;
+  const auto build = [&fx](bool as_list)
+  {
+    auto rule = make_laja_bound_rule();
+    if (as_list) {
+      rule.reservoir = SingleId {unknown_uid};
+      rule.reservoirs = Array<SingleId> {SingleId {Name {"rsv_laja"}}};
+    }
+    Array<FlowRight> frs = make_laja_flow_rights();
+    frs[0].bound_rule = rule;
+    const Array<VolumeRight> vrs = {
+        {
+            .uid = Uid {20},
+            .name = "econ_ives",
+            .reservoir = Uid {1},
+            .emax = 150.0,
+            .eini = 150.0,
+            .demand = 4.0,
+            .fail_cost = 2000.0,
+            .use_state_variable = false,
+            .reset_month = MonthType::april,
+            .bound_rule = rule,
+        },
+    };
+    return make_laja_system(fx, vrs, frs, {}, "LajaSumAxis");
+  };
+
+  const auto simulation = make_laja_simulation();
+  const PlanningOptionsLP options;
+  SimulationLP sim_a(simulation, options);
+  SimulationLP sim_b(simulation, options);
+  const auto sys_a = build(false);
+  const auto sys_b = build(true);
+  SystemLP lp_a(sys_a, sim_a);
+  SystemLP lp_b(sys_b, sim_b);
+
+  const auto to_vec = [](const auto& view)
+  {
+    std::vector<double> out(view.size());
+    for (std::size_t i = 0; i < view.size(); ++i) {
+      out[i] = view[i];
+    }
+    return out;
+  };
+  const auto snapshot = [&to_vec](SystemLP& s)
+  {
+    const auto& li = s.linear_interface();
+    return std::tuple {to_vec(li.get_col_low()),
+                       to_vec(li.get_col_upp()),
+                       to_vec(li.get_row_low()),
+                       to_vec(li.get_row_upp())};
+  };
+  const auto same = [&](std::string_view when)
+  {
+    CAPTURE(when);
+    const auto [cl_a, cu_a, rl_a, ru_a] = snapshot(lp_a);
+    const auto [cl_b, cu_b, rl_b, ru_b] = snapshot(lp_b);
+    CHECK(cl_a == cl_b);
+    CHECK(cu_a == cu_b);
+    CHECK(rl_a == rl_b);
+    CHECK(ru_a == ru_b);
+  };
+  same("build");
+
+  REQUIRE(lp_a.linear_interface().resolve().has_value());
+  REQUIRE(lp_b.linear_interface().resolve().has_value());
+  CHECK(lp_a.linear_interface().get_obj_value()
+        == lp_b.linear_interface().get_obj_value());
+
+  CHECK(lp_a.update_lp() == lp_b.update_lp());
+  same("after update_lp");
+  REQUIRE(lp_a.linear_interface().resolve().has_value());
+  REQUIRE(lp_b.linear_interface().resolve().has_value());
+  CHECK(lp_a.linear_interface().get_obj_value()
+        == lp_b.linear_interface().get_obj_value());
 }
 
 // NOLINTEND(bugprone-argument-comment,readability-math-missing-parentheses)

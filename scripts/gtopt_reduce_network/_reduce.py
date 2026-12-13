@@ -10,13 +10,19 @@ disk. ``main.py`` wraps it with argparse and CSV/JSON dumps.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from gtopt_reduce_network._aggregate import AggregatedLine, aggregate_lines
+from gtopt_reduce_network._aggregate import (
+    CORRIDOR_CAPACITY_RULES,
+    AggregatedLine,
+    CorridorRule,
+    aggregate_lines,
+)
 from gtopt_reduce_network._busmap import AggregatorRow, BusmapRow, LinemapRow
 from gtopt_reduce_network._cluster import build_busmap, select_anchors
 from gtopt_reduce_network._components import (
@@ -29,9 +35,10 @@ from gtopt_reduce_network._distance import (
     zbus_distance_matrix,
 )
 from gtopt_reduce_network._io import Case, resolve_bus_ref
-from gtopt_reduce_network._local_simplify import simplify_local
+from gtopt_reduce_network._local_simplify import MergeNode, simplify_local
 from gtopt_reduce_network._protected_lines import collect_protected_lines
 from gtopt_reduce_network._partition_nx import build_busmap_nx
+from gtopt_reduce_network._ptdf_fit import PtdfFitConfig, apply_ptdf_fit
 from gtopt_reduce_network._line_schedules import aggregate_line_schedules
 from gtopt_reduce_network._simplify import apply_loss_mode, apply_transport_only
 from gtopt_reduce_network._topology import (
@@ -39,6 +46,7 @@ from gtopt_reduce_network._topology import (
     LineGraph,
     LineScheduleResolver,
     build_line_graph,
+    default_line_voltage,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,6 +56,9 @@ _LOSS_MODES = ("keep", "linear", "off", "uplift", "gen-lossfactor")
 _COLLISION_MODES = ("replace", "add", "compound")
 _PARTITIONS = ("hac", "louvain-mincut")
 _NX_WEIGHTS = ("capacity", "susceptance")
+#: schedules a DC equivalent line takes from its originals (no impedance)
+_DC_SCHEDULE_FIELDS = frozenset({"active", "tmax_ab", "tmax_ba"})
+_REACTANCE_RULES = ("series-parallel", "ptdf-fit")
 
 
 @dataclass(slots=True)
@@ -55,6 +66,11 @@ class ReduceConfig:
     target_buses: int
     distance: str = "reactance-shortest-path"  # | "zbus" | "ptdf"
     reactance_rule: str = "series-parallel"
+    # Capacity of an AC inter-cluster equivalent (``_aggregate``):
+    # "share" = the flow splits over the members by susceptance (clusters
+    # as copper plates), limited by the first member to bind; "sum" = the
+    # members' capacities added (optimistic, the pre-1.4 rule).
+    corridor_capacity: str = "share"
     user_anchor_uids: tuple[int, ...] = ()
     min_load_mw: float | None = None
     min_gen_capacity_mw: float | None = None
@@ -108,8 +124,32 @@ class ReduceConfig:
     # else the smallest bus uid.  Lines between groups are aggregated
     # (capacities summed); lines inside a group vanish.
     bus_groups: dict[int, str] = field(default_factory=dict)
+    # --- PTDF-fitted corridor reactances (reactance_rule="ptdf-fit") -------
+    #: fit the AC corridor reactances to the full case's
+    # own corridor flows (``Line/flow_sol`` of a gtopt output directory),
+    # see ``_ptdf_fit``.  Only read with reactance_rule="ptdf-fit".
+    fit_flows_dir: str | None = None
+    fit_blocks: tuple[int, ...] = ()  # block uids of the samples (all: ())
+    fit_regularization_mw: float = 30.0  # MW per decade toward series-parallel
+    fit_max_decades: float = 1.0
+    fit_weight: str = "duration"  # duration | uniform
 
     def __post_init__(self) -> None:
+        if self.reactance_rule not in _REACTANCE_RULES:
+            raise ValueError(
+                f"reactance_rule must be one of {_REACTANCE_RULES}, "
+                f"got {self.reactance_rule!r}"
+            )
+        if self.corridor_capacity not in CORRIDOR_CAPACITY_RULES:
+            raise ValueError(
+                f"corridor_capacity must be one of {CORRIDOR_CAPACITY_RULES}, "
+                f"got {self.corridor_capacity!r}"
+            )
+        if self.reactance_rule == "ptdf-fit" and not self.fit_flows_dir:
+            raise ValueError(
+                "reactance_rule='ptdf-fit' needs fit_flows_dir (a gtopt "
+                "output directory of the full case)"
+            )
         if self.loss_mode not in _LOSS_MODES:
             raise ValueError(
                 f"loss_mode must be one of {_LOSS_MODES}, got {self.loss_mode!r}"
@@ -146,6 +186,7 @@ class ReduceConfig:
             "target_buses": self.target_buses,
             "distance": self.distance,
             "reactance_rule": self.reactance_rule,
+            "corridor_capacity": self.corridor_capacity,
             "user_anchor_uids": list(self.user_anchor_uids),
             "min_load_mw": self.min_load_mw,
             "min_gen_capacity_mw": self.min_gen_capacity_mw,
@@ -168,6 +209,18 @@ class ReduceConfig:
             "reduced_tag": self.reduced_tag,
             "parquet_case_dir": self.parquet_case_dir,
             "bus_groups": {str(k): v for k, v in sorted(self.bus_groups.items())},
+            # the fit keys only with the rule: the default output is unchanged
+            **(
+                {
+                    "fit_flows_dir": self.fit_flows_dir,
+                    "fit_blocks": list(self.fit_blocks),
+                    "fit_regularization_mw": self.fit_regularization_mw,
+                    "fit_max_decades": self.fit_max_decades,
+                    "fit_weight": self.fit_weight,
+                }
+                if self.reactance_rule == "ptdf-fit"
+                else {}
+            ),
         }
 
 
@@ -180,6 +233,18 @@ class ReduceResult:
     aggregated_lines: list[AggregatedLine]
     eliminated_buses: list[int] = field(default_factory=list)
     anchor_uids: list[int] = field(default_factory=list)
+    #: synthetic local-simplify line uid -> how it combines its originals
+    merge_trees: dict[int, MergeNode] = field(default_factory=dict)
+    #: the fit report of reactance_rule="ptdf-fit" (None otherwise)
+    ptdf_fit_report: dict[str, Any] | None = None
+    #: parallel line groups local simplify left unmerged (LinDistFlow
+    #: case, members with different r/x): surviving line uids per pair
+    skipped_parallel: list[list[int]] = field(default_factory=list)
+    #: the corridor capacity rule the equivalents were built with
+    corridor_capacity: str = "share"
+    #: original lines kept unchanged because an equivalent cannot carry
+    #: their tap / phase-shift / LinDistFlow / shunt data
+    kept_line_uids: list[int] = field(default_factory=list)
 
 
 def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
@@ -245,8 +310,15 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
     surviving_fba = list(map(float, graph.line_fba))
     surviving_dc = [bool(v) for v in dc_mask]
     local_linemap: list[LinemapRow] = []
+    # surviving line uid -> the original line uids it carries (identity
+    # unless local simplify merged lines into a synthetic uid)
+    originals_of: dict[int, list[int]] = {}
+    # surviving synthetic uid -> how it combines its originals (series /
+    # parallel tree), so the line schedules fold through the merges
+    merge_trees: dict[int, MergeNode] = {}
     eliminated_buses: list[int] = []
     parent_of_eliminated: dict[int, int] = {}
+    skipped_parallel: list[list[int]] = []
 
     if not config.skip_local_simplify and not config.bus_groups:
         # DC lines are controllable devices, not impedances: exclude them
@@ -255,10 +327,28 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
         injection_set = (
             _injection_bus_set(work) | _dc_endpoint_bus_uids(graph) | protected_bus_uids
         )
+        xfmr_uids, frozen_uids, line_kv = _line_merge_flags(work)
         sr = simplify_local(
             _ac_only_graph(graph, frozenset(protected_line_uids)),
             injection_bus_uids=injection_set,
+            require_equal_rx=is_lindistflow_case(work),
+            series_barrier_line_uids=xfmr_uids,
+            frozen_line_uids=frozen_uids,
+            line_kv=line_kv,
         )
+        if sr.series_blocked_buses:
+            logger.info(
+                "local-simplify: %d bare bus(es) kept, the chain through them "
+                "crosses a transformer or two voltage levels",
+                len(sr.series_blocked_buses),
+            )
+        skipped_parallel = [list(g) for g in sr.skipped_parallel]
+        if skipped_parallel:
+            logger.info(
+                "local-simplify: %d parallel group(s) left unmerged "
+                "(LinDistFlow, members with different r/x)",
+                len(skipped_parallel),
+            )
         # Track parent-of-eliminated for busmap expansion below.
         # The simplest assignment: each eliminated bus points to whichever
         # surviving bus appears first in its outgoing series-merged lines.
@@ -284,6 +374,8 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
             surviving_fba.append(float(graph.line_fba[pos]))
             surviving_dc.append(True)
         local_linemap = list(sr.linemap)
+        originals_of = dict(zip(sr.surviving_line_uids, sr.surviving_absorbed))
+        merge_trees = dict(zip(sr.surviving_line_uids, sr.surviving_trees))
         eliminated_buses = list(sr.eliminated_buses)
         logger.info(
             "local-simplify: %d→%d buses, %d→%d lines",
@@ -368,13 +460,25 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
         row.original_bus_uid: row.cluster_bus_uid for row in full_busmap
     }
 
+    # 4b. Lines whose data an equivalent cannot carry ---------------------
+    # A tap, phase shift, LinDistFlow or shunt field (``_is_frozen_line``)
+    # has no well-defined value on a merged corridor: such a line keeps
+    # its identity (re-emitted unchanged between the cluster
+    # representatives, like a protected line) when it joins two clusters;
+    # inside one cluster it vanishes like every intra-cluster line, which
+    # is reported.  Local simplify never merged it.
+    kept_line_uids, dropped_line_uids = _split_identity_lines(
+        work, graph, protected_line_uids, cluster_of_bus_full
+    )
+    bypass_uids = protected_line_uids | kept_line_uids | dropped_line_uids
+
     # 5. Aggregate inter-cluster lines ------------------------------------
     # Protected (constraint-referenced) lines bypass aggregation: they are
     # re-emitted UNCHANGED below (original uid/name/params) so their
     # constraint stays valid.  Filter them out of the aggregation input so
     # their capacity is not also folded into a corridor (double count).
-    if protected_line_uids:
-        keep = [i for i, u in enumerate(surviving_uids) if u not in protected_line_uids]
+    if bypass_uids:
+        keep = [i for i, u in enumerate(surviving_uids) if u not in bypass_uids]
         surviving_uids = [surviving_uids[i] for i in keep]
         surviving_a_uids = [surviving_a_uids[i] for i in keep]
         surviving_b_uids = [surviving_b_uids[i] for i in keep]
@@ -394,10 +498,34 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
         surviving_fab,
         surviving_fba,
         cluster_of_bus_simplified,
-        rule=config.reactance_rule,
         next_line_uid=next_uid,
         surviving_is_dc=surviving_dc,
+        corridor=CorridorRule(
+            capacity=config.corridor_capacity,
+            require_equal_rx=is_lindistflow_case(work),
+        ),
     )
+    fit_report: dict[str, Any] | None = None
+    if config.reactance_rule == "ptdf-fit":
+        fit_report = apply_ptdf_fit(
+            agg_lines,
+            graph,
+            cluster_of_bus_full,
+            protected_line_uids | kept_line_uids,
+            PtdfFitConfig(
+                flows_dir=str(config.fit_flows_dir),
+                blocks=config.fit_blocks,
+                regularization_mw=config.fit_regularization_mw,
+                max_decades=config.fit_max_decades,
+                weight=config.fit_weight,
+                case_json={"simulation": work.simulation},
+            ),
+        )
+
+    # An AC equivalent with a transformer among its original lines is
+    # written as one (``type: "transformer"``): gtopt's sanity check then
+    # judges its X/R against the transformer ceiling, not the line one.
+    _mark_transformer_equivalents(work, agg_lines, originals_of)
 
     # Optional cap pruning.
     if config.drop_lines_below_mw is not None:
@@ -416,7 +544,9 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
         members=_members_of(full_busmap),
         bus_schedules=bus_schedules,
     )
-    reduced_lines = _build_line_array(agg_lines, work.bus_name_by_uid)
+    reduced_lines = _build_line_array(
+        agg_lines, work.bus_name_by_uid, default_v=default_line_voltage(case)
+    )
     # Re-emit protected lines UNCHANGED (original uid/name/reactance/tmax/
     # voltage/lossfactor/type): their endpoints are anchors so they survive
     # in their own clusters, keeping each line's identity — and its
@@ -443,19 +573,20 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
                         u,
                     )
                     continue
-            entry = dict(src)
-            for end in ("bus_a", "bus_b"):
-                try:
-                    b = resolve_bus_ref(work, src.get(end))
-                except (KeyError, TypeError):
-                    b = None
-                if b is not None:
-                    rep = cluster_of_bus_full.get(b, b)
-                    entry[end] = work.bus_name_by_uid.get(rep, rep)
-            reduced_lines.append(entry)
+            reduced_lines.append(_reemit_line(work, src, cluster_of_bus_full))
         logger.info(
             "re-emitted %d protected lines with original identity",
             len(protected_line_uids),
+        )
+    if kept_line_uids:
+        by_uid = {int(ln["uid"]): ln for ln in original_line_array}
+        for u in sorted(kept_line_uids):
+            reduced_lines.append(_reemit_line(work, by_uid[u], cluster_of_bus_full))
+        logger.info(
+            "kept %d line(s) with tap / phase-shift / LinDistFlow / shunt "
+            "data unchanged (no equivalent can carry them): uids %s",
+            len(kept_line_uids),
+            sorted(kept_line_uids)[:20],
         )
     work.system["line_array"] = reduced_lines
 
@@ -490,43 +621,64 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
     # 9. Optional per-line parquet schedule aggregation -------------------
     if config.reduced_tag and config.parquet_case_dir:
         input_directory = work.options.get("input_directory", ".") or "."
-        ac_agg_lines = [ln for ln in agg_lines if not ln.is_dc]
-        if len(ac_agg_lines) != len(agg_lines):
-            logger.info(
-                "line-schedule: %d DC equivalent lines keep their scalar "
-                "fields (schedule aggregation covers AC corridors only)",
-                len(agg_lines) - len(ac_agg_lines),
-            )
         field_to_stem = aggregate_line_schedules(
             case_dir=Path(config.parquet_case_dir),
             input_directory=str(input_directory),
             reduced_tag=config.reduced_tag,
-            aggregated_lines=ac_agg_lines,
+            aggregated_lines=agg_lines,
             original_line_array=original_line_array,
+            merge_trees=merge_trees,
+            corridor_capacity=config.corridor_capacity,
         )
         # Rewrite each reduced line's JSON entry: replace the scalar value
         # of any aggregated field with the new parquet stem.  DC equivalent
-        # lines keep their scalar fields (no X schedules to point at).
+        # lines get the commissioning / capacity schedules (active, tmax)
+        # of their originals but never an impedance.
+        # Only the equivalents: a protected line keeps its original uid,
+        # so its field keeps pointing at the original schedule (or stays
+        # a scalar); the new files carry no column for it.
+        eq_uids = {ln.uid for ln in agg_lines}
         if field_to_stem:
+            n_rewritten = 0
             for ln in work.array("line_array"):
-                if ln.get("type") == "dc":
+                if int(ln["uid"]) not in eq_uids:
                     continue
-                for field, new_stem in field_to_stem.items():
-                    ln[field] = new_stem
+                n_rewritten += 1
+                is_dc = ln.get("type") == "dc"
+                for fname, new_stem in field_to_stem.items():
+                    if is_dc and fname not in _DC_SCHEDULE_FIELDS:
+                        continue
+                    if fname.startswith("tmax_") and fname not in ln:
+                        continue  # unlimited equivalent: no limit schedule
+                    ln[fname] = new_stem
             logger.info(
                 "line-schedule: rewrote %d reduced line entries with stems for %s",
-                len(work.array("line_array")),
+                n_rewritten,
                 list(field_to_stem),
             )
 
     return ReduceResult(
         case=work,
         busmap=full_busmap,
-        linemap=local_linemap + agg_linemap,
+        linemap=local_linemap
+        + agg_linemap
+        + [
+            LinemapRow(
+                original_line_uid=u,
+                equivalent_line_uid=None,
+                rule="intra-cluster",
+            )
+            for u in sorted(dropped_line_uids)
+        ],
         aggregator=aggregator,
         aggregated_lines=agg_lines,
         eliminated_buses=eliminated_buses,
         anchor_uids=anchor_bus_uids,
+        merge_trees=merge_trees,
+        ptdf_fit_report=fit_report,
+        skipped_parallel=skipped_parallel,
+        corridor_capacity=config.corridor_capacity,
+        kept_line_uids=sorted(kept_line_uids),
     )
 
 
@@ -655,6 +807,23 @@ def _ac_only_graph(
     )
 
 
+def is_lindistflow_case(case: Case) -> bool:
+    """True when the case runs the LinDistFlow network model
+    (``model_options.network_model = "lindistflow"``, also read at the
+    top level of ``options``; the mixed per-zone model included) or a bus
+    opts into it (``Bus.network_model``).  There P / Q split by r AND x,
+    so local simplify merges parallel lines only when their r/x agree."""
+    mo = case.options.get("model_options") or {}
+    model = mo.get("network_model", case.options.get("network_model"))
+    if isinstance(model, str) and model.strip().lower() == "lindistflow":
+        return True
+    return any(
+        isinstance(b.get("network_model"), str)
+        and b["network_model"].strip().lower() == "lindistflow"
+        for b in case.array("bus_array")
+    )
+
+
 def _dc_endpoint_bus_uids(graph: LineGraph) -> set[int]:
     """Bus uids hosting a DC-line terminal (converter stations)."""
     mask = graph.line_is_dc
@@ -667,22 +836,163 @@ def _dc_endpoint_bus_uids(graph: LineGraph) -> set[int]:
     return out
 
 
+#: Bus fields that make a bus untouchable for degree-2 elimination: the
+#: angle / voltage reference and the LinDistFlow voltage limits / shunt.
+_PINNED_BUS_FIELDS = (
+    "reference_theta",
+    "reference_voltage",
+    "vmin_pu",
+    "vmax_pu",
+    "shunt_q",
+)
+
+
 def _injection_bus_set(case: Case) -> set[int]:
+    """Buses local simplify must never eliminate: every bus an element
+    of any system array attaches to through ``bus`` (generator, demand,
+    battery, capacitor, gas compressor, ...) and every bus with a
+    reference, voltage limit or shunt (``_PINNED_BUS_FIELDS``)."""
     out: set[int] = set()
-    for arr in (
-        "generator_array",
-        "demand_array",
-        "battery_array",
-        "turbine_array",
-    ):
-        for elem in case.array(arr):
+    for name, arr in case.system.items():
+        if name in ("bus_array", "line_array") or not isinstance(arr, list):
+            continue
+        for elem in arr:
+            if not isinstance(elem, dict) or "bus" not in elem:
+                continue
             try:
                 bus_uid = resolve_bus_ref(case, elem.get("bus"))
             except (KeyError, TypeError):
                 continue
             if bus_uid is not None:
                 out.add(bus_uid)
+    for bus in case.array("bus_array"):
+        if any(bus.get(k) is not None for k in _PINNED_BUS_FIELDS):
+            out.add(int(bus["uid"]))
     return out
+
+
+#: Line fields a synthetic local-simplify equivalent cannot carry (tap /
+#: phase-shift control, LinDistFlow and shunt data): such a line is never
+#: merged.  ``tap_ratio`` / ``phase_shift_deg`` freeze unless neutral.
+_FROZEN_LINE_FIELDS = (
+    "tap_ratio_min",
+    "tap_ratio_max",
+    "tap_steps",
+    "phase_shift_mode",
+    "phase_shift_min_deg",
+    "phase_shift_max_deg",
+    "shunt_q",
+    "smax",
+    "angle_max_deg",
+    "ldf_v0_pu",
+    "ldf_drop_offset",
+    "ldf_ploss_a",
+    "ldf_ploss_b",
+    "ldf_qloss_a",
+    "ldf_qloss_b",
+    "ldf_rating_factor",
+)
+
+
+def _is_frozen_line(line: dict[str, Any]) -> bool:
+    """True when merging ``line`` would drop data the equivalent cannot
+    carry (``_FROZEN_LINE_FIELDS``, a switchable line, an off-nominal or
+    scheduled tap, a phase shift)."""
+    if any(line.get(k) is not None for k in _FROZEN_LINE_FIELDS):
+        return True
+    if line.get("switchable"):
+        return True
+    for key, neutral in (("tap_ratio", 1.0), ("phase_shift_deg", 0.0)):
+        value = line.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return True  # scheduled / non-scalar
+        if float(value) != neutral:
+            return True
+    return False
+
+
+def _line_merge_flags(
+    case: Case,
+) -> tuple[set[int], set[int], dict[int, float]]:
+    """``(transformer uids, frozen uids, line uid → kV)`` for local
+    simplify: transformers never merge in series, frozen lines never
+    merge, and two known line voltages (scalar ``Line.voltage`` > 1, read
+    as kV) more than ``KV_REL_TOL`` apart block a series merge."""
+    frozen = {int(ln["uid"]) for ln in case.array("line_array") if _is_frozen_line(ln)}
+    line_kv: dict[int, float] = {}
+    for ln in case.array("line_array"):
+        v = ln.get("voltage")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 1.0:
+            line_kv[int(ln["uid"])] = float(v)
+    return _transformer_line_uids(case), frozen, line_kv
+
+
+def _reemit_line(
+    case: Case, src: dict[str, Any], cluster_of_bus: dict[int, int]
+) -> dict[str, Any]:
+    """``src`` unchanged (uid, name, every field) with its bus refs
+    remapped to the cluster representatives."""
+    entry = dict(src)
+    for end in ("bus_a", "bus_b"):
+        try:
+            b = resolve_bus_ref(case, src.get(end))
+        except (KeyError, TypeError):
+            b = None
+        if b is not None:
+            rep = cluster_of_bus.get(b, b)
+            entry[end] = case.bus_name_by_uid.get(rep, rep)
+    return entry
+
+
+def _split_identity_lines(
+    case: Case,
+    graph: LineGraph,
+    protected_line_uids: set[int],
+    cluster_of_bus: dict[int, int],
+) -> tuple[set[int], set[int]]:
+    """``(kept, dropped)``: the lines with data no equivalent can carry
+    (``_is_frozen_line``, protected ones excluded) that join two clusters
+    (kept with their identity) or lie inside one (dropped, warned)."""
+    pos_of = {u: i for i, u in enumerate(graph.line_uids)}
+    kept: set[int] = set()
+    dropped: set[int] = set()
+    for ln in case.array("line_array"):
+        uid = int(ln["uid"])
+        pos = pos_of.get(uid)
+        if pos is None or uid in protected_line_uids or not _is_frozen_line(ln):
+            continue
+        ca = cluster_of_bus[graph.bus_uids[int(graph.line_a[pos])]]
+        cb = cluster_of_bus[graph.bus_uids[int(graph.line_b[pos])]]
+        (dropped if ca == cb else kept).add(uid)
+    if dropped:
+        logger.warning(
+            "%d line(s) with tap / phase-shift / LinDistFlow / shunt data lie "
+            "inside one cluster and vanish with it: uids %s",
+            len(dropped),
+            sorted(dropped)[:20],
+        )
+    return kept, dropped
+
+
+def _transformer_line_uids(case: Case) -> set[int]:
+    """Uids of the original lines that are transformers
+    (``is_transformer_line``, bus kV from ``Bus.voltage``)."""
+    buses = {int(b["uid"]): b for b in case.array("bus_array")}
+
+    def kv(ref: Any) -> float | None:
+        try:
+            uid = resolve_bus_ref(case, ref)
+        except (KeyError, TypeError):
+            return None
+        return _known_kv(buses.get(uid)) if uid is not None else None
+
+    return {
+        int(line["uid"])
+        for line in case.array("line_array")
+        if is_transformer_line(line, kv(line.get("bus_a")), kv(line.get("bus_b")))
+    }
 
 
 def _eliminated_to_parent(
@@ -767,20 +1077,95 @@ def _build_bus_array(
     return out
 
 
+#: Relative kV difference above which a branch joins two voltage levels
+#: (a transformer): the rule of gtopt's sanity check
+#: (``kv_class_label`` in ``source/validate_planning_sanity.cpp``).
+TRANSFORMER_KV_REL_TOL = 0.05
+
+
+def _known_kv(bus: dict[str, Any] | None) -> float | None:
+    """Scalar ``Bus.voltage`` [kV]; None when unset, non-scalar or <= 1
+    (1.0 is gtopt's per-unit placeholder, as in the sanity check)."""
+    if bus is None:
+        return None
+    v = bus.get("voltage")
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v) if v > 1.0 else None
+
+
+def is_transformer_line(
+    line: dict[str, Any], kv_a: float | None, kv_b: float | None
+) -> bool:
+    """True when an original line is a transformer.
+
+    Either tagged (``type: "transformer"``, or a ``tap_ratio`` /
+    ``phase_shift_deg``, which gtopt applies to transformers only) or
+    joining two known bus voltages more than ``TRANSFORMER_KV_REL_TOL``
+    apart.
+    """
+    tag = line.get("type")
+    if isinstance(tag, str) and tag.strip().lower() == "transformer":
+        return True
+    if line.get("tap_ratio") is not None or line.get("phase_shift_deg") is not None:
+        return True
+    if kv_a is None or kv_b is None:
+        return False
+    return abs(kv_a - kv_b) > TRANSFORMER_KV_REL_TOL * max(kv_a, kv_b)
+
+
+def _mark_transformer_equivalents(
+    case: Case,
+    agg_lines: list[AggregatedLine],
+    originals_of: dict[int, list[int]],
+) -> None:
+    """Set ``has_transformer`` on every AC equivalent of ``agg_lines`` that
+    carries a transformer (``originals_of``: surviving line uid -> the
+    original uids it carries; a uid missing from it is itself original)."""
+    xfmr = _transformer_line_uids(case)
+    if not xfmr:
+        return
+    marked = 0
+    for ln in agg_lines:
+        if ln.is_dc:
+            continue
+        originals = (o for u in ln.absorbed for o in originals_of.get(u, [u]))
+        if any(o in xfmr for o in originals):
+            ln.has_transformer = True
+            marked += 1
+    if marked:
+        logger.info(
+            '%d equivalent line(s) carry a transformer: written as type "transformer"',
+            marked,
+        )
+
+
 def _build_line_array(
     agg_lines: list[AggregatedLine],
     name_by_uid: dict[int, str],
+    *,
+    default_v: float = 1.0,
 ) -> list[dict[str, Any]]:
+    """The reduced ``line_array``.  ``default_v`` is the case's V of a line
+    without voltage (``default_line_voltage``): != 1 means
+    ``line_impedance_units = "pu"``, where gtopt refuses a voltage, so the
+    p.u. impedances are written rescaled to that base instead."""
     out: list[dict[str, Any]] = []
+    # pu case: no voltage allowed; X written so that X / default_v² equals
+    # x_pu / PU_LINE_VOLTAGE² (the same x_tau as with the voltage).
+    pu_case = default_v != 1.0
+    z_scale = (default_v / PU_LINE_VOLTAGE) ** 2
     for ln in agg_lines:
         entry: dict[str, Any] = {
             "uid": ln.uid,
             "name": ln.name,
             "bus_a": name_by_uid.get(ln.bus_a_uid, ln.bus_a_uid),
             "bus_b": name_by_uid.get(ln.bus_b_uid, ln.bus_b_uid),
-            "tmax_ab": ln.tmax_ab,
-            "tmax_ba": ln.tmax_ba,
         }
+        # A corridor with an unlimited member (no tmax) stays unlimited.
+        for key, cap in (("tmax_ab", ln.tmax_ab), ("tmax_ba", ln.tmax_ba)):
+            if math.isfinite(cap):
+                entry[key] = cap
         # Aggregated impedances are per-unit on MVA_BASE (see
         # ``build_line_graph``); V = √MVA_BASE makes gtopt's X/V² and
         # R/V² equal the originals' whatever their source convention.
@@ -789,11 +1174,23 @@ def _build_line_array(
             # line, leaving pure transport capacity (kirchhoff_node_angle).
             entry["type"] = "dc"
             if ln.resistance > 0.0:
+                if pu_case:
+                    entry["resistance"] = ln.resistance * z_scale
+                else:
+                    entry["resistance"] = ln.resistance
+                    entry["voltage"] = PU_LINE_VOLTAGE
+        else:
+            if ln.has_transformer:
+                # A transformer in the corridor: its X/R is a transformer's
+                # (R = copper loss only), and the class tag says so — the
+                # p.u. voltage below cannot carry the two kV levels.
+                entry["type"] = "transformer"
+            if pu_case:
+                entry["reactance"] = float(ln.reactance or 0.0) * z_scale
+                entry["resistance"] = ln.resistance * z_scale
+            else:
+                entry["reactance"] = ln.reactance
                 entry["resistance"] = ln.resistance
                 entry["voltage"] = PU_LINE_VOLTAGE
-        else:
-            entry["reactance"] = ln.reactance
-            entry["resistance"] = ln.resistance
-            entry["voltage"] = PU_LINE_VOLTAGE
         out.append(entry)
     return out

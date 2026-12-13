@@ -4,6 +4,7 @@ import copy
 import importlib
 import json
 import logging
+import math
 import runpy
 import sys
 import types
@@ -488,8 +489,21 @@ def test_convert_unlimited_line_without_thermal_limits():
     for key in ("tmax_ab", "tmax_ba", "reactance", "name"):
         del line[key]
     net = convert(case)
-    assert float(net.line["max_i_ka"].iloc[0]) == pytest.approx(9999.0)
+    # pandapower's own unrated marker (from_ppc, RATE_A = 0), so a round
+    # trip through pp2gtopt stays unrated (#970)
+    assert float(net.line["max_i_ka"].iloc[0]) == pytest.approx(99999.0)
     assert net.line["name"].iloc[0] == "l1_2"
+
+
+def test_convert_large_finite_tmax_is_a_real_rating():
+    case = _case()
+    line = case["system"]["line_array"][0]
+    line["tmax_ab"] = line["tmax_ba"] = 12000.0
+    net = convert(case)
+    kv = float(net.bus["vn_kv"].iloc[0])
+    assert float(net.line["max_i_ka"].iloc[0]) == pytest.approx(
+        12000.0 / (kv * math.sqrt(3))
+    )
 
 
 def test_convert_multiple_scenarios_by_uid():

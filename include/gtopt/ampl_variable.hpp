@@ -30,13 +30,13 @@
 
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -44,6 +44,7 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/basic_types.hpp>
 #include <gtopt/fmap.hpp>
+#include <gtopt/hash_map.hpp>
 #include <gtopt/index_holder.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/sparse_col.hpp>
@@ -88,8 +89,8 @@ struct AmplVariableKey
       const AmplVariableKey&, const AmplVariableKey&) noexcept = default;
 };
 
-/// Hasher for `AmplVariableKey` so the registry can use an
-/// `unordered_map`.  The registry is built incrementally — one
+/// Hasher for `AmplVariableKey` so the registry can use a hash map
+/// (`node_hash_map`).  The registry is built incrementally — one
 /// `insert_or_assign` per (element, attribute, scenario, stage) during
 /// every element's `add_to_lp` — which on a CEN-scale SDDP case is
 /// hundreds of thousands of insertions.  A sorted `flat_map` made each
@@ -150,6 +151,26 @@ struct AmplVariable
   /// Only meaningful when `block_cols` and `block_cols_sum` are empty.
   ColIndex stage_col {unknown_index};
 
+  /// Allocation-free encoding of a per-block map whose block uids are
+  /// consecutive (`first_block + i`) and whose columns form an arithmetic
+  /// progression (`first_col + i * col_stride`) — what an element's
+  /// per-block loop produces in the common case.  `count == 0` = unused.
+  /// `col_at` answers from it exactly as from the equivalent `block_cols`
+  /// map, so registering through `from_block_cols` (instead of copying
+  /// the element's `BIndexHolder`, two heap blocks per registration)
+  /// resolves every block to the same column.
+  struct BlockColRun
+  {
+    uid_t first_block {0};
+    Index count {0};
+    Index first_col {0};
+    Index col_stride {0};
+
+    friend constexpr bool operator==(const BlockColRun&,
+                                     const BlockColRun&) = default;
+  };
+  BlockColRun block_run {};
+
   /// Rarely-populated alternative registration shapes, grouped behind a
   /// single `unique_ptr` so the common single-col (`block_cols`) and
   /// stage-col entries stay small.  At CEN/SDDP scale the registry holds
@@ -182,9 +203,64 @@ struct AmplVariable
   /// (see `AmplVariableKind`).
   AmplVariableKind kind {AmplVariableKind::Regular};
 
+  /// The run encoding of @p cols when it has one (see `BlockColRun`),
+  /// else nullopt.  An empty map has none.
+  [[nodiscard]] static std::optional<BlockColRun> block_run_of(
+      const BIndexHolder<ColIndex>& cols) noexcept
+  {
+    if (cols.empty()) {
+      return std::nullopt;
+    }
+    const auto first = cols.begin();
+    BlockColRun run {
+        .first_block = value_of(first->first),
+        .count = static_cast<Index>(cols.size()),
+        .first_col = static_cast<Index>(first->second),
+        .col_stride = 0,
+    };
+    if (cols.size() > 1) {
+      run.col_stride =
+          static_cast<Index>(std::next(first)->second) - run.first_col;
+    }
+    Index i = 0;
+    for (const auto& [buid, col] : cols) {
+      if (value_of(buid) != run.first_block + i
+          || static_cast<Index>(col) != run.first_col + (i * run.col_stride))
+      {
+        return std::nullopt;
+      }
+      ++i;
+    }
+    return run;
+  }
+
+  /// Registry value for a per-block column map: the allocation-free run
+  /// form when @p cols has one, else a copy of the map.
+  [[nodiscard]] static AmplVariable from_block_cols(
+      const BIndexHolder<ColIndex>& cols)
+  {
+    AmplVariable var;
+    if (const auto run = block_run_of(cols)) {
+      var.block_run = *run;
+    } else {
+      var.block_cols = cols;
+    }
+    return var;
+  }
+
   [[nodiscard]] std::optional<ColIndex> col_at(
       BlockUid block_uid) const noexcept
   {
+    if (block_run.count > 0) {
+      const auto pos =
+          static_cast<Index>(value_of(block_uid) - block_run.first_block);
+      if (pos >= 0 && pos < block_run.count) {
+        return ColIndex {
+            block_run.first_col + (pos * block_run.col_stride),
+        };
+      }
+      return std::nullopt;
+    }
     if (!block_cols.empty()) {
       if (const auto it = block_cols.find(block_uid); it != block_cols.end()) {
         return it->second;
@@ -278,8 +354,14 @@ struct AmplVariable
 using AmplElementNameKey = std::pair<std::string_view, std::string_view>;
 
 /// Variable registry: (class_name, uid, attribute, scenario, stage) -> cols.
+///
+/// One insert per registered (element, attribute, scenario, stage) and one
+/// probe per user-constraint term, so open addressing.  Node-based
+/// (`node_hash_map`): `find_ampl_variable` hands out `const AmplVariable*`
+/// that the user-constraint resolve cache keeps across later inserts.
+/// Never iterate it where the order matters (see `hash_map.hpp`).
 using AmplVariableMap =
-    std::unordered_map<AmplVariableKey, AmplVariable, AmplVariableKeyHash>;
+    node_hash_map<AmplVariableKey, AmplVariable, AmplVariableKeyHash>;
 
 /// Name registry: (class_name, name) -> element uid.
 using AmplElementNameMap = flat_map<AmplElementNameKey, Uid>;
@@ -371,10 +453,30 @@ struct AmplMetadataKey
       const AmplMetadataKey&, const AmplMetadataKey&) noexcept = default;
 };
 
+/// Hasher for `AmplMetadataKey` (see `AmplVariableKeyHash`).
+struct AmplMetadataKeyHash
+{
+  [[nodiscard]] std::size_t operator()(
+      const AmplMetadataKey& key) const noexcept
+  {
+    std::size_t seed = std::hash<std::string_view> {}(key.class_name);
+    seed ^= std::hash<Uid> {}(key.element_uid) + 0x9e3779b97f4a7c15ULL
+        + (seed << 6U) + (seed >> 2U);
+    return seed;
+  }
+};
+
 /// Metadata registry: (class, uid) -> attribute bundle.  Populated by
 /// each element's `add_to_lp` so that `collect_sum_cols` can evaluate
 /// multi-predicate filters without re-reading the element's fields.
-using AmplElementMetadataMap = flat_map<AmplMetadataKey, AmplElementMetadata>;
+///
+/// A hash map, not a sorted `flat_map`: elements register class by
+/// class in system order, which is not the key order, so every insert
+/// into a sorted vector shifted the tail of the larger classes (O(N²)
+/// over a cell).  Node-based so the `find_ampl_element_metadata`
+/// pointer stays valid across later inserts.
+using AmplElementMetadataMap =
+    node_hash_map<AmplMetadataKey, AmplElementMetadata, AmplMetadataKeyHash>;
 
 // ── Class-level parameter dispatch table ────────────────────────────────────
 //
@@ -456,5 +558,12 @@ using AmplIterFn = void (*)(const SystemContext& sc,
 
 /// Iterator dispatch table: class_name -> iterator.
 using AmplIterMap = flat_map<std::string_view, AmplIterFn>;
+
+/// Filter-key schema: class_name -> every metadata key its elements may
+/// register for `sum(class(all : key ...))` predicates, whether or not a
+/// given element sets it (an untyped generator still has the `type`
+/// key).  The keys live in static storage (`ampl_dispatch_registry.cpp`).
+using AmplFilterKeyMap =
+    flat_map<std::string_view, std::span<const std::string_view>>;
 
 }  // namespace gtopt

@@ -10,7 +10,6 @@ is downloaded.
 
 from __future__ import annotations
 
-import csv
 import json
 import math
 import os
@@ -18,7 +17,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from _cli_e2e import (
+from gtopt_shared import output_reader
+
+from _cli_e2e import (  # pylint: disable=wrong-import-order
     SCRIPTS_DIR,
     CliRun,
     assert_planning_json,
@@ -47,11 +48,6 @@ def _tiny_vad_case(ctx: CliRun) -> Path:
         "the VAD case has no import (boundary) generator"
     )
     return out_dir / "tiny.json"
-
-
-def _read_long_csv(path: Path) -> list[dict[str, str]]:
-    with path.open(encoding="utf-8", newline="") as fh:
-        return list(csv.DictReader(fh))
 
 
 # ---------------------------------------------------------------------------
@@ -139,12 +135,15 @@ def case_two_year_cascade_tiny_feeder(ctx: CliRun) -> None:
     # Installed capacity is a state across the two phases: never decreases.
     caps: dict[str, list[float]] = {}
     for phase in (1, 2):
-        rows = _read_long_csv(out / "Line" / f"capainst_sol_s0_p{phase}.csv")
-        assert rows, f"no Line capainst output for phase {phase}"
-        for row in rows:
-            for key, val in row.items():
-                if key.startswith("uid:"):
-                    caps.setdefault(key, []).append(float(val))
+        # Either output_partition (per-phase shards or one per-scene file).
+        df = output_reader.read_stream_pandas(out, "Line/capainst_sol", phase=phase)
+        assert df is not None and len(df), f"no Line capainst output for phase {phase}"
+        if "uid" in df.columns:  # long layout
+            for uid, val in zip(df["uid"], df["value"], strict=True):
+                caps.setdefault(f"uid:{uid}", []).append(float(val))
+        else:  # legacy wide layout
+            for key in (c for c in df.columns if str(c).startswith("uid:")):
+                caps.setdefault(key, []).extend(float(v) for v in df[key])
     for key, vals in caps.items():
         assert all(b >= a - 1e-6 for a, b in zip(vals, vals[1:])), (key, vals)
 
@@ -395,12 +394,20 @@ def _atd_data(ctx: CliRun) -> Path:
     return paths["inventory"].parent
 
 
-@e2e("opendss2gtopt-atd")
+@e2e("opendss2gtopt-atd", needs_gtopt=True)
 def case_atd_params_and_build(ctx: CliRun) -> None:
     """CNE / SEC files -> ATD parameters -> one synthetic feeder case."""
     data = _atd_data(ctx)
     work = ctx.tmp_path / "w"
-    common = ["--data-dir", data, "--work-dir", work, "--atd", "1", "12"]
+    common: list[str | Path] = [
+        "--data-dir",
+        data,
+        "--work-dir",
+        work,
+        "--atd",
+        "1",
+        "12",
+    ]
     res = ctx.run(["params", *common])
     assert "| 12 |" in res.stdout and "| 1 |" in res.stdout
     params = json.loads((work / "params.json").read_text(encoding="utf-8"))

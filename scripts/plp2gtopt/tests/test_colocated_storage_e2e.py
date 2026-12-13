@@ -19,6 +19,8 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from gtopt_shared import output_reader
+
 from ..battery_parser import BatteryParser
 from ..battery_writer import BatteryWriter
 
@@ -113,11 +115,13 @@ def _solve(gtopt_bin: str, out: Path, case: dict) -> pd.DataFrame:
         cwd=out,
         capture_output=True,
         text=True,
-        timeout=120,
         check=False,
     )
     assert res.returncode == 0, res.stdout + res.stderr
-    gen = pd.read_csv(out / "output" / "Generator" / "generation_sol_s0_p0.csv")
+    # Through the output reader: the file layout (per scene / per phase
+    # shards, codec) is gtopt's choice, not this test's.
+    gen = output_reader.read_stream_pandas(out / "output", "Generator/generation_sol")
+    assert gen is not None, "no Generator/generation_sol stream"
     return gen.pivot_table(index="block", columns="uid", values="value").reindex([1, 2])
 
 

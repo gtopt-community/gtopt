@@ -12,15 +12,22 @@
 
 #pragma once
 
+#include <charconv>
 #include <cstddef>
+#include <format>
+#include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include <gtopt/cycle_close.hpp>
+#include <gtopt/enum_option.hpp>
 #include <gtopt/field_sched.hpp>
 #include <gtopt/json/json_basic_types.hpp>
 
@@ -46,10 +53,105 @@ using jvtl_IntFieldSched =
 
 using gtopt::IntBoolFieldSched;
 using gtopt::OptIntBoolFieldSched;
-using jvtl_IntBoolFieldSched =
-    json_variant_type_list<IntBool,
-                           json_link_no_name<std::vector<IntBool>>,
-                           FileSched>;
+
+/// `true` / `false` → `1` / `0` for an `IntBool` value given as a JSON
+/// boolean (the scalar alternative of `jvtl_IntBoolFieldSched`).
+struct IntBoolFromBool
+{
+  [[nodiscard]] static constexpr auto operator()(bool value) noexcept -> IntBool
+  {
+    return value ? IntBool {1} : IntBool {0};
+  }
+};
+
+/// An `IntBool` array element written as a JSON integer or boolean
+/// (`[1, 0, true, false]`).  A literal parser (strings are refused by
+/// daw's literal skipper); anything that is not `true`, `false` or a
+/// plain 32-bit integer (`1.5`, `null`, `1e3`, `2147483648`) is a parse
+/// error.  Serialized back as an integer.
+///
+/// Any 32-bit integer is accepted, not only 0 / 1, on purpose: the scalar
+/// alternative (a plain `IntBool` number) and the Parquet / CSV file
+/// schedules take any integer too, and consumers test `!= 0`.  Refusing
+/// `[7]` here alone would make the array form stricter than the other
+/// two.
+struct IntBoolLiteralConverter
+{
+  [[nodiscard]] static auto operator()(std::string_view text) -> IntBool
+  {
+    if (text == "true") {
+      return IntBool {1};
+    }
+    if (text == "false") {
+      return IntBool {0};
+    }
+    IntBool value {};
+    const auto* const last = std::to_address(text.end());
+    const auto [ptr, ec] = std::from_chars(text.data(), last, value);
+    if (ec != std::errc {} || ptr != last) {
+      throw json_exception {ErrorReason::InvalidLiteral};
+    }
+    return value;
+  }
+
+  [[nodiscard]] static auto operator()(IntBool value) -> std::string
+  {
+    return std::to_string(value);
+  }
+};
+
+using json_IntBoolLiteral = json_custom_lit_no_name<IntBool,
+                                                    IntBoolLiteralConverter,
+                                                    IntBoolLiteralConverter>;
+
+/// The file-schedule alternative of an `IntBool` schedule: a file name,
+/// except a boolean word.  `"active": "yes"` (or `"true"`, `"off"`, ...)
+/// would otherwise be read as the name of a schedule file and fail later
+/// with a confusing missing-file error; refuse it at parse time instead.
+struct IntBoolSchedFileName
+{
+  [[nodiscard]] static auto operator()() -> std::string { return {}; }
+
+  [[nodiscard]] static auto operator()(const char* first, const char* last)
+      -> std::string
+  {
+    return operator()(std::string(first, last));
+  }
+
+  [[nodiscard]] static auto operator()(const char* first, std::size_t size)
+      -> std::string
+  {
+    return operator()(std::string(first, size));
+  }
+
+  [[nodiscard]] static auto operator()(std::string name) -> std::string
+  {
+    for (const std::string_view word :
+         {"yes", "no", "y", "n", "true", "false", "on", "off"})
+    {
+      if (gtopt::detail::ascii_iequals(name, word)) {
+        throw std::invalid_argument(std::format(
+            "\"{}\" is not a valid integer/boolean schedule value (e.g. "
+            "`active`): write true / false or 1 / 0 (a string names a "
+            "schedule file)",
+            name));
+      }
+    }
+    return name;
+  }
+};
+
+/// Scalar, array or file schedule of an `IntBool` (`active`).  The
+/// scalar and the array elements take a JSON integer or a boolean
+/// (`true` = 1, `false` = 0).  The boolean alternative is LAST: daw maps
+/// a variant alternative to the type-list element of the same index
+/// when serializing, so the three `IntBoolFieldSched` alternatives keep
+/// indices 0..2 and a parsed `true` is written back as `1`.
+using jvtl_IntBoolFieldSched = json_variant_type_list<
+    IntBool,
+    json_array_no_name<json_IntBoolLiteral, std::vector<IntBool>>,
+    json_string_no_name<FileSched, string_opts_def, IntBoolSchedFileName>,
+    json_bool_no_name<bool, bool_opts_def, IntBoolFromBool>>;
 
 using gtopt::Active;
 using gtopt::OptActive;

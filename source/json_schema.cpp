@@ -40,6 +40,7 @@
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include <daw/json/daw_json_link.h>
@@ -197,6 +198,19 @@ private:
     return std::format(R"({{"oneOf": [{}]}})", alts);
   }
 
+  /// A literal `json_custom` of an integral type (`IntBool` elements of
+  /// `active`): an unquoted integer or boolean.
+  template<typename M>
+  static constexpr bool is_int_literal_custom()
+  {
+    if constexpr (M::expected_type == JsonParseTypes::Custom) {
+      return M::custom_json_type == daw::json::options::JsonCustomTypes::Literal
+          && std::is_integral_v<daw::json::json_details::json_base_type_t<M>>;
+    } else {
+      return false;
+    }
+  }
+
   template<typename M>
   std::string member_schema()
   {
@@ -211,6 +225,9 @@ private:
       return R"({"type": "integer"})";
     } else if constexpr (kind == JsonParseTypes::Bool) {
       return R"({"type": "boolean"})";
+    } else if constexpr (is_int_literal_custom<M>()) {
+      // Integer-or-boolean literal (`IntBool` elements of `active`).
+      return R"({"type": ["integer", "boolean"]})";
     } else if constexpr (kind == JsonParseTypes::StringRaw
                          || kind == JsonParseTypes::StringEscaped
                          // Custom members are string-converted enums

@@ -41,10 +41,12 @@
 #  include <cuopt/linear_programming/constants.h>
 #  include <cuopt/linear_programming/cuopt_c.h>
 #endif
+#include <gtopt/cuda_gpu_probe.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/log_and_throw.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/solver_cfg.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/solver_unavailable_error.hpp>
 
 namespace gtopt
 {
@@ -104,6 +106,7 @@ void check(cuopt_int_t status, const char* what)
 /// plus a two-tier lock — a process-global lock only around the logger/settings
 /// init and a per-device lock around the solve — which is deferred to the
 /// GPU-aware work-pool work (see the resource-manager proposal, phase P1).
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 std::mutex g_cuopt_global_mutex;
 
 /// Host-side CSR lowering of a `CuOptModel`, ready for
@@ -245,9 +248,60 @@ inline constexpr auto cuopt_cfg_enum_keys = std::to_array<SolverCfgEnumKey>({
   return problem;
 }
 
+/// Text of a cuOpt C-API return status (`cuopt/status_codes.h`), e.g.
+/// " (CUOPT_VALIDATION_ERROR)"; empty for a code the header does not name.
+[[nodiscard]] std::string_view cuopt_status_text(cuopt_int_t status) noexcept
+{
+  switch (status) {
+#ifdef CUOPT_INVALID_ARGUMENT
+    case CUOPT_INVALID_ARGUMENT:
+      return " (CUOPT_INVALID_ARGUMENT)";
+#endif
+#ifdef CUOPT_MPS_FILE_ERROR
+    case CUOPT_MPS_FILE_ERROR:
+      return " (CUOPT_MPS_FILE_ERROR)";
+#endif
+#ifdef CUOPT_MPS_PARSE_ERROR
+    case CUOPT_MPS_PARSE_ERROR:
+      return " (CUOPT_MPS_PARSE_ERROR)";
+#endif
+#ifdef CUOPT_VALIDATION_ERROR
+    case CUOPT_VALIDATION_ERROR:
+      return " (CUOPT_VALIDATION_ERROR)";
+#endif
+#ifdef CUOPT_OUT_OF_MEMORY
+    case CUOPT_OUT_OF_MEMORY:
+      return " (CUOPT_OUT_OF_MEMORY: GPU out of memory)";
+#endif
+#ifdef CUOPT_RUNTIME_ERROR
+    case CUOPT_RUNTIME_ERROR:
+      return " (CUOPT_RUNTIME_ERROR)";
+#endif
+    default:
+      return "";
+  }
+}
+
+/// Throw `SolverUnavailableError` ("cuOpt: no NVIDIA GPU available on this
+/// host (...)") unless the CUDA driver sees a GPU.  Probed once per process
+/// and cached: the answer cannot change while the process runs.
+void require_cuda_gpu()
+{
+  static const std::optional<std::string> no_gpu_reason = probe_cuda_gpu();
+  if (no_gpu_reason.has_value()) {
+    log_and_throw_unavailable(no_gpu_message(*no_gpu_reason));
+  }
+}
+
 }  // namespace
 
-CuOptSolverBackend::CuOptSolverBackend() = default;
+// A host without a usable NVIDIA GPU fails here, at construction, with a
+// clear message — never later with an opaque cuOptSolve status.  With a GPU
+// present the check is a cached no-op and the backend is unchanged.
+CuOptSolverBackend::CuOptSolverBackend()
+{
+  require_cuda_gpu();
+}
 CuOptSolverBackend::~CuOptSolverBackend() = default;
 
 // ---- identity -------------------------------------------------------------
@@ -470,8 +524,9 @@ void CuOptSolverBackend::delete_rows(int num, const int* indices)
   // erase does not shift not-yet-erased indices), then erase from the
   // parallel row vectors.  Matches OSI/HiGHS delete_rows semantics.
   std::vector<int> drop(indices, indices + num);
-  std::sort(drop.begin(), drop.end(), std::greater<>());
-  drop.erase(std::unique(drop.begin(), drop.end()), drop.end());
+  std::ranges::sort(drop, std::greater<>());
+  const auto dups = std::ranges::unique(drop);
+  drop.erase(dups.begin(), dups.end());
   for (const int r : drop) {
     const auto ur = static_cast<size_t>(r);
     m_model_.row_entries.erase(m_model_.row_entries.begin()
@@ -690,7 +745,7 @@ void CuOptSolverBackend::solve_()
         }
         if (name == CUOPT_PRESOLVE && value != "0") {
           if (has_mip_start) {
-            spdlog::warn(
+            SPDLOG_WARN(
                 "cuOpt: cuopt.prm 'presolve {}' ignored — a MIP start is "
                 "set and cuOptAddMIPStart is unsupported with presolve on",
                 value);
@@ -744,8 +799,7 @@ void CuOptSolverBackend::solve_()
       // sparse_cholesky_cudss_t::solve -> cuStreamSynchronize, unrecoverable).
       // CONCURRENT keeps a simplex leg that terminates.  Force true lone
       // barrier via GTOPT_CUOPT_METHOD=barrier below.
-      cuopt_method = CUOPT_METHOD_CONCURRENT;
-      break;
+      [[fallthrough]];
     case LPAlgo::default_algo:
     case LPAlgo::last_algo:
       cuopt_method = CUOPT_METHOD_CONCURRENT;
@@ -794,7 +848,7 @@ void CuOptSolverBackend::solve_()
   // cuOptAddMIPStart is "unsupported with presolve on", so force presolve OFF
   // whenever a MIP start is buffered (and warn if the user had asked for it).
   if (has_mip_start && m_options_.presolve) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "cuOpt: forcing presolve OFF because a MIP start is set "
         "(cuOptAddMIPStart is unsupported with presolve on)");
   }
@@ -834,7 +888,7 @@ void CuOptSolverBackend::solve_()
   }
   bool warm_enabled = prm_warmstart.value_or(true);
   if (warm_enabled && prm_presolve_on) {
-    spdlog::debug(
+    SPDLOG_DEBUG(
         "cuOpt: auto warm start disabled — cuopt.prm requests presolve");
     warm_enabled = false;
   }
@@ -890,12 +944,16 @@ void CuOptSolverBackend::solve_()
             settings, dual_src->data(), static_cast<cuopt_int_t>(um));
       }
       if (warm_seeded) {
-        spdlog::debug(
+        std::string_view dual_kind = "padded";
+        if (dual_src == nullptr) {
+          dual_kind = "none";
+        } else if (padded_dual.empty()) {
+          dual_kind = "full";
+        }
+        SPDLOG_DEBUG(
             "cuOpt: warm start seeded ({} cols, dual {}) — presolve OFF",
             un,
-            (dual_src == nullptr)     ? "none"
-                : padded_dual.empty() ? "full"
-                                      : "padded");
+            dual_kind);
       }
     }
   }
@@ -921,9 +979,9 @@ void CuOptSolverBackend::solve_()
                            m_mip_start_.data(),
                            static_cast<cuopt_int_t>(m_mip_start_.size())),
           "cuOptAddMIPStart");
-    spdlog::debug("cuOpt: applied MIP start ({} vars, effort={})",
-                  m_mip_start_.size(),
-                  static_cast<int>(m_mip_start_effort_));
+    SPDLOG_DEBUG("cuOpt: applied MIP start ({} vars, effort={})",
+                 m_mip_start_.size(),
+                 static_cast<int>(m_mip_start_effort_));
     // No per-effort parameter: CUOPT_FIRST_PRIMAL_FEASIBLE binds ONLY to
     // pdlp_settings (an LP stop-early knob; the MIP path ignores it), and
     // setting it here would truncate every MIP solve at the first incumbent
@@ -959,7 +1017,7 @@ void CuOptSolverBackend::solve_()
     if (cuOptSetParameter(settings, name.c_str(), value.c_str())
         != CUOPT_SUCCESS)
     {
-      spdlog::warn(
+      SPDLOG_WARN(
           "cuOpt: cuopt.prm parameter '{}' = '{}' was rejected "
           "(unknown key or bad value)",
           name,
@@ -1011,10 +1069,11 @@ void CuOptSolverBackend::solve_()
     // as is_abandoned() so gtopt's algorithm/solver fallback chain engages
     // (retry with another method, or fail over to a CPU backend) instead of
     // an opaque "non-optimal" that would retry-storm the GPU.
-    spdlog::warn(
-        "cuopt: cuOptSolve failed with status {}{}",
-        solve_status,
-        solve_status == CUOPT_OUT_OF_MEMORY ? " (GPU out of memory)" : "");
+    // `m_sol_` was reset above: no primal / dual / reduced-cost values
+    // survive a failed solve (the getters return nullptr, obj 0).
+    SPDLOG_WARN("cuopt: cuOptSolve failed with status {}{}",
+                solve_status,
+                cuopt_status_text(solve_status));
     m_sol_.solved = true;
     m_sol_.termination = CUOPT_TERMINATION_STATUS_NUMERICAL_ERROR;
   }
@@ -1035,7 +1094,7 @@ void CuOptSolverBackend::engage_robust_solve()
     m_saved_robust_options_ = m_options_;
   }
   // Loosen tolerances 10x and force a numerically-conservative method.
-  auto loosen = [](std::optional<double>& eps, double factor)
+  const auto loosen = [](std::optional<double>& eps, double factor)
   {
     if (eps && *eps > 0.0) {
       *eps *= factor;
@@ -1108,6 +1167,7 @@ bool CuOptSolverBackend::is_proven_dual_infeasible() const
 
 void CuOptSolverBackend::apply_options(const SolverOptions& opts)
 {
+  warn_dual_pricing_ignored_once("cuopt", opts.dual_pricing);
   m_options_ = opts;
 }
 
@@ -1277,7 +1337,7 @@ bool CuOptSolverBackend::write_mps_file_(const char* filename)
   }
   // Formatted straight into the file buffer: no in-memory copy of the
   // whole model.
-  auto out = std::ostreambuf_iterator<char> {stream};
+  const auto out = std::ostreambuf_iterator<char> {stream};
 
   std::format_to(out, "NAME {}\nROWS\n N  {}\n", m_prob_name_, obj_name);
   for (const auto i : std::views::iota(size_t {0}, nrows)) {

@@ -526,3 +526,93 @@ def test_demand_fail_cost_coefs_segments_not_a_list() -> None:
     )
     assert not single
     assert segs == [{2: 100.0}, {2: 500.0}]
+
+
+def test_load_shedding_absent_stream_is_no_shedding(tmp_path: Path) -> None:
+    """gtopt writes no file for a stream without rows: a missing
+    Demand/fail_sol means no unserved load, and is not a missing file."""
+    findings = ck.check_load_shedding(tmp_path, _PLANNING)
+    assert [f.message for f in findings] == [
+        "no load shedding (no Demand/fail_sol rows written)"
+    ]
+    (tmp_path / "solution.csv").write_text("a\n1\n")
+    for stem in ("Generator/generation_sol", "Bus/balance_dual", "Demand/load_sol"):
+        (tmp_path / stem).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f"{stem}_s0_p0.csv.gz").write_bytes(b"")
+    (tmp_path / "Line").mkdir()
+    (tmp_path / "Line" / "flow_sol.csv.zst").write_bytes(b"")
+    assert [f.message for f in ck.check_expected_files(tmp_path)] == [
+        "all expected output files present"
+    ]
+
+
+# ---------------------------------------------------------------------------
+# capacity (expansion) cost: <Class>/capacost_sol x stage duration
+# ---------------------------------------------------------------------------
+
+
+def _capacost_long(results: Path, cls: str, rows: list[tuple[int, int, float]]) -> None:
+    """``<cls>/capacost_sol`` as gtopt writes it: long form, one row per
+    (stage, uid) with block 0 and the hourly cost rate as value."""
+    path = results / f"{cls}/capacost_sol.parquet" / "scene=0/phase=0/part.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stages, uids, values = (list(c) for c in zip(*rows))
+    pq.write_table(
+        pa.table(
+            {
+                "scenario": pa.array([0] * len(rows), pa.int32()),
+                "stage": pa.array(stages, pa.int32()),
+                "block": pa.array([0] * len(rows), pa.int32()),
+                "uid": pa.array(uids, pa.int32()),
+                "value": pa.array(values, pa.float64()),
+            }
+        ),
+        path,
+    )
+
+
+_CAP_PLANNING: dict = {
+    "simulation": {
+        "block_array": [{"uid": b, "duration": 10.0} for b in (1, 2, 3)],
+        "stage_array": [
+            {"uid": 1, "first_block": 0, "count_block": 2},
+            {"uid": 2, "first_block": 2, "count_block": 1},
+        ],
+    },
+}
+
+
+def test_cost_breakdown_includes_capacity_cost(tmp_path: Path) -> None:
+    """Regression: the breakdown reported 100 % generation and left out
+    the expansion annuities (CEN PO2026 slice: ~65 of 343 M USD)."""
+    _long(tmp_path, "Generator/srmc_sol", [(1, 1, 10.0)])
+    _long(tmp_path, "Generator/generation_sol", [(1, 1, 5.0)])  # 500
+    # Generator: rate 2 $/h on stage 1 (20 h) and stage 2 (10 h) = 60
+    _capacost_long(tmp_path, "Generator", [(1, 7, 2.0), (2, 7, 2.0)])
+    # Converter (battery power): 1 $/h on stage 2 = 10; Line: 0 -> omitted
+    _capacost_long(tmp_path, "Converter", [(2, 3, 1.0)])
+    _capacost_long(tmp_path, "Line", [(1, 1, 0.0)])
+    text = _messages(ck.compute_cost_breakdown(tmp_path, _CAP_PLANNING))
+    assert "total system cost: 570.00" in text
+    assert "capacity (Generator)" in text and "60.00" in text
+    assert "capacity (Converter)" in text and "10.00" in text
+    assert "capacity (Line)" not in text
+
+
+def test_cost_breakdown_capacity_only_and_wide(tmp_path: Path) -> None:
+    """Capacity alone still gives a breakdown; a wide stream (uid:N
+    columns + stage) and a stage with its own ``duration`` work; a stage
+    unknown to the planning weighs 0."""
+    planning = {
+        "simulation": {"stage_array": [{"uid": 1, "duration": 4.0}, {"uid": 2}]}
+    }
+    assert not ck.compute_cost_breakdown(tmp_path / "missing", planning)
+    _wide(
+        tmp_path,
+        "Battery/capacost_sol",
+        {"block": [0, 0], "stage": [1.0, 9.0], "uid:1": [3.0, 100.0]},
+    )
+    (tmp_path / "Bus").mkdir()  # a class dir without capacost
+    text = _messages(ck.compute_cost_breakdown(tmp_path, planning))
+    assert "total system cost: 12.00" in text
+    assert "capacity (Battery)" in text

@@ -186,3 +186,31 @@ def test_json_outside_output_dir(tmp_path: Path) -> None:
     convert_plp_case(opts)
     text = target.read_text(encoding="utf-8")
     assert ".out.tmp." not in text and not (out / "stale.txt").exists()
+
+
+def test_filemb_orphan_target_drains(tmp_path: Path) -> None:
+    """Seepage to a central without a junction (a termica) leaves the system.
+
+    A pasada target is no orphan: it gets its own junction (see
+    ``test_pasada_receiving_water.py``).
+    """
+    files = {"plpfilemb.dat": _filemb([("LakeA", _TWO, "Thermal1")])}
+    system = _convert(tmp_path, files)
+    filt = [w for w in system["waterway_array"] if w["name"].startswith("filt_")]
+    assert len(filt) == 1
+    assert filt[0]["junction_a"] == "LakeA"
+    juncs = {j["name"] for j in system["junction_array"]}
+    jb = filt[0].get("junction_b")
+    assert jb is None or jb in juncs
+    seeps = system.get("reservoir_seepage_array", [])
+    assert any(s.get("waterway") in (filt[0]["name"], filt[0]["uid"]) for s in seeps)
+
+
+def test_filemb_orphan_target_error_mode(tmp_path: Path) -> None:
+    """--seepage-orphan-target error keeps the dangling waterway."""
+    files = {"plpfilemb.dat": _filemb([("LakeA", _TWO, "Thermal1")])}
+    system = _convert(tmp_path, files, seepage_orphan_target="error")
+    filt = [w for w in system["waterway_array"] if w["name"].startswith("filt_")]
+    juncs = {j["name"] for j in system["junction_array"]}
+    assert len(filt) == 1
+    assert filt[0]["junction_b"] not in juncs

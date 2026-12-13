@@ -65,6 +65,64 @@ inline constexpr auto pricing_mode_entries =
   return std::span {pricing_mode_entries};
 }
 
+/// Market price convention: a named preset of the pricing settings, so a
+/// case can say "price like market X" (`model_options.price_convention`,
+/// CLI `--price-convention`).  Only conventions gtopt implements are
+/// listed; each preset maps to existing settings and an explicit
+/// `model_options.pricing_mode` always wins over the preset.  Sources
+/// and the dimensions gtopt does not reproduce (LMP decomposition,
+/// regional / zonal prices, price caps / floors, scarcity adders) are in
+/// docs/market-price-conventions.md.
+enum class PriceConvention : std::uint8_t
+{
+  standard = 0,  ///< gtopt defaults (no preset)
+  cl = 1,  ///< Chile, CEN: restricted pricing, marginal unit reported
+  pe = 2,  ///< Peru, COES PR-07: OPF of the real dispatch (restricted)
+  bo = 3,  ///< Bolivia, CNDC: restricted short-run marginal cost
+  pjm = 4,  ///< PJM: fast-start pricing (Sept 2021)
+  nyiso = 5,  ///< NYISO: fast-start pricing (Dec 2020)
+  ercot = 6,  ///< ERCOT: SCED LP on the committed units (restricted)
+};
+
+inline constexpr auto price_convention_entries =
+    std::to_array<EnumEntry<PriceConvention>>({
+        {.name = "default", .value = PriceConvention::standard},
+        {.name = "cl", .value = PriceConvention::cl},
+        {.name = "pe", .value = PriceConvention::pe},
+        {.name = "bo", .value = PriceConvention::bo},
+        {.name = "pjm", .value = PriceConvention::pjm},
+        {.name = "nyiso", .value = PriceConvention::nyiso},
+        {.name = "ercot", .value = PriceConvention::ercot},
+        {.name = "chile", .value = PriceConvention::cl, .is_alias = true},
+        {.name = "peru", .value = PriceConvention::pe, .is_alias = true},
+        {.name = "bolivia", .value = PriceConvention::bo, .is_alias = true},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(PriceConvention /*tag*/) noexcept
+{
+  return std::span {price_convention_entries};
+}
+
+/// Post-MIP pricing method of a market convention; `standard` returns
+/// @p fallback (the configured default).
+[[nodiscard]] constexpr PricingMode convention_pricing_mode(
+    PriceConvention convention, PricingMode fallback) noexcept
+{
+  switch (convention) {
+    case PriceConvention::pjm:
+    case PriceConvention::nyiso:
+      return PricingMode::fast_start;
+    case PriceConvention::cl:
+    case PriceConvention::pe:
+    case PriceConvention::bo:
+    case PriceConvention::ercot:
+      return PricingMode::fixed;
+    case PriceConvention::standard:
+      break;
+  }
+  return fallback;
+}
+
 // The default auto-rule threshold [h] for fast-start classification
 // (`ModelOptions::fast_start_max_hours`) is `[model] fast-start-max-hours`
 // of share/gtopt/gtopt-defaults.conf (handle

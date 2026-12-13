@@ -30,8 +30,14 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstddef>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <gtopt/constraint_expr.hpp>
@@ -39,6 +45,7 @@
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/object_lp.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/pampl_limits.hpp>
 #include <gtopt/schedule.hpp>
 #include <gtopt/user_constraint.hpp>
 
@@ -48,6 +55,49 @@ namespace gtopt
 class SceneLP;
 class PhaseLP;
 class BlockLP;
+
+/// Parsed user-constraint expressions shared across the (scene, phase)
+/// cells of one `SimulationLP` (see `SimulationLP::uc_expression_cache`).
+/// Keyed by (constraint name, expression text).  Thread-safe: the map is
+/// guarded by a mutex and the parse runs outside it, so concurrent cell
+/// builds never serialise on a parse; when two threads parse the same key
+/// at once the first insert wins and both get that AST.  Entries are
+/// immutable (`shared_ptr<const ConstraintExpr>`) and live as long as the
+/// cache or any `UserConstraintLP` holding them.
+struct UcExpressionCache
+{
+  /// The cached AST for (@p name, @p expression), parsing it on a miss.
+  /// A parse error propagates (nothing is cached for that key).
+  [[nodiscard]] std::shared_ptr<const ConstraintExpr> get_or_parse(
+      std::string_view name,
+      std::string_view expression,
+      const PamplLimits& limits);
+
+  /// Number of cached expressions.
+  [[nodiscard]] std::size_t size() const;
+
+  /// Number of successful parses run by `get_or_parse` (a racing duplicate
+  /// parse counts; a cache hit does not).  For tests and diagnostics.
+  [[nodiscard]] std::size_t parse_count() const noexcept
+  {
+    return m_parses_.load(std::memory_order_relaxed);
+  }
+
+private:
+  mutable std::mutex m_mutex_;
+  std::unordered_map<std::string, std::shared_ptr<const ConstraintExpr>> m_map_;
+  std::atomic<std::size_t> m_parses_ {0};
+};
+
+/// `cache->get_or_parse(name, expression, limits)`; the free-function form
+/// used by `UserConstraintLP`'s constructor.  A null @p cache
+/// (`input_options.uc_expression_cache = false`) parses a private AST for
+/// the calling cell, the legacy per-cell parse.
+[[nodiscard]] std::shared_ptr<const ConstraintExpr> parse_shared_uc_expression(
+    UcExpressionCache* cache,
+    std::string_view name,
+    std::string_view expression,
+    const PamplLimits& limits);
 
 /**
  * @brief LP element wrapping a single user-defined constraint.
@@ -200,8 +250,10 @@ private:
                                           const PhaseLP& phase,
                                           LinearProblem& lp);
 
-  /// Cached parsed expression (nullopt if expression was empty or invalid)
-  std::optional<ConstraintExpr> m_expr_ {};
+  /// Parsed expression (null if the expression was empty), shared with the
+  /// `UserConstraintLP`s of the other (scene, phase) cells through
+  /// `SimulationLP::uc_expression_cache()`.  Immutable after parsing.
+  std::shared_ptr<const ConstraintExpr> m_expr_ {};
   /// How the LP dual should be scaled for output
   ConstraintScaleType m_scale_type_ {ConstraintScaleType::Power};
   /// How the `penalty` scalar is converted to the slack-column cost.

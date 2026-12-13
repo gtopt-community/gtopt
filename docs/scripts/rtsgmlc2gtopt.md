@@ -1,5 +1,9 @@
 # rtsgmlc2gtopt — RTS-GMLC test system → GTOpt single-day dispatch
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 Converts the **RTS-GMLC** benchmark (Reliability Test System — Grid
 Modernization Lab Consortium, the 2019 update of the IEEE RTS-96;
 [GridMod/RTS-GMLC](https://github.com/GridMod/RTS-GMLC)) into a

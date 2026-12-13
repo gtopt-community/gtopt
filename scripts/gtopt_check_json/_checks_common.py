@@ -7,34 +7,13 @@ modules.
 """
 
 from collections import defaultdict
-from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
+# The Finding / Severity data model is shared by every check tool.
+from gtopt_shared.checks import Finding, Severity
 from gtopt_shared.json_contracts import array_types
 
-
-# ---------------------------------------------------------------------------
-# Finding data model
-# ---------------------------------------------------------------------------
-
-
-class Severity(Enum):
-    """Severity levels for check findings."""
-
-    CRITICAL = "CRITICAL"
-    WARNING = "WARNING"
-    NOTE = "NOTE"
-
-
-@dataclass
-class Finding:
-    """A single check finding."""
-
-    check_id: str
-    severity: Severity
-    message: str
-    action: str = ""
+__all__ = ["Finding", "Severity"]
 
 
 # ---------------------------------------------------------------------------

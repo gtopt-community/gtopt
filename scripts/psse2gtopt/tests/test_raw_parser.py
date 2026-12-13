@@ -141,7 +141,8 @@ def test_floor_reactance() -> None:
 
 def test_rating_to_tmax() -> None:
     assert rating_to_tmax(438.21) == pytest.approx(438.21)
-    assert rating_to_tmax(0.0) == pytest.approx(99999.0)
+    # 0 = unrated: no tmax at all, never a placeholder 
+    assert rating_to_tmax(0.0) is None
 
 
 def test_parse_raw_xz(synthetic_raw: Path, tmp_path: Path) -> None:
@@ -169,30 +170,69 @@ def test_too_short_raises(tmp_path: Path) -> None:
         parse_raw(bad)
 
 
-def test_rejects_v35_rawx_header(tmp_path: Path) -> None:
-    """A leading ``@!`` column-header comment marks the unsupported v35 layout."""
-    v35 = tmp_path / "v35.raw"
-    v35.write_text(
-        "@!IC,SBASE,REV,XFRRAT,NXFRAT,BASFRQ\n"
-        "0,  100.00, 35,     0,     1, 60.00     / PSS(R)E-35.6\n"
-        "TITLE LINE 1\n"
-        "TITLE LINE 2\n",
-        encoding="latin-1",
-    )
-    with pytest.raises(ValueError, match="v34\\+/RAWX"):
-        parse_raw(v35)
-
-
-def test_rejects_rev34_plus(tmp_path: Path) -> None:
-    """Even without the ``@!`` header, REV >= 34 is rejected."""
-    raw = tmp_path / "rev34.raw"
+def test_rejects_rev37_plus(tmp_path: Path) -> None:
+    """A revision newer than 36 is rejected (unknown record layouts)."""
+    raw = tmp_path / "rev37.raw"
     raw.write_text(
-        "0,  100.00, 34,     0,     1, 60.00     / PSS(R)E-34\n"
-        "TITLE 1\nTITLE 2\n 0 /End of Bus data\n",
+        "@!IC,SBASE,REV,XFRRAT,NXFRAT,BASFRQ\n"
+        "0,  100.00, 37,     0,     1, 60.00     / PSS(R)E-37\n"
+        "TITLE 1\nTITLE 2\n0 / END OF SYSTEM-WIDE DATA, BEGIN BUS DATA\n",
         encoding="latin-1",
     )
-    with pytest.raises(ValueError, match="not\\s+supported|v34"):
+    with pytest.raises(ValueError, match="newer than the supported range"):
         parse_raw(raw)
+
+
+def test_rev36_matches_rev33(synthetic_raw: Path, data_dir: Path) -> None:
+    """: the rev-36 layout of the synthetic case parses to the
+    same network as its rev-33 original, plus the closed breaker of the
+    SYSTEM SWITCHING DEVICE section (rating from the rating table)."""
+    v33 = parse_raw(synthetic_raw)
+    v36 = parse_raw(data_dir / "rev36_case.raw")
+    assert v36.case.rev == 36
+    assert v36.case.title1 == v33.case.title1
+    assert v36.buses == v33.buses
+    assert v36.loads == v33.loads
+    assert v36.gens == v33.gens
+    assert v36.transformers == v33.transformers
+    assert v36.branches[:-1] == v33.branches
+    brk = v36.branches[-1]
+    assert (brk.from_bus, brk.to_bus, brk.ckt, brk.status) == (3, 6, "B1", 1)
+    assert brk.x == pytest.approx(1.0e-4)
+    assert (brk.rate_a, brk.rate_b, brk.rate_c) == pytest.approx((500.0, 550.0, 600.0))
+
+
+def test_rev35_switching_device_and_unnamed_sections(tmp_path: Path) -> None:
+    """Rev 34/35: inline switching-device ratings; terminators without a
+    ``BEGIN`` text fall back to the revision's section order."""
+    raw = tmp_path / "rev35.raw"
+    raw.write_text(
+        "@!IC,SBASE,REV,XFRRAT,NXFRAT,BASFRQ\n"
+        "0,  100.00, 35,     0,     1, 60.00\n"
+        "T1\nT2\n"
+        "GENERAL, THRSHZ=0.0001\n"
+        "0 / END OF SYSTEM-WIDE DATA\n"
+        "1,'A', 230.0,3,1,1,1,1.0,0.0\n"
+        "2,'B', 230.0,1,1,1,1,1.0,0.0\n"
+        "0 /\n"  # bus
+        "0 /\n"  # load
+        "0 /\n"  # fixed shunt
+        "1,'1 ',10.0,0.0,10.0,-10.0,1.0,0,0,100.0,0.0,0.2,0.0,0.0,1.0,1,100.0,"
+        "50.0,5.0,1,1.0\n"
+        "0 /\n"  # generator
+        "0 /\n"  # branch
+        "1,2,'S1',2.0E-4,300.0,310.0,320.0,0,0,0,0,0,0,0,0,0,1,1,1,2,'BRK'\n"
+        "0 /\n"  # system switching device
+        "0 /\n",  # transformer
+        encoding="latin-1",
+    )
+    case = parse_raw(raw)
+    assert [b.number for b in case.buses] == [1, 2]
+    (gen,) = case.gens
+    assert (gen.pmax, gen.pmin, gen.mbase) == pytest.approx((50.0, 5.0, 100.0))
+    (brk,) = case.branches
+    assert brk.rate_a == pytest.approx(300.0) and brk.status == 1
+    assert not case.transformers
 
 
 def test_ieee14_rev32(ieee14_raw: Path) -> None:

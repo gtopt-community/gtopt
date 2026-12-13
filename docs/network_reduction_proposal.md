@@ -234,13 +234,27 @@ degenerates to plain HAC — still well-defined.
 For every pair of clusters (u, v):
 
 * enumerate all original lines between any bus in u and any bus in v;
-* equivalent capacity `F_uv = Σ F_ij` (sum, not max — see Shi/Oh; the slight
-  over-capacity is corrected by the equivalent reactance forcing
-  PTDF-correct sharing);
+* equivalent capacity (`--corridor-capacity`): `share` (default) treats
+  the clusters as copper plates, so the AC members carry the corridor flow
+  by susceptance share `s_ij = X_uv / X_ij` and the corridor is limited by
+  the first member to bind, `F_uv = min_ij F_ij · X_ij / X_uv` (exact for
+  true parallels, never above a member's own limit); `sum` gives
+  `F_uv = Σ F_ij` (Shi/Oh; optimistic: the equivalent reactance does not
+  restore the members' limits).  DC members always add their capacities;
+* under LinDistFlow, members of unequal r/x are kept as separate
+  equivalents (one per r/x class): P / Q split by r and x, so they have
+  no single equivalent;
 * equivalent reactance `X_uv` from parallel-series reduction *or*
   PTDF-fit (`min ‖PTDF_full − A · PTDF_reduced‖²`); one extra LSQ solve
-  per cluster pair, cheap with numpy;
+  per cluster pair, cheap with numpy (only the series-parallel rule is
+  implemented; how accurate it is, why it depends on the operating
+  point, and the proposed PTDF-fit + per-point loop-shift fix:
+  [network-reduction-equivalent-accuracy.md](network-reduction-equivalent-accuracy.md));
 * intra-cluster lines are dropped but recorded in the linemap;
+* an equivalent whose original lines include a transformer (tagged, or
+  joining bus voltages more than 5 % apart) is written with
+  `type: "transformer"`; equivalents carry per-unit impedances with
+  `voltage = 10` (√100 MVA), so `X/V²` and `R/V²` match the originals;
 * loads, generators, hydro inflows, batteries attached to cluster members
   move to the cluster representative — the **aggregator_table** records
   `(component_id, original_bus, cluster_bus, share)` so the inverse
@@ -325,6 +339,23 @@ original LP** being available:
 
 This is the same contract PyPSA-Eur exposes via `network.busmap` and
 `network.linemap` ([PyPSA clustering][pypsa-cluster]); we adopt it directly.
+
+### 5.4 Verified map 
+`gtopt-net reduce` verifies the artefacts before writing them
+(`--verify-map warn|strict|off`, default `warn`: log the findings;
+`strict` also exits 1 on an error; `_network_map.verify_network_map`):
+
+| Rule | Check | Tolerance |
+|------|-------|-----------|
+| M1 | every full bus maps to exactly one bus of the reduced case | exact |
+| M2 | every full line maps to exactly one reduced line (merge chains followed), or is dropped with a declared reason (`intra-cluster`); a line without a row only when kept with its uid | exact |
+| M3 | every bus-referencing element (generator, demand, battery, ...) is in the reduced case with its uid, at the reduced bus of its full bus; shares sum to 1 | 1e-12 |
+| A1 | per reduced bus, Σ generator `capacity` (else `pmax`) = the absorbed full units | 1e-6 MW |
+| A2 | per reduced bus, Σ demand `lmax` = the absorbed full demands | 1e-6 MW |
+| A3 | an inter-cluster equivalent of full lines: oriented `tmax_ab` / `tmax_ba` of its rule (AC under `share`: `min F_ij / s_ij` with `b = V²/(τX)`; DC or `sum`: Σ), and the parallel reactance 1 / Σ V²/(τX) in physical units (τX/V²) | 1e-6 MW, 1e-9 relative |
+
+Schedule-valued fields (parquet stems, arrays) are reported as warnings
+and not compared.
 
 ---
 
@@ -428,6 +459,9 @@ Benchmark cases to run validation on, in order:
 | `--aggregator-out` | `aggregator_table.csv` | per-component projection table |
 | `--reducer-config-out` | `reducer_config.json` | reproducibility manifest |
 | `--share-mode` (projector) | `proportional_to_existing` | investment disaggregation rule |
+| `--corridor-capacity sum` | `share` | corridor capacity: susceptance-share limit (`share`) or member sum (`sum`) |
+| `--reactance-rule ptdf-fit` | `series-parallel` | fit corridor reactances to the full case's flows ([PTDF fit and loop shifts](network-reduction-ptdf-fit.md)) |
+| `loop-shifts` / `cascade-run --loop-shift-iterations` | 0 | per-stage loop phase shifts recalibrated from the full network |
 
 ---
 

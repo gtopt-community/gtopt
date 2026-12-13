@@ -172,6 +172,18 @@ def test_waterways_vert_passthrough_and_drain_collapse(
     assert drains == {"B": {"drain_capacity": 30.0, "drain_cost": 2.0}}
 
 
+def test_waterways_traversal_time(tmp_path: Path) -> None:
+    """PLEXOS ``Traversal Time`` [h] reaches ``WaterwaySpec.travel_time``."""
+    kit, ids = _ww_db()
+    w1 = _ww(kit, "Post_A", ids["A"], ids["B"])
+    kit.sysprop("Waterway", w1, "Traversal Time", 3.0)
+    w2 = _ww(kit, "Post_B", ids["A"], ids["B"])
+    kit.sysprop("Waterway", w2, "Traversal Time", -1.0)
+    out = {w.name: w for w in P.extract_waterways(kit.db, bundle(tmp_path))}
+    assert out["Post_A"].travel_time == pytest.approx(3.0)
+    assert out["Post_B"].travel_time == 0.0
+
+
 def test_waterways_drain_cost_env_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

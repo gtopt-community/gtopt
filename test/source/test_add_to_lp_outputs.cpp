@@ -14,10 +14,8 @@
 #include <string_view>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/gas_supply_lp.hpp>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/planning_options_lp.hpp>
@@ -26,6 +24,8 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/volume_right_lp.hpp>
 #include <gtopt/waterway_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -72,7 +72,8 @@ struct B2Solved
       : simulation(b2_outputs_simulation())
       , options(make_options())
       , simulation_lp(simulation, options)
-      , system_lp(daw::json::from_json<System>(json), simulation_lp)
+      , system(gtopt::test_json::system_from_json(json))
+      , system_lp(system, simulation_lp)
   {
     auto&& li = system_lp.linear_interface();
     const auto result = li.resolve();
@@ -101,6 +102,7 @@ struct B2Solved
   Simulation simulation;
   PlanningOptionsLP options;
   SimulationLP simulation_lp;
+  System system;  ///< outlives `system_lp` (it keeps a reference)
   SystemLP system_lp;
 };
 

@@ -253,9 +253,10 @@ void check_native_log_accepted(const std::string& name, const NativeLog& log)
 
 }  // namespace
 
-TEST_CASE("mip_start roundtrip - fixture sanity per MIP plugin")  // NOLINT
+TEST_CASE("mip_start roundtrip - fixture sanity per MIP plugin"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
-  const auto solvers = gtopt::solver_test::exact_mip_solvers();
+  const auto solvers = gtopt::solver_test::sweep_mip_solvers();
   if (solvers.empty()) {
     MESSAGE("no MIP-capable solver plugin loaded — skipping");
     return;
@@ -292,9 +293,10 @@ TEST_CASE("mip_start roundtrip - fixture sanity per MIP plugin")  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "mip_start roundtrip - complete optimal start is accepted per MIP plugin")
+    "mip_start roundtrip - complete optimal start is accepted per MIP plugin"
+    * doctest::test_suite("solver_matrix"))
 {
-  const auto solvers = gtopt::solver_test::exact_mip_solvers();
+  const auto solvers = gtopt::solver_test::sweep_mip_solvers();
   if (solvers.empty()) {
     MESSAGE("no MIP-capable solver plugin loaded — skipping");
     return;
@@ -339,9 +341,10 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "mip_start roundtrip - perturbed complete start is repaired per MIP "
-    "plugin")
+    "plugin"
+    * doctest::test_suite("solver_matrix"))
 {
-  const auto solvers = gtopt::solver_test::exact_mip_solvers();
+  const auto solvers = gtopt::solver_test::sweep_mip_solvers();
   if (solvers.empty()) {
     MESSAGE("no MIP-capable solver plugin loaded — skipping");
     return;
@@ -374,9 +377,10 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "mip_start roundtrip - dump file replays through apply_mip_start per MIP "
-    "plugin")
+    "plugin"
+    * doctest::test_suite("solver_matrix"))
 {
-  const auto solvers = gtopt::solver_test::exact_mip_solvers();
+  const auto solvers = gtopt::solver_test::sweep_mip_solvers();
   if (solvers.empty()) {
     MESSAGE("no MIP-capable solver plugin loaded — skipping");
     return;

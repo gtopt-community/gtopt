@@ -117,6 +117,37 @@ def test_analyze_lp_files_gz(tmp_path: Path) -> None:
     assert lp.matrix.count == 16
 
 
+def test_analyze_lp_files_zst_same_as_plain(tmp_path: Path) -> None:
+    """gtopt's default ``--lp-file`` output (``.lp.zst``) is measured as-is."""
+    import zstandard  # noqa: PLC0415
+
+    (tmp_path / "a.lp").write_text(LP_TEXT)
+    (tmp_path / "a.lp.zst").write_bytes(
+        zstandard.ZstdCompressor().compress(LP_TEXT.encode())
+    )
+    plain = nm.analyze_lp_files([tmp_path / "a.lp"])
+    zst = nm.analyze_lp_files([tmp_path / "a.lp.zst"])
+    assert zst.matrix.count == plain.matrix.count == 8
+    assert zst.matrix.decades() == plain.matrix.decades()
+
+
+def test_measure_reads_compressed_lp_dir(tmp_path: Path) -> None:
+    """``lp/`` holding ``model*.lp.zst`` / ``.lp.gz`` is found and read."""
+    import zstandard  # noqa: PLC0415
+
+    work = _work_dir(tmp_path)
+    (work / "lp" / "model.lp").unlink()
+    (work / "lp" / "model_1.lp.zst").write_bytes(
+        zstandard.ZstdCompressor().compress(LP_TEXT.encode())
+    )
+    (work / "lp" / "model_2.lp.gz").write_bytes(gzip.compress(LP_TEXT.encode()))
+    (work / "lp" / "model.scales.json").write_text("{}")
+    run = nm.measure(work, top=0)
+    assert run.lp is not None
+    assert run.lp.files == 2
+    assert run.lp.matrix.count == 16
+
+
 def _write_solution(out: Path, rows: list[tuple[str, str]]) -> None:
     out.mkdir(parents=True, exist_ok=True)
     lines = ["scene,phase,status,status_name,obj_value,kappa"]

@@ -25,10 +25,11 @@
 
 #include "scip_solver_backend.hpp"
 
+#include <gtopt/logging.hpp>
+#include <gtopt/solver_cfg.hpp>
 #include <scip/cons_sos2.h>
 #include <scip/scip.h>
 #include <scip/scipdefplugins.h>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -283,7 +284,7 @@ SCIP_RETCODE scip_install_mip_start(SCIP* scip,
                       nullptr,
                       "gtopt MIP start rejected (SCIPtrySol did not store "
                       "the complete start)\n");
-      spdlog::warn(
+      SPDLOG_WARN(
           "gtopt[scip]: complete MIP start rejected by SCIPtrySol "
           "(effort={}) — solving cold",
           static_cast<int>(effort));
@@ -857,7 +858,7 @@ void ScipSolverBackend::solve_()
 {
   SCIP* scip = nullptr;
   if (SCIPcreate(&scip) != SCIP_OKAY || scip == nullptr) {
-    spdlog::error("gtopt[scip]: SCIPcreate failed");
+    SPDLOG_ERROR("gtopt[scip]: SCIPcreate failed");
     m_sol_.solved = false;
     m_sol_.status = static_cast<int>(SCIP_STATUS_UNKNOWN);
     return;
@@ -873,8 +874,8 @@ void ScipSolverBackend::solve_()
                                                m_sol_,
                                                solving_time);
   if (rc != SCIP_OKAY) {
-    spdlog::error("gtopt[scip]: solve failed (SCIP_RETCODE {})",
-                  static_cast<int>(rc));
+    SPDLOG_ERROR("gtopt[scip]: solve failed (SCIP_RETCODE {})",
+                 static_cast<int>(rc));
     m_sol_.solved = false;
     m_sol_.status = static_cast<int>(SCIP_STATUS_UNKNOWN);
   }
@@ -948,6 +949,7 @@ bool ScipSolverBackend::is_proven_dual_infeasible() const
 
 void ScipSolverBackend::apply_options(const SolverOptions& opts)
 {
+  warn_dual_pricing_ignored_once("scip", opts.dual_pricing);
   m_options_ = opts;
   m_log_level_ = opts.log_level;
 }

@@ -32,6 +32,7 @@
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
 
+#include "lp_file_helpers.hpp"
 #include "require_value.hpp"
 
 using namespace gtopt;
@@ -53,6 +54,7 @@ TEST_CASE(
     "elastic_filter_solve produces a writable shallow clone "
     "with valid labels for both production and disposable cells")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Labelled LP: min x1 + 1000*alpha  s.t.  x1 >= 5, alpha >= 0.
   // The dependent col `x1` will be fixed at trial_value = 5.0 to
   // force `relax_fixed_state_variable` to add slack cols + fixing

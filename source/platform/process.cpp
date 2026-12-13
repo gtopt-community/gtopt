@@ -20,6 +20,7 @@
 #include <string_view>
 #include <system_error>
 #include <tuple>
+#include <vector>
 
 #include <gtopt/platform/process.hpp>
 
@@ -251,6 +252,30 @@ std::optional<OpenFileLimitRaise> raise_open_file_limit() noexcept
   };
 }
 
+bool reexec_self([[maybe_unused]] const std::vector<std::string>& argv) noexcept
+{
+#  ifdef __linux__
+  if (argv.empty()) {
+    return false;
+  }
+  try {
+    std::vector<char*> cargv;
+    cargv.reserve(argv.size() + 1);
+    for (const auto& a : argv) {
+      // execv takes `char* const*` for historical reasons; it does not
+      // write through the pointers.
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      cargv.push_back(const_cast<char*>(a.c_str()));
+    }
+    cargv.push_back(nullptr);
+    ::execv("/proc/self/exe", cargv.data());
+  } catch (...) {
+    return false;
+  }
+#  endif
+  return false;
+}
+
 #else  // GTOPT_PLATFORM_WINDOWS
 
 std::int64_t current_pid() noexcept
@@ -380,6 +405,11 @@ std::optional<OpenFileLimitRaise> raise_open_file_limit() noexcept
       .after = static_cast<std::uint64_t>(::_getmaxstdio()),
       .hard = windows_crt_descriptor_limit,
   };
+}
+
+bool reexec_self([[maybe_unused]] const std::vector<std::string>& argv) noexcept
+{
+  return false;
 }
 
 #endif

@@ -6,12 +6,14 @@ from __future__ import annotations
 import csv
 import json
 import sys
-import types
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pytest
+
+from gtopt_shared import output_reader as orr
+from gtopt_shared.testing.output_partitions import LAYOUTS, long_table, write_stream
 
 from gtopt_reduce_network import _cascade_run
 from gtopt_reduce_network._busmap import (
@@ -470,6 +472,8 @@ def test_cascade_run_pipeline(tmp_path: Path, ieee14_path: Path, monkeypatch):
     assert paths["reduced_case"].exists()
     assert [c[-1] for c in commands] == ["--x", "--x"]
     assert commands[1][1] == str(ieee14_path)
+    # gtopt has no --output (ambiguous with --output-cert)
+    assert [c[2] for c in commands] == ["--output-directory"] * 2
 
     commands.clear()
     _cascade_run.cascade_run(
@@ -498,18 +502,49 @@ def test_resolve_gtopt_bin_fallbacks(tmp_path: Path, monkeypatch):
     real.write_text("", encoding="utf-8")
     assert _cascade_run._resolve_gtopt_bin(real) == real
 
-    monkeypatch.setattr(_cascade_run.shutil, "which", lambda _: "/usr/bin/gtopt")
+    monkeypatch.setattr(_cascade_run, "find_gtopt_binary", lambda: "/inst/bin/gtopt")
     assert _cascade_run._resolve_gtopt_bin(tmp_path / "missing") == Path(
-        "/usr/bin/gtopt"
+        "/inst/bin/gtopt"
     )
 
-    monkeypatch.setattr(_cascade_run.shutil, "which", lambda _: None)
-    fake_mod = types.ModuleType("get_gtopt_binary")
-    fake_mod.resolve_gtopt_bin = lambda: "/opt/gtopt"  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "get_gtopt_binary", fake_mod)
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    assert _cascade_run._resolve_gtopt_bin(None) == Path("/opt/gtopt")
-
-    monkeypatch.setitem(sys.modules, "get_gtopt_binary", None)
+    # Nothing in this install: an error, never PATH or tools/ (#798).
+    monkeypatch.setattr(_cascade_run, "find_gtopt_binary", lambda: None)
+    path_before = list(sys.path)
     with pytest.raises(FileNotFoundError, match="gtopt binary not found"):
         _cascade_run._resolve_gtopt_bin(None)
+    assert sys.path == path_before
+
+
+# ---------------------------------------------------------------------------
+# project_results over the hive layouts 
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_project_results_hive_layouts(tmp_path: Path, layout: str) -> None:
+    """Each leaf is projected once; the hive dir is never read whole."""
+    src = tmp_path / "reduced"
+    cells = {
+        (scene, phase): long_table([(1, phase, 1, 1, float(scene * 10 + phase))])
+        for scene in (1, 2)
+        for phase in (1, 2)
+    }
+    write_stream(src, "Bus/balance_dual", cells, layout=layout)
+    out = project_results(
+        src,
+        busmap=[BusmapRow(1, 1), BusmapRow(2, 1)],
+        linemap=[],
+        aggregator=[],
+        output_dir=tmp_path / "projected",
+    )
+    leaves = sorted(p for p in (src / "Bus").rglob("*.parquet") if p.is_file())
+    assert len(out["Bus"]) == len(leaves) == (2 if layout == "per_scene" else 4)
+    assert all(p.is_file() and p.name == "part.parquet" for p in out["Bus"])
+    ref = orr.find_stream(tmp_path / "projected", "Bus/balance_dual")
+    assert ref is not None and ref.layout == layout
+    table = orr.read_stream(tmp_path / "projected", "Bus/balance_dual")
+    assert table is not None
+    # uid 1 (cluster) broadcast to original buses 1 and 2.
+    assert table.num_rows == 2 * len(cells)
+    assert sorted(set(table.column("uid").to_pylist())) == [1, 2]
+    assert sorted(set(table.column("phase").to_pylist())) == [1, 2]

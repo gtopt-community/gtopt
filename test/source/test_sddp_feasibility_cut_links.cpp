@@ -137,7 +137,6 @@ struct FclReservoirs
               .phase_index = PhaseIndex {0},
           },
           sources.back(),
-          /*scost=*/0.0,
           /*var_scale=*/scale_of(i),
           LpContext {});
     }
@@ -447,7 +446,8 @@ TEST_CASE(  // NOLINT
   CHECK_FALSE(plp.cmap.contains(fx.sources[1]));
 }
 
-// ─── 3b. Hand-derived Farkas certificates ───────────────────────────────────
+// ─── 3b. Hand-derived elastic-filter certificates
+// ───────────────────────────────────
 //
 // Fixture (penalty 1, unit slack cost per PHYSICAL unit): the Phase-1 LP
 //   w(v̂) = min Σᵢ (supᵢ + sdnᵢ)
@@ -458,13 +458,13 @@ TEST_CASE(  // NOLINT
 // floors are slack, so the cheapest repair lifts the reservoir with the
 // largest wᵢ: sdn₁ = (D − Σ wᵢ (v̂ᵢ − 40)) / w₁.  Dual feasibility of
 // sdn₁ (basic) gives μ = 1 / w₁, and the fixing-row multipliers are
-// πᵢ = wᵢ μ = wᵢ / w₁ — the Farkas certificate of the infeasible trial.
+// πᵢ = wᵢ μ = wᵢ / w₁ — the elastic-filter certificate of the infeasible trial.
 // The cut  Σ πᵢ xᵢ ≥ Σ πᵢ v̂ᵢ + w(v̂)  is, after multiplying by w₁,
 // exactly the facet  Σ wᵢ xᵢ ≥ D + 40 Σ wᵢ  of the feasible state set.
 
 TEST_CASE(  // NOLINT
     "Forward fcut - 2 reservoirs: coefficients equal the hand-derived "
-    "Farkas certificate")
+    "elastic-filter certificate")
 {
   // w = (2, 1), D = 60, trial (50, 50): deficit 60 − (20 + 10) = 30 →
   // sdn₁ = 15, w(v̂) = 15, μ = 1/2, π = (1, 1/2),
@@ -501,7 +501,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "Forward fcut - 3 reservoirs: coefficients equal the hand-derived "
-    "Farkas certificate")
+    "elastic-filter certificate")
 {
   // w = (3, 2, 1), D = 150, trial (60, 60, 60): deficit 150 − 120 = 30 →
   // sdn₁ = 10, μ = 1/3, π = (1, 2/3, 1/3),

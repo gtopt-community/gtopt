@@ -888,6 +888,19 @@ dispatch; `"slp"` feeds the AC drop offsets, losses and capacitor
 Base feeders (one block, `vmin/vmax` 0.9/1.1 p.u.,
 `tie_line_losses = true`), HiGHS 1.16:
 
+In the mixed per-zone model `ldf_ac_check` covers the LinDistFlow
+areas only, each from its own reference (`reference_voltage` /
+`reference_theta`) bus; the DC transmission zone is not part of it.
+`ac_check = "report"` with `ac_check_lindistflow = "system"` solves
+one AC power flow of transmission and distribution together, the
+boundary transformers at their solved taps (see
+[monolithic.md §4.6](monolithic.md#46-ac-validation-of-the-dc-dispatch-ac_check)).
+The literature case `cases/itdep36_c1` (Garver 6-node DC transmission
+with two 15-node LinDistFlow systems, Muñoz-Delgado et al. 2021) is its
+end-to-end test (`e2e_itdep36_c1_ac_system`: 11 of 12 blocks converge;
+block 3 has no AC solution at the lossless LP dispatch, Newton
+collapsing at n6), and `cases/aysen_sea` its large one.
+
 | Feeder | Mode | LP solves | Objective [$] | max \|V_LDF − V_AC\| [p.u.] | Wall [s] |
 |--------|------|----------:|--------------:|-----------------------------:|---------:|
 | IEEE 13 | report | 1 | 783.15 | 2.8e-3 | 0.98 |
@@ -1582,9 +1595,11 @@ every LP run below: Benders stopped at iteration 0 with LB = UB.
 `Q_head` is approximately `sum Q_load - shunt * w`, a response of the
 feeder, so it stays at the incumbent's profile in the master. The head
 voltage is fixed at the OLTC set point. Both are restrictions of the
-monolithic problem. A cut in `(P, Q, w)` would need gtopt to expose
-`generator.qgen` and `bus.vsq` to user constraints (they are not
-registered as PAMPL variables today).
+monolithic problem. A cut in `(P, Q, w)` can now be written as a user
+constraint: `generator.qgen` (reactive output, MVAr) and `bus.vsq`
+(squared voltage `w`, p.u.²) are PAMPL variables under LinDistFlow
+(docs/user-constraints.md §3); the decomposition still emits P-only
+cuts.
 
 **Integer candidates.** Plain Benders cuts are valid only for convex
 (LP) subproblems. The method used here is option (1) of the standard
@@ -1690,7 +1705,8 @@ benchmarks (54 and 138 nodes) whose data need an IEEE DataPort login.
 
 **Open items.**
 
-- Cuts in Q and w need `qgen`/`vsq` in PAMPL.
+- Cuts in Q and w: `qgen`/`vsq` are PAMPL variables now; the
+  decomposition does not emit them yet.
 - A native value-function (cut) element would avoid one accumulator
   row per block.
 - An exact LinDistFlow upstream needs the LinDistFlow-mesh loop rows,

@@ -11,11 +11,12 @@
 #include <vector>
 
 // Third-party
-#include <spdlog/spdlog.h>
+#include <gtopt/logging.hpp>
 
 // Project headers
 #include <gtopt/cpu_monitor.hpp>
 #include <gtopt/sddp_pool.hpp>  // SDDPTaskKey — for explicit instantiation
+#include <gtopt/signal_manager.hpp>
 #include <gtopt/work_pool.hpp>
 #include <gtopt/work_pool_diagnostics.hpp>
 
@@ -42,7 +43,7 @@ void BasicWorkPool<Key, KeyCompare>::log_periodic_stats()
                       stats.process_swap_mb,
                       stats.swap_io_rate)
         : std::string {};
-    spdlog::info(
+    SPDLOG_INFO(
         "[{}] CPU: {:.1f}%  MEM: {:.0f} MB free ({:.1f}%)  "
         "RSS: {:.0f} MB{}  Active: {}/{}  Pending: {}  Done: {}",
         name_,
@@ -82,7 +83,18 @@ void BasicWorkPool<Key, KeyCompare>::log_periodic_stats()
     // the warning.  That scenario is covered by gdb thread dumps when
     // it surfaces; the more common false positive on long
     // monolithic tasks is what users actually see.
-    stall_tracker_.observe(stats.tasks_pending, stats.tasks_completed);
+    //
+    // A suspension (Ctrl-Z / SIGSTOP) froze every thread, so the first
+    // observation after the resume restarts the count instead of firing
+    // a false stall warning (signal manager, see ProcessControl).
+    if (stall_tracker_.resumed_since_last(
+            ProcessControl::instance().suspend_epoch(),
+            std::chrono::steady_clock::now()))
+    {
+      stall_tracker_.restart(stats.tasks_completed);
+    } else {
+      stall_tracker_.observe(stats.tasks_pending, stats.tasks_completed);
+    }
 
     if (stall_tracker_.intervals >= StallTracker::warn_after) {
       const std::string reason = describe_stall_reason(
@@ -131,7 +143,7 @@ void BasicWorkPool<Key, KeyCompare>::log_periodic_stats()
         const std::scoped_lock<std::mutex> qlock(queue_mutex_);
         workers_alive = workers_.size();
       }
-      spdlog::warn(
+      SPDLOG_WARN(
           "[{}] stall diag — workers_alive={} max_threads={} "
           "active_threads={} mem_pct={:.1f}%/{}% free_mb={:.0f}/{:.0f} "
           "rss_mb={:.0f}/{:.0f} swap_mb={:.0f}/{:.0f}({}) "
@@ -181,7 +193,7 @@ void BasicWorkPool<Key, KeyCompare>::log_periodic_stats()
         workers_after = workers_.size();
       }
       cv_.notify_all();
-      spdlog::warn(
+      SPDLOG_WARN(
           "[{}] stall recovery nudge fired — workers {}→{} (spawned={}), "
           "cv_.notify_all() called",
           name_,
@@ -211,7 +223,7 @@ void BasicWorkPool<Key, KeyCompare>::log_final_stats() const
         std::chrono::duration<double>(std::chrono::steady_clock::now()
                                       - pool_start_time_)
             .count();
-    spdlog::info(
+    SPDLOG_INFO(
         "[{}] Final: {} tasks dispatched, {} completed, "
         "avg CPU {:.1f}%, avg mem delta {:.1f} MB, wall {:.1f}s",
         name_,
@@ -239,10 +251,10 @@ void BasicWorkPool<Key, KeyCompare>::log_final_stats() const
       // operator sees at a glance which gate held the pool back while
       // a swap-IO bottleneck stays distinguishable from a free-memory
       // one when several gates fire (see format_throttle_summary).
-      spdlog::info("[{}]   throttle: {} (total={})",
-                   name_,
-                   format_throttle_summary(throttle),
-                   total_throttle);
+      SPDLOG_INFO("[{}]   throttle: {} (total={})",
+                  name_,
+                  format_throttle_summary(throttle),
+                  total_throttle);
     }
   } catch (const std::exception& e) {
     SPDLOG_WARN("log_final_stats failed: {}", e.what());

@@ -494,13 +494,17 @@ def run_local_highs_python(
                     bound_info = f"  [bound={_bound_label(row_bounds[pos])}]"
                 lines.append(f"    • {name}{bound_info}")
 
-        # Write the IIS sub-model for easy inspection
-        try:
-            iis_path = plain_lp_path.with_suffix(".iis.lp")
-            h.writeIisModel(str(iis_path))
-            lines.append(f"\n  IIS sub-model written to: {iis_path}")
-        except Exception:  # noqa: BLE001, S110  # pylint: disable=broad-exception-caught
-            pass
+        # Write the IIS sub-model for easy inspection.  highspy 1.16 has
+        # writeIisModel on the compiled _Highs, but its typing stubs do not
+        # declare it (and older wheels lack it): look it up as a capability.
+        write_iis = getattr(h, "writeIisModel", None)
+        if callable(write_iis):
+            try:
+                iis_path = plain_lp_path.with_suffix(".iis.lp")
+                write_iis(str(iis_path))
+                lines.append(f"\n  IIS sub-model written to: {iis_path}")
+            except Exception:  # noqa: BLE001, S110  # pylint: disable=broad-exception-caught
+                pass
 
         return True
 

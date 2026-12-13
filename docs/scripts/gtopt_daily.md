@@ -41,7 +41,10 @@ plexos2gtopt -i DATOS<D>.zip.xz -o pcp_hourly --horizon-mode hourly \
     --line-losses-mode piecewise
 gtopt-daily build --date D --plp-case plp_case --pcp-case pcp_hourly \
     -o daily_D
-gtopt daily_D/daily_D.json --solver cplex     # LP cascade level, then MIP
+gtopt-daily run daily_D -- -- --solver cplex  # PLP LP cascade, then MIP
+# or in two stages (run_gtopt --stage, see scripts-guide.md):
+gtopt-daily run daily_D --stage sddp -- -- --solver cplex  # cuts only
+gtopt-daily run daily_D --stage mip -- -- --solver cplex   # week MIP, repeatable
 gtopt-daily compare --daily-case daily_D --daily-results daily_D/results \
     --pcp-case pcp_week --pcp-results pcp_week/results \
     --pcp-solution "<RES dir>/Model PRGdia_Full_Definitivo Solution.accdb"
@@ -107,6 +110,46 @@ output directory (the **PCP week**) of the same day.
    | inflows | base scenario mean (the base hydro model) | `--phase0-inflows pcp` |
    | initial states | reservoir `eini` = PCP `eini` x base/PCP `flow_conversion_rate` (PCP volumes are m3/s-days, base hm3), clamped into the base bounds; battery `eini` from PCP | `--no-initial-states` |
 
+   Apertures and snowmelt.  A later phase is a snowmelt phase when the
+   base stage holding its last hour is a PLP `FDesh = T` stage (flag
+   from the base `Phase.hydro_dependent`, else the base
+   `Stage.dependent_hydrology` (plp2gtopt `--legacy-profile cen`), else
+   `plpeta.dat` of the PLP input
+   directory recorded in `plp2gtopt_state.json`; a warning when none is
+   found).  In every phase and in both modes, a source hydrology listed
+   several times in `Phase.apertures` becomes ONE aperture whose
+   probability is the summed weight of its copies (count / total with
+   uniform factors); the phase probabilities sum to 1.  A rewritten
+   phase lists one aperture per hydrology (its first `aperture_array`
+   entry) and carries the probabilities in `Phase.aperture_probabilities`
+   (written only when they are not gtopt's default weight); a list
+   without repeats is copied unchanged, with the base
+   `aperture_probabilities` when the base has them (plp2gtopt merges its
+   own repeats the same way, `gtopt_shared.aperture_merge`).
+
+   | Mode | Snowmelt phases |
+   |------|-----------------|
+   | default (rebuild) | no `Phase.hydro_dependent`: the apertures re-draw every inflow (stagewise independent).  A repeated block (e.g. 25 copies of one hydrology) is replaced by every PLP hydrology (the distinct `source_scenario` of `aperture_array`), sharing the block's probability by the base scenario weights (uniform when the `scenario_array` does not weigh them all); hydrologies listed once keep their own probability (summed when also in the rebuilt set); the list is sorted wettest -> driest by the phase's inflow (`gtopt_shared.aperture_order`). |
+   | `--legacy-profile cen` (keep) | PLP parity: `Phase.hydro_dependent: true` (the backward repeats each scene's own hydrology, except `Flow.independent_hydrology`), repeats merged but not rebuilt. |
+
+   Phase 0 (the PCP week) has no apertures and is never flagged in
+   either mode: every scene solves the same week with the snowmelt
+   fixed.  Only phase 0 takes the scenario mean; later phases keep the
+   per-scenario PLP inflows.  The build report lists the per-phase
+   composition and the merged / rebuilt probabilities under `snowmelt`.
+
+   When the base has `FDesh` stages (deshielo), the build logs ONE
+   warning, also written to the report notes (`WARNING: snowmelt:
+   deshielo ...`) and to `snowmelt.deshielo_warning`: the stages, the
+   snowmelt phases, the repeated base apertures (`25x h1 + 2 distinct`),
+   and `CORRECTED` (default, rebuilt stagewise-independent) or
+   `KEPT as PLP does ... INCORRECT` (`--legacy-profile cen`, comparison
+   only).  One debug line per snowmelt phase.
+
+   The builder writes `Scene.exchange_group` (one group with the default
+   snowmelt rebuild; one group per scene under `--legacy-profile cen`,
+   with the reason in the notes and `exchange_groups` in the build
+   report; `gtopt_shared.scene_exchange`).
    Costs, topology, hydro cascade, agreements and line limits stay the
    base ones over the whole horizon (one data set).
 5. **Name mapping** (`gtopt_daily.names`): exact name, then alias
@@ -115,14 +158,28 @@ output directory (the **PCP week**) of the same day.
    guessed).  Every unmatched element and every conflict (generator at
    another bus, initial volumes, maximum volumes, load totals) goes to
    `daily_build_report.json` with the rule applied.
-6. **Solve plan**: `method = cascade`, level `L0_lp` (every phase LP,
-   `continuous_phases = "all"`, `--lp-iterations`) and level
-   `L1_week1_mip` (`continuous_phases = "1:"`, inherits every cut with
-   `inherit_cuts_missing_key = skip_cut`, `--mip-iterations`): step 1
-   (everything relaxed, SDDP converges the future-cost function at every
-   phase boundary) and step 2 (week 1 as a MIP with the converged cuts).
-   `--method sddp` writes a plain SDDP
-   with phase 0 integer instead.
+6. **Solve plan**: `method = cascade`.  Step 1 is the standard PLP
+   cascade, the levels `plp2gtopt -M cascade` writes, every phase LP
+   (`continuous_phases = "all"`): `warmup` (single bus, 1 aperture),
+   `uninodal` (single bus, 4 apertures), `transport` (network without
+   Kirchhoff or losses, 8 apertures) and `full_network` (the base model,
+   every aperture), each inheriting the cuts of the previous ones.
+   Step 2 is the level `L1_week1_mip` (`continuous_phases = "1:"`,
+   inherits every cut with `inherit_cuts_missing_key = skip_cut`): week 1
+   as a MIP with the converged cuts.  `--sddp-levels single` keeps the
+   older layout with one LP level `L0_lp`.  `--method sddp` writes a
+   plain SDDP with phase 0 integer instead.  The two steps can also run
+   separately with `gtopt-daily run --stage sddp` and `--stage mip`.
+
+   **Iterations.**  By default no level gets an iteration cap: each
+   level stops on gtopt's convergence criteria (`convergence_mode`,
+   default `gap_stationary`), with gtopt's own `max_iterations` default
+   (100) as the safety cap.  The base's global
+   `sddp_options.max_iterations` (the PLP `PDMaxIte`) is dropped so it
+   cannot cap a level either.  `--lp-iterations N` / `--mip-iterations N`
+   write a fixed `max_iterations` on every LP level (or the plain SDDP)
+   / on `L1_week1_mip`, the earlier behaviour (it used 30 and 3).  The build
+   report notes which rule each level uses.
 7. **Boundary cuts**: the base `future_cost_array` is kept with the
    certified cut splice (`cut_splice = auto`, see
    [cut auditing](../cut-auditing.md)) and an explicit identity
@@ -184,6 +241,75 @@ output directory (the **PCP week**) of the same day.
    `--battery-no-loss-when-unchargeable` is a provisional stop-gap for
    gtopt builds without per-stage `cycle_close`.
 
+## PCP network base (`--base pcp`)
+
+`--base plp` (the default) keeps the PLP network and fleet in every
+phase and overlays the PCP week on phase 0.  `--base pcp` uses the PCP
+electrical model in **all** phases and the PLP only for the hydrology,
+the calendar, the scenarios and the boundary FCF:
+
+| Item | Source |
+|------|--------|
+| buses, lines, PCP-only generators, batteries, reserves, inertia, fuels, emissions, PCP user constraints, PCP model options (losses, Kirchhoff, `demand_fail_cost`) | PCP (`plexos2gtopt` case) |
+| reservoirs, junctions, waterways, turbines, flows, irrigation rights, PLP hydro generators and their constraints, boundary FCF | PLP base |
+| hydro units of the PCP (`ANGOSTURA_U1`, ...) | `--hydro-units units` (default): the PCP units stay as they are (bus, commitments, reserve / inertia provisions, contingencies, every PCP constraint); the PLP turbine of their plant (`--hydro-map`, the `plexos_hydro_map.csv` of `gtopt_shared`; otherwise the `_U<n>` suffix) is split into one turbine per unit on the same junctions, `capacity` x share (a turbine on a waterway gets one parallel waterway per unit, `fmin` / `fmax` x share; volume-dependent production factors are copied), share = unit / plant mean PCP `pmax`; the PLP plant generator is replaced by the units, whose later-phase `pmax` is the PLP plant's x share (`plp_turbines_split_by_unit`).  `--hydro-units absorb`: the units are merged into the PLP generator (moved to the bus of the first unit, phase-0 `pmax` = sum of the units, provisions merged per plant); their commitments and the constraints that need them are dropped (`constraints_disabled_hydro_unit_uc`) |
+| phase-0 schedules | PCP hourly values |
+| later phases | PLP values of the mapped element (`Generator.pmax/gcost/pmin`, `Line.tmax`, `Battery.pmax`), else the PCP hour-of-day mean profile |
+| demand, later phases | PLP demand of each bus goes to the PCP bus of its PLP bus and is split over that bus's PCP demands by phase-0 energy.  A PLP bus with no PCP counterpart, or whose PCP bus has no demand, sends its demand to the nearest PCP bus with demand (fewest lines, PCP network first, then PLP network; `plp_demand_relocated_to_nearest_pcp_bus`); only demand with no such bus is spread pro rata (`plp_demand_unmapped_mwh_by_bus`).  PCP demands on buses without PLP demand get only that spread.  The PLP total energy is kept in every phase |
+| PCP status schedules (`Line.in_service`, `active`) | later blocks: the PLP value, else in service (a PCP-week outage is weekly); always 0/1 |
+| PCP `Commitment.fixed_status` / `pmin` schedules | PCP week only; later blocks have no row (free) |
+| PLP user constraints | kept when every element they name survives; the co-located charge-source rows of PLP batteries (`demand('<bat>_dem').load - generator('<src>').generation <= 0`) name the battery's synthetic elements and are kept with it, active from week 2 on only (`active_stages`): in the PCP week the operator's own rules govern, and its schedules may charge a co-located BESS from the grid |
+| PLP-only elements commissioned after the week | kept with their PLP commissioning schedule (`plp_only_*_added_future`); PLP-only buses they need are added |
+| PCP user constraints | phase 0 only (`active_stages`; PAMPL files get `for(stage in 1..7)`) |
+| PCP references to PLEXOS hydro elements (`waterway("Vert_ANGOSTURA").flow`, storages, junctions) | re-expressed on the PLP hydro model with `plexos_hydro_map.csv`: same-name element kept; `travel_key` `waterway:X` -> `waterway("X").flow`; a spill with no PLP waterway -> `junction("<plant>").drain` when that junction drains; storage / junction -> the plant's PLP reservoir / junction.  A reference with no PLP counterpart makes the constraint inactive (`pcp_hydro_refs_unresolved`) |
+| base inline per-stage / `[stage][block]` schedules (e.g. irrigation `FlowRight.fmax`) | resampled onto the new stages and blocks like the schedule files (`inline_resampled`) |
+
+Every PCP generator keeps its PCP bus.  PCP batteries carry no state
+out of the week (`Battery.cycle_close`, see above).
+
+### Initial reservoir volumes
+
+The PCP `eini` is converted with the ratio of the `flow_conversion_rate`
+(PCP m3/s-day to base hm3).  A base reservoir with `emin = 0` whose
+`emax` equals the PCP band (`emax - emin`, within 5 %) holds the
+**useful** volume (e.g. ANGOSTURA: 6.41 hm3 of a ~112 hm3 reservoir); its
+initial volume is `eini_total - offset`, the offset being the total
+volume at the band floor.  `--volume-offsets CSV` (columns
+`reservoir,vmin_total[,source]`, operator / Infotecnica data) gives it;
+`--volume-frame plexos-band` takes the PLEXOS `emin` instead (comparison
+only); without an offset the base `eini` is kept and a warning is
+written.  `--volume-frame total` always uses the total volume.  An
+`eini` outside the base bounds is clamped **and** reported
+(`initial_states.conflicts`), never silently.
+
+### Commitment grid (`--uc-grid`)
+
+The 168 dispatch blocks of the PCP week stay hourly; `--uc-grid` makes
+the commitment decisions coarser by setting `Stage.commitment_breaks`
+per PCP day.  Items `<grid>:<n>d` in day order, the last may be
+`<grid>:rest`; `<grid>` is `<p>h` (cells of *p* hours, *p* divides 24;
+`1h` = one commitment per block) or a named grid:
+
+| Name | Cells | `commitment_breaks` written |
+|------|-------|-----------------------------|
+| `cne` | CNE supply-tender blocks A 23-08, B 08-18, C 18-23 | `[0, 8, 18, 23]` |
+| `cne5` | A1 23-03, A2 03-08, B1 08-13, B2 13-18, C 18-23 | `[0, 3, 8, 13, 18, 23]` |
+
+The CNE blocks are those of the bases of the Licitacion de Suministro
+2023/01, 2025/01 and 2026/01 (Comision Nacional de Energia,
+<https://www.cne.cl>).  The block that wraps midnight is split at 00:00:
+a PCP day is one stage, and gtopt joins the two pieces of a wrapping cell
+only on cyclic stages, so between two days the status always carries a
+start / stop transition (one more status per unit and day).
+
+Example: `--uc-grid 1h:2d,2h:1d,cne5:rest`.  Min up / down times stay in
+hours (gtopt counts the real cell hours).  A unit whose PCP
+`fixed_status` changes inside a cell (e.g. a solar unit at sunrise)
+keeps one commitment per block (`Commitment.commitment_grid = "block"`,
+which ranks above the stage grid); the list is in
+`uc_grid.units_kept_per_block` of the report.  Needs a gtopt with
+`Stage.commitment_breaks`.
+
 ## Comparison with the operator chain
 
 The operator baseline is the published PCP week itself: `plexos2gtopt`
@@ -219,6 +345,11 @@ phases, and the water values see it.
 price of carbon, MDSF: 35 USD/tCO2e).  Without it, emissions are only
 reported and the dispatch is unchanged.
 
+`model_options.spill_om_cost` (the reservoir-gate spill O&M tie-break,
+[usage](../usage.md#reservoir-spill-om-cost)) is kept from the base case;
+a base without it gets the converter default `0.1`, and
+`--spill-om-cost USD_PER_HM3` replaces either (`0` = off).
+
 The social prices of [emissions.md, Social costs](../emissions.md#social-costs)
 are available through the same flags as `plp2gtopt` / `plexos2gtopt`, all
 off by default:
@@ -253,6 +384,65 @@ carry no carbon component:
   reference C14).
 
 The price is therefore added on top of the costs as they are.
+
+## Command-line options
+
+`gtopt-daily [-l LEVEL] {fetch,build,compare} ...`; `-l, --log-level`
+sets the logging verbosity.
+
+### `fetch`
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--date DATE` | required | Programme day D |
+| `--root DIR` | per-user CEN data folder (see `--help`) | Data root the inputs are stored under |
+| `--pcp-from FILE [FILE ...]` | — | Import local PCP bundle files (`DATOS` / `RES`) instead of downloading them from the portal |
+| `--plp-month YYYYMM` | PLP in force on D | Force the public monthly PLP of that month |
+| `--no-portal` | off | Skip the key-protected portal (public sources only) |
+
+### `build`
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--date DATE` | required | Programme day D |
+| `--plp-case DIR` | required | `plp2gtopt` output directory (the base) |
+| `--pcp-case DIR` | — | `plexos2gtopt --horizon-mode hourly --horizon-days 7` output directory (phase-0 overlay) |
+| `-o, --output-dir DIR` | required | Output directory |
+| `-n, --name NAME` | `daily_<D>` | Case name |
+| `--force` | off | Overwrite the output directory |
+| `--layout {splice,legacy}` | `splice` | Phase layout (see above) |
+| `--week2-blocks {typical_day,chunks,hourly}` | `typical_day` | Blocks of the week-2 stage (splice layout): 24 hour-of-day blocks, `--week-blocks` chronological chunks, or 168 hourly blocks |
+| `--phase0-days N` | `7` | Days of phase 0 (daily stages of 24 hourly blocks) |
+| `--stochastic-weeks N` | `2` | Legacy layout: number of one-week phases after phase 0 |
+| `--week-blocks N` | `24` | Blocks of a week stage in chunks (must divide 168) |
+| `--min-bridge-days N` | `7` | Legacy layout: shortest bridge phase; fewer days left in the month extend it to the next month |
+| `--horizon-months N` | to the base end | Months after D (the default keeps the base boundary FCF) |
+| `--chronological-weeks` | off | Mark the week stages chronological, so their commitment constraints are built (they are built on chronological stages only) |
+| `--phase0-demand {pcp-shape,plp}` | `pcp-shape` | Phase-0 load: base demands scaled hour by hour to the PCP system load, or the base demands |
+| `--phase0-inflows {plp,pcp}` | `plp` | Phase-0 inflows: base scenario mean or PCP |
+| `--phase0-pmax {pcp,plp}` | `pcp` | Phase-0 `pmax` of mapped generators: PCP hourly `pmax` or the base |
+| `--no-commitments` | off | Do not copy the PCP `Commitment`s |
+| `--no-initial-states` | off | Keep the base initial reservoir / battery volumes |
+| `--method {cascade,sddp}` | `cascade` | Solution method written to the case |
+| `--lp-iterations N` | `30` | Iterations of the LP cascade level |
+| `--mip-iterations N` | `3` | Iterations of the MIP cascade level |
+| `--aliases FILE` | — | JSON `{class: {pcp name: plp name}}` extra name aliases |
+| `--no-emissions` | off | No emission sources (default: accounting from the PCP fuels) |
+| `--emission-price USD_PER_TCO2E` | — | Carbon price of the `global_ghg` zone; also the price of `--carbon-price-schedule constant` (default 35) |
+| `--phase0-cycle-close {week,none,le,equal}` | `week` | `Battery.cycle_close` on the PCP-week stages (see 7c above) |
+| `--battery-no-loss-when-unchargeable` | off | Zero the standing loss of a battery in stages where it cannot charge |
+| `--carbon-price-schedule`, `--pollutant-prices`, `--local-pollutants`, `--commune-map`, `--price-start-year`, `--social-costs-file` | — | See [Emissions and the carbon price](#emissions-and-the-carbon-price) |
+
+### `compare`
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--daily-case DIR` | required | Daily case directory |
+| `--daily-results DIR` | required | Its results |
+| `--pcp-case DIR` | required | The PCP week case (`plexos2gtopt`) |
+| `--pcp-results DIR` | required | Its results |
+| `--pcp-solution FILE` | — | Published PCP solution `.accdb` (RES bundle) for the PLEXOS end volumes |
+| `-o, --output FILE` | stdout | Write the JSON report here |
 
 ## Tests
 

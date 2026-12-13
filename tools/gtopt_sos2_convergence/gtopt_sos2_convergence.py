@@ -92,6 +92,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import csv
 import json
 import os
 import shutil
@@ -256,28 +257,20 @@ def _run_gtopt(
         print(proc.stderr, file=sys.stderr)
         raise SystemExit(f"gtopt failed on {planning_json}")
 
-    def _strip(s: str) -> str:
-        return s.strip().strip('"')
-
     sol = output_dir / "solution.csv"
     if not sol.is_file():
         raise SystemExit(f"no solution.csv produced at {output_dir}")
-    with sol.open() as f:
-        header = [_strip(c) for c in f.readline().rstrip("\n").split(",")]
-        row = f.readline().rstrip("\n").split(",")
-    obj = float(row[header.index("obj_value")])
+    with sol.open(newline="", encoding="utf-8") as f:
+        obj = float(next(csv.DictReader(f))["obj_value"])
 
     # Σ generation across all generators and all blocks.
     gen_dir = output_dir / "Generator"
     total_gen_MWh = 0.0
     if gen_dir.is_dir():
-        for csv in gen_dir.glob("generation_sol_*.csv"):
-            with csv.open() as f:
-                header = [_strip(c) for c in f.readline().rstrip("\n").split(",")]
-                idx = header.index("value")
-                for line in f:
-                    parts = line.rstrip("\n").split(",")
-                    total_gen_MWh += float(parts[idx])
+        for path in gen_dir.glob("generation_sol_*.csv"):
+            with path.open(newline="", encoding="utf-8") as f:
+                for rec in csv.DictReader(f):
+                    total_gen_MWh += float(rec["value"])
 
     # Σ demand served across all demands and all blocks.
     dem_dir = output_dir / "Demand"
@@ -285,15 +278,13 @@ def _run_gtopt(
     if dem_dir.is_dir():
         # The "load" served file name varies; try a few patterns.
         for pattern in ("load_sol_*.csv", "demand_sol_*.csv"):
-            for csv in dem_dir.glob(pattern):
-                with csv.open() as f:
-                    header = [_strip(c) for c in f.readline().rstrip("\n").split(",")]
-                    if "value" not in header:
+            for path in dem_dir.glob(pattern):
+                with path.open(newline="", encoding="utf-8") as f:
+                    reader = csv.DictReader(f)
+                    if "value" not in (reader.fieldnames or []):
                         continue
-                    idx = header.index("value")
-                    for line in f:
-                        parts = line.rstrip("\n").split(",")
-                        total_dem_MWh += float(parts[idx])
+                    for rec in reader:
+                        total_dem_MWh += float(rec["value"])
             if total_dem_MWh > 0:
                 break
 

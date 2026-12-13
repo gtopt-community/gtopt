@@ -14,7 +14,6 @@ import pytest
 
 import pp2gtopt.convert as _convert_mod
 from pp2gtopt.convert import (
-    _TMAX_UNLIMITED,
     _build_demands,
     _build_ext_grid_gen,
     _build_physical_lines,
@@ -55,15 +54,26 @@ class TestOhmToPu:
 
 
 class TestLineTmax:
-    def test_infinite_input_returns_sentinel(self):
-        assert _line_tmax(float("inf"), 132.0) == _TMAX_UNLIMITED
+    def test_infinite_input_is_unrated(self):
+        #: no placeholder number, the caller omits tmax
+        assert _line_tmax(float("inf"), 132.0) is None
 
-    def test_large_value_returns_sentinel(self):
-        # Exactly at the sentinel boundary
-        assert _line_tmax(_TMAX_UNLIMITED, 132.0) == _TMAX_UNLIMITED
+    def test_from_ppc_unrated_marker_is_unrated(self):
+        # from_ppc writes RATE_A = 0 as max_i_ka = 99999
+        assert _line_tmax(99999.0, 132.0) is None
 
-    def test_above_sentinel_returns_sentinel(self):
-        assert _line_tmax(_TMAX_UNLIMITED + 1, 132.0) == _TMAX_UNLIMITED
+    def test_large_real_rating_is_kept(self):
+        # a real rating above 9999 MW is written as is (#963 minor)
+        assert _line_tmax(30.0, 400.0) == pytest.approx(
+            round(30.0 * 400.0 * math.sqrt(3), 1)
+        )
+
+    def test_rating_at_matpower_placeholder_is_unrated(self):
+        # exactly 9900 MW is MATPOWER's "unrated" placeholder
+        assert _line_tmax(9900.0 / (400.0 * math.sqrt(3)), 400.0) is None
+        assert _line_tmax(9901.0 / (400.0 * math.sqrt(3)), 400.0) == pytest.approx(
+            9901.0
+        )
 
     def test_limited_line_formula(self):
         max_i_ka, base_kv = 0.5, 132.0
@@ -445,12 +455,13 @@ class TestConvertLines:
             assert "reactance" in line
             assert line["reactance"] > 0
 
-    def test_all_have_tmax(self, ieee30b_json):
+    def test_tmax_positive_or_absent(self, ieee30b_json):
+        # case_ieee30 has no line ratings: no tmax (unlimited), never a
+        # placeholder number 
         for line in ieee30b_json["system"]["line_array"]:
-            assert "tmax_ab" in line
-            assert "tmax_ba" in line
-            assert line["tmax_ab"] > 0
-            assert line["tmax_ba"] > 0
+            for key in ("tmax_ab", "tmax_ba"):
+                if key in line:
+                    assert 0 < line[key] < 9999
 
     def test_uids_sequential(self, ieee30b_json):
         lines = ieee30b_json["system"]["line_array"]

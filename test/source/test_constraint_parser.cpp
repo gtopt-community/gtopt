@@ -10,6 +10,10 @@
  * references and domain specifications.
  */
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
 #include <doctest/doctest.h>
 #include <gtopt/constraint_parser.hpp>
 #include <gtopt/pampl_limits.hpp>
@@ -757,7 +761,7 @@ TEST_SUITE("ConstraintParser")
     const auto& ref0 = expr.terms[0].element.value_or(ElementRef {});
     CHECK(ref0.element_type == "flow");
     CHECK(ref0.element_id == "F1");
-    CHECK(ref0.attribute == "discharge");
+    CHECK(ref0.attribute == "flow");  // `discharge` alias folded
   }
 
   TEST_CASE("Parse flow element with numeric UID")
@@ -1373,6 +1377,8 @@ TEST_SUITE("ConstraintParser")
     const auto& ref0 = expr.terms[0].element.value_or(ElementRef {});
     CHECK(ref0.element_type == "battery");
     CHECK(ref0.element_id == "B1");
+    // A battery builds no drain column, so `spill` is NOT folded onto
+    // `drain` (the resolver then reports the unknown attribute).
     CHECK(ref0.attribute == "spill");
   }
 
@@ -1400,7 +1406,7 @@ TEST_SUITE("ConstraintParser")
     const auto& ref0 = expr.terms[0].element.value_or(ElementRef {});
     CHECK(ref0.element_type == "reservoir");
     CHECK(ref0.element_id == "RES1");
-    CHECK(ref0.attribute == "spill");
+    CHECK(ref0.attribute == "drain");  // `spill` alias folded
   }
 
   TEST_CASE("Parse reservoir drain alias")
@@ -1431,12 +1437,12 @@ TEST_SUITE("ConstraintParser")
     CHECK(ref0.attribute == "extraction");
   }
 
-  TEST_CASE("Parse cross-element with reservoir extraction and battery spill")
+  TEST_CASE("Parse cross-element with reservoir extraction and LNG spill")
   {
     using namespace gtopt;
 
     auto expr = ConstraintParser::parse(
-        R"(reservoir("R1").extraction + battery("B1").spill <= 300)");
+        R"(reservoir("R1").extraction + lng_terminal("L1").spill <= 300)");
 
     REQUIRE(expr.terms.size() == 2);
     REQUIRE(expr.terms[0].element.has_value());
@@ -1445,8 +1451,8 @@ TEST_SUITE("ConstraintParser")
     const auto& ref1 = expr.terms[1].element.value_or(ElementRef {});
     CHECK(ref0.element_type == "reservoir");
     CHECK(ref0.attribute == "extraction");
-    CHECK(ref1.element_type == "battery");
-    CHECK(ref1.attribute == "spill");
+    CHECK(ref1.element_type == "lng_terminal");
+    CHECK(ref1.attribute == "drain");  // `spill` alias folded
   }
 
   // ── Additional error paths ──────────────────────────────────────────────
@@ -2595,5 +2601,192 @@ TEST_SUITE("ConstraintParser")
         static_cast<void>(ConstraintParser::parse(
             R"([1, 2] * (generator("G1").generation + generator("G2").generation) <= 0)")),
         std::invalid_argument);
+  }
+}
+
+// ── Param products: params are coefficients, not variables ──────────────
+//
+// A product is linear when at most one factor holds a decision variable.
+// Named params (scalar, monthly, stage-indexed) are resolved per stage at
+// LP assembly, so `a * b` and `a * b * x` must parse; only variable ×
+// variable is rejected.
+
+namespace
+{
+
+[[nodiscard]] std::vector<std::string> sorted_factors(const ConstraintTerm& t)
+{
+  auto names = t.param_factors;
+  if (t.param_name) {
+    names.push_back(*t.param_name);
+  }
+  std::ranges::sort(names);
+  return names;
+}
+
+}  // namespace
+
+TEST_SUITE("ConstraintParserParamProducts")
+{
+  TEST_CASE("param * param on the RHS is one param term")  // NOLINT
+  {
+    const auto expr =
+        ConstraintParser::parse(R"(generator('G1').generation >= a * b)");
+    REQUIRE(expr.terms.size() == 2);
+    const auto& p = expr.terms[1];
+    CHECK_FALSE(p.element.has_value());
+    REQUIRE(p.param_name.has_value());
+    // RHS term moved to the LHS: coefficient negated.
+    CHECK(p.coefficient == doctest::Approx(-1.0));
+    CHECK(sorted_factors(p)
+          == std::vector<std::string> {
+              "a",
+              "b",
+          });
+    CHECK(expr.rhs == doctest::Approx(0.0));
+  }
+
+  TEST_CASE("constant * param * param folds the constant")  // NOLINT
+  {
+    const auto expr = ConstraintParser::parse(
+        R"(generator('G1').generation <= 2 * a * b * 3)");
+    REQUIRE(expr.terms.size() == 2);
+    CHECK(expr.terms[1].coefficient == doctest::Approx(-6.0));
+    CHECK(sorted_factors(expr.terms[1]).size() == 2);
+  }
+
+  TEST_CASE("param * param * variable is a factored element term")  // NOLINT
+  {
+    const auto expr = ConstraintParser::parse(
+        R"(2 * a * b * generator('G1').generation <= 10)");
+    REQUIRE(expr.terms.size() == 1);
+    const auto& t = expr.terms.front();
+    REQUIRE(t.element.has_value());
+    CHECK(t.element.value_or(ElementRef {}).element_id == "G1");
+    CHECK_FALSE(t.param_name.has_value());
+    CHECK(t.coefficient == doctest::Approx(2.0));
+    CHECK(sorted_factors(t)
+          == std::vector<std::string> {
+              "a",
+              "b",
+          });
+    CHECK(expr.rhs == doctest::Approx(10.0));
+  }
+
+  TEST_CASE("variable * param on either side")  // NOLINT
+  {
+    const auto expr = ConstraintParser::parse(
+        R"(generator('G1').generation * a - b * generator('G2').generation <= 0)");
+    REQUIRE(expr.terms.size() == 2);
+    CHECK(expr.terms[0].param_factors
+          == std::vector<std::string> {
+              "a",
+          });
+    CHECK(expr.terms[1].param_factors
+          == std::vector<std::string> {
+              "b",
+          });
+    CHECK(expr.terms[1].coefficient == doctest::Approx(-1.0));
+  }
+
+  TEST_CASE("(param + constant) * variable distributes")  // NOLINT
+  {
+    const auto expr = ConstraintParser::parse(
+        R"((a + 2) * generator('G1').generation <= 10)");
+    REQUIRE(expr.terms.size() == 2);
+    CHECK(expr.terms[0].param_factors
+          == std::vector<std::string> {
+              "a",
+          });
+    CHECK(expr.terms[0].coefficient == doctest::Approx(1.0));
+    CHECK(expr.terms[1].param_factors.empty());
+    CHECK(expr.terms[1].coefficient == doctest::Approx(2.0));
+  }
+
+  TEST_CASE("monthly param * param: p[month] is the bare-name synonym")
+  // NOLINT
+  {
+    const auto expr = ConstraintParser::parse(
+        R"(generator('G1').generation <= pct_elec * seasonal[month])");
+    REQUIRE(expr.terms.size() == 2);
+    const auto& p = expr.terms[1];
+    CHECK(sorted_factors(p)
+          == std::vector<std::string> {
+              "pct_elec",
+              "seasonal",
+          });
+    CHECK(p.month_indexed_params
+          == std::vector<std::string> {
+              "seasonal",
+          });
+
+    // The bare spelling parses to the same factors, without the assertion.
+    const auto bare = ConstraintParser::parse(
+        R"(generator('G1').generation <= pct_elec * seasonal)");
+    REQUIRE(bare.terms.size() == 2);
+    CHECK(sorted_factors(bare.terms[1]) == sorted_factors(p));
+    CHECK(bare.terms[1].month_indexed_params.empty());
+  }
+
+  TEST_CASE("p[month] as a plain term and as a variable factor")  // NOLINT
+  {
+    const auto expr = ConstraintParser::parse(
+        R"(seasonal[month] * generator('G1').generation + cap[month] <= 5)");
+    REQUIRE(expr.terms.size() == 2);
+    CHECK(expr.terms[0].element.has_value());
+    CHECK(expr.terms[0].month_indexed_params
+          == std::vector<std::string> {
+              "seasonal",
+          });
+    CHECK(expr.terms[1].param_name.value_or("") == "cap");
+    CHECK(expr.terms[1].month_indexed_params
+          == std::vector<std::string> {
+              "cap",
+          });
+  }
+
+  TEST_CASE("only [month] may index a param")  // NOLINT
+  {
+    for (const auto* src :
+         {
+             "generator('G1').generation <= p[1]",
+             "generator('G1').generation <= p[stage]",
+             "generator('G1').generation <= p[month",
+             "generator('G1').generation <= p[]",
+         })
+    {
+      INFO(src);
+      CHECK_THROWS_AS(static_cast<void>(ConstraintParser::parse(src)),
+                      ConstraintParseError);
+    }
+  }
+
+  TEST_CASE("variable * variable is still rejected")  // NOLINT
+  {
+    for (const auto* src :
+         {
+             "generator('G1').generation * generator('G2').generation <= 1",
+             "a * generator('G1').generation * generator('G2').generation "
+             "<= 1",
+             "(a + generator('G1').generation) * generator('G2').generation "
+             "<= 1",
+         })
+    {
+      INFO(src);
+      try {
+        [[maybe_unused]] auto expr = ConstraintParser::parse(src);
+        FAIL("expected ConstraintParseError");
+      } catch (const ConstraintParseError& e) {
+        CHECK(e.message().find("Non-linear") != std::string::npos);
+        CHECK(e.message().find("decision variables") != std::string::npos);
+      }
+    }
+  }
+
+  TEST_CASE("division by a param is still rejected")  // NOLINT
+  {
+    CHECK_THROWS_AS(static_cast<void>(ConstraintParser::parse(
+                        "generator('G1').generation / a <= 1")),
+                    ConstraintParseError);
   }
 }

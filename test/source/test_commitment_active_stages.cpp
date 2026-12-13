@@ -30,13 +30,16 @@ namespace active_stages_test
 namespace
 {
 
-[[nodiscard]] std::string make_json(std::string_view uc, bool phases)
+[[nodiscard]] std::string make_json(std::string_view uc,
+                                    bool phases,
+                                    bool cross_stage = true)
 {
   return std::format(
       R"({{
   "options": {{"annual_discount_rate": 0.0, "output_format": "csv",
                "model_options": {{"use_single_bus": true,
                                   "demand_fail_cost": 100000,
+                                  "commitment_cross_stage": {2},
                                   "scale_objective": 1}}}},
   "simulation": {{
     "block_array": [{{"uid": 1, "duration": 1}}, {{"uid": 2, "duration": 1}},
@@ -48,7 +51,7 @@ namespace
       {{"uid": 2, "first_block": 2, "count_block": 2, "chronological": true}},
       {{"uid": 3, "first_block": 4, "count_block": 2, "chronological": true}},
       {{"uid": 4, "first_block": 6, "count_block": 2, "chronological": true}}],
-    {}
+    {0}
     "scenario_array": [{{"uid": 1, "probability_factor": 1}}]}},
   "system": {{
     "name": "active_stages",
@@ -59,13 +62,14 @@ namespace
       {{"uid": 1, "name": "g1", "bus": "b1", "gcost": 10, "capacity": 100}},
       {{"uid": 2, "name": "g2", "bus": "b1", "gcost": 100,
         "capacity": 1000}}],
-    {}}}
+    {1}}}
 }})",
       phases
           ? R"("phase_array": [{"uid": 1, "first_stage": 0, "count_stage": 2},
                                  {"uid": 2, "first_stage": 2, "count_stage": 2}],)"
           : "",
-      uc);
+      uc,
+      cross_stage);
 }
 
 [[nodiscard]] std::string full_uc(std::string_view active)
@@ -128,21 +132,29 @@ TEST_CASE(  // NOLINT
     "Commitment active per stage - integer-free fill stages")
 {
   using namespace active_stages_test;
-  // active stages 1–2: each stage starts from initial_status = 0:
-  //   2·50·10 + 2·100 + 1500 = 2700 per stage
-  // inactive stages 3–4: g1 continuous with its own pmin 0 (the
-  //   commitment pmin 40 is not enforced): 2·30·10 = 600 per stage
+  // active stages 1–2: one start (stage 2 continues stage 1,
+  //   `commitment_cross_stage`): 2·(2·50·10 + 2·100) + 1500 = 5100 − 1200
+  //   → stages 1–2 cost 3900 + inactive 3–4 (g1 continuous with its own
+  //   pmin 0): 2·30·10 = 600 per stage
   const auto a = solve(make_json(full_uc("[1, 1, 0, 0]"), /*phases=*/false));
-  CHECK(a.obj == doctest::Approx((2.0 * 2700.0) + (2.0 * 600.0)));
+  CHECK(a.obj == doctest::Approx(3900.0 + (2.0 * 600.0)));
   CHECK(a.nint == 12);  // u, v, w per block of stages 1–2 (all binary)
+  // per-stage restart (option off): each stage starts from
+  //   initial_status = 0: 2·50·10 + 2·100 + 1500 = 2700 per stage
+  const auto a_off = solve(make_json(
+      full_uc("[1, 1, 0, 0]"), /*phases=*/false, /*cross_stage=*/false));
+  CHECK(a_off.obj == doctest::Approx((2.0 * 2700.0) + (2.0 * 600.0)));
   // boundaries active → inactive → active: stage 3 restarts from off
   //   stage 3 with load 30 < pmin 40: the backup serves 2·30·100
   const auto b = solve(make_json(full_uc("[1, 0, 1, 0]"), /*phases=*/false));
   CHECK(b.obj == doctest::Approx(2700.0 + 1000.0 + 6000.0 + 600.0));
   CHECK(b.nint == 12);
-  // all active: stages 3–4 by the backup
+  // all active: stages 3–4 by the backup (one start in stage 1)
   const auto c = solve(make_json(full_uc(""), /*phases=*/false));
-  CHECK(c.obj == doctest::Approx((2.0 * 2700.0) + (2.0 * 6000.0)));
+  CHECK(c.obj == doctest::Approx(3900.0 + (2.0 * 6000.0)));
+  const auto c_off =
+      solve(make_json(full_uc(""), /*phases=*/false, /*cross_stage=*/false));
+  CHECK(c_off.obj == doctest::Approx((2.0 * 2700.0) + (2.0 * 6000.0)));
   CHECK(c.nint == 24);
   // never active: plain economic dispatch, no integers
   const auto d = solve(make_json(full_uc("0"), /*phases=*/false));
@@ -168,8 +180,9 @@ TEST_CASE(  // NOLINT
     "Commitment active per stage - SDDP with an integer-free fill phase")
 {
   using namespace active_stages_test;
-  // phase 1 = stages 1–2 (MIP), phase 2 = stages 3–4 (inactive): same
-  // optimum as the monolithic solve, 6600
+  // phase 1 = stages 1–2 (MIP, one LP: stage 2 continues stage 1),
+  // phase 2 = stages 3–4 (inactive): same optimum as the monolithic
+  // solve, 3900 + 1200
   Planning base;
   base.merge(
       parse_planning_json(make_json(full_uc("[1, 1, 0, 0]"), /*phases=*/true)));
@@ -181,8 +194,8 @@ TEST_CASE(  // NOLINT
   auto results = sddp.solve();
   REQUIRE(results.has_value());
   REQUIRE_FALSE(results->empty());
-  CHECK(results->back().upper_bound == doctest::Approx(6600.0));
-  CHECK(results->back().lower_bound == doctest::Approx(6600.0));
+  CHECK(results->back().upper_bound == doctest::Approx(5100.0));
+  CHECK(results->back().lower_bound == doctest::Approx(5100.0));
 }
 
 TEST_CASE(  // NOLINT

@@ -7,7 +7,9 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -22,11 +24,13 @@
 #include <utility>
 
 #include <fcntl.h>
+#include <gtopt/closed_runtime.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/std_compat.hpp>
-#include <spdlog/spdlog.h>
 
 #if GTOPT_PLATFORM_POSIX
 #  include <sys/stat.h>
@@ -65,7 +69,7 @@ namespace
   return abs;
 }
 
-[[nodiscard]] std::string errno_text(int err)
+[[nodiscard]] std::string sandbox_errno_text(int err)
 {
   return std::error_code(err, std::generic_category()).message();
 }
@@ -164,6 +168,48 @@ std::optional<std::string> unsafe_relative_path(std::string_view rel)
   return std::nullopt;
 }
 
+namespace
+{
+/// Why @p name cannot be a Windows file name (Win32 naming rules): one of
+/// `< > : " | ? *` or a control character, a trailing dot or space, or a
+/// reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or
+/// without an extension).  Checked on Windows only, where creating such a
+/// directory fails late ("Invalid argument") or names a device
+/// (`[[maybe_unused]]`: the call sits under `if constexpr`).
+[[maybe_unused]] std::optional<std::string> windows_unsafe_file_name(
+    std::string_view name)
+{
+  constexpr std::string_view reserved_chars = R"(<>:"|?*)";
+  if (std::ranges::any_of(name,
+                          [&](char c)
+                          {
+                            return static_cast<unsigned char>(c) < 0x20
+                                || reserved_chars.contains(c);
+                          }))
+  {
+    return std::string {
+        R"(contains a character Windows forbids in a file name (< > : " | ? * or a control character))"};
+  }
+  if (!name.empty() && (name.back() == '.' || name.back() == ' ')) {
+    return std::string {"ends with a dot or a space (not kept by Windows)"};
+  }
+  std::string stem {name.substr(0, name.find('.'))};
+  std::ranges::transform(stem,
+                         stem.begin(),
+                         [](unsigned char c)
+                         { return static_cast<char>(std::toupper(c)); });
+  constexpr std::array<std::string_view, 4> devices {
+      "CON", "PRN", "AUX", "NUL"};
+  const bool numbered = stem.size() == 4
+      && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '1'
+      && stem[3] <= '9';
+  if (numbered || std::ranges::contains(devices, std::string_view {stem})) {
+    return std::format("is the reserved Windows device name '{}'", stem);
+  }
+  return std::nullopt;
+}
+}  // namespace
+
 std::optional<std::string> unsafe_path_component(std::string_view name)
 {
   if (auto why = unsafe_relative_path(name)) {
@@ -174,6 +220,11 @@ std::optional<std::string> unsafe_path_component(std::string_view name)
   }
   if (name == ".") {
     return std::string {"is '.'"};
+  }
+  if constexpr (platform::is_windows) {
+    if (auto why = windows_unsafe_file_name(name)) {
+      return why;
+    }
   }
   return std::nullopt;
 }
@@ -376,7 +427,7 @@ std::expected<PathSandbox, std::string> PathSandbox::create(
     if (fd < 0) {
       return std::unexpected(std::format("path sandbox: cannot open '{}': {}",
                                          canonical.string(),
-                                         errno_text(errno)));
+                                         sandbox_errno_text(errno)));
     }
     impl->roots.push_back(Impl::Root {
         .lexical = lexical,
@@ -479,7 +530,7 @@ std::expected<int, std::string> PathSandbox::open_fd(const fs::path& path,
           res->abs.string()));
     }
     return std::unexpected(std::format(
-        "cannot open '{}': {}", res->abs.string(), errno_text(err)));
+        "cannot open '{}': {}", res->abs.string(), sandbox_errno_text(err)));
   }
   if (created) {
     (void)::fchmod(fd, k_sandbox_file_mode);
@@ -507,7 +558,7 @@ std::expected<void, std::string> PathSandbox::create_directories(
   FdGuard dir {::dup(root.fd)};
   if (dir.fd < 0) {
     return std::unexpected(
-        std::format("path sandbox: dup: {}", errno_text(errno)));
+        std::format("path sandbox: dup: {}", sandbox_errno_text(errno)));
   }
   fs::path walked = root.canonical;
   for (const auto& comp : rel) {
@@ -524,7 +575,7 @@ std::expected<void, std::string> PathSandbox::create_directories(
       if (!made && errno != EEXIST) {
         return std::unexpected(std::format("cannot create directory '{}': {}",
                                            walked.string(),
-                                           errno_text(errno)));
+                                           sandbox_errno_text(errno)));
       }
       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
       next = ::openat(dir.fd, comp.c_str(), dflags);
@@ -542,8 +593,9 @@ std::expected<void, std::string> PathSandbox::create_directories(
             res->abs.string(),
             walked.string()));
       }
-      return std::unexpected(std::format(
-          "cannot open directory '{}': {}", walked.string(), errno_text(err)));
+      return std::unexpected(std::format("cannot open directory '{}': {}",
+                                         walked.string(),
+                                         sandbox_errno_text(err)));
     }
     ::close(dir.fd);
     dir.fd = next;
@@ -662,9 +714,9 @@ std::optional<PathSandboxConfig> path_sandbox_config_from_env()
   {
     const auto flag = parse_env_flag(ns);
     if (!flag) {
-      spdlog::warn("${}='{}' is not a boolean; symlinks stay allowed",
-                   k_sandbox_no_symlinks_env,
-                   ns);
+      SPDLOG_WARN("${}='{}' is not a boolean; symlinks stay allowed",
+                  k_sandbox_no_symlinks_env,
+                  ns);
     }
     cfg.no_symlinks = flag.value_or(false);
   }
@@ -734,8 +786,8 @@ std::expected<int, std::string> sandbox_open_fd(const fs::path& path,
       static_cast<platform::open_flags>(flags) | platform::o_cloexec,
       default_mode);
   if (fd < 0) {
-    return std::unexpected(
-        std::format("cannot open '{}': {}", path.string(), errno_text(errno)));
+    return std::unexpected(std::format(
+        "cannot open '{}': {}", path.string(), sandbox_errno_text(errno)));
   }
   return fd;
 }
@@ -767,7 +819,7 @@ bool sandbox_create_directories(const fs::path& path, std::error_code& ec)
   std::error_code probe;
   const bool existed = fs::is_directory(path, probe);
   if (auto r = sandbox_create_directories(path); !r) {
-    spdlog::error("{}", r.error());
+    SPDLOG_ERROR("{}", r.error());
     ec = std::make_error_code(std::errc::permission_denied);
     return false;
   }
@@ -804,6 +856,19 @@ namespace
   return p;
 }
 
+/// A stream for a refused / failed sandboxed open: not open AND in the
+/// failed state, so `if (!in)` sees the failure exactly as with a plain
+/// `std::ifstream` on a missing file.  A default-constructed stream is
+/// `good()`: callers testing `!in` would read it as an empty file
+/// (a refused cut-file sidecar became an empty manifest).
+template<typename Stream>
+[[nodiscard]] Stream failed_stream()
+{
+  Stream s;
+  s.setstate(std::ios::failbit);
+  return s;
+}
+
 /// Open @p path through the sandbox (openat2 / O_NOFOLLOW checks), then
 /// attach a stream of type @p Stream to that same file through its fd.
 template<typename Stream>
@@ -821,9 +886,9 @@ template<typename Stream>
     if (access == SandboxAccess::write
         || fs::exists(fs::symlink_status(path, ec)))
     {
-      spdlog::error("{}", fd.error());
+      SPDLOG_ERROR("{}", fd.error());
     }
-    return {};
+    return failed_stream<Stream>();
   }
   const auto via = fd_reopen_path(*fd);
   Stream out;
@@ -849,8 +914,8 @@ std::ofstream sandbox_ofstream(const fs::path& path, std::ios::openmode mode)
   // file itself: the stream is bound to the inode `open_fd` resolved, not
   // to whatever the name points at by the time std::ofstream opens it.
   if (auto r = sb->check(path, SandboxAccess::write); !r) {
-    spdlog::error("{}", r.error());
-    return {};
+    SPDLOG_ERROR("{}", r.error());
+    return failed_stream<std::ofstream>();
   }
   return open_sandboxed_stream<std::ofstream>(
       *sb, path, O_WRONLY | O_CREAT, SandboxAccess::write, mode);
@@ -863,8 +928,8 @@ std::ifstream sandbox_ifstream(const fs::path& path, std::ios::openmode mode)
     return std::ifstream {path, mode};
   }
   if (auto r = sb->check(path, SandboxAccess::read); !r) {
-    spdlog::error("{}", r.error());
-    return {};
+    SPDLOG_ERROR("{}", r.error());
+    return failed_stream<std::ifstream>();
   }
   return open_sandboxed_stream<std::ifstream>(
       *sb, path, O_RDONLY, SandboxAccess::read, mode);

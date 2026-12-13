@@ -14,6 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from gtopt_shared import output_reader
 from plp2gtopt.plp_parser import PLPParser
 from plp2gtopt.plp2gtopt import convert_plp_case
 
@@ -174,9 +175,9 @@ def _read_solution_csv(results_dir: Path) -> dict[str, int | float | str]:
 def _read_output(results_dir: Path, component: str, name: str) -> pd.DataFrame | None:
     """Read a parquet or csv output from results_dir/component/name.{parquet,csv}.
 
-    Handles the hive-partitioned parquet layout
-    ``{name}.parquet/scene=<N>/phase=<M>/part.parquet`` and CSV shards
-    ``{name}_s*_p*.csv`` alongside the legacy single-file layout.
+    Every layout through :mod:`gtopt_shared.output_reader`: the hive
+    Parquet dataset of either ``output_partition``, CSV shards
+    ``{name}_s<S>[_p<P>].csv`` and the legacy single file.
 
     Auto-pivots the new **long** Parquet layout (columns
     ``[scenario, stage, block, uid, value, scene, phase]``) to the
@@ -184,19 +185,7 @@ def _read_output(results_dir: Path, component: str, name: str) -> pd.DataFrame |
     test assertions written against the wide layout keep working.  See
     `project_long_layout_powerbi` for the layout switch.
     """
-    comp_dir = results_dir / component
-    parquet_path = comp_dir / f"{name}.parquet"
-    df: pd.DataFrame | None = None
-    if parquet_path.is_dir() or parquet_path.is_file():
-        df = pd.read_parquet(parquet_path)
-    if df is None:
-        csv_shards = sorted(comp_dir.glob(f"{name}_s*_p*.csv"))
-        if csv_shards:
-            df = pd.concat([pd.read_csv(f) for f in csv_shards], ignore_index=True)
-        else:
-            csv_path = comp_dir / f"{name}.csv"
-            if csv_path.is_file():
-                df = pd.read_csv(csv_path)
+    df = output_reader.read_stream_pandas(results_dir, f"{component}/{name}")
     if df is None:
         return None
     # Auto-pivot long → wide when the new layout is detected.

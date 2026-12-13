@@ -59,6 +59,117 @@ inline constexpr DefaultRef<int> default_aperture_fcut_after_drops {
     "sddp",
     "aperture-fcut-after-drops",
 };
+/// `[sddp] aperture-fcut-eps`: margin step of repeated aperture
+/// feasibility cuts (0 = off).
+inline constexpr DefaultRef<double> default_aperture_fcut_eps {
+    "sddp",
+    "aperture-fcut-eps",
+};
+/// `[sddp] aperture-fcut-max-repeats`: feasibility cuts per aperture
+/// under `aperture-fcut-eps > 0` (-1 = auto = 2 x state variables).
+inline constexpr DefaultRef<int> default_aperture_fcut_max_repeats {
+    "sddp",
+    "aperture-fcut-max-repeats",
+};
+/// `[sddp] aperture-fcut-repeat-tol`: normalised distance under which a
+/// new aperture feasibility cut repeats the previous one (and is
+/// relaxed by `aperture-fcut-eps`).
+inline constexpr DefaultRef<double> default_aperture_fcut_repeat_tol {
+    "sddp",
+    "aperture-fcut-repeat-tol",
+};
+/// `[sddp] aperture-fcut-dump-after`: proven infeasibilities of an
+/// aperture before its LP + trial state are dumped under
+/// `aperture-fcut-eps > 0` (-1 = auto = floor(state variables / 2) + 1,
+/// 0 = off).
+inline constexpr DefaultRef<int> default_aperture_fcut_dump_after {
+    "sddp",
+    "aperture-fcut-dump-after",
+};
+/// `[sddp] aperture-drop-tolerance`: infeasible aperture share that
+/// still lets a convergence stop through (0 = strict).
+inline constexpr DefaultRef<double> default_aperture_drop_tolerance {
+    "sddp",
+    "aperture-drop-tolerance",
+};
+/// `[sddp] aperture-drop-weighting`: how the expected cut of a cell with
+/// dropped apertures is weighted (lower_bound / skip_cut / renormalise).
+inline constexpr DefaultRef<ApertureDropWeighting>
+    default_aperture_drop_weighting {
+        "sddp",
+        "aperture-drop-weighting",
+    };
+/// `[sddp] aperture-fcut-reduced-iterations`: iterations whose aperture
+/// re-forward is reduced to phases s-1..s (PLP DualFactIter).
+inline constexpr DefaultRef<int> default_aperture_fcut_reduced_iterations {
+    "sddp",
+    "aperture-fcut-reduced-iterations",
+};
+/// `[sddp] aperture-failure-dump`: which failed apertures are dumped.
+inline constexpr DefaultRef<ApertureFailureDump> default_aperture_failure_dump {
+    "sddp",
+    "aperture-failure-dump",
+};
+/// `[sddp] aperture-failure-dump-max`: dump cap per run.
+inline constexpr DefaultRef<int> default_aperture_failure_dump_max {
+    "sddp",
+    "aperture-failure-dump-max",
+};
+/// `[sddp] aperture-rescue`: retry of abandoned / non-optimal apertures.
+inline constexpr DefaultRef<ApertureRescueMode> default_aperture_rescue_mode {
+    "sddp",
+    "aperture-rescue",
+};
+/// `[sddp] infeasibility-dump-after`: infeasibility-loop dump trigger.
+inline constexpr DefaultRef<int> default_infeasibility_dump_after {
+    "sddp",
+    "infeasibility-dump-after",
+};
+/// `[sddp] infeasibility-dump-factor`: k of the auto threshold ceil(k·M).
+inline constexpr DefaultRef<double> default_infeasibility_dump_factor {
+    "sddp",
+    "infeasibility-dump-factor",
+};
+/// `[sddp] infeasibility-dump-keep`: loop dumps kept per key.
+inline constexpr DefaultRef<int> default_infeasibility_dump_keep {
+    "sddp",
+    "infeasibility-dump-keep",
+};
+/// `[sddp] infeasibility-dump-max-mb`: byte cap of the loop dumps (MiB).
+inline constexpr DefaultRef<int> default_infeasibility_dump_max_mb {
+    "sddp",
+    "infeasibility-dump-max-mb",
+};
+/// `[sddp] forward-infeas-rollback-scope`: cuts the rollback deletes.
+inline constexpr DefaultRef<RollbackScope>
+    default_forward_infeas_rollback_scope {
+        "sddp",
+        "forward-infeas-rollback-scope",
+    };
+/// `[sddp] aperture-failure-value`: value of an aperture that stays failed
+/// (wettest / drop_weighting / elastic / stale).  The default (`wettest`
+/// since 1.4) is this ONE entry of the defaults file.
+inline constexpr DefaultRef<ApertureFailureValue>
+    default_aperture_failure_value {
+        "sddp",
+        "aperture-failure-value",
+    };
+/// `[sddp] aperture-fcut-cell-cut`: optimality cut of a cell with fcuts.
+inline constexpr DefaultRef<ApertureFcutCellCut>
+    default_aperture_fcut_cell_cut {
+        "sddp",
+        "aperture-fcut-cell-cut",
+    };
+/// `[sddp] aperture-drop-floor-alpha-min`: alpha_min as aperture floor.
+inline constexpr DefaultRef<bool> default_aperture_drop_floor_alpha_min {
+    "sddp",
+    "aperture-drop-floor-alpha-min",
+};
+/// `[sddp] infeasibility-dump-iis`: conflict refiner in loop dumps.
+inline constexpr DefaultRef<bool> default_infeasibility_dump_iis {
+    "sddp",
+    "infeasibility-dump-iis",
+};
 /// `[sddp] feasibility-cut-links`.
 inline constexpr DefaultRef<FeasibilityCutLinks> default_feasibility_cut_links {
     "sddp",
@@ -80,6 +191,11 @@ inline constexpr DefaultRef<ModelOptionsInherit>
 inline constexpr DefaultRef<int> default_cascade_inherit_optimality_cuts {
     "cascade",
     "inherit-optimality-cuts",
+};
+/// `[cascade] inherit-feasibility-cuts`.
+inline constexpr DefaultRef<int> default_cascade_inherit_feasibility_cuts {
+    "cascade",
+    "inherit-feasibility-cuts",
 };
 /// `[cascade] inherit-cuts-missing-key`.
 inline constexpr DefaultRef<CutMissingKeyMode>

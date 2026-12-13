@@ -1188,6 +1188,63 @@ TEST_CASE("AC power flow: DC-angle cold start")  // NOLINT
   }
 }
 
+TEST_CASE("AC power flow: phase-shift cold start")  // NOLINT
+{
+  // 0 —Yd 30° (shift at 0)→ 1 —line→ 2 ←Yd 150° (shift at 3)— 3: the
+  // shifts put bus 1 and 2 at −30° and bus 3 at −30° + 150° at no load
+  constexpr double deg = std::numbers::pi / 180.0;
+  acpf::Network net {
+      .slack = 0,
+      .s_load = {Complex {}, Complex {}, Complex {}, Complex {}},
+      .b_shunt = {0.0, 0.0, 0.0, 0.0},
+      .branches =
+          {
+              {.from = 0, .to = 1, .r = 0.0, .x = 0.1, .shift = 30.0 * deg},
+              {.from = 1, .to = 2, .r = 0.01, .x = 0.1},
+              {.from = 3, .to = 2, .r = 0.0, .x = 0.1, .shift = 150.0 * deg},
+          },
+  };
+  const acpf::Options start_only {
+      .method = acpf::Method::newton,
+      .max_iterations = 0,
+      .cold_start = acpf::ColdStart::shifted,
+  };
+  const auto s0 = acpf::solve(net, start_only);
+  REQUIRE(std::isfinite(s0.v[3].real()));
+  CHECK(std::arg(s0.v[1]) == doctest::Approx(-30.0 * deg));
+  CHECK(std::arg(s0.v[2]) == doctest::Approx(-30.0 * deg));
+  // bus 3 is the from side of the 150° unit: θ3 = θ2 + 150°
+  CHECK(std::arg(s0.v[3]) == doctest::Approx(120.0 * deg));
+  CHECK(std::abs(s0.v[3]) == doctest::Approx(1.0));
+  // at no load that start is the solution
+  const auto noload = acpf::solve(net,
+                                  {.method = acpf::Method::newton,
+                                   .tolerance = 1e-12,
+                                   .cold_start = acpf::ColdStart::shifted});
+  REQUIRE(noload.converged);
+  CHECK(noload.iterations <= 1);
+  CHECK(std::abs(noload.v[3] - s0.v[3]) < 1e-9);
+
+  // loaded: converges from the shifted start, to the point the DC start
+  // (which carries the shifts as injections) reaches too
+  net.s_load[2] = Complex {0.8, 0.3};
+  net.s_load[3] = Complex {0.4, 0.1};
+  const auto sh = acpf::solve(net,
+                              {.method = acpf::Method::newton,
+                               .tolerance = 1e-12,
+                               .cold_start = acpf::ColdStart::shifted});
+  const auto dc = acpf::solve(net,
+                              {.method = acpf::Method::newton,
+                               .tolerance = 1e-12,
+                               .cold_start = acpf::ColdStart::dc});
+  REQUIRE(sh.converged);
+  REQUIRE(dc.converged);
+  for (std::size_t i = 0; i < 4; ++i) {
+    CAPTURE(i);
+    CHECK(std::abs(sh.v[i] - dc.v[i]) < 1e-9);
+  }
+}
+
 TEST_CASE("AC power flow: phase shifter")  // NOLINT
 {
   // two parallel paths 0 → 1; a shift on one of them moves P between

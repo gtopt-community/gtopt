@@ -13,20 +13,27 @@
 
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include <gtopt/exit_code.hpp>
 #include <gtopt/log_flush.hpp>
 #include <gtopt/lp_matrix_options.hpp>
 #include <gtopt/solver_options.hpp>
+#include <gtopt/solver_probe_markers.hpp>
 
 namespace gtopt
 {
+
+/// Overflow policy of the async logger; defined in gtopt/log_async.hpp.
+enum class LogAsyncPolicy : std::uint8_t;
 
 struct Planning;  ///< Forward declaration; full type in gtopt/planning.hpp.
 
@@ -60,6 +67,9 @@ struct MainOptions
    * - a directory name (resolved to ``dir/dir.json``).
    */
   std::vector<std::string> planning_files {};
+  /** @brief How the planning files are merged: "legacy" (default) or
+   * "by-uid" (`--merge-rule`, merge_by_uid.hpp). */
+  std::optional<std::string> merge_rule {};
 
   // ---- I/O directories / formats ----
   /** @brief Override for the input data directory */
@@ -124,20 +134,29 @@ struct MainOptions
 
   /** @brief Enable/disable the spdlog async logger wrapper.
    *
-   * Default (``true`` / unset): the default logger is wrapped in an
-   * ``async_logger`` with bounded queue + ``overrun_oldest`` overflow
-   * policy + 2 worker threads.  This isolates the solver's hot threads
-   * from sink I/O and prevents the queue-full deadlock that previously
-   * fired during cascade level transitions on the large hydrothermal case.
+   * Default (``true`` / unset): the default logger is gtopt's async
+   * logger (one bounded queue, one worker thread) with the overflow
+   * policy of `log_async_policy`.
    *
    * Set to ``false`` (``--no-async-logger``) to keep the synchronous
-   * default logger.  Useful as a debug fallback when a future workload
-   * exposes a different async-logger pathology (e.g. silent drops under
-   * trace storms, drain stalls during signal handling).  Costs a sink
-   * mutex on every log call from every solver thread, so expect a
-   * measurable slowdown on cascade transitions and parallel LP build —
-   * use only for diagnosis. */
+   * default logger (same as ``--log-async-policy sync``).  Useful as a debug
+   * fallback when a future workload exposes a different async-logger pathology
+   * (e.g. silent drops under trace storms, drain stalls during signal
+   * handling).  Costs a sink mutex on every log call from every solver thread,
+   * so expect a measurable slowdown on cascade transitions and parallel LP
+   * build — use only for diagnosis. */
   std::optional<bool> async_logger {};
+
+  /** @brief Overflow policy of the async logger (`--log-async-policy`):
+   * `nonblocking` (default: never waits more than a few ms; lines below
+   * warn are dropped and counted when the queue is full, warnings /
+   * errors go to stderr instead), `block` (every producer waits: can
+   * hang on a stalled sink), `overrun_oldest` (the policy
+   * before: evicts the oldest queued line, warnings
+   * included) or `sync` (no queue).  `--no-async-logger` and
+   * `--trace-log` force `sync`.  Validated by
+   * `resolve_log_async_policy`. */
+  std::optional<std::string> log_async_policy {};
 
   /** @brief Seconds between periodic flushes of the default logger
    * (`--log-flush-interval`).
@@ -264,6 +283,19 @@ struct MainOptions
    *  "auto"/0 = formula).  Legacy mode selector when no mode is given
    *  (deprecated): -1 → per_scene, 1 → per_aperture, K > 1 → chunked K. */
   std::optional<int> sddp_aperture_chunk_size {};
+  /** @brief Failed-aperture LP dumps (`--aperture-failure-dump`): "none",
+   *  "no_cut" (default) or "all".  Validated via
+   *  `require_enum<ApertureFailureDump>` when applied. */
+  std::optional<std::string> sddp_aperture_failure_dump {};
+  /** @brief Cap of failed-aperture dumps per run
+   *  (`--aperture-failure-dump-max`). */
+  std::optional<int> sddp_aperture_failure_dump_max {};
+  /** @brief Retry of abandoned / non-optimal apertures (`--aperture-rescue`):
+   *  "none" or "numerics" (default). */
+  std::optional<std::string> sddp_aperture_rescue {};
+  /** @brief Infeasibility-loop dump threshold
+   *  (`--infeasibility-dump-after`; -1 = auto, 0 = off). */
+  std::optional<int> sddp_infeasibility_dump_after {};
   /** @brief SDDP hot start from saved cuts (`--hot-start`).
    *
    * true: keep a JSON / `--set` `cut_recovery_mode`, else `replace`, and
@@ -376,6 +408,13 @@ struct MainOptions
    * `apply_cli_options`. */
   std::optional<std::string> write_out {};
 
+  /** @brief Signal handling of the standalone binary: "graceful"
+   *  (default) or "os".  `standalone/source/main.cpp` pre-scans argv for
+   *  it before any thread starts (`--signal-handling os` = no signal
+   *  manager at all); `apply_cli_options` also records it in
+   *  `planning.options.signal_handling`. */
+  std::optional<std::string> signal_handling {};
+
   // ---- solver selection ----
   /** @brief LP solver backend name ("clp", "cbc", "cplex", "highs").
    * When empty, auto-detects from available plugins. */
@@ -433,6 +472,13 @@ struct MainOptions
    * `--set model_options.allow_oversupply=true`. */
   std::optional<bool> allow_oversupply {};
 
+  /** @brief Run without line losses on every line (CLI shortcut).
+   * Bound to `--no-line-losses`; shorthand for
+   * `--set model_options.use_line_losses=false
+   *  --set model_options.line_losses_override=true`: the global off
+   * beats every per-line `use_line_losses` / `line_losses_mode`. */
+  std::optional<bool> no_line_losses {};
+
   /** @brief LP-relax every phase (`continuous_phases = "all"`).
    *
    * Bound to the CLI flag `--no-mip`.  When set, every integer / binary
@@ -449,11 +495,23 @@ struct MainOptions
    * full semantics (input warn + output JSON rename). */
   std::optional<std::string> naming_dialect {};
 
+  /** @brief LP label render style (CLI shortcut, issue #508).
+   *
+   * Bound to `--lp-label-style <compact|extended>`.  Forwards to
+   * `model_options.lp_label_style` (CLI > JSON > default `compact`). */
+  std::optional<std::string> lp_label_style {};
+
   /** @brief Post-MIP pricing method (CLI shortcut).
    *
    * Bound to the CLI flag `--pricing-mode <fixed|relaxed|fast_start>`.
    * Forwards to `model_options.pricing_mode`; see the docstring there. */
   std::optional<std::string> pricing_mode {};
+
+  /** @brief Market price convention preset (CLI shortcut).
+   *
+   * Bound to `--price-convention <default|cl|pe|bo|pjm|nyiso|ercot>`.
+   * Forwards to `model_options.price_convention`. */
+  std::optional<std::string> price_convention {};
 
   /** @brief Target relative MIP optimality gap (CLI shortcut).
    *
@@ -583,34 +641,54 @@ struct MainOptions
 void setup_file_logging(const MainOptions& opts, bool suppress_stdout);
 
 /**
- * @brief Install the async wrapper as spdlog's default logger.
+ * @brief Add the `--trace-log` / `-T` file sink (no-op without it).
  *
- * Public, idempotent wrapper around the internal
- * `ensure_default_logger_async()` helper.  Safe to call from the
- * standalone binary before any other spdlog state is touched so that
- * pre-`gtopt_main()` log lines (CLI parsing diagnostics, env-level
- * load, etc.) are also dispatched through the background thread pool.
+ * Never throws: a trace file that cannot be created (missing or
+ * read-only directory, the path is a directory) leaves tracing off with
+ * one warning, and the run goes on.
+ */
+void setup_trace_log_file(const MainOptions& opts);
+
+/**
+ * @brief Install gtopt's async logger as spdlog's default logger.
  *
- * A second call is a no-op (detected by the registered logger name).
+ * Wraps the current sinks in a `GtoptAsyncLogger` (gtopt/log_async.hpp)
+ * with the process-wide `--log-async-policy` (its default when that is
+ * `sync`).  Safe to call from the standalone binary before any other
+ * spdlog state is touched so that pre-`gtopt_main()` log lines (CLI
+ * parsing diagnostics, env-level load, etc.) also go through the queue.
+ *
+ * Idempotent: a no-op when the default logger already is a gtopt async
+ * logger with that policy.
  */
 void install_async_default_logger();
 
 /**
  * @brief Swap the default logger back to a synchronous one.
  *
- * Reverses `install_async_default_logger()`: rebuilds the default
- * logger as a plain `spdlog::logger` wrapping the same sinks, with
- * the same level.  Useful when the caller decides — after CLI
- * parsing — that the run should NOT use the async wrapper, e.g.:
+ * Waits (bounded, `log_exit_flush_timeout`) until the async queue has
+ * written everything logged so far, then rebuilds the default logger as
+ * a plain `spdlog::logger` over the same sinks, with the same level.
+ * Used for `--log-async-policy sync`, `--no-async-logger` and
+ * `--trace-log` (every trace line must reach disk).
  *
- *   - `--no-async-logger` / `--async-logger=false` was passed.
- *   - `--trace-log` / `-T` was passed: every trace line must land on
- *     disk, so we avoid the bounded queue's `overrun_oldest` policy.
- *
- * Idempotent: a second call is a no-op (the default logger is already
- * synchronous).
+ * Idempotent: a no-op when the default logger is already synchronous.
  */
 void switch_to_sync_default_logger();
+
+/**
+ * @brief The logger policy of a run: `--log-async-policy` (default
+ *        `nonblocking`), forced to `sync` by `--no-async-logger` and by
+ *        `--trace-log`.  An unknown policy name is an error.
+ */
+[[nodiscard]] std::expected<LogAsyncPolicy, std::string>
+resolve_log_async_policy(const MainOptions& opts);
+
+/**
+ * @brief Select @p policy process-wide (`set_log_async_policy`) and
+ *        rebuild the default logger for it (async or sync).
+ */
+void apply_log_async_policy(LogAsyncPolicy policy);
 
 /**
  * @brief Return true when the planning has no demand-shedding penalty.
@@ -635,7 +713,10 @@ void switch_to_sync_default_logger();
  *
  * @return 2 for input errors (missing file, parse error, invalid JSON,
  *         a path refused by the path sandbox, a solver plugin refused
- *         under `--plugin-trust strict`),
+ *         under `--plugin-trust strict`, an output directory that fails
+ *         the pre-flight, a requested solver that cannot run on this
+ *         host -- no GPU, no license: `k_solver_unavailable_marker`,
+ *         `k_solver_license_marker`),
  *         3 for internal/solver errors.
  */
 [[nodiscard]] inline int classify_error_exit_code(
@@ -645,11 +726,20 @@ void switch_to_sync_default_logger();
       || error.contains("Cannot open") || error.contains("parse")
       || error.contains("Invalid") || error.contains("JSON")
       || error.contains("path sandbox")
-      || error.contains("plugin trust 'strict' refused"))
+      || error.contains("plugin trust 'strict' refused")
+      || error.contains("no planning files given")
+      || error.contains("output pre-flight")
+      // A requested solver that cannot run here (no GPU / no license) is
+      // an environment / configuration problem, whatever the solver's own
+      // wording.
+      || error.contains(k_solver_unavailable_marker)
+      || error.contains(k_solver_license_marker))
   {
-    return 2;  // input error
+    return exit_code::input_error;
   }
-  return 3;  // internal/solver error
+  // TODO: carry an ExitCode in the error type instead of
+  // classifying the message text.
+  return exit_code::internal_error;
 }
 
 }  // namespace gtopt

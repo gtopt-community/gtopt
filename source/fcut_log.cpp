@@ -9,15 +9,11 @@
 
 #include <filesystem>
 #include <format>
+#include <limits>
 
 #include <gtopt/fcut_log.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -43,13 +39,13 @@ void FcutLogWriter::write(std::string_view record)
     sandbox_create_directories(m_directory_, mkdir_ec);
     const auto path = std::filesystem::path(m_directory_) / filename;
     if (auto ok = sandbox_check(path, SandboxAccess::write); !ok) {
-      spdlog::error("{}", ok.error());
+      SPDLOG_ERROR("{}", ok.error());
     } else {
       m_out_ = sandbox_ofstream(path, std::ios::out | std::ios::app);
     }
     if (!m_out_.is_open()) {
-      spdlog::warn("fcut_log: cannot open {} — disabling the fcut log",
-                   path.string());
+      SPDLOG_WARN("fcut_log: cannot open {} — disabling the fcut log",
+                  path.string());
       m_enabled_ = false;
       return;
     }
@@ -84,7 +80,18 @@ std::string format_fcut_cut_lines(std::span<const StateVarLink> links,
 
   std::string out;
   for (const auto& cut : cuts) {
+    // Cut LHS at the trial of the previous phase (physical states) —
+    // the `trial:` line; NaN when a column has no link.
+    double lhs_trial = 0.0;
     for (const auto& [col, coef] : cut.cmap) {
+      if (const auto* link = link_for(col); link != nullptr) {
+        lhs_trial += coef
+            * ((link->state_var != nullptr)
+                   ? link->state_var->col_sol_physical()
+                   : link->trial_value);
+      } else {
+        lhs_trial = std::numeric_limits<double>::quiet_NaN();
+      }
       if (const auto* link = link_for(col); link != nullptr) {
         out += std::format("cut: {}:{}{} {} col={} coef={:.17g}\n",
                            link->class_name.full_name(),
@@ -100,8 +107,12 @@ std::string format_fcut_cut_lines(std::span<const StateVarLink> links,
     }
     if (cut.lowb > -kHalfMax) {
       out += std::format("rhs: >= {:.17g}\n", cut.lowb);
+      out += std::format(
+          "trial: lhs={:.17g} viol={:.17g}\n", lhs_trial, cut.lowb - lhs_trial);
     } else {
       out += std::format("rhs: <= {:.17g}\n", cut.uppb);
+      out += std::format(
+          "trial: lhs={:.17g} viol={:.17g}\n", lhs_trial, lhs_trial - cut.uppb);
     }
   }
   return out;

@@ -339,6 +339,71 @@ Status solve(const void* sp, void* np, double* b) noexcept
   return Status::ok;
 }
 
+/// x = A^-T b on the same factors.  Pr A Pc = L U gives A^T = Pc U^T L^T
+/// Pr: y = Pc^T b, U^T z = y (forward, by the columns of U: the
+/// supernode's upper triangle and the U store), L^T w = z (backward, by
+/// the columns of L), x = Pr^T w.
+Status solve_transpose(const void* sp, void* np, double* b) noexcept
+{
+  const auto& s = *static_cast<const Sym*>(sp);
+  auto& num = *static_cast<Num*>(np);
+  if (!num.factored || !num.have_lu || num.l.Store == nullptr
+      || num.u.Store == nullptr)
+  {
+    return Status::failed;
+  }
+  const int n = num.n;
+  const auto* ls = static_cast<const SCformat*>(num.l.Store);
+  const auto* us = static_cast<const NCformat*>(num.u.Store);
+  const auto* lval = static_cast<const double*>(ls->nzval);
+  const auto* uval = static_cast<const double*>(us->nzval);
+  double* x = num.x.data();
+  for (int k = 0; k < n; ++k) {
+    x[s.perm_c[static_cast<std::size_t>(k)]] = b[k];
+  }
+  const auto fst = [&](int k) { return ls->sup_to_col[k]; };
+  for (int k = 0; k <= ls->nsuper; ++k) {
+    const int fsupc = fst(k);
+    const int istart = ls->rowind_colptr[fsupc];
+    const int nsupr = ls->rowind_colptr[fsupc + 1] - istart;
+    const int nsupc = fst(k + 1) - fsupc;
+    const double* m = lval + ls->nzval_colptr[fsupc];
+    for (int c = 0; c < nsupc; ++c) {
+      const int j = fsupc + c;
+      double acc = x[j];
+      for (int i = us->colptr[j]; i < us->colptr[j + 1]; ++i) {
+        acc -= uval[i] * x[us->rowind[i]];
+      }
+      for (int r = 0; r < c; ++r) {
+        acc -= m[r + (c * nsupr)] * x[fsupc + r];
+      }
+      x[j] = acc / m[c + (c * nsupr)];
+    }
+  }
+  for (int k = ls->nsuper; k >= 0; --k) {
+    const int fsupc = fst(k);
+    const int istart = ls->rowind_colptr[fsupc];
+    const int nsupr = ls->rowind_colptr[fsupc + 1] - istart;
+    const int nsupc = fst(k + 1) - fsupc;
+    const int nrow = nsupr - nsupc;
+    const double* m = lval + ls->nzval_colptr[fsupc];
+    for (int c = nsupc - 1; c >= 0; --c) {
+      double acc = x[fsupc + c];
+      for (int i = 0; i < nrow; ++i) {
+        acc -= m[nsupc + i + (c * nsupr)] * x[ls->rowind[istart + nsupc + i]];
+      }
+      for (int r = c + 1; r < nsupc; ++r) {
+        acc -= m[r + (c * nsupr)] * x[fsupc + r];
+      }
+      x[fsupc + c] = acc;
+    }
+  }
+  for (int k = 0; k < n; ++k) {
+    b[k] = x[num.perm_r[static_cast<std::size_t>(k)]];
+  }
+  return Status::ok;
+}
+
 void free_numeric(void* np) noexcept
 {
   const std::unique_ptr<Num> num {static_cast<Num*>(np)};
@@ -399,6 +464,7 @@ constexpr Symbolic::Ops k_ops {
     .free_numeric = free_numeric,
     .numeric_bytes = numeric_bytes,
     .fill_nnz = fill_nnz,
+    .solve_transpose = solve_transpose,
 };
 
 }  // namespace

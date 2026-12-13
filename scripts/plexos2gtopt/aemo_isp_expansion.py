@@ -118,6 +118,7 @@ from gtopt_shared.point_sampling import (
 )
 
 from gtopt_shared import safe_xml
+from gtopt_shared.cli_flags import add_spill_om_cost_argument, apply_spill_om_cost
 from gtopt_shared.week_sampler import (
     AUDIT_TAG,
     GUARD_STATS,
@@ -141,10 +142,13 @@ from .aemo_isp import (
     IspCase,
     IspCaseOptions,
     IspResolver,
+    MissingTraceError,
     _gen_type,
+    add_missing_traces_argument,
     _json_default,
     _single_child,
     build_dispatch_case,
+    check_missing_traces,
     git_revision,
 )
 from .isp_traces import TraceLocator, steps_per_day, trace_resolution
@@ -647,6 +651,12 @@ class ExpansionOptions:
     include_batteries: bool = True
     constraints: bool = True
     demand_fail_cost: float | None = None
+    #: missing Data File traces: "error" (default) or "zero" (zero-fill);
+    #: see:class:`plexos2gtopt.aemo_isp.IspCaseOptions` 
+    missing_traces: str = "error"
+    #: ``model_options.spill_om_cost`` [USD/hm3] (``--spill-om-cost``;
+    #: ``None`` = the converter default 0.1, 0 = off)
+    spill_om_cost: float | None = None
     #: slack cost for the hard yearly capacity constraints (PLEXOS Penalty
     #: Price -1); None keeps them hard.  SDDP needs them soft: a month
     #: cannot repair the capacity a previous FY built (feasibility cuts on
@@ -1125,6 +1135,7 @@ def _auto_orders(
                 name=opts.name,
                 include_hydro=False,
                 include_batteries=False,
+                missing_traces=opts.missing_traces,
                 isp=isp_c.ConstraintOptions(constraints=False),
             ),
             db=db,
@@ -1183,6 +1194,7 @@ def _auto_day_orders(
                 name=opts.name,
                 include_hydro=False,
                 include_batteries=False,
+                missing_traces=opts.missing_traces,
                 isp=isp_c.ConstraintOptions(constraints=False),
             ),
             db=db,
@@ -1308,6 +1320,9 @@ def _build_expansion_case(  # pylint: disable=too-many-locals,too-many-branches,
         cands += find_battery_candidates(res, months, opts.candidate_prefixes)
     cap_on = {c.name: capainst_stages(months, c, nrep) for c in cands}
     stats: dict[str, Any] = defaultdict(int)
+    #: zero-filled traces over every month (``missing_traces="zero"``)
+    missing: set[str] = set()
+    missing_cols: set[str] = set()
     sched: dict[tuple[str, str], dict[int, np.ndarray]] = defaultdict(dict)
 
     rate = opts.discount_rate
@@ -1350,6 +1365,8 @@ def _build_expansion_case(  # pylint: disable=too-many-locals,too-many-branches,
             include_hydro=opts.include_hydro,
             include_batteries=opts.include_batteries,
             demand_fail_cost=opts.demand_fail_cost,
+            missing_traces=opts.missing_traces,
+            spill_om_cost=opts.spill_om_cost,
             isp=isp_c.ConstraintOptions(
                 constraints=opts.constraints,
                 purchasers=False,
@@ -1400,6 +1417,8 @@ def _build_expansion_case(  # pylint: disable=too-many-locals,too-many-branches,
                     if e["name"] not in known:
                         elems.append({**e, "uid": len(elems) + 1})
                         stats[f"hydro_added_later_{key}"] += 1
+        missing.update(wk.stats.get("missing_traces", []))
+        missing_cols.update(wk.stats.get("missing_trace_columns", []))
         for k, v in wk.stats.get("constraint_groups", {}).items():
             for r, n in v.items():
                 groups[k][r] += n
@@ -1829,6 +1848,7 @@ def _build_expansion_case(  # pylint: disable=too-many-locals,too-many-branches,
                 "use_kirchhoff": False,
                 "demand_fail_cost": voll,
                 "scale_objective": 1000.0,
+                **apply_spill_om_cost({}, opts.spill_om_cost),
                 **(
                     point_storage_options(opts.point_storage_integration)
                     if any(st.get("sampling") == "point" for st in stage_array)
@@ -1879,8 +1899,15 @@ def _build_expansion_case(  # pylint: disable=too-many-locals,too-many-branches,
                 for n, (c, cat, t, mw) in sorted(inst.items())
             ],
             "candidate_categories": {c.name: c.category for c in cands},
+            "missing_traces": sorted(missing | res.missing_traces),
+            "missing_trace_columns": sorted(
+                missing_cols | {f"{f}:{c}" for f, c in res.missing_columns}
+            ),
         }
     )
+    # the expansion's own resolver (candidate traces) follows the policy
+    # of the per-month dispatch cases 
+    check_missing_traces(res, opts.missing_traces)
     return IspCase(planning=planning, schedules=dict(sched), stats=dict(stats))
 
 
@@ -1934,6 +1961,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     p.add_argument("xml", type=Path)
     p.add_argument("-t", "--trace-root", type=Path, action="append", default=[])
+    add_missing_traces_argument(p)
     p.add_argument(
         "--first-fy",
         type=int,
@@ -2060,6 +2088,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--no-batteries", action="store_true")
     p.add_argument("--no-isp-constraints", action="store_true")
     p.add_argument("--demand-fail-cost", type=float, default=None)
+    add_spill_om_cost_argument(p)
     p.add_argument(
         "--capacity-year-fleet",
         choices=CAPACITY_YEAR_FLEET,
@@ -2149,6 +2178,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         include_batteries=not args.no_batteries,
         constraints=not args.no_isp_constraints,
         demand_fail_cost=args.demand_fail_cost,
+        missing_traces=args.missing_traces,
+        spill_om_cost=args.spill_om_cost,
         capacity_penalty=args.capacity_penalty,
         capacity_year_fleet=args.capacity_year_fleet,
         candidate_prefixes=tuple(args.candidate_prefix),
@@ -2156,7 +2187,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         periodic_storage=args.periodic_storage,
         rep_day_periodic=args.rep_day_periodic,
     )
-    case = build_expansion_case(opts)
+    try:
+        case = build_expansion_case(opts)
+    except MissingTraceError as exc:
+        logger.error("%s", exc)
+        return 1
     # provenance: the exact command and converter revision, so a published
     # case can be regenerated with the same pinned flags
     case.stats["command"] = [

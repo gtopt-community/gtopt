@@ -324,7 +324,8 @@ inline auto make_Nscene_2reservoir_planning(std::size_t n_scenes) -> Planning
 }  // namespace
 
 TEST_CASE(  // NOLINT
-    "Cascade 4-level on 10-scene 2-reservoir dual±1 fixture")
+    "Cascade 4-level on 10-scene 2-reservoir dual±1 fixture"
+    * doctest::test_suite("heavy"))
 {
   constexpr std::size_t n_scenes = 10;
   constexpr double efin_target = 150.0;

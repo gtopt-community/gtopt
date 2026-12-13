@@ -7,12 +7,16 @@ they need every solution / dual stream ``<Class>/<field>`` as one value
 per **scenario x block** (or **scenario x stage** for stage quantities
 such as ``Reservoir/efin_sol``).
 
-gtopt writes each stream in one of these layouts, all handled here:
+gtopt writes each stream in one of these layouts, all located by
+:func:`gtopt_shared.output_reader.find_stream`:
 
-* a hive-partitioned Parquet dataset ``<field>.parquet/scene=N/phase=M/
-  part.parquet`` (the default) or a single ``<field>.parquet`` file,
-* per-(scene, phase) shards ``<field>_s<N>_p<M>.{parquet,csv,csv.zst,
-  csv.gz}`` (``output_format = csv``) or a single ``<field>.csv[.zst]``,
+* a hive-partitioned Parquet dataset ``<field>.parquet/scene=N/
+  part.parquet`` (``output_partition = per_scene``, the default) or
+  ``<field>.parquet/scene=N/phase=M/part.parquet`` (``per_phase``), or a
+  single ``<field>.parquet`` file,
+* CSV shards ``<field>_s<N>.{csv,csv.zst,csv.gz}`` (``per_scene``) or
+  ``<field>_s<N>_p<M>.csv...`` (``per_phase``), or a single
+  ``<field>.csv[.zst]``,
 
 with the long schema ``scenario, stage, block, uid, value`` (exact zeros of
 ``_sol`` / ``_cost`` streams are dropped; ``_dual`` streams keep them) or the
@@ -36,37 +40,24 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from gtopt_shared import output_reader
 from gtopt_shared.case_reader import TimeGrid
 
 logger = logging.getLogger(__name__)
 
-_CSV_EXTS = (".csv", ".csv.zst", ".csv.gz")
-
 
 def find_stream(class_dir: Path, field: str) -> list[Path]:
-    """Files (or one Parquet dataset dir) holding ``<class_dir>/<field>``."""
-    pq = class_dir / f"{field}.parquet"
-    if pq.exists():
-        return [pq]
-    shards = sorted(class_dir.glob(f"{field}_s*_p*.parquet"))
-    if shards:
-        return shards
-    for ext in _CSV_EXTS:
-        shards = sorted(class_dir.glob(f"{field}_s*_p*{ext}"))
-        if shards:
-            return shards
-    for ext in _CSV_EXTS:
-        single = class_dir / f"{field}{ext}"
-        if single.is_file():
-            return [single]
-    return []
+    """Files (or one Parquet dataset dir) holding ``<class_dir>/<field>``,
+    in any output layout (see :mod:`gtopt_shared.output_reader`)."""
+    ref = output_reader.find_stream(class_dir.parent, f"{class_dir.name}/{field}")
+    return [] if ref is None else list(ref.paths)
 
 
 def _read_one(path: Path) -> pd.DataFrame:
     if ".parquet" in path.name:
         df = pd.read_parquet(path)
     else:
-        df = pd.read_csv(path)
+        df = output_reader.read_csv_file(path).to_pandas()
     if "uid" not in df.columns or "value" not in df.columns:
         ids = [c for c in ("scenario", "stage", "block") if c in df.columns]
         wide = [c for c in df.columns if str(c).startswith("uid:")]
@@ -114,6 +105,24 @@ class GtoptResults:
     def has(self, class_name: str, field: str) -> bool:
         """Whether the stream exists (possibly empty)."""
         return self.table(class_name, field) is not None
+
+    def require(self, *streams: tuple[str, str]) -> None:
+        """Raise unless every ``(class, field)`` stream exists.
+
+        The readers answer an absent stream with zeros (an optional
+        output, or an element class the case does not have).  A caller
+        whose result is meaningless without a stream (the dispatch of an
+        operating point) checks it first, so a wrong ``results_dir`` or
+        output layout is an error instead of an all-zero dispatch
+        .
+        """
+        missing = [f"{c}/{f}" for c, f in streams if not self.has(c, f)]
+        if missing:
+            raise FileNotFoundError(
+                f"{self.out_dir}: gtopt output stream(s) {', '.join(missing)} "
+                "not found (wrong results directory, or the run did not "
+                "write them)"
+            )
 
     def _scen_idx(self, sub: pd.DataFrame) -> np.ndarray | None:
         if "scenario" not in sub.columns:

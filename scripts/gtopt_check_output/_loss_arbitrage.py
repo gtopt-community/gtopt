@@ -483,10 +483,26 @@ def detect_loss_eps_invalidated(
     lname: dict[int, str] = {}
     for line in planning.get("system", {}).get("line_array", []):
         uid = int(line.get("uid", 0))
-        resistance = float(line.get("resistance") or 0.0)
+        resistance = line.get("resistance")
+        voltage = line.get("voltage")
+        if not isinstance(resistance, (int, float)) or (
+            voltage is not None and not isinstance(voltage, (int, float))
+        ):
+            # A schedule-valued (file-referenced) resistance or voltage
+            # cannot be screened from the planning JSON alone; the line
+            # drops out of this screen (as in get_line_info) but says so.
+            log.warning(
+                "line %s (%s): %s is a file-referenced schedule; the "
+                "line is skipped by the loss-eps screen",
+                uid,
+                line.get("name", ""),
+                "resistance" if not isinstance(resistance, (int, float)) else "voltage",
+            )
+            continue
+        resistance = float(resistance or 0.0)
         if resistance <= 0.0 or eps_of.get(uid, 0.0) <= 0.0:
             continue
-        voltage = float(line.get("voltage") or 0.0) or 1.0
+        voltage = float(voltage or 0.0) or 1.0
         coef[uid] = resistance / (voltage * voltage)
         lname[uid] = str(line.get("name", uid))
         for end in ("bus_a", "bus_b"):

@@ -539,7 +539,7 @@ struct MonolithicOptions
     }
     if (opts.solver_options.has_value()) {
       if (solver_options.has_value()) {
-        solver_options->merge(*opts.solver_options);
+        solver_options->merge_pass(*opts.solver_options);
       } else {
         solver_options = opts.solver_options;
       }

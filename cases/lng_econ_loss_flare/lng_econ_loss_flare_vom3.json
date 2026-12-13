@@ -1,0 +1,156 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "method": "monolithic",
+    "model_options": {
+      "use_single_bus": false,
+      "scale_objective": 1,
+      "demand_fail_cost": 1000.0,
+      "line_losses_mode": "adaptive",
+      "loss_cost_eps": 1.0
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 168.0
+      },
+      {
+        "uid": 2,
+        "duration": 168.0
+      },
+      {
+        "uid": 3,
+        "duration": 168.0
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 1,
+        "active": 1
+      },
+      {
+        "uid": 2,
+        "first_block": 1,
+        "count_block": 1,
+        "active": 1
+      },
+      {
+        "uid": 3,
+        "first_block": 2,
+        "count_block": 1,
+        "active": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1.0
+      }
+    ]
+  },
+  "system": {
+    "name": "lng_econ_loss_flare_vom3",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      },
+      {
+        "uid": 2,
+        "name": "lng"
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "ccgt",
+        "bus": "lng",
+        "gcost": 3.0,
+        "capacity": 400.0
+      },
+      {
+        "uid": 2,
+        "name": "coal",
+        "bus": "b1",
+        "gcost": 40.0,
+        "capacity": 300.0
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": "b1",
+        "lmax": [
+          [
+            300.0
+          ],
+          [
+            300.0
+          ],
+          [
+            300.0
+          ]
+        ],
+        "capacity": 300.0
+      }
+    ],
+    "line_array": [
+      {
+        "uid": 1,
+        "name": "l1",
+        "bus_a": "lng",
+        "bus_b": "b1",
+        "voltage": 220.0,
+        "resistance": 5.0,
+        "reactance": 40.0,
+        "tmax_ab": 400.0,
+        "tmax_ba": 400.0,
+        "capacity": 400.0
+      },
+      {
+        "uid": 2,
+        "name": "l2",
+        "bus_a": "lng",
+        "bus_b": "b1",
+        "voltage": 220.0,
+        "resistance": 5.0,
+        "reactance": 40.0,
+        "tmax_ab": 400.0,
+        "tmax_ba": 400.0,
+        "capacity": 400.0
+      }
+    ],
+    "lng_terminal_array": [
+      {
+        "uid": 1,
+        "name": "gnl",
+        "emin": 0.0,
+        "emax": 40000,
+        "eini": 35000,
+        "annual_standing_loss": 0.0,
+        "delivery": [
+          0,
+          25000,
+          0
+        ],
+        "delivery_mode": "arrival",
+        "surplus_mode": "flare",
+        "use_state_variable": true,
+        "generators": [
+          {
+            "generator": "ccgt",
+            "heat_rate": 0.3
+          }
+        ],
+        "delivery_cost": 214.0
+      }
+    ]
+  }
+}

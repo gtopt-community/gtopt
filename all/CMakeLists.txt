@@ -58,6 +58,13 @@ Component options (all ON by default except docs)
   ``-DUSE_SANITIZER='Address;Undefined'``).  Disabled by default; see
   ``fuzz/README.md`` and ``tools/run_fuzzers.sh``.
 
+``GTOPT_FUZZ_REPLAY``
+  Without ``GTOPT_BUILD_FUZZERS`` (any compiler): link each fuzz harness to
+  ``fuzz/replay_main.cpp`` and replay its committed corpus
+  (``fuzz/corpus/<target>``) as the ordinary ctest
+  ``fuzz.<target>.replay`` (label ``fuzz``).  Needs
+  ``GTOPT_BUILD_TESTS``.  Enabled by default.
+
 ``ENABLE_TEST_COVERAGE``
   Instrument all C++ targets (unit tests, gtopt library, standalone binary)
   with ``-fprofile-arcs -ftest-coverage`` so that ``lcov --capture
@@ -105,6 +112,7 @@ option(GTOPT_BUILD_DOCS        "Build Doxygen documentation (needs internet)"   
 option(GTOPT_BUILD_WHITE_PAPER "Build white paper PDF (tectonic or latexmk + TeX)"  OFF)
 option(ENABLE_TEST_COVERAGE    "Enable coverage instrumentation (unit + e2e tests)"  OFF)
 option(GTOPT_BUILD_FUZZERS     "Build the libFuzzer parser targets (clang only)"     OFF)
+option(GTOPT_FUZZ_REPLAY       "Replay the fuzz corpora as regular tests (no libFuzzer)" ON)
 
 # ---- ccache ----
 # Must be configured before tools.cmake and before CPMAddPackage(gtopt) so
@@ -154,6 +162,8 @@ endif()
 enable_testing()
 include(TestParallelism)
 include(TestPrivateTmpdir)
+include(TestHermeticPython)
+include(TestThreadCap)
 
 # ---- Subprojects ----
 
@@ -175,7 +185,9 @@ if(WIN32)
     PLUGIN_TARGETS ${_gtopt_plugin_modules})
 endif()
 
-if(GTOPT_BUILD_FUZZERS)
+# libFuzzer targets (GTOPT_BUILD_FUZZERS), else the corpus replay of the
+# regular build (GTOPT_FUZZ_REPLAY, with the tests): fuzz/CMakeLists.txt.
+if(GTOPT_BUILD_FUZZERS OR (GTOPT_FUZZ_REPLAY AND GTOPT_BUILD_TESTS))
   add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../fuzz" fuzz)
 endif()
 

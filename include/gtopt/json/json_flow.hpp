@@ -55,7 +55,8 @@ struct json_data_contract<Flow>
                         OptSTBRealFieldSched,
                         jvtl_STBRealFieldSched>,
       json_variant_null<"fcost", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
-      json_class_null<"inflow_model", gtopt::OptInflowModel>>;
+      json_class_null<"inflow_model", gtopt::OptInflowModel>,
+      json_bool_null<"independent_hydrology", OptBool>>;
 
   constexpr static auto to_json_data(Flow const& flow)
   {
@@ -68,7 +69,8 @@ struct json_data_contract<Flow>
                                  flow.junction,
                                  flow.discharge,
                                  flow.fcost,
-                                 flow.inflow_model);
+                                 flow.inflow_model,
+                                 flow.independent_hydrology);
   }
 };
 }  // namespace daw::json

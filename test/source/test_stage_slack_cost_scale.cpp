@@ -8,14 +8,14 @@
 
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/emission_zone_lp.hpp>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -29,7 +29,7 @@ TEST_CASE("EmissionZone cap slack uses the Energy cost basis")  // NOLINT
    "emission_array":[{"uid":1,"name":"co2"}],
    "emission_zone_array":[{"uid":1,"name":"z","emission":"co2","cap":10,
      "cap_cost":50}]})";
-  const auto sys = daw::json::from_json<System>(json);
+  const auto sys = gtopt::test_json::system_from_json(json);
   const Simulation simulation {
       .block_array =
           {

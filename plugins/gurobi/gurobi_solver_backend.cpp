@@ -8,13 +8,16 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "gurobi_solver_backend.hpp"
@@ -76,10 +79,57 @@ namespace
 /// NOTE: SolverOptions::memory_emphasis has no direct Gurobi parameter; the
 /// closest analogue is NodefileStart / Threads.  We leave it as a no-op
 /// rather than guess — the MindOpt plugin does the same.
+/// Reset Gurobi parameter @p name to its default.  Undoes the keys of
+/// the `gurobi_warmstart.prm` sibling before a cold solve on a reused env,
+/// as the CPLEX (CPXsetdefaults) and HiGHS plugins do.
+void reset_gurobi_param(GRBenv* env, const std::string& name)
+{
+  switch (GRBgetparamtype(env, name.c_str())) {
+    case 1: {
+      int cur = 0;
+      int lo = 0;
+      int hi = 0;
+      int def = 0;
+      if (GRBgetintparaminfo(env, name.c_str(), &cur, &lo, &hi, &def) == 0) {
+        GRBsetintparam(env, name.c_str(), def);
+      }
+      break;
+    }
+    case 2: {
+      double cur = 0.0;
+      double lo = 0.0;
+      double hi = 0.0;
+      double def = 0.0;
+      if (GRBgetdblparaminfo(env, name.c_str(), &cur, &lo, &hi, &def) == 0) {
+        GRBsetdblparam(env, name.c_str(), def);
+      }
+      break;
+    }
+    case 3: {
+      std::array<char, GRB_MAX_STRLEN> cur {};
+      std::array<char, GRB_MAX_STRLEN> def {};
+      if (GRBgetstrparaminfo(env, name.c_str(), cur.data(), def.data()) == 0) {
+        GRBsetstrparam(env, name.c_str(), def.data());
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 void apply_options_to_env(GRBenv* env, const SolverOptions& opts)
 {
   if (env == nullptr) {
     return;
+  }
+
+  if (const auto* warm =
+          cached_sibling_param_file(opts.param_file, "gurobi_warmstart.prm"))
+  {
+    for (const auto& kv : *warm) {
+      reset_gurobi_param(env, kv.first);
+    }
   }
 
   if (opts.threads > 0) {
@@ -824,7 +874,7 @@ int GurobiSolverBackend::relax_all_integers()
   // before the integer scan: an SOS-only model has no integer column.
   if (!m_sos2_sets_.empty() && !m_sos_relaxed_) {
     std::vector<int> idx(m_sos2_sets_.size());
-    std::iota(idx.begin(), idx.end(), 0);
+    std::ranges::iota(idx, 0);
     check_error(GRBdelsos(m_model_, static_cast<int>(idx.size()), idx.data()),
                 "GRBdelsos");
     m_sos_relaxed_ = true;
@@ -1284,9 +1334,38 @@ void GurobiSolverBackend::capture_effort_()
       have_work && work > 0.0 ? work : m_last_effort_.seconds;
 }
 
+namespace
+{
+
+/// Gurobi callback of an interruptible (monolithic) solve: terminate as
+/// soon as the host raised its interrupt word (signal manager).
+int gurobi_interrupt_callback(GRBmodel* model,
+                              void* /*cbdata*/,
+                              int /*where*/,
+                              void* /*usrdata*/)
+{
+  if (plugin_interrupt_requested()) {
+    GRBterminate(model);
+  }
+  return 0;
+}
+
+/// Install the interrupt callback while the host runs an interruptible
+/// solve; remove it otherwise (callbacks cost a little on every call).
+void sync_gurobi_interrupt(GRBmodel* model)
+{
+  (void)GRBsetcallbackfunc(
+      model,
+      plugin_interrupt_armed() ? &gurobi_interrupt_callback : nullptr,
+      nullptr);
+}
+
+}  // namespace
+
 void GurobiSolverBackend::initial_solve()
 {
   ensure_updated_();
+  sync_gurobi_interrupt(m_model_);
   const int rc = GRBoptimize(m_model_);
   if (rc != 0) {
     check_error(rc, "GRBoptimize");
@@ -1297,6 +1376,7 @@ void GurobiSolverBackend::initial_solve()
 void GurobiSolverBackend::resolve()
 {
   ensure_updated_();
+  sync_gurobi_interrupt(m_model_);
   const int rc = GRBoptimize(m_model_);
   if (rc != 0) {
     check_error(rc, "GRBoptimize");
@@ -1311,16 +1391,17 @@ SolveEffort GurobiSolverBackend::last_solve_effort() const
 
 void GurobiSolverBackend::engage_robust_solve()
 {
-  if (m_env_ == nullptr) {
+  auto* const env = param_env_();
+  if (env == nullptr) {
     return;
   }
 
   if (!m_saved_robust_state_.has_value()) {
     RobustState saved {};
-    GRBgetdblparam(m_env_, GRB_DBL_PAR_OPTIMALITYTOL, &saved.optimality_tol);
-    GRBgetdblparam(m_env_, GRB_DBL_PAR_FEASIBILITYTOL, &saved.feasibility_tol);
-    GRBgetdblparam(m_env_, GRB_DBL_PAR_BARCONVTOL, &saved.bar_conv_tol);
-    GRBgetintparam(m_env_, GRB_INT_PAR_NUMERICFOCUS, &saved.numeric_focus);
+    GRBgetdblparam(env, GRB_DBL_PAR_OPTIMALITYTOL, &saved.optimality_tol);
+    GRBgetdblparam(env, GRB_DBL_PAR_FEASIBILITYTOL, &saved.feasibility_tol);
+    GRBgetdblparam(env, GRB_DBL_PAR_BARCONVTOL, &saved.bar_conv_tol);
+    GRBgetintparam(env, GRB_INT_PAR_NUMERICFOCUS, &saved.numeric_focus);
     saved.engage_count = 0;
     m_saved_robust_state_ = saved;
   }
@@ -1329,25 +1410,25 @@ void GurobiSolverBackend::engage_robust_solve()
   double cur_opt = 0.0;
   double cur_feas = 0.0;
   double cur_bar = 0.0;
-  GRBgetdblparam(m_env_, GRB_DBL_PAR_OPTIMALITYTOL, &cur_opt);
-  GRBgetdblparam(m_env_, GRB_DBL_PAR_FEASIBILITYTOL, &cur_feas);
-  GRBgetdblparam(m_env_, GRB_DBL_PAR_BARCONVTOL, &cur_bar);
+  GRBgetdblparam(env, GRB_DBL_PAR_OPTIMALITYTOL, &cur_opt);
+  GRBgetdblparam(env, GRB_DBL_PAR_FEASIBILITYTOL, &cur_feas);
+  GRBgetdblparam(env, GRB_DBL_PAR_BARCONVTOL, &cur_bar);
 
   // Gurobi caps OptimalityTol/FeasibilityTol at 1e-2; BarConvTol at 1.0.
   constexpr double k_max_simplex_tol = 1e-2;
   constexpr double k_max_barrier_tol = 1.0;
-  GRBsetdblparam(m_env_,
-                 GRB_DBL_PAR_OPTIMALITYTOL,
-                 std::min(cur_opt * 10.0, k_max_simplex_tol));
-  GRBsetdblparam(m_env_,
-                 GRB_DBL_PAR_FEASIBILITYTOL,
-                 std::min(cur_feas * 10.0, k_max_simplex_tol));
-  GRBsetdblparam(m_env_,
-                 GRB_DBL_PAR_BARCONVTOL,
-                 std::min(cur_bar * 10.0, k_max_barrier_tol));
-
-  // NumericFocus: 0=auto, 1=careful, 2=more careful, 3=most careful.
-  GRBsetintparam(m_env_, GRB_INT_PAR_NUMERICFOCUS, 2);
+  const double opt = std::min(cur_opt * 10.0, k_max_simplex_tol);
+  const double feas = std::min(cur_feas * 10.0, k_max_simplex_tol);
+  const double bar = std::min(cur_bar * 10.0, k_max_barrier_tol);
+  for_each_param_env_(
+      [&](GRBenv* e)
+      {
+        GRBsetdblparam(e, GRB_DBL_PAR_OPTIMALITYTOL, opt);
+        GRBsetdblparam(e, GRB_DBL_PAR_FEASIBILITYTOL, feas);
+        GRBsetdblparam(e, GRB_DBL_PAR_BARCONVTOL, bar);
+        // NumericFocus: 0=auto, 1=careful, 2=more careful, 3=most careful.
+        GRBsetintparam(e, GRB_INT_PAR_NUMERICFOCUS, 2);
+      });
 }
 
 void GurobiSolverBackend::disengage_robust_solve() noexcept
@@ -1355,16 +1436,15 @@ void GurobiSolverBackend::disengage_robust_solve() noexcept
   if (!m_saved_robust_state_.has_value()) {
     return;
   }
-  if (m_env_ == nullptr) {
-    m_saved_robust_state_.reset();
-    return;
-  }
-
   const auto& s = *m_saved_robust_state_;
-  GRBsetdblparam(m_env_, GRB_DBL_PAR_OPTIMALITYTOL, s.optimality_tol);
-  GRBsetdblparam(m_env_, GRB_DBL_PAR_FEASIBILITYTOL, s.feasibility_tol);
-  GRBsetdblparam(m_env_, GRB_DBL_PAR_BARCONVTOL, s.bar_conv_tol);
-  GRBsetintparam(m_env_, GRB_INT_PAR_NUMERICFOCUS, s.numeric_focus);
+  for_each_param_env_(
+      [&](GRBenv* e)
+      {
+        GRBsetdblparam(e, GRB_DBL_PAR_OPTIMALITYTOL, s.optimality_tol);
+        GRBsetdblparam(e, GRB_DBL_PAR_FEASIBILITYTOL, s.feasibility_tol);
+        GRBsetdblparam(e, GRB_DBL_PAR_BARCONVTOL, s.bar_conv_tol);
+        GRBsetintparam(e, GRB_INT_PAR_NUMERICFOCUS, s.numeric_focus);
+      });
   m_saved_robust_state_.reset();
 }
 
@@ -1427,13 +1507,65 @@ bool GurobiSolverBackend::is_proven_dual_infeasible() const
 
 void GurobiSolverBackend::apply_options(const SolverOptions& opts)
 {
+  warn_dual_pricing_ignored_once("gurobi", opts.dual_pricing);
   m_prep_.options = opts;
   m_algorithm_ = opts.algorithm;
   m_threads_ = opts.threads;
   m_presolve_ = opts.presolve;
   m_log_level_ = opts.log_level;
 
-  apply_options_to_env(m_env_, opts);
+  // On m_env_ AND the live model's env copy: the model reads only its own
+  // copy, so options applied after the model exists (the usual order:
+  // load_problem, then apply_options before each solve) used to stay on
+  // m_env_ and never reach the solve.
+  for_each_param_env_([&](GRBenv* env) { apply_options_to_env(env, opts); });
+}
+
+GRBenv* GurobiSolverBackend::param_env_() const noexcept
+{
+  if (m_model_ == nullptr) {
+    return m_env_;
+  }
+  if (auto* menv = GRBgetenv(m_model_); menv != nullptr) {
+    return menv;
+  }
+  return m_env_;
+}
+
+auto GurobiSolverBackend::get_native_option(std::string_view name) const
+    -> std::optional<NativeOptionValue>
+{
+  auto* const env = param_env_();
+  if (env == nullptr) {
+    return std::nullopt;
+  }
+  const std::string key {name};
+  switch (GRBgetparamtype(env, key.c_str())) {
+    case 1: {
+      int v = 0;
+      if (GRBgetintparam(env, key.c_str(), &v) == 0) {
+        return NativeOptionValue {static_cast<std::int64_t>(v)};
+      }
+      break;
+    }
+    case 2: {
+      double v = 0.0;
+      if (GRBgetdblparam(env, key.c_str(), &v) == 0) {
+        return NativeOptionValue {v};
+      }
+      break;
+    }
+    case 3: {
+      std::array<char, GRB_MAX_STRLEN> v {};
+      if (GRBgetstrparam(env, key.c_str(), v.data()) == 0) {
+        return NativeOptionValue {std::string {v.data()}};
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return std::nullopt;
 }
 
 SolverOptions GurobiSolverBackend::optimal_options() const
@@ -1470,8 +1602,8 @@ int GurobiSolverBackend::get_log_level() const
 std::optional<double> GurobiSolverBackend::get_mip_gap_abs() const
 {
   double value = 0.0;
-  if (m_env_ == nullptr
-      || GRBgetdblparam(m_env_, GRB_DBL_PAR_MIPGAPABS, &value) != 0)
+  auto* const env = param_env_();
+  if (env == nullptr || GRBgetdblparam(env, GRB_DBL_PAR_MIPGAPABS, &value) != 0)
   {
     return std::nullopt;
   }
@@ -1505,12 +1637,15 @@ std::optional<double> GurobiSolverBackend::get_kappa() const
 
 void GurobiSolverBackend::open_log(FILE* /*file*/, int level)
 {
-  GRBsetintparam(m_env_, GRB_INT_PAR_OUTPUTFLAG, level > 0 ? 1 : 0);
+  for_each_param_env_(
+      [&](GRBenv* env)
+      { GRBsetintparam(env, GRB_INT_PAR_OUTPUTFLAG, level > 0 ? 1 : 0); });
 }
 
 void GurobiSolverBackend::close_log()
 {
-  GRBsetintparam(m_env_, GRB_INT_PAR_OUTPUTFLAG, 0);
+  for_each_param_env_([](GRBenv* env)
+                      { GRBsetintparam(env, GRB_INT_PAR_OUTPUTFLAG, 0); });
 }
 
 void GurobiSolverBackend::set_log_filename(const std::string& filename,
@@ -1520,8 +1655,12 @@ void GurobiSolverBackend::set_log_filename(const std::string& filename,
   m_prep_.log_level = level;
   if (level > 0 && !filename.empty()) {
     const auto log_path = std::format("{}.log", filename);
-    GRBsetstrparam(m_env_, GRB_STR_PAR_LOGFILE, log_path.c_str());
-    GRBsetintparam(m_env_, GRB_INT_PAR_OUTPUTFLAG, 1);
+    for_each_param_env_(
+        [&](GRBenv* env)
+        {
+          GRBsetstrparam(env, GRB_STR_PAR_LOGFILE, log_path.c_str());
+          GRBsetintparam(env, GRB_INT_PAR_OUTPUTFLAG, 1);
+        });
   }
 }
 
@@ -1529,8 +1668,12 @@ void GurobiSolverBackend::clear_log_filename()
 {
   m_prep_.log_filename.clear();
   m_prep_.log_level = 0;
-  GRBsetstrparam(m_env_, GRB_STR_PAR_LOGFILE, "");
-  GRBsetintparam(m_env_, GRB_INT_PAR_OUTPUTFLAG, 0);
+  for_each_param_env_(
+      [](GRBenv* env)
+      {
+        GRBsetstrparam(env, GRB_STR_PAR_LOGFILE, "");
+        GRBsetintparam(env, GRB_INT_PAR_OUTPUTFLAG, 0);
+      });
 }
 
 // ── names & LP output ────────────────────────────────────────────────────
@@ -1608,11 +1751,16 @@ std::unique_ptr<SolverBackend> GurobiSolverBackend::clone() const
   cloned->m_sos2_sets_ = m_sos2_sets_;
   cloned->m_sos_relaxed_ = m_sos_relaxed_;
 
-  if (cloned->m_prep_.options.has_value()) {
-    apply_options_to_env(cloned->m_env_, *cloned->m_prep_.options);
-  }
-  apply_log_filename_to_env(
-      cloned->m_env_, cloned->m_prep_.log_filename, cloned->m_prep_.log_level);
+  // GRBcopymodeltoenv gives the copy its own env: replay onto both.
+  cloned->for_each_param_env_(
+      [&](GRBenv* env)
+      {
+        if (cloned->m_prep_.options.has_value()) {
+          apply_options_to_env(env, *cloned->m_prep_.options);
+        }
+        apply_log_filename_to_env(
+            env, cloned->m_prep_.log_filename, cloned->m_prep_.log_level);
+      });
   if (!cloned->m_prep_.prob_name.empty()) {
     GRBsetstrattr(cloned->m_model_,
                   GRB_STR_ATTR_MODELNAME,

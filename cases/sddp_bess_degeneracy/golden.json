@@ -1,0 +1,65 @@
+{
+  "// description": [
+    "Golden reference for the sddp_bess_degeneracy integration case.",
+    "`tools/validate_sddp_output.py --golden-json` asserts the run matches",
+    "these values to `tolerance`.",
+    "",
+    "Default simulation_state_mode = training: the simulation keeps the",
+    "training end SoC, so the run stays converged at LB = UB = sim UB.",
+    "The phase-1 end SoC is NOT pinned: it lies on a face of equally",
+    "optimal values (any SoC >= s* = 115 MWh) and moves with the barrier",
+    "centre of each solver (HiGHS 132.7 MWh, CPLEX 123.1 MWh)."
+  ],
+  "tolerance": {
+    "abs": 1.0,
+    "rel": 0.0001
+  },
+  "objective_value": 20803.99,
+  "solver_status": {
+    "converged": true,
+    "lower_bound": 20803.99,
+    "upper_bound": 20803.99,
+    "gap": 0.0
+  },
+  "solution_csv_rows": [
+    {
+      "scene": 1,
+      "phase": 1,
+      "status": 0,
+      "obj_value": 20803.99
+    },
+    {
+      "scene": 1,
+      "phase": 2,
+      "status": 0
+    }
+  ],
+  "element_samples": [
+    {
+      "// Morning surplus: curtailment is marginal, price 0 USD/MWh:": "",
+      "class": "Bus",
+      "stem": "balance_dual",
+      "filter": {
+        "scene": 1,
+        "phase": 1,
+        "stage": 1,
+        "block": 1
+      },
+      "value_column": "uid:1",
+      "expected": 0.0
+    },
+    {
+      "// Evening: coal (40 USD/MWh) is marginal:": "",
+      "class": "Bus",
+      "stem": "balance_dual",
+      "filter": {
+        "scene": 1,
+        "phase": 2,
+        "stage": 2,
+        "block": 10
+      },
+      "value_column": "uid:1",
+      "expected": 40.0
+    }
+  ]
+}

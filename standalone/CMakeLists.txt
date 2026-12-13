@@ -111,6 +111,38 @@ if(GTOPT_USE_JEMALLOC)
   endif()
 endif()
 
+# ---- --malloc-thp launcher switch (ctest; `--version` only, cheap) ----
+# The switch re-executes the binary with thp:always in front of
+# $MALLOC_CONF (gtopt/malloc_tuning.hpp).  `MALLOC_CONF=thp:never` makes
+# the second process report what jemalloc took, which proves the exec,
+# the marker (no exec loop) and that the user's own entry wins.
+if(JEMALLOC_LIB AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(_thp_exe "$<TARGET_FILE:${PROJECT_NAME}>")
+  set(_thp_never ${CMAKE_COMMAND} -E env MALLOC_CONF=thp:never)
+  set(_thp_report "malloc-thp has no effect: jemalloc reports thp=never")
+  add_test(NAME gtopt_malloc_thp_flag COMMAND ${_thp_exe} --malloc-thp
+                                              --version)
+  set_tests_properties(
+    gtopt_malloc_thp_flag PROPERTIES FAIL_REGULAR_EXPRESSION
+                                     "malloc-thp ignored|jemalloc reports")
+  add_test(NAME gtopt_malloc_thp_user_conf_wins
+           COMMAND ${_thp_never} ${_thp_exe} --malloc-thp --version)
+  add_test(NAME gtopt_malloc_thp_env
+           COMMAND ${_thp_never} GTOPT_MALLOC_THP=1 ${_thp_exe} --version)
+  set_tests_properties(
+    gtopt_malloc_thp_user_conf_wins gtopt_malloc_thp_env
+    PROPERTIES PASS_REGULAR_EXPRESSION "${_thp_report}")
+  # Off (the default, and `=off` over the env switch): no exec, no report.
+  add_test(NAME gtopt_malloc_thp_default_off COMMAND ${_thp_never} ${_thp_exe}
+                                                     --version)
+  add_test(NAME gtopt_malloc_thp_flag_off
+           COMMAND ${_thp_never} GTOPT_MALLOC_THP=1 ${_thp_exe}
+                   --malloc-thp=off --version)
+  set_tests_properties(
+    gtopt_malloc_thp_default_off gtopt_malloc_thp_flag_off
+    PROPERTIES FAIL_REGULAR_EXPRESSION "malloc-thp")
+endif()
+
 # ---- Coverage ----
 include(Coverage)
 if(ENABLE_TEST_COVERAGE)
@@ -124,6 +156,43 @@ configure_install_rpath(${PROJECT_NAME} gtopt)
 # ---- Install ----
 # Not install(TARGETS): see gtopt_install_with_rpath() in InstallRpath.cmake.
 gtopt_install_with_rpath(${PROJECT_NAME} bin)
+
+# ---- Installed RUNPATH completeness (ctest) ----
+# test/check_install_runpath.cmake: copies bin/gtopt and every plugin into
+# a scratch prefix with their INSTALL_RPATH (as gtopt_install_with_rpath()
+# does) and requires ldd to resolve every library, to the same file as the
+# build tree, with LD_LIBRARY_PATH unset.  Catches a non-system Arrow /
+# Parquet missing from the installed RUNPATH ("libparquet.so.2600: cannot
+# open shared object file").
+if(CMAKE_READELF AND NOT APPLE AND NOT WIN32 AND NOT GTOPT_STATIC_BUILD)
+  set(_rp_plugins "")
+  set(_rp_rpaths "")
+  foreach(_rp_t IN ITEMS gtopt_solver_osi gtopt_solver_cplex gtopt_solver_highs
+                         gtopt_solver_mindopt gtopt_solver_gurobi
+                         gtopt_solver_scip gtopt_solver_cuopt gtopt_nlp_ipopt
+                         gtopt_sparse_lu_klu gtopt_sparse_lu_superlu)
+    if(TARGET ${_rp_t})
+      get_target_property(_rp_type ${_rp_t} TYPE)
+      if(_rp_type STREQUAL "MODULE_LIBRARY")
+        list(APPEND _rp_plugins "$<TARGET_FILE:${_rp_t}>")
+        list(APPEND _rp_rpaths
+             "$<JOIN:$<TARGET_PROPERTY:${_rp_t},INSTALL_RPATH>,:>")
+      endif()
+    endif()
+  endforeach()
+  list(JOIN _rp_plugins "|" _rp_plugins)
+  list(JOIN _rp_rpaths "|" _rp_rpaths)
+  add_test(
+    NAME gtopt.install_runpath
+    COMMAND
+      ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:${PROJECT_NAME}>"
+      "-DEXE_RPATH=$<JOIN:$<TARGET_PROPERTY:${PROJECT_NAME},INSTALL_RPATH>,:>"
+      "-DPLUGINS=${_rp_plugins}" "-DPLUGIN_RPATHS=${_rp_rpaths}"
+      "-DBUILD_ROOT=${CMAKE_BINARY_DIR}"
+      "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/install_runpath_run"
+      -P "${CMAKE_CURRENT_LIST_DIR}/../test/check_install_runpath.cmake")
+  set_tests_properties(gtopt.install_runpath PROPERTIES TIMEOUT 120)
+endif()
 
 # ---- ELF security check (ctest) ----
 # Inspects the built binary and solver plugins with readelf: RUNPATH (no

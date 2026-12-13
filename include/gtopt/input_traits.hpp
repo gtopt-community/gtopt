@@ -11,18 +11,90 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <variant>
 
 #include <gtopt/field_sched.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/overload.hpp>  // Add Overload include
 #include <gtopt/uid_traits.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
+
+/// The values of a schedule's Arrow column (its chunk 0) as a span, plus
+/// the array that owns them.  `Value(i)` is `arrow::NumericArray::Value`.
+template<typename T>
+struct ArrowSchedValues
+{
+  std::shared_ptr<arrow::Array> owner {};
+  std::span<const T> values {};
+
+  [[nodiscard]] constexpr auto Value(std::int64_t i) const -> T
+  {
+    return values[static_cast<std::size_t>(i)];
+  }
+
+  [[nodiscard]] auto get() const noexcept -> const void* { return owner.get(); }
+};
+
+/// Non-owning view of an Arrow schedule column's values: just the raw
+/// pointer (8 bytes per schedule).  Only built for a column already of the
+/// schedule's exact type (int32 / double, no float widening), so the
+/// values belong to chunk 0 of the `ArrowChunkedArray` the same schedule
+/// holds in its uid index -- that array keeps them alive for every copy of
+/// the schedule.  A null `data` means "not cached".
+template<typename T>
+struct ArrowSchedView
+{
+  const T* data {};
+
+  [[nodiscard]] constexpr auto Value(std::int64_t i) const noexcept -> T
+  {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    return data[static_cast<std::size_t>(i)];
+  }
+
+  [[nodiscard]] constexpr auto get() const noexcept -> const void*
+  {
+    return data;
+  }
+
+  [[nodiscard]] constexpr explicit operator bool() const noexcept
+  {
+    return data != nullptr;
+  }
+};
+
+/// Chunk 0 of an int32 schedule column.  Throws std::runtime_error (and
+/// logs) when the chunk is null or not int32.
+[[nodiscard]] auto sched_int32_values(const ArrowChunkedArray& array)
+    -> ArrowSchedValues<std::int32_t>;
+
+/// Chunk 0 of a double schedule column, a float column widened to double.
+/// Throws std::runtime_error (and logs) when the chunk is null or of
+/// another type.
+[[nodiscard]] auto sched_double_values(const ArrowChunkedArray& array)
+    -> ArrowSchedValues<double>;
+
+/// Non-throwing, non-logging variants of `sched_int32_values` /
+/// `sched_double_values`: an empty `ArrowSchedValues` (null `owner`) when
+/// the column cannot be read that way.  `try_sched_double_values` accepts
+/// an exact double column only (no float widening: no copy is made).  Used
+/// to resolve a schedule's Arrow values ONCE at construction; a failure
+/// leaves the cache empty so the per-access path reports (and throws, or
+/// widens a float column) exactly as before.
+[[nodiscard]] auto try_sched_int32_values(const ArrowChunkedArray& array)
+    -> ArrowSchedValues<std::int32_t>;
+[[nodiscard]] auto try_sched_double_values(const ArrowChunkedArray& array)
+    -> ArrowSchedValues<double>;
 
 /**
  * @brief Input data access traits
@@ -30,8 +102,59 @@ namespace gtopt
  * Inherits from UidTraits and adds input-specific functionality
  */
 
+class SystemContext;
+
+/// `options.input_options.schedule_value_cache` of the run (default true):
+/// whether a file schedule resolves its Arrow value pointer once at
+/// construction.  Out of line so this header needs no SystemContext.
+[[nodiscard]] auto schedule_value_cache_enabled(const SystemContext& sc)
+    -> bool;
+
+namespace detail
+{
+template<typename T>
+inline constexpr bool is_std_tuple_v = false;
+template<typename... A>
+inline constexpr bool is_std_tuple_v<std::tuple<A...>> = true;
+}  // namespace detail
+
 struct InputTraits : UidTraits
 {
+  /// The Arrow value view a schedule of `Type` reads: int32 for the
+  /// integer schedules, double for the floating ones.
+  template<typename Type>
+  using sched_values_t = ArrowSchedView<
+      std::conditional_t<std::is_integral_v<Type>, std::int32_t, double>>;
+
+  /// Resolve the Arrow value view of a file-backed schedule ONCE (chunk 0,
+  /// type check) so `at` / `optval` skip the per-access chunk fetch and its
+  /// two `shared_ptr` refcount round trips.  Empty (null `data`) for a
+  /// non-file schedule, a float column (widened per access, as before, so
+  /// no schedule keeps a private widened copy) or a column that cannot be
+  /// read; the access path then resolves per call, as before.
+  template<typename Type, typename UidIdxV>
+  [[nodiscard]] static auto resolve_sched_values(const UidIdxV& uid_idx)
+      -> sched_values_t<Type>
+  {
+    sched_values_t<Type> out {};
+    std::visit(
+        [&out]<typename T>(const T& alt)
+        {
+          if constexpr (detail::is_std_tuple_v<std::remove_cvref_t<T>>) {
+            const auto& array = std::get<0>(alt);
+            if (array) {
+              if constexpr (std::is_integral_v<Type>) {
+                out.data = try_sched_int32_values(array).values.data();
+              } else if constexpr (std::is_floating_point_v<Type>) {
+                out.data = try_sched_double_values(array).values.data();
+              }
+            }
+          }
+        },
+        uid_idx);
+    return out;
+  }
+
   /// Project a UID tuple onto the dimensions present in @p mask.  Slots
   /// whose corresponding bit is zero are replaced by a default-constructed
   /// UID — this is the same sentinel that the loader stored in the row
@@ -64,6 +187,7 @@ struct InputTraits : UidTraits
            typename... Uid>
   static constexpr auto access_sched(const FSched& sched,
                                      const UidIdx& uid_idx,
+                                     const sched_values_t<Type>* cached,
                                      AccessOper access_oper,
                                      Uid... uid) -> RType
   {
@@ -101,16 +225,16 @@ struct InputTraits : UidTraits
           const bool sparse_zero =
               (present_mask & kArrowSparseZeroFillBit) != 0;
 
-          const auto chunk = array->chunk(0);
-          if (!chunk) {
-            SPDLOG_ERROR("access_sched: null chunk in arrow array");
-            throw std::runtime_error("Null chunk in array");
+          // Values resolved once at schedule construction (see
+          // `resolve_sched_values`): no chunk fetch, no refcount traffic.
+          if (cached != nullptr && *cached) {
+            return RType {
+                access_oper(*cached, a_uid_idx, lookup_key, sparse_zero),
+            };
           }
 
-          SPDLOG_DEBUG("access_sched: chunk type='{}' length={}",
-                       chunk->type()->ToString(),
-                       chunk->length());
-
+          // Chunk 0 resolved and type-checked out of line (input_traits.cpp)
+          // so this template needs only the Arrow forward declarations.
           if constexpr (std::is_integral_v<Type>) {
             // Input tables are normalised to int32 once at read time
             // (`normalize_integer_columns_to_int32`): every integer
@@ -118,59 +242,21 @@ struct InputTraits : UidTraits
             // schedule is int32 (Int / IntBool / Uid).
             static_assert(std::is_same_v<Type, std::int32_t>,
                           "integer schedules are int32");
-            auto array_value = as_int32_array(chunk);
-            if (!array_value) {
-              SPDLOG_ERROR("access_sched: type mismatch: expected int32 got {}",
-                           chunk->type()->ToString());
-              throw std::runtime_error(
-                  std::format("Type mismatch: expected int32 got {}",
-                              chunk->type()->ToString()));
-            }
-
             return RType {
-                access_oper(array_value, a_uid_idx, lookup_key, sparse_zero),
-            };
-          } else if constexpr (std::is_floating_point_v<Type>
-                               && sizeof(Type) >= sizeof(double))
-          {
-            if (!is_compatible_double_type(chunk->type_id())) {
-              SPDLOG_ERROR(
-                  "access_sched: type mismatch for double cast: "
-                  "expected {} got {}",
-                  ArrowTraits<Type>::Type::type_name(),
-                  chunk->type()->ToString());
-              throw std::runtime_error(
-                  std::format("Type mismatch: expected {} got {}",
-                              ArrowTraits<Type>::Type::type_name(),
-                              chunk->type()->ToString()));
-            }
-
-            auto array_value = cast_to_double_array(chunk);
-            if (!array_value) {
-              SPDLOG_ERROR("access_sched: failed to cast column to double");
-              throw std::runtime_error("Failed to cast column to double");
-            }
-
-            return RType {
-                access_oper(array_value, a_uid_idx, lookup_key, sparse_zero),
+                access_oper(sched_int32_values(array),
+                            a_uid_idx,
+                            lookup_key,
+                            sparse_zero),
             };
           } else {
-            if (chunk->type_id() != ArrowTraits<Type>::Type::type_id) {
-              SPDLOG_ERROR("access_sched: type mismatch: expected {} got {}",
-                           ArrowTraits<Type>::Type::type_name(),
-                           chunk->type()->ToString());
-              throw std::runtime_error(
-                  std::format("Type mismatch: expected {} got {}",
-                              ArrowTraits<Type>::Type::type_name(),
-                              chunk->type()->ToString()));
-            }
-
-            using array_value_type = arrow::CTypeTraits<Type>::ArrayType;
-            auto array_value =
-                std::static_pointer_cast<array_value_type>(chunk);
-
+            static_assert(std::is_floating_point_v<Type>
+                              && sizeof(Type) >= sizeof(double),
+                          "floating schedules are double");
             return RType {
-                access_oper(array_value, a_uid_idx, lookup_key, sparse_zero),
+                access_oper(sched_double_values(array),
+                            a_uid_idx,
+                            lookup_key,
+                            sparse_zero),
             };
           }
         },
@@ -184,9 +270,19 @@ struct InputTraits : UidTraits
                                  const UidIdx& uid_idx,
                                  Uid... uid) -> Type
   {
+    return at_sched_cached<Type>(sched, uid_idx, nullptr, uid...);
+  }
+
+  template<typename Type, typename FSched, typename UidIdx, typename... Uid>
+  constexpr static auto at_sched_cached(const FSched& sched,
+                                        const UidIdx& uid_idx,
+                                        const sched_values_t<Type>* cached,
+                                        Uid... uid) -> Type
+  {
     return access_sched<Type>(
         sched,
         uid_idx,
+        cached,
         [&](const auto& values,
             const auto& uid_idx,
             const auto& key,
@@ -197,16 +293,16 @@ struct InputTraits : UidTraits
             if (it == uid_idx->end()) {
               return Type {};
             }
-            return values->Value(it->second);
+            return values.Value(it->second);
           }
           try {
             const auto idx = uid_idx->at(key);
-            const auto value = values->Value(idx);
+            const auto value = values.Value(idx);
             SPDLOG_DEBUG("at_sched: key {} idx {} value {} values {}",
                          gtopt::as_string(key),
                          idx,
                          value,
-                         (void*)values.get());
+                         values.get());
             return value;
           } catch (const std::out_of_range& e) {
             SPDLOG_ERROR("Key {} not found in uid index: {}",
@@ -223,9 +319,19 @@ struct InputTraits : UidTraits
                                      const UidIdx& uid_idx,
                                      Uid... uid) -> std::optional<Type>
   {
+    return optval_sched_cached<Type>(sched, uid_idx, nullptr, uid...);
+  }
+
+  template<typename Type, typename FSched, typename UidIdx, typename... Uid>
+  constexpr static auto optval_sched_cached(const FSched& sched,
+                                            const UidIdx& uid_idx,
+                                            const sched_values_t<Type>* cached,
+                                            Uid... uid) -> std::optional<Type>
+  {
     return access_sched<Type, std::optional<Type>>(
         sched,
         uid_idx,
+        cached,
         [&](const auto& values,
             const auto& uid_idx,
             const auto& key,
@@ -238,16 +344,16 @@ struct InputTraits : UidTraits
             if (it == uid_idx->end()) {
               return Type {};
             }
-            return values->Value(it->second);
+            return values.Value(it->second);
           }
           try {
             const auto idx = uid_idx->at(key);
-            const auto value = values->Value(idx);
+            const auto value = values.Value(idx);
             SPDLOG_DEBUG("optval_sched: key {} idx {} value {} values {}",
                          gtopt::as_string(key),
                          idx,
                          value,
-                         (void*)values.get());
+                         values.get());
             return value;
 
           } catch (const std::out_of_range& e) {

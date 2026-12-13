@@ -29,11 +29,13 @@ def build_help_overlay() -> Panel:
         ("i", "Toggle system stats overlay (buses, generators, etc.)"),
         ("o", "Toggle paths overlay (output dir, gtopt log, status, error LPs)"),
         ("h / ?", "Toggle this help overlay (Esc closes overlays)"),
-        ("q", "Quit — terminate the solver (asks y/N after the first minute)"),
+        ("q", "Quit — stop gtopt like Ctrl+C (asks y/N after the first minute)"),
         (
             "Ctrl+C",
-            "1st: graceful stop (like s) · 2nd: terminate · 3rd: kill",
+            "1st: graceful stop, saves cuts + outputs · 2nd: fast stop · "
+            "3rd: exit now · 4th: kill",
         ),
+        ("Ctrl+Z", "Suspend gtopt and the dashboard; fg / bg resumes both"),
         ("j / k  ↓ / ↑", "Grid mode: scroll scenes down / up by 1"),
         ("J / K  PgDn / PgUp", "Grid mode: scroll scenes down / up by 5 (page)"),
         ("g / G  Home / End", "Grid mode: jump to first / last scene"),

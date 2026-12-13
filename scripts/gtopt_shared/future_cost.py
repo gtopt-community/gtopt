@@ -51,6 +51,8 @@ FUTURE_COST_FIELDS: tuple[str, ...] = (
     "cut_source_discount_rate",
     "cut_pv_offset_hours",
     "cut_missing_state",
+    "cut_target_discount",
+    "load_feasibility_cuts",
 )
 
 _SDDP_METHODS = frozenset({"sddp", "cascade"})

@@ -52,10 +52,10 @@
 #include <gtopt/fuel_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -117,6 +117,9 @@ collect_gen_coefficients(const SystemContext& sc,
     const bool has_pb = gen.has_fuel_per_block();
     if (!static_matches && !has_pb) {
       continue;
+    }
+    if (per_block.empty()) {
+      map_reserve(per_block, stage.blocks().size());
     }
 
     // The exact fuel burn of every block (issue #545 follow-up): the
@@ -214,7 +217,14 @@ bool FuelLP::add_to_lp(const SystemContext& sc,
   sc.add_ampl_variable(
       ampl_name, uid(), OfftakeName, scenario, stage, gen_coefs);
 
-  const auto stage_floor = param_min_offtake(stage_uid);
+  // ``lp_reduction``: a zero floor (``min_offtake = 0``) is the row
+  // ``Σ hr·dur·gen (+ slack) ≥ 0`` over non-negative dispatch — always
+  // satisfied, never binding.  Not built (optimum-neutral; the floor dual
+  // reads 0).
+  auto stage_floor = param_min_offtake(stage_uid);
+  if (stage_floor && *stage_floor == 0.0 && sc.options().lp_reduction()) {
+    stage_floor.reset();
+  }
 
   if (!stage_cap && !stage_floor) {
     // No cap nor floor set — PAMPL `fuel("X").offtake` stays exposed

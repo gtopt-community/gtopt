@@ -19,7 +19,12 @@ load 60–195 MW split between `b3` and `b4`:
   pmin 40, no-load 200 \$/h, start-up 500 \$), `ocgt` (b3, 80 MW, 60 \$/MWh,
   committed: pmin 15), `solar` (b4, 80 MW daily profile);
 - `bess` (b3, 40 MW / 120 MWh, η 0.95, 60 MWh at start and end, reserve
-  sustain 1 h, so its reserve is bounded by its state of charge);
+  sustain 1 h, so its reserve is bounded by its state of charge).  The
+  cases set `model_options.battery_commitment_synthetic = true`: the
+  battery keeps the LP-relaxed status `uc_bess_gen` (Commitment uid 3 in
+  the goldens) that the `hard_priority` cut uses for its offer.  Battery
+  commitment is opt-in since 1.4.0; without the option the
+  battery's deliverable offer enters the cut as a constant;
 - zone `sys` (up 40 MW, down 20 MW) with every unit, and a local zone
   `south` (up 15 MW) with `ocgt` and `bess`: their provisions count in
   both zones from one reserve variable per direction.

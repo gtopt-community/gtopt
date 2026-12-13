@@ -60,6 +60,51 @@ _LOG = logging.getLogger("gtopt_marginal_units")
 # ---------------------------------------------------------------------------
 
 
+def _hashable(ref: object) -> object:
+    """*ref* itself when it can key a dict, else its ``str``."""
+    try:
+        hash(ref)
+    except TypeError:
+        return str(ref)
+    return ref
+
+
+def _ref_index(items: list) -> dict[object, int]:
+    """uid and name of each element of a JSON array -> uid."""
+    out: dict[object, int] = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("uid") is None:
+            continue
+        uid = int(item["uid"])
+        out[uid] = uid
+        if item.get("name") is not None:
+            out[str(item["name"])] = uid
+    return out
+
+
+def _resolve_ref(index: dict[object, int], ref: object) -> int:
+    """uid of a foreign key given as a uid or a name (``ValueError`` when
+    it names nothing and is not a number)."""
+    key = _hashable(ref)
+    if key in index:
+        return index[key]
+    if isinstance(ref, str) and ref.startswith("uid:"):
+        return int(ref.split(":", 1)[1])
+    return int(ref)  # type: ignore[call-overload]
+
+
+def source_uid(src: dict, position: int) -> int:
+    """uid of an ``emission_source_array`` row of the output planning.
+
+    gtopt numbers the folded sources (``Generator.emissions`` /
+    ``Fuel.emission_factors``) from 1.  Outputs of older gtopt builds
+    numbered the first one 0 and wrote it as ``null`` in
+    ``planning.json``: a missing uid is the row position, which was the
+    uid of ``EmissionSource/*_sol`` there."""
+    uid = src.get("uid")
+    return position if uid is None else int(uid)
+
+
 def topology_from_planning(
     planning: dict,
     output_dir: Path | None = None,
@@ -118,6 +163,15 @@ def topology_from_planning(
     # Malformed zone / zone-emission entries are dropped with a warning,
     # consistent with the malformed ``emission_source_array`` rows below
     # (sources that reference a dropped entry then get weight 0).
+    # Foreign keys of the emission rows may be a uid or a name (gtopt
+    # accepts both): every lookup goes through the uid.
+    emission_ref = _ref_index(system.get("emission_array", []))
+    zone_ref = _ref_index(system.get("emission_zone_array", []))
+    gen_ref = _ref_index(system.get("generator_array", []))
+
+    def _emission_key(ref: object) -> str:
+        return str(emission_ref.get(_hashable(ref), ref))
+
     zone_weights: dict[int, dict[str, float]] = {}
     for z in system.get("emission_zone_array", []):
         try:
@@ -129,11 +183,16 @@ def topology_from_planning(
                 z,
             )
             continue
-        for e in z.get("emissions", []):
+        # Legacy single-pollutant shortcut ``emission`` = weight 1 (gtopt
+        # promotes it to ``emissions`` in the output planning).
+        entries = z.get("emissions") or (
+            [{"emission": z["emission"], "weight": 1.0}] if "emission" in z else []
+        )
+        for e in entries:
             try:
                 # str(): the FK may be a uid (int) or a name; the source
                 # side below is looked up with str(src["emission"]).
-                z_weights[str(e["emission"])] = float(e.get("weight", 1.0))
+                z_weights[_emission_key(e["emission"])] = float(e.get("weight", 1.0))
             except (KeyError, TypeError, ValueError) as exc:
                 _LOG.warning(
                     "emission_zone_array zone %s emission entry malformed "
@@ -183,14 +242,14 @@ def topology_from_planning(
     n_src_weight_zero = 0
     n_src_rate_zero = 0
     n_src_total = 0
-    for src in system.get("emission_source_array", []):
+    for pos, src in enumerate(system.get("emission_source_array", [])):
         n_src_total += 1
         try:
-            g_uid = int(src["generator"])
-            z_uid = int(src["zone"])
-            emission = str(src["emission"])
-            s_uid = int(src.get("uid", -1))
-            static_rate = float(src.get("rate", 0.0))
+            g_uid = _resolve_ref(gen_ref, src["generator"])
+            z_uid = _resolve_ref(zone_ref, src["zone"])
+            emission = _emission_key(src["emission"])
+            s_uid = source_uid(src, pos)
+            static_rate = float(src.get("rate") or 0.0)
         except (KeyError, TypeError, ValueError) as exc:
             # A malformed EmissionSource row vanishes from CO2 attribution.
             # Log first 3 to help diagnose schema mismatches; aggregate

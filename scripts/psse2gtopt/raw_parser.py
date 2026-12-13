@@ -1,7 +1,8 @@
 """PSS/E RAW power-flow file reader.
 
-Parses the classic comma-separated PSS/E ``.raw`` format (revisions 32
-and 33) into the typed dataclasses of :mod:`psse2gtopt.entities`.
+Parses the comma-separated PSS/E ``.raw`` format (revisions 32 to 36;
+34+ with their system-wide data block, ``@!`` header comments and
+re-shaped generator / branch records) into the typed dataclasses of :mod:`psse2gtopt.entities`.
 
 The RAW layout is a fixed sequence of sections, each terminated by a
 line whose first comma-field is the single character ``0`` (usually
@@ -32,9 +33,11 @@ of ASCII for the numeric payload we care about.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from gtopt_shared.source_versions import SourceFormat
+from gtopt_shared.ratings import rating_mw
 
 from .entities import (
     BranchSpec,
@@ -50,18 +53,51 @@ from .entities import (
 logger = logging.getLogger(__name__)
 
 #: PSS/E RAW revisions (the ``REV`` field of the case-identification
-#: line) the classic comma-separated reader accepts.  Rev 34+ (the
-#: ``@!``-headed / system-wide-data layout) is rejected by
-#: :func:`parse_raw`; rev <= 31 is parsed with a warning and treated as
-#: the oldest declared revision.  Both declared revisions are exercised by
-#: ``tests/data`` (``ieee14.raw`` rev 32, ``ieee39.raw`` / ``synthetic.raw``
-#: rev 33).
+#: line) the comma-separated reader accepts.  Rev 34-36 (``@!`` column
+#: headers, a system-wide data block, NREG in the generator record, NAME
+#: and 12 ratings in the branch record, system switching devices; rev 36
+#: adds the voltage-droop and switching-device rating-table sections) are
+#: read section by section from the ``BEGIN <name> DATA`` terminators;
+#: rev >= 37 is rejected, rev <= 31 parsed with a warning.  ``tests/data``
+#: exercises rev 32 (``ieee14.raw``), 33 (``ieee39.raw`` /
+#: ``synthetic.raw``), 34 / 35 (``synth7_v34.raw`` / ``synth7_v35.raw``,
+#: the rev-33 ``synth7_v33.raw`` re-exported) and 36 (``rev36_case.raw``,
+#: the same network as ``synthetic.raw``).  The gtopt-stability side-car
+#: reads the same files with the header-driven :mod:`psse2gtopt.ac_raw`.
 SOURCE_FORMAT = SourceFormat(
     name="PSS/E RAW",
-    supported=("32", "33"),
-    tested=("32", "33"),
+    supported=("32", "33", "34", "35", "36"),
+    tested=("32", "33", "34", "35", "36"),
     default="33",
 )
+
+#: Highest RAW revision the reader understands.
+_MAX_REV = 36
+
+#: Section order of the rev-34+ layouts after the system-wide data, used
+#: when a terminator line carries no ``BEGIN <name> DATA`` text.
+_SECTIONS_V34 = (
+    "BUS",
+    "LOAD",
+    "FIXED SHUNT",
+    "GENERATOR",
+    "BRANCH",
+    "SYSTEM SWITCHING DEVICE",
+    "TRANSFORMER",
+)
+_SECTIONS_V36 = (
+    "BUS",
+    "LOAD",
+    "FIXED SHUNT",
+    "VOLTAGE DROOP CONTROL",
+    "GENERATOR",
+    "SWITCHING DEVICE RATING TABLES",
+    "BRANCH",
+    "SYSTEM SWITCHING DEVICE",
+    "TRANSFORMER",
+)
+
+_BEGIN_RE = re.compile(r"BEGIN\s+(.+?)(?:\s+DATA)?\s*$", re.IGNORECASE)
 
 
 def detect_version(path: Path) -> str | None:
@@ -99,10 +135,9 @@ def detect_version(path: Path) -> str | None:
 # but finite value.
 _MIN_REACTANCE = 1.0e-5
 
-# PSS/E sentinel meaning "no rating / unlimited".  Mapped to a large
-# finite gtopt ``tmax`` so the DC OPF doesn't artificially cap the flow.
-_UNLIMITED_RATING = 99999.0
-
+# A PSS/E rating of 0 means "no rating / unlimited".  It maps to NO gtopt
+# ``tmax`` (absent = unlimited), never to a finite placeholder: gtopt's
+# loss model took such a number as a physical flow range.
 
 def _to_float(token: str) -> float:
     """Parse a PSS/E numeric token, tolerating blanks and stray quotes."""
@@ -224,33 +259,42 @@ def _parse_loads(records: list[str]) -> list[LoadSpec]:
     return out
 
 
-def _parse_gens(records: list[str]) -> list[GenSpec]:
-    """GENERATOR: ``I, ID, PG, QG, QT, QB, VS, IREG, MBASE, …, STAT, RMPCT, PT, PB, …``."""
+def _parse_gens(records: list[str], rev: int = 33) -> list[GenSpec]:
+    """GENERATOR: ``I, ID, PG, QG, QT, QB, VS, IREG, [NREG,] MBASE, …, STAT, RMPCT, PT, PB, …``.
+
+    Rev 34+ inserts ``NREG`` after ``IREG``, shifting the later fields by one.
+    """
+    k = 1 if rev >= 34 else 0
     out: list[GenSpec] = []
     for rec in records:
         f = _split(rec)
-        if len(f) < 18:
+        if len(f) < 18 + k:
             continue
         out.append(
             GenSpec(
                 bus=_to_int(f[0]),
                 ident=_unquote(f[1]),
                 pg=_to_float(f[2]),
-                mbase=_to_float(f[8]),
-                status=_to_int(f[14]),
-                pmax=_to_float(f[16]),
-                pmin=_to_float(f[17]),
+                mbase=_to_float(f[8 + k]),
+                status=_to_int(f[14 + k]),
+                pmax=_to_float(f[16 + k]),
+                pmin=_to_float(f[17 + k]),
             )
         )
     return out
 
 
-def _parse_branches(records: list[str]) -> list[BranchSpec]:
-    """BRANCH: ``I, J, CKT, R, X, B, RATEA, RATEB, RATEC, …, ST, …``."""
+def _parse_branches(records: list[str], rev: int = 33) -> list[BranchSpec]:
+    """BRANCH: ``I, J, CKT, R, X, B, RATEA, RATEB, RATEC, …, ST, …``.
+
+    Rev 34+: ``I, J, CKT, R, X, B, NAME, RATE1 … RATE12, GI, BI, GJ, BJ,
+    ST, …`` (``ST`` at index 23).
+    """
+    rate0, stat, min_len = (7, 23, 24) if rev >= 34 else (6, 13, 14)
     out: list[BranchSpec] = []
     for rec in records:
         f = _split(rec)
-        if len(f) < 14:
+        if len(f) < min_len:
             continue
         out.append(
             BranchSpec(
@@ -260,13 +304,96 @@ def _parse_branches(records: list[str]) -> list[BranchSpec]:
                 r=_to_float(f[3]),
                 x=_to_float(f[4]),
                 b=_to_float(f[5]),
-                rate_a=_to_float(f[6]),
-                rate_b=_to_float(f[7]) if len(f) > 7 else 0.0,
-                rate_c=_to_float(f[8]) if len(f) > 8 else 0.0,
-                status=_to_int(f[13]),
+                rate_a=_to_float(f[rate0]),
+                rate_b=_to_float(f[rate0 + 1]),
+                rate_c=_to_float(f[rate0 + 2]),
+                status=_to_int(f[stat]),
             )
         )
     return out
+
+
+def _parse_rating_tables(records: list[str]) -> dict[str, tuple[float, float, float]]:
+    """Rev-36 SWITCHING DEVICE RATING TABLES: ``RSETNAME, DESC, RATE1 …``."""
+    out: dict[str, tuple[float, float, float]] = {}
+    for rec in records:
+        f = _split(rec)
+        if len(f) < 5:
+            continue
+        out[_unquote(f[0])] = (_to_float(f[2]), _to_float(f[3]), _to_float(f[4]))
+    return out
+
+
+def _parse_switching_devices(
+    records: list[str],
+    rev: int,
+    tables: dict[str, tuple[float, float, float]],
+) -> list[BranchSpec]:
+    """Rev-34+ SYSTEM SWITCHING DEVICE records as zero-resistance branches.
+
+    Rev 34/35: ``I, J, CKT, X, RATE1 … RATE12, STAT, NSTAT, MET, STYPE,
+    NAME``; rev 36: ``I, J, CKT, X, RSETNAME, STAT, NSTAT, MET, STYPE,
+    NAME`` with the ratings in the rating tables.  A closed breaker joins
+    its two buses, so dropping it would split the network.
+    """
+    out: list[BranchSpec] = []
+    for rec in records:
+        f = _split(rec)
+        if rev >= 36:
+            if len(f) < 6:
+                continue
+            ra, rb, rc = tables.get(_unquote(f[4]), (0.0, 0.0, 0.0))
+            status = _to_int(f[5])
+        else:
+            if len(f) < 17:
+                continue
+            ra, rb, rc = _to_float(f[4]), _to_float(f[5]), _to_float(f[6])
+            status = _to_int(f[16])
+        out.append(
+            BranchSpec(
+                from_bus=_to_int(f[0]),
+                to_bus=_to_int(f[1]),
+                ckt=_unquote(f[2]),
+                x=_to_float(f[3]),
+                rate_a=ra,
+                rate_b=rb,
+                rate_c=rc,
+                status=status,
+            )
+        )
+    return out
+
+
+def _section_name(terminator: str) -> str | None:
+    """``"LOAD"`` from ``0 / END OF BUS DATA, BEGIN LOAD DATA`` (else None)."""
+    comment = terminator.split("/", 1)[1] if "/" in terminator else ""
+    match = _BEGIN_RE.search(comment.strip())
+    return match.group(1).strip().upper() if match else None
+
+
+def _read_named_sections(
+    lines: list[str], pos: int, rev: int, sbase: float
+) -> tuple[dict[str, list[str]], list[TransformerSpec]]:
+    """Read the rev-34+ sections up to and including TRANSFORMER.
+
+    Each section's name comes from the ``BEGIN <name> DATA`` text of the
+    previous terminator, else from the revision's section order.
+    """
+    order = _SECTIONS_V36 if rev >= 36 else _SECTIONS_V34
+    sections: dict[str, list[str]] = {}
+    name: str | None = "BUS"
+    idx = 0
+    n = len(lines)
+    while pos < n:
+        current = name or (order[idx] if idx < len(order) else "")
+        if current == "TRANSFORMER":
+            transformers, _pos = _read_transformer_section(lines, pos, sbase)
+            return sections, transformers
+        records, pos = _read_line_section(lines, pos)
+        sections[current] = records
+        name = _section_name(lines[pos - 1]) if pos - 1 < n else None
+        idx += 1
+    return sections, []
 
 
 def _winding_x_to_system_base(
@@ -410,9 +537,32 @@ def floor_reactance(x: float) -> float:
     return x
 
 
-def rating_to_tmax(rate_a: float) -> float:
-    """Map a PSS/E MVA rating to a gtopt ``tmax``; 0 → large finite cap."""
-    return rate_a if rate_a > 0 else _UNLIMITED_RATING
+def rating_to_tmax(rate_a: float) -> float | None:
+    """Map a PSS/E MVA rating to a gtopt ``tmax``; ``None`` (no tmax) when
+    unrated: 0, or a 9900 / 9999 / 99999 placeholder
+    (:mod:`gtopt_shared.ratings`)."""
+    return rating_mw(rate_a)
+
+
+def _parse_raw_ac(path: Path, raw_lines: list[str]) -> PsseCase:
+    """Rev 34 / 35 through :mod:`psse2gtopt.ac_raw` (``@!`` headers kept)."""
+    from .ac_planning import (  # pylint: disable=import-outside-toplevel
+        to_psse_case,
+    )
+    from .ac_raw import (  # pylint: disable=import-outside-toplevel
+        parse_ac_raw_text,
+    )
+
+    psse = to_psse_case(parse_ac_raw_text("\n".join(raw_lines)))
+    logger.info(
+        "parsed %s (REV %d, AC reader): %d buses, %d gens, %d branches",
+        path.name,
+        psse.case.rev,
+        len(psse.buses),
+        len(psse.gens),
+        len(psse.branches),
+    )
+    return psse
 
 
 def parse_raw(path: str | Path) -> PsseCase:
@@ -428,8 +578,7 @@ def parse_raw(path: str | Path) -> PsseCase:
     Raises:
         FileNotFoundError: If ``path`` does not exist.
         ValueError: If the file is too short to hold a case-id line, or
-            if it is a PSS/E v34+/RAWX-style file (a different layout the
-            classic reader cannot parse — see below).
+            if its revision is newer than 36.
     """
     from gtopt_shared.compressed_open import (  # pylint: disable=import-outside-toplevel
         find_compressed_path,
@@ -441,49 +590,65 @@ def parse_raw(path: str | Path) -> PsseCase:
         raise FileNotFoundError(f"PSS/E RAW file not found: {path}")
 
     # Transparent .xz/.gz/… decompression (and plain → compressed fallback).
-    lines = read_text(path, encoding="latin-1", errors="replace").splitlines()
+    raw_lines = read_text(path, encoding="latin-1", errors="replace").splitlines()
+
+    # PSS/E v35+ writes ``@!`` column-header comments: one before the
+    # case-id line and one (or more) at the head of every section.  They
+    # are not records; drop them before reading.
+    lines = [ln for ln in raw_lines if not ln.lstrip().startswith("@!")]
     if len(lines) < 3:
         raise ValueError(f"{path}: not a PSS/E RAW file (fewer than 3 lines)")
-
-    # PSS/E v35 writes a leading ``@!IC,SBASE,...`` column-header comment
-    # before the case-id line; the real case-id is then the next line.
-    # The v34+ layout also inserts a system-wide data block (GENERAL /
-    # GAUSS / NEWTON / RATING ...) between the titles and the bus data and
-    # reshapes the generator/branch records — none of which the classic
-    # rev-32/33 reader understands.  Detect and reject up front rather
-    # than silently emitting a garbage network.
-    case_id_idx = 1 if lines[0].lstrip().startswith("@!") else 0
-    case = _parse_case_id(lines[case_id_idx])
-    if case_id_idx == 1 or case.rev >= 34:
+    case = _parse_case_id(lines[0])
+    if case.rev > _MAX_REV:
         raise ValueError(
-            f"{path}: PSS/E RAW revision {case.rev} (v34+/RAWX layout) is not "
-            "supported by the classic-format reader. Export the case as PSS/E "
-            "v33 (or v32) RAW — e.g. use the .raw from a PSS(R)Ev33/PSS(R)Ev32 "
-            "directory instead of PSS(R)Ev35."
+            f"{path}: PSS/E RAW revision {case.rev} is newer than the "
+            f"supported range (32-{_MAX_REV}). Export the case as PSS/E "
+            f"v{_MAX_REV} (or older) RAW."
         )
-    case.title1 = lines[case_id_idx + 1].strip()
-    case.title2 = lines[case_id_idx + 2].strip()
+    if case.rev in (34, 35):
+        # rev 34 / 35: the header-driven AC reader (system-wide block,
+        # switching devices, @! column headers, rev-35 NREG), the same
+        # reader as the gtopt-stability side-car, so both see one network.
+        return _parse_raw_ac(path, raw_lines)
+    case.title1 = lines[1].strip()
+    case.title2 = lines[2].strip()
     if case.rev < 32:
         logger.warning(
-            "RAW revision %d is older than the tested range (32/33); "
+            "RAW revision %d is older than the tested range (32-36); "
             "parsing with the classic-format reader anyway",
             case.rev,
         )
 
-    pos = case_id_idx + 3
-    bus_recs, pos = _read_line_section(lines, pos)
-    load_recs, pos = _read_line_section(lines, pos)
-    _shunt_recs, pos = _read_line_section(lines, pos)  # fixed shunt — unused
-    gen_recs, pos = _read_line_section(lines, pos)
-    branch_recs, pos = _read_line_section(lines, pos)
-    transformers, pos = _read_transformer_section(lines, pos, case.sbase)
+    pos = 3
+    switches: list[BranchSpec] = []
+    if case.rev >= 34:
+        # The v34+ system-wide data block (GENERAL / GAUSS / NEWTON /
+        # RATING …) runs up to its own ``0 / END OF SYSTEM-WIDE DATA``.
+        _system_wide, pos = _read_line_section(lines, pos)
+        sections, transformers = _read_named_sections(lines, pos, case.rev, case.sbase)
+        bus_recs = sections.get("BUS", [])
+        load_recs = sections.get("LOAD", [])
+        gen_recs = sections.get("GENERATOR", [])
+        branch_recs = sections.get("BRANCH", [])
+        switches = _parse_switching_devices(
+            sections.get("SYSTEM SWITCHING DEVICE", []),
+            case.rev,
+            _parse_rating_tables(sections.get("SWITCHING DEVICE RATING TABLES", [])),
+        )
+    else:
+        bus_recs, pos = _read_line_section(lines, pos)
+        load_recs, pos = _read_line_section(lines, pos)
+        _shunt_recs, pos = _read_line_section(lines, pos)  # fixed shunt — unused
+        gen_recs, pos = _read_line_section(lines, pos)
+        branch_recs, pos = _read_line_section(lines, pos)
+        transformers, pos = _read_transformer_section(lines, pos, case.sbase)
 
     psse = PsseCase(
         case=case,
         buses=_parse_buses(bus_recs),
         loads=_parse_loads(load_recs),
-        gens=_parse_gens(gen_recs),
-        branches=_parse_branches(branch_recs),
+        gens=_parse_gens(gen_recs, case.rev),
+        branches=_parse_branches(branch_recs, case.rev) + switches,
         transformers=transformers,
     )
     logger.info(

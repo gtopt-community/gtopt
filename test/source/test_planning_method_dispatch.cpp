@@ -75,6 +75,11 @@ auto build_expected_sddp_opts(const PlanningOptionsLP& options) -> SDDPOptions
   sddp_opts.stationary_gap_ceiling = options.sddp_stationary_gap_ceiling();
   sddp_opts.stationary_gap_floor = options.sddp_stationary_gap_floor();
   sddp_opts.stationary_bound = options.sddp_stationary_bound();
+  sddp_opts.stationary_ub_best_filter =
+      options.sddp_stationary_ub_best_filter();
+  sddp_opts.stationary_ub_best_max_gap =
+      options.sddp_stationary_ub_best_max_gap();
+  sddp_opts.stationary_window_scope = options.sddp_stationary_window_scope();
   sddp_opts.terminal_failure_threshold =
       options.sddp_terminal_failure_threshold();
 
@@ -215,7 +220,7 @@ TEST_CASE("make_planning_method SDDP wiring snapshot")  // NOLINT
     // PLP osicallsc.cpp:658 `objs=1.0` flat); cut_coeff_eps default
     // = 1e-8 (matches PLP FactEPS in getopts.f:231).
     CHECK(so.elastic_penalty == doctest::Approx(1.0));
-    CHECK(so.elastic_filter_mode == ElasticFilterMode::farkas_recursive);
+    CHECK(so.elastic_filter_mode == ElasticFilterMode::elastic_recursive);
     CHECK(so.cut_coeff_eps == doctest::Approx(1e-8));
     CHECK(so.multi_cut_threshold == 100);
     CHECK(!so.apertures.has_value());

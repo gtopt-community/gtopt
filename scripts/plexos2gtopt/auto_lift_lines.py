@@ -193,14 +193,19 @@ def detect_overloaded_lines_via_gtopt(
 
     Returns an empty list when gtopt is unavailable or the solve fails.
     """
-    import os
-    import shutil
     import subprocess
     import tempfile
 
-    # Locate the gtopt binary: explicit > $GTOPT_BIN env > $PATH.
+    from ._scratch import scratch_root  # pylint: disable=import-outside-toplevel
+
+    # Locate the gtopt binary: explicit > $GTOPT_BIN > this install (never
+    # a bare PATH search).
     if gtopt_binary is None:
-        gtopt_binary = os.environ.get("GTOPT_BIN") or shutil.which("gtopt")
+        from gtopt_shared.gtopt_binary import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+            find_gtopt_binary,
+        )
+
+        gtopt_binary = find_gtopt_binary()
     if not gtopt_binary or not Path(gtopt_binary).is_file():
         logger.warning(
             "gtopt binary not found (set GTOPT_BIN or pass `gtopt_binary`); "
@@ -253,102 +258,115 @@ def detect_overloaded_lines_via_gtopt(
     lifted_path.write_text(json.dumps(lifted, indent=2))
 
     # Force LP-relaxation via ``--no-mip`` so commitments / segment
-    # PWL stay continuous and the solve is much faster than the full
-    # MIP.
-    out_dir = Path(tempfile.mkdtemp(prefix="plexos2gtopt_autolift_"))
-    cmd = [
-        str(gtopt_binary),
-        "-s",
-        str(lifted_path),
-        "--no-mip",
-        "--time-limit",
-        str(int(time_limit_s)),
-        "--set",
-        f"output_directory={out_dir}",
-    ]
-    logger.info("auto-lift (gtopt-engine): running %s", " ".join(cmd))
-    try:
-        proc = subprocess.run(  # noqa: S603 - argument list, no shell
-            cmd, capture_output=True, text=True, check=False, timeout=time_limit_s + 60
-        )
-    except subprocess.TimeoutExpired:
-        logger.warning("auto-lift (gtopt-engine): solve timed out; skipping.")
-        return []
-    except OSError as exc:
-        logger.warning(
-            "auto-lift (gtopt-engine): failed to launch gtopt (%s); skipping.",
-            exc,
-        )
-        return []
-    if proc.returncode != 0:
-        logger.warning(
-            "auto-lift (gtopt-engine): gtopt exited with code %d; skipping.\n"
-            "stderr tail: %s",
-            proc.returncode,
-            (proc.stderr or "")[-400:],
-        )
-        return []
-
-    # Parse the first-block flow per line from the output parquet.
-    try:
-        import pyarrow.parquet as pq  # pylint: disable=import-outside-toplevel
-    except ImportError:
-        logger.warning("pyarrow unavailable; cannot parse gtopt output for auto-lift.")
-        return []
-
-    name_by_uid = {int(ln["uid"]): ln["name"] for ln in src_lines if "uid" in ln}
-    # Pick the block to inspect — default to the first block_uid in the bundle.
-    first_block = None
-    sim = source.get("simulation", {})
-    block_array = sim.get("block_array", [])
-    if block_array:
-        first_block = int(block_array[0].get("uid", 1))
-    blk = block_uid if block_uid is not None else first_block
-    if blk is None:
-        logger.warning("auto-lift (gtopt-engine): no block layout found; skipping.")
-        return []
-
-    def _sum_flow_at_block(rel: str) -> dict[int, float]:
-        # ``--set output_directory=...`` makes gtopt write the class
-        # subdirs (Line/, Generator/) directly under ``out_dir``, with
-        # no intermediate ``output/`` parent — that level only exists
-        # when output_directory is the default ``<case>/output``.  Try
-        # both layouts so the same code works either way.
-        for cand in (out_dir / rel, out_dir / "output" / rel):
-            if cand.exists():
-                df = pq.read_table(cand).to_pandas()
-                sub = df[df["block"].astype(int) == int(blk)]
-                return {
-                    int(r["uid"]): abs(float(r["value"])) for _, r in sub.iterrows()
-                }
-        return {}
-
-    # ``Line/flow_sol`` is the unified signed primal (``|flow|`` is the
-    # magnitude).  When the case was produced by a pre-unified-flow
-    # gtopt build it does not exist; fall back to the directional pair.
-    flow_signed = _sum_flow_at_block("Line/flow_sol.parquet")
-    flowp = flow_signed if flow_signed else _sum_flow_at_block("Line/flowp_sol.parquet")
-    flown = {} if flow_signed else _sum_flow_at_block("Line/flown_sol.parquet")
-
-    out: list[OverloadedLine] = []
-    for uid, name in name_by_uid.items():
-        rated_mw = rated_by_name.get(name, 0.0)
-        if rated_mw <= 0:
-            continue
-        flow_mw = flowp.get(uid, 0.0) + flown.get(uid, 0.0)
-        ratio = flow_mw / rated_mw if rated_mw > 0 else 0.0
-        if ratio >= threshold:
-            out.append(
-                OverloadedLine(
-                    name=name,
-                    flow_mw=flow_mw,
-                    rated_mw=rated_mw,
-                    ratio=ratio,
-                )
+    # PWL stay continuous and the solve is fast (~30 s on CEN PCP
+    # weekly vs ~10 min for the full MIP).
+    # The LP output lives in ~/tmp (never /tmp) and is
+    # removed once the flows are read.
+    with tempfile.TemporaryDirectory(
+        prefix="plexos2gtopt_autolift_", dir=scratch_root()
+    ) as out_tmp:
+        out_dir = Path(out_tmp)
+        cmd = [
+            str(gtopt_binary),
+            "-s",
+            str(lifted_path),
+            "--no-mip",
+            "--time-limit",
+            str(int(time_limit_s)),
+            "--set",
+            f"output_directory={out_dir}",
+        ]
+        logger.info("auto-lift (gtopt-engine): running %s", " ".join(cmd))
+        try:
+            proc = subprocess.run(  # noqa: S603 - argument list, no shell
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=time_limit_s + 60,
             )
+        except subprocess.TimeoutExpired:
+            logger.warning("auto-lift (gtopt-engine): solve timed out; skipping.")
+            return []
+        except OSError as exc:
+            logger.warning(
+                "auto-lift (gtopt-engine): failed to launch gtopt (%s); skipping.",
+                exc,
+            )
+            return []
+        if proc.returncode != 0:
+            logger.warning(
+                "auto-lift (gtopt-engine): gtopt exited with code %d; skipping.\n"
+                "stderr tail: %s",
+                proc.returncode,
+                (proc.stderr or "")[-400:],
+            )
+            return []
 
-    out.sort(key=lambda r: r.ratio, reverse=True)
-    return out
+        # Parse the first-block flow per line from the output parquet.
+        try:
+            import pyarrow.parquet as pq  # pylint: disable=import-outside-toplevel
+        except ImportError:
+            logger.warning(
+                "pyarrow unavailable; cannot parse gtopt output for auto-lift."
+            )
+            return []
+
+        name_by_uid = {int(ln["uid"]): ln["name"] for ln in src_lines if "uid" in ln}
+        # Pick the block to inspect — default to the first block_uid in the bundle.
+        first_block = None
+        sim = source.get("simulation", {})
+        block_array = sim.get("block_array", [])
+        if block_array:
+            first_block = int(block_array[0].get("uid", 1))
+        blk = block_uid if block_uid is not None else first_block
+        if blk is None:
+            logger.warning("auto-lift (gtopt-engine): no block layout found; skipping.")
+            return []
+
+        def _sum_flow_at_block(rel: str) -> dict[int, float]:
+            # ``--set output_directory=...`` makes gtopt write the class
+            # subdirs (Line/, Generator/) directly under ``out_dir``, with
+            # no intermediate ``output/`` parent — that level only exists
+            # when output_directory is the default ``<case>/output``.  Try
+            # both layouts so the same code works either way.
+            for cand in (out_dir / rel, out_dir / "output" / rel):
+                if cand.exists():
+                    df = pq.read_table(cand).to_pandas()
+                    sub = df[df["block"].astype(int) == int(blk)]
+                    return {
+                        int(r["uid"]): abs(float(r["value"])) for _, r in sub.iterrows()
+                    }
+            return {}
+
+        # ``Line/flow_sol`` is the unified signed primal (``|flow|`` is the
+        # magnitude).  When the case was produced by a pre-unified-flow
+        # gtopt build it does not exist; fall back to the directional pair.
+        flow_signed = _sum_flow_at_block("Line/flow_sol.parquet")
+        flowp = (
+            flow_signed if flow_signed else _sum_flow_at_block("Line/flowp_sol.parquet")
+        )
+        flown = {} if flow_signed else _sum_flow_at_block("Line/flown_sol.parquet")
+
+        out: list[OverloadedLine] = []
+        for uid, name in name_by_uid.items():
+            rated_mw = rated_by_name.get(name, 0.0)
+            if rated_mw <= 0:
+                continue
+            flow_mw = flowp.get(uid, 0.0) + flown.get(uid, 0.0)
+            ratio = flow_mw / rated_mw if rated_mw > 0 else 0.0
+            if ratio >= threshold:
+                out.append(
+                    OverloadedLine(
+                        name=name,
+                        flow_mw=flow_mw,
+                        rated_mw=rated_mw,
+                        ratio=ratio,
+                    )
+                )
+
+        out.sort(key=lambda r: r.ratio, reverse=True)
+        return out
 
 
 def patch_bundle_with_lifts(

@@ -460,6 +460,8 @@ def _convert(input_dir: Path, out_dir: Path, name: str, *, drop: bool) -> dict:
         "output_file": out_dir / f"{name}.json",
         "hydrologies": "1",
         "drop_spillway_waterway": drop,
+        # Legacy routing: the ``_ver`` spill arc only exists downstream.
+        "spill_destination": "downstream",
     }
     convert_plp_case(opts)
     data = json.loads(Path(opts["output_file"]).read_text(encoding="utf-8"))

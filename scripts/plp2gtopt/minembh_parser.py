@@ -23,15 +23,17 @@ Field definitions:
   RESERVOIR_NAME – Reservoir name (must match a central in plpcnfce.dat)
   num_stages     – Number of stages with minimum volume overrides
   stage_num      – Stage number (1-based)
-  vmin_raw       – Minimum volume [raw PLP units]; converted to dam³
+  vmin_raw       – Minimum volume [raw PLP units]; converted to hm³
                    by multiplying by ``energy_scale`` (= EmbFEsc / 1E6)
   cost           – Penalty cost for violating the minimum [$/dam³]
 
 Unit conversions (matching PLP Fortran ``leeminembh.f``):
   Fortran: ``EmbVMinH = EmbCMinEsc * EmbFEsc / 1D3`` (PLP internal)
-  plp2gtopt: ``vmin_dam3 = vmin_raw × energy_scale`` (dam³)
-  These are equivalent since ``energy_scale = EmbFEsc / 1E6`` and
-  ``PLP_internal / 1E3 = dam³``.
+  plp2gtopt: ``vmin_hm3 = vmin_raw × energy_scale`` (hm³)
+  PLP's internal volume unit is the dam³ (``FactTiempoH = 3.6``,
+  pxp.fpp: 1 m³/s for 1 h = 3.6 dam³), so ``PLP_internal / 1E3`` is hm³
+  and ``energy_scale = EmbFEsc / 1E6`` gives the same hm³.  ``cost``
+  (``EmbCostoH``) is per PLP volume unit, i.e. $/dam³.
 """
 
 from typing import Any, Dict, List, Optional
@@ -46,7 +48,7 @@ class MinembhParser(BaseParser):
 
     - ``name`` — reservoir name
     - ``stage`` — numpy int32 array of stage indices (1-based)
-    - ``vmin`` — numpy float64 array of minimum volumes [dam³]
+    - ``vmin`` — numpy float64 array of minimum volumes [hm³]
     - ``cost`` — numpy float64 array of penalty costs [$/dam³]
     """
 

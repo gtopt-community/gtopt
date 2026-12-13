@@ -22,21 +22,17 @@
  * `docs/formulation/sddp-markov.md` §6.
  */
 
+#include <tuple>
 #include <utility>
 
 #include <gtopt/benders_cut.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_cut_sharing.hpp>
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -46,7 +42,8 @@ void share_cuts_for_phase(
     const StrongIndexVector<SceneIndex, std::vector<SparseRow>>& scene_cuts,
     CutSharingMode mode,
     PlanningLP& planning,
-    IterationIndex iteration_index)
+    IterationIndex iteration_index,
+    std::span<const int> scene_groups)
 {
   const auto num_scenes = planning.simulation().scene_count();
 
@@ -127,18 +124,81 @@ void share_cuts_for_phase(
   // duplicate-label invariant within one LP when the same cut is appended
   // multiple times for the broadcast).
   std::vector<SparseRow> all_cuts;
+  // Source scene of each entry of `all_cuts`: the backward pass already
+  // installed the cut on that scene, so the broadcast skips it there
+  // unless `share_cut_own_scene` keeps the legacy copy.
+  std::vector<SceneIndex> all_sources;
   {
     size_t total = 0;
     for (const auto& cuts : scene_cuts) {
       total += cuts.size();
     }
     all_cuts.reserve(total);
+    all_sources.reserve(total);
   }
   for (auto&& [si, cuts] : enumerate<SceneIndex>(scene_cuts)) {
     all_cuts.insert(all_cuts.end(), cuts.begin(), cuts.end());
+    all_sources.insert(all_sources.end(), cuts.size(), si);
   }
+  const bool own_scene_copy = planning.options().sddp_share_cut_own_scene();
 
   if (all_cuts.empty()) {
+    return;
+  }
+
+  if (mode == CutSharingMode::one_phi || mode == CutSharingMode::exchangeable) {
+    // `exchangeable`: copies stay inside a group of scenes proven to
+    // share the same future (`scene_groups`, from the start-up check).
+    const auto same_group = [&](SceneIndex a, SceneIndex b)
+    {
+      return scene_groups.empty()
+          || scene_groups[to_size(a)] == scene_groups[to_size(b)];
+    };
+    // PLP "one phi": ONE α per scene-LP.  Scene s's cut bounds scene s's
+    // own folded future, V_s = p_s · V̄; the destination's is p_d · V̄, so
+    // the row is rescaled by p_d / p_s on everything but α.  The source
+    // scene's own cut is already on its LP (the backward pass installed
+    // it), so it is not broadcast back.  Validity needs V̄ common to the
+    // scenes — checked once at start-up (`check_scene_exchangeability`).
+    const auto masses = scene_probability_masses(sim);
+    for (const auto dst : iota_range<SceneIndex>(0, num_scenes)) {
+      const double p_dst = masses[to_size(dst)];
+      std::vector<SparseRow> stamped_cuts;
+      int extra = 0;
+      for (auto&& [src, cuts] : enumerate<SceneIndex>(scene_cuts)) {
+        const double p_src = masses[to_size(src)];
+        if (src == dst || cuts.empty() || p_src <= 0.0 || !same_group(src, dst))
+        {
+          continue;
+        }
+        const auto* alpha = find_alpha_state_var(sim, src, phase_index);
+        if (alpha == nullptr) {
+          continue;
+        }
+        const auto alpha_col = alpha->col();
+        const double ratio = p_dst / p_src;
+        for (const auto& src_cut : cuts) {
+          auto cut = src_cut;
+          cut.lowb *= ratio;
+          for (auto&& [col, coeff] : cut.cmap) {
+            if (col != alpha_col) {
+              coeff *= ratio;
+            }
+          }
+          stamp_for_scene(cut, dst, extra++);
+          stamped_cuts.push_back(std::move(cut));
+        }
+      }
+      if (stamped_cuts.empty()) {
+        continue;
+      }
+      auto& li = planning.system(dst, phase_index).linear_interface();
+      li.add_rows(stamped_cuts, /*eps=*/0.0);
+      for (const auto& cut : stamped_cuts) {
+        li.record_cut_row(cut);
+      }
+      bound_alpha_for_cuts(planning, dst, phase_index, stamped_cuts);
+    }
     return;
   }
 
@@ -165,6 +225,11 @@ void share_cuts_for_phase(
     std::vector<SparseRow> stamped_cuts;
     stamped_cuts.reserve(all_cuts.size());
     for (auto&& [extra, src_cut] : enumerate<int>(all_cuts)) {
+      if (!own_scene_copy
+          && all_sources[static_cast<std::size_t>(extra)] == scene_index)
+      {
+        continue;  // already on its own scene (backward pass)
+      }
       auto cut = src_cut;  // copy: per-scene/per-cut stamp below
       stamp_for_scene(cut, scene_index, extra);
       stamped_cuts.push_back(std::move(cut));
@@ -172,6 +237,15 @@ void share_cuts_for_phase(
 
     // Step 1: bulk row dispatch — single backend call.
     auto& li = planning.system(scene_index, phase_index).linear_interface();
+    // Cut coefficient filter (`cut_coeff_filter.hpp`), against the
+    // destination LP's column box — same as every other install path.
+    const double ceps = planning.options().sddp_cut_coeff_eps();
+    for (auto& cut : stamped_cuts) {
+      std::ignore = li.filter_cut_row(cut, ceps);
+    }
+    if (stamped_cuts.empty()) {
+      continue;
+    }
     li.add_rows(stamped_cuts, /*eps=*/0.0);
 
     // Step 2: per-cut bookkeeping (`active_cuts()` + low-memory replay).
@@ -187,9 +261,9 @@ void share_cuts_for_phase(
     // on a large hydrothermal case as silent infeasibility.  It runs
     // AFTER the rows are recorded because the α floor is derived from
     // `active_cuts()` (see `add_cut_row`).
-    for (const auto& cut : stamped_cuts) {
-      bound_alpha_for_cut(planning, scene_index, phase_index, cut);
-    }
+    // One re-floor for the whole broadcast (`bound_alpha_for_cuts`): the
+    // per-cut loop recomputed the same floor `stamped_cuts.size()` times.
+    bound_alpha_for_cuts(planning, scene_index, phase_index, stamped_cuts);
   }
 
   SPDLOG_TRACE("SDDP sharing: added {} cuts to phase {} for all {} scenes",

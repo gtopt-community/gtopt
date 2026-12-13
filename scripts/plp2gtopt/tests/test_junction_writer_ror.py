@@ -105,7 +105,7 @@ def test_disabled_by_default():
     system = _run([_make_serie("CentA", 1)], options={})
     assert all(not r.get("daily_cycle", False) for r in system["reservoir_array"])
     # Pure serie input means no embalse reservoir either.
-    assert system["reservoir_array"] == []
+    assert len(system["reservoir_array"]) == 0
 
 
 def test_disabled_explicit_none(tmp_path: Path):
@@ -119,7 +119,7 @@ def test_disabled_explicit_none(tmp_path: Path):
             "ror_as_reservoirs_file": fake_csv,
         },
     )
-    assert system["reservoir_array"] == []
+    assert len(system["reservoir_array"]) == 0
 
 
 def test_file_without_selection_is_noop(tmp_path: Path, caplog):
@@ -132,26 +132,28 @@ def test_file_without_selection_is_noop(tmp_path: Path, caplog):
             [_make_serie("CentA", 1)],
             options={"ror_as_reservoirs_file": csv},
         )
-    assert system["reservoir_array"] == []
+    assert len(system["reservoir_array"]) == 0
 
 
 # ─── Error paths ─────────────────────────────────────────────────────────────
 
 
-def test_selection_without_csv_falls_back_to_packaged_default():
+def test_selection_without_csv_falls_back_to_packaged_default(caplog):
     """Omitting ``ror_as_reservoirs_file`` falls back to the packaged CSV.
 
-    With the packaged default active, ``ror_as_reservoirs='all'`` tries to
-    promote every whitelist entry shipped in ``templates/ror_equivalence.csv``
-    (LA_HIGUERA, LA_CONFLUENCIA, ANGOSTURA, MACHICURA).  None of those are in
-    this synthetic case, so the resolver fails with a ``not present in the
-    current PLP case`` error — proving the fallback fired.
+    With ``all`` the packaged entries (LA_HIGUERA, ANGOSTURA, ...) are absent
+    from this synthetic case: they are skipped (listed in the info table),
+    which proves the fallback fired.
     """
-    with pytest.raises(ValueError, match="not present in the current PLP case"):
-        _run(
+    import logging
+
+    with caplog.at_level(logging.INFO):
+        system = _run(
             [_make_serie("CentA", 1)],
             options={"ror_as_reservoirs": "all"},
         )
+    assert len(system["reservoir_array"]) == 0
+    assert "LA_HIGUERA" in caplog.text and "absent" in caplog.text
 
 
 def test_unknown_name_in_selection(tmp_path: Path):
@@ -168,23 +170,30 @@ def test_unknown_name_in_selection(tmp_path: Path):
 
 
 def test_whitelisted_central_missing_from_case(tmp_path: Path):
-    """Whitelist entry not present in the current case is an error."""
+    """A named entry absent from the case is an error; with ``all`` it is
+    skipped."""
     csv = _write_csv(tmp_path, ["Ghost,1.5"])
     with pytest.raises(ValueError, match="Ghost"):
         _run(
             [_make_serie("CentA", 1)],
             options={
-                "ror_as_reservoirs": "all",
+                "ror_as_reservoirs": "Ghost",
                 "ror_as_reservoirs_file": csv,
             },
         )
+    system = _run(
+        [_make_serie("CentA", 1)],
+        options={"ror_as_reservoirs": "all", "ror_as_reservoirs_file": csv},
+    )
+    assert len(system["reservoir_array"]) == 0
 
 
 def test_wrong_type_rejected(tmp_path: Path):
-    """Whitelisting an embalse central is rejected with a type-mismatch error."""
+    """Whitelisting an embalse central is rejected: it is already a state
+    Reservoir, a promotion would duplicate it."""
     csv = _write_csv(tmp_path, ["Dam1,1.5"])
     centrals = [_make_embalse("Dam1", 1)]
-    with pytest.raises(ValueError, match="type"):
+    with pytest.raises(ValueError, match="'Dam1' is a PLP embalse"):
         _run(
             centrals,
             options={
@@ -523,3 +532,38 @@ def test_ror_promotion_serie_with_upstream_inflow_uses_drain(tmp_path: Path):
     # emin/emax envelope after RoR promotion, not a free escape valve.
     junctions = {j["name"]: j for j in system["junction_array"]}
     assert junctions["Mid"].get("drain", False) is False
+
+
+def test_ror_pond_is_stateless_with_bounded_extraction(tmp_path: Path):
+    """A promoted daily-cycle pond carries no state (use_state_variable
+    false) and its signed extraction column is bounded by +/- Qmax =
+    PLP pmax / production factor (pre-existing master bug: daily_cycle
+    with the default state variable and a free extraction column)."""
+    csv = _write_csv_full(tmp_path, ["CentA,1.25,2.5"])
+    system = _run(
+        [_make_serie("CentA", 1)],
+        options={"ror_as_reservoirs": "CentA", "ror_as_reservoirs_file": csv},
+    )
+    ra = _find_ror(system, "CentA")
+    assert ra["daily_cycle"] is True
+    assert ra["use_state_variable"] is False
+    qmax = 10 / 2.5  # _make_serie pmax 10 MW / pf 2.5 MW/(m3/s)
+    assert ra["fmin"] == pytest.approx(-qmax)
+    assert ra["fmax"] == pytest.approx(qmax)
+    # no spillway field: gtopt builds no pond drain column without one
+    assert "spillway_capacity" not in ra and "spillway_cost" not in ra
+
+
+def test_ror_pond_without_pmax_keeps_free_extraction(tmp_path: Path, caplog):
+    """No pmax: no Qmax, the bounds are omitted with a warning."""
+    csv = _write_csv_full(tmp_path, ["CentA,1.0,2.0"])
+    central = {**_make_serie("CentA", 1), "pmax": 0}
+    with caplog.at_level("WARNING"):
+        system = _run(
+            [central],
+            options={"ror_as_reservoirs": "CentA", "ror_as_reservoirs_file": csv},
+        )
+    ra = _find_ror(system, "CentA")
+    assert ra["use_state_variable"] is False
+    assert "fmin" not in ra and "fmax" not in ra
+    assert "extraction stays unbounded" in caplog.text

@@ -263,3 +263,79 @@ def test_legacy_profile_cen_selects_raw() -> None:
 
     toggles = {t.dest: t.value for t in PLP_LEGACY_PROFILES["cen"]}
     assert toggles["seepage_fix"] == "raw"
+
+
+# ── --seepage-anchor: first segment anchored at the LP's volume floor ────
+
+# CIPRESES-like first segment: zero at 50 hm3, below LakeA's emin 100
+# (the LP floor under plp2gtopt's strict_storage_emin = true; 0 under the
+# lax mode); q(300) = 2.5.
+_CIP_SEGS = [(0.0, 0.01, -0.5), (300.0, 0.02, -3.5)]
+_CIP_Q300 = 0.01 * 300.0 - 0.5
+
+
+def test_anchor_volume_modes() -> None:
+    assert sf.seepage_anchor_volume(5.0, mode="floor", strict_storage_emin=False) == 0
+    assert sf.seepage_anchor_volume(5.0, mode="floor", strict_storage_emin=True) == 5
+    assert sf.seepage_anchor_volume(5.0, mode="emin", strict_storage_emin=False) == 5
+    with pytest.raises(ValueError, match="seepage_anchor"):
+        sf.seepage_anchor_volume(5.0, mode="zero", strict_storage_emin=False)
+
+
+def _convert_cip(tmp_path: Path, **extra: Any) -> list[dict[str, Any]]:
+    src = tmp_path / "plp"
+    shutil.copytree(_CASES / "plp_hydro_4b", src)
+    (src / "plpfilemb.dat").write_text(_filemb(_CIP_SEGS), encoding="latin-1")
+    out = tmp_path / "out"
+    out.mkdir()
+    opts: dict[str, Any] = {
+        "input_dir": src,
+        "output_dir": out,
+        "output_file": out / "case.json",
+        "hydrologies": "1",
+        "last_stage": -1,
+        "last_time": -1,
+        "compression": "snappy",
+        "probability_factors": None,
+        "discount_rate": 0.0,
+        "management_factor": 0.0,
+    }
+    opts.update(extra)
+    convert_plp_case(opts)
+    return _seepage(out / "case.json")
+
+
+def test_e2e_anchor_floor_default(tmp_path: Path) -> None:
+    segs = _convert_cip(tmp_path)
+    # plp2gtopt writes strict_storage_emin = true: the
+    # LP floor is emin = 100, so q(100) = 0 and q(300) is kept; the
+    # volume never goes below emin, where the line would be negative.
+    assert segs[0]["slope"] == pytest.approx(_CIP_Q300 / 200.0)
+    assert segs[0]["constant"] == pytest.approx(-100.0 * _CIP_Q300 / 200.0)
+    assert _q(segs, 100.0) == pytest.approx(0.0, abs=1e-12)
+    assert _q(segs, 300.0) == pytest.approx(0.02 * 300.0 - 3.5)
+
+
+def test_e2e_anchor_floor_lax_mode(tmp_path: Path) -> None:
+    segs = _convert_cip(tmp_path, model_options={"strict_storage_emin": False})
+    # Lax mode: the LP floor is 0, so q(0) = 0, q(300) kept.
+    assert segs[0]["constant"] == 0.0
+    assert str(segs[0]["constant"]) == "0.0"  # not -0.0
+    assert segs[0]["slope"] == pytest.approx(_CIP_Q300 / 300.0)
+    assert _q(segs, 300.0) == pytest.approx(0.02 * 300.0 - 3.5)
+
+
+def test_e2e_anchor_emin(tmp_path: Path) -> None:
+    segs = _convert_cip(tmp_path, seepage_anchor="emin")
+    # q(emin = 100) = 0, q(300) kept: negative below emin (hidden floor
+    # when efin can go below emin).
+    assert segs[0]["slope"] == pytest.approx(_CIP_Q300 / 200.0)
+    assert segs[0]["constant"] == pytest.approx(-100.0 * _CIP_Q300 / 200.0)
+
+
+def test_legacy_profile_cen_selects_emin_anchor() -> None:
+    # pylint: disable=import-outside-toplevel
+    from plp2gtopt._parsers import PLP_LEGACY_PROFILES
+
+    toggles = {t.dest: t.value for t in PLP_LEGACY_PROFILES["cen"]}
+    assert toggles["seepage_anchor"] == "emin"

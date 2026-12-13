@@ -60,7 +60,7 @@ constexpr std::string_view trusted_prefix = "trusted comment: ";
   return lines;
 }
 
-[[nodiscard]] std::string_view trim(std::string_view s) noexcept
+[[nodiscard]] std::string_view ms_trim(std::string_view s) noexcept
 {
   constexpr std::string_view ws = " \t";
   const auto b = s.find_first_not_of(ws);
@@ -156,7 +156,7 @@ parse_minisign_public_keys(std::string_view text)
   }
   std::vector<MinisignPublicKey> keys;
   for (const auto [i, raw] : gtopt::compat::enumerate(split_lines(text))) {
-    const auto line = trim(raw);
+    const auto line = ms_trim(raw);
     if (line.empty() || line.starts_with(untrusted_prefix)) {
       continue;
     }
@@ -200,11 +200,11 @@ std::expected<MinisignSignature, std::string> parse_minisign_signature(
   if (!lines[2].starts_with(trusted_prefix)) {
     return std::unexpected("line 3 must start with 'trusted comment: '");
   }
-  const auto sig = decode_exact<74>(trim(lines[1]));
+  const auto sig = decode_exact<74>(ms_trim(lines[1]));
   if (!sig) {
     return std::unexpected("line 2: not a minisign signature (74 bytes)");
   }
-  const auto global = decode_exact<64>(trim(lines[3]));
+  const auto global = decode_exact<64>(ms_trim(lines[3]));
   if (!global) {
     return std::unexpected("line 4: not a minisign global signature");
   }
@@ -217,7 +217,7 @@ std::expected<MinisignSignature, std::string> parse_minisign_signature(
   }
   std::ranges::copy(std::span {*sig}.subspan(2, 8), out.key_id.begin());
   std::ranges::copy(std::span {*sig}.subspan(10, 64), out.signature.begin());
-  out.untrusted_comment = trim(lines[0].substr(untrusted_prefix.size()));
+  out.untrusted_comment = ms_trim(lines[0].substr(untrusted_prefix.size()));
   out.trusted_comment = lines[2].substr(trusted_prefix.size());
   out.global_signature = *global;
   return out;
@@ -363,7 +363,7 @@ std::expected<MinisignSecretKey, std::string> parse_minisign_secret_key(
   }
   std::string_view data;
   for (const auto line : split_lines(text)) {
-    const auto t = trim(line);
+    const auto t = ms_trim(line);
     if (t.empty() || t.starts_with(untrusted_prefix)) {
       continue;
     }

@@ -53,12 +53,12 @@
 
 #include <gtopt/cpu_monitor.hpp>
 #include <gtopt/hardware_info.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/memory_monitor.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/resource_governor.hpp>
 #include <gtopt/std_compat.hpp>
 #include <gtopt/work_pool_diagnostics.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -371,7 +371,7 @@ struct MemoryClamp
   const int ceiling = std::max(
       1, static_cast<int>(std::lround(cpu_factor * physical_concurrency())));
   if (memory_limit_mb > 0.0) {
-    spdlog::info(
+    SPDLOG_INFO(
         "{}: memory limit {:.0f} MB — {} worker(s) available; memory bounded "
         "by the rate-limited measured-memory dispatch gate (workers decoupled "
         "from throttling for deadlock-freedom; no fixed per-task estimate).",
@@ -788,7 +788,7 @@ public:
       , name_(std::move(config.name))
       , enable_periodic_stats_(config.enable_periodic_stats)
   {
-    spdlog::info(
+    SPDLOG_INFO(
         "  {} initialized: {} max threads{}, {:.0f}% CPU threshold, "
         "{:.0f} MB min free mem, {:.0f}% max mem{}{}{}",
         name_,
@@ -857,14 +857,16 @@ public:
           max_threads_.load(std::memory_order_relaxed), max_threads_ceiling_)));
 
       // Periodic stats thread: replaces the old scheduler thread's
-      // logging duty.  Sleeps on `cv_` with a 30 s timeout so it wakes
+      // logging duty.  Sleeps on `cv_` with a 30 s timeout
+      // (`StallTracker::observe_interval`) so it wakes
       // promptly on shutdown without polling.
       if (enable_periodic_stats_) {
         stats_thread_ = std::jthread {
             [this](const std::stop_token& stoken)
             {
               platform::set_current_thread_name("WPStats");
-              constexpr auto log_interval = std::chrono::seconds(30);
+              // One cadence with the stall tracker's suspension gap.
+              constexpr auto log_interval = StallTracker::observe_interval;
               while (!stoken.stop_requested() && running_) {
                 std::unique_lock lock(stats_mutex_);
                 stats_cv_.wait_for(
@@ -990,7 +992,7 @@ public:
     // localisable to a specific phase).  Cost is one trace line at
     // shutdown — emitted on the cold pool-teardown path, never in
     // the inner loop.
-    spdlog::trace(
+    SPDLOG_TRACE(
         "[{}] shutdown timing: phase1={:.1f}ms (stop+notify), "
         "phase2={:.1f}ms (worker join), helpers={:.1f}ms "
         "(stats+cpu+mem stop)",
@@ -1383,7 +1385,7 @@ public:
     }
   }
 
-  void log_statistics() const { spdlog::info(format_statistics()); }
+  void log_statistics() const { SPDLOG_INFO(format_statistics()); }
 
 private:
   /// Lazy worker spawn.  Called from `submit()` / `submit_batch()`
@@ -1731,8 +1733,25 @@ private:
         // window where a dispatch decision could be stale by one task —
         // self-correcting within one tick, but not auditable.
         // `active_mutex_` now protects only the per-task accumulators.
+        //
+        // The GPU token (if held) is returned inside this same critical
+        // section, BEFORE the decrements.  Admission (gate + pop +
+        // post-pop `try_admit`) is atomic under `queue_mutex_`, so
+        // returning the ticket here makes completion atomic too.
+        // Returning it later, outside the lock, opened a window in which
+        // another worker saw `active == 0`, took the universal idle-admit
+        // (which bypasses the GPU gate), found the token still held and
+        // ran its GPU task ticketless; once the token came back a third
+        // GPU task was admitted against it and overlapped the ticketless
+        // one: two GPU bodies in flight on a one-token bucket (peak == 2
+        // in the "GPU token" WorkPool test under `ctest -j20`).  With the
+        // in-lock return, `active == 0` under `queue_mutex_` implies no
+        // in-pool token holder.  Lock order queue_mutex_ -> governor
+        // mutex is the one the gate (`gpu_available()`) and the post-pop
+        // `try_admit` already use; the governor never takes pool locks.
         {
           const std::scoped_lock<std::mutex> qlock(queue_mutex_);
+          resource_ticket = ResourceGovernor::Ticket {};
           active_threads_.fetch_sub(threads_needed, std::memory_order_relaxed);
           tasks_active_.fetch_sub(1, std::memory_order_relaxed);
           tasks_completed_.fetch_add(1, std::memory_order_relaxed);
@@ -1754,10 +1773,9 @@ private:
           maybe_grow_max_threads_unlocked();
         }
 
-        // Return the GPU token (if held) BEFORE waking waiters so a
-        // throttled GPU task can be admitted on the very next gate check
-        // instead of one scheduler tick later.
-        resource_ticket = ResourceGovernor::Ticket {};
+        // (The GPU token was already returned in the accounting block
+        // above, before this notify, so a throttled GPU task is admitted
+        // on the very next gate check.)
 
         // Wake any worker that was throttled by `current + threads_needed
         // > max_threads_`: one of those checks may now pass against the
@@ -1800,7 +1818,7 @@ private:
         std::chrono::duration<double>(swap_gate_.window()).count();
     if (transition == Transition::engaged) {
       swap_gate_engaged_.store(true, std::memory_order_relaxed);
-      spdlog::info(
+      SPDLOG_INFO(
           "[{}] swap gate ENGAGED: process VmSwap {:.0f} MB >= {:.0f} MB and "
           "growing (+{:.0f} MB > {:.0f} MB per {:.1f}s) — throttling dispatch "
           "until swap-out stops",
@@ -1814,14 +1832,14 @@ private:
     }
     swap_gate_engaged_.store(false, std::memory_order_relaxed);
     if (swap_gate_.vmswap_mb() < max_process_swap_mb_) {
-      spdlog::info(
+      SPDLOG_INFO(
           "[{}] swap gate RELEASED: process VmSwap {:.0f} MB dropped below "
           "{:.0f} MB — dispatch resumed",
           name_,
           swap_gate_.vmswap_mb(),
           max_process_swap_mb_);
     } else {
-      spdlog::info(
+      SPDLOG_INFO(
           "[{}] swap gate RELEASED: process VmSwap {:.0f} MB is static "
           "(+{:.0f} MB <= {:.0f} MB per {:.1f}s, no active swap-out) — "
           "dispatch resumed although still >= {:.0f} MB",

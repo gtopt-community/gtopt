@@ -174,7 +174,7 @@ Solar) states no licence: fetched by script, cited, never redistributed.
 | Step | Default | Options / reference |
 |---|---|---|
 | Hub wind | recon 10–140 m interpolated to the hub (`--shear none`) | `power` α=1/7, `log` z0, `fitted` α hour by hour, `ratio` month×hour WRF ratio (`--ratio-model wrf2010`); Gualtieri 2019 |
-| Air density | hourly from ERA5 T and p (`--wind-density weather`) | `elevation` (standard atmosphere), `none`; IEC 61400-12-1: `v·(ρ/ρ0)^(1/3)`, ρ0 = 1.225 |
+| Air density | hourly from ERA5 T and p (`--density weather`) | `elevation` (standard atmosphere), `none`; IEC 61400-12-1: `v·(ρ/ρ0)^(1/3)`, ρ0 = 1.225 |
 | Turbine curve | CEN model → OEDB (windpowerlib) → generic | `oedb:<type>`, `iec1/2/3/3s`, `sp<W/m²>`, CSV file; `auto` picks by year and site wind |
 | Farm smoothing | `none` (single-plant profiles) | `ninja` (Renewables.ninja Gaussian σ = 0.6 + 0.2·v, for fleet or regional aggregates), `atlite` (Δv 1.27, σ 2.29, η 0.95), `gaussian a,b`; Staffell & Pfenninger 2016, Andresen et al. 2015, Norgaard & Holttinen 2004 |
 | Wake | 7 % energy loss as a speed deficit (`--wake-mode speed`) | `power` (flat factor); Lee & Fields 2021 |
@@ -438,7 +438,7 @@ the NTCO publication duties. Cite the URL and fetch by script.
 Weather: Explorador Eólico (Ministerio de Energía / U. de Chile; recon
 1980–2017, 10–140 m) and ERA5 via the Open-Meteo archive (free for
 non-commercial use; use an API key for commercial work,
-`--era5-api-key`). The Explorador Solar hourly series need a
+`--api-key`). The Explorador Solar hourly series need a
 self-declared user profile and are not used.
 
 ## Literature

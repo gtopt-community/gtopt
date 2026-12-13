@@ -5,6 +5,13 @@ name: Release
 # GitHub Release with notes taken from CHANGELOG.md.  A maintainer reviews
 # the draft and publishes it by hand.  See docs/releasing.md.
 #
+# Release assets are signed: the linux-x86_64 job writes the CycloneDX SBOM
+# (gtopt.cdx.json, tools/generate_sbom.py) and the release job writes
+# SHA256SUMS plus a minisign signature per asset when the repository secret
+# GTOPT_RELEASE_MINISIGN_KEY is set (tools/sign_release.sh;
+# .github/release-signing/minisign.pub is committed).  Users verify with
+# tools/verify_release.sh; see docs/security.md "Release signing".
+#
 #   push of a tag vX.Y.Z  -> build, test, create the draft release
 #   workflow_dispatch     -> dry run: build, test and upload everything as
 #                            a workflow artifact; no release is created
@@ -219,6 +226,11 @@ jobs:
           tools/release/package_linux.sh --build-dir build --version "$VERSION" \
             --out-dir dist --highs-license "$RUNNER_TEMP/highs/LICENSE.txt"
 
+      - name: SBOM (CycloneDX)
+        run: |
+          python3 tools/generate_sbom.py --check-pins
+          python3 tools/generate_sbom.py --build-dir build -o dist/gtopt.cdx.json
+
       - name: smoke test (tar.zst)
         run: tools/release/smoke_test.sh "dist/gtopt-$VERSION-linux-x86_64.tar.zst" "$VERSION"
 
@@ -296,11 +308,33 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: checksums
+      - name: install dependencies
+        uses: ./.github/actions/install-apt-deps
+        with:
+          extra-packages: minisign
+
+      - name: sign (SHA256SUMS + minisign)
+        env:
+          GTOPT_RELEASE_MINISIGN_KEY: ${{ secrets.GTOPT_RELEASE_MINISIGN_KEY }}
+          GTOPT_RELEASE_MINISIGN_PASSWORD: ${{ secrets.GTOPT_RELEASE_MINISIGN_PASSWORD }}
         run: |
-          cd dist
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS
+          # SHA256SUMS always; one <asset>.minisig per asset when the
+          # repository secret is set (without it the step says so and
+          # succeeds, and the release is published unsigned).
+          bash tools/sign_release.sh \
+            --comment "gtopt ${TAG} commit:${GITHUB_SHA} run:${GITHUB_RUN_ID}" dist
+          if [ -f .github/release-signing/minisign.pub ] \
+             && ls dist/*.minisig >/dev/null 2>&1; then
+            bash tools/verify_release.sh -p .github/release-signing/minisign.pub dist
+          else
+            (cd dist && sha256sum --strict -c SHA256SUMS)
+          fi
+          if ls dist/*.minisig >/dev/null 2>&1; then
+            echo "minisign: signed (<asset>.minisig)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "minisign: **skipped** (secret GTOPT_RELEASE_MINISIGN_KEY not set)." \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: release notes from CHANGELOG.md
         run: |
@@ -343,6 +377,12 @@ jobs:
             echo "- \`gtopt_scripts-$VERSION-py3-none-any.whl\` / \`.tar.gz\`: Python tools"
             echo "  (plp2gtopt, plexos2gtopt, pp2gtopt, gtopt_diagram, run_gtopt, ...)."
             echo "- \`SHA256SUMS\`: verify with \`sha256sum -c SHA256SUMS\`."
+            echo "- \`gtopt.cdx.json\`: CycloneDX SBOM of the binary and its"
+            echo "  pinned dependencies."
+            echo "- \`<asset>.minisig\`: minisign signatures, verifiable with"
+            echo "  \`minisign -V -m <asset> -x <asset>.minisig -P <minisign.pub>\`"
+            echo "  (committed as \`.github/release-signing/minisign.pub\`; only when"
+            echo "  the signing secret is set)."
           } >> notes.md
           cat notes.md
 

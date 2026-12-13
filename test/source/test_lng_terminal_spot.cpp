@@ -31,7 +31,7 @@ namespace
 struct SpotCase
 {
   Real demand {100.0};
-  Real gas_cost {1.0};
+  Real gas_cost {3.0};  ///< non-fuel VOM: the tank gas is paid on the ship
   Real backup_cost {1000.0};
   Real heat_rate {1.0};
   Real eini {0.0};
@@ -88,6 +88,9 @@ struct SpotCase
                     .emax = emax,
                     .eini = eini,
                     .annual_standing_loss = 0.0,
+                    // No flare: these tests isolate send-out and spot
+                    // cargoes (a flare would make room for a cargo).
+                    .spillway_capacity = 0.0,
                     .use_state_variable = true,
                     .generators =
                         {
@@ -233,8 +236,7 @@ TEST_CASE("LngTerminal sendout_min forces the linked draw")  // NOLINT
 {
   SpotCase c;
   c.eini = 1000.0;
-  c.gas_cost = 500.0;
-  c.backup_cost = 10.0;  // the tank units are the expensive ones
+  c.backup_cost = 0.0;  // free renewables: only the floor runs the gas
   c.build();
   c.tank().sendout_min = 20.0;
   Solved s(c);
@@ -405,9 +407,10 @@ TEST_CASE("LngTerminal spot is a PAMPL variable")  // NOLINT
 TEST_CASE("LngTerminal energy_dual output is the tank shadow value")  // NOLINT
 {
   // The tank holds 50 m³ for 200 MWh of demand over two 1-h blocks: one
-  // more m³ replaces 1 MWh of BACKUP (1000) by GAS (1) at heat rate 1, so
-  // the tank shadow value is 999 $/m³ in both blocks.  The raw LP dual of
-  // the balance row is -999 (minimisation); the output publishes +999.
+  // more m³ replaces 1 MWh of BACKUP (1000) by GAS (VOM 3) at heat rate
+  // 1, so the tank shadow value is 997 $/m³ in both blocks.  The raw LP
+  // dual of the balance row is -997 (minimisation); the output publishes
+  // +997.
   SpotCase c;
   c.eini = 50.0;
   c.build();
@@ -420,7 +423,7 @@ TEST_CASE("LngTerminal energy_dual output is the tank shadow value")  // NOLINT
   for (const auto& st : s.simulation_lp.stages()) {
     const auto& rows = s.lng().energy_rows_at(sc, st);
     for (const auto& b : st.blocks()) {
-      CHECK(duals[rows.at(b.uid())] == doctest::Approx(-999.0));
+      CHECK(duals[rows.at(b.uid())] == doctest::Approx(-997.0));
     }
   }
 
@@ -444,7 +447,7 @@ TEST_CASE("LngTerminal energy_dual output is the tank shadow value")  // NOLINT
   }
   REQUIRE(values.size() == 2);
   for (const auto v : values) {
-    CHECK(v == doctest::Approx(999.0));
+    CHECK(v == doctest::Approx(997.0));
   }
   std::filesystem::remove_all(out);
 }

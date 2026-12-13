@@ -6,7 +6,7 @@
 > every tolerance and assumption explicit.  Companion artifacts: the
 > findings ledger
 > (`docs/analysis/investigations/sddp/sddp_cut_validity_findings_ledger_2026-07-08.md`)
-> and the planned extensive-form oracle harness (deliverable 2).
+> and the extensive-form cut oracle (§14, `SddpCutOracle`).
 >
 > **Rendering note**: GitHub Flavored Markdown math — `$$...$$` display
 > blocks, `$...$` inline.
@@ -29,7 +29,8 @@
 11. [Feasibility Cuts](#11-feasibility-cuts)
 12. [Persistence: Save, Reload, Recover, Cascade Inheritance](#12-persistence-save-reload-recover-cascade-inheritance)
 13. [Assumption Registry and Open Defects](#13-assumption-registry-and-open-defects)
-14. [References](#14-references)
+14. [Independent Verification: the Cut Oracle](#14-independent-verification-the-cut-oracle)
+15. [References](#15-references)
 
 ---
 
@@ -489,7 +490,8 @@ shared-per-LP α column ($\varphi_0$):
 | `none` | scene-$s$ cuts stay on scene-$s$'s own α | **VALID** unconditionally (Theorem O2 per scene; Theorem N1 below) |
 | `accumulate` | sum of all scenes' cuts broadcast to every α | **INVALID** — **REMOVED 2026-07-08** — for $K>1$ cuts (Lemma A1 remark: sums over-count) — even for identical scenes the RHS sums; only degenerate single-cut iterations escape |
 | `broadcast_mean` | per-scene average, then **sum** across scenes, broadcast | **INVALID** — **REMOVED 2026-07-08** — for heterogeneous scenes; the cross-scene *sum* of per-scene averages is again an over-count unless the per-scene averages coincide and... see remark below |
-| `max` | every cut broadcast onto every LP's shared α | **INVALID** — **REMOVED 2026-07-08** — for heterogeneous scenes: forces $\varphi_0^D \ge p_S Q_S^\*(\cdot)$ for all $S$, i.e. the max of unrelated bounds; valid only for literally identical sample paths (identical-Q) |
+| `max` | every cut broadcast onto every LP's shared α | **INVALID** — **REMOVED 2026-07-08** — for heterogeneous scenes: forces $\varphi_0^D \ge p_S Q_S^\*(\cdot)$ for all $S$, i.e. the max of unrelated bounds; valid only for literally identical sample paths (identical-Q).  The conditionally valid form — rescaled by $p_d/p_s$ and gated by a start-up exchangeability check — is `one_phi` (§7.1) |
+| `one_phi` | scene-$s$ cuts stay on $s$'s single α **and** are copied onto every other scene's single α with RHS and state coefficients multiplied by $p_d/p_s$ | **VALID under A9 (scene exchangeability)** — Theorem OP1 (§7.1); invalid without it (Proposition OP2).  The solver refuses the mode at start-up unless its check passes |
 | `multicut` | scene-$S$ cuts land on dedicated $\varphi_S$ in every LP | **VALID for the resampled process** — see Theorems M1/M4 (§8): with the M4 pricing $w_r = p_s$ (implemented 2026-07-08) the LB bounds the process resampled with measure $q_r = p_r$ for **any** probability vector.  (The pre-M4 uniform $1/N$ pricing was unsound for non-uniform probabilities — Theorem M3, historical.) |
 
 **Theorem N1 (`none` is valid).**  *Under `cut_sharing = none`, at
@@ -529,7 +531,366 @@ only production callers they were.  Their names now hard-error at
 every ingestion path (JSON `cut_sharing_mode`, `parse_cut_sharing_mode`)
 with a message pointing at `none` / `multicut`.  The rows above are
 retained as the historical record; the implementation survives only in
-git history.  Production runs use `none` or `multicut`.
+git history.  The modes available are `none`, `multicut`, `markov`
+([sddp-markov.md](sddp-markov.md)) and, under assumption A9 only,
+`one_phi` (§7.1).  §7.2 compares all the options for the other
+scenes' cuts (removed ones included) side by side.
+
+### 7.1 `one_phi`: Cross-Scene Sharing Under Exchangeability
+
+`CutSharingMode::one_phi` (`include/gtopt/sddp_enums.hpp`, opt-in) is
+PLP's "one phi" mode.  Each scene-LP keeps its single α priced $1$
+(§1); the backward pass installs scene $s$'s cut on $s$'s own α as
+under `none`.  `share_cuts_for_phase` then copies it, in the branch
+`mode == CutSharingMode::one_phi` (`source/sddp_cut_sharing.cpp`),
+onto the α of every other scene $d \ne s$, with probabilities from
+`scene_probability_masses` (source scenes with $p_s \le 0$ are
+skipped):
+
+```math
+\alpha + \sum_i (-g_i)\, x_i \;\ge\; b \quad (\text{scene } s)
+\qquad\longmapsto\qquad
+\alpha + \frac{p_d}{p_s} \sum_i (-g_i)\, x_i \;\ge\; \frac{p_d}{p_s}\, b
+\quad (\text{scene } d).
+```
+
+The source cut is not re-installed on scene $s$.
+
+**Setting.**  Every LP cost carries $p_s$ (cost folding, §1).
+`one_phi` requires backward apertures, so by Theorem AP1 the cut of
+(scene $s$, phase $t$) supports the aperture-expected value of scene
+$s$'s phase-$(t{+}1)$ LP.  In this subsection $V_s^{(k)}$ denotes that
+aperture-expected folded cost-to-go of scene $s$ from phase $k$ (the
+$\bar Q$ of §6, with the true future in every node):
+
+```math
+V_s^{(k)}(x) = \sum_a q_a^{(k)}\, V_{s,a}^{(k)}(x), \qquad
+V_{s,a}^{(k)}(x) = \min_{u \in X_{s,a}^{(k)}(x)}
+  \Big[\, c_{s,a}^{(k)}(u) + V_s^{(k+1)}(x'(u)) \Big],
+```
+
+where $X_{s,a}^{(k)}(x)$ and $c_{s,a}^{(k)}$ are the feasible set and the
+folded cost of scene $s$'s phase-$k$ LP with aperture $a$ applied and
+incoming state $x$.  The terminal phase's future term is its
+terminal future cost $F_s$ ($\alpha$ pinned at $0$, or boundary cuts,
+§9).
+
+**Assumption A9 (scene exchangeability, A-EX).**  *For every phase
+$k \ge 1$ and every backward aperture $a$ of phase $k$: (i) the phase-$k$
+LPs of all scenes with aperture $a$ applied have the same feasible set
+$X_a^{(k)}(x)$ (same columns, rows, bounds and coefficients in physical
+units; incoming-state and future-cost columns excepted); (ii) their
+objectives are proportional to the scene probabilities,
+$c_{s,a}^{(k)} = p_s \bar c_a^{(k)}$; (iii) the aperture weights
+$q_a^{(k)}$ are common to the scenes (true in gtopt: `Phase.apertures`
+is scene-independent); (iv) the terminal future costs are proportional,
+$F_s = p_s \bar F$.*
+
+**Lemma EX1.**  *Under A9, $V_s^{(k)}(x) = p_s \bar V^{(k)}(x)$ for
+every $k \ge 1$, with $\bar V^{(k)}$ independent of $s$.*
+
+*Proof.*  Backward induction over $k$.  Base: (iv).  Step: if
+$V_s^{(k+1)} = p_s \bar V^{(k+1)}$, then by (i)–(ii)
+
+```math
+V_{s,a}^{(k)}(x) = \min_{u \in X_a^{(k)}(x)}
+  p_s \big[\bar c_a^{(k)}(u) + \bar V^{(k+1)}(x'(u))\big]
+  = p_s\, \bar V_a^{(k)}(x)
+```
+
+($p_s > 0$ factors out of the minimum), and averaging with the common
+weights (iii) gives the claim. $\qquad\blacksquare$
+
+**Theorem OP1 (`one_phi` validity).**  *Under A9, if
+$\alpha + \sum_i (-g_i) x_i \ge b$ is a valid cut of scene $s$ at phase
+$t$, i.e. $b + \sum_i g_i x_i \le V_s^{(t+1)}(x)$ for all $x$, then
+$\alpha + \frac{p_d}{p_s}\sum_i (-g_i) x_i \ge \frac{p_d}{p_s} b$ is a
+valid cut of scene $d$ at phase $t$.  Consequently every cut that
+`one_phi` installs, own or shared, underestimates the cost-to-go of the
+LP it lands on.*
+
+*Proof.*  Single cut: by Lemma EX1,
+
+```math
+\frac{p_d}{p_s}\Big(b + \sum_i g_i x_i\Big) \le \frac{p_d}{p_s}\, p_s
+\bar V^{(t+1)}(x) = V_d^{(t+1)}(x).
+```
+
+All cuts: backward induction over
+phases.  At the terminal phase α is model data (A5, A9 (iv)).  Assume
+every row on the α of every phase-$(t{+}1)$ LP is valid — own cuts by
+the induction hypothesis, shared copies by the single-cut statement
+applied to valid source cuts.  Then by Theorem O2 each aperture LP's
+value underestimates $V_{s,a}^{(t+1)}$, the expected cut of Theorem AP1
+is valid for $V_s^{(t+1)}$, and so are its rescaled copies.
+$\qquad\blacksquare$
+
+`one_phi` only adds valid cuts, so its lower bound carries the
+statement of `none` with apertures (the aperture-tree measure and the
+caveats of §6).
+
+**Proposition OP2 (A9 is needed).**  *Without A9 a shared cut can
+exceed $V_d^{(t+1)}$.*  Two scenes, $p_1 = p_2 = \tfrac12$, no
+apertures (persistent paths), phase-1 LP of scene $s$:
+$\min p_s c g$ s.t. $g + x \ge D - w_s$, $g \ge 0$, so
+$V_s^{(1)}(x) = p_s c (D - w_s - x)^+$.  Take a wet scene
+$w_1 = D$ ($V_1^{(1)} \equiv 0$) and a dry one $w_2 = 0$.  Scene 2's
+exact cut at $\hat x = 0$, $\alpha \ge p_2 c D - p_2 c x$, copied
+with ratio $1$, asserts $V_1^{(1)}(0) \ge p_1 c D > 0$. $\qquad\blacksquare$
+
+This is why the `max` broadcast was removed.  `one_phi` is that
+broadcast plus the $p_d/p_s$ rescale (without it the copy is invalid
+even under A9 when $p_s > p_d$) plus a start-up check that refuses the
+case above.  The pins: `test_cut_oracle_one_phi.cpp` ("valid and
+faster on exchangeable scenes"; "invalid on different sample paths
+(measured)", forced past the check, shows reachable violations and an
+LB above the tree optimum).
+
+**Start-up check** (`SDDPMethod`, `source/sddp_method.cpp`, block
+"cut_sharing = one_phi: the scenes must share the same future"; more
+than one scene): the run fails with `InvalidInput` when no backward
+apertures are active (`aperture_cuts_effective()`), or when
+`SddpCutOracle::check_scene_exchangeability`
+(`source/sddp_cut_oracle.cpp`) reports a difference.  The check
+compares, for every phase $k \ge 1$ and every backward aperture of
+the phase applied, each scene's LP with scene 0's: column and row
+bounds, right-hand sides and costs always, coefficients when the cell
+is small enough (below), all in physical units, costs up to the ratio
+$p_s/p_0$ (relative tolerance $10^{-9}$); incoming-state and α columns
+are skipped.  `one_phi_allow_unexchangeable = true` turns both refusals
+into warnings — Theorem OP1 then no longer applies.
+
+The check reads no LP data from the solver and builds no backend: each
+(scene, phase) LP is rebuilt from gtopt's own model data
+(`LinearInterface::model_view`: the flat-LP snapshot gtopt built, the
+columns, rows and cuts it added and the bound / right-hand-side /
+coefficient writes it recorded; a compressed snapshot is decompressed
+into a private copy), and each aperture's element-level writes
+(`update_aperture`) are captured (`LinearInterface::WriteCaptureScope`)
+instead of being applied to a clone.  A cell that cannot be rebuilt from
+those data counts as different.  A scene is compared with the reference
+once on the shared data and, per aperture, only on the entries either
+aperture writes; phases run in parallel on the SDDP work pool, with a
+progress line every 30 s, and the check polls the stop request (SIGTERM ends the run with the usual
+cancelled status).  `exchangeability_check = sample` compares at most
+three apertures per phase (first, middle, last); `off` skips the check
+under `one_phi` (with a warning; `exchangeable` needs the groups and
+refuses `off`).
+
+**Input check (default, `exchangeability_check = input`).**
+The LP of a (scene, phase) is built deterministically from the input,
+and the scene enters it only through scenario-indexed data, the
+scene → scenario map and probabilities, user-constraint scenario
+domains and per-scene boundary cuts.  `check_scene_exchangeability_input`
+(`source/scene_exchangeability_input.cpp`, called from `gtopt_main`
+before the LP build) compares exactly those, phase by phase for
+$k \ge 1$ (phase 0 is the scene's own present and never compared):
+
+- the number of scenarios of each scene and their probability ratios
+  inside the scene (relative tolerance $10^{-12}$);
+- every scenario-indexed field, inline 3-D arrays and long tables with a
+  `scenario` column (an absent cell is 0): `Flow.discharge` and the
+  generator / demand / capacity profiles only where no effective backward
+  aperture overwrites them (a phase without apertures, a missing aperture
+  uid, all-zero weights, or a deshielo stage — `Stage.dependent_hydrology`
+  / `Phase.hydro_dependent` with `dependent_hydrology_mode != off` — for a
+  flow not marked `independent_hydrology`); the other scenario-indexed
+  fields (`Generator.gcost`, `Line.scenario_in_service`, DLR inputs,
+  `LineCommitment.status_cost`) always;
+- user constraints whose expression or domain names scenarios;
+- boundary cuts in `separated` + `per_scene` mode (the rows of each scene).
+
+Phase-level data (`Phase.apertures`, `Phase.aperture_probabilities`, the
+aperture array) and the initial state (`eini`, `vini`: scalars) are
+common to every scene by construction; hot-start cuts approximate the
+same $V$ and are not compared.  The scenes are grouped greedily against
+each group's first scene; each split carries one reason
+(`scene 3 vs scene 1 (group 0): phase 3: phase 3 stage 3 block 3
+(deshielo ...): Flow 'inflow' (uid 1).discharge [inline] = 9 vs 5`).
+Groups declared in `Scene.exchange_group` (the converters write them) are
+verified: two scenes declared together whose data differ is a validation
+error, a finer declaration is kept.  Otherwise the computed groups are
+written into the scenes.  `one_phi` over more than one group is a
+validation error (exit code 2, no LP) unless
+`one_phi_allow_unexchangeable`; SDDP then uses `Scene.exchange_group`
+directly and skips the LP comparison.  Deshielo phases always raise a
+warning naming them: an incorrect stochastic model (the converter default
+rebuilds them stagewise independent).
+
+What neither check sees: the state-dependent re-linearisation during the
+run (`update_lp`: production factor, seepage, discharge limit, below);
+the LP comparison sees nothing at start-up the input check does not, and
+skips the matrix on large cases.  `full` / `sample` keep the former LP
+comparison only, `both` runs the input check and the LP `full` audit and
+intersects the groups; scenes without `exchange_group` (SDDP driven
+directly, without `gtopt_main`) fall back to the LP `full` comparison.
+
+**Proposition OP3 (tightness).**  *Under A9, for one collection of
+generated cuts, let $m_r(x)$ be the maximum of scene $r$'s cuts divided
+by $p_r$ (each $\le \bar V^{(t+1)}$ by Lemma EX1).  The future term of
+scene $s$'s phase-$t$ LP is bounded below by $p_s m_s(x)$ under
+`none`, by $p_s \sum_r p_r m_r(x)$ under `multicut` (M4 pricing), and
+by $p_s \max_r m_r(x)$ under `one_phi`; the last is the largest and
+still $\le V_s^{(t+1)}$.*
+
+*Proof.*  $m_s \le \max_r m_r$, and $\sum_r p_r m_r \le \max_r m_r$
+(convex combination, A7). $\qquad\blacksquare$
+
+Each scene thus holds the upper envelope of all scenes' cuts: $N$ rows
+per LP per iteration on one column (`multicut`: $N$ rows on $N$
+columns; `none`: one row).  Under A9 the three modes bound the same
+function — phases $k \ge 1$ do not depend on the scene, so resampling
+at phase boundaries changes nothing.
+
+**Limits.**
+
+- *Volume-dependent coefficients* (`update_lp`: production factor,
+  seepage, discharge limit) re-linearise each scene's LP at its own
+  trial state after the first forward pass, which breaks A9 (i).  The
+  code only warns; the shared cuts are then exact for the scene that
+  built them.
+- *Large cells*: a cell above `max_probe_entries` ($5\times10^6$
+  rows × columns) is compared on bounds, right-hand sides and costs
+  only (`matrix_checked = false`, warning suggesting
+  `cut_audit_oracle = sample`).
+- *Terminal clause*: the check runs before hot-start and boundary cuts
+  are loaded and skips α columns, so A9 (iv) is assumed, not checked.
+
+**PLP origin** (CEN65 Fortran source).  The flag `FOnePhi` is set by
+the environment variable `PLP_ONEPHI_MODE=si` (`getopts.f:211-215`).
+Each LP has a single column `varphi` with objective `ScalePhi/ScaleObj`
+(`defprbpd.f:987-997`).  The cut row is added to the LP of every
+simulation (`IColx = NCol`) unless
+`FSeparaCortes = (FSeparaLP .AND. FSeparaFCF) .OR. (FOnePhi .AND.
+FSeparaFCF) .OR. (FOnePhi .AND. FDepHidEta(IEtapa))`
+(`plp-agrespd.f:75-95, 403-407`): PLP keeps the cuts per simulation in
+hydrologically dependent stages, i.e. where A9 fails.  PLP has no
+scene probabilities — simulations and apertures are equiprobable
+(`plp-espercnd.f:43-47`) — so it needs no $p_d/p_s$ rescale.
+
+### 7.2 What to do with the cuts of the other scenes: options
+
+Scene $s$'s backward cut at phase $t$ is valid for its own
+$V_s^{(t+1)}$ (Theorems O2, AP1).  The options below differ only in
+what the other scenes' LPs do with it.  $N$ scenes; "rows" counts the
+optimality-cut rows one iteration adds to one scene LP at one phase;
+"LB above the optimum" means above the optimum of the persistent-path
+process that the forward pass simulates.
+
+| Option | Mechanism | Rows | Future-cost columns | Valid when | LB above the optimum? | External cuts on load |
+|--------|-----------|------|---------------------|------------|-----------------------|-----------------------|
+| (a) `none` | own cut on own α | 1 | 1 | always (Theorem N1) | no: LB $\le \sum_s p_s C_s^{\text{opt}}$ | origin scene only |
+| (b) `one_phi` | own cut + the other scenes' cuts on the single α, scaled by $p_d/p_s$ | $N$ | 1 | iff A9 (Theorem OP1) | yes without A9 (Prop. OP2, measured below) | origin scene only; copies not rebuilt |
+| (c) raw union | every cut on every scene's α, unscaled (removed `max`; PLP one-phi) | $N$ | 1 | iff A9 and equal $p_s$ (then = (b)) | yes without A9; with A9, a copy from $p_s > p_d$ over-tightens by $p_s/p_d$ | name rejected; files without a `scene` column load this way |
+| (d) averaged cut | $\sum_s p_s$-average of the scenes' cuts on one α | 1 | 1 | for the expected value function only; on a scene's own α iff A9 | yes without A9 | not available |
+| (d') `multicut` | cut of $S$ on $\varphi_S$ in every LP, objective averages the $\varphi_S$ | $N$ ($N{+}1$ on the owner, see (g)) | $N$ | always, for the stagewise-resampled process (Theorems M1/M4) | not above the resampled optimum; may be above the persistent one (Cor. M2) | broadcast rebuilt on reload |
+
+Short justifications:
+
+- **(a)** Every row comes from the scene's own subproblems.
+- **(b)** Exact under A9 (Lemma EX1: $V_d = (p_d/p_s) V_s$).  Measured
+  without A9 by the oracle test `test_cut_oracle_one_phi.cpp` ("invalid
+  on different sample paths (measured)": three equiprobable scenes on
+  different inflow paths, no apertures, forced past the start-up
+  check): 50 invalid rows, largest overestimate 12.5 USD, LB
+  20.33 USD against a true optimum of 13.17 USD.
+- **(c)** Under A9 and A2 the copy asserts $p_s \bar V \le p_d \bar V$,
+  true iff $p_s \le p_d$; for every pair that means equal
+  probabilities, where (c) and (b) install the same rows.
+- **(d)** Writing $a_s \le V_s = p_s \bar V_s$ for the folded cuts,
+  $\sum_s a_s \le \sum_s p_s \bar V_s$: the average is a valid cut of
+  the expected unfolded value function.  Scaled by $p_d$ onto scene
+  $d$'s α it bounds $V_d$ only if $\sum_s p_s \bar V_s \le \bar V_d$,
+  false in general (the wettest scene); under A9 it holds and is weaker
+  than (b), an average instead of an envelope (Prop. OP3).  The removed
+  `broadcast_mean` (alias `expected`) did not even install this
+  average: it summed per-scene averages (§7 table).  The valid form of
+  "expectation" is (d'): `multicut` keeps one column per source scene
+  and averages in the objective, valid for any data at the price of
+  $N$ columns and $N$ rows.
+- **(e) max / pointwise envelope** is not a separate option: an LP with
+  several rows on one α already takes their maximum.  "Max" is (b) or
+  (c); what differs is which rows are installed and how they are scaled.
+- **(f) clone to all with a probability rescale** (PLP-style) is
+  exactly (b).  PLP itself does (c), which coincides because its
+  simulations are equiprobable.
+- **(g) selection / dominance filtering** sits on top of any option.
+  Dropping a row removes one underestimator, so validity is never
+  lost; only the bound is looser.  What exists:
+  `SDDPCutManager::prune_inactive_cuts` (`source/sddp_cut_store.cpp`)
+  deletes, every `cut_prune_interval` iterations, the cut rows of a
+  cell above `max_cuts_per_phase` whose absolute dual is below
+  `prune_dual_threshold` (smallest first).  Redundancy under
+  `multicut`: the backward pass installs the owner's cut on the
+  owner's LP (`add_cut_row`, `source/sddp_method_iteration.cpp`), and
+  the broadcast in `share_cuts_for_phase`
+  (`source/sddp_cut_sharing.cpp`) installs every cut on every LP,
+  owner included, so each cut appears twice there: one redundant row
+  per scene, phase and iteration, reported by the oracle's duplicate
+  check, validity-neutral.  `one_phi` skips the owner (`src == dst`).
+
+**External cuts.**  *PLP (CEN65 Fortran).*  `AddPlane` writes every
+installed row once per destination LP to `plpplanos.csv`, record
+`iter, isimul, ieta, nz, rowlb, rowub` with `isimul` the destination,
+then the column indices, values and names (`addplane.f:47-48`).
+`LoadPlanes` puts each row back into `lp(isimul, ieta)`, matching
+columns by name (`addplane.f:113-171`); a file written in the default
+mode names `varphiK`, a one-phi LP has only `varphi`, so loading
+across modes stops with "nombre de col no encontrado"
+(`addplane.f:142-147`).  Two filters apply: the `PlaneIterBeg..End`
+window, and rows with `isimul` $\ne 1$ are skipped when `FSeparaLP` is
+false (one LP shared by all simulations, `addplane.f:162-169`).  Save
+and load are therefore symmetric within a mode.  Boundary cuts
+(`plpplem*.dat`) are not: each carries a simulation index
+(`PlaCFIndCol(IFila) = ISimul`, `leeplaem.f:221-227`).  The default
+mode routes a cut to the terminal column `xvarphi<ISimul>`, present
+in every LP and priced $1/\text{PXNCol}$ (`FSeparaX` is hard-wired
+false, `defprbpd.f:735-800`); one-phi adds every boundary cut of every
+simulation to the single `varphi` of every LP unless `FSeparaFCF`
+(`defprbpd.f:1000-1014`), also in the stages where in-run cuts stay
+per simulation (`FDepHidEta`, `plp-agrespd.f:75-95`).  So one-phi
+prices the maximum over all simulations' cuts, the default mode the
+average over simulations of each one's maximum: the same boundary file
+gives a higher terminal cost (and lower bound) under one-phi.  No
+probability rescale exists anywhere in PLP.
+
+*gtopt `one_phi`.*  (i) The copies are rows on the LP and in the
+low-memory replay buffer (`add_rows` + `record_cut_row` in
+`share_cuts_for_phase`), never `store_cut`, so a saved cut file holds
+origin cuts only.  `load_cuts_parquet` (`source/sddp_cut_parquet.cpp`)
+rebuilds the broadcast for `multicut` / `markov` only: a reload under
+`one_phi` restores each scene's own cuts but not the copies, which is
+valid and looser until the next backward pass.  (ii) Boundary cuts
+follow `boundary_cuts_mode` and the FutureCost `sharing`, independently
+of `cut_sharing_mode`; the start-up check runs before they are loaded
+(it warns), so A9 (iv), $F_s = p_s \bar F$, is assumed.  Boundary rows
+are raw (no $p_s$) on a terminal α priced $1$ (`load_boundary_cuts_csv`,
+`source/sddp_boundary_cuts.cpp`).  Per mode: no file or `noload`,
+$F_s = 0$: holds.  `combined`, $F_s = \Phi$ for every scene: holds iff
+the probabilities are equal.  `separated`, $F_s$ = maximum of the cuts
+tagged with scene $s$: holds only if the data make these functions
+proportional to $p_s$; not by construction, and false for the usual
+one-FCF-per-hydrology export.  `phi_expectation`,
+$F_s = p_s \frac{1}{\text{NVarPhi}} \sum_j \Phi_j$ (columns priced
+$p_s/\text{NVarPhi}$, `alpha_col_weights`): holds by construction.
+Terminal `sharing = multicut`, $F_s = p_s \sum_r \Phi_r$: holds by
+construction; no check rejecting it together with `one_phi` was found,
+but no test covers the pair.  (iii) Cascade-inherited and hot-start
+cuts are origin cuts keyed by (scene, phase) and are installed on
+their own scene only, except files without a `scene` column, which the
+loader installs unscaled on every scene (option (c)).
+
+**Recommendation for the owner to decide** (ordered by what is
+proven).  1. Default stays `none`: always valid.  2. `multicut` when a
+bound on the resampled process is acceptable.  3. `one_phi` only on
+cases that pass the start-up check and whose boundary cuts satisfy
+A9 (iv), ideally run once with `cut_audit_oracle = sample`.  4. Never
+(c) or (d) on one α.  Open items: boundary cuts not covered by the
+check; reload not rebuilding the `one_phi` copies.
+
+One phi against averaging, sharing without the per-phase barrier,
+dropped apertures and CVaR, theorem by theorem:
+[sddp-cut-sharing.md](sddp-cut-sharing.md).
 
 ---
 
@@ -600,8 +961,8 @@ the two bounds refer to different stochastic processes.  (Under the M4
 pricing this holds for any probability vector, with the resampling
 measure $q_r = p_r$.)  The WARN-only pin on the heterogeneous multicut test is
 therefore permanent; the correct strict test compares the multicut LB
-against the extensive form of the resampled process (oracle harness,
-deliverable 2).*
+against the extensive form of the resampled process — what the cut
+oracle of §14 does (`test_cut_oracle_persistence.cpp`).*
 
 > **Remark (forward resampling, 2026-07-08).**  The
 > `forward_sampling_mode = resampled` option makes the forward pass
@@ -1104,6 +1465,7 @@ statements):
 | A6 | State-variable universe preserved across save/load boundaries | §12, E4 |
 | A7 | $\sum_s p_s = 1$ (bounds are plain sums of folded values) | N1, M1 |
 | A8 | Cut files written by a current (scene-column) emitter | §12 legacy caveat |
+| A9 | Scene exchangeability (A-EX): from phase 1 on the scenes' LPs, with a common aperture applied, coincide up to costs proportional to $p_s$ (§7.1) | `one_phi` (Theorem OP1); checked at start-up except under `update_lp` drift and the terminal clause |
 
 Open defects / follow-ups (all documented, none fixed here by design):
 
@@ -1131,7 +1493,101 @@ Open defects / follow-ups (all documented, none fixed here by design):
    (C1), `sddp_boundary_cuts.cpp:831-836` (C8),
    `tightest_floor_phys` naming (C6).
 
-## 14. References
+## 14. Independent Verification: the Cut Oracle
+
+`SddpCutOracle` (`include/gtopt/sddp_cut_oracle.hpp`,
+`source/sddp_cut_oracle.cpp`; option `cut_audit_oracle`, operational
+description in [`docs/methods/sddp.md` §4.16](../methods/sddp.md)) is
+the oracle harness of deliverable 2.  It shares no code with the cut
+path (`benders_cut.cpp`, `sddp_cut_sharing.cpp`, the cut store, the
+aperture cut builders): it reads the phase LPs from the solver backend
+coefficient by coefficient, the state-variable registry, and the
+aperture data through the elements' `update_aperture`.  It checks the
+*conclusion* of the theorems above, $\text{cut}(x) \le Q(x)$, against a
+truth model built independently; a wrong cut passes only if the cut
+builder and the oracle err in the same way.
+
+**Truth model.**  For scene $s$ the phase LPs are stitched into the
+deterministic equivalent of the backward tree: the chain of the
+scene's own phases without apertures; with apertures every phase
+$k \ge 1$ branches into its effective apertures with weights
+$`\text{count}_a \times \text{probability_factor}_a`$ normalised over
+**all** of them — an infeasible aperture makes $Q = +\infty$ at that
+state and is never renormalised away, so the measure changes of §6
+(caveats 2–3) show up as violations.  Non-terminal nodes keep their
+structural rows (below `base_numrows`) and lose their future-cost
+columns; the terminal phase is kept literally (its α and boundary cuts
+are model data, A5).  Incoming-state columns are tied to the parent's
+source columns in physical units,
+$`\text{scale}_{dep}\, y_{dep} = \text{scale}_{src}\, y_{src}`$ (§2).  A
+single α stands for its own scene's subtree, price $1$ — so under
+`one_phi` a shared cut is tested against the destination scene's tree,
+the statement of Theorem OP1; under `multicut` $\varphi_r$ stands for
+the next-phase value of scene $r$, priced by its subtree weight $p_s$
+(the resampled process of Prop. M4).
+
+**Proposition OR1 (exactness).**  *For an optimality row
+$A_\alpha \alpha + \sum_j A_j y_j \ge b$ of the phase-$t$ LP, let*
+
+```math
+\text{cut}(x) = \frac{\sigma_\alpha}{A_\alpha}
+  \Big(b - \sum_j \frac{A_j}{\sigma_j} x_j\Big)
+```
+
+*be the implied bound in physical units ($\sigma$ = column scales).
+The row is valid on a state domain $\mathcal X$ iff
+$\min_{x \in \mathcal X} [Q(x) - \text{cut}(x)] \ge 0$, and this
+minimum is the optimum of one LP.*
+
+*Proof.*  The first claim is the definition of validity.  $Q(x)$ is the
+optimum of the tree LP with the source state fixed at $x$ — convex
+piecewise linear in $x$ — and $\text{cut}$ is affine, so
+
+```math
+\min_x \big[Q(x) - \text{cut}(x)\big]
+  = \min_{x \in \mathcal X,\, y} \big[c^\top y - \text{cut}(x)\big]
+```
+
+over the tree's constraints with $x$ free: a single LP.  Its
+minimiser is the state where the cut is most violated. $\qquad\blacksquare$
+
+The search is adversarial and exact, not sampled.  Two domains:
+`reachable` (the chain of scene $s$'s phases $0..t$ prepended as
+constraints at zero cost) and `box` (the state-variable bounds).  A
+violation found only on `box` cannot bite the forward pass, but marks a
+cut that is not a global underestimator.  The same machinery checks a
+feasibility row ($\min_x \sum_j \frac{A_j}{\sigma_j} x_j - b \ge 0$
+over the states whose tail is feasible, §11) and the α floor
+($\sigma_\alpha \cdot \text{lower}(\alpha) \le \min_x Q(x)$, §10).
+`true_optimum()` solves the whole tree from phase 0: no reported LB may
+exceed it.  The tree has $\prod_t |\mathcal A_t|$ leaves; size guards
+(`max_tree_nodes`, `max_probe_entries`) limit `full` to small cases.
+
+**One-step sampled variant** (`audit_one_step`, mode `sample`).  A row
+of phase $t$ is compared at sampled outgoing states $x$ — the forward
+trial point, the low and high corners of the state box and a few
+uniform interior points (deterministic seed) — with the live next-phase
+LPs (their own cuts and floors installed), every backward aperture
+solved, weights over all apertures:
+
+```math
+\text{cut}(x) \;\le\; \sum_a w_a\, \widehat V_{t+1,a}(x).
+```
+
+*Induction.*  The terminal LP is exact.  If every row of phase $t{+}1$
+is valid, then $\widehat V_{t+1,a} \le V_{t+1,a}$ (Theorem O2), and a
+row of phase $t$ passing the test at **every** $x$ is valid; backward
+over the phases, rows that pass everywhere underestimate the true
+cost-to-go.  A row built by an exact backward step passes at every $x$
+(it supports the right-hand side, Theorem AP1).  *Blind spot*: at
+finitely many states the test is necessary, not sufficient — a row
+violated only away from the samples passes — and it reads the LPs at
+call time, so a coefficient changed between the forward and the
+backward pass (`update_lp`) is not seen; `full` captures each LP right
+after its forward solve.  Cost: about one backward pass per sampled
+state and iteration, so it runs on real cases.
+
+## 15. References
 
 1. M. V. F. Pereira, L. M. V. G. Pinto, "Multi-stage stochastic
    optimization applied to energy planning", *Mathematical

@@ -1,0 +1,158 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "kirchhoff_mode": "node_angle",
+      "line_losses_mode": "none",
+      "scale_objective": 1,
+      "demand_fail_cost": 1000
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1
+      },
+      {
+        "uid": 2,
+        "duration": 1
+      },
+      {
+        "uid": 3,
+        "duration": 1
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 3
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "tie_double_4b",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      },
+      {
+        "uid": 2,
+        "name": "tap_c1"
+      },
+      {
+        "uid": 3,
+        "name": "tap_c2"
+      },
+      {
+        "uid": 4,
+        "name": "b4"
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g1",
+        "bus": "b1",
+        "pmin": 0,
+        "pmax": 400,
+        "gcost": 20,
+        "capacity": 400
+      },
+      {
+        "uid": 2,
+        "name": "g4",
+        "bus": "b4",
+        "pmin": 0,
+        "pmax": 300,
+        "gcost": 60,
+        "capacity": 300
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d_c2",
+        "bus": "tap_c2",
+        "lmax": [
+          [
+            150,
+            260,
+            380
+          ]
+        ]
+      },
+      {
+        "uid": 2,
+        "name": "d_b4",
+        "bus": "b4",
+        "lmax": [
+          [
+            40,
+            60,
+            80
+          ]
+        ]
+      }
+    ],
+    "line_array": [
+      {
+        "uid": 1,
+        "name": "l1_c1",
+        "bus_a": "b1",
+        "bus_b": "tap_c1",
+        "reactance": 0.1,
+        "tmax_ab": 350,
+        "tmax_ba": 350
+      },
+      {
+        "uid": 2,
+        "name": "tie_c1_c2_1",
+        "bus_a": "tap_c1",
+        "bus_b": "tap_c2",
+        "reactance": 0.0,
+        "tmax_ab": 9999,
+        "tmax_ba": 9999
+      },
+      {
+        "uid": 3,
+        "name": "tie_c1_c2_2",
+        "bus_a": "tap_c1",
+        "bus_b": "tap_c2",
+        "reactance": 0.0,
+        "tmax_ab": 9999,
+        "tmax_ba": 9999
+      },
+      {
+        "uid": 4,
+        "name": "l_c2_4",
+        "bus_a": "tap_c2",
+        "bus_b": "b4",
+        "reactance": 0.2,
+        "tmax_ab": 200,
+        "tmax_ba": 200
+      },
+      {
+        "uid": 5,
+        "name": "l_c1_4",
+        "bus_a": "tap_c1",
+        "bus_b": "b4",
+        "reactance": 0.15,
+        "tmax_ab": 120,
+        "tmax_ba": 120
+      }
+    ]
+  }
+}

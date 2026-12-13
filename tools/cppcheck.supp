@@ -45,3 +45,16 @@ danglingTemporaryLifetime:*/source/reserve_provision_ac_lp.cpp
 # open_verified() hands the fd to a VerifiedFile on the next line; its
 # destructor closes it on every early return (RAII, not tracked by cppcheck).
 resourceLeak:*/source/sealed_loader.cpp
+
+# --- syntaxError: TEST_CASE inside a namespace ----------------------------
+# The sparse-LU tests keep their TEST_CASEs inside
+# gtopt::sparse_lu::*_tests (no using-directive leaks into a unity batch);
+# cppcheck does not expand doctest's TEST_CASE and reports an unknown macro
+# followed by a block inside a namespace as a syntax error (parser
+# limitation, cppcheck 2.19).
+syntaxError:*/test/source/test_sparse_lu_api.cpp
+# test_validate_planning.cpp: same doctest TEST_CASE parser limitation
+# (cppcheck 2.19 reports a syntax error at the first TEST_CASE after the
+# anonymous helper namespace); present on master since the file was added,
+# surfaced when tanda6 touched the file.
+syntaxError:*/test/source/test_validate_planning.cpp

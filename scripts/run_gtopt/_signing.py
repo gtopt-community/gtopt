@@ -10,6 +10,13 @@ key file is overwritten and removed, then run_gtopt verifies the
 certificate (signature, every output hash, the credential link) and prints
 a one-line verdict.
 
+run_gtopt writes into the output directory after gtopt sealed it (the
+post-flight checks, ``--postproc``).  While the key still exists,
+:func:`reseal_run` adds every such file to the certificate and signs it
+again, so the whole output directory is covered; when a step that writes
+output fails, :func:`withdraw_certificate` moves the certificate aside so
+no valid certificate claims an incomplete output.
+
 An ephemeral key proves the outputs did not change after the run; it does
 not identify the signer.  ``--sign-key PATH`` signs with a long-term key
 instead (``gtopt-case keygen``); verifiers that hold its ``.pub`` then see
@@ -31,6 +38,8 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 VERIFY_FILE = "run_gtopt.verify.json"
+#: Suffix of a certificate withdrawn because the output is incomplete.
+WITHDRAWN_SUFFIX = ".incomplete"
 
 
 @dataclass
@@ -68,6 +77,11 @@ class RunSigner:
         with os.fdopen(fd, "w", encoding="ascii") as fh:
             fh.write(secret_key_text(generate_keypair()))
         return path
+
+    @property
+    def key_path(self) -> Path | None:
+        """The signing key file (inside the ``with`` block)."""
+        return self._key_path
 
     def gtopt_args(self) -> list[str]:
         """Extra gtopt arguments: certificate on, signed with the key."""
@@ -146,3 +160,134 @@ def verify_run(
         except OSError as exc:
             log.warning("cannot write %s: %s", VERIFY_FILE, exc)
     return r.integrity_ok, report
+
+
+def _cert_names() -> tuple[str, str, str]:
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_check_fingerprint._case import CERT_FILE_NAME
+    from gtopt_shared.case_credential import (  # pylint: disable=import-outside-toplevel
+        SIGNATURE_SUFFIX,
+        SUMS_FILE_NAME,
+    )
+
+    return CERT_FILE_NAME, SIGNATURE_SUFFIX, SUMS_FILE_NAME
+
+
+class ResealError(RuntimeError):
+    """The certificate cannot be re-sealed with this run's key."""
+
+
+def reseal_run(output_dir: Path, key_path: Path) -> list[str]:
+    """Add the files written after the certificate to it and re-sign it.
+
+    Every regular file of *output_dir* that is not a subject, not in
+    ``outputs.skipped`` and not the certificate / ``SHA256SUMS`` / their
+    signatures / the verdict file becomes a subject (``outputs.files``
+    entry with ``hash = "post"``); ``*.log`` files, which may still grow,
+    go to ``outputs.skipped`` like gtopt's own.  ``outputs_digest``,
+    ``SHA256SUMS`` and both signatures are rewritten with *key_path*.
+    Returns the added subjects (nothing is rewritten when there are none).
+    Raises :class:`ResealError` when the certificate was not signed with
+    *key_path* (a stale certificate of another run).
+    """
+    # pylint: disable=import-outside-toplevel
+    from gtopt_check_fingerprint._case import load_certificate, outputs_digest
+    from gtopt_cuts.signing import parse_secret_key, sign
+    from gtopt_shared.atomic_write import write_bytes_atomic
+    from gtopt_shared.case_credential import (
+        credential_bytes,
+        sha256_file,
+        sums_safe_path,
+        sums_text,
+    )
+
+    cert_name, sig_suffix, default_sums = _cert_names()
+    cert = output_dir / cert_name
+    if not cert.is_file():
+        return []
+    doc, _ = load_certificate(cert)
+    outputs = doc["predicate"].setdefault("outputs", {})
+    sums_name = str(outputs.get("sums_file") or default_sums)
+    own = {
+        cert_name,
+        cert_name + sig_suffix,
+        sums_name,
+        sums_name + sig_suffix,
+        VERIFY_FILE,
+    }
+    listed = {str(s.get("name", "")) for s in doc.get("subject", [])}
+    skipped = [str(p) for p in outputs.get("skipped") or []]
+    added: list[str] = []
+    new_skipped: list[str] = []
+    for f in sorted(output_dir.rglob("*")):
+        if f.is_symlink() or not f.is_file():
+            continue
+        rel = f.relative_to(output_dir).as_posix()
+        if rel in own or rel in listed or rel in skipped:
+            continue
+        if f.suffix == ".log":
+            new_skipped.append(rel)
+            continue
+        if not sums_safe_path(rel):
+            unsafe = outputs.setdefault("unlisted_unsafe_names", [])
+            if rel not in unsafe:
+                unsafe.append(rel)
+            continue
+        sha = sha256_file(f)
+        doc["subject"].append({"name": rel, "digest": {"sha256": sha}})
+        outputs.setdefault("files", []).append(
+            {"path": rel, "size": f.stat().st_size, "hash": "post"}
+        )
+        added.append(rel)
+    if not added and not new_skipped:
+        return []
+    key = parse_secret_key(key_path.read_text(encoding="ascii"))
+    signer = doc["predicate"].get("signer") or {}
+    if str(signer.get("key_id", "")).upper() != key.key_id_hex.upper():
+        raise ResealError(
+            f"{cert.name} was not signed by this run's key "
+            f"(certificate key {signer.get('key_id') or 'none'}, run key "
+            f"{key.key_id_hex}): a stale certificate cannot be re-sealed"
+        )
+    if new_skipped:
+        outputs["skipped"] = skipped + new_skipped
+    outputs["outputs_digest"] = outputs_digest(doc["subject"])
+    data = credential_bytes(doc)
+    sums = sums_text((s["name"], s["digest"]["sha256"]) for s in doc["subject"]).encode(
+        "utf-8"
+    )
+    sums_path = output_dir / sums_name
+    write_bytes_atomic(sums_path, sums)
+    write_bytes_atomic(cert, data)
+    write_bytes_atomic(
+        Path(str(cert) + sig_suffix), sign(data, key, cert.name).encode("ascii")
+    )
+    write_bytes_atomic(
+        Path(str(sums_path) + sig_suffix),
+        sign(sums, key, sums_path.name).encode("ascii"),
+    )
+    log.info(
+        "run certificate re-sealed: %d file(s) written after gtopt added", len(added)
+    )
+    return added
+
+
+def withdraw_certificate(output_dir: Path, reason: str) -> bool:
+    """Move the certificate and its signature aside (``*.incomplete``).
+
+    For an output that a failed run_gtopt step left incomplete: no valid
+    certificate may claim it is complete.  Returns whether one was moved.
+    """
+    cert_name, sig_suffix, _ = _cert_names()
+    moved = False
+    for name in (cert_name, cert_name + sig_suffix):
+        path = output_dir / name
+        if path.is_file():
+            path.replace(path.with_name(path.name + WITHDRAWN_SUFFIX))
+            moved = True
+    if moved:
+        print(
+            f"run_gtopt: certificate WITHDRAWN ({reason}): the output is "
+            f"incomplete; {cert_name} moved to {cert_name}{WITHDRAWN_SUFFIX}"
+        )
+    return moved

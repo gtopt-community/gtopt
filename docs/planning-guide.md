@@ -20,7 +20,7 @@ external time-series data.
 6. [Example 4 – Battery storage (4-bus, 4 blocks)](#6-example-4--battery-storage-4-bus-4-blocks)
 7. [Example 5 – Simple hydro cascade (2-bus, 2 stages)](#7-example-5--simple-hydro-cascade-2-bus-2-stages)
 8. [Numerical Scaling for Large Systems](#8-numerical-scaling-for-large-systems)
-   - [`scale_objective` and `scale_theta`](#81-scale_objective-and-scale_theta)
+   - [`scale_objective` and `scale_theta`](#81-model_optionsscale_objective-and-model_optionsscale_theta)
    - [`variable_scales` for Large Reservoirs](#82-variable_scales-for-large-reservoirs)
    - [Battery energy scaling](#83-battery-energy-scaling)
 9. [Working with time-series schedules](#9-working-with-time-series-schedules)
@@ -220,6 +220,7 @@ apply to which phase.
 | `active` | boolean | No | Activation status (default: `true`) |
 | `first_scenario` | integer | No | 0-based index of the first scenario (default: `0`) |
 | `count_scenario` | integer | No | Number of scenarios (default: all remaining) |
+| `exchange_group` | integer | No | SDDP cut-sharing group (scenes with the same future); written by the converters, verified / computed by gtopt |
 
 #### Time hierarchy diagram
 
@@ -288,7 +289,20 @@ PLP shares cuts between its scenarios.
 | Time-varying profiles | GeneratorProfile, DemandProfile | Capacity-factor / load-shape scaling |
 | Energy storage | Battery, Converter | BESS modelling |
 | Reserve | ReserveZone, ReserveProvision | Spinning-reserve requirements |
-| Hydro cascade | Junction, Waterway, Flow, Reservoir, Filtration, Turbine | Hydrothermal systems |
+| Hydro cascade | Junction, Waterway, Flow, Reservoir, ReservoirSeepage, ReservoirProductionFactor, ReservoirDischargeLimit, Turbine, Pump | Hydrothermal systems |
+| Water rights | FlowRight, VolumeRight | Irrigation and environmental agreements |
+| Commitment and security | Commitment, LineCommitment, Contingency, InertiaZone, InertiaProvision | Unit commitment, line switching, N-1, inertia |
+| Reserve market | ReserveMarket | Day-ahead reserve auction |
+| Fuels and emissions | Fuel, Emission, EmissionZone, EmissionSource, AllowancePool | Fuel limits, emission caps and prices |
+| Gas and LNG | GasNode, GasSupply, GasDemand, GasPipe, GasCompressor, GasTurbine, LngTerminal | Gas network coupled to generators |
+| Energy carriers | ThermalNode/Storage, HydrogenNode/Storage/Demand, AmmoniaNode/Storage, CarrierConverter, CommodityNode/Storage/Demand, CarrierProcess | Multi-carrier systems |
+| Network devices | Capacitor | Switched capacitor banks (LinDistFlow) |
+| Plants and profiles | Plant, CapacityProfile | Configuration variants, unified profiles |
+| User rules | UserParam, DecisionVariable, UserConstraint, UserModel, FutureCost | Custom LP rows and the cost-to-go |
+
+Every element has a section in the
+[element reference](elements/network.md) (one guide per domain): fields,
+units, defaults, formulation, output files and PAMPL attributes.
 
 ---
 
@@ -789,7 +803,7 @@ The **hydro cascade** elements interact as follows:
 cat output/Generator/generation_sol.csv
 
 # Reservoir volume evolution over blocks
-cat output/Reservoir/volume_sol.csv
+cat output/Reservoir/energy_sol.csv
 
 # Waterway flow (turbine water usage)
 cat output/Waterway/flow_sol.csv
@@ -1092,7 +1106,8 @@ This tells GTOpt: read `input/Demand/lmax.parquet`, column `uid:1`.
 
 ## 10. Complete JSON element reference
 
-> **Full reference**: See **[Input Data Reference](input-data.md)** for the complete
+> **Full reference**: See **[Input Data Reference](input-data.md)** and the
+> per-domain [element reference](elements/network.md) for the complete
 > field-by-field documentation of every JSON element. This section provides a
 > concise summary of the most commonly used fields.
 
@@ -1121,7 +1136,7 @@ In summary tables below, ✱ marks required fields.
 | `output_format` | `"parquet"` | Output file format (`"parquet"` or `"csv"`) |
 | `output_compression` | `"zstd"` | Parquet/CSV compression codec |
 | `model_options.demand_fail_cost` | `1000` | Penalty $/MWh for unserved load (value of lost load); `0` = free shedding, `Demand.forced` = hard demand |
-| `model_options.reserve_fail_cost` | — | Penalty $/MWh for unserved spinning reserve |
+| `model_options.reserve_shortage_cost` | — | Penalty $/MWh for unserved spinning reserve (legacy spelling `reserve_fail_cost`) |
 | `model_options.use_kirchhoff` | `true` | Enable DC power-flow constraints |
 | `model_options.use_single_bus` | `false` | Copper-plate mode (no network constraints) |
 | `model_options.scale_objective` | `1000` | Divide objective coefficients (improves solver numerics) |
@@ -1185,19 +1200,20 @@ charge Demand, and Converter automatically.
 | **Junction** | `uid`✱, `name`✱, `drain` | Hydraulic node |
 | **Waterway** | `uid`✱, `name`✱, `junction_a`✱, `junction_b`✱, `fmin`, `fmax` (m³/s) | Water channel |
 | **Flow** | `uid`✱, `name`✱, `junction`✱, `discharge`✱ (m³/s) | Exogenous inflow/outflow |
-| **Reservoir** | `uid`✱, `name`✱, `junction`✱, `emin`, `emax` (dam³), `eini`, `efin` | Water storage |
-| **Filtration** | `uid`✱, `name`✱, `waterway`✱, `reservoir`✱, `slope`, `constant` | Seepage model |
+| **Reservoir** | `uid`✱, `name`✱, `junction`✱, `emin`, `emax` (hm³), `eini`, `efin` | Water storage |
+| **ReservoirSeepage** | `uid`✱, `name`✱, `waterway`✱, `reservoir`✱, `slope`, `constant`, `segments` | Seepage model (`reservoir_seepage_array`, formerly Filtration) |
 | **Turbine** | `uid`✱, `name`✱, `waterway`✱, `generator`✱, `production_factor`, `main_reservoir` | Hydro turbine |
-| **ReservoirEfficiency** | `uid`✱, `name`✱, `turbine`✱, `reservoir`✱, `mean_efficiency`, `segments` | Volume-dependent efficiency |
+| **ReservoirProductionFactor** | `uid`✱, `name`✱, `turbine`✱, `reservoir`✱, `mean_production_factor`, `segments` | Volume-dependent production factor (`reservoir_production_factor_array`) |
 
 > See **[Input Data Reference](input-data.md)** for full field descriptions,
 > units, and all optional fields.
 
-**Volume-dependent turbine efficiency**: when a `ReservoirEfficiency`
-element is defined, the turbine's conversion rate is updated during SDDP
-iterations based on the current reservoir volume.  The efficiency curve
-is a concave piecewise-linear function (analogous to PLP's "rendimiento"
-tables).  For monolithic solves, the static `production_factor` is used.
+**Volume-dependent turbine efficiency**: when a
+`ReservoirProductionFactor` element is defined, the turbine's conversion
+rate is updated during SDDP iterations based on the current reservoir
+volume.  The efficiency curve is a concave piecewise-linear function
+(analogous to PLP's "rendimiento" tables).  For monolithic solves, the
+static `production_factor` is used.
 See the [Mathematical Formulation](formulation/mathematical-formulation.md)
 for the efficiency formula and the [SDDP Solver](methods/sddp.md)
 for the update mechanism.
@@ -1280,7 +1296,7 @@ output/
 ├── Battery/
 │   └── storage_sol.csv             # State of charge [MWh]
 └── Reservoir/
-    └── volume_sol.csv              # Reservoir volume [dam³]
+    └── energy_sol.csv              # Reservoir volume [hm³]
 ```
 
 ### solution.csv
@@ -1974,7 +1990,7 @@ LP file, verifying that what GTOpt assembles is exactly what the solver sees:
 
 ```bash
 python -m gtopt_check_fingerprint verify \
-  --lp-file logs/lp_scene_0_phase_0.lp \
+  --lp-file logs/lp_scene_0_phase_0.lp.zst \
   --golden golden/lp_fingerprint_scene_0_phase_0.json
 ```
 

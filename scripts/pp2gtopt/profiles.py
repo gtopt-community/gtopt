@@ -15,13 +15,21 @@ Column naming without a spec
     ``<ref>`` is the element *name* when one matches, else the pandapower
     index.
 ``load@bus:<b>`` / ``sgen@bus:<b>`` / …
-    every element of that kind on bus ``<b>`` (bus *name*, i.e. the
-    MATPOWER bus number for ``from_mpc`` networks; falls back to the
-    pandapower bus index when buses carry no names).
+    every element of that kind on bus ``<b>``: the MATPOWER bus *number*
+    for a network read from a ``.m`` / ``.mat`` file (``--matpower``,
+    ``-f case.m``; pandapower's own index there is the number − 1), else
+    the bus *name*; buses without names fall back to the pandapower
+    index, with a warning.
+``load@bus_index:<i>`` / …
+    every element of that kind on the bus with pandapower index ``<i>``.
 ``load@zone:<z>`` / ``load@all``
     every element of that kind in bus zone ``<z>`` / in the network.
 bare ``<name>``
     unique match against load, then sgen, then gen names.
+
+A column that matches no element is an error (``ProfileError``) unless
+``allow_unmatched`` (CLI ``--allow-unmatched``) turns it into a warning;
+list columns to skip on purpose in the spec's ``ignore``.
 
 Multi-element targets (bus / zone / all) split an MW value in
 proportion to each element's base (``p_mw`` for loads, rated MW for
@@ -85,6 +93,8 @@ _TIME_COLUMNS: tuple[str, ...] = (
 _LONG_ID_COLUMNS: tuple[str, ...] = ("id", "element_id", "name", "column", "uid")
 _PREFIX_RE = re.compile(r"^(load|gen|sgen)(?:@(bus|bus_index|zone|all))?(?::(.*))?$")
 _PU_AUTO_THRESHOLD = 1.0 + 1e-9
+# net.bus column with the MATPOWER bus number (pp2gtopt's MATPOWER loader)
+MPC_BUS_COLUMN = "mpc_bus"
 
 
 class ProfileError(ValueError):
@@ -408,11 +418,27 @@ def _norm_series(series: pd.Series) -> pd.Series:
     return series.map(_norm_key)
 
 
-def _bus_lookup(net: Any) -> tuple[dict[str, int], bool]:
+def _bus_lookup(net: Any) -> tuple[dict[str, int], str]:
+    """``<b>`` of ``@bus:<b>`` -> pandapower bus index, and the key used.
+
+    The key is ``"mpc_bus"`` (MATPOWER bus numbers, names also accepted
+    when they do not clash), ``"name"`` or ``"index"`` (no names).
+    """
     names = net.bus["name"] if "name" in net.bus else None
-    if names is None or names.isna().all():
-        return {str(i): int(i) for i in net.bus.index}, False
-    return {_norm_key(n): int(i) for i, n in names.items() if n is not None}, True
+    # blank names (pandapower >= 3.4 gives MATPOWER buses ``""``) are no names
+    lookup = (
+        {_norm_key(n): int(i) for i, n in names.items() if pd.notna(n) and _norm_key(n)}
+        if names is not None
+        else {}
+    )
+    named = bool(lookup)
+    numbers = net.bus[MPC_BUS_COLUMN] if MPC_BUS_COLUMN in net.bus else None
+    if numbers is not None and numbers.notna().any():
+        lookup.update({_norm_key(n): int(i) for i, n in numbers.items() if pd.notna(n)})
+        return lookup, "mpc_bus"
+    if named:
+        return lookup, "name"
+    return {str(i): int(i) for i in net.bus.index}, "index"
 
 
 def _str_index_match(table: pd.DataFrame, ref: str) -> list[int]:
@@ -455,6 +481,17 @@ def _resolve_target(net: Any, target: ColumnTarget) -> list[int]:
         return []
     zone_buses = net.bus.index[_norm_series(net.bus["zone"]) == _norm_key(ref)]
     return [int(i) for i in table.index[table["bus"].isin(zone_buses)]]
+
+
+def _warn_bus_by_index(net: Any) -> bool:
+    """Warn when ``@bus:<b>`` has to use the pandapower index; True if so."""
+    if _bus_lookup(net)[1] != "index":
+        return False
+    logger.warning(
+        "profiles: the buses carry no names or MATPOWER numbers; @bus:<b> "
+        "selects the pandapower bus INDEX <b> (use @bus_index:<i> to say so)"
+    )
+    return True
 
 
 def _target_for_column(net: Any, column: str, spec: ProfileSpec) -> ColumnTarget | None:
@@ -525,13 +562,24 @@ def _column_units(values: np.ndarray, target: ColumnTarget, spec: ProfileSpec) -
 
 
 def resolve_profiles(
-    net: Any, wide: pd.DataFrame, spec: ProfileSpec
+    net: Any,
+    wide: pd.DataFrame,
+    spec: ProfileSpec,
+    *,
+    allow_unmatched: bool = False,
 ) -> ResolvedProfiles:
-    """Map every profile column onto pandapower loads / generators (MW)."""
+    """Map every profile column onto pandapower loads / generators (MW).
+
+    A column that matches no element raises :class:`ProfileError`;
+    *allow_unmatched* logs a warning and drops it instead.
+    """
     n_hours = len(wide)
     out = ResolvedProfiles(n_hours=n_hours)
+    warned_index = False
     for column in wide.columns:
         target = _target_for_column(net, column, spec)
+        if target is not None and target.by == "bus" and not warned_index:
+            warned_index = _warn_bus_by_index(net)
         indices = _resolve_target(net, target) if target is not None else []
         if target is None or not indices:
             out.unmatched_columns.append(column)
@@ -573,11 +621,19 @@ def resolve_profiles(
             units,
         )
     if out.unmatched_columns:
+        listed = ", ".join(out.unmatched_columns[:10]) + (
+            " …" if len(out.unmatched_columns) > 10 else ""
+        )
+        if not allow_unmatched:
+            raise ProfileError(
+                f"profiles: {len(out.unmatched_columns)} column(s) match no "
+                f"network element: {listed} (fix the column names / spec, "
+                "list them in the spec's ignore, or pass --allow-unmatched)"
+            )
         logger.warning(
-            "profiles: %d column(s) matched no network element and were ignored: %s%s",
+            "profiles: %d column(s) matched no network element and were ignored: %s",
             len(out.unmatched_columns),
-            ", ".join(out.unmatched_columns[:10]),
-            " …" if len(out.unmatched_columns) > 10 else "",
+            listed,
         )
     if not out.load_mw and not out.gen_mw:
         raise ProfileError("profiles: no column matched any load / gen / sgen")

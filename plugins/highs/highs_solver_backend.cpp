@@ -8,8 +8,13 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <filesystem>
 #include <format>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -20,13 +25,19 @@
 
 #include "highs_solver_backend.hpp"
 
+#ifdef _WIN32
+#  include <process.h>
+#else
+#  include <unistd.h>
+#endif
+
 #include <HConfig.h>
 #include <Highs.h>
 #include <gtopt/hardware_info.hpp>
 #include <gtopt/log_and_throw.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_options.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -39,11 +50,35 @@ namespace
 /// call logHeader() which prints the banner when output_flag is true.
 /// We disable output immediately so that any subsequent passModel()
 /// or run() call will not produce a banner.
+/// HiGHS `small_matrix_value`: |a_ij| at or below it is silently treated
+/// as zero by `passModel` / `addRow(s)`.  The HiGHS default (1e-9) is
+/// above gtopt's own tiny-coefficient threshold (LP validator
+/// `coeff_warn_min`, 1e-10), so a cut coefficient in (1e-10, 1e-9] —
+/// which gtopt keeps — was dropped WITHOUT the bound relaxation that
+/// `drop_tiny_cut_coeffs` applies below 1e-10, and coefficients gtopt
+/// deliberately keeps (unbounded column, ranged row,
+/// `drop_tiny_cut_coeffs = false`) vanished: a dropped term with no
+/// relaxation can turn a valid cut into an invalid one.  1e-12 is the
+/// smallest value HiGHS accepts, two orders below gtopt's threshold, so
+/// what drops a coefficient is gtopt's own rule (the other backends keep
+/// every coefficient too).
+constexpr double kHighsSmallMatrixValue = 1e-12;
+
+/// Options every gtopt HiGHS instance carries regardless of the caller's
+/// SolverOptions: no console output and `kHighsSmallMatrixValue`.
+/// `Highs::clear()` (load_problem) resets every option to the HiGHS
+/// default, so this runs after it too, not only at construction.
+void apply_fixed_highs_options(Highs& highs)
+{
+  highs.setOptionValue("output_flag", false);
+  highs.setOptionValue("log_to_console", false);
+  highs.setOptionValue("small_matrix_value", kHighsSmallMatrixValue);
+}
+
 auto make_quiet_highs() -> std::unique_ptr<Highs>
 {
   auto highs = std::make_unique<Highs>();
-  highs->setOptionValue("output_flag", false);
-  highs->setOptionValue("log_to_console", false);
+  apply_fixed_highs_options(*highs);
   return highs;
 }
 
@@ -71,8 +106,135 @@ auto make_quiet_highs() -> std::unique_ptr<Highs>
   return "ipm";
 }
 
+/// HiGHS `simplex_dual_edge_weight_strategy` of a `DualPricing`.
+[[nodiscard]] constexpr int highs_dual_pricing(DualPricing dp) noexcept
+{
+  switch (dp) {
+    case DualPricing::dantzig:
+      return 0;
+    case DualPricing::devex:
+      return 1;
+    case DualPricing::steepest:
+      return 2;
+    case DualPricing::automatic:
+      break;
+  }
+  return -1;  // choose
+}
+
+/// Reset HiGHS option @p name to its default value.  Used to undo the
+/// keys of the `highs_warmstart.opts` sibling before a cold solve: HiGHS
+/// options persist across run() calls, so a warm-only key (an iteration
+/// limit, a pricing rule) would otherwise leak into the next cold solve of
+/// the same object.
+void reset_highs_option(Highs& highs, const std::string& name)
+{
+  HighsOptionType type {};
+  if (highs.getOptionType(name, &type) != HighsStatus::kOk) {
+    return;
+  }
+  switch (type) {
+    case HighsOptionType::kBool: {
+      bool def = false;
+      if (highs.getBoolOptionValues(name, nullptr, &def) == HighsStatus::kOk) {
+        highs.setOptionValue(name, def);
+      }
+      break;
+    }
+    case HighsOptionType::kInt: {
+      HighsInt def = 0;
+      if (highs.getIntOptionValues(name, nullptr, nullptr, nullptr, &def)
+          == HighsStatus::kOk)
+      {
+        highs.setOptionValue(name, def);
+      }
+      break;
+    }
+    case HighsOptionType::kDouble: {
+      double def = 0.0;
+      if (highs.getDoubleOptionValues(name, nullptr, nullptr, nullptr, &def)
+          == HighsStatus::kOk)
+      {
+        highs.setOptionValue(name, def);
+      }
+      break;
+    }
+    case HighsOptionType::kString: {
+      std::string def;
+      if (highs.getStringOptionValues(name, nullptr, &def) == HighsStatus::kOk)
+      {
+        highs.setOptionValue(name, def);
+      }
+      break;
+    }
+  }
+}
+
+/// Info line, once per process and file, naming the warm param file and
+/// the solve class it applies to.
+void log_highs_warm_file_once(const std::optional<std::string>& param_file)
+{
+  static std::mutex mutex;
+  static std::set<std::string, std::less<>> seen;
+  if (!param_file.has_value()) {
+    return;
+  }
+  const auto path = (std::filesystem::path {*param_file}.parent_path()
+                     / "highs_warmstart.opts")
+                        .string();
+  const std::scoped_lock lock {mutex};
+  if (seen.insert(path).second) {
+    SPDLOG_INFO(
+        "HiGHS: loaded parameter file '{}' for warm (advanced-basis) "
+        "re-solves, applied last",
+        path);
+  }
+}
+
+/// HiGHS options that `apply_options_to_highs` writes only when the
+/// bundle sets the matching field.  HiGHS options persist across run()
+/// calls, so without a reset a value of an earlier bundle (a MIP gap, a
+/// time limit, a tolerance, a scaling) reaches every later solve of the
+/// same object. Left out:
+/// - `mip_heuristic_effort`: a `mip_start_effort = repair` start raises
+///   it as session state;
+/// - `simplex_strategy`: a barrier / default bundle keeps the strategy of
+///   the last simplex bundle.  Resetting it to the HiGHS default changes
+///   the dual vertex the SDDP aperture chain lands on, and the warm
+///   feasibility-cut path of test_sddp_aperture_dedup then ends with
+/// LB > UB (a path-dependence of that path).
+constexpr std::array<std::string_view, 8> kHighsBundleOptions {
+    "dual_feasibility_tolerance",
+    "primal_feasibility_tolerance",
+    "mip_rel_gap",
+    "mip_abs_gap",
+    "mip_max_improving_sols",
+    "time_limit",
+    "simplex_scale_strategy",
+    "ipm_optimality_tolerance",
+};
+
 void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
 {
+  // Back to the HiGHS defaults for every option this bundle may leave
+  // unset (`reset_native_params`, default on; off = the old behaviour).
+  if (opts.reset_native_params_enabled()) {
+    for (const auto name : kHighsBundleOptions) {
+      reset_highs_option(highs, std::string {name});
+    }
+  }
+
+  // Undo the warm sibling's keys first (no-op without a sibling): the
+  // typed fields below and, on a warm solve, the sibling itself then
+  // re-set what they own.
+  if (const auto* warm =
+          cached_sibling_param_file(opts.param_file, "highs_warmstart.opts"))
+  {
+    for (const auto& kv : *warm) {
+      reset_highs_option(highs, kv.first);
+    }
+  }
+
   if (const auto oeps = opts.optimal_eps; oeps && *oeps > 0) {
     highs.setOptionValue("dual_feasibility_tolerance", *oeps);
   }
@@ -205,6 +367,14 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
   highs.setOptionValue("run_crossover",
                        opts.crossover == CrossoverMode::none ? "off" : "on");
 
+  // Dual simplex pricing (`dual_pricing`): set on every apply (HiGHS
+  // options persist across run() calls); unset = HiGHS's default
+  // (`choose`), the value a fresh object has.  Before the warm block, so
+  // `highs_warmstart.opts` still wins for a key it lists.
+  highs.setOptionValue(
+      "simplex_dual_edge_weight_strategy",
+      highs_dual_pricing(opts.dual_pricing.value_or(DualPricing::automatic)));
+
   // Warm-start (advanced-basis) re-solve.  Applied LAST so it wins over the
   // `solver`/`simplex_strategy`/`presolve`/`run_crossover` settings chosen
   // above (mirrors the CPLEX plugin applying `apply_cplex_warmstart` after
@@ -263,6 +433,7 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
       // A pinned method overrides the typed algorithm: say so.
       warn_warm_start_method_conflict_once(
           "highs", *warm, opts.algorithm, "highs_warmstart.opts");
+      log_highs_warm_file_once(opts.param_file);
       for (const auto& [name, value] : *warm) {
         highs.setOptionValue(name, value);
       }
@@ -296,6 +467,17 @@ void apply_log_filename_to_highs(Highs& highs,
   }
 }
 
+/// Id of this process (detects a thread-local value inherited across
+/// fork()).
+[[nodiscard]] std::int64_t current_process_id() noexcept
+{
+#ifdef _WIN32
+  return static_cast<std::int64_t>(::_getpid());
+#else
+  return static_cast<std::int64_t>(::getpid());
+#endif
+}
+
 /// Size the calling thread's HiGHS task scheduler for `highs` before a
 /// run().
 ///
@@ -311,17 +493,47 @@ void apply_log_filename_to_highs(Highs& highs,
 /// options may have been applied on another thread (SDDP clones), and a
 /// Highs instance that never saw apply_options() (threads = 0, default)
 /// still builds an executor that the next instance must match.
+///
+/// fork(): the child's copy of the forking thread keeps this thread's
+/// scheduler, but none of its worker threads.  Resetting it there joins
+/// threads that do not exist (SIGSEGV in `pthread_clockjoin_ex`), so a
+/// scheduler recorded by another process is never reset; a run() of a
+/// different size then fails cleanly (kError) instead of crashing.  gtopt's
+/// validation probe runs on a fresh thread of the fork child
+/// (solver_registry.cpp), which has no inherited scheduler; this guard is the
+/// second line.
 void sync_thread_scheduler(const Highs& highs)
 {
-  static thread_local std::optional<HighsInt> tl_scheduler_threads;
+  struct SchedulerState
+  {
+    HighsInt threads {0};
+    std::int64_t pid {0};
+  };
+  static thread_local std::optional<SchedulerState> tl_scheduler;
   HighsInt threads = 0;
   if (highs.getOptionValue("threads", threads) != HighsStatus::kOk) {
     return;
   }
-  if (tl_scheduler_threads.has_value() && *tl_scheduler_threads != threads) {
+  const auto pid = current_process_id();
+  if (tl_scheduler.has_value() && tl_scheduler->pid != pid) {
+    // Inherited across fork(): its workers are not threads of this
+    // process.  Never reset (join) it, and keep it marked as foreign.
+    if (tl_scheduler->threads != threads) {
+      SPDLOG_WARN(
+          "HiGHS: thread scheduler inherited across fork() ({} threads, "
+          "run asks {}); not reset in the child",
+          tl_scheduler->threads,
+          threads);
+    }
+    return;
+  }
+  if (tl_scheduler.has_value() && tl_scheduler->threads != threads) {
     Highs::resetGlobalScheduler(/*blocking=*/true);
   }
-  tl_scheduler_threads = threads;
+  tl_scheduler = SchedulerState {
+      .threads = threads,
+      .pid = pid,
+  };
 }
 
 }  // namespace
@@ -384,6 +596,11 @@ void HighsSolverBackend::load_problem(int ncols,
                                       const double* rowlb,
                                       const double* rowub)
 {
+  // A new load is a fresh chance: a single failed passModel (e.g. one
+  // scenario with a coefficient at HiGHS's large_matrix_value) used to
+  // latch m_load_failed_ forever and brick this object for every later
+  // solve of the run (issue #1079).
+  m_load_failed_ = false;
   // clear() drops the model AND resets every HiGHS option to its default
   // (threads, tolerances, time limit, log file, ...).  Replay the cached
   // option set right away so `apply_options -> load_problem -> solve`
@@ -391,19 +608,26 @@ void HighsSolverBackend::load_problem(int ncols,
   // file is re-attached only after passModel(), so the startup banner it
   // prints stays out of the log.
   m_highs_->clear();
-  // clear() resets output_flag to true (HiGHS default).  Suppress
-  // output again before passModel() which prints the startup banner.
-  m_highs_->setOptionValue("output_flag", false);
-  m_highs_->setOptionValue("log_to_console", false);
+  // clear() resets output_flag to true (HiGHS default) and
+  // small_matrix_value to 1e-9.  Suppress output again before passModel()
+  // (which prints the startup banner) and restore the matrix threshold
+  // before passModel() drops anything.
+  apply_fixed_highs_options(*m_highs_);
   if (m_prep_.options.has_value()) {
     const auto eff_opts = resolved_options(*m_prep_.options);
     m_threads_ = eff_opts.threads;
     apply_options_to_highs(*m_highs_, eff_opts);
   }
+  // An engaged robust solve (loosened tolerances, forced presolve /
+  // scaling) outlives a reload, like the caller's options above.
+  reapply_robust_state();
   const auto reattach_log = [this]
   {
     apply_log_filename_to_highs(
         *m_highs_, m_prep_.log_filename, m_prep_.log_level);
+    if (m_open_log_level_ > 0) {
+      m_highs_->setOptionValue("output_flag", true);
+    }
   };
 
   if (ncols == 0 && nrows == 0) {
@@ -675,6 +899,32 @@ double HighsSolverBackend::get_coeff(int row, int col) const
   return value;
 }
 
+void HighsSolverBackend::get_row_coeffs(int row,
+                                        std::vector<int>& cols,
+                                        std::vector<double>& vals) const
+{
+  HighsInt num_row = 0;
+  HighsInt num_nz = 0;
+  HighsInt start = 0;
+  // First call: the row's nonzero count only.
+  m_highs_->getRows(
+      row, row, num_row, nullptr, nullptr, num_nz, &start, nullptr, nullptr);
+  std::vector<HighsInt> index(static_cast<std::size_t>(num_nz));
+  vals.assign(static_cast<std::size_t>(num_nz), 0.0);
+  if (num_nz > 0) {
+    m_highs_->getRows(row,
+                      row,
+                      num_row,
+                      nullptr,
+                      nullptr,
+                      num_nz,
+                      &start,
+                      index.data(),
+                      vals.data());
+  }
+  cols.assign(index.begin(), index.end());
+}
+
 void HighsSolverBackend::set_coeff(int row, int col, double value)
 {
   m_highs_->changeCoeff(row, col, value);
@@ -919,6 +1169,52 @@ bool HighsSolverBackend::set_basis(const Basis& basis)
   return m_highs_->setBasis(hbasis) == HighsStatus::kOk;
 }
 
+namespace
+{
+
+/// The HiGHS interrupt callback types the signal manager uses.
+constexpr std::array k_highs_interrupt_callbacks {
+    kCallbackSimplexInterrupt,
+    kCallbackIpmInterrupt,
+    kCallbackMipInterrupt,
+    kCallbackPdlpInterrupt,
+};
+
+}  // namespace
+
+void HighsSolverBackend::sync_interrupt_callback()
+{
+  // Installed only while the host runs an interruptible (monolithic)
+  // solve: the callbacks fire every simplex / IPM iteration and MIP node.
+  // Re-installed on every armed run (a clear() or a clone may have
+  // dropped it; a monolithic solve runs few times).
+  const bool want = plugin_interrupt_armed();
+  if (!want && !m_interrupt_cb_) {
+    return;
+  }
+  if (want) {
+    (void)m_highs_->setCallback(
+        [](int /*type*/,
+           const std::string& /*message*/,
+           const HighsCallbackOutput* /*out*/,
+           HighsCallbackInput* in,
+           void* /*user*/)
+        {
+          if (in != nullptr && plugin_interrupt_requested()) {
+            in->user_interrupt = true;
+          }
+        });
+    for (const auto type : k_highs_interrupt_callbacks) {
+      (void)m_highs_->startCallback(type);
+    }
+  } else {
+    for (const auto type : k_highs_interrupt_callbacks) {
+      (void)m_highs_->stopCallback(type);
+    }
+  }
+  m_interrupt_cb_ = want;
+}
+
 void HighsSolverBackend::initial_solve()
 {
   if (m_load_failed_) {
@@ -929,6 +1225,7 @@ void HighsSolverBackend::initial_solve()
   refresh_auto_threads();
   sync_thread_scheduler(*m_highs_);
   const double t0 = m_highs_->getRunTime();
+  sync_interrupt_callback();
   const auto status = m_highs_->run();
   m_last_effort_.seconds = m_highs_->getRunTime() - t0;
   m_last_effort_.ticks = m_last_effort_.seconds;
@@ -943,7 +1240,7 @@ void HighsSolverBackend::initial_solve()
   // exception that skips every fallback.
   m_run_error_ = status == HighsStatus::kError;
   if (m_run_error_) {
-    spdlog::debug(
+    SPDLOG_DEBUG(
         "HiGHS: run() returned kError during initial_solve (model "
         "status {}), reporting the solve as abandoned",
         m_highs_->modelStatusToString(m_highs_->getModelStatus()));
@@ -962,6 +1259,7 @@ void HighsSolverBackend::resolve()
   refresh_auto_threads();
   sync_thread_scheduler(*m_highs_);
   const double t0 = m_highs_->getRunTime();
+  sync_interrupt_callback();
   const auto status = m_highs_->run();
   m_last_effort_.seconds = m_highs_->getRunTime() - t0;
   m_last_effort_.ticks = m_last_effort_.seconds;
@@ -976,7 +1274,7 @@ void HighsSolverBackend::resolve()
   // exception that skips every fallback.
   m_run_error_ = status == HighsStatus::kError;
   if (m_run_error_) {
-    spdlog::debug(
+    SPDLOG_DEBUG(
         "HiGHS: run() returned kError during resolve (model "
         "status {}), reporting the solve as abandoned",
         m_highs_->modelStatusToString(m_highs_->getModelStatus()));
@@ -1041,13 +1339,25 @@ void HighsSolverBackend::engage_robust_solve()
                  m_saved_robust_state_->ipm_optimality_tolerance);
 
   constexpr double k_max_tol = 1e-1;
-  m_highs_->setOptionValue("primal_feasibility_tolerance",
-                           std::min(cur_pft * 10.0, k_max_tol));
-  m_highs_->setOptionValue("dual_feasibility_tolerance",
-                           std::min(cur_dft * 10.0, k_max_tol));
-  m_highs_->setOptionValue("ipm_optimality_tolerance",
-                           std::min(cur_ipm * 10.0, k_max_tol));
+  auto& rs = *m_saved_robust_state_;
+  rs.active_primal_feasibility_tolerance = std::min(cur_pft * 10.0, k_max_tol);
+  rs.active_dual_feasibility_tolerance = std::min(cur_dft * 10.0, k_max_tol);
+  rs.active_ipm_optimality_tolerance = std::min(cur_ipm * 10.0, k_max_tol);
+  reapply_robust_state();
+}
 
+void HighsSolverBackend::reapply_robust_state()
+{
+  if (!m_saved_robust_state_.has_value()) {
+    return;
+  }
+  const auto& rs = *m_saved_robust_state_;
+  m_highs_->setOptionValue("primal_feasibility_tolerance",
+                           rs.active_primal_feasibility_tolerance);
+  m_highs_->setOptionValue("dual_feasibility_tolerance",
+                           rs.active_dual_feasibility_tolerance);
+  m_highs_->setOptionValue("ipm_optimality_tolerance",
+                           rs.active_ipm_optimality_tolerance);
   // Force aggressive presolve (HiGHS has no separate "more passes" knob)
   // and force simplex_scale_strategy=4 (HiGHS' "forced" scaling, the
   // closest analogue to CPLEX NUMERICALEMPHASIS for poorly-scaled LPs).
@@ -1181,13 +1491,36 @@ SolverOptions HighsSolverBackend::resolved_options(
   // HiGHS's parallel MIP (on by default since 1.16, one tree-search
   // worker per scheduler thread) is not capped; an LP keeps a small
   // pool, since HiGHS's simplex and IPX run serially anyway and SDDP
-  // solves many LPs concurrently.  An explicit user value always wins.
+  // solves many LPs concurrently.  An explicit user value always wins,
+  // but is clamped to the machine: HiGHS sizes its task executor from
+  // `threads` BEFORE the solve's try/catch (initializeMultiThreading
+  // runs outside optimizeModelTryCatch), so a hostile case setting
+  // solver_options.threads = 1e9 aborted the whole run with bad_alloc —
+  // a resource DoS even though gtopt contained the exception (issue
+  // #1079).  0 (auto) is resolved above and never clamped.
   constexpr int kLpDefaultThreads = 4;
   auto eff_opts = opts;
   if (eff_opts.threads <= 0) {
     eff_opts.threads = model_is_mip()
         ? std::max(1, static_cast<int>(physical_concurrency()))
         : kLpDefaultThreads;
+  } else {
+    const int max_threads =
+        std::max(1, static_cast<int>(physical_concurrency()));
+    if (eff_opts.threads > max_threads) {
+      static std::once_flag warned;
+      std::call_once(warned,
+                     [&]()
+                     {
+                       SPDLOG_WARN(
+                           "HiGHS: solver_options.threads = {} exceeds the "
+                           "{} available cores — clamped to {}",
+                           eff_opts.threads,
+                           max_threads,
+                           max_threads);
+                     });
+      eff_opts.threads = max_threads;
+    }
   }
   return eff_opts;
 }
@@ -1223,6 +1556,12 @@ void HighsSolverBackend::apply_options(const SolverOptions& opts)
   // The thread's HiGHS task scheduler is sized right before each run()
   // (sync_thread_scheduler), on the thread that runs the solve.
   apply_options_to_highs(*m_highs_, eff_opts);
+  if (eff_opts.reset_native_params_enabled()) {
+    // The reset cleared an engaged robust solve's tolerances: it is
+    // session state on top of the options (as after a reload).
+    reapply_robust_state();
+  }
+  ++m_param_stats_.applies;
 }
 
 std::optional<double> HighsSolverBackend::get_kappa() const
@@ -1256,13 +1595,48 @@ void HighsSolverBackend::open_log(FILE* /*file*/, int level)
 {
   // Enable solver output only when requested, but never to the console.
   // All solver output is directed to a log file via set_log_filename().
+  m_open_log_level_ = std::max(level, 0);
   m_highs_->setOptionValue("output_flag", level > 0);
   m_highs_->setOptionValue("log_to_console", false);
 }
 
 void HighsSolverBackend::close_log()
 {
+  m_open_log_level_ = 0;
   m_highs_->setOptionValue("output_flag", false);
+}
+
+auto HighsSolverBackend::get_native_option(std::string_view name) const
+    -> std::optional<NativeOptionValue>
+{
+  const std::string key {name};
+  HighsOptionType type {};
+  if (m_highs_->getOptionType(key, &type) != HighsStatus::kOk) {
+    return std::nullopt;
+  }
+  switch (type) {
+    case HighsOptionType::kBool: {
+      bool v = false;
+      m_highs_->getOptionValue(key, v);
+      return NativeOptionValue {v};
+    }
+    case HighsOptionType::kInt: {
+      HighsInt v = 0;
+      m_highs_->getOptionValue(key, v);
+      return NativeOptionValue {static_cast<std::int64_t>(v)};
+    }
+    case HighsOptionType::kDouble: {
+      double v = 0.0;
+      m_highs_->getOptionValue(key, v);
+      return NativeOptionValue {v};
+    }
+    case HighsOptionType::kString: {
+      std::string v;
+      m_highs_->getOptionValue(key, v);
+      return NativeOptionValue {std::move(v)};
+    }
+  }
+  return std::nullopt;
 }
 
 void HighsSolverBackend::set_log_filename(const std::string& filename,

@@ -11,23 +11,30 @@
  * volume balance constraints and generator fuel consumption coupling.
  */
 
+#include <algorithm>
 #include <cmath>
 
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/cost_helper.hpp>
+#include <gtopt/gas_node_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/integer_variable.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/lng_terminal_lp.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reported_emission.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/storage_state_defaults.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
+
+static_assert(LngTerminal::flare_ch4_gwp == ch4_gwp100_fossil,
+              "the flare CO2-eq output and the emissions objective must use "
+              "the same GWP100 of fossil CH4");
 
 LngTerminalLP::LngTerminalLP(const LngTerminal& pterminal,
                              const InputContext& ic)
@@ -35,10 +42,14 @@ LngTerminalLP::LngTerminalLP(const LngTerminal& pterminal,
     , delivery(ic, Element::class_name, id(), std::move(terminal().delivery))
     , delivery_cost(
           ic, Element::class_name, id(), std::move(terminal().delivery_cost))
-    , scost(ic, Element::class_name, id(), std::move(terminal().scost))
+    , diversion_cost(
+          ic, Element::class_name, id(), std::move(terminal().diversion_cost))
+    , diversion_value(
+          ic, Element::class_name, id(), std::move(terminal().diversion_value))
     , spot_cargo_max(
           ic, Element::class_name, id(), std::move(terminal().spot_cargo_max))
     , spot_cost(ic, Element::class_name, id(), std::move(terminal().spot_cost))
+    , m_reroute_(pterminal.reroute_enabled())
 {
 }
 
@@ -46,6 +57,64 @@ auto LngTerminalLP::spot_year_of(const StageLP& stage) noexcept -> int
 {
   const double mid = stage.timeinit() + (0.5 * stage.duration());
   return static_cast<int>(std::floor(mid / hours_per_year));
+}
+
+/**
+ * @brief Send-out of the terminal into its gas network (`gas_node`)
+ *
+ * One column per block, no cost (the gas is priced on the ship delivery
+ * and valued by the tank balance dual):
+ *
+ *   regas[b] ∈ [lo, hi]                                    [m³_LNG/h]
+ *   GasNode balance[b]:  + ρ_g · regas[b]                  [km³/h]
+ *   tank balance[b]:     + fcr · Δ_b · regas[b]   (outflow, StorageLP fout)
+ *
+ * ``ρ_g = regas_factor`` [km³/m³].  ``hi = sendout_max`` when set and
+ * ``enforce_sendout`` (default) holds, else open.  ``lo = sendout_min``
+ * when the terminal has no linked generators; with generators the
+ * per-block send-out row carries both limits on the total
+ * ``Σ_g hr_g·P_g + regas`` (see `add_sendout_rows`).  An inactive node
+ * builds nothing: the terminal then feeds only its generators.
+ */
+BIndexHolder<ColIndex> LngTerminalLP::add_regas_cols(SystemContext& sc,
+                                                     const ScenarioLP& scenario,
+                                                     const StageLP& stage,
+                                                     LinearProblem& lp)
+{
+  BIndexHolder<ColIndex> cols;
+  if (!has_gas_node()) {
+    return cols;
+  }
+  const auto& node = sc.element<GasNodeLP>(
+      GasNodeLPSId {terminal().gas_node.value_or(SingleId {unknown_uid})});
+  if (!node.is_active(stage)) {
+    return cols;
+  }
+  const auto& brows = node.balance_rows_at(scenario, stage);
+  const bool limits = enforce_sendout();
+  const double hi = limits
+      ? terminal().sendout_max.value_or(LinearProblem::DblMax)
+      : LinearProblem::DblMax;
+  const double lo = limits && terminal().generators.empty()
+      ? std::max(0.0, terminal().sendout_min.value_or(0.0))
+      : 0.0;
+  const double rf = regas_factor();
+  const auto& blocks = stage.blocks();
+  map_reserve(cols, blocks.size());
+  for (const auto& block : blocks) {
+    const auto buid = block.uid();
+    const auto col = lp.add_col(SparseCol {
+        .lowb = lo,
+        .uppb = std::max(lo, hi),
+        .class_name = Element::class_name.full_name(),
+        .variable_name = RegasName,
+        .variable_uid = uid(),
+        .context = make_block_context(scenario.uid(), stage.uid(), buid),
+    });
+    lp.row_at(brows.at(buid))[col] = rf;
+    cols[buid] = col;
+  }
+  return cols;
 }
 
 /**
@@ -137,6 +206,12 @@ void LngTerminalLP::add_reserve_rows(
 
   BIndexHolder<RowIndex> erows;
   BIndexHolder<RowIndex> srows;
+  if (sustain_h > 0.0) {
+    map_reserve(erows, reserve.size());
+  }
+  if (headroom) {
+    map_reserve(srows, reserve.size());
+  }
   for (auto&& block : stage.blocks()) {
     const auto buid = block.uid();
     const auto rit = reserve.find(buid);
@@ -191,6 +266,167 @@ void LngTerminalLP::add_reserve_rows(
 }
 
 /**
+ * @brief Hard room bound of the cargo landing at the start of the stage
+ *
+ * ``delivery_mode = "arrival"`` with ``room_bound`` (default on):
+ *
+ *   V_start + fcr·cargo + fcr·V^sp·n ≤ emax_b1                      [m³]
+ *
+ * ``V_start`` is the tank level when the stage starts (the `eini` /
+ * previous `efin` / SDDP `sini` column), ``emax_b1`` the first block's
+ * upper bound.  The ship can only berth with room for its whole cargo:
+ * the gas already in the tank must be burnt before (LNG is not vented).
+ * The row dual is the endogenous value of that forced use.
+ */
+void LngTerminalLP::add_room_row(const ScenarioLP& scenario,
+                                 const StageLP& stage,
+                                 LinearProblem& lp,
+                                 double cargo)
+{
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  const auto& ecols = energy_cols_at(scenario, stage);
+  const auto first = stage.blocks().front().uid();
+  const auto vstart = find_eini_col(scenario, stage);
+  if (!vstart || !ecols.contains(first)) {
+    return;
+  }
+  const double emax_b1 = lp.get_col_uppb(ecols.at(first));
+  const double rhs = emax_b1 - (flow_conversion_rate() * cargo);
+  if (const auto lo = lp.get_col_lowb(*vstart);
+      lo == lp.get_col_uppb(*vstart) && lo > rhs)
+  {
+    SPDLOG_WARN(
+        "LngTerminal '{}': stage {} starts at {} m3 with no room for its "
+        "{} m3 cargo (emax {} m3): the hard room bound is infeasible",
+        terminal().name,
+        stage.uid(),
+        lo,
+        cargo,
+        emax_b1);
+  }
+  auto row =
+      SparseRow {
+          // $/m³ stock value (prob · disc basis, no 1/duration).
+          .cost_scale_type = ConstraintScaleType::Energy,
+          .class_name = Element::class_name.full_name(),
+          .constraint_name = RoomName,
+          .variable_uid = uid(),
+          .context = make_stage_context(scenario.uid(), stage.uid()),
+      }
+          .less_equal(rhs);
+  row[*vstart] = 1.0;
+  m_room_rows_[st_key] = lp.add_row(std::move(row));
+}
+
+/**
+ * @brief Cargo release: divert or cancel (part of) the stage's delivery
+ *
+ * Under ``surplus_mode = "reroute"`` (or, mode unset, with
+ * `diversion_cost` / `diversion_value` set), with c = `diversion_cost`
+ * (default `LngTerminal::default_diversion_cost`), v = `diversion_value`
+ * and a delivery D > 0, one column per (scenario, stage); the other
+ * modes add none:
+ *
+ *   0 ≤ x ≤ diversion_max                 (binary when `diversion_integer`)
+ *   cost  π_s · δ_t · (c − v) · D · x      [$; per cargo, no duration]
+ *
+ * The released volume ``fcr·D·x`` leaves the tank: in arrival mode the
+ * first block's balance (``+fcr·D·x``, the cargo's own coefficient with
+ * the sign flipped) and the room row (``−fcr·D·x``); in uniform mode
+ * each block's balance pro rata ``Δ_b / T``.  c is the AVOIDABLE cost of
+ * not landing the cargo (reroute, cancellation fee, profit share): the
+ * purchase price (`delivery_cost`) stays a constant of the objective —
+ * paid whether the cargo lands or not (take-or-pay).  The forced-use
+ * value then floors at ``ϑ ≥ −(c − v)/ρ``.
+ */
+void LngTerminalLP::add_diversion(SystemContext& sc,
+                                  const ScenarioLP& scenario,
+                                  const StageLP& stage,
+                                  LinearProblem& lp,
+                                  double cargo,
+                                  bool arrival)
+{
+  // Only the reroute outlet has a release column.
+  if (cargo <= 0.0 || !m_reroute_) {
+    return;
+  }
+  const auto c = diversion_cost.at(stage.uid());
+  const auto v = diversion_value.at(stage.uid());
+  const bool binary = terminal().diversion_integer.value_or(false);
+  const double share_max =
+      std::clamp(terminal().diversion_max.value_or(1.0), 0.0, 1.0);
+  const double uppb = binary ? std::floor(share_max) : share_max;
+  if (uppb <= 0.0) {
+    return;
+  }
+  const auto cname = Element::class_name.full_name();
+  // Emissions objective: the rerouted gas leaves the system boundary
+  // (it is burnt, if at all, in another inventory), so the release costs
+  // no tCO2-eq here — the local-emissions convention (docs/elements/gas.md).
+  const auto net = reported_emission_cost(
+      sc.options(),
+      c.value_or(LngTerminal::default_diversion_cost) - v.value_or(0.0),
+      {});
+  SparseCol col {
+      .lowb = 0.0,
+      .uppb = uppb,
+      // $ per released share: (c − v) [$/m³] × D [m³] × prob × discount.
+      .cost = net * cargo
+          * CostHelper::cost_factor(scenario.probability_factor(),
+                                    stage.discount_factor()),
+      .cost_scale_type = ConstraintScaleType::Energy,
+      .class_name = cname,
+      .variable_name = DiversionName,
+      .variable_uid = uid(),
+      .context = make_stage_context(scenario.uid(), stage.uid()),
+  };
+  ColIndex xcol {};
+  if (binary) {
+    const auto is_integer = !sc.simulation().phase_is_continuous(stage);
+    xcol = sc.add_integer_col(
+        lp,
+        IntegerVariable::key(scenario,
+                             stage,
+                             Element::class_name,
+                             uid(),
+                             DiversionName,
+                             IntegerScope::Phase),
+        std::move(col),
+        is_integer ? IntegerDomain::Integer : IntegerDomain::Relaxed,
+        IntegerScope::Phase,
+        unknown_group,
+        std::span<const BlockUid> {});
+  } else {
+    xcol = lp.add_col(std::move(col));
+  }
+
+  const auto fcr = flow_conversion_rate();
+  const double ts = balance_time_scale_at(scenario, stage);
+  const auto& erows = energy_rows_at(scenario, stage);
+  const auto& blocks = stage.blocks();
+  if (arrival) {
+    lp.row_at(erows.at(blocks.front().uid()))[xcol] = fcr * cargo * ts;
+  } else {
+    const auto total = stage.duration();
+    for (const auto& block : blocks) {
+      lp.row_at(erows.at(block.uid()))[xcol] =
+          fcr * cargo * (block.duration() / total) * ts;
+    }
+  }
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  if (const auto it = m_room_rows_.find(st_key); it != m_room_rows_.end()) {
+    lp.row_at(it->second)[xcol] = -fcr * cargo;
+  }
+  m_diversion_cols_[st_key] = xcol;
+  sc.add_ampl_variable(Element::class_name.snake_case(),
+                       uid(),
+                       DiversionName,
+                       scenario,
+                       stage,
+                       xcol);
+}
+
+/**
  * @brief Optional spot cargoes
  *
  * One column per (scenario, stage):
@@ -224,7 +460,10 @@ void LngTerminalLP::add_spot_cargoes(SystemContext& sc,
 
   const auto cname = Element::class_name.full_name();
   const auto stg_ctx = make_stage_context(scenario.uid(), stage.uid());
-  const auto cost = spot_cost.at(stage.uid()).value_or(0.0);
+  // A fuel purchase: no tCO2-eq in the emissions objective (the gas
+  // emits where it is burnt), like a generator's fuel price.
+  const auto cost = reported_emission_cost(
+      sc.options(), spot_cost.at(stage.uid()).value_or(0.0), {});
 
   SparseCol col {
       .lowb = 0.0,
@@ -270,6 +509,15 @@ void LngTerminalLP::add_spot_cargoes(SystemContext& sc,
 
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
   m_spot_cols_[st_key] = spot_col;
+  // Arrival mode: the spot cargo needs room before berthing too.
+  if (room_bound()) {
+    if (!m_room_rows_.contains(st_key)) {
+      add_room_row(scenario, stage, lp, 0.0);
+    }
+    if (const auto it = m_room_rows_.find(st_key); it != m_room_rows_.end()) {
+      lp.row_at(it->second)[spot_col] = flow_conversion_rate() * volume;
+    }
+  }
   sc.add_ampl_variable(Element::class_name.snake_case(),
                        uid(),
                        SpotName,
@@ -350,15 +598,44 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
   const bool fold_delivery = sc.options().lp_reduction();
   BIndexHolder<double> del_fixed;
 
-  if (stage_delivery > 0.0 && stage_duration > 0.0) {
-    const auto delivery_rate = stage_delivery / stage_duration;
+  const auto mode = terminal().delivery_mode_enum();
+  if (!mode.has_value()) {
+    SPDLOG_CRITICAL(
+        "LngTerminal '{}': unknown delivery_mode '{}' (uniform | arrival)",
+        terminal().name,
+        terminal().delivery_mode.value_or(""));
+    return false;
+  }
+  const bool arrival = *mode == LngDeliveryMode::arrival;
+  if (!terminal().surplus_mode_valid()) {
+    SPDLOG_CRITICAL(
+        "LngTerminal '{}': unknown surplus_mode '{}' (hard | reroute | "
+        "flare)",
+        terminal().name,
+        terminal().surplus_mode.value_or(""));
+    return false;
+  }
+  // Arrival mode: the stage volume lands in the first block (rate =
+  // cargo / first-block duration, so rate × Δ_b1 = cargo).
+  const auto landing_hours =
+      arrival ? blocks.front().duration() : stage_duration;
+
+  if (stage_delivery > 0.0 && landing_hours > 0.0) {
+    const auto delivery_rate = stage_delivery / landing_hours;
     // Contract purchase price [$/m³] on the delivered volume rate × dt:
     // a constant of the objective for these fixed columns.
-    const auto stage_delivery_cost =
-        delivery_cost.at(stage.uid()).value_or(0.0);
+    // Emissions objective: a fuel purchase costs no tCO2-eq.
+    const auto stage_delivery_cost = reported_emission_cost(
+        sc.options(), delivery_cost.at(stage.uid()).value_or(0.0), {});
 
+    if (fold_delivery) {
+      map_reserve(del_fixed, blocks.size());
+    }
     for (auto&& block : blocks) {
       const auto buid = block.uid();
+      if (arrival && buid != blocks.front().uid()) {
+        continue;
+      }
       if (fold_delivery) {
         del_fixed[buid] = delivery_rate;
         lp.add_obj_constant(
@@ -382,23 +659,27 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
     }
   }
 
+  // ── Send-out into the attached gas network (`gas_node`) ──────────────
+  // Empty without a gas_node (the former LP).
+  auto regas_cols = add_regas_cols(sc, scenario, stage, lp);
+
   // ── Call StorageBase::add_to_lp ───────────────────────────────────────
   // - finp = delivery columns (inflow to tank)
-  // - fout = empty (generator consumption is injected directly into
-  //          energy_rows after this call, matching PLP's model where
-  //          the only physical outflow is generator fuel consumption)
-  // - drain = venting (with spillway_cost/capacity)
+  // - fout = the send-out into the gas network (`regas`, empty without a
+  //          `gas_node`); the linked generators' consumption is injected
+  //          directly into energy_rows after this call (PLP's model)
+  // - drain = flaring, only with the flare outlet (`surplus_mode =
+  //           "flare"`, or the former `spillway_*` data), at
+  //           `spillway_cost` (default `default_flare_cost`, O&M only).
+  //           Its CO₂ / CH₄ are only reported (add_to_output) in the cost
+  //           objective; the emissions objective counts their CO₂-eq
+  //           instead of the O&M (`reported_emission_cost`).
   // - annual_standing_loss = BOG
-  const BIndexHolder<ColIndex> empty_fout;
 
-  const auto mpf = terminal().mean_production_factor.value_or(
-      LngTerminal::default_mean_production_factor);
-  // `scost` is per-(stage, block) since PR-D; sample the first block
-  // for the stage-scoped StateVariable penalty (same convention as
-  // `ReservoirLP::add_to_lp`).
-  const auto& first_block = stage.blocks().front();
-  const auto stage_scost = sc.state_violation_cost(stage, first_block, scost);
-  const double lng_scost = stage_scost.value_or(1.0) * mpf;
+  // Energy-equivalent factor [MWh/m³], filled by validation (mean over
+  // the linked generators of 1 / heat_rate); 1 for an unvalidated
+  // Planning.
+  const double eef = terminal().energy_equivalent_factor.value_or(1.0);
 
   const StorageOptions opts {
       .use_state_variable = terminal().use_state_variable.value_or(
@@ -406,7 +687,7 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
       .class_name = Element::class_name.full_name(),
       .variable_uid = uid(),
       .energy_scale = energy_scale,
-      .scost = lng_scost,
+      .energy_equivalent_factor = eef,
       .fixed_finp = del_fixed.empty() ? nullptr : &del_fixed,
   };
 
@@ -420,11 +701,11 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
           fcr,
           del_cols,
           [](BlockUid) { return 1.0; },
-          empty_fout,
+          regas_cols,
           [](BlockUid) { return 1.0; },
           LinearProblem::DblMax,
           std::nullopt,
-          spillway_cost(),
+          flare_objective_cost(sc.options(), fcr),
           spillway_capacity(),
           opts))
   {
@@ -451,6 +732,12 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
   // `reserve_sustain_hours`; empty otherwise, so the LP is unchanged).
   BIndexHolder<std::vector<std::pair<ColIndex, double>>> reserve_terms;
   const bool reserve_coupling = terminal().reserve_sustain_hours.has_value();
+  if (!terminal().generators.empty()) {
+    map_reserve_all(blocks.size(), fuel_terms, draw_terms);
+    if (reserve_coupling) {
+      map_reserve(reserve_terms, blocks.size());
+    }
+  }
   const bool use_curve = terminal().use_generator_fuel_curve.value_or(false);
   const double gas_usage =
       reserve_coupling ? terminal().reserve_gas_usage.value_or(0.0) : 0.0;
@@ -552,6 +839,21 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
     }
   }
 
+  // The send-out into the gas network shares the regasification
+  // capacity with the linked generators' draw: one send-out row on the
+  // total (without generators the column bounds carry the limits).
+  if (!terminal().generators.empty()) {
+    for (const auto& [buid, col] : regas_cols) {
+      draw_terms[buid].emplace_back(col, 1.0);
+    }
+  }
+
+  if (room_bound() && stage_delivery > 0.0 && landing_hours > 0.0) {
+    add_room_row(scenario, stage, lp, stage_delivery);
+  }
+  if (landing_hours > 0.0) {
+    add_diversion(sc, scenario, stage, lp, stage_delivery, arrival);
+  }
   add_sendout_rows(scenario, stage, lp, draw_terms);
   if (reserve_coupling) {
     add_reserve_rows(scenario, stage, lp, draw_terms, reserve_terms);
@@ -589,6 +891,24 @@ bool LngTerminalLP::add_to_lp(SystemContext& sc,
                        stage,
                        energy_cols_at(scenario, stage));
   sc.add_ampl_variable(ampl_name, uid(), FuelName, scenario, stage, fuel_terms);
+  // Flare emissions are reported, never priced: keep the LNG volume of
+  // one unit of each flare column (``fcr · duration``) for the output.
+  if (const auto* fcols = find_drain_cols(scenario, stage); fcols != nullptr) {
+    BIndexHolder<double> vol;
+    map_reserve(vol, fcols->size());
+    for (const auto& block : blocks) {
+      if (fcols->contains(block.uid())) {
+        vol[block.uid()] = fcr * block.duration();
+      }
+    }
+    m_flare_volume_[st_key] = std::move(vol);
+    m_flare_cols_[st_key] = *fcols;
+  }
+  if (!regas_cols.empty()) {
+    m_regas_cols_[st_key] = std::move(regas_cols);
+    sc.add_ampl_variable(
+        ampl_name, uid(), RegasName, scenario, stage, m_regas_cols_.at(st_key));
+  }
 
   return true;
 }
@@ -610,9 +930,56 @@ bool LngTerminalLP::add_to_output(OutputContext& out) const
   out.add_col_sol(cname, SpotName, id(), m_spot_cols_);
   out.add_col_cost(cname, SpotName, id(), m_spot_cols_);
   out.add_row_dual(cname, SpotAnnualName, id(), m_spot_annual_rows_);
+  out.add_row_dual(cname, RoomName, id(), m_room_rows_);
+  out.add_col_sol(cname, DiversionName, id(), m_diversion_cols_);
+  out.add_col_cost(cname, DiversionName, id(), m_diversion_cols_);
   out.add_row_dual(cname, SendoutName, id(), m_sendout_rows_);
   out.add_row_dual(cname, ReserveUpEnergyName, id(), m_reserve_energy_rows_);
   out.add_row_dual(cname, ReserveUpSendoutName, id(), m_reserve_sendout_rows_);
+  out.add_col_sol(cname, RegasName, id(), m_regas_cols_);
+  out.add_col_cost(cname, RegasName, id(), m_regas_cols_);
+  if (!m_regas_cols_.empty() && out.emit_solution(cname.full_name())) {
+    // Gas injected into the attached node [km³/h] = regas_factor · regas.
+    const double rf = regas_factor();
+    STBIndexHolder<double> injection;
+    map_reserve(injection, m_regas_cols_.size());
+    for (const auto& [st_key, cols] : m_regas_cols_) {
+      BIndexHolder<double> vals;
+      map_reserve(vals, cols.size());
+      for (const auto& [buid, col] : cols) {
+        vals[buid] = rf * out.primal(col);
+      }
+      injection[st_key] = std::move(vals);
+    }
+    out.add_col_sol_values(cname, GasInjectionName, id(), injection);
+  }
+  if (!m_flare_volume_.empty() && out.emit_solution(cname.full_name())) {
+    // Flare emissions [t per block], REPORTED, NOT PRICED: the flared LNG
+    // (``fcr · duration · flare``) times the terminal's factors; CO₂-eq
+    // with ``LngTerminal::flare_ch4_gwp`` (GWP100, AR6 fossil).
+    const double f_co2 = flare_co2_factor();
+    const double f_ch4 = flare_ch4_factor();
+    STBIndexHolder<double> co2;
+    STBIndexHolder<double> ch4;
+    STBIndexHolder<double> co2e;
+    map_reserve_all(m_flare_volume_.size(), co2, ch4, co2e);
+    for (const auto& [st_key, vols] : m_flare_volume_) {
+      const auto& cols = m_flare_cols_.at(st_key);
+      auto& co2_st = co2[st_key];
+      auto& ch4_st = ch4[st_key];
+      auto& co2e_st = co2e[st_key];
+      map_reserve_all(vols.size(), co2_st, ch4_st, co2e_st);
+      for (const auto& [buid, vol] : vols) {
+        const double flared = vol * out.primal(cols.at(buid));  // m³ LNG
+        co2_st[buid] = f_co2 * flared;
+        ch4_st[buid] = f_ch4 * flared;
+        co2e_st[buid] = flare_emission().co2e() * flared;
+      }
+    }
+    out.add_col_sol_values(cname, FlareCo2Name, id(), co2);
+    out.add_col_sol_values(cname, FlareCh4Name, id(), ch4);
+    out.add_col_sol_values(cname, FlareCo2eName, id(), co2e);
+  }
 
   return StorageBase::add_to_output(out, Element::class_name.full_name());
 }

@@ -13,8 +13,10 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include <gtopt/platform/file_ops.hpp>
 #include <gtopt/platform/posix_io.hpp>
@@ -60,6 +62,25 @@ io_ssize_t write_fd(int fd, const void* buf, std::size_t n) noexcept
 int close_fd(int fd) noexcept
 {
   return ::close(fd);
+}
+
+void keep_fd_open(int fd) noexcept
+{
+  if (fd < 0) {
+    return;
+  }
+  try {
+    // Deliberately leaked (like plugin handles): the OS reclaims the
+    // descriptor at process exit, and the /proc/self/fd/<n> link-map
+    // name of the race-free dlopen must stay resolvable for the process
+    // lifetime.
+    static auto* kept = new std::vector<int>();
+    static std::mutex kept_mutex;
+    const std::scoped_lock lock(kept_mutex);
+    kept->push_back(fd);
+  } catch (...) {  // NOLINT(bugprone-empty-catch): best effort
+    std::ignore = close_fd(fd);
+  }
 }
 
 int fsync_fd(int fd) noexcept
@@ -166,6 +187,13 @@ io_ssize_t write_fd(int fd, const void* buf, std::size_t n) noexcept
 int close_fd(int fd) noexcept
 {
   return ::_close(fd);
+}
+
+void keep_fd_open(int fd) noexcept
+{
+  // Windows has no /proc/self/fd link-map path to keep resolvable: the
+  // descriptor is simply closed.
+  std::ignore = ::_close(fd);
 }
 
 int fsync_fd(int fd) noexcept

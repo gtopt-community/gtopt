@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gtopt_monitor.gtopt_monitor import (
+    final_status_text,
     find_planning_json,
     get_option,
     load_status,
@@ -163,6 +164,13 @@ class TestPrintStatus:
         assert "[converged]" in captured
         assert "iter=  20" in captured
 
+    def test_print_lower_bound_raw(self, capsys: pytest.CaptureFixture) -> None:
+        """The raw master value shows when it differs from the reported LB."""
+        print_status({"lower_bound": 42.0, "lower_bound_raw": -2.87e9})
+        assert "LB_raw=" in capsys.readouterr().out
+        print_status({"lower_bound": 42.0, "lower_bound_raw": 42.0})
+        assert "LB_raw=" not in capsys.readouterr().out
+
     def test_print_missing_fields(self, capsys: pytest.CaptureFixture) -> None:
         """print_status handles missing keys gracefully using defaults."""
         print_status({})
@@ -255,6 +263,18 @@ class TestRunText:
             run_text(fpath, poll_interval=0.1)
         assert sleep.call_count == 0
         assert f"Solver finished ({status})" in capsys.readouterr().out
+
+    def test_stopped_status_explains_the_stop(
+        self, capsys: pytest.CaptureFixture, tmp_path: Path
+    ) -> None:
+        """A run stopped by a signal is a final status with a hint."""
+        fpath = tmp_path / "solver_status.json"
+        fpath.write_text(json.dumps({"status": "stopped"}), encoding="utf-8")
+        with patch("gtopt_monitor.gtopt_monitor.time.sleep"):
+            run_text(fpath, poll_interval=0.1)
+        out = capsys.readouterr().out
+        assert "Stopped on request: cuts and status were saved" in out
+        assert "exit 4 = outputs complete, 5 = incomplete" in out
 
     def test_keyboard_interrupt_stops(
         self, capsys: pytest.CaptureFixture, status_file: Path
@@ -513,6 +533,53 @@ class TestRunGui:
         mock_plt.ion.assert_called_once()
         mock_plt.ioff.assert_called_once()
 
+    @pytest.mark.parametrize(
+        ("status", "title", "color"),
+        [
+            ("converged", "Converged at iteration 3", "green"),
+            ("stopped", "Stopped on request at iteration 3", "darkorange"),
+        ],
+    )
+    def test_gui_marks_final_status(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture,
+        status: str,
+        title: str,
+        color: str,
+    ) -> None:
+        """A stopped run is marked like a converged one, not left "live"."""
+        fpath = tmp_path / "solver_status.json"
+        fpath.write_text(
+            json.dumps(
+                {
+                    "status": status,
+                    "iteration": 3,
+                    "history": [
+                        {
+                            "iteration": 3,
+                            "gap": 0.1,
+                            "scene_upper_bounds": [2.0],
+                            "scene_lower_bounds": [1.0],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        mock_plt, mock_ticker, mock_fig1, mock_fig2 = _make_mock_plt()
+        mock_plt.fignum_exists.side_effect = [True, True, False]
+        axes = MagicMock()
+        axes.plot.return_value = (MagicMock(),)
+        mock_plt.subplots.side_effect = [
+            (mock_fig1, (axes, axes, axes, axes)),
+            (mock_fig2, (axes, axes, axes)),
+        ]
+        with _patch_matplotlib(mock_plt, mock_ticker):
+            run_gui(fpath, poll_interval=0.01)
+        axes.set_title.assert_any_call(title, color=color)
+        assert f"{title}.  Press Ctrl-C to exit." in capsys.readouterr().out
+
     def test_gui_window_close_exits(self, tmp_path: Path) -> None:
         """run_gui exits when a figure window is closed."""
         fpath = tmp_path / "solver_status.json"
@@ -766,3 +833,20 @@ class TestFindPlanningJson:
         case_dir = tmp_path / "empty"
         case_dir.mkdir()
         assert find_planning_json(case_dir) is None
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("stopped", ("Stopped on request", "darkorange")),
+        ("converged", ("Converged", "green")),
+        ("done", ("Finished", "green")),
+        ("max_iterations", ("Iteration limit reached", "darkorange")),
+        ("error", ("Error", "red")),
+        ("running", None),
+        (None, None),
+        (7, None),
+    ],
+)
+def test_final_status_text(status: object, expected: object) -> None:
+    assert final_status_text(status) == expected

@@ -57,6 +57,7 @@ Only `certify --validate` runs the compiled `gtopt` binary.
 | `--state-map M` | Renames `src:tgt,...`; `src:-` drops a state |
 | `--source-discount-rate R` | Source annual discount rate |
 | `--target-discount-rate R` | Target annual discount rate |
+| `--target-discount {stage,annual}` | Target PV factor: the annual factor times the stage `discount_factor` override (`stage`, default) or the annual factor only (`annual`) |
 | `--pv-offset-hours H` | Hours from the source start to the target start |
 | `--target-currency C` | Target currency |
 | `--missing-state {drop,fail}` | Unmatched source states: drop with a warning, or fail |

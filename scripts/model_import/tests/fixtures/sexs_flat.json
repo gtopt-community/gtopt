@@ -1,0 +1,57 @@
+{
+  "format": "gtopt-stab-flat/1",
+  "class_name": "ExampleModels.SimpleSEXS",
+  "parameters": {
+    "te": 0.01,
+    "k": 200.0,
+    "emin": -5.0,
+    "emax": 5.0
+  },
+  "components": [
+    {
+      "name": "vref",
+      "class_name": "Modelica.Blocks.Interfaces.RealInput",
+      "parameters": {}
+    },
+    {
+      "name": "vt",
+      "class_name": "Modelica.Blocks.Interfaces.RealInput",
+      "parameters": {}
+    },
+    {
+      "name": "efd",
+      "class_name": "Modelica.Blocks.Interfaces.RealOutput",
+      "parameters": {}
+    },
+    {
+      "name": "sum1",
+      "class_name": "Modelica.Blocks.Math.Sum",
+      "parameters": {"nin": 2, "k": [1, -1]}
+    },
+    {
+      "name": "lag1",
+      "class_name": "Modelica.Blocks.Continuous.FirstOrder",
+      "parameters": {"T": "te", "k": "k"}
+    },
+    {
+      "name": "slew",
+      "class_name": "Modelica.Blocks.Nonlinear.SlewRateLimiter",
+      "parameters": {"Rising": 10.0}
+    },
+    {
+      "name": "lim",
+      "class_name": "Modelica.Blocks.Nonlinear.Limiter",
+      "parameters": {"uMax": "emax", "uMin": "emin", "limitsAtInit": false}
+    }
+  ],
+  "connections": [
+    {"from_port": "vref", "to_port": "sum1.u[1]"},
+    {"from_port": "vt", "to_port": "sum1.u[2]"},
+    {"from_port": "sum1.y", "to_port": "lag1.u"},
+    {"from_port": "lag1.y", "to_port": "slew.u"},
+    {"from_port": "lag1.y", "to_port": "lim.u"},
+    {"from_port": "lim.y", "to_port": "efd"}
+  ],
+  "when_clauses": [],
+  "equations": []
+}

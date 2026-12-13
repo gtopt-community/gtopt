@@ -30,6 +30,7 @@
 #include <gtopt/error.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/reserve_market_lp.hpp>
@@ -40,7 +41,6 @@
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -207,7 +207,7 @@ void ReserveMarketLP::ensure_cleared(const SystemContext& sc)
       if (removed + discarded == 0) {
         continue;
       }
-      spdlog::warn(
+      SPDLOG_WARN(
           "ReserveMarket '{}' day {}: {} of {} offers removed above their "
           "cap, {} discarded (see ReserveMarket/{}_offer_audit.csv)",
           reserve_market().name,
@@ -218,7 +218,7 @@ void ReserveMarketLP::ensure_cleared(const SystemContext& sc)
           reserve_market().name);
       for (const auto& c : clearing.caps) {
         if (c.removed > 0) {
-          spdlog::warn(
+          SPDLOG_WARN(
               "  service {} block {}: {} removed (RSI3 {}, pivotal "
               "groups {})",
               book_.services[c.service].name,
@@ -342,7 +342,7 @@ bool ReserveMarketLP::add_to_lp(const SystemContext& sc,
             if (first_time(std::format(
                     "nocol:{}:{}:{}", uid(), book_.configs[i].name, svc.name)))
             {
-              spdlog::warn(
+              SPDLOG_WARN(
                   "ReserveMarket '{}': configuration '{}' bids in service "
                   "'{}' but has no provision column in zone requirement "
                   "row; offer ignored",
@@ -465,7 +465,7 @@ bool ReserveMarketLP::add_to_lp(const SystemContext& sc,
               const auto puid = lp.col_at(col).variable_uid;
               const auto pit = std::ranges::find_if(
                   provs, [&](const auto& p) { return p.uid() == puid; });
-              spdlog::warn(
+              SPDLOG_WARN(
                   "ReserveMarket '{}': cap_penalty: unit '{}' (technology "
                   "'{}') has no cap θ for service '{}'; imputing the "
                   "service's largest θ = {}",
@@ -658,7 +658,7 @@ void write_market_csv(const std::filesystem::path& dir,
 {
   const auto path = dir / std::format("{}_{}.csv", stem, suffix);
   if (auto written = table.write(path, confidential); !written) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "ReserveMarket: cannot write '{}': {}", path.string(), written.error());
   }
 }
@@ -672,7 +672,7 @@ void write_audit_files(const ReserveMarketLP& market,
   // it first): only the error code tells a failure.
   (void)sandbox_create_directories(dir, ec);
   if (ec) {
-    spdlog::warn("ReserveMarket: cannot create '{}'", dir.string());
+    SPDLOG_WARN("ReserveMarket: cannot create '{}'", dir.string());
     return;
   }
   const auto stem = market.reserve_market().name;
@@ -1105,8 +1105,8 @@ std::expected<void, Error> reserve_market_settle(
     }
     m.set_settlement(std::move(st));
   }
-  spdlog::info("Reserve market settlement: {} market(s) settled pay-as-bid",
-               markets.size());
+  SPDLOG_INFO("Reserve market settlement: {} market(s) settled pay-as-bid",
+              markets.size());
   return {};
 }
 

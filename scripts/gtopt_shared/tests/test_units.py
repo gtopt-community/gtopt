@@ -155,6 +155,18 @@ def test_ambiguous_units_rejected_in_both_modes() -> None:
         U.parse_unit("KWh")
 
 
+def test_case_typo_hint_of_non_ascii_symbol() -> None:
+    """Mirror of the C++ locale test: only A-Z are folded, so the UTF-8
+    bytes of a symbol such as degree sign + "c" stay intact in the hint."""
+    assert _code("\u00b0c") is UnitErrorCode.CASE_MISMATCH
+    with pytest.raises(UnitError, match="did you mean 'degC'") as exc:
+        U.parse_unit("\u00b0c")
+    assert "'\u00b0c'" in str(exc.value)
+    with pytest.raises(UnitError, match="did you mean 'ohm'"):
+        U.parse_unit("OHM")
+    assert U.parse_unit("\u03a9").canonical == U.parse_unit("ohm").canonical
+
+
 @pytest.mark.parametrize(
     "bad",
     ["USD/(m3/s", "USD/", "MW^", "MW^100", "a b", "MW..s", "()", "*MW", "MW)"],

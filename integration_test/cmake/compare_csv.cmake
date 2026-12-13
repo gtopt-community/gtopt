@@ -24,6 +24,28 @@ cmake_minimum_required(VERSION 3.14)
 # when that cannot be read the generic output/<csv> is used (non-strict).
 # Non-strict mode tolerates degenerate LP primal differences.  The chosen
 # golden and mode are always printed.
+#
+# Compressed goldens: a committed CSV >= 4 KiB is stored as <csv>.zst
+# (docs/input-data.md, "Compressed CSV files").  Every golden path above
+# (output_<solver>/<csv>, output/<csv>, EXPECTED_FILE) resolves to
+# <path>.gz / <path>.zst when only that variant exists; CSV_REL_PATH and
+# golden_fallback.txt / golden_ties.txt keep naming the logical <csv>.
+# tools/gtopt_compare_csv.py decompresses it.
+
+# _gtopt_golden_variant(<path> <out_var>): <path>, or its compressed
+# variant when only that one exists (plain wins, like gtopt's readers).
+function(_gtopt_golden_variant path out_var)
+  set(_resolved "${path}")
+  if(NOT EXISTS "${path}")
+    foreach(_ext .gz .zst)
+      if(EXISTS "${path}${_ext}")
+        set(_resolved "${path}${_ext}")
+        break()
+      endif()
+    endforeach()
+  endif()
+  set(${out_var} "${_resolved}" PARENT_SCOPE)
+endfunction()
 
 if(NOT DEFINED TOLERANCE)
   set(TOLERANCE "1e-6")
@@ -45,6 +67,21 @@ if(NOT EXISTS "${ACTUAL_FILE}" AND DEFINED CSV_REL_PATH)
   endif()
 endif()
 
+if(NOT EXISTS "${ACTUAL_FILE}"
+   AND ACTUAL_FILE MATCHES "^(.*_s[0-9]+)_p[0-9]+\\.csv$")
+  # A golden named per (scene, phase) (`<field>_s<S>_p<P>.csv`, written
+  # under `output_partition = per_phase`) against a run that wrote the
+  # per_scene shard `<field>_s<S>.csv` (the default): compare with that
+  # shard.  gtopt_compare_csv keys rows by (scenario, stage, block, uid)
+  # and ignores its extra `phase` column; every such golden in the tree
+  # is a single-phase (`_p0`) monolithic cell, so the shard holds the
+  # same rows.
+  set(_scene_shard "${CMAKE_MATCH_1}.csv")
+  if(EXISTS "${_scene_shard}")
+    message(STATUS "per_scene output: comparing ${_scene_shard}")
+    set(ACTUAL_FILE "${_scene_shard}")
+  endif()
+endif()
 if(NOT EXISTS "${ACTUAL_FILE}")
   message(FATAL_ERROR "Actual file does not exist: ${ACTUAL_FILE}")
 endif()
@@ -78,7 +115,7 @@ endif()
 if(_solver AND DEFINED CASE_DIR AND DEFINED CSV_REL_PATH)
   get_filename_component(_case "${CASE_DIR}" NAME)
   set(_solver_dir "${CASE_DIR}/output_${_solver}")
-  set(_solver_expected "${_solver_dir}/${CSV_REL_PATH}")
+  _gtopt_golden_variant("${_solver_dir}/${CSV_REL_PATH}" _solver_expected)
   if(EXISTS "${_solver_expected}")
     set(_expected "${_solver_expected}")
     set(_strict "--strict")
@@ -127,6 +164,7 @@ if(_solver AND DEFINED CASE_DIR AND DEFINED CSV_REL_PATH)
   endif()
 endif()
 
+_gtopt_golden_variant("${_expected}" _expected)
 if(NOT EXISTS "${_expected}")
   message(FATAL_ERROR "Expected file does not exist: ${_expected}")
 endif()

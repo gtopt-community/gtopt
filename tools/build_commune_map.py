@@ -36,6 +36,14 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+# The JSON input readers of the scripts packages of this checkout (a case
+# may be stored as <name>.json.gz / <name>.json.zst).
+_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+# pylint: disable-next=wrong-import-position
+from gtopt_shared.json_input import load_json
+
 logger = logging.getLogger("build_commune_map")
 
 INFOTECNICA_URL = "https://api-infotecnica.coordinador.cl/v1/centrales/"
@@ -159,7 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    planning = json.loads(args.planning.read_text(encoding="utf-8"))
+    planning = load_json(args.planning)
     gens = planning.get("system", {}).get("generator_array", []) or []
     rows = match_units(
         gens,

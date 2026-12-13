@@ -96,6 +96,16 @@ using io_ssize_t = std::int64_t;
 /// close(2): 0, or -1 with errno set.
 int close_fd(int fd) noexcept;
 
+/// Keep @p fd open for the process lifetime: the descriptor is moved into
+/// a deliberately-leaked set, like every plugin handle (handles are never
+/// dlclose()d — solver_registry.cpp).  This exists for the race-free
+/// plugin load: `dlopen("/proc/self/fd/<n>")` records that string as the
+/// object's link-map name, and the identity checks resolve it through the
+/// descriptor's /proc symlink — which dangles the moment the descriptor
+/// is closed.  Best effort: on allocation failure the descriptor is
+/// closed instead (the load then misidentifies, never crashes).
+void keep_fd_open(int fd) noexcept;
+
 /// fsync(2) (`_commit` on Windows): 0, or -1 with errno set.
 [[nodiscard]] int fsync_fd(int fd) noexcept;
 

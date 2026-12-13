@@ -16,9 +16,9 @@
 #include <system_error>
 
 #include <gtopt/defaults_file_hash.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/security_checks.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -119,10 +119,10 @@ std::string SecurityChecksResolution::describe() const
 
 void log_security_checks_marker(const SecurityChecksResolution& resolution)
 {
-  spdlog::debug("security checks: install marker {} ({})",
-                resolution.marker.empty() ? std::string {"<unknown>"}
-                                          : resolution.marker.string(),
-                resolution.installed ? "present" : "absent");
+  SPDLOG_DEBUG("security checks: install marker {} ({})",
+               resolution.marker.empty() ? std::string {"<unknown>"}
+                                         : resolution.marker.string(),
+               resolution.installed ? "present" : "absent");
 }
 
 SecurityChecksResolution resolve_security_checks(

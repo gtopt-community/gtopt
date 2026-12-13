@@ -212,7 +212,7 @@ them with `--set` (e.g. `--set solver_options.mip_gap=0.001`).
 | `Bus/balance_dual` | nodal price (LMP), \$/MWh |
 | `ReserveZone/urequirement_dual`, `ReserveProvision/uprovision_sol` | reserve requirement prices and who provides reserve |
 | `Line/flow_sol`, `Line/flow_cost` | flows and the congestion price of binding lines |
-| `Reservoir/volume_sol`, `Reservoir/water_value_dual` | hydro storage and its value over the week |
+| `Reservoir/energy_sol`, `Reservoir/water_value_dual` | hydro storage and its value over the week |
 | `pricing.csv` | which pricing LP produced the prices |
 
 **Pitfalls.**
@@ -297,7 +297,7 @@ stages.
 | Output | Read it as |
 |---|---|
 | SDDP log, `solution.csv` | lower and upper bound per iteration; the gap |
-| `Reservoir/volume_sol` | storage trajectories per hydrology |
+| `Reservoir/energy_sol` | storage trajectories per hydrology |
 | `Reservoir/water_value_dual` | water value per reservoir and block |
 | `FlowRight/*`, `VolumeRight/*` | delivered irrigation rights and their shadow prices |
 | `Demand/fail_sol` | shortage per hydrology |
@@ -902,7 +902,7 @@ print(by_hydrology.describe())
 | Output | Read it as |
 |---|---|
 | `Demand/fail_sol` | shortage per hydrology, stage and block: EENS, loss-of-load hours |
-| `Reservoir/volume_sol` | storage at the end of the dry season per hydrology |
+| `Reservoir/energy_sol` | storage at the end of the dry season per hydrology |
 | SDDP bounds | the expected cost the adequacy metrics come with |
 | `Bus/balance_dual` | prices at the shortage cost in the deficit blocks |
 

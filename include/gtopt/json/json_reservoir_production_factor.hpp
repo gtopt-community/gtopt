@@ -33,7 +33,7 @@ struct json_data_contract<ReservoirProductionFactor>
                        json_variant_null<"active", OptActive, jvtl_Active>,
                        json_variant<"turbine", SingleId>,
                        json_variant<"reservoir", SingleId>,
-                       json_number_null<"mean_production_factor", Real>,
+                       json_number_null<"mean_production_factor", OptReal>,
                        json_array_null<"segments",
                                        std::vector<ProductionFactorSegment>,
                                        ProductionFactorSegment>>;

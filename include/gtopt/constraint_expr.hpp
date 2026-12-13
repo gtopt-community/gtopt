@@ -13,34 +13,12 @@
  *
  * ### Supported element types and attributes
  *
- * | Element type       | Attributes                                          |
- * |-------------------|-----------------------------------------------------|
- * | generator          | generation, capainst (alias: capacity)              |
- * | demand             | load, fail, capainst (alias: capacity)              |
- * | line               | flow, flowp, flown, lossp, lossn,                   |
- * |                    | capainst (alias: capacity)                          |
- * | battery            | energy, charge, discharge, spill (alias: drain),    |
- * |                    | eini, efin, soft_emin,                              |
- * |                    | capainst (alias: capacity)                          |
- * | converter          | flow (= +discharge − charge), charge, discharge     |
- * | reservoir          | volume (alias: energy), extraction,                  |
- * |                    | spill (alias: drain),                               |
- * |                    | eini, efin, soft_emin                               |
- * | bus                | theta (alias: angle)                                |
- * | waterway           | flow                                                |
- * | turbine            | generation                                          |
- * | junction           | drain                                               |
- * | flow               | flow (alias: discharge)                             |
- * | flow_right         | flow, fail                                          |
- * | volume_right       | extraction (aliases: flow, fout), saving             |
- * | seepage            | flow (alias: seepage)                               |
- * | reserve_provision  | up (aliases: uprovision, up_provision),             |
- * |                    | dn (aliases: dprovision, dn_provision, down)        |
- * | reserve_zone       | up (aliases: urequirement, up_requirement),         |
- * |                    | dn (aliases: drequirement, dn_requirement,          |
- * |                    |     down)                                           |
- * | lng_terminal       | energy (tank volume), delivery,                     |
- * |                    | spill (alias: drain), eini, efin, soft_emin         |
+ * The complete list — LP variables, accepted aliases, parameters — is
+ * docs/user-constraints.md §3.  In code: LP-variable attributes are
+ * catalogued per class by `register_ampl_variable_attributes`, parameters
+ * by `register_ampl_param_dispatchers` (ampl_dispatch_registry.cpp), and
+ * the accepted alias spellings live in ampl_attribute_aliases.hpp (folded
+ * by the parser, so the AST only carries canonical attributes).
  *
  * ### Variable scaling
  *
@@ -104,6 +82,15 @@
  *
  * coeff        := number
  *              |  coeff_profile          // F9 per-block coefficient
+ *              |  param_ref              // named user param (a coefficient)
+ *
+ * param_ref    := IDENT [ '[' 'month' ']' ]
+ *              // A param is a coefficient, never a decision variable, so
+ *              // products of params (`a * b`, `a * b * generator(...)`)
+ *              // stay linear; only variable × variable is rejected.  The
+ *              // value is resolved per stage at LP assembly (monthly and
+ *              // stage-indexed params included).  `p[month]` is a synonym
+ *              // of the bare `p` that also asserts `p` is monthly.
  *
  * coeff_profile := '[' number (',' number)* [','] ']'
  *              // A bracketed list of per-block coefficients standing in
@@ -150,13 +137,8 @@
  *
  * string_list  := string (',' string)*
  *
- * element_type := 'generator' | 'demand' | 'line' | 'battery'
- *              |  'converter' | 'reservoir' | 'bus'
- *              |  'waterway'  | 'turbine'
- *              |  'junction'  | 'flow' | 'seepage'
- *              |  'flow_right' | 'volume_right'
- *              |  'reserve_provision' | 'reserve_zone'
- *              |  'lng_terminal'
+ * element_type := any class of docs/user-constraints.md §3
+ *                 (`ConstraintParser::is_element_class`)
  *
  * attribute    := IDENT
  *
@@ -272,7 +254,7 @@ struct SumPredicate
     In,  ///< `in {...}`
   };
 
-  std::string attr {};  ///< metadata key, e.g. "type", "bus", "cap"
+  std::string attr {};  ///< metadata key, e.g. "type", "bus", "fuel"
   Op op {Op::Eq};
   /// For scalar comparisons either `string` or `number` is set; for
   /// `In` the `set` holds the allowed string literals.
@@ -299,9 +281,9 @@ struct SumPredicate
  *   - sum(generator(all).generation)
  *       → {element_type="generator", element_ids={},
  *          all_elements=true, attribute="generation"}
- *   - sum(generator(all: type="hydro" and cap>=50).generation)
+ *   - sum(generator(all: type="hydro" and bus>=50).generation)
  *       → {all_elements=true,
- *          filters=[{"type", Eq, "hydro"}, {"cap", Ge, 50}]}
+ *          filters=[{"type", Eq, "hydro"}, {"bus", Ge, 50}]}
  */
 struct SumElementRef
 {
@@ -556,6 +538,22 @@ struct ConstraintTerm
   /// may be set at once — `[k0,k1] * gen * block.duration` is supported: the
   /// profile picks the per-block coefficient and Δt then multiplies it.
   bool duration_weighted {false};
+
+  /// Extra named user parameters whose (per-stage) values multiply this
+  /// term's coefficient at row-assembly time.  Set by the parser when a
+  /// product has a variable-free parameter factor: `a * b` is a
+  /// `param_name = "a"` term with `param_factors = {"b"}`, and
+  /// `a * generator('G1').generation` is an element term with
+  /// `param_factors = {"a"}`.  Params are coefficients, not decision
+  /// variables, so such products stay linear; each factor is resolved
+  /// per stage (monthly / stage-indexed params included) exactly like a
+  /// bare `param_name` term.  Empty = no extra factor.
+  std::vector<std::string> param_factors {};
+
+  /// Names among this term's params (`param_name` / `param_factors`)
+  /// that the source wrote as `p[month]`.  The resolver checks that each
+  /// one is a monthly param; its value is the same as the bare name's.
+  std::vector<std::string> month_indexed_params {};
 
   /// Resolve the effective coefficient for the given 0-based block
   /// ordinal within the stage.  Returns the profile entry (clamped to

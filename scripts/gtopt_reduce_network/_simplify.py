@@ -68,6 +68,12 @@ def apply_loss_mode(
       arbitrage channel under negative prices.
     * ``off``    — set ``use_line_losses = false``; no loss variables /
       rows are emitted and each line keeps ONE signed flow variable.
+      The loss-formulation keys (``line_losses_mode`` / ``_pwl`` /
+      ``_tangent_points``) are removed (gtopt warns that they are
+      ignored), and so are per-line ``use_line_losses`` /
+      ``line_losses_mode`` / ``loss_segments``: an explicit per-line
+      ``use_line_losses = true`` would turn that line's losses back on.
+      ``uplift`` / ``gen-lossfactor`` do the same.
     * ``uplift`` — disable line losses and write a per-demand
       ``lossfactor = uplift_pct / 100`` so the bus-balance LP coefficient
       becomes ``-(1 + lossfactor)`` on every served load (see
@@ -107,6 +113,7 @@ def apply_loss_mode(
         return
     model["use_line_losses"] = False
     model["loss_segments"] = 0
+    _drop_loss_formulation(case, model, mode)
     if mode == "off":
         logger.info("loss-mode=off: set model use_line_losses=false, loss_segments=0")
         return
@@ -124,6 +131,44 @@ def apply_loss_mode(
         collision,
         n_skipped,
     )
+
+
+#: Model-level keys that only select or shape a loss formulation.  With
+#: ``use_line_losses = false`` gtopt ignores them and warns
+#: ("line_losses_mode '…' is ignored (no losses)"), so a lossless reduced
+#: case must not carry them.
+_LOSS_FORMULATION_KEYS = (
+    "line_losses_mode",
+    "line_losses_pwl",
+    "line_losses_tangent_points",
+)
+
+#: Per-line keys that turn losses back ON for that line: gtopt resolves an
+#: explicit per-line ``use_line_losses = true`` (or a per-line loss mode)
+#: over a model-level ``use_line_losses = false``
+#: (``line_losses::resolve_mode``), which would leave loss columns in the
+#: "lossless" reduced LP.
+_LINE_LOSS_KEYS = ("use_line_losses", "line_losses_mode", "loss_segments")
+
+
+def _drop_loss_formulation(case: Case, model: dict, mode: str) -> None:
+    """Remove every loss setting a lossless reduced case must not carry."""
+    dropped = [k for k in _LOSS_FORMULATION_KEYS if model.pop(k, None) is not None]
+    n_lines = 0
+    for line in case.array("line_array"):
+        hit = False
+        for key in _LINE_LOSS_KEYS:
+            if key in line:
+                del line[key]
+                hit = True
+        n_lines += hit
+    if dropped or n_lines:
+        logger.info(
+            "loss-mode=%s: dropped model %s and per-line loss settings on %d line(s)",
+            mode,
+            ", ".join(dropped) or "-",
+            n_lines,
+        )
 
 
 def _write_lossfactor(

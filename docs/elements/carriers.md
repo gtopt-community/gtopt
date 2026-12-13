@@ -68,6 +68,23 @@ only) the offtakes:
 See also:
 [formulation, Node Balance](../formulation/mathematical-formulation.md#node-balance).
 
+**Output**
+
+Files under `<output_directory>/ThermalNode/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `balance_dual` | \$/MWh_th | Balance dual: the heat price per block | default |
+
+**PAMPL attributes**
+
+None: a carrier node has no LP variable or parameter.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_thermal_storage_lp.cpp`.
+
 ## Thermal storage (`thermal_storage_array`)
 
 A heat store (molten salt, sensible-heat tank) on a thermal node.  It
@@ -118,13 +135,14 @@ input reference: [input data §3.28](../input-data.md#328-multi-carrier-nodes-an
 | `soft_emin_cost` | number \| array \| filename | \$/MWh_th | — | Soft-emin penalty [\$/MWh_th] |
 | `capacity` | number \| array \| filename | MWh_th | — | Installed thermal capacity [MWh_th] |
 | `expcap` | number \| array \| filename | MWh_th | — | Capacity per expansion module [MWh_th] |
-| `expmod` | number \| array \| filename | — | — | Maximum number of expansion modules. |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count]. |
 | `capmax` | number \| array \| filename | MWh_th | — | Absolute maximum capacity [MWh_th] |
 | `annual_capcost` | number \| array \| filename | \$/MWh_th-year | — | Annualized investment cost [\$/MWh_th-year] |
 | `annual_derating` | number \| array \| filename | p.u./year | — | Annual capacity derating factor [p.u./year] |
 | `integer_expmod` | boolean (true/false) | — | — | Integer-constrain the expmod variable. |
 | `use_state_variable` | boolean (true/false) | — | — | SDDP state (1=yes, 0=no) |
 | `daily_cycle` | boolean (true/false) | — | 0 for CSP | PLP-style daily-cycle scaling (default 0 for CSP) |
+| `energy_equivalent_factor` | number | MWh per stored unit | — | Energy equivalent factor [MWh per stored unit]: prices the SDDP state slack and sets the carrier scale. Unset: the output efficiency (1 when none). |
 
 <!-- END generated-fields thermal_storage_array -->
 
@@ -155,6 +173,43 @@ See also:
 [formulation §5.18](../formulation/mathematical-formulation.md#518-energy-carriers-thermal-hydrogen-ammonia),
 [§5.7](../formulation/mathematical-formulation.md#57-battery--energy-storage-constraints),
 [storage and water values](../storage-and-water-values.md).
+
+**Output**
+
+Files under `<output_directory>/ThermalStorage/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `finp_sol` | MW_th | Charge flow from the node per block | default |
+| `fout_sol` | MW_th | Discharge flow to the node per block | default |
+| `energy_sol` | MWh_th | Level at the end of each block | default |
+| `energy_dual` | \$/MWh_th | Energy balance dual: value of stored heat | default |
+| `eini_sol`, `efin_sol` | MWh_th | Level at the start / end of the stage | default |
+| `sini_sol` | MWh_th | Initial level of a phase linked to the previous one (SDDP) | default |
+| `efin_dual` | \$/MWh_th | Dual of the `efin` target row | when `efin` is set |
+| `efin_slack_sol` | MWh_th | Shortfall below `efin` | when `efin_cost` is set |
+| `soft_emin_sol` / `soft_emin_dual` | MWh_th / \$/MWh_th | Shortfall below `soft_emin` and the dual of its row | when `soft_emin` is set |
+| `<name>_cost` of the columns above | \$/unit of the column | Reduced costs | reduced costs |
+| `capainst_sol` | MWh_th | Installed capacity per stage | expandable only |
+| `capacost_sol` | \$ | Annualised expansion cost of the stage | expandable only |
+| `expmod_sol` | count | Expansion modules built per stage | expandable only |
+| `capainst_dual`, `capacost_dual` | \$/MWh_th, \$/\$ | Duals of the capacity and cost recursion rows | expandable only |
+
+Expandable = `expcap` · `expmod` > 0 in some stage.  A carrier storage has
+no drain column, so `drain_sol` is never written.
+
+**PAMPL attributes**
+
+Variables `energy`, `eini`, `efin`, `soft_emin`, `charge`, `discharge`, `drain`
+(alias `spill`; always 0, no drain column), `capainst`, `capacost`, `expmod`;
+parameters `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `thermal_storage("tes1").energy`.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_thermal_storage_lp.cpp`.
 
 ## Hydrogen node (`hydrogen_node_array`)
 
@@ -196,6 +251,22 @@ carrier, with the hydrogen offtakes $`q_{h,s,t,b}`$ as withdrawals.
 
 See also:
 [formulation, Node Balance](../formulation/mathematical-formulation.md#node-balance).
+
+**Output**
+
+Files under `<output_directory>/HydrogenNode/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `balance_dual` | \$/MWh_LHV | Balance dual: the hydrogen price per block | default |
+
+**PAMPL attributes**
+
+None: a carrier node has no LP variable or parameter.
+
+**Cases**
+
+[`invest_multi_3b`](../../cases/invest_multi_3b/).
 
 ## Hydrogen storage (`hydrogen_storage_array`)
 
@@ -243,14 +314,15 @@ input reference: [input data §3.28](../input-data.md#328-multi-carrier-nodes-an
 | `soft_emin` | number \| array \| filename | MWh_LHV | — | Soft minimum SoC [MWh_LHV] |
 | `soft_emin_cost` | number \| array \| filename | \$/MWh_LHV | — | Soft-emin penalty [\$/MWh_LHV] |
 | `capacity` | number \| array \| filename | MWh_LHV | — | Installed storage size [MWh_LHV] |
-| `expcap` | number \| array \| filename | — | — | Capacity per expansion module. |
-| `expmod` | number \| array \| filename | — | — | Maximum number of expansion modules. |
-| `capmax` | number \| array \| filename | — | — | Absolute maximum capacity. |
-| `annual_capcost` | number \| array \| filename | — | — | Annualised investment cost |
-| `annual_derating` | number \| array \| filename | — | — | Annual derating factor. |
+| `expcap` | number \| array \| filename | MWh_LHV/module | — | Capacity per expansion module [MWh_LHV/module]. |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count]. |
+| `capmax` | number \| array \| filename | MWh_LHV | — | Absolute maximum capacity [MWh_LHV]. |
+| `annual_capcost` | number \| array \| filename | \$/MWh_LHV-year | — | Annualised investment cost [\$/MWh_LHV-year] |
+| `annual_derating` | number \| array \| filename | p.u./year | — | Annual derating factor [p.u./year]. |
 | `integer_expmod` | boolean (true/false) | — | — | Integer-constrain the expmod variable. |
 | `use_state_variable` | boolean (true/false) | — | — | SDDP state (1=yes, 0=no) |
 | `daily_cycle` | boolean (true/false) | — | — | PLP-style daily-cycle scaling |
+| `energy_equivalent_factor` | number | MWh per stored unit | — | Energy equivalent factor [MWh per stored unit]: prices the SDDP state slack and sets the carrier scale. Unset: the output efficiency (1 when none). |
 
 <!-- END generated-fields hydrogen_storage_array -->
 
@@ -262,6 +334,44 @@ hydrogen node.  Source: `source/carrier_storage_lp.cpp`.
 
 See also:
 [formulation §5.18](../formulation/mathematical-formulation.md#518-energy-carriers-thermal-hydrogen-ammonia).
+
+**Output**
+
+Files under `<output_directory>/HydrogenStorage/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `finp_sol` | MW_LHV | Charge flow from the node per block | default |
+| `fout_sol` | MW_LHV | Discharge flow to the node per block | default |
+| `energy_sol` | MWh_LHV | Level at the end of each block | default |
+| `energy_dual` | \$/MWh_LHV | Energy balance dual: value of stored hydrogen | default |
+| `eini_sol`, `efin_sol` | MWh_LHV | Level at the start / end of the stage | default |
+| `sini_sol` | MWh_LHV | Initial level of a phase linked to the previous one (SDDP) | default |
+| `efin_dual` | \$/MWh_LHV | Dual of the `efin` target row | when `efin` is set |
+| `efin_slack_sol` | MWh_LHV | Shortfall below `efin` | when `efin_cost` is set |
+| `soft_emin_sol` / `soft_emin_dual` | MWh_LHV / \$/MWh_LHV | Shortfall below `soft_emin` and the dual of its row | when `soft_emin` is set |
+| `<name>_cost` of the columns above | \$/unit of the column | Reduced costs | reduced costs |
+| `capainst_sol` | MWh_LHV | Installed capacity per stage | expandable only |
+| `capacost_sol` | \$ | Annualised expansion cost of the stage | expandable only |
+| `expmod_sol` | count | Expansion modules built per stage | expandable only |
+| `capainst_dual`, `capacost_dual` | \$/MWh_LHV, \$/\$ | Duals of the capacity and cost recursion rows | expandable only |
+
+Expandable = `expcap` · `expmod` > 0 in some stage.  A carrier storage has
+no drain column, so `drain_sol` is never written.
+
+**PAMPL attributes**
+
+Variables `energy`, `eini`, `efin`, `soft_emin`, `charge`, `discharge`, `drain`
+(alias `spill`; always 0, no drain column), `capainst`, `capacost`, `expmod`;
+parameters `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `hydrogen_storage("cavern").energy`.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_hydrogen_ammonia_lp.cpp` and
+`test/source/test_h2_nh3_chain_lp.cpp`.
 
 ## Hydrogen demand (`hydrogen_demand_array`)
 
@@ -326,6 +436,30 @@ $`\pi_s \delta_t \kappa_{h,t}`$):
 See also:
 [formulation, Hydrogen Offtake](../formulation/mathematical-formulation.md#hydrogen-offtake-hydrogendemand).
 
+**Output**
+
+Files under `<output_directory>/HydrogenDemand/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `load_sol` | MW_LHV | Offtake per block | default |
+| `load_cost` | \$/MWh_LHV | Reduced cost of the offtake | reduced costs |
+| `min_energy_dual` | \$/MWh_LHV | Dual of the stage minimum-energy row | when `min_energy` is set |
+| `max_energy_dual` | \$/MWh_LHV | Dual of the stage maximum-energy row | when `max_energy` is set |
+| `min_energy_slack_sol` | MWh_LHV | Shortfall below `min_energy` | when `min_energy_cost` is set |
+| `min_energy_slack_cost` | \$/MWh_LHV | Its reduced cost | reduced costs, with `min_energy_cost` |
+
+**PAMPL attributes**
+
+Variable `load`; parameters `lmin`, `lmax`, `min_energy`, `max_energy`,
+`min_energy_cost`, `price`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `hydrogen_demand("h2_offtake").load`.
+
+**Cases**
+
+[`invest_multi_3b`](../../cases/invest_multi_3b/).
+
 ## Ammonia node (`ammonia_node_array`)
 
 An ammonia balance node (a synthesis plant, an export terminal).  Same
@@ -365,6 +499,23 @@ carrier.
 
 See also:
 [formulation, Node Balance](../formulation/mathematical-formulation.md#node-balance).
+
+**Output**
+
+Files under `<output_directory>/AmmoniaNode/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `balance_dual` | \$/MWh_LHV | Balance dual: the ammonia price per block | default |
+
+**PAMPL attributes**
+
+None: a carrier node has no LP variable or parameter.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_h2_nh3_chain_lp.cpp`.
 
 ## Ammonia storage (`ammonia_storage_array`)
 
@@ -412,14 +563,15 @@ input reference: [input data §3.28](../input-data.md#328-multi-carrier-nodes-an
 | `soft_emin` | number \| array \| filename | MWh_LHV | — | Soft minimum SoC [MWh_LHV] |
 | `soft_emin_cost` | number \| array \| filename | \$/MWh_LHV | — | Soft-emin penalty [\$/MWh_LHV] |
 | `capacity` | number \| array \| filename | MWh_LHV | — | Installed storage size [MWh_LHV] |
-| `expcap` | number \| array \| filename | — | — | Capacity per expansion module. |
-| `expmod` | number \| array \| filename | — | — | Maximum number of expansion modules. |
-| `capmax` | number \| array \| filename | — | — | Absolute maximum capacity. |
+| `expcap` | number \| array \| filename | MWh_LHV/module | — | Capacity per expansion module [MWh_LHV/module]. |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count]. |
+| `capmax` | number \| array \| filename | MWh_LHV | — | Absolute maximum capacity [MWh_LHV]. |
 | `annual_capcost` | number \| array \| filename | \$/MWh_LHV-year | — | Annualised investment cost [\$/MWh_LHV-year] |
-| `annual_derating` | number \| array \| filename | — | — | Annual derating factor. |
+| `annual_derating` | number \| array \| filename | p.u./year | — | Annual derating factor [p.u./year]. |
 | `integer_expmod` | boolean (true/false) | — | — | Integer-constrain the expmod variable. |
 | `use_state_variable` | boolean (true/false) | — | — | SDDP state (1=yes, 0=no) |
 | `daily_cycle` | boolean (true/false) | — | — | PLP-style daily-cycle scaling |
+| `energy_equivalent_factor` | number | MWh per stored unit | — | Energy equivalent factor [MWh per stored unit]: prices the SDDP state slack and sets the carrier scale. Unset: the output efficiency (1 when none). |
 
 <!-- END generated-fields ammonia_storage_array -->
 
@@ -431,6 +583,44 @@ ammonia node.  Source: `source/carrier_storage_lp.cpp`.
 
 See also:
 [formulation §5.18](../formulation/mathematical-formulation.md#518-energy-carriers-thermal-hydrogen-ammonia).
+
+**Output**
+
+Files under `<output_directory>/AmmoniaStorage/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `finp_sol` | MW_LHV | Charge flow from the node per block | default |
+| `fout_sol` | MW_LHV | Discharge flow to the node per block | default |
+| `energy_sol` | MWh_LHV | Level at the end of each block | default |
+| `energy_dual` | \$/MWh_LHV | Energy balance dual: value of stored ammonia | default |
+| `eini_sol`, `efin_sol` | MWh_LHV | Level at the start / end of the stage | default |
+| `sini_sol` | MWh_LHV | Initial level of a phase linked to the previous one (SDDP) | default |
+| `efin_dual` | \$/MWh_LHV | Dual of the `efin` target row | when `efin` is set |
+| `efin_slack_sol` | MWh_LHV | Shortfall below `efin` | when `efin_cost` is set |
+| `soft_emin_sol` / `soft_emin_dual` | MWh_LHV / \$/MWh_LHV | Shortfall below `soft_emin` and the dual of its row | when `soft_emin` is set |
+| `<name>_cost` of the columns above | \$/unit of the column | Reduced costs | reduced costs |
+| `capainst_sol` | MWh_LHV | Installed capacity per stage | expandable only |
+| `capacost_sol` | \$ | Annualised expansion cost of the stage | expandable only |
+| `expmod_sol` | count | Expansion modules built per stage | expandable only |
+| `capainst_dual`, `capacost_dual` | \$/MWh_LHV, \$/\$ | Duals of the capacity and cost recursion rows | expandable only |
+
+Expandable = `expcap` · `expmod` > 0 in some stage.  A carrier storage has
+no drain column, so `drain_sol` is never written.
+
+**PAMPL attributes**
+
+Variables `energy`, `eini`, `efin`, `soft_emin`, `charge`, `discharge`, `drain`
+(alias `spill`; always 0, no drain column), `capainst`, `capacost`, `expmod`;
+parameters `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `ammonia_storage("nh3_tank").energy`.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_hydrogen_ammonia_lp.cpp` and
+`test/source/test_h2_nh3_chain_lp.cpp`.
 
 ## Carrier converter (`carrier_converter_array`)
 
@@ -473,14 +663,14 @@ input reference: [input data §3.28](../input-data.md#328-multi-carrier-nodes-an
 | `to_carrier` | string | — | required | Destination carrier (same values as from_carrier) |
 | `from_node` | integer or string (uid or name) | — | — | FK into the carrier-matching node array (Bus, ThermalNode, HydrogenNode, AmmoniaNode, or Junction) |
 | `to_node` | integer or string (uid or name) | — | — | FK into the destination-carrier node array |
-| `efficiency` | number \| array \| filename | p.u. | — | Conversion efficiency η (output per input). PEM ≈ 0.7; fuel cell ≈ 0.5; Haber-Bosch ≈ 0.7; CSP power block ≈ 0.4 |
+| `efficiency` | number \| array \| filename | p.u. | — | Conversion efficiency η (output per input). PEM ≈ 0.7; fuel cell ≈ 0.5; Haber-Bosch ≈ 0.7; CSP power block ≈ 0.4 [p.u.] |
 | `ocost` | number \| array \| filename | \$/unit | — | Operating cost per unit input [\$/unit] |
-| `capacity` | number \| array \| filename | — | — | Installed input capacity (per-block MW) |
-| `expcap` | number \| array \| filename | — | — | Capacity per expansion module |
-| `expmod` | number \| array \| filename | — | — | Maximum number of expansion modules |
-| `capmax` | number \| array \| filename | — | — | Absolute maximum capacity |
-| `annual_capcost` | number \| array \| filename | — | — | Annualised investment cost |
-| `annual_derating` | number \| array \| filename | — | — | Annual derating factor |
+| `capacity` | number \| array \| filename | MW | — | Installed input capacity (per-block MW) [MW] |
+| `expcap` | number \| array \| filename | MW/module | — | Capacity per expansion module [MW/module] |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count] |
+| `capmax` | number \| array \| filename | MW | — | Absolute maximum capacity [MW] |
+| `annual_capcost` | number \| array \| filename | \$/MW-year | — | Annualised investment cost [\$/MW-year] |
+| `annual_derating` | number \| array \| filename | p.u./year | — | Annual derating factor [p.u./year] |
 | `integer_expmod` | boolean (true/false) | — | — | Integer-constrain expmod (1=yes) |
 | `overnight_capcost` | number \| array \| filename | \$/MW | — | Overnight investment cost [\$/MW]; annuity = overnight x CRF(wacc, economic_life) when annual_capcost is unset |
 | `economic_life` | number \| array \| filename | years | — | Economic life for the annuity [years] |
@@ -507,3 +697,373 @@ x_{c,s,t,b} \le \bar{X}^{\text{inst}}_{c,t}
 See also:
 [formulation, Node Balance](../formulation/mathematical-formulation.md#node-balance),
 [§5.11](../formulation/mathematical-formulation.md#511-capacity-expansion-constraints).
+
+**Output**
+
+Files under `<output_directory>/CarrierConverter/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `input_sol` | MW | Input-carrier flow per block | default |
+| `input_cost` | \$/MWh | Reduced cost of the input | reduced costs |
+| `capacity_dual` | \$/MWh | Dual of the input ≤ installed capacity row | expandable only |
+| `capainst_sol` | MW | Installed capacity per stage | expandable only |
+| `capacost_sol` | \$ | Annualised expansion cost of the stage | expandable only |
+| `expmod_sol` | count | Expansion modules built per stage | expandable only |
+| `capainst_dual`, `capacost_dual` | \$/MW, \$/\$ | Duals of the capacity and cost recursion rows | expandable only |
+
+Expandable = `expcap` · `expmod` > 0 in some stage.
+
+**PAMPL attributes**
+
+Variables `input`, `capainst`, `capacost`, `expmod`; parameters `efficiency`,
+`ocost`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `carrier_converter("pem_100mw").input`.
+
+**Cases**
+
+[`invest_multi_3b`](../../cases/invest_multi_3b/).
+
+## Commodity node (`commodity_node_array`)
+
+The balance node of a generic commodity: a fuel (coal, diesel,
+uranium) or an energy service (residential heat, lighting, transport)
+that needs no physics of its own.  Like a bus, it has one balance row
+per block, and its dual is the marginal value of the commodity.  The
+OSeMOSYS fuels map to commodity nodes ([OSeMOSYS
+mapping](../design/osemosys-mapping.md)).
+
+**JSON example**
+
+```json
+{
+  "commodity_node_array": [
+    {"uid": 1, "name": "DSL", "type": "fuel"}
+  ]
+}
+```
+
+**Fields**
+
+<!-- BEGIN generated-fields commodity_node_array -->
+<!-- generated by python -m gtopt_shared.element_catalog --update -->
+
+Contract type `CommodityNode`;
+input reference: [input data §3.38](../input-data.md#338-commodities-and-carrier-processes-osemosys-style).
+
+| Field | Type | Units | Default | Meaning |
+|-------|------|-------|---------|---------|
+| `uid` | integer | — | required | Unique commodity-node identifier |
+| `name` | string | — | required | Commodity name (fuel or service) |
+| `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
+| `type` | string | — | — | Optional tag ("fuel", "service", "water"); metadata only |
+
+<!-- END generated-fields commodity_node_array -->
+
+**Formulation**
+
+```math
+\sum_{p} r^{out}_{p,n}\, a_{p} - \sum_{p} r^{in}_{p,n}\, a_{p} + q^{dis}_n - q^{chg}_n - \ell_n = 0
+```
+
+per block: process outputs minus inputs, storage discharge minus
+charge, minus the demand offtakes.
+
+**Output**
+
+Files under `<output_directory>/CommodityNode/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `balance_dual` | \$/unit | Balance dual: the commodity price per block | default |
+
+**PAMPL attributes**
+
+None: a carrier node has no LP variable or parameter.
+
+**Cases**
+
+[`osemosys_utopia`](../../cases/osemosys_utopia/).
+
+## Commodity storage (`commodity_storage_array`)
+
+A stock of a commodity (fuel tank, coal pile, a reservoir counted in
+energy).  Same semantics as the hydrogen storage: level balance per
+block, `emin` / `emax`, initial and terminal level, carried between
+stages and phases by default.
+
+**JSON example**
+
+```json
+{
+  "commodity_storage_array": [
+    {"uid": 1, "name": "DAM", "commodity_node": "DAM",
+     "emax": 8751240, "eini": 8751240}
+  ]
+}
+```
+
+**Fields**
+
+<!-- BEGIN generated-fields commodity_storage_array -->
+<!-- generated by python -m gtopt_shared.element_catalog --update -->
+
+Contract type `CommodityStorage`;
+input reference: [input data §3.38](../input-data.md#338-commodities-and-carrier-processes-osemosys-style).
+
+| Field | Type | Units | Default | Meaning |
+|-------|------|-------|---------|---------|
+| `uid` | integer | — | required | Unique commodity-storage identifier |
+| `name` | string | — | required | Commodity storage name |
+| `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
+| `type` | string | — | — | Optional tag ("tank", "reservoir", "stockpile") |
+| `commodity_node` | integer or string (uid or name) | — | — | FK into commodity_node_array |
+| `input_efficiency` | number \| array \| filename | p.u. | — | Charge efficiency [p.u.] |
+| `output_efficiency` | number \| array \| filename | p.u. | — | Discharge efficiency [p.u.] |
+| `annual_standing_loss` | number \| array \| filename | p.u./year | — | Self-discharge [p.u./year] |
+| `emin` | number \| array \| filename | energy | — | Minimum stored energy [energy] |
+| `emax` | number \| array \| filename | energy | — | Maximum stored energy [energy] |
+| `ecost` | number \| array \| filename | \$/energy | — | Holding cost [\$/energy] |
+| `eini` | number | energy | — | Initial stored energy [energy] |
+| `efin` | number | energy | — | Minimum terminal stored energy [energy] |
+| `efin_cost` | number | \$/energy | — | Soft-cap shortfall penalty [\$/energy] |
+| `soft_emin` | number \| array \| filename | energy | — | Soft minimum level [energy] |
+| `soft_emin_cost` | number \| array \| filename | \$/energy | — | Soft-emin penalty [\$/energy] |
+| `capacity` | number \| array \| filename | energy | — | Installed storage size [energy] |
+| `expcap` | number \| array \| filename | energy/module | — | Capacity per expansion module [energy/module]. |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count]. |
+| `capmax` | number \| array \| filename | energy | — | Absolute maximum capacity [energy]. |
+| `annual_capcost` | number \| array \| filename | \$/energy-year | — | Annualised investment cost [\$/energy-year] |
+| `annual_derating` | number \| array \| filename | p.u./year | — | Annual derating factor [p.u./year]. |
+| `integer_expmod` | boolean (true/false) | — | — | Integer-constrain the expmod variable. |
+| `use_state_variable` | boolean (true/false) | — | — | SDDP state (1=yes, 0=no) |
+| `daily_cycle` | boolean (true/false) | — | — | PLP-style daily-cycle scaling |
+| `energy_equivalent_factor` | number | MWh per stored unit | — | Energy equivalent factor [MWh per stored unit]: prices the SDDP state slack and sets the carrier scale. Unset: the output efficiency (1 when none). |
+
+<!-- END generated-fields commodity_storage_array -->
+
+**Formulation**
+
+As the [hydrogen storage](#hydrogen-storage-hydrogen_storage_array), on
+the commodity node's balance row.
+
+**Output**
+
+Files under `<output_directory>/CommodityStorage/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `finp_sol` | unit/h | Charge flow from the node per block | default |
+| `fout_sol` | unit/h | Discharge flow to the node per block | default |
+| `energy_sol` | unit | Level at the end of each block | default |
+| `energy_dual` | \$/unit | Energy balance dual: value of stored stock | default |
+| `eini_sol`, `efin_sol` | unit | Level at the start / end of the stage | default |
+| `sini_sol` | unit | Initial level of a phase linked to the previous one (SDDP) | default |
+| `efin_dual` | \$/unit | Dual of the `efin` target row | when `efin` is set |
+| `efin_slack_sol` | unit | Shortfall below `efin` | when `efin_cost` is set |
+| `soft_emin_sol` / `soft_emin_dual` | unit / \$/unit | Shortfall below `soft_emin` and the dual of its row | when `soft_emin` is set |
+| `<name>_cost` of the columns above | \$/unit of the column | Reduced costs | reduced costs |
+| `capainst_sol` | unit | Installed capacity per stage | expandable only |
+| `capacost_sol` | \$ | Annualised expansion cost of the stage | expandable only |
+| `expmod_sol` | count | Expansion modules built per stage | expandable only |
+| `capainst_dual`, `capacost_dual` | \$/unit, \$/\$ | Duals of the capacity and cost recursion rows | expandable only |
+
+Expandable = `expcap` · `expmod` > 0 in some stage.  A carrier storage has
+no drain column, so `drain_sol` is never written.
+
+**PAMPL attributes**
+
+Variables `energy`, `eini`, `efin`, `soft_emin`, `charge`, `discharge`, `drain`
+(alias `spill`; always 0, no drain column), `capainst`, `capacost`, `expmod`;
+parameters `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `commodity_storage("DAM").energy`.
+
+**Cases**
+
+[`osemosys_utopia`](../../cases/osemosys_utopia/).
+
+## Commodity demand (`commodity_demand_array`)
+
+A demand for a commodity: a fixed service demand per block
+(`lmin = lmax`), or an energy target per stage that the model may place
+in any block (`min_energy`, the OSeMOSYS `AccumulatedAnnualDemand`), or
+a price-responsive offtake (`price`).  Same fields and LP as the
+[hydrogen demand](#hydrogen-demand-hydrogen_demand_array).
+
+**JSON example**
+
+```json
+{
+  "commodity_demand_array": [
+    {"uid": 1, "name": "TX_annual", "commodity_node": "TX",
+     "min_energy": 45552}
+  ]
+}
+```
+
+**Fields**
+
+<!-- BEGIN generated-fields commodity_demand_array -->
+<!-- generated by python -m gtopt_shared.element_catalog --update -->
+
+Contract type `CommodityDemand`;
+input reference: [input data §3.38](../input-data.md#338-commodities-and-carrier-processes-osemosys-style).
+
+| Field | Type | Units | Default | Meaning |
+|-------|------|-------|---------|---------|
+| `uid` | integer | — | required | Unique commodity-demand identifier |
+| `name` | string | — | required | Commodity demand name |
+| `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
+| `type` | string | — | — | Optional tag ("service", "export") |
+| `commodity_node` | integer or string (uid or name) | — | — | FK into commodity_node_array |
+| `lmax` | number \| array \| filename | power | — | Maximum offtake rate [power] |
+| `lmin` | number \| array \| filename | power | — | Minimum offtake rate [power] |
+| `min_energy` | number \| array \| filename | energy | — | Minimum energy delivered per stage [energy] |
+| `max_energy` | number \| array \| filename | energy | — | Maximum energy delivered per stage [energy] |
+| `min_energy_cost` | number \| array \| filename | \$/energy | — | Shortfall penalty below min_energy [\$/energy]; unset = hard |
+| `price` | number \| array \| filename | \$/energy | — | Value of the offtake [\$/energy] |
+
+<!-- END generated-fields commodity_demand_array -->
+
+**Formulation**
+
+$`\ell_{b} \in [l^{min}_b, l^{max}_b]`$ on the node's balance;
+$`\sum_b \Delta_b \ell_b \ge E^{min}`$ per stage (soft with
+`min_energy_cost`); $`-\pi_s \delta_t \Delta_b\, p_b\, \ell_b`$ in the
+objective when `price` is set.
+
+**Output**
+
+Files under `<output_directory>/CommodityDemand/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `load_sol` | unit/h | Offtake per block | default |
+| `load_cost` | \$/unit | Reduced cost of the offtake | reduced costs |
+| `min_energy_dual` | \$/unit | Dual of the stage minimum-energy row | when `min_energy` is set |
+| `max_energy_dual` | \$/unit | Dual of the stage maximum-energy row | when `max_energy` is set |
+| `min_energy_slack_sol` | unit | Shortfall below `min_energy` | when `min_energy_cost` is set |
+| `min_energy_slack_cost` | \$/unit | Its reduced cost | reduced costs, with `min_energy_cost` |
+
+**PAMPL attributes**
+
+Variable `load`; parameters `lmin`, `lmax`, `min_energy`, `max_energy`,
+`min_energy_cost`, `price`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `commodity_demand("TX_annual").load`.
+
+**Cases**
+
+[`osemosys_utopia`](../../cases/osemosys_utopia/).
+
+## Carrier process (`carrier_process_array`)
+
+A technology with any number of inputs and outputs on any carrier, in
+fixed ratios per unit of activity: an import (no input), a refinery
+(one input, two outputs), a power plant (fuel in, electricity out), a
+demand technology (electricity in, heat service out).  Up to eight
+modes of operation share one capacity (a pumped-hydro plant that
+generates in mode 1 and pumps in mode 2).  The capacity follows the
+OSeMOSYS conventions: residual capacity per stage, expansion with an
+annuity, a fixed cost on the whole installed capacity, and retirement
+of each build after `lifetime` years.
+
+**JSON example**
+
+```json
+{
+  "carrier_process_array": [
+    {"uid": 14, "name": "SRE", "vcost": 0.00114,
+     "inputs": [{"node": "OIL", "ratio": 1}],
+     "outputs": [{"node": "DSL", "ratio": 0.7}, {"node": "GSL", "ratio": 0.3}],
+     "expcap": 1, "expmod": 10000, "capmin": 0.1,
+     "annual_capcost": 5.70, "lifetime": 50}
+  ]
+}
+```
+
+**Fields**
+
+<!-- BEGIN generated-fields carrier_process_array -->
+<!-- generated by python -m gtopt_shared.element_catalog --update -->
+
+Contract type `CarrierProcess`;
+input reference: [input data §3.38](../input-data.md#338-commodities-and-carrier-processes-osemosys-style).
+
+| Field | Type | Units | Default | Meaning |
+|-------|------|-------|---------|---------|
+| `uid` | integer | — | required | Unique process identifier |
+| `name` | string | — | required | Process (technology) name |
+| `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
+| `type` | string | — | — | Optional tag; metadata only |
+| `inputs` | JSON array | — | — | Input flows {node_carrier, node, ratio, mode} withdrawn per unit of activity |
+| `outputs` | JSON array | — | — | Output flows {node_carrier, node, ratio, mode} injected per unit of activity |
+| `vcost` | number \| array \| filename | \$/energy | — | Variable cost per unit of activity [\$/energy] |
+| `capacity_factor` | number \| array \| filename | p.u. | 1 | Share of the capacity usable per block [p.u.]; default 1 |
+| `capacity_to_activity` | number | activity/capacity | 1 | Activity rate of one capacity unit [activity/capacity]; default 1 |
+| `annual_fixed_cost` | number \| array \| filename | \$/capacity-year | — | Fixed cost of the installed capacity, residual included [\$/capacity-year] |
+| `capmin` | number \| array \| filename | capacity | — | Minimum installed capacity per stage [capacity] |
+| `lifetime` | number | years | — | Operational life of each build [years]; unset = never retires |
+| `capacity` | number \| array \| filename | capacity | — | Residual (existing) capacity per stage [capacity] |
+| `expcap` | number \| array \| filename | — | — | Capacity per module |
+| `expmod` | number \| array \| filename | — | — | Maximum expansion modules per stage |
+| `capmax` | number \| array \| filename | capacity | — | Maximum total installed capacity [capacity] |
+| `annual_capcost` | number \| array \| filename | \$/capacity-year | — | Annuity of a build [\$/capacity-year] |
+| `annual_derating` | number \| array \| filename | p.u./year | — | Annual derating factor [p.u./year] |
+| `integer_expmod` | boolean | — | — | Integer expansion modules |
+| `overnight_capcost` | number \| array \| filename | \$/capacity | — | Overnight cost [\$/capacity]; annuity when annual_capcost is unset |
+| `economic_life` | number \| array \| filename | years | — | Annuity life [years] |
+| `wacc` | number \| array \| filename | p.u./year | — | Discount rate of the annuity [p.u./year] |
+
+<!-- END generated-fields carrier_process_array -->
+
+**Formulation**
+
+Activity columns $`a_{p,m,b} \ge 0`$ per mode, cost
+$`\pi_s \delta_t \Delta_b\, c^{var}_p\, a_{p,m,b}`$.  Flow
+$`f`$ of mode $`m`$ adds $`\pm r_f\, a_{p,m,b}`$ to its node's
+balance (inputs withdraw, outputs inject).  Capacity:
+$`\sum_m a_{p,m,b} \le \kappa_{p,b}\, \gamma_p\, C_{p,t}`$ with
+capacity factor $`\kappa`$ and `capacity_to_activity` $`\gamma`$.  The
+installed capacity follows the expansion recursion
+
+```math
+C_{p,t} = C_{p,t-1} + e_p\, x_{p,t} - \sum_{s:\,\tau_t - \tau_s = L_p} e_p\, x_{p,s} + (R_{p,t} - R_{p,t-1})
+```
+
+(residual $`R`$, life $`L`$), and each build pays its stage's annuity in every stage it is in
+service.  `annual_fixed_cost` adds $`\delta_t\, \Phi_{p,t}\, C_{p,t}`$.
+
+**Output**
+
+Files under `<output_directory>/CarrierProcess/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `activity_sol` | activity/h | Activity of mode 1 per block | default |
+| `activity_2_sol` … `activity_8_sol` | activity/h | Activity of modes 2–8 | one per declared mode |
+| `activity_cost`, `activity_<m>_cost` | \$/activity | Reduced costs of the activities | reduced costs |
+| `capacity_dual` | \$/activity | Dual of the per-block capacity row | expandable, or a fixed capacity with several modes |
+| `capainst_sol` | capacity | Installed capacity per stage | expandable only |
+| `capacost_sol` | \$ | Annualised expansion cost of the stage | expandable only |
+| `expmod_sol` | count | Expansion modules built per stage | expandable only |
+| `capainst_dual`, `capacost_dual` | \$/capacity, \$/\$ | Duals of the capacity and cost recursion rows | expandable only |
+
+Expandable = `expcap` · `expmod` > 0 in some stage.
+A single-mode process
+with a fixed capacity bounds its activity column instead of adding a row, so it
+writes no `capacity_dual`.
+
+**PAMPL attributes**
+
+Variables `activity`, `activity_2` … `activity_8`, `capainst`, `capacost`,
+`expmod`; parameters `vcost`, `capacity_factor`, `capacity_to_activity`,
+`annual_fixed_cost`, `capmin`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `carrier_process("SRE").activity`.
+
+**Cases**
+
+[`osemosys_utopia`](../../cases/osemosys_utopia/).

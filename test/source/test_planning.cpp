@@ -23,6 +23,7 @@
 
 #include "fixture_helpers.hpp"
 #include "log_capture.hpp"
+#include "lp_file_helpers.hpp"
 
 using namespace gtopt;
 using gtopt::test_fixtures::make_single_stage_phases;
@@ -212,6 +213,7 @@ TEST_CASE("PlanningLP - Create simulations")
 
 TEST_CASE("PlanningLP - Write LP file")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Create a simulation with blocks, stages, and scenarios
   const Simulation simulation = {
       .block_array = {{.uid = Uid {1}, .duration = 1}},
@@ -450,6 +452,7 @@ TEST_CASE("PlanningLP - Run LP")
 
 TEST_CASE("PlanningLP - Run with write_only flag")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Create a simulation with blocks, stages, and scenarios
   const Simulation simulation = {
       .block_array = {{.uid = Uid {1}, .duration = 1}},
@@ -2519,6 +2522,10 @@ TEST_CASE("PlanningLP - write_out parallel chunked dispatch")  // NOLINT
   PlanningOptions planning_options {};
   planning_options.model_options.demand_fail_cost = 1000.0;
   planning_options.output_directory = fx.tmp_dir;
+  // The chunked dispatch is the per_phase write-out path; per_scene (the
+  // default) dispatches per scene and is covered in
+  // test_output_scene_sink.cpp.
+  planning_options.output_partition = OutputPartition::per_phase;
 
   const Planning planning = {
       .options = std::move(planning_options),
@@ -2544,7 +2551,7 @@ TEST_CASE("PlanningLP - write_out parallel chunked dispatch")  // NOLINT
   planning_lp.write_out();
 
   // Verify the dispatch log line.
-  CHECK(logs.contains("write_out: 6 cells in chunks of "));
+  CHECK(logs.contains("write_out per_phase: 6 cells in chunks of "));
 
   // solution.csv should exist.
   const auto sol_path = std::filesystem::path(fx.tmp_dir) / "solution.csv";

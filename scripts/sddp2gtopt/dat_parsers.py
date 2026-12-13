@@ -26,6 +26,7 @@ on positional split — enough for the v0 zero-cost hydro flattening.
 
 from __future__ import annotations
 
+import csv
 import logging
 import re
 from collections.abc import Callable
@@ -44,7 +45,6 @@ from .entities import (
     ThermalSpec,
 )
 
-
 # Bus base voltage from the name suffix (``AGU-230`` → 230, ``SID-22`` → 22).
 _KV_SUFFIX = re.compile(r"-(\d+(?:\.\d+)?)$")
 
@@ -52,6 +52,11 @@ _KV_SUFFIX = re.compile(r"-(\d+(?:\.\d+)?)$")
 _T = TypeVar("_T")
 
 logger = logging.getLogger(__name__)
+
+
+def _csv_fields(line: str) -> list[str]:
+    """The stripped fields of one comma-separated line (``csv`` module)."""
+    return [c.strip() for c in next(csv.reader([line]), [])]
 
 
 def _to_float(token: str) -> float:
@@ -240,6 +245,7 @@ _CHIDRO_COLS = {
     "taa": (28, 32),  # TURBINED-water downstream plant NUM (turbinamiento)
     "pot": (43, 50),  # installed power [MW]
     "fpmed": (51, 58),  # production factor [MW/(m³/s)]
+    "qmin": (59, 66),  # min TURBINED flow [m³/s] (PSR caudal turbinable mínimo)
     "qmax": (67, 74),  # max turbine flow [m³/s]
     "vmin": (75, 82),  # min storage volume [hm³]
     "vmax": (83, 90),  # max storage volume [hm³]
@@ -298,7 +304,8 @@ class HydroParser(BaseTextParser):
     = plant receiving the spilled water) and the storage state
     (``VMin``/``VMax`` [hm³] and the initial volume, interpolated from the
     initial elevation ``VInic`` over the reservoir's embedded cota–vol
-    curve) needed to build the full water network.
+    curve) needed to build the full water network, and the minimum turbined
+    flow ``QMin`` [m³/s].
 
     Power/FPMed are read by fixed-width slice with a whitespace-token
     fallback, so narrow / hand-made fixtures (which omit the storage
@@ -321,13 +328,14 @@ class HydroParser(BaseTextParser):
             pot_fw = _slice_float(line, *_CHIDRO_COLS["pot"])
             fp_fw = _slice_float(line, *_CHIDRO_COLS["fpmed"])
 
-            qmax = vmin = vmax = vinic = eini = 0.0
+            qmin = qmax = vmin = vmax = vinic = eini = 0.0
             p_inst = fp_med = 0.0
             downstream: int | None = None
             spill_down: int | None = None
             if pot_fw is not None and fp_fw is not None and len(line) >= 58:
                 name = line[slice(*_CHIDRO_COLS["name"])].strip() or toks[1]
                 p_inst, fp_med = pot_fw, fp_fw
+                qmin = max(0.0, _slice_float(line, *_CHIDRO_COLS["qmin"]) or 0.0)
                 qmax = _slice_float(line, *_CHIDRO_COLS["qmax"]) or 0.0
                 vmin = _slice_float(line, *_CHIDRO_COLS["vmin"]) or 0.0
                 vmax = _slice_float(line, *_CHIDRO_COLS["vmax"]) or 0.0
@@ -361,6 +369,7 @@ class HydroParser(BaseTextParser):
                     reference_id=code,
                     p_inst=p_inst,
                     fp_med=fp_med or 0.0,
+                    qmin=qmin,
                     qmax=qmax,
                     vmin=vmin,
                     vmax=vmax,
@@ -595,10 +604,10 @@ def _parse_psr_block_csv_profiles(path: str | Path) -> dict[str, list[float]]:
     if header_idx is None:
         logger.warning("%s: no 'Stag' header row", path.name)
         return {}
-    names = [h.strip() for h in lines[header_idx].split(",")][3:]
+    names = _csv_fields(lines[header_idx])[3:]
     cols: list[list[float]] = [[] for _ in names]
     for ln in lines[header_idx + 1 :]:
-        cells = [c.strip() for c in ln.split(",")][3:]
+        cells = _csv_fields(ln)[3:]
         if not cells or not any(cells):
             continue
         for i in range(len(names)):
@@ -730,7 +739,6 @@ def parse_unit_prices(path: str | Path) -> dict[str, list[float]]:
     billed day, ~0 on look-ahead days), which the $0 fuel table does not.
     Blank cells become 0.
     """
-    import csv  # pylint: disable=import-outside-toplevel
     import io  # pylint: disable=import-outside-toplevel
 
     from gtopt_shared.compressed_open import (  # pylint: disable=import-outside-toplevel
@@ -763,7 +771,6 @@ def parse_gen_constraints(
     generation (pmax), ``>`` floors it (pmin), ``=`` fixes it.  Unit labels are
     normalised by stripping the leading ``N-`` index and trailing tag word.
     """
-    import csv  # pylint: disable=import-outside-toplevel
     import io  # pylint: disable=import-outside-toplevel
 
     from gtopt_shared.compressed_open import (  # pylint: disable=import-outside-toplevel
@@ -810,10 +817,10 @@ def parse_final_volumes(path: str | Path) -> dict[str, float]:
     if header_idx is None:
         logger.warning("%s: no 'Stag' header row", path.name)
         return {}
-    names = [h.strip() for h in lines[header_idx].split(",")][3:]
+    names = _csv_fields(lines[header_idx])[3:]
     last_cells: list[str] | None = None
     for ln in lines[header_idx + 1 :]:
-        cells = [c.strip() for c in ln.split(",")][3:]
+        cells = _csv_fields(ln)[3:]
         if any(cells):
             last_cells = cells
     if last_cells is None:

@@ -31,7 +31,7 @@ def test_impedance_fields_physical_with_losses():
 def test_line_tmax_scales_with_loading():
     base = _line_tmax(0.25, 345.0)
     assert _line_tmax(0.25, 345.0, 80.0) == pytest.approx(round(base * 0.8, 1), 0.01)
-    assert _line_tmax(math.inf, 345.0, 80.0) == 9999
+    assert _line_tmax(math.inf, 345.0, 80.0) is None
 
 
 @pytest.mark.parametrize(

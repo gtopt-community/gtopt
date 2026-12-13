@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -59,11 +60,11 @@ TEST_CASE("parse_elastic_filter_mode")  // NOLINT
   CHECK(parse_elastic_filter_mode("cut") == ElasticFilterMode::single_cut);
   CHECK(parse_elastic_filter_mode("iis") == ElasticFilterMode::chinneck);
   // Unknown string (including the retired "backpropagate" mode) falls
-  // through to the default mode (farkas_recursive).
+  // through to the default mode (elastic_recursive).
   CHECK(parse_elastic_filter_mode("backpropagate")
-        == ElasticFilterMode::farkas_recursive);
+        == ElasticFilterMode::elastic_recursive);
   CHECK(parse_elastic_filter_mode("unknown")
-        == ElasticFilterMode::farkas_recursive);
+        == ElasticFilterMode::elastic_recursive);
 }
 
 // ─── Solver interface tests ─────────────────────────────────────────────────
@@ -272,7 +273,7 @@ TEST_CASE("SDDPMethod API - monitoring API stop-request file")  // NOLINT
   // Verify that the solver stops gracefully when the monitoring API
   // stop-request file (sddp_stop_request.json) is created in the tmp dir.
   const auto tmp_dir =
-      std::filesystem::temp_directory_path() / "test_sddp_api_stop_request";
+      gtopt::test::unique_test_path("test_sddp_api_stop_request");
   std::filesystem::remove_all(tmp_dir);
   std::filesystem::create_directories(tmp_dir);
 
@@ -293,8 +294,16 @@ TEST_CASE("SDDPMethod API - monitoring API stop-request file")  // NOLINT
       [&stop_request_path](const SDDPIterationResult& r) -> bool
       {
         if (r.iteration_index >= 1) {
-          std::ofstream ofs(stop_request_path);
-          ofs << R"({"stop_requested":true})" << '\n';
+          {
+            std::ofstream ofs(stop_request_path);
+            ofs << R"({"stop_requested":true})" << '\n';
+          }
+          // api_stop_auth = owner (default): 0600 whatever the umask.
+          std::filesystem::permissions(
+              stop_request_path,
+              std::filesystem::perms::owner_read
+                  | std::filesystem::perms::owner_write,
+              std::filesystem::perm_options::replace);
         }
         return false;
       });
@@ -412,8 +421,7 @@ TEST_CASE("SDDPIterationResult contains timing information")  // NOLINT
 
 TEST_CASE("SDDPMethod API - status file contains timing fields")  // NOLINT
 {
-  const auto tmp_dir =
-      std::filesystem::temp_directory_path() / "test_sddp_timing_status";
+  const auto tmp_dir = gtopt::test::unique_test_path("test_sddp_timing_status");
   std::filesystem::remove_all(tmp_dir);
   std::filesystem::create_directories(tmp_dir);
 
@@ -483,6 +491,8 @@ TEST_CASE(  // NOLINT
         != std::string::npos);
   CHECK(content.find("\"status\": \"running\"") == std::string::npos);
 
+  // Windows cannot remove a file that is still open.
+  ifs.close();
   std::filesystem::remove_all(tmp_dir);
 }
 

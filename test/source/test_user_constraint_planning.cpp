@@ -25,6 +25,8 @@
 #include <gtopt/system_lp.hpp>
 
 #include "log_capture.hpp"
+#include "output_stream_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -457,8 +459,7 @@ TEST_CASE("User constraint - dual values written to output (CSV)")
 {
   using namespace gtopt;
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_uc_dual_test";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_uc_dual_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -482,8 +483,8 @@ TEST_CASE("User constraint - dual values written to output (CSV)")
   // The user constraint "gen_upper" limits generation to 80 MW.
   // With demand at 90 MW and fail_cost = 1000, the constraint is binding,
   // so the dual should be non-zero.
-  const auto dual_file =
-      tmpdir / "UserConstraint" / "constraint_dual_s0_p0.csv";
+  const auto dual_file = gtopt::test::osp_csv_shard_file(
+      tmpdir / "UserConstraint" / "constraint_dual");
   CHECK(std::filesystem::exists(dual_file));
 
   if (std::filesystem::exists(dual_file)) {
@@ -810,8 +811,7 @@ TEST_CASE("User constraint - raw/unitless type produces output CSV")
 {
   using namespace gtopt;
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_uc_raw_test";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_uc_raw_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -828,8 +828,8 @@ TEST_CASE("User constraint - raw/unitless type produces output CSV")
   sys_lp.write_out();
 
   // Both "raw" and "unitless" constraints should produce the dual output file.
-  const auto dual_file =
-      tmpdir / "UserConstraint" / "constraint_dual_s0_p0.csv";
+  const auto dual_file = gtopt::test::osp_csv_shard_file(
+      tmpdir / "UserConstraint" / "constraint_dual");
   CHECK(std::filesystem::exists(dual_file));
 
   if (std::filesystem::exists(dual_file)) {
@@ -2343,8 +2343,7 @@ TEST_CASE("User constraint - energy constraint_type dual output")
 {
   using namespace gtopt;
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_uc_energy_test";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_uc_energy_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -2360,8 +2359,8 @@ TEST_CASE("User constraint - energy constraint_type dual output")
 
   sys_lp.write_out();
 
-  const auto dual_file =
-      tmpdir / "UserConstraint" / "constraint_dual_s0_p0.csv";
+  const auto dual_file = gtopt::test::osp_csv_shard_file(
+      tmpdir / "UserConstraint" / "constraint_dual");
   CHECK(std::filesystem::exists(dual_file));
 
   std::filesystem::remove_all(tmpdir);

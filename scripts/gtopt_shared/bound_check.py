@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 from gtopt_shared.field_sched import (
     build_table_path,
     find_table_file,
+    read_table_file,
     planning_input_root,
 )
 
@@ -201,10 +202,9 @@ class BlockResolver:
         path = find_table_file(base, self.input_format)
         if path is None:
             return None
-        import pandas as pd  # pylint: disable=import-outside-toplevel
 
         try:
-            df = pd.read_parquet(path) if ".parquet" in path.name else pd.read_csv(path)
+            df = read_table_file(path)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.debug("bound check: cannot read %s: %s", path, exc)
             return None

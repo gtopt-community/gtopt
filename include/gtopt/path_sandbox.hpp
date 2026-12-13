@@ -237,7 +237,9 @@ bool sandbox_create_directories_or_throw(const std::filesystem::path& path);
 
 /// As `unsafe_relative_path`, for a value that must be ONE path component
 /// (a cascade level name used as a sub-directory): additionally no `/`
-/// (nor `\`), and not `.`.
+/// (nor `\`), and not `.`.  On Windows also none of `< > : " | ? *`, no
+/// control character, no trailing dot or space, and not a reserved device
+/// name (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
 [[nodiscard]] std::optional<std::string> unsafe_path_component(
     std::string_view name);
 

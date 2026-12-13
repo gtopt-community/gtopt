@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Compression utilities for LP files used by gtopt_check_lp.
 
-Supports reading and decompressing gzip-compressed LP files
-(``.lp.gz`` and ``.lp.gzip``) and zstd-compressed LP files (``.lp.zst``).
+Supports reading and decompressing zstd-compressed LP files (``.lp.zst``,
+what gtopt writes by default) and gzip-compressed LP files (``.lp.gz``,
+``lp_compression=gzip``; also the legacy ``.lp.gzip``).
 All solver back-ends that need a plain file path on disk use the
 :func:`as_plain_lp` context manager, which transparently decompresses to a
 temporary file and cleans up afterward.
@@ -33,6 +34,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Optional
 
+from gtopt_shared.input_limits import limit_stream
+from gtopt_shared.lp_files import split_model_name
+
 try:
     import zstandard as zstd
 
@@ -46,6 +50,13 @@ except ImportError:
 _GZIP_SUFFIXES = frozenset({".gz", ".gzip"})
 _ZSTD_SUFFIXES = frozenset({".zst"})
 _COMPRESSED_SUFFIXES = _GZIP_SUFFIXES | _ZSTD_SUFFIXES
+
+
+def _plain_suffix(path: Path) -> str:
+    """Suffix of the decompressed temporary: ``.mps`` for MPS, else ``.lp``."""
+    parts = split_model_name(path)
+    return parts[1].lower() if parts is not None else ".lp"
+
 
 # ---------------------------------------------------------------------------
 # LP name-sanitisation helpers
@@ -91,7 +102,9 @@ def read_lp_text(path: Path) -> str:
     """Return the LP file content as text, decompressing gzip/zstd if needed.
 
     Raises :class:`OSError` / :class:`gzip.BadGzipFile` on I/O or format
-    errors (callers are responsible for catching in quiet mode).
+    errors (callers are responsible for catching in quiet mode), and
+    :class:`~gtopt_shared.input_limits.DecompressedSizeError` when the
+    decompressed text passes ``$GTOPT_MAX_INPUT_FILE_SIZE``.
     """
     if path.suffix.lower() in _ZSTD_SUFFIXES:
         if not _HAS_ZSTD:
@@ -99,13 +112,13 @@ def read_lp_text(path: Path) -> str:
                 "zstandard package required for reading .zst files; "
                 "install with: pip install zstandard"
             )
-        dctx = zstd.ZstdDecompressor()
-        with open(path, "rb") as fh:
-            raw = dctx.decompress(fh.read())
-        return raw.decode("utf-8", errors="replace")
+        fh = open(path, "rb")  # pylint: disable=consider-using-with
+        reader = zstd.ZstdDecompressor().stream_reader(fh, closefd=True)
+        with limit_stream(reader, str(path)) as limited:
+            return limited.read().decode("utf-8", errors="replace")
     if path.suffix.lower() in _GZIP_SUFFIXES:
-        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
-            return fh.read()
+        with limit_stream(gzip.open(path, "rb"), str(path)) as limited:
+            return limited.read().decode("utf-8", errors="replace")
     return path.read_text(encoding="utf-8", errors="replace")
 
 
@@ -114,9 +127,10 @@ def as_plain_lp(path: Path) -> Iterator[Path]:
     """Yield a plain (uncompressed) ``.lp`` file path.
 
     If *path* is already uncompressed, the original path is yielded
-    unchanged.  If *path* is compressed (gzip or zstd), the content is
-    decompressed to a temporary ``.lp`` file which is deleted when the
-    context exits.
+    unchanged.  If *path* is compressed (gzip or zstd; gtopt writes
+    ``<stem>.lp.zst`` by default), the content is decompressed to a
+    temporary ``.lp`` file (``.mps`` for ``<stem>.mps.zst`` /
+    ``.mps.gz``) which is deleted when the context exits.
 
     Usage example::
 
@@ -127,7 +141,9 @@ def as_plain_lp(path: Path) -> Iterator[Path]:
         yield path
         return
 
-    tmp_fd, tmp_name = tempfile.mkstemp(suffix=".lp", prefix="gtopt_check_")
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        suffix=_plain_suffix(path), prefix="gtopt_check_"
+    )
     tmp_path = Path(tmp_name)
     try:
         # Close the OS-level fd immediately; we write via Path.write_text below.
@@ -317,7 +333,7 @@ def as_sanitized_lp(path: Path) -> Iterator[Path]:
     text = read_lp_text(path)
     sanitized = sanitize_lp_names(text)
 
-    tmp_fd, tmp_name = tempfile.mkstemp(suffix=".lp", prefix="gtopt_san_")
+    tmp_fd, tmp_name = tempfile.mkstemp(suffix=_plain_suffix(path), prefix="gtopt_san_")
     tmp_path = Path(tmp_name)
     try:
         os.close(tmp_fd)

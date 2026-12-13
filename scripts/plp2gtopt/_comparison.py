@@ -11,6 +11,7 @@ import re
 import sys
 from typing import Any
 
+from plp2gtopt.line_repair import UNBOUNDED_RATING
 from plp2gtopt.plp_parser import PLPParser
 
 logger = logging.getLogger(__name__)
@@ -174,6 +175,31 @@ def _plp_active_hydrology_indices(parser: PLPParser) -> list[int] | None:
     return None
 
 
+def _available_pmax(
+    nameplate: float, name: str, mance_parser: Any, num_blocks: int
+) -> float:
+    """Peak available pmax of a PLP central over the horizon.
+
+    ``plpmance.dat`` overrides PotMax on the blocks it lists; the other
+    blocks keep the ``plpcnfce.dat`` nameplate.  A battery whose
+    maintenance covers every block (out for the whole horizon) peaks at
+    its maintenance PotMax, which is what gtopt's ``pmax_discharge``
+    schedule holds.
+    """
+    mance = mance_parser.get_mance_by_name(name) if mance_parser else None
+    if not mance:
+        return nameplate
+    blocks = mance.get("block")
+    values = [float(v) for v in mance.get("pmax", [])]
+    if not values:
+        return nameplate
+    covered = len(set(int(b) for b in blocks)) if blocks is not None else 0
+    peak = max(values)
+    if 0 < num_blocks <= covered:
+        return peak
+    return max(nameplate, peak)
+
+
 def _plp_indicators(
     parser: PLPParser,
     hydrology_indices: list[int] | None = None,
@@ -254,6 +280,9 @@ def _plp_indicators(
     hydro_cap = 0.0
     thermal_cap = 0.0
     renewable_cap = 0.0
+    mance_parser = pd.get("mance_parser")
+    block_parser = pd.get("block_parser")
+    num_blocks = int(getattr(block_parser, "num_blocks", 0) or 0)
     if central_parser:
         hydro_types = {"embalse", "serie", "pasada"}
         for central in central_parser.centrals:
@@ -266,6 +295,12 @@ def _plp_indicators(
             if not isinstance(pmax, (int, float)):
                 continue
             pmw = float(pmax)
+            if ctype == "bateria":
+                # gtopt counts a battery at its pmax_discharge schedule peak
+                # (no separate nameplate): apply the same maintenance.
+                pmw = _available_pmax(
+                    pmw, str(central.get("name", "")), mance_parser, num_blocks
+                )
             total_cap += pmw
             cname = str(central.get("name", ""))
             if cname in name_to_gtopt_type:
@@ -367,12 +402,12 @@ def _plp_indicators(
             line_name = line.get("name", "")
             if line_name in _manli_names:
                 continue  # maintenance → Parquet ref; skipped by compute_indicators
-            tmax_ab = line.get("tmax_ab", 0.0)
-            tmax_ba = line.get("tmax_ba", 0.0)
-            if isinstance(tmax_ab, (int, float)):
-                total_line_cap += float(tmax_ab)
-            if isinstance(tmax_ba, (int, float)):
-                total_line_cap += float(tmax_ba)
+            # A rating >= UNBOUNDED_RATING is PLP's "no limit" placeholder
+            # (9999): LineWriter emits no tmax for it (unlimited in gtopt,
+            #), so it is no capacity on either side.
+            for tmax in (line.get("tmax_ab", 0.0), line.get("tmax_ba", 0.0)):
+                if isinstance(tmax, (int, float)) and tmax < UNBOUNDED_RATING:
+                    total_line_cap += float(tmax)
     indicators["total_line_capacity_mw"] = total_line_cap
 
     # --- Total demand per block from plpdem.dat ---
@@ -793,12 +828,17 @@ _INPUT_FILE_INDICATORS: tuple[tuple[str, str, str], ...] = (
     ("plpcenre.dat", "reservoir production factor", "reservoir efficiencies (#)"),
     (
         "plpcenpmax.dat",
-        "volume-dependent Pmax/head curve",
-        "reservoir efficiencies (#) [+ to plpcenre]",
+        "volume-dependent Pmax (ignored by default)",
+        "discharge limits (#) [+ to plpralco]",
     ),
     ("plpcenfi.dat / plpfilemb.dat", "reservoir seepage/filtration", "seepages (#)"),
     ("plpralco.dat", "volume→max-discharge curve", "discharge limits (#)"),
     ("plpvrebemb.dat", "spill threshold & cost (efin)", "reservoirs (#)"),
+    (
+        "plpmanqeco.dat",
+        "ecological minimum flows",
+        "waterways / flow rights (#) (<central>_eco_min)",
+    ),
     (
         "plplajam.dat / plpmaulen.dat",
         "Laja/Maule water rights",

@@ -46,6 +46,7 @@
 
 #pragma once
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +60,9 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+#include <gtopt/file_io.hpp>
+#include <gtopt/resource_limits.hpp>
 
 namespace arrow
 {
@@ -118,13 +122,17 @@ public:
   /// The CSV text (header line + one line per row, `\n` line ends).
   [[nodiscard]] std::expected<std::string, std::string> to_csv() const;
 
-  /// Write the CSV to @p path through the path sandbox, the output
-  /// certificate's hashing stream and the confidential output policy
-  /// (`open_output_stream`: sealed to `<path>.gtseal` under
-  /// `encrypt_outputs`).  @p confidential: a confidential market table,
-  /// sealed or omitted in confidential market mode whatever its name.
+  /// Write the CSV to @p path atomically (`fio::write_output_atomic`:
+  /// staging name, path sandbox, the output certificate's hashing stream
+  /// and the confidential output policy -- sealed to `<path>.gtseal`
+  /// under `encrypt_outputs`).  @p confidential: a confidential market
+  /// table, sealed or omitted in confidential market mode whatever its
+  /// name.  @p cls: the fsync class (`critical` for `solution.csv`).  A
+  /// failure never leaves a truncated file under the final name.
   [[nodiscard]] std::expected<void, std::string> write(
-      const std::filesystem::path& path, bool confidential = false) const;
+      const std::filesystem::path& path,
+      bool confidential = false,
+      fio::FileClass cls = fio::FileClass::bulk) const;
 
 private:
   std::vector<CsvColumn> m_columns_;
@@ -140,7 +148,8 @@ private:
 [[nodiscard]] std::expected<void, std::string> write_csv_sections(
     const std::filesystem::path& path,
     std::initializer_list<const CsvTable*> tables,
-    bool confidential = false);
+    bool confidential = false,
+    fio::FileClass cls = fio::FileClass::bulk);
 
 /// Row-by-row builder of a TYPED table (text / real / integer columns),
 /// written by Arrow with the same minimal quoting as `CsvTable` (header
@@ -190,7 +199,9 @@ public:
   /// Write the CSV to @p path (sandboxed, hashed for the certificate,
   /// confidential output policy as `CsvTable::write`).
   [[nodiscard]] std::expected<void, std::string> write(
-      const std::filesystem::path& path, bool confidential = false) const;
+      const std::filesystem::path& path,
+      bool confidential = false,
+      fio::FileClass cls = fio::FileClass::bulk) const;
 
 private:
   template<typename T>
@@ -254,12 +265,60 @@ read_csv_table(std::string_view text,
 
 /// Read the CSV file @p path like `read_csv_table`, through the path
 /// sandbox.  A `.gz` / `.zst` file name is decompressed (gzip / zstd).
+/// @p max_bytes caps the DECOMPRESSED size (default
+/// `ResourceLimits::default_max_input_file_size`, the decompression-bomb
+/// cap; `std::nullopt` = no cap).
 [[nodiscard]] std::expected<std::shared_ptr<arrow::Table>, std::string>
 read_csv_table_file(const std::filesystem::path& path,
-                    const std::shared_ptr<arrow::Schema>& types = nullptr);
+                    const std::shared_ptr<arrow::Schema>& types = nullptr,
+                    std::optional<std::uint64_t> max_bytes =
+                        ResourceLimits::default_max_input_file_size);
+
+/// CSV file name suffixes in reader precedence: the plain `.csv` first,
+/// then the gzip and zstd variants.  Every CSV reader of gtopt accepts all
+/// three; committed files use `.csv.zst` (zstd, level 19) when the raw
+/// file is >= 4 KiB and stay plain below (docs/input-data.md,
+/// "Compressed CSV files").
+inline constexpr std::array<std::string_view, 3> csv_file_suffixes {
+    ".csv",
+    ".csv.gz",
+    ".csv.zst",
+};
+
+/// The variants `<stem>.csv`, `<stem>.csv.gz`, `<stem>.csv.zst` that exist,
+/// in `csv_file_suffixes` precedence.
+[[nodiscard]] std::vector<std::filesystem::path> existing_csv_variants(
+    const std::filesystem::path& stem);
+
+/// Warn (once per call) when @p variants holds more than one file: the
+/// reader uses @p chosen and ignores the others.
+void warn_shadowed_csv_variants(
+    const std::vector<std::filesystem::path>& variants,
+    const std::filesystem::path& chosen);
+
+/// Resolve an explicitly named CSV file (`x.csv`, `x.csv.gz`, `x.csv.zst`):
+/// @p path when it exists, else the first existing variant of the same stem
+/// (`x.csv` named but only `x.csv.zst` committed reads the latter).  When
+/// several variants exist a warning names the ignored ones.  Any other name,
+/// or no existing variant, returns @p path unchanged (the caller's open then
+/// reports it missing).
+[[nodiscard]] std::filesystem::path resolve_csv_file(
+    const std::filesystem::path& path);
+
+/// The whole text of the CSV file @p path, resolved by `resolve_csv_file`
+/// and read through the path sandbox; a `.gz` / `.zst` file is
+/// decompressed.  @p max_bytes caps the (decompressed) size, so a small
+/// compressed file cannot bypass an input size limit; the default is the
+/// finite `ResourceLimits::default_max_input_file_size` (pass
+/// `std::nullopt` for no cap).
+[[nodiscard]] std::expected<std::string, std::string> read_csv_file_text(
+    const std::filesystem::path& path,
+    std::optional<std::uint64_t> max_bytes =
+        ResourceLimits::default_max_input_file_size);
 
 /// Read the output table @p stem (no extension) written as CSV: the first
-/// of `<stem>.csv`, `<stem>.csv.gz`, `<stem>.csv.zst` that exists, like
+/// of `<stem>.csv`, `<stem>.csv.gz`, `<stem>.csv.zst` that exists (a
+/// warning names the others when several exist), like
 /// `read_csv_table_file` (text columns allowed).  Error when none exists or
 /// the existing one cannot be read.
 [[nodiscard]] std::expected<std::shared_ptr<arrow::Table>, std::string>

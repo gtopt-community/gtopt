@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from gtopt_results_summary.summary import summarize_results
+from gtopt_shared import output_reader
 from gtopt_shared.results_reader import GtoptResults
 from gtopt_shared.results_writer import (
     RESULTS_AUTO,
@@ -24,6 +25,7 @@ from gtopt_shared.results_writer import (
     find_planning_json,
     load_planning,
     per_hour_to_mw,
+    OUTPUT_PARTITIONS,
     planning_cells,
     report_import,
     results_output_dir,
@@ -73,17 +75,28 @@ def test_planning_cells_default_and_phased() -> None:
     assert cells[3].scenarios == (1,) and cells[3].stages == (1,)
 
 
-def test_write_layout_and_values(tmp_path: Path) -> None:
+@pytest.mark.parametrize("partition", [None, *OUTPUT_PARTITIONS])
+def test_write_layout_and_values(tmp_path: Path, partition: str | None) -> None:
     """Schema, partitions, zero dropping and row order match gtopt."""
-    r = _filled(_phased())
+    p = _phased()
+    if partition is not None:
+        p["options"]["output_partition"] = partition
+    r = _filled(p)
     r.cost = np.ones((2, 4))
     files = r.write(tmp_path)
     assert tmp_path / "solution.csv" in files
     parts = check_layout(tmp_path)
-    assert len(parts) == 3 * 4
-    gen = pd.read_parquet(
-        tmp_path / "Generator/generation_sol.parquet/scene=2/phase=2/part.parquet"
-    )
+    if partition == "per_phase":
+        assert len(parts) == 3 * 4  # streams x (scene, phase)
+        gen = pd.read_parquet(
+            tmp_path / "Generator/generation_sol.parquet/scene=2/phase=2/part.parquet"
+        )
+    else:  # per_scene, also the default
+        assert len(parts) == 3 * 2  # streams x scene
+        part = tmp_path / "Generator/generation_sol.parquet/scene=2/part.parquet"
+        gen = pd.read_parquet(part)
+        assert gen["phase"].tolist() == [1, 2, 2]
+        gen = gen[gen["phase"] == 2].drop(columns="phase").reset_index(drop=True)
     assert gen.to_dict("list") == {
         "scenario": [2, 2],
         "stage": [2, 2],
@@ -144,21 +157,34 @@ def test_battery_expansion(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("opts", "pattern"),
+    ("opts", "ext"),
     [
-        ({"output_format": "csv", "output_compression": "zstd"}, "*_s0_p0.csv.zst"),
-        ({"output_format": "csv", "output_compression": "gzip"}, "*_s0_p0.csv.gz"),
-        ({"output_format": "csv", "output_compression": "none"}, "*_s0_p0.csv"),
+        ({"output_format": "csv", "output_compression": "zstd"}, ".csv.zst"),
+        ({"output_format": "csv", "output_compression": "gzip"}, ".csv.gz"),
+        ({"output_format": "csv", "output_compression": "none"}, ".csv"),
     ],
 )
-def test_csv_output(tmp_path: Path, opts: dict[str, str], pattern: str) -> None:
-    """output_format = csv writes gtopt's per-(scene, phase) shards."""
+@pytest.mark.parametrize(
+    ("partition", "shard"),
+    [(None, "_s0"), ("per_scene", "_s0"), ("per_phase", "_s0_p0")],
+)
+def test_csv_output(
+    tmp_path: Path,
+    opts: dict[str, str],
+    ext: str,
+    partition: str | None,
+    shard: str,
+) -> None:
+    """output_format = csv writes gtopt's shards: ``_s<S>`` (per_scene, with
+    a ``phase`` column) or ``_s<S>_p<P>`` (per_phase)."""
     p = tiny_planning()
     p["options"].update(opts)
+    if partition is not None:
+        p["options"]["output_partition"] = partition
     r = _filled(p)
     r.write(tmp_path)
-    shards = list((tmp_path / "Generator").glob(pattern))
-    assert len(shards) == 1
+    shards = sorted((tmp_path / "Generator").glob("generation_sol_s*"))
+    assert [x.name for x in shards] == [f"generation_sol{shard}{ext}"]
     back = GtoptResults(tmp_path, r.grid)
     assert back.block_of("Generator", "generation_sol", 4)[0, 1] == 1.5
 
@@ -170,7 +196,7 @@ def test_round_decimals(tmp_path: Path, digits: int, dtype: str) -> None:
     p["options"]["output_round_decimals"] = digits
     p["options"]["output_compression"] = "none"
     _filled(p).write(tmp_path)
-    part = tmp_path / "Generator/generation_sol.parquet/scene=0/phase=0/part.parquet"
+    part = tmp_path / "Generator/generation_sol.parquet/scene=0/part.parquet"
     assert str(pq.read_schema(part).field("value").type) == dtype
 
 
@@ -320,3 +346,63 @@ def test_no_cost_and_empty_streams(tmp_path: Path) -> None:
     assert not (tmp_path / "Line/flow_sol.parquet").exists()
     assert pd.read_csv(tmp_path / "solution.csv")["obj_value"].tolist() == [0.0]
     assert "something" in (tmp_path / "README.md").read_text()
+
+
+def _read_back(out: Path, stem: str) -> pd.DataFrame:
+    df = output_reader.read_stream_pandas(out, stem)
+    assert df is not None, stem
+    keys = ["scene", "phase", "scenario", "stage", "block", "uid"]
+    return df.sort_values(keys).reset_index(drop=True)[[*keys, "value"]]
+
+
+@pytest.mark.parametrize("fmt", ["parquet", "csv"])
+def test_partitions_read_back_identically(tmp_path: Path, fmt: str) -> None:
+    """per_phase and per_scene (multi-scene, multi-phase) hold the same rows
+    through gtopt_shared.output_reader, in Parquet and in CSV."""
+    outs: dict[str, Path] = {}
+    for partition in OUTPUT_PARTITIONS:
+        p = _phased()
+        p["options"]["output_partition"] = partition
+        p["options"]["output_format"] = fmt
+        outs[partition] = tmp_path / partition
+        _filled(p).write(outs[partition])
+        assert output_reader.detect_layout(outs[partition]) == partition
+    for stem in ("Generator/generation_sol", "Bus/balance_dual", "Reservoir/efin_sol"):
+        a = _read_back(outs["per_phase"], stem)
+        b = _read_back(outs["per_scene"], stem)
+        assert len(a) > 0
+        pd.testing.assert_frame_equal(a, b)
+        assert sorted(set(a["scene"])) == [1, 2] and sorted(set(a["phase"])) == [1, 2]
+
+
+def test_per_scene_row_groups_and_metadata(tmp_path: Path) -> None:
+    """per_scene: one row group per non-empty phase, in phase order, the
+    phase column last with statistics, and gtopt's key-value metadata."""
+    _filled(_phased()).write(tmp_path)
+    part = tmp_path / "Bus/balance_dual.parquet/scene=1/part.parquet"
+    pf = pq.ParquetFile(part)
+    assert pf.schema_arrow.names[-1] == "phase"
+    assert pf.schema_arrow.metadata[b"gtopt.output_partition"] == b"per_scene"
+    meta = pf.metadata
+    assert meta.num_row_groups == 2
+    phase_col = pf.schema_arrow.get_field_index("phase")
+    phases = []
+    for i in range(meta.num_row_groups):
+        stats = meta.row_group(i).column(phase_col).statistics
+        assert stats is not None and stats.min == stats.max
+        phases.append(stats.min)
+    assert phases == [1, 2]
+    # value has no statistics (as gtopt writes it)
+    assert meta.row_group(0).column(4).statistics is None
+    # scene 2 of efin_sol: phase 1 has a row, phase 2 only a (dropped) zero
+    efin = pq.ParquetFile(tmp_path / "Reservoir/efin_sol.parquet/scene=2/part.parquet")
+    assert efin.metadata.num_row_groups == 1
+    assert efin.read().column("phase").to_pylist() == [1]
+
+
+def test_bad_output_partition(tmp_path: Path) -> None:
+    """An unknown output_partition is an error, never a silent default."""
+    p = tiny_planning()
+    p["options"]["output_partition"] = "per_block"
+    with pytest.raises(ValueError, match="output_partition"):
+        _filled(p).write(tmp_path)

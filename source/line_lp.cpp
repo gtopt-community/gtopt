@@ -4,20 +4,25 @@
 #include <limits>
 #include <numbers>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include <gtopt/active_ref.hpp>
+#include <gtopt/demand_lp.hpp>
 #include <gtopt/expansion_capacity_bound.hpp>
+#include <gtopt/generator_lp.hpp>
 #include <gtopt/kirchhoff_node_angle.hpp>
 #include <gtopt/line_losses.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -92,6 +97,13 @@ LineLP::LineLP(const Line& pline, const InputContext& ic)
     , tap_ratio(ic, Element::class_name, id(), std::move(line().tap_ratio))
     , phase_shift_deg(
           ic, Element::class_name, id(), std::move(line().phase_shift_deg))
+    , phase_shift_min_deg(
+          ic, Element::class_name, id(), std::move(line().phase_shift_min_deg))
+    , phase_shift_max_deg(
+          ic, Element::class_name, id(), std::move(line().phase_shift_max_deg))
+    , phase_shift_cost(
+          ic, Element::class_name, id(), std::move(line().phase_shift_cost))
+    , m_pst_controllable_(line().is_controllable_pst())
     , ldf_drop_offset(
           ic, Element::class_name, id(), std::move(line().ldf_drop_offset))
     , ldf_ploss_a(ic, Element::class_name, id(), std::move(line().ldf_ploss_a))
@@ -137,6 +149,161 @@ struct LimitParts
 // orchestration.  Tested implicitly via the IEEE benchmark + losses
 // equivalence tests in `test_kirchhoff_modes_ieee.cpp`.
 
+/// Physical loss range [MW] of the unrated lines of @p stage (rule in `line_losses::physical_loss_range`), cached per stage on
+/// @p sc.  The first computation in a stage also logs how many lossy
+/// lines are unrated (no ``tmax`` or a ``tmax`` ≥
+/// `line_losses::tmax_placeholder`) and the range they get.
+[[nodiscard]] double unrated_loss_range(const SystemContext& sc,
+                                        const StageLP& stage,
+                                        std::span<const BlockLP> blocks)
+{
+  const auto suid = stage.uid();
+  if (const auto cached = sc.cached_loss_range(suid)) {
+    return *cached;
+  }
+  // A generator with no pmax and no capacity (or a non-finite / DblMax
+  // one) has no generation limit: the generation side is then undefined
+  // and skipped (as `theta_physical_range` does), never summed as 0 MW --
+  // that shrank the range below the flow one unlimited unit can push
+  // (overflow-priced losses on every real flow).
+  double gen_mw = 0.0;
+  bool gen_unbounded = false;
+  for (const auto& g : sc.elements<GeneratorLP>()) {
+    double g_max = 0.0;
+    for (const auto& block : blocks) {
+      const auto p = g.param_pmax(suid, block.uid());
+      if (!p && g.capacity_unset(stage)) {
+        gen_unbounded = true;
+        break;
+      }
+      const double v = p ? *p : g.capacity_at(stage, 0.0);
+      if (!std::isfinite(v) || v >= LinearProblem::DblMax) {
+        gen_unbounded = true;
+        break;
+      }
+      g_max = std::max(g_max, v);
+    }
+    gen_mw += g_max;
+  }
+  if (gen_unbounded) {
+    gen_mw = 0.0;
+  }
+  double demand_mw = 0.0;
+  for (const auto& block : blocks) {
+    double sum = 0.0;
+    for (const auto& d : sc.elements<DemandLP>()) {
+      const double v = d.param_lmax(suid, block.uid()).value_or(0.0);
+      if (std::isfinite(v) && v > 0.0) {
+        sum += v;
+      }
+    }
+    demand_mw = std::max(demand_mw, sum);
+  }
+  const double range = line_losses::physical_loss_range(gen_mw, demand_mw);
+  sc.cache_loss_range(suid, range);
+
+  std::size_t n_unrated = 0;
+  std::string first;
+  for (const auto& l : sc.elements<LineLP>()) {
+    if (!(l.param_resistance(suid).value_or(0.0) > 0.0)
+        || l.param_loss_envelope(suid).value_or(0.0) > 0.0)
+    {
+      continue;
+    }
+    // the loss range of a line with a capacity is the capacity
+    double env = l.capacity_unset(stage) ? 0.0 : l.capacity_at(stage, 0.0);
+    if (!(env > 0.0)) {
+      for (const auto& block : blocks) {
+        env = std::max(env, l.limit_envelope(suid, block.uid()));
+      }
+    }
+    if (line_losses::is_unrated_flow_cap(env) && n_unrated++ == 0) {
+      first = l.line().name;
+    }
+  }
+  if (n_unrated > 0) {
+    warn_once_per_key(
+        WarnKey {"line_losses:unrated_range", value_of(suid)},
+        "line_losses: {} line(s) with resistance have no physical rating "
+        "(tmax unset or >= {:g} MW placeholder; first: '{}') in stage {}: "
+        "their loss model uses the physical range {:.6g} MW = min(sum of "
+        "generator pmax {:.6g} MW, {:g} x peak sum of demand lmax {:.6g} "
+        "MW) "
+        "instead of the flow cap.  Leave tmax empty for unrated lines; set "
+        "Line.loss_envelope to override.",
+        n_unrated,
+        line_losses::tmax_placeholder,
+        first,
+        value_of(suid),
+        range,
+        gen_mw,
+        line_losses::kLossRangeDemandMargin,
+        demand_mw);
+  }
+  return range;
+}
+
+/// True when @p l is an UNLIMITED lossy line in @p stage (see
+/// `UnlimitedLineLosses`): a loss mode other than ``none``, no
+/// ``loss_envelope``, not marked for expansion, and no flow cap or a
+/// placeholder one (`line_losses::is_unrated_flow_cap`).  Used for the
+/// run log only; `resolve_loss_config` applies the same rule.
+[[nodiscard]] bool is_unlimited_lossy_line(const LineLP& l,
+                                           const SystemContext& sc,
+                                           const StageLP& stage,
+                                           std::span<const BlockLP> blocks)
+{
+  const auto suid = stage.uid();
+  if (l.expansion_marked() || l.param_loss_envelope(suid).value_or(0.0) > 0.0
+      || line_losses::resolve_mode(
+             l.line(), sc.options(), /*has_expansion=*/false)
+          == LineLossesMode::none)
+  {
+    return false;
+  }
+  double env = l.capacity_unset(stage) ? 0.0 : l.capacity_at(stage, 0.0);
+  if (!(env > 0.0)) {
+    for (const auto& block : blocks) {
+      env = std::max(env, l.limit_envelope(suid, block.uid()));
+    }
+  }
+  return line_losses::is_unrated_flow_cap(env);
+}
+
+/// One info line per run (the first stage that builds an unlimited
+/// line lossless): how many lossy lines are unlimited and built
+/// lossless under ``unlimited_line_losses = none``, and their names
+/// (the first `kMaxNames`).
+void log_unlimited_lossless_lines(const SystemContext& sc,
+                                  const StageLP& stage,
+                                  std::span<const BlockLP> blocks)
+{
+  if (!first_time_key("line_losses:unlimited_lossless")) {
+    return;
+  }
+  constexpr std::size_t kMaxNames = 10;
+  std::size_t count = 0;
+  std::string names;
+  for (const auto& l : sc.elements<LineLP>()) {
+    if (!is_unlimited_lossy_line(l, sc, stage, blocks)) {
+      continue;
+    }
+    if (count < kMaxNames) {
+      names += std::format("{}'{}'", count == 0 ? "" : ", ", l.line().name);
+    }
+    ++count;
+  }
+  SPDLOG_INFO(
+      "line_losses: {} unlimited line(s) (tmax unset or >= {:g} MW "
+      "placeholder, no loss_envelope) built lossless "
+      "(unlimited_line_losses = none): {}{}",
+      count,
+      line_losses::tmax_placeholder,
+      names,
+      count > kMaxNames ? std::format(", ... ({} more)", count - kMaxNames)
+                        : std::string {});
+}
+
 /// Resolve `LossConfig` for a (scenario, stage).  Bundles loss-mode
 /// resolution + per-stage scalar extraction (lossfactor, R, V, nseg,
 /// allocation) so the caller can hand a single value to
@@ -154,8 +321,19 @@ struct LimitParts
     double dlr_fmax_fallback,
     bool dlr_replace)
 {
-  const auto loss_mode =
+  auto loss_mode =
       line_losses::resolve_mode(raw_line, sc.options(), has_expansion);
+  // A LinDistFlow zero-impedance tie (`LineLP::ldf_tie`) is lossless
+  // unless `tie_line_losses = true` keeps its loss model, as a Kirchhoff
+  // tie (`PlanningLP::validate_line_reactance`).
+  if (loss_mode != LineLossesMode::none && !sc.options().tie_line_losses()
+      && self.ldf_tie(stage.uid(),
+                      sc.options(),
+                      sc.element<BusLP>(self.bus_a_sid()).bus(),
+                      sc.element<BusLP>(self.bus_b_sid()).bus()))
+  {
+    loss_mode = LineLossesMode::none;
+  }
 
   // `lossfactor` is now per-(stage, block) (PR-B).  The `LossConfig`
   // structure is built once per (line, stage) and reused across
@@ -169,13 +347,12 @@ struct LimitParts
   const auto first_buid = blocks.empty() ? BlockUid {} : blocks.front().uid();
   const auto lf = self.param_lossfactor(stage.uid(), first_buid).value_or(0.0);
   const auto R = self.param_resistance(stage.uid()).value_or(0.0);
-  // ``voltage`` omitted means per-unit mode (V = 1.0) — per the
-  // ``Line.voltage`` doc and matching both Kirchhoff emitters
-  // (`kirchhoff_node_angle.cpp`, `kirchhoff_cycle_basis.cpp`).  The
-  // previous ``value_or(0.0)`` made ``V² = 0`` and silently disabled
-  // the loss model for any line carrying resistance but no explicit
-  // voltage.
-  const auto V = self.param_voltage(stage.uid()).value_or(1.0);
+  // ``voltage`` omitted means per-unit mode: V² is the impedance base
+  // ``PlanningOptionsLP::line_pu_base_mva`` -- S_base under
+ // ``line_impedance_units = "pu"`` (``ℓ = R_pu·f²/S_base``), else 1 (historical V = 1).  The earlier ``value_or(0.0)``
+  // made V² = 0 and silently disabled the loss model of such lines.
+  const auto V = self.param_voltage(stage.uid())
+                     .value_or(std::sqrt(sc.options().line_pu_base_mva()));
   // Pass ``loss_segments`` through verbatim (no ``max(1, …)`` clamp).
   // ``nseg = 0`` is a legitimate "no PWL" input; ``line_losses::
   // make_config`` rewrites the mode to ``none`` so the dispatch
@@ -220,10 +397,68 @@ struct LimitParts
   // fmax-fallback here would mark every line as "decoupled" and release
   // the per-segment caps, breaking the legacy flow-cap-anchored model.
   const auto loss_env = self.param_loss_envelope(stage.uid());
-  const double explicit_envelope =
-      (loss_env && *loss_env > 0.0) ? *loss_env : 0.0;
+  double explicit_envelope = (loss_env && *loss_env > 0.0) ? *loss_env : 0.0;
 
-  const auto allocation = raw_line.loss_allocation_mode_enum();
+  // Unlimited line (no flow cap, or a placeholder cap; no declared
+  // ``loss_envelope``; not expandable): "if you don't care about the
+  // limit, why care about the losses".  ``unlimited_line_losses``
+  // (default ``none``) builds it lossless -- one free signed flow column,
+  // so no fp/fn circulation -- or with the ``tangent_signed_flow`` model,
+  // the one proven without a cap; ``keep`` is the historical behaviour
+  // (the line's own mode over the physical range below).
+  if (loss_mode != LineLossesMode::none && explicit_envelope <= 0.0
+      && !has_expansion && !self.expansion_marked()
+      && line_losses::is_unrated_flow_cap(fmax))
+  {
+    switch (sc.options().unlimited_line_losses()) {
+      case UnlimitedLineLosses::none:
+        loss_mode = LineLossesMode::none;
+        log_unlimited_lossless_lines(sc, stage, blocks);
+        break;
+      case UnlimitedLineLosses::tangent_signed_flow:
+        loss_mode = R > 0.0 ? LineLossesMode::tangent_signed_flow
+                            : LineLossesMode::none;
+        break;
+      case UnlimitedLineLosses::keep:
+        break;
+    }
+  }
+
+// Unrated line: no ``tmax`` / capacity, or the 9999
+  // "unlimited" placeholder, is no physical range.  A PWL spread over
+  // ±9999 MW makes its first segment thousands of MW wide, so the secant
+  // books many times the quadratic loss of the real flow (WSCC 9: 508
+  // MWh of LP losses vs 48.5 MWh AC, load shed).  Spread the loss model
+  // over the physical range of the system instead, as a decoupled
+  // envelope: the flow cap is unchanged and flow past the range keeps a
+  // loss through ONE unbounded overflow tier (``placeholder_cap``: never a
+  // ladder ending on the placeholder), priced at ``loss_overflow_cost``.
+  double lf_eff = lf;
+  bool placeholder_cap = false;
+  if (loss_mode != LineLossesMode::none && R > 0.0 && explicit_envelope <= 0.0
+      && line_losses::is_unrated_flow_cap(fmax))
+  {
+    const double range = unrated_loss_range(sc, stage, blocks);
+    if (range > 0.0 && (!(fmax > 0.0) || range < fmax)) {
+      explicit_envelope = range;
+      placeholder_cap = true;
+      // The single secant of ``linear`` is sized by the same range.
+      if (!(lf_eff > 0.0) && V > 0.0) {
+        lf_eff = R * range / (V * V);
+      }
+    }
+  }
+
+  // Loss allocation: per-line ``loss_allocation_mode`` beats the global
+  // ``model_options.loss_allocation_mode``; when neither is set the
+  // allocation follows the losses mode (resolved after ``make_config``
+  // below: ``split`` for ``tangent_signed_flow``, ``receiver`` else).
+  const auto line_allocation = raw_line.loss_allocation_mode_opt();
+  const auto requested_allocation = line_allocation.has_value()
+      ? line_allocation
+      : sc.options().loss_allocation_mode();
+  const auto allocation =
+      requested_allocation.value_or(LossAllocationMode::receiver);
   // Resolve the per-MWh loss-column ε cost: per-line override (when set)
   // beats the global ``model_options.loss_cost_eps`` default (0.1 $/MWh
   // when unset).  An explicit ``0.0`` disables the loss-column cost.
@@ -267,7 +502,7 @@ struct LimitParts
   auto config = line_losses::make_config(loss_mode,
                                          raw_line,
                                          allocation,
-                                         lf,
+                                         lf_eff,
                                          R,
                                          V,
                                          nseg,
@@ -279,6 +514,7 @@ struct LimitParts
                                          use_sos2,
                                          loss_overflow_cost,
                                          loss_flow_abs_cost);
+  config.placeholder_cap = placeholder_cap && config.loss_envelope > 0.0;
   // Single secant sized by the rating: the loss factor
   // ``R·fmax/V²`` is the loss fraction AT the rating, applied to every
   // flow.  On an unrated line (``tmax`` far above the actual flow) it
@@ -301,6 +537,34 @@ struct LimitParts
         config.lossfactor,
         fmax,
         100.0 * config.lossfactor);
+  }
+
+  // Signed flow (``tangent_signed_flow``): ONE signed flow column, so the
+  // physical sender / receiver swap with the sign of the flow and only
+  // ``split`` (50/50) is sign-symmetric — ``add_tangent_signed_flow``
+  // books ``split`` whatever it is given.  Resolve it here so the config
+  // states the allocation actually used (``thermal_loss_share`` and the
+  // loss write-out read it), and warn ONLY when the user explicitly asked
+  // for ``receiver`` / ``sender`` (per line, or globally): the unset
+  // default no longer warns about gtopt's own default combination.
+  if (config.mode == LineLossesMode::tangent_signed_flow
+      && config.allocation != LossAllocationMode::split)
+  {
+    if (requested_allocation.has_value()) {
+      const bool per_line = line_allocation.has_value();
+      warn_once_per_key(
+          per_line ? std::format("Line:{}:tsf_loss_allocation", raw_line.name)
+                   : std::string {"model_options:tsf_loss_allocation"},
+          "tangent_signed_flow: loss_allocation_mode '{}' ({}) is "
+          "direction-blind for signed flow and was overridden to 'split' "
+          "(the only sign-symmetric mode; first line: '{}').  Leave "
+          "loss_allocation_mode unset or set 'split' to silence this.",
+          enum_name(config.allocation),
+          per_line ? "Line.loss_allocation_mode"
+                   : "model_options.loss_allocation_mode",
+          raw_line.name);
+    }
+    config.allocation = LossAllocationMode::split;
   }
 
   // Thermal limit vs losses: per-line override beats
@@ -400,7 +664,7 @@ std::optional<double> LineLP::bound_unset_expansion(
             "default_expansion_capacity_bound";
         break;
     }
-    spdlog::warn(
+    SPDLOG_WARN(
         "line '{}': capacity unset and no finite expansion limit; "
         "{:.6g} MW used as the capainst bound for {} ({}).  A build "
         "above it is cut at the bound.  Set Line.capmax (or a finite "
@@ -415,6 +679,142 @@ std::optional<double> LineLP::bound_unset_expansion(
 }
 
 // ── add_to_lp ───────────────────────────────────────────────────────
+
+bool LineLP::is_built(const SystemContext& sc, const StageLP& stage) const
+{
+  return is_active(stage) && sc.element<BusLP>(bus_a_sid()).is_active(stage)
+      && sc.element<BusLP>(bus_b_sid()).is_active(stage);
+}
+
+double LineLP::pst_abs_max_rad(StageUid s) const
+{
+  if (!m_pst_controllable_) {
+    return 0.0;
+  }
+  const double lo = phase_shift_min_deg.at(s).value_or(0.0);
+  const double hi = phase_shift_max_deg.at(s).value_or(0.0);
+  return std::max(std::abs(lo), std::abs(hi)) * std::numbers::pi / 180.0;
+}
+
+void LineLP::add_phase_shift_cols(const SystemContext& sc,
+                                  const ScenarioLP& scenario,
+                                  const StageLP& stage,
+                                  LinearProblem& lp)
+{
+  // Controllable PST (`Line.phase_shift_mode = "controllable"`): one
+  // angle column α [deg] per block that has a flow column, bounded by
+  // the stage range.  It enters the line's KVL row in place of the fixed
+  // `phase_shift_deg` (node_angle: `kirchhoff::node_angle`; cycle_basis:
+  // the loop rows through this line).  A line with no DC KVL row
+  // (transport model, single bus, DC link, LinDistFlow branch) gets no
+  // column: the angle is meaningless there (validation warns).
+  if (!m_pst_controllable_) {
+    return;
+  }
+  const auto& opts = sc.options();
+  if (!opts.use_kirchhoff() || opts.use_single_bus()) {
+    return;
+  }
+  const auto suid = stage.uid();
+  const double V = param_voltage(suid).value_or(1.0);
+  const auto x_opt = param_reactance(suid);
+  const auto kind = opts.classify_line_reactance(x_opt, V);
+  if (kind == LineKvlKind::dc) {
+    return;
+  }
+  if (kind == LineKvlKind::ac
+      && param_tap_ratio(suid).value_or(1.0) * x_opt.value_or(0.0) == 0.0)
+  {
+    return;
+  }
+  if (opts.use_lindistflow()) {
+    const auto& bus_a_lp = sc.element<BusLP>(bus_a_sid());
+    const auto& bus_b_lp = sc.element<BusLP>(bus_b_sid());
+    if (!(bus_a_lp.ldf_dc_zone(sc) && bus_b_lp.ldf_dc_zone(sc))) {
+      return;
+    }
+  }
+
+  const auto lo_deg = phase_shift_min_deg.at(suid);
+  const auto hi_deg = phase_shift_max_deg.at(suid);
+  if (!lo_deg || !hi_deg || !std::isfinite(*lo_deg) || !std::isfinite(*hi_deg)
+      || *lo_deg > *hi_deg)
+  {
+    throw std::runtime_error(std::format(
+        "Line '{}' (uid={}): phase_shift_mode=controllable needs finite "
+        "phase_shift_min_deg <= phase_shift_max_deg at stage {}",
+        line().name,
+        uid(),
+        suid));
+  }
+  const double cost_phys = phase_shift_cost.at(suid).value_or(0.0);
+
+  // α is an angle like θ: give it the θ column scale (θ_LP = scale_theta
+  // · θ [rad]) so the KVL row stays balanced.  Physical unit = degrees,
+  // hence the extra 180/π.
+  const double scale_theta = opts.scale_theta();
+  const double col_scale =
+      180.0 / std::numbers::pi / (scale_theta > 0.0 ? scale_theta : 1.0);
+
+  const auto& fpc = flowp_cols_at(scenario, stage);
+  const auto& fnc = flown_cols_at(scenario, stage);
+  const auto& fpsc = flowp_seg_cols_at(scenario, stage);
+  const auto& fnsc = flown_seg_cols_at(scenario, stage);
+  const auto& fsc = flows_cols_at(scenario, stage);
+
+  BIndexHolder<ColIndex> cols;
+  for (const auto& block : stage.blocks()) {
+    const auto buid = block.uid();
+    if (!(fpc.contains(buid) || fnc.contains(buid) || fpsc.contains(buid)
+          || fnsc.contains(buid) || fsc.contains(buid)))
+    {
+      continue;  // line open in this block: no KVL row, no angle
+    }
+    const auto ctx = make_block_context(scenario.uid(), suid, buid);
+    const auto acol = lp.add_col(SparseCol {
+        .lowb = *lo_deg,
+        .uppb = *hi_deg,
+        .scale = col_scale,
+        .class_name = Element::class_name.full_name(),
+        .variable_name = PhaseShiftAngleName,
+        .variable_uid = uid(),
+        .context = ctx,
+    });
+    cols[buid] = acol;
+
+    if (cost_phys > 0.0) {
+      // |α| ≥ ±α, priced per degree and hour (tie-breaker only).
+      const auto abs_col = lp.add_col(SparseCol {
+          .lowb = 0.0,
+          .uppb = std::max(std::abs(*lo_deg), std::abs(*hi_deg)),
+          .cost = CostHelper::block_ecost(scenario, stage, block, cost_phys),
+          .scale = col_scale,
+          .class_name = Element::class_name.full_name(),
+          .variable_name = PhaseShiftAbsName,
+          .variable_uid = uid(),
+          .context = ctx,
+      });
+      for (const auto& [name, sign] : {std::pair {PhaseShiftAbsPName, -1.0},
+                                       std::pair {PhaseShiftAbsNName, +1.0}})
+      {
+        auto row =
+            SparseRow {
+                .class_name = Element::class_name.full_name(),
+                .constraint_name = name,
+                .variable_uid = uid(),
+                .context = ctx,
+            }
+                .greater_equal(0.0);
+        row[abs_col] = 1.0;
+        row[acol] = sign;
+        std::ignore = lp.add_row(std::move(row));
+      }
+    }
+  }
+  if (!cols.empty()) {
+    phase_shift_cols[std::tuple {scenario.uid(), suid}] = std::move(cols);
+  }
+}
 
 bool LineLP::add_to_lp(SystemContext& sc,
                        const ScenarioLP& scenario,
@@ -432,7 +832,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
   }
 
   // F9: register filter metadata for sum(...) predicates.
-  {
+  if (sc.need_ampl_element_metadata(ampl_name, uid())) {
     AmplElementMetadata metadata;
     metadata.reserve(3);
     if (const auto& t = line().type) {
@@ -455,6 +855,10 @@ bool LineLP::add_to_lp(SystemContext& sc,
   const auto& bus_a_lp = sc.element<BusLP>(bus_a_sid());
   const auto& bus_b_lp = sc.element<BusLP>(bus_b_sid());
   if (!bus_a_lp.is_active(stage) || !bus_b_lp.is_active(stage)) {
+    warn_ref_once(Element::class_name.full_name(),
+                  uid(),
+                  "line (end bus out of service)",
+                  bus_a_lp.is_active(stage) ? bus_b_lp.uid() : bus_a_lp.uid());
     return true;
   }
 
@@ -669,6 +1073,21 @@ bool LineLP::add_to_lp(SystemContext& sc,
     map_reserve(oprows, blocks.size());
     map_reserve(onrows, blocks.size());
   }
+  if (dlr_on) {
+    map_reserve_all(blocks.size(), dlr_rating_b, critical_span_b, dlr_refs_b);
+    if (m_dlr_->has_emergency()) {
+      map_reserve(dlr_rating_e_b, blocks.size());
+    }
+    if (m_dlr_->mode() == LineDlrSpanMode::rows) {
+      map_reserve(span_rows_b, blocks.size());
+    }
+  }
+  if (m_rating_limits_) {
+    map_reserve_all(blocks.size(), limp_b, limn_b);
+  }
+  if (record_normal_limit) {
+    map_reserve(nlim_b, blocks.size());
+  }
 
   // Lines with rating limits: the loss geometry (segment widths, chord)
   // is spread over the STAGE envelope of the static limits and the
@@ -686,9 +1105,12 @@ bool LineLP::add_to_lp(SystemContext& sc,
     if (!(deg > 0.0) || !(x > 0.0)) {
       return LinearProblem::DblMax;
     }
-    const double v = param_voltage(stage.uid()).value_or(1.0);
+    // V² of the impedance base: kV² of a line with voltage, else
+    // `line_pu_base_mva` (S_base under line_impedance_units = "pu", #968)
+    const double v2 =
+        impedance_v2(stage.uid(), sc.options().line_pu_base_mva());
     const double tap = param_tap_ratio(stage.uid()).value_or(1.0);
-    return v * v * (deg * std::numbers::pi / 180.0)
+    return v2 * (deg * std::numbers::pi / 180.0)
         / (x * (tap > 0.0 ? tap : 1.0));
   }();
   const auto parts_at = [&](BlockUid buid, bool fwd)
@@ -749,6 +1171,9 @@ bool LineLP::add_to_lp(SystemContext& sc,
   }
   // Per-block DLR hard rating [MW] (LinDistFlow caps the MVA with it).
   BIndexHolder<double> ldf_dlr_rating;
+  if (dlr_on) {
+    map_reserve(ldf_dlr_rating, blocks.size());
+  }
   for (const auto& [block_idx, block] : enumerate(blocks)) {
     const auto buid = block.uid();
     // Per-block in-service flag (PLEXOS ``Line.Units`` / ``Lin_Units.csv``).
@@ -1460,7 +1885,16 @@ bool LineLP::add_to_lp(SystemContext& sc,
 
   // ``rows`` mode: report spans that never bind in this (scenario,
   // stage) — candidates to drop from the critical-span list.
-  if (dlr_on && m_dlr_->mode() == LineDlrSpanMode::rows) {
+  // The span-name list is text for the two log lines only: build it
+  // only when one of them is emitted (the info line once per LineLP,
+  // the debug line only when SPDLOG_DEBUG is compiled in and debug is
+  // on), not for every later (scenario, stage) of a ``rows``-mode line.
+  constexpr bool debug_compiled = SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG;
+  if (dlr_on && m_dlr_->mode() == LineDlrSpanMode::rows
+      && std::ranges::find(span_critical, false) != span_critical.end()
+      && (!m_dlr_never_critical_logged_
+          || (debug_compiled && spdlog::should_log(spdlog::level::debug))))
+  {
     std::string never;
     for (const auto& [k, crit] : enumerate(span_critical)) {
       if (!crit) {
@@ -1469,23 +1903,21 @@ bool LineLP::add_to_lp(SystemContext& sc,
                              m_dlr_->spans()[static_cast<std::size_t>(k)].name);
       }
     }
-    if (!never.empty()) {
-      if (!m_dlr_never_critical_logged_) {
-        m_dlr_never_critical_logged_ = true;
-        spdlog::info(
-            "Line '{}' dlr: span(s) {} never critical in scenario {} stage {} "
-            "(dominated in every block; no rows emitted)",
-            line().name,
-            never,
-            scenario.uid(),
-            stage.uid());
-      } else {
-        SPDLOG_DEBUG("Line '{}' dlr: span(s) {} never critical (s={} t={})",
-                     line().name,
-                     never,
-                     scenario.uid(),
-                     stage.uid());
-      }
+    if (!m_dlr_never_critical_logged_) {
+      m_dlr_never_critical_logged_ = true;
+      SPDLOG_INFO(
+          "Line '{}' dlr: span(s) {} never critical in scenario {} stage {} "
+          "(dominated in every block; no rows emitted)",
+          line().name,
+          never,
+          scenario.uid(),
+          stage.uid());
+    } else {
+      SPDLOG_DEBUG("Line '{}' dlr: span(s) {} never critical (s={} t={})",
+                   line().name,
+                   never,
+                   scenario.uid(),
+                   stage.uid());
     }
   }
 
@@ -1503,6 +1935,16 @@ bool LineLP::add_to_lp(SystemContext& sc,
   // `flowp_seg_cols` for non-direct-mode lines, `flowp_cols` for
   // piecewise_direct lines).  `.at(st_key)` would throw on those
   // missing keys.
+  // Controllable PST angle columns (before the KVL rows that use them).
+  phase_shift_cols.erase(st_key);
+  add_phase_shift_cols(sc, scenario, stage, lp);
+  if (const auto it = phase_shift_cols.find(st_key);
+      it != phase_shift_cols.end())
+  {
+    sc.add_ampl_variable(
+        ampl_name, uid(), PhaseShiftAngleName, scenario, stage, it->second);
+  }
+
   auto trows = kirchhoff::add_line_kvl_rows(sc,
                                             scenario,
                                             stage,
@@ -1540,6 +1982,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
       return c == cm.end() ? 0.0 : c->second;
     };
     BIndexHolder<AcTerms> terms;
+    map_reserve(terms, stage.blocks().size());
     for (const auto& block : stage.blocks()) {
       const auto buid = block.uid();
       AcTerms t;
@@ -1577,14 +2020,14 @@ bool LineLP::add_to_lp(SystemContext& sc,
   // ── Register PAMPL-visible columns ────────────────────────────────
   // `capainst` is registered centrally by CapacityBase::add_to_lp.
   //
-  // `line.flow` is the ONLY AMPL-exposed line attribute.  The
-  // per-direction flow columns (`flowp` / `flown` / `flows`), the loss
-  // legs (`lossp` / `lossn`) and the overload slacks (`overloadp` /
-  // `overloadn`) are internal LP decompositions with no user-constraint
-  // use case and are NOT registered as AMPL attributes — they remain real
-  // LP columns (used for KVL/loss rows and output), just not addressable
-  // from PAMPL.  `flow` below folds the signed flow columns into one
-  // weighted sum.
+  // `line.flow` and `line.loss` are the AMPL-exposed line variables.
+  // The per-direction flow columns (`flowp` / `flown` / `flows`), the
+  // loss legs (`lossp` / `lossn`) and the overload slacks (`overloadp` /
+  // `overloadn`) are internal LP decompositions and are NOT registered as
+  // AMPL attributes on their own — they remain real LP columns (used for
+  // KVL/loss rows and output).  `flow` below folds the signed flow
+  // columns into one weighted sum, `loss` the loss representation of the
+  // active loss mode.
   //
   // ── line.flow — the ONLY AMPL-exposed flow attribute ──────────────
   // The signed physical flow, registered DIRECTLY as a weighted sum of
@@ -1596,6 +2039,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
   // single weighted-sum entry replaces the former three per-direction
   // registrations plus the class-level `flow = +flowp − flown` compound.
   BIndexHolder<std::vector<std::pair<ColIndex, double>>> flow_weighted;
+  map_reserve(flow_weighted, blocks.size());
   const auto accumulate_flow = [&](const auto& cols, double sign)
   {
     const auto it = cols.find(st_key);
@@ -1635,6 +2079,58 @@ bool LineLP::add_to_lp(SystemContext& sc,
   if (!flow_weighted.empty()) {
     sc.add_ampl_variable(
         ampl_name, uid(), FlowName, scenario, stage, flow_weighted);
+  }
+
+  // ── line.loss — total dissipated power [MW], both directions ─────
+  // The same LP-consistent loss `add_to_output` writes to `loss_sol`:
+  // `lossp + lossn` (explicit loss columns: piecewise / bidirectional /
+  // adaptive), `Σ_k lf_k · seg_k` over both directions (piecewise_direct)
+  // or `lf · flowp + lf · flown` (linear).  Not registered for a lossless
+  // line (the term is then an implicit 0 through the catalogue).
+  BIndexHolder<std::vector<std::pair<ColIndex, double>>> loss_weighted;
+  const auto accumulate_loss_cols = [&](const STBIndexHolder<ColIndex>& cols)
+  {
+    if (const auto it = cols.find(st_key); it != cols.end()) {
+      for (const auto& [buid, col] : it->second) {
+        loss_weighted[buid].emplace_back(col, 1.0);
+      }
+    }
+  };
+  const auto accumulate_loss_factor = [&](const auto& cols, const auto& factors)
+  {
+    const auto cit = cols.find(st_key);
+    const auto fit = factors.find(st_key);
+    if (cit == cols.end() || fit == factors.end()) {
+      return;
+    }
+    for (const auto& [buid, held] : cit->second) {
+      const auto lit = fit->second.find(buid);
+      if (lit == fit->second.end()) {
+        continue;
+      }
+      if constexpr (std::is_same_v<std::decay_t<decltype(held)>, ColIndex>) {
+        if (lit->second != 0.0) {
+          loss_weighted[buid].emplace_back(held, lit->second);
+        }
+      } else {  // piecewise_direct: per-segment loss factors
+        const auto n = std::min(held.size(), lit->second.size());
+        for (std::size_t k = 0; k < n; ++k) {
+          if (lit->second[k] != 0.0) {
+            loss_weighted[buid].emplace_back(held[k], lit->second[k]);
+          }
+        }
+      }
+    }
+  };
+  accumulate_loss_cols(lossp_cols);
+  accumulate_loss_cols(lossn_cols);
+  accumulate_loss_factor(flowp_seg_cols, flowp_seg_loss);
+  accumulate_loss_factor(flown_seg_cols, flown_seg_loss);
+  accumulate_loss_factor(flowp_cols, flowp_lossfactor);
+  accumulate_loss_factor(flown_cols, flown_lossfactor);
+  if (!loss_weighted.empty()) {
+    sc.add_ampl_variable(
+        ampl_name, uid(), LossName, scenario, stage, loss_weighted);
   }
 
   return true;
@@ -1701,16 +2197,22 @@ bool LineLP::add_to_output(OutputContext& out) const
   //   * ``flown_sol``   = ``primal(flown)`` (always ≥ 0) — the raw
   //     negative-direction primal; consumers that want the directional
   //     split can recover ``flowp = flow + flown``.
-  //   * ``flown_cost``  = the reduced cost the SIGN-BASED rule did NOT
-  //     pick for ``flow_cost``.  When ``flow > 0`` we picked
-  //     ``rc[flowp]`` → ``flown_cost = rc[flown]``.  When ``flow < 0``
-  //     we picked ``−rc[flown]`` → ``flown_cost = rc[flowp]``.  When
-  //     ``flow = 0`` the LP is idle so both rcs are emitted as zero in
-  //     the main stream; ``flown_cost`` carries ``rc[flown]``.
+  //   * ``flowe_cost``  = the reduced cost the SIGN-BASED rule did NOT
+  //     pick for ``flow_cost`` (written under ``FloweName``, see below).
+  //     When ``flow > 0`` we picked ``rc[flowp]`` → ``flowe_cost =
+  //     rc[flown]``.  When ``flow < 0`` we picked ``−rc[flown]`` →
+  //     ``flowe_cost = rc[flowp]``.  When ``flow = 0`` the LP is idle so
+  //     both rcs are emitted as zero in the main stream; ``flowe_cost``
+  //     carries ``rc[flown]``.
   STBIndexHolder<double> flow_signed_sol;
   STBIndexHolder<double> flow_signed_cost;
   STBIndexHolder<double> flown_extras_sol;
   STBIndexHolder<double> flown_extras_cost;
+  // One (s,t) entry per populated flow holder (the modes are exclusive).
+  map_reserve_all(flowp_cols.size() + flows_cols.size() + flowp_seg_cols.size(),
+                  flow_signed_sol,
+                  flow_signed_cost);
+  map_reserve_all(flown_cols.size(), flown_extras_sol, flown_extras_cost);
 
   // Under the dual-recovery bail the solve publishes the MIP primal
   // with NO reduced costs (`col_cost_span` empty) — reading
@@ -1735,6 +2237,10 @@ bool LineLP::add_to_output(OutputContext& out) const
       // STBIndexHolders short-circuit the emit call at the bottom.
       auto* dst_fn_p = has_flown_st ? &flown_extras_sol[st_key] : nullptr;
       auto* dst_fn_c = has_flown_st ? &flown_extras_cost[st_key] : nullptr;
+      map_reserve_all(p_blocks.size(), dst_p, dst_c);
+      if (n_blocks != nullptr) {
+        map_reserve_all(n_blocks->size(), *dst_fn_p, *dst_fn_c);
+      }
       for (const auto& [buid, pcol] : p_blocks) {
         const double fp = out.primal(pcol);
         const double rcp = has_rc ? out.cost(pcol) : 0.0;
@@ -1795,6 +2301,7 @@ bool LineLP::add_to_output(OutputContext& out) const
   for (const auto& [st_key, s_blocks] : flows_cols) {
     auto& dst_p = flow_signed_sol[st_key];
     auto& dst_c = flow_signed_cost[st_key];
+    map_reserve_all(s_blocks.size(), dst_p, dst_c);
     for (const auto& [buid, scol] : s_blocks) {
       dst_p[buid] = out.primal(scol);
       dst_c[buid] = has_rc ? out.cost(scol) : 0.0;
@@ -1864,6 +2371,7 @@ bool LineLP::add_to_output(OutputContext& out) const
       }
       auto& dst_p = flow_signed_sol[st_key];
       auto& dst_c = flow_signed_cost[st_key];
+      map_reserve_all(buids.size(), dst_p, dst_c);
       for (const auto buid : buids) {
         const auto [fp, rcp_abs] = sum_segs(flowp_seg_cols, st_key, buid);
         const auto [fn, rcn_abs] = sum_segs(flown_seg_cols, st_key, buid);
@@ -1921,14 +2429,16 @@ bool LineLP::add_to_output(OutputContext& out) const
   // The directional split is OPT-IN via the `extras` gate:
   // `Line/lossn_sol.parquet` carries the B→A leg.  Useful for
   // arbitrage diagnostics; the A→B leg is implicitly `loss − lossn`.
-  // PAMPL UCs that want the per-block total still reference the
-  // class-level compound `line.loss = +lossp + lossn`.
+  // PAMPL UCs that want the per-block total reference `line.loss`,
+  // registered in `add_to_lp` from the same three representations.
   if (!lossp_cols.empty() || !lossn_cols.empty()) {
     STBIndexHolder<std::vector<ColIndex>> loss_combined;
+    map_reserve(loss_combined, std::max(lossp_cols.size(), lossn_cols.size()));
     const auto merge_in = [&loss_combined](const auto& src)
     {
       for (const auto& [st_key, blocks] : src) {
         auto& dst_blocks = loss_combined[st_key];
+        map_reserve(dst_blocks, blocks.size());
         for (const auto& [buid, col] : blocks) {
           dst_blocks[buid].push_back(col);
         }
@@ -1965,6 +2475,7 @@ bool LineLP::add_to_output(OutputContext& out) const
           continue;
         }
         auto& dst_blocks = loss_values[st_key];
+        map_reserve(dst_blocks, blocks.size());
         for (const auto& [buid, seg_cols] : blocks) {
           const auto lbit = lit->second.find(buid);
           if (lbit == lit->second.end()) {
@@ -2013,6 +2524,7 @@ bool LineLP::add_to_output(OutputContext& out) const
           continue;
         }
         auto& dst_blocks = loss_values[st_key];
+        map_reserve(dst_blocks, blocks.size());
         for (const auto& [buid, col] : blocks) {
           const auto lbit = lit->second.find(buid);
           if (lbit == lit->second.end()) {
@@ -2155,6 +2667,16 @@ bool LineLP::add_to_output(OutputContext& out) const
   }
   if (!m_sac_.empty()) {  // transmission AC check (`ac_check`)
     out.add_col_sol_values(cname, SacName, pid, m_sac_);
+  }
+
+  // Controllable PST: the angle α [deg] per block and its reduced cost,
+  // the marginal value of one more degree of angle range [$/(deg·h)]
+  // (nonzero only when α sits at `phase_shift_min_deg` / `_max_deg`).
+  if (!phase_shift_cols.empty()) {
+    out.add_col_sol(cname, PhaseShiftAngleName, pid, phase_shift_cols);
+    if (has_rc) {
+      out.add_col_cost(cname, PhaseShiftAngleName, pid, phase_shift_cols);
+    }
   }
 
   return CapacityBase::add_to_output(out);

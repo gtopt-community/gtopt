@@ -55,6 +55,11 @@ def test_element_schemas_every_entry_has_fields() -> None:
 # The C++ JSON parser uses the name as the primary key for these.
 NAME_ONLY_ELEMENTS: frozenset[str] = frozenset({"user_param"})
 
+# Elements whose C++ contract reads ``uid`` as optional
+# (``json_number_null<"uid", Uid>`` in json_emission_source.hpp): the
+# schema generated from the contract mirrors that.
+OPTIONAL_UID_ELEMENTS: frozenset[str] = frozenset({"emission_source"})
+
 
 @pytest.mark.parametrize("elem", sorted(ELEMENT_SCHEMAS.keys()))
 def test_element_schemas_uid_and_name_are_required(elem: str) -> None:
@@ -72,6 +77,8 @@ def test_element_schemas_uid_and_name_are_required(elem: str) -> None:
     if elem in NAME_ONLY_ELEMENTS:
         return
     assert "uid" in field_index, f"{elem!r} missing 'uid' field"
+    if elem in OPTIONAL_UID_ELEMENTS:
+        return
     # uid is required for everything outside NAME_ONLY_ELEMENTS.
     assert field_index["uid"].get("required") is True, f"{elem!r} 'uid' must be required"
 

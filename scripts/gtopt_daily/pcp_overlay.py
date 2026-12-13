@@ -51,6 +51,16 @@ from gtopt_daily.names import NameMap, match_names
 PHASE0_DEMAND_MODES = ("pcp-shape", "plp")
 PHASE0_INFLOW_MODES = ("plp", "pcp")
 PHASE0_PMAX_MODES = ("pcp", "plp")
+#: Volume frame of the PCP -> base reservoir eini mapping.  ``auto``: detect
+#: per reservoir whether the base holds the useful band or the total volume;
+#: a useful-band base takes ``eini_total - vmin_total`` with ``vmin_total``
+#: from ``--volume-offsets`` (operator / Infotecnica data), never from the
+#: PLEXOS band.  ``plexos-band``: as ``auto`` but the offset defaults to the
+#: PCP ``emin`` (comparison only).  ``total``: the PCP volume as is (the
+#: behaviour before the frame check).
+VOLUME_FRAMES = ("auto", "plexos-band", "total")
+#: Relative band tolerance of the useful-frame detection.
+BAND_REL_TOL = 0.05
 
 #: Commitment fields never copied (identity / provenance).
 _COMMIT_SKIP = frozenset({"uid", "name", "generator", "description"})
@@ -65,6 +75,9 @@ class OverlayOptions:
     pmax: str = "pcp"
     commitments: bool = True
     initial_states: bool = True
+    volume_frame: str = "auto"
+    #: ``{reservoir: total volume at the useful-band floor}`` [base units]
+    volume_offsets: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -335,11 +348,138 @@ def _clamp(v: float, lo: Any, hi: Any) -> float:
     return v
 
 
+def load_volume_offsets(path: Path | None) -> dict[str, float]:
+    """``{reservoir: vmin_total}`` from a ``reservoir,vmin_total[,source]`` CSV."""
+    if path is None:
+        return {}
+    df = pd.read_csv(path)
+    missing = {"reservoir", "vmin_total"} - set(df.columns)
+    if missing:
+        raise ValueError(f"{path}: missing columns {sorted(missing)}")
+    return {
+        str(r): float(v) for r, v in zip(df["reservoir"], df["vmin_total"], strict=True)
+    }
+
+
+def _first_value(value: Any) -> float | None:
+    """First numeric value of a scalar / ``[stage][block]`` PCP field."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, list) and value:
+        return _first_value(value[0])
+    return None
+
+
+def map_reservoir_eini(  # noqa: PLR0912
+    pcp_res: Mapping[str, Any],
+    base_res: Mapping[str, Any],
+    frame: str = "auto",
+    offset: float | None = None,
+) -> dict[str, Any]:
+    """Map the PCP day-D volume onto the base reservoir's volume frame.
+
+    PCP (PLEXOS) volumes are totals, ``[emin_p, emax_p]`` the operating band.
+    A base reservoir whose ``emin`` is 0 and whose ``emax`` equals the PCP band
+    (``emax_p - emin_p``, within :data:`BAND_REL_TOL`) holds the USEFUL band
+    (e.g. a regulation pond: ANGOSTURA 6.41 hm3 of a ~112 hm3 reservoir), so
+    its initial volume is ``eini_p - offset`` with *offset* the total volume
+    at the band floor (operator data; ``plexos-band`` falls back to
+    ``emin_p``).  Without an offset the base ``eini`` is kept and flagged.
+    Otherwise the base holds totals and ``eini_p`` is used as is.  Volumes
+    are converted by the ratio of the ``flow_conversion_rate`` (PCP
+    m3/s-day -> base hm3).  A value outside the base bounds is clamped and
+    flagged ``warning`` (never silently).
+    """
+    if frame not in VOLUME_FRAMES:
+        raise ValueError(f"volume frame {frame!r} not in {VOLUME_FRAMES}")
+    p_fcr = float(pcp_res.get("flow_conversion_rate", 0.0036))
+    b_fcr = float(base_res.get("flow_conversion_rate", 0.0036))
+    conv = b_fcr / p_fcr
+    eini_t = float(pcp_res["eini"]) * conv
+    emin_p = _first_value(pcp_res.get("emin"))
+    emax_p = _first_value(pcp_res.get("emax"))
+    b_emin, b_emax = base_res.get("emin"), base_res.get("emax")
+    entry: dict[str, Any] = {
+        "pcp_eini_converted": eini_t,
+        "base_eini": base_res.get("eini"),
+    }
+    band = None
+    if emin_p is not None and emax_p is not None:
+        entry["pcp_emin_converted"] = emin_p * conv
+        entry["pcp_emax_converted"] = emax_p * conv
+        band = (emax_p - emin_p) * conv
+        entry["pcp_band"] = band
+    num = (int, float)
+    if isinstance(b_emax, num) and not isinstance(b_emax, bool):
+        entry["base_emax"] = float(b_emax)
+    used_frame = "total"
+    value: float | None = eini_t
+    base_useful = (
+        isinstance(b_emin, num)
+        and not isinstance(b_emin, bool)
+        and abs(float(b_emin)) <= 1e-9
+    )
+    if (
+        frame in ("auto", "plexos-band")
+        and emin_p is not None
+        and emin_p > 0.0
+        and base_useful
+    ):
+        b_max = entry.get("base_emax")
+        if band is not None and b_max is not None and b_max > 0.0:
+            rel = abs(band - b_max) / b_max
+            entry["band_rel_diff"] = rel
+            if rel <= BAND_REL_TOL:
+                used_frame = "useful"
+                if offset is None and frame == "plexos-band":
+                    offset = emin_p * conv
+                    entry["offset_source"] = "PLEXOS band floor (comparison)"
+                elif offset is not None:
+                    entry["offset_source"] = "--volume-offsets"
+                if offset is None:
+                    keep = base_res.get("eini")
+                    value = float(keep) if isinstance(keep, num) else None
+                    entry["warning"] = (
+                        "useful-band base: no total-volume offset (operator / "
+                        "Infotecnica) given, base eini kept; the PLEXOS band is "
+                        "not used as the offset"
+                    )
+                else:
+                    entry["offset_total"] = offset
+                    value = eini_t - offset
+            else:
+                entry["warning"] = (
+                    f"base emin = 0 but the base emax {b_max:.6g} differs from "
+                    f"the PCP band {band:.6g} by {100 * rel:.1f} %: total frame "
+                    "kept, check the volume convention"
+                )
+    entry["frame"] = used_frame
+    entry["value"] = value
+    if value is None:
+        entry["used"] = None
+        return entry
+    clamped = _clamp(value, b_emin, b_emax)
+    entry["used"] = clamped
+    if abs(clamped - value) > 1e-9 * max(1.0, abs(value)):
+        msg = (
+            f"eini {value:.6g} ({used_frame} frame) outside the base bounds, "
+            f"clamped to {clamped:.6g}"
+        )
+        entry["warning"] = (
+            (entry["warning"] + "; " + msg) if "warning" in entry else msg
+        )
+    return entry
+
+
 def overlay_initial_states(
     pcp: Mapping[str, Any],
     base_sys: dict[str, Any],
     aliases: Mapping[str, Mapping[str, str]],
     report: OverlayReport,
+    frame: str = "auto",
+    offsets: Mapping[str, float] | None = None,
 ) -> None:
     """Day-D reservoir volumes and battery charge from the PCP case."""
     pres = pcp["system"].get("reservoir_array", [])
@@ -357,24 +497,19 @@ def overlay_initial_states(
         if tgt is None or not isinstance(r.get("eini"), (int, float)):
             continue
         b = by_name[tgt]
-        p_fcr = float(r.get("flow_conversion_rate", 0.0036))
-        b_fcr = float(b.get("flow_conversion_rate", 0.0036))
-        conv = b_fcr / p_fcr
-        v = float(r["eini"]) * conv
-        clamped = _clamp(v, b.get("emin"), b.get("emax"))
         entry = {
             "item": f"reservoir {tgt} eini",
-            "rule": "PCP eini x base_fcr / pcp_fcr, clamped into base bounds",
-            "base_eini": b.get("eini"),
-            "pcp_eini_converted": v,
-            "used": clamped,
+            "rule": (
+                "PCP eini x base_fcr / pcp_fcr in the base volume frame "
+                "(useful = eini - emin when the base holds the PCP band)"
+            ),
+            **map_reservoir_eini(r, b, frame, (offsets or {}).get(tgt)),
         }
-        pmax_ = r.get("emax")
-        if isinstance(pmax_, (int, float)) and isinstance(b.get("emax"), (int, float)):
-            entry["emax_pcp_converted"] = float(pmax_) * conv
-            entry["emax_base"] = float(b["emax"])
         report.conflicts.append(entry)
-        b["eini"] = clamped
+        if "warning" in entry:
+            report.notes.append(f"WARNING: reservoir {tgt}: {entry['warning']}")
+        if entry["used"] is not None:
+            b["eini"] = entry["used"]
     report.notes.extend(
         f"reservoir {n}: no PCP state, keeps the base eini (base start date)"
         for n in rmap.unmatched_target
@@ -478,5 +613,12 @@ def apply_overlay(
             pcp, gen_map, base_sys, in_dir, n_hours, report
         )
     if options.initial_states:
-        overlay_initial_states(pcp, base_sys, aliases, report)
+        overlay_initial_states(
+            pcp,
+            base_sys,
+            aliases,
+            report,
+            options.volume_frame,
+            options.volume_offsets,
+        )
     return report

@@ -127,3 +127,17 @@ def test_check_engine_validate_no_paths():
     """Empty json_paths → no work, no findings."""
     assert not check_engine_validate({}, json_paths=None)
     assert not check_engine_validate({}, json_paths=[])
+
+
+def test_parse_log_lines_critical_load_failure():
+    """A `[critical]` line (case not loaded) is a CRITICAL finding."""
+    log = (
+        "[2026-12-06 00:26:44.355] [critical] Invalid JSON in file 'case.json' "
+        "at system.line_array[202].loss_segments: expected an integer\n"
+        "gtopt: [critical] Invalid JSON in file 'case.json'\n"
+    )
+    findings = _parse_log_lines(log)
+    assert findings
+    assert all(f.severity == Severity.CRITICAL for f in findings)
+    assert "loss_segments" in findings[0].message
+    assert findings[0].message.startswith("gtopt could not load the case")

@@ -105,6 +105,18 @@ def _psse(_tmp: Path) -> dict[str, Any]:
     return build_planning(parse_raw(raw), name="ieee14")
 
 
+def _pf(_tmp: Path) -> dict[str, Any]:
+    # pylint: disable-next=import-outside-toplevel
+    from pf2gtopt.dgs_reader import read_dgs
+    from pf2gtopt.gtopt_writer import WriterOptions, build_planning  # pylint: disable=C0415
+    from pf2gtopt.network import extract_network  # pylint: disable=C0415
+
+    dgs = SCRIPTS / "pf2gtopt" / "tests" / "data" / "synthetic.dgs"
+    return build_planning(
+        extract_network(read_dgs(dgs)), WriterOptions(name="synthetic")
+    )[0]
+
+
 def _opendss(_tmp: Path) -> dict[str, Any]:
     # pylint: disable-next=import-outside-toplevel
     from opendss2gtopt.convert import build_planning
@@ -208,6 +220,7 @@ CONVERTERS: dict[str, Builder] = {
     "plexos2gtopt": _plexos,
     "pp2gtopt": _pp,
     "psse2gtopt": _psse,
+    "pf2gtopt": _pf,
     "opendss2gtopt": _opendss,
     "gasnet2gtopt": _gasnet,
     "cucdata2gtopt": _cucdata,

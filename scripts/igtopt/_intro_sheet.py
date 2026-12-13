@@ -3,7 +3,8 @@
 
 Holds:
 
-* ``_INTRO_LINES``     — every row of the ``.introduction`` worksheet.
+* ``intro_lines`` / ``SHEET_DESCRIPTIONS`` — the rows of the
+  ``.introduction`` worksheet (its Sheet Guide follows the contract).
 * ``_EXAMPLES``        — example data rows for a handful of the system sheets.
 * ``_build_introduction_sheet`` and ``_build_boundary_cuts_sheet`` — the
   two builders that consume only static content + a ``_WorkbookStyles``
@@ -21,7 +22,7 @@ from typing import Any
 # ------------------------------------------------------------------
 # Introduction sheet content
 # ------------------------------------------------------------------
-_INTRO_LINES = [
+_INTRO_HEAD: list[tuple[str, ...]] = [
     ("gtopt Planning Template", "TITLE"),
     ("", ""),
     (
@@ -38,143 +39,117 @@ _INTRO_LINES = [
     ("", ""),
     ("Sheet name", "Header", "Description", "TABLE_HEADER"),
     ("options", "", "Global solver and I/O options (one row per option key)", "TABLE"),
-    (
-        "block_array",
-        "Simulation",
-        "Operating time blocks (hours)",
-        "TABLE",
+]
+
+#: One-line description of every ``Simulation`` / ``System`` array sheet.
+#: ``igtopt/tests/test_template_cpp_sync.py`` fails when a contract array
+#: has no entry, so a new C++ element gets a Sheet-Guide row.
+SHEET_DESCRIPTIONS: dict[str, str] = {
+    # Simulation
+    "block_array": "Operating time blocks (hours)",
+    "stage_array": "Planning stages (groups of blocks)",
+    "scenario_array": "Probability-weighted scenarios",
+    "phase_array": "SDDP phases (groups of stages) — leave empty for monolithic",
+    "scene_array": "SDDP scenes (groups of scenarios) — leave empty for monolithic",
+    "aperture_array": (
+        "SDDP backward-pass apertures (scenario sampling) — leave empty for default"
     ),
-    (
-        "stage_array",
-        "Simulation",
-        "Planning stages (groups of blocks)",
-        "TABLE",
+    "iteration_array": "SDDP per-iteration control flags — leave empty for defaults",
+    # Network
+    "bus_array": "Electrical busbars (nodes)",
+    "line_array": "Transmission lines, cables and transformers",
+    "line_commitment_array": "Transmission switching: binary in-service status of a line",
+    "capacitor_array": "Shunt capacitor / reactor banks (reactive power)",
+    "contingency_array": "Branch outage sets (N-1 / N-k security)",
+    # Generation
+    "generator_array": "Thermal / renewable / hydro generators",
+    "generator_profile_array": "Time-varying capacity-factor profiles for generators",
+    "capacity_profile_array": (
+        "Kind-tagged capacity-factor profiles (owner_kind = generator | demand)"
     ),
-    (
-        "scenario_array",
-        "Simulation",
-        "Probability-weighted scenarios",
-        "TABLE",
+    "commitment_array": "Unit-commitment data of a generator (start-up, min up/down)",
+    "simple_commitment_array": "Deprecated simplified commitment (use commitment_array)",
+    "plant_array": "Physical plants grouping generator configurations",
+    "fuel_array": "Fuels: price schedules, emission factors, offtake limits",
+    # Demand
+    "demand_array": "Electricity consumers (loads)",
+    "demand_profile_array": "Time-varying load-shape profiles for demands",
+    "datacenter_array": "AI data centers: GPU cohorts and token market (JSON only)",
+    # Storage
+    "battery_array": "Energy storage devices (batteries, pumped-hydro, etc.)",
+    "converter_array": "Battery charge/discharge converter links",
+    # Hydro
+    "junction_array": "Hydraulic junctions (nodes)",
+    "waterway_array": "Water channels between junctions",
+    "flow_array": "Exogenous inflows / outflows at junctions",
+    "reservoir_array": "Water reservoirs (lakes, dams)",
+    "turbine_array": "Hydro turbines linking waterways to generators",
+    "pump_array": "Hydro pumps of pumped-storage schemes",
+    "reservoir_seepage_array": "Water seepage (filtration) losses of reservoirs",
+    "reservoir_discharge_limit_array": (
+        "Volume-dependent discharge limits for reservoirs (Ralco-type constraints)"
     ),
-    (
-        "phase_array",
-        "Simulation",
-        "SDDP phases (groups of stages) — leave empty for monolithic",
-        "TABLE",
-    ),
-    (
-        "scene_array",
-        "Simulation",
-        "SDDP scenes (groups of scenarios) — leave empty for monolithic",
-        "TABLE",
-    ),
-    (
-        "aperture_array",
-        "Simulation",
-        "SDDP backward-pass apertures (scenario sampling) — leave empty for default",
-        "TABLE",
-    ),
-    (
-        "iteration_array",
-        "Simulation",
-        "SDDP per-iteration control flags — leave empty for defaults",
-        "TABLE",
-    ),
-    ("bus_array", "System", "Electrical busbars (nodes)", "TABLE"),
-    (
-        "generator_array",
-        "System",
-        "Thermal / renewable / hydro generators",
-        "TABLE",
-    ),
-    (
-        "generator_profile_array",
-        "System",
-        "Time-varying capacity-factor profiles for generators",
-        "TABLE",
-    ),
-    ("demand_array", "System", "Electricity consumers (loads)", "TABLE"),
-    (
-        "demand_profile_array",
-        "System",
-        "Time-varying load-shape profiles for demands",
-        "TABLE",
-    ),
-    ("line_array", "System", "Transmission lines / branches", "TABLE"),
-    (
-        "battery_array",
-        "System",
-        "Energy storage devices (batteries, pumped-hydro, etc.)",
-        "TABLE",
-    ),
-    (
-        "converter_array",
-        "System",
-        "Battery charge/discharge converter links",
-        "TABLE",
-    ),
-    (
-        "lng_terminal_array",
-        "System",
-        "LNG storage terminals with generator fuel coupling",
-        "TABLE",
-    ),
-    ("reserve_zone_array", "System", "Spinning-reserve zones", "TABLE"),
-    (
-        "reserve_provision_array",
-        "System",
-        "Generator contributions to reserve zones",
-        "TABLE",
-    ),
-    ("junction_array", "System", "Hydraulic junctions (nodes)", "TABLE"),
-    (
-        "waterway_array",
-        "System",
-        "Water channels between junctions",
-        "TABLE",
-    ),
-    (
-        "flow_array",
-        "System",
-        "Exogenous inflows / outflows at junctions",
-        "TABLE",
-    ),
-    (
-        "reservoir_array",
-        "System",
-        "Water reservoirs (lakes, dams)",
-        "TABLE",
-    ),
-    (
-        "reservoir_seepage_array",
-        "System",
-        "Water seepage from waterways into reservoirs",
-        "TABLE",
-    ),
-    (
-        "reservoir_discharge_limit_array",
-        "System",
-        "Volume-dependent discharge limits for reservoirs (Ralco-type constraints)",
-        "TABLE",
-    ),
-    (
-        "turbine_array",
-        "System",
-        "Hydro turbines linking waterways to generators",
-        "TABLE",
-    ),
-    (
-        "reservoir_production_factor_array",
-        "System",
-        "Volume-dependent turbine productivity curves",
-        "TABLE",
-    ),
-    (
-        "user_constraint_array",
-        "System",
-        "User-defined linear constraints (AMPL-inspired syntax)",
-        "TABLE",
-    ),
+    "reservoir_production_factor_array": "Volume-dependent turbine productivity curves",
+    "flow_right_array": "Water rights expressed as flows [m³/s] (irrigation, ecology)",
+    "volume_right_array": "Water rights expressed as volumes [hm³] (right ledgers)",
+    # Reserves and inertia
+    "reserve_zone_array": "Reserve products and their requirements",
+    "reserve_provision_array": "Resource contributions to reserve zones",
+    "reserve_market_array": "Day-ahead reserve auction offer books (JSON only)",
+    "inertia_zone_array": "Synchronous-inertia requirements [MWs]",
+    "inertia_provision_array": "Generator contributions to inertia zones",
+    # Emissions
+    "emission_array": "Pollutants (CO₂, CH₄, NOx, ...)",
+    "emission_zone_array": "Emission policy scopes (caps, prices)",
+    "emission_source_array": "Emission factors of generators per pollutant and zone",
+    "allowance_pool_array": "Cap-and-trade allowance banks",
+    # Gas network and LNG
+    "gas_node_array": "Gas network junctions with a pressure band",
+    "gas_supply_array": "Gas sources (fields, imports, regasification)",
+    "gas_demand_array": "Gas loads at gas nodes",
+    "gas_pipe_array": "Gas pipelines between gas nodes",
+    "gas_compressor_array": "Gas compressor stations",
+    "gas_turbine_array": "Generator to gas-node fuel links",
+    "lng_terminal_array": "LNG storage terminals with generator fuel coupling",
+    # Energy carriers
+    "thermal_node_array": "Heat balance nodes",
+    "thermal_storage_array": "Heat stores on thermal nodes",
+    "hydrogen_node_array": "Hydrogen balance nodes",
+    "hydrogen_storage_array": "Hydrogen stores (caverns, tanks)",
+    "hydrogen_demand_array": "Hydrogen offtakes",
+    "ammonia_node_array": "Ammonia balance nodes",
+    "ammonia_storage_array": "Ammonia tanks",
+    "carrier_converter_array": "Carrier-to-carrier converters (electrolysers, fuel cells)",
+    "carrier_process_array": "Multi-input / multi-output carrier processes (JSON only)",
+    "commodity_node_array": "Generic commodity balance nodes (fuels, water, ...)",
+    "commodity_storage_array": "Generic commodity stocks",
+    "commodity_demand_array": "Generic commodity demands",
+    # User modelling
+    "user_param_array": "Named parameters for user constraints",
+    "decision_variable_array": "User-defined LP columns",
+    "user_constraint_array": "User-defined linear constraints (AMPL-inspired syntax)",
+    "user_model_array": "Bundles of decision variables and constraints (JSON only)",
+    "future_cost_array": "Future-cost function (boundary cuts) beyond the horizon",
+}
+
+
+def sheet_guide_rows(
+    simulation_sheets: list[str], system_sheets: list[str]
+) -> list[tuple[str, ...]]:
+    """Sheet-Guide table rows of every array sheet, in workbook order."""
+    rows: list[tuple[str, ...]] = []
+    for section, sheets in (
+        ("Simulation", simulation_sheets),
+        ("System", system_sheets),
+    ):
+        rows += [
+            (sheet, section, SHEET_DESCRIPTIONS.get(sheet, ""), "TABLE")
+            for sheet in sheets
+        ]
+    return rows
+
+
+_INTRO_TAIL: list[tuple[str, ...]] = [
     ("", ""),
     ("Time-series Sheets (@-sheets)", "HEADING"),
     ("", ""),
@@ -215,6 +190,18 @@ _INTRO_LINES = [
     ),
 ]
 
+
+def intro_lines(
+    simulation_sheets: list[str], system_sheets: list[str]
+) -> list[tuple[str, ...]]:
+    """Every row of the ``.introduction`` sheet for the given array sheets."""
+    return [
+        *_INTRO_HEAD,
+        *sheet_guide_rows(simulation_sheets, system_sheets),
+        *_INTRO_TAIL,
+    ]
+
+
 # ------------------------------------------------------------------
 # Example rows for common sheets
 # ------------------------------------------------------------------
@@ -251,14 +238,19 @@ _EXAMPLES: dict[str, list[dict[str, Any]]] = {
 }
 
 
-def _build_introduction_sheet(ws: Any, styles: Any) -> None:
-    """Populate the .introduction worksheet."""
+def _build_introduction_sheet(
+    ws: Any,
+    styles: Any,
+    simulation_sheets: list[str],
+    system_sheets: list[str],
+) -> None:
+    """Populate the .introduction worksheet (one guide row per array sheet)."""
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["B"].width = 14
     ws.column_dimensions["C"].width = 58
 
     row = 1
-    for entry in _INTRO_LINES:
+    for entry in intro_lines(simulation_sheets, system_sheets):
         kind = entry[-1]
         if kind == "TITLE":
             cell = ws.cell(row=row, column=1, value=entry[0])

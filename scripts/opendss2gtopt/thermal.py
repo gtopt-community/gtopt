@@ -55,6 +55,8 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from gtopt_shared.committed_csv import resolve_csv_path
+
 #: a numeric series: a list, tuple or 1-D numpy array
 Series = Sequence[float] | npt.NDArray[np.floating[Any]]
 
@@ -331,7 +333,14 @@ def read_weather_schedule(
 
     base = Path(weather_dir) / cls
     path = next(
-        (p for p in (base / f"{field}.parquet", base / f"{field}.csv") if p.exists()),
+        (
+            p
+            for p in (
+                base / f"{field}.parquet",
+                resolve_csv_path(base / f"{field}.csv"),
+            )
+            if p.exists()
+        ),
         None,
     )
     if path is None:

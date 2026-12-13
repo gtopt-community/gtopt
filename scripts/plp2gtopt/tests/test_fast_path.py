@@ -25,11 +25,11 @@ def test_defaults_on_empty_dicts() -> None:
     assert sddp_opts["aperture_solve_mode"] == "warm"
     assert sddp_opts["aperture_chunk_mode"] == "per_scene"
     assert "aperture_chunk_size" not in sddp_opts
-    assert sddp_opts["forward_solver_options"] == {
-        "algorithm": "dual",
-        "advanced_basis": True,
-    }
-    assert sddp_opts["backward_solver_options"] == {"algorithm": "dual"}
+    #: no per-pass algorithm / advanced_basis is emitted, so
+    # gtopt's pass defaults (barrier, crossover resolved from
+    # basis_cross_mode) apply now that per-pass fields take effect.
+    assert "forward_solver_options" not in sddp_opts
+    assert "backward_solver_options" not in sddp_opts
     # The helper deliberately does NOT own cut_sharing_mode.
     assert "cut_sharing_mode" not in sddp_opts
 
@@ -45,11 +45,8 @@ def test_explicit_values_win() -> None:
     assert model_opts["lp_reduction"] is False
     assert sddp_opts["aperture_solve_mode"] == "cold"
     assert sddp_opts["aperture_chunk_size"] == 8
-    # backward keeps an explicit field but still gains the dual algorithm.
-    assert sddp_opts["backward_solver_options"] == {
-        "threads": 4,
-        "algorithm": "dual",
-    }
+    # backward keeps its explicit field and gains no algorithm.
+    assert sddp_opts["backward_solver_options"] == {"threads": 4}
 
 
 def test_source_seeds_writer_direct_path() -> None:

@@ -15,6 +15,12 @@ reservoir is full and spills.  The rule they check:
 * when water is scarce the water value is **thermal cost × production
   factor / fcr > 0**.
 
+Every case sets `model_options.spill_om_cost = 0`: the default spill O&M
+cost (1 $/hm³ on the reservoir's own spill, see
+[input data](../../docs/input-data.md#spill-om-cost)) would shift each
+spilling water value by −1 \$/hm³ and the objective by 1 \$/hm³ × the
+spilled volume, and these cases pin the pure mechanism.
+
 Negative water values are a legitimate result: the `*_sddp` variants
 check that SDDP carries them through its Benders cuts and reproduces the
 monolithic objective and duals.
@@ -24,7 +30,7 @@ monolithic objective and duals.
 | | |
 |---|---|
 | network | 1 bus, demand 100 MW |
-| generators | `g_hydro` 0 $/MWh, `g_thermal` 50 $/MWh (200 MW each) |
+| generators | `g_hydro` 0 \$/MWh, `g_thermal` 50 \$/MWh (200 MW each) |
 | hydro | `j_rsv` → `ww_turb` (turbine, pf 1 MW/(m³/s)) → `j_sea` (free drain) |
 | reservoir | `rsv` on `j_rsv`, emax 0.5 hm³, eini 0.5 hm³, `flow_conversion_rate` 0.0036 hm³/(m³/s·h) |
 | time | 3 stages × 1 block × 2 h (SDDP variants: 3 phases, 1 stage each) |
@@ -42,7 +48,7 @@ Derived quantities (fcr = 0.0036, duration 2 h):
 * dry stage 3: the 0.5 hm³ give 0.5/0.0036 = 138.89 MWh, the thermal
   covers 61.11 MWh → **3055.56 $**; water value 50/0.0036 =
   **13888.89 $/hm³**;
-* exit cost c = 3.6 $/(m³/s)·h: spill cost 3.6 × 800 × 2 = 5760 $,
+* exit cost c = 3.6 \$/(m³/s)·h: spill cost 3.6 × 800 × 2 = 5760 \$,
   water value −3.6/0.0036 = **−1000 $/hm³**.
 
 ## Cases

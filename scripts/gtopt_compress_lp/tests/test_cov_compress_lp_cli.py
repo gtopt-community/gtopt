@@ -635,3 +635,41 @@ class TestPromptFirstRun:
         monkeypatch.setattr("builtins.input", _raise)
         assert cli._prompt_first_run(use_color=False) is False  # noqa: SLF001
         capsys.readouterr()
+
+
+class TestAlreadyCompressed:
+    """gtopt writes ``<stem>.lp.zst`` by default: never compress it again."""
+
+    @pytest.mark.parametrize("name", ["m.lp.zst", "m.lp.gz", "m.LP.GZIP", "m.mps.zst"])
+    def test_compress_lp_returns_input_unchanged(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        name: str,
+    ) -> None:
+        path = tmp_path / name
+        path.write_bytes(b"compressed")
+
+        def _no_run(*_a: Any, **_k: Any) -> None:
+            raise AssertionError("no compressor may run on a compressed file")
+
+        monkeypatch.setattr(cli, "_run_compressor", _no_run)
+        assert cli.compress_lp(path, {"compressor": "zstd"}) == path
+        assert "already compressed" in capsys.readouterr().out
+        assert cli.compress_lp(path, {"compressor": "zstd"}, quiet=True) == path
+        assert capsys.readouterr().out == ""
+        assert not (tmp_path / f"{name}.zst").exists()
+
+    def test_main_on_default_zst_dump_succeeds(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        conf = tmp_path / "c.conf"
+        cfgmod.save_config(conf, {"compressor": "zstd"})
+        zst = tmp_path / "error_0.lp.zst"
+        zst.write_bytes(b"compressed")
+        monkeypatch.setattr(
+            cli, "_run_compressor", lambda *_a, **_k: pytest.fail("ran compressor")
+        )
+        assert cli.main(["--no-color", "--config", str(conf), str(zst)]) == 0
+        assert zst.read_bytes() == b"compressed"

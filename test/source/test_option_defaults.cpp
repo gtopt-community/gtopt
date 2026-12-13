@@ -37,6 +37,8 @@
 #include <gtopt/planning_options.hpp>
 #include <gtopt/planning_options_lp.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 // ─── write_out ─────────────────────────────────────────────────────────────
@@ -321,8 +323,7 @@ namespace
 {
 auto round_trip_planning(std::string_view input)
 {
-  const auto planning =
-      daw::json::from_json<Planning>(input, StrictParsePolicy);
+  const auto planning = gtopt::test_json::planning_from_json_strict(input);
   return daw::json::to_json(planning);
 }
 }  // namespace

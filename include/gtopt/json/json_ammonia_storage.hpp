@@ -64,7 +64,8 @@ struct json_data_contract<AmmoniaStorage>
                         jvtl_TRealFieldSched>,
       json_bool_null<"integer_expmod", OptBool>,
       json_bool_null<"use_state_variable", OptBool>,
-      json_bool_null<"daily_cycle", OptBool>>;
+      json_bool_null<"daily_cycle", OptBool>,
+      json_number_null<"energy_equivalent_factor", OptReal>>;
 
   [[nodiscard]] constexpr static auto to_json_data(
       AmmoniaStorage const& as) noexcept
@@ -93,7 +94,8 @@ struct json_data_contract<AmmoniaStorage>
                                  as.annual_derating,
                                  as.integer_expmod,
                                  as.use_state_variable,
-                                 as.daily_cycle);
+                                 as.daily_cycle,
+                                 as.energy_equivalent_factor);
   }
 };
 }  // namespace daw::json

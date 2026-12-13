@@ -1,0 +1,66 @@
+{
+  "pond_off": {
+    "description": "pond data, regulation_ponds unset (off): run-of-river, the plant spills 10 MW off-peak, thermal 20 MW x 4 peak hours",
+    "objective": 8000.0,
+    "rtol": 1e-06,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 760.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 1,
+        "value": 80.0
+      }
+    ]
+  },
+  "pond_cyclic": {
+    "description": "regulation_ponds = cyclic: the 0.1 hm3 pond (0.1 x 2 / 0.0036 = 55.56 MWh) shifts off-peak water to the peak",
+    "objective": 2444.4444444444443,
+    "rtol": 1e-06,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 815.5555555555555
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 1,
+        "value": 24.444444444444443
+      }
+    ]
+  },
+  "pond_below_threshold": {
+    "description": "regulation_pond_min_mwh = 100 MWh > 55.56 MWh: the pond stays run-of-river",
+    "objective": 8000.0,
+    "rtol": 1e-06,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 1,
+        "value": 80.0
+      }
+    ]
+  },
+  "pond_cyclic_sddp": {
+    "description": "the pond is a daily-cycle storage without cross-phase state: valid and identical under SDDP",
+    "objective": 2444.4444444444443,
+    "rtol": 1e-06,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 1,
+        "value": 24.444444444444443
+      }
+    ]
+  }
+}

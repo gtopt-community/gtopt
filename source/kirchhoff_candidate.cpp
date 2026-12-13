@@ -15,9 +15,9 @@
 #include <gtopt/kirchhoff_candidate.hpp>
 #include <gtopt/line_direction.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::kirchhoff::candidate
 {
@@ -177,9 +177,13 @@ template<typename Sid>
   }
 }
 
-/// |φ| [rad] of a line at a stage.
+/// |φ| [rad] of a line at a stage; for a controllable PST the largest
+/// |α| of its angle range.
 [[nodiscard]] double abs_phi_rad(const LineLP& line, StageUid suid)
 {
+  if (line.is_controllable_pst()) {
+    return line.pst_abs_max_rad(suid);
+  }
   return std::abs(line.param_phase_shift_deg(suid).value_or(0.0))
       * std::numbers::pi / 180.0;
 }
@@ -237,14 +241,15 @@ struct ExistingGraph
       continue;  // LinDistFlow branch: no DC voltage law
     }
     const auto x_opt = line.param_reactance(suid);
-    const double V = line.param_voltage(suid).value_or(1.0);
-    const auto kind = opts.classify_line_reactance(x_opt, V);
+    const auto kind = line.kvl_kind(suid, opts);
     if (kind == LineKvlKind::dc) {
       continue;
     }
     const double tau = line.param_tap_ratio(suid).value_or(1.0);
-    const double x_tau =
-        (kind == LineKvlKind::tie) ? 0.0 : tau * x_opt.value_or(0.0) / (V * V);
+    // V² of the impedance base: kV², or line_pu_base_mva (#968)
+    const double x_tau = (kind == LineKvlKind::tie) ? 0.0
+                                                    : tau * x_opt.value_or(0.0)
+            / line.impedance_v2(suid, sc.options().line_pu_base_mva());
     if (kind == LineKvlKind::ac && x_tau == 0.0) {
       continue;
     }
@@ -348,7 +353,7 @@ CandidateKvls resolve(SystemContext& sc,
       }
     }
     if (!std::isfinite(cmax) || cmax <= 0.0) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "candidate_line_kvl_disjunctive: line '{}' has no finite "
           "capainst bound at stage {} — its KVL row stays an equality",
           line.line().name,
@@ -417,7 +422,7 @@ CandidateKvls resolve(SystemContext& sc,
         && cand.path_m > kLooseBigMRatio * median_drop)
     {
       if (stage.is_horizon_first()) {
-        spdlog::warn(
+        SPDLOG_WARN(
             "candidate_line_kvl_disjunctive: line '{}' big-M {:.3g} rad "
             "is {:.3g}x the median line drop x*F ({:.3g} rad): sentinel "
             "flow ratings make the KVL disjunction loose; set real "
@@ -522,16 +527,19 @@ std::size_t rewrite_node_angle_rows(const SystemContext& sc,
       if (row.lowb != row.uppb) {
         continue;  // already a disjunction (LineCommitment)
       }
-      const double rhs = row.uppb;  // = −φ
+      const double rhs = row.uppb;  // = −φ (0 for a controllable PST)
+      // A controllable PST's angle column α is in the row (`(π/180)·α`),
+      // free in its range while the line is unbuilt: M covers max|α|.
+      const double pst_rad = line.pst_abs_max_rad(stage.uid());
 
       // Bus-angle bound: max |θ_b − θ_a − rhs| over the column bounds.
-      double m_theta = (2.0 * theta_max) + std::abs(rhs);
+      double m_theta = (2.0 * theta_max) + std::abs(rhs) + pst_rad;
       const auto ta = bus_a.lookup_theta_col(scenario, stage, buid);
       const auto tb = bus_b.lookup_theta_col(scenario, stage, buid);
       if (ta && tb) {
         const double hi = lp.get_col_uppb(*tb) - lp.get_col_lowb(*ta) - rhs;
         const double lo = lp.get_col_lowb(*tb) - lp.get_col_uppb(*ta) - rhs;
-        const double span = std::max(std::abs(hi), std::abs(lo));
+        const double span = std::max(std::abs(hi), std::abs(lo)) + pst_rad;
         if (std::isfinite(span)) {
           m_theta = std::min(m_theta, span);
         }
@@ -566,7 +574,7 @@ std::size_t rewrite_node_angle_rows(const SystemContext& sc,
     }
   }
   if (rewritten > 0 && stage.is_horizon_first()) {
-    spdlog::info(
+    SPDLOG_INFO(
         "candidate_line_kvl_disjunctive: {} node-angle disjunction(s), "
         "big-M in [{:.4g}, {:.4g}] rad (kvl_big_m_mode={}, scenario={}, "
         "stage={})",

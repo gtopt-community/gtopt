@@ -166,15 +166,53 @@ def test_find_websrv_script_none(isolated_paths, monkeypatch):
     assert gg.find_websrv_script() is None
 
 
-def test_find_gtopt_binary_from_path(monkeypatch):
-    """shutil.which hit is returned directly."""
+def test_find_gtopt_binary_from_gtopt_bin(monkeypatch, tmp_path):
+    """An explicit GTOPT_BIN wins."""
+    exe = tmp_path / "gtopt"
+    exe.write_text("")
+    monkeypatch.setenv("GTOPT_BIN", str(exe))
+    assert gg.find_gtopt_binary() == exe
+
+
+def test_find_gtopt_binary_path_closed_by_default(isolated_paths, monkeypatch):
+    """A gtopt on PATH is not used without GTOPT_ALLOW_PATH_TOOLS (#798)."""
+    del isolated_paths
+    monkeypatch.delenv("GTOPT_BIN", raising=False)
+    monkeypatch.delenv("GTOPT_ALLOW_PATH_TOOLS", raising=False)
     monkeypatch.setattr(gg.shutil, "which", lambda _name: "/x/bin/gtopt")
+    real_exists = Path.exists
+
+    def _exists(self):
+        if str(self).startswith(("/usr/", "/opt/")):
+            return False
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", _exists)
+    assert gg.find_gtopt_binary() is None
+
+
+def test_find_gtopt_binary_path_opt_in_warns(isolated_paths, monkeypatch, capsys):
+    """GTOPT_ALLOW_PATH_TOOLS=1 restores the PATH search, with a warning."""
+    del isolated_paths
+    monkeypatch.delenv("GTOPT_BIN", raising=False)
+    monkeypatch.setenv("GTOPT_ALLOW_PATH_TOOLS", "1")
+    monkeypatch.setattr(gg.shutil, "which", lambda _name: "/x/bin/gtopt")
+    real_exists = Path.exists
+
+    def _exists(self):
+        if str(self).startswith(("/usr/", "/opt/")):
+            return False
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", _exists)
     assert gg.find_gtopt_binary() == Path("/x/bin/gtopt")
+    assert "GTOPT_ALLOW_PATH_TOOLS" in capsys.readouterr().err
 
 
 def test_find_gtopt_binary_install_prefix(isolated_paths, monkeypatch):
-    """Without PATH hit, the install-prefix binary is found."""
+    """The install-prefix binary is found."""
     prefix = isolated_paths
+    monkeypatch.delenv("GTOPT_BIN", raising=False)
     monkeypatch.setattr(gg.shutil, "which", lambda _name: None)
     (prefix / "bin").mkdir()
     binary = prefix / "bin" / "gtopt"
@@ -185,6 +223,7 @@ def test_find_gtopt_binary_install_prefix(isolated_paths, monkeypatch):
 def test_find_gtopt_binary_none(isolated_paths, monkeypatch):
     """No binary anywhere -> None (directories named gtopt are skipped)."""
     prefix = isolated_paths
+    monkeypatch.delenv("GTOPT_BIN", raising=False)
     monkeypatch.setattr(gg.shutil, "which", lambda _name: None)
     (prefix / "bin" / "gtopt").mkdir(parents=True)  # a dir, not a file
     real_exists = Path.exists

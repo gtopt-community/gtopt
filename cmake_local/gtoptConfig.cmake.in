@@ -11,6 +11,8 @@ Usage::
 
   find_package(gtopt REQUIRED)
   target_link_libraries(my_app PRIVATE gtopt::gtopt)
+  # or only the shared infrastructure (PluginLoader, merge_by_uid, ...):
+  target_link_libraries(my_tool PRIVATE gtopt::gtopt_core)
 
 Dependencies
 ^^^^^^^^^^^^
@@ -26,8 +28,14 @@ for the COIN-OR solver components.
   sonames, so another major cannot load it
 * ``Boost`` (≥ 1.70, component: ``container``)
 * ``ZLIB``
-* ``strong_type`` (rollbear, header-only)
-* ``daw_json_link`` (beached/daw_json_link; pulled via CPM if not installed)
+* ``strong_type`` v15 and ``daw_json_link`` 3.31.0 (with gtopt's patch):
+  header-only, shipped under ``include/gtopt-deps/`` when the headers are
+  installed; this file makes ``strong_type::strong_type`` and
+  ``daw::daw-json-link`` from them unless the consumer already defines
+  those targets (it must then be the same versions: the public JSON
+  headers instantiate daw)
+* libsodium, lz4 and snappy (when gtopt was built with it): linked by
+  their library paths recorded at gtopt's configure time
 * ``dl`` (``libdl``, for runtime plugin loading via ``dlopen``)
 
 Solver back-ends (CLP, CBC, CPLEX, HiGHS) are loaded as dynamic plugins
@@ -55,12 +63,38 @@ find_dependency(Parquet @GTOPT_ARROW_REQUIRED_MAJOR@ REQUIRED)
 find_dependency(Boost REQUIRED COMPONENTS container)
 find_dependency(ZLIB REQUIRED)
 find_dependency(zstd REQUIRED)
-find_dependency(strong_type REQUIRED)
 
-# daw_json_link: used in the public gtopt/json/ headers.
-# Try the installed package first; if absent the consumer must supply it
-# (e.g. via CPMAddPackage("gh:beached/daw_json_link@3.31.0")).
-find_dependency(daw QUIET)
+# ---- Bundled header-only dependencies (include/gtopt-deps) ----
+set(_gtopt_headers_installed "@GTOPT_INSTALL_HEADERS@")
+if(_gtopt_headers_installed)
+  set_and_check(_gtopt_deps_dir
+                "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@/gtopt-deps")
+  if(NOT TARGET daw::daw-json-link)
+    add_library(daw::daw-json-link INTERFACE IMPORTED)
+    set_target_properties(
+      daw::daw-json-link
+      PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${_gtopt_deps_dir}/daw-json-link"
+        INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_gtopt_deps_dir}/daw-json-link"
+        INTERFACE_COMPILE_DEFINITIONS
+          "DAW_USE_EXCEPTIONS=true;DAW_NO_FLATTEN;DAW_NO_FORCED_INLINE;DAW_JSON_NO_SSE42"
+    )
+  endif()
+  if(NOT TARGET strong_type::strong_type)
+    add_library(strong_type::strong_type INTERFACE IMPORTED)
+    set_target_properties(
+      strong_type::strong_type
+      PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${_gtopt_deps_dir}/strong_type"
+        INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_gtopt_deps_dir}/strong_type"
+    )
+  endif()
+  unset(_gtopt_deps_dir)
+else()
+  # no headers installed: the consumer brings both targets
+  find_dependency(strong_type QUIET)
+  find_dependency(daw QUIET)
+endif()
 
 # ---- Solver plugins ----
 # Solver back-ends are loaded dynamically at runtime (via dlopen).
@@ -99,9 +133,15 @@ if(NOT TARGET gtopt::gtopt)
       Parquet::parquet_shared
       Boost::container
       ZLIB::ZLIB
+      @GTOPT_CONFIG_EXTRA_LIBS@
       ${CMAKE_DL_LIBS}
       m
   )
+  if(TARGET zstd::libzstd_shared)
+    list(APPEND _gtopt_link_libs zstd::libzstd_shared)
+  elseif(TARGET zstd::libzstd_static)
+    list(APPEND _gtopt_link_libs zstd::libzstd_static)
+  endif()
 
   # When the consumer's CXX compiler is Clang on a non-Apple platform it
   # typically uses libstdc++.  Explicitly link stdc++ so that mixed-compiler
@@ -110,6 +150,28 @@ if(NOT TARGET gtopt::gtopt)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT APPLE)
     list(APPEND _gtopt_link_libs stdc++)
   endif()
+
+  # gtopt_core (libgtopt_core.a): the shared infrastructure, also usable
+  # alone (gtopt-stability).  It carries the third-party dependencies;
+  # gtopt::gtopt links it.
+  if(WIN32)
+    set(_gtopt_core_file "${_gtopt_libdir}/gtopt_core.lib")
+  else()
+    set(_gtopt_core_file "${_gtopt_libdir}/libgtopt_core.a")
+  endif()
+  if(NOT TARGET gtopt::gtopt_core)
+    add_library(gtopt::gtopt_core STATIC IMPORTED)
+    set_target_properties(
+      gtopt::gtopt_core
+      PROPERTIES
+        IMPORTED_LOCATION     "${_gtopt_core_file}"
+        INTERFACE_LINK_LIBRARIES "${_gtopt_link_libs}"
+        INTERFACE_COMPILE_DEFINITIONS "@GTOPT_CONFIG_DEFINITIONS@"
+        INTERFACE_COMPILE_FEATURES "cxx_std_26"
+    )
+  endif()
+  unset(_gtopt_core_file)
+  list(PREPEND _gtopt_link_libs gtopt::gtopt_core)
 
   add_library(gtopt::gtopt STATIC IMPORTED)
 
@@ -125,11 +187,10 @@ if(NOT TARGET gtopt::gtopt)
   # @GTOPT_INSTALL_HEADERS@ is substituted at cmake configure time with the
   # value of the GTOPT_INSTALL_HEADERS option (ON or OFF), recording what
   # was actually installed into the package.
-  set(_gtopt_headers_installed "@GTOPT_INSTALL_HEADERS@")
   if(_gtopt_headers_installed)
     set_and_check(_gtopt_includedir "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@")
     set_property(
-      TARGET gtopt::gtopt APPEND
+      TARGET gtopt::gtopt gtopt::gtopt_core APPEND
       PROPERTY INTERFACE_INCLUDE_DIRECTORIES "${_gtopt_includedir}"
     )
     unset(_gtopt_includedir)

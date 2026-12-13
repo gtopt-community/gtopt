@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <string>
@@ -30,11 +31,11 @@
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/ptdf_lodf.hpp>
 #include <gtopt/std_compat.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -42,7 +43,7 @@ namespace gtopt
 namespace
 {
 
-constexpr double kInf = std::numeric_limits<double>::infinity();
+constexpr double kContingencyInf = std::numeric_limits<double>::infinity();
 
 /// Signed A→B flow of a line in one block as (column, coefficient)
 /// terms: the signed column (tangent mode), else `flowp − flown` (or
@@ -87,6 +88,9 @@ struct CtgItem
   ContingencyRating rating {ContingencyRating::ste};
   double penalty {0.0};
   const Active* active {nullptr};  ///< nullptr = always active
+  /// `Contingency.monitored` as line indices (sorted); unset = every
+  /// line with `Line.monitored`.
+  std::optional<std::vector<std::size_t>> monitored {};
 };
 
 /// Which rating gave a post-contingency limit.
@@ -115,8 +119,8 @@ enum class RatingSource : std::uint8_t
 
 struct Limit
 {
-  double ab {kInf};
-  double ba {kInf};
+  double ab {kContingencyInf};
+  double ba {kContingencyInf};
   RatingSource src_ab {RatingSource::none};
   RatingSource src_ba {RatingSource::none};
 
@@ -302,9 +306,7 @@ std::expected<void, Error> Screener::prepare()
     if (l.is_loop()) {
       return LineKvlKind::dc;
     }
-    return opts.classify_line_reactance(
-        l.param_reactance(first_stage.uid()),
-        l.param_voltage(first_stage.uid()).value_or(1.0));
+    return l.kvl_kind(first_stage.uid(), opts);
   };
 
   Uid max_uid = 0;
@@ -379,6 +381,29 @@ std::expected<void, Error> Screener::prepare()
           .message = std::format("Contingency '{}': 'lines' is empty", c.name),
       });
     }
+    if (c.monitored.has_value()) {
+      std::vector<std::size_t> mon;
+      const auto listed = c.monitored.value_or(Array<SingleId> {});
+      for (const auto& sid : listed) {
+        const auto li = by_sid(sid);
+        if (!li) {
+          return std::unexpected(Error {
+              .code = ErrorCode::InvalidInput,
+              .message =
+                  std::format("Contingency '{}': unknown monitored line {}",
+                              c.name,
+                              std::holds_alternative<Uid>(sid)
+                                  ? std::format("uid {}", std::get<Uid>(sid))
+                                  : std::get<Name>(sid)),
+          });
+        }
+        mon.push_back(*li);
+      }
+      std::ranges::sort(mon);
+      const auto [first, last] = std::ranges::unique(mon);
+      mon.erase(first, last);
+      item.monitored = std::move(mon);
+    }
     if (item.lines.size() == 1) {
       single.insert(item.lines.front());
     }
@@ -431,7 +456,7 @@ Limit Screener::limit_of(std::size_t li,
   const auto su = stage.uid();
   const auto normal = line.normal_limit(scenario, stage, buid);
   const auto finite_or = [](double v)
-  { return v < LinearProblem::DblMax ? v : kInf; };
+  { return v < LinearProblem::DblMax ? v : kContingencyInf; };
   const auto pick = [&](bool fwd, double& value, RatingSource& src)
   {
     const auto ste = fwd ? line.param_ste_rating_ab(su, buid)
@@ -477,9 +502,7 @@ std::expected<Topology*, Error> Screener::topology(const ScenarioLP& scenario,
     {
       continue;
     }
-    const auto kind = opts.classify_line_reactance(
-        l.param_reactance(stage.uid()),
-        l.param_voltage(stage.uid()).value_or(1.0));
+    const auto kind = l.kvl_kind(stage.uid(), opts);
     if (kind == LineKvlKind::ac) {
       status[li] = 1;
     } else if (kind == LineKvlKind::tie) {
@@ -523,10 +546,11 @@ std::expected<Topology*, Error> Screener::topology(const ScenarioLP& scenario,
     if (a == b) {
       continue;  // parallel to a tie: carries no DC flow of its own
     }
-    const double v = l.param_voltage(stage.uid()).value_or(1.0);
+    // V² of the impedance base: kV², or line_pu_base_mva (#968)
+    const double v2 =
+        l.impedance_v2(stage.uid(), m_system_.options().line_pu_base_mva());
     const double tau = l.param_tap_ratio(stage.uid()).value_or(1.0);
-    const double x =
-        tau * l.param_reactance(stage.uid()).value_or(0.0) / (v * v);
+    const double x = tau * l.param_reactance(stage.uid()).value_or(0.0) / v2;
     if (x < 0.0) {
       return std::unexpected(Error {
           .code = ErrorCode::InvalidInput,
@@ -647,7 +671,10 @@ std::expected<std::vector<Violation>, Error> Screener::check(bool full_pairs)
           }
           for (std::size_t m = 0; m < m_lines_.size(); ++m) {
             const int bm = bol[m];
-            if (bm < 0 || !m_monitored_flag_[m]
+            if (bm < 0
+                || (ctg.monitored
+                        ? !std::ranges::binary_search(*ctg.monitored, m)
+                        : !m_monitored_flag_[m])
                 || std::ranges::find(ctg.lines, m) != ctg.lines.end())
             {
               continue;
@@ -787,7 +814,12 @@ int Screener::add_rows(std::vector<Violation>& viol, int round, bool take_all)
         row[*rec.slack_dn] = 1.0;
       }
     }
-    rec.row = li.add_row(row);
+    std::ignore = li.add_row(row);
+    // Replay record: the slack columns are auto-recorded (`add_col` after
+    // the snapshot); without the row a reconstruct would carry them alone.
+    // With boundary cuts in the LP the record moves the row ahead of the
+    // cut block, so keep the index it returns.
+    rec.row = li.record_dynamic_row(row);
     for (const auto src : {v.limit.src_ab, v.limit.src_ba}) {
       ++m_rating_counts_[std::string {source_name(src)}];
     }
@@ -922,7 +954,7 @@ void Screener::write_report(const std::vector<RoundLog>& rounds,
   }};
   struct Side
   {
-    double limit {kInf};
+    double limit {kContingencyInf};
     RatingSource src {RatingSource::none};
   };
   const auto side = [](double post, const Limit& lim)
@@ -931,7 +963,10 @@ void Screener::write_report(const std::vector<RoundLog>& rounds,
                        : Side {.limit = lim.ba, .src = lim.src_ba};
   };
   const auto loading = [](double post, double cap)
-  { return std::isfinite(cap) && cap > 0.0 ? std::abs(post) / cap : kInf; };
+  {
+    return std::isfinite(cap) && cap > 0.0 ? std::abs(post) / cap
+                                           : kContingencyInf;
+  };
   auto& li = m_system_.linear_interface();
   const auto sol = li.get_col_sol();
   const auto duals = li.get_row_dual();

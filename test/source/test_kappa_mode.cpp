@@ -219,7 +219,7 @@ TEST_CASE(  // NOLINT
 {
   const KappaEnvGuard env {"off"};
   const auto out_dir = std::filesystem::temp_directory_path()
-      / std::format("gtopt_kappa_off_{}", ::getpid());
+      / std::format("gtopt_kmode_off_{}", ::getpid());
   std::filesystem::remove_all(out_dir);
 
   const auto before = LinearInterface::total_kappa_queries();
@@ -266,7 +266,16 @@ TEST_CASE(  // NOLINT
   CHECK(LinearInterface::total_kappa_queries() == before);
   // Not printed: neither in the logs nor in solution.csv.
   CHECK_FALSE(messages.empty());
-  for (const auto& msg : messages) {
+  // Paths are not kappa output: the private test temp dir is named
+  // after the test ("kappa_mode_off..."), and the DEBUG output lines
+  // (live since the lazy SPDLOG_* macros) print it.
+  const auto tmp_root = std::filesystem::temp_directory_path().string();
+  for (auto msg : messages) {
+    for (auto pos = msg.find(tmp_root); pos != std::string::npos;
+         pos = msg.find(tmp_root))
+    {
+      msg.erase(pos, tmp_root.size());
+    }
     CAPTURE(msg);
     CHECK_FALSE(mentions_kappa(msg));
   }
@@ -336,7 +345,9 @@ TEST_CASE(
       };
       REQUIRE(li.initial_solve(opts).has_value());
       CHECK(li.get_obj_value() == doctest::Approx(1.25));
-      const bool off = mode == KappaMode::off;
+      // Unset resolves like the solve does ($GTOPT_KAPPA_MODE, else the
+      // compiled default: off in a Release build).
+      const bool off = resolve_kappa_mode(mode) == KappaMode::off;
       CHECK(li.kappa_queries() == (off ? 0U : 1U));
 
       // Repeated reads come from the solve-time cache.

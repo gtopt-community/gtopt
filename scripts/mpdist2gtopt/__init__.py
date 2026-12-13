@@ -6,7 +6,7 @@ Builds the published distribution reconfiguration benchmarks (Baran & Wu
 Mantovani's 136-bus ``case136ma``) as gtopt plannings with
 ``network_model = "lindistflow"``, switchable branches and
 ``ldf_radiality``, solves them with gtopt and checks the chosen
-configuration with an exact AC power flow (backward/forward sweep).
+configuration with an exact AC power flow (gtopt_shared Newton).
 
 The MATPOWER files are fetched at run time from the pinned MATPOWER
 release (BSD-3-Clause) and cached; nothing is stored in the repository

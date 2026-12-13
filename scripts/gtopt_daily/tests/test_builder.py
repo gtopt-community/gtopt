@@ -18,6 +18,7 @@ from gtopt_daily.calendar import LayoutOptions, build_layout
 from gtopt_daily.pcp_overlay import OverlayOptions, hourly_values
 from gtopt_daily.resample import make_resampler, resample_frame
 from gtopt_daily.tests.synth import write_base, write_pcp
+from plp2gtopt.gtopt_writer import default_cascade_options
 
 DAY = date(2026, 1, 5)
 
@@ -167,7 +168,13 @@ def test_build_without_pcp(base_dir: Path, tmp_path: Path) -> None:
     assert sum(b["duration"] for b in sim["block_array"]) == 24 * (120 - 4)
     assert case["options"]["method"] == "cascade"
     levels = case["options"]["cascade_options"]["level_array"]
-    assert [lv["model_options"]["continuous_phases"] for lv in levels] == ["all", "1:"]
+    assert [lv["model_options"]["continuous_phases"] for lv in levels] == [
+        "all",
+        "all",
+        "all",
+        "all",
+        "1:",
+    ]
     fc = case["system"]["future_cost_array"][0]
     assert fc["cut_splice"] == "auto"
     assert fc["cut_scale"] == pytest.approx(1.0)
@@ -474,3 +481,154 @@ def test_unit_fuels_first_mapped_unit() -> None:
     }
     gmap = NameMap("generator", mapping={"A": "G", "B": "G", "C": "H", "D": "I"})
     assert unit_fuels(pcp, gmap) == {"G": ({"name": "c", "heat_content": 2.0}, 1.0)}
+
+
+def _levels(case: dict) -> list[dict]:
+    return case["options"]["cascade_options"]["level_array"]
+
+
+def test_default_levels_stop_on_convergence(base_dir: Path, tmp_path: Path) -> None:
+    """No iteration cap by default: gtopt's convergence criteria decide."""
+    out = tmp_path / "conv"
+    rep = build_case(base_dir, out, DAY, None, BuildOptions())
+    case = json.loads((out / "daily_20260105.json").read_text())
+    # the synthetic base carries sddp_options.max_iterations = 5: dropped
+    assert "max_iterations" not in case["options"].get("sddp_options", {})
+    *lp, l1 = _levels(case)
+    assert all("max_iterations" not in lv.get("sddp_options", {}) for lv in lp)
+    assert "max_iterations" not in l1["sddp_options"]
+    assert l1["sddp_options"]["min_iterations"] == 1
+    assert any(
+        "plp2gtopt LP levels (warmup, uninodal, transport, full_network) stop on "
+        "gtopt convergence criteria"
+        in n
+        and "L1_week1_mip on gtopt convergence criteria" in n
+        for n in rep["notes"]
+    )
+
+
+def test_default_lp_levels_are_the_plp_cascade(base_dir: Path, tmp_path: Path) -> None:
+    """The standard plp2gtopt cascade (1 -> 4 -> 8 -> all apertures), then the MIP."""
+    out = tmp_path / "plp"
+    build_case(base_dir, out, DAY, None, BuildOptions())
+    levels = _levels(json.loads((out / "daily_20260105.json").read_text()))
+    assert [lv["name"] for lv in levels] == [
+        "warmup",
+        "uninodal",
+        "transport",
+        "full_network",
+        "L1_week1_mip",
+    ]
+    assert [lv["uid"] for lv in levels] == [1, 2, 3, 4, 5]
+    assert [lv["sddp_options"].get("num_apertures") for lv in levels[:4]] == [
+        1,
+        4,
+        8,
+        None,
+    ]
+    assert all(lv["model_options"]["continuous_phases"] == "all" for lv in levels[:4])
+    assert levels[2]["model_options"]["use_single_bus"] is False
+    assert levels[4]["model_options"] == {"continuous_phases": "1:"}
+    assert levels[4]["transition"]["inherit_cuts_missing_key"] == "skip_cut"
+    # same levels as plp2gtopt -M cascade writes (minus the caps)
+    ref = default_cascade_options({}, {})["level_array"]
+    assert [lv["name"] for lv in ref] == [lv["name"] for lv in levels[:4]]
+
+
+def test_single_lp_level_layout(base_dir: Path, tmp_path: Path) -> None:
+    """--sddp-levels single keeps the old one-LP-level layout."""
+    out = tmp_path / "single"
+    rep = build_case(base_dir, out, DAY, None, BuildOptions(sddp_levels="single"))
+    l0, l1 = _levels(json.loads((out / "daily_20260105.json").read_text()))
+    assert l0 == {
+        "uid": 1,
+        "name": "L0_lp",
+        "model_options": {"continuous_phases": "all"},
+    }
+    assert l1["uid"] == 2 and l1["name"] == "L1_week1_mip"
+    assert any("L0_lp stop on gtopt convergence criteria" in n for n in rep["notes"])
+    with pytest.raises(ValueError, match="sddp levels"):
+        build_case(
+            base_dir, tmp_path / "bad", DAY, None, BuildOptions(sddp_levels="nope")
+        )
+
+
+def test_fixed_iteration_caps_on_request(base_dir: Path, tmp_path: Path) -> None:
+    """--lp-iterations / --mip-iterations keep the fixed-count behaviour."""
+    out = tmp_path / "fixed"
+    rep = build_case(
+        base_dir, out, DAY, None, BuildOptions(lp_iterations=30, mip_iterations=3)
+    )
+    case = json.loads((out / "daily_20260105.json").read_text())
+    *lp, l1 = _levels(case)
+    assert [lv["sddp_options"]["max_iterations"] for lv in lp] == [30] * 4
+    assert l1["sddp_options"]["max_iterations"] == 3
+    assert "max_iterations" not in case["options"].get("sddp_options", {})
+    assert any("fixed 30 iterations" in n and "fixed 3" in n for n in rep["notes"])
+    # the LP levels converging, the MIP level capped
+    out2 = tmp_path / "mixed"
+    build_case(
+        base_dir,
+        out2,
+        DAY,
+        None,
+        BuildOptions(mip_iterations=2, sddp_levels="single"),
+    )
+    l0, l1 = _levels(json.loads((out2 / "daily_20260105.json").read_text()))
+    assert "sddp_options" not in l0
+    assert l1["sddp_options"] == {"min_iterations": 1, "max_iterations": 2}
+
+
+def test_sddp_method_iteration_cap(base_dir: Path, tmp_path: Path) -> None:
+    out = tmp_path / "sddp"
+    rep = build_case(base_dir, out, DAY, None, BuildOptions(method="sddp"))
+    opts = json.loads((out / "daily_20260105.json").read_text())["options"]
+    assert "max_iterations" not in opts.get("sddp_options", {})
+    assert any("sddp stops on gtopt convergence criteria" in n for n in rep["notes"])
+    out2 = tmp_path / "sddp_fixed"
+    rep2 = build_case(
+        base_dir, out2, DAY, None, BuildOptions(method="sddp", lp_iterations=7)
+    )
+    opts = json.loads((out2 / "daily_20260105.json").read_text())["options"]
+    assert opts["sddp_options"]["max_iterations"] == 7
+    assert any("sddp stops on fixed 7 iterations" in n for n in rep2["notes"])
+
+
+def test_resample_inline_schedules(base_dir: Path) -> None:
+    from gtopt_daily.resample import (  # pylint: disable=import-outside-toplevel
+        resample_inline,
+        resample_inline_system,
+    )
+
+    b = load_base(base_dir)
+    lay = build_layout(DAY, b.origin, b.hour_position)
+    rs = make_resampler(b, lay)
+    stages = b.simulation["stage_array"]
+    dem = _read(base_dir / "Demand" / "lmax.parquet")
+    uid = int(dem["uid"].iloc[0])
+    sub = dem[dem["uid"] == uid]
+    # the same values inline as [stage][block] resample like the file
+    inline = [
+        [
+            float(
+                sub.loc[sub["block"] == int(st["first_block"]) + k + 1, "value"].mean()
+            )
+            for k in range(int(st["count_block"]))
+        ]
+        for st in stages
+    ]
+    got = resample_inline(inline, rs, b)
+    assert got is not None
+    ref = resample_frame(sub[["stage", "block", "value"]], rs)
+    flat = [v for row in got for v in row]
+    assert len(flat) == rs.n_new_blocks == len(ref)
+    assert flat == pytest.approx(ref.sort_values("block")["value"].tolist())
+    # one value per stage -> one per new stage
+    per_stage = [float(i) for i in range(len(stages))]
+    assert resample_inline(per_stage, rs, b) == [float(s) for s in rs.stage_source]
+    # anything else untouched
+    assert resample_inline([1.0, 2.0], rs, b) is None
+    assert resample_inline("fmax", rs, b) is None
+    sys_ = {"flow_right_array": [{"name": "r", "fmax": inline, "fcost": 3.0}]}
+    assert resample_inline_system(sys_, rs, b) == ["flow_right_array:r.fmax"]
+    assert len(sys_["flow_right_array"][0]["fmax"]) == len(lay.stages)

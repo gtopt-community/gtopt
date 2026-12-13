@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import csv
 import json
 import os
 import shutil
@@ -129,6 +130,11 @@ FISHER_2008_TABLE = {
 # the cp2-import roadmap.
 PGLIB_OPF_AC_OPF = 97214.0  # $/h
 PGLIB_OPF_DC_OPF = 93101.0  # $/h
+
+
+#: The source RATE_A of the unrated ieee_118b lines [MW] (MATPOWER's
+#: "unrated" placeholder); ``--line-limit-scale`` scales it.
+UNRATED_SOURCE_MW = 9900.0
 
 
 def _linear_cost_floor(case: dict) -> tuple[float, float, float]:
@@ -189,9 +195,11 @@ def _build_ots_variant(
     LP-relaxed (so the resulting problem is a pure LP, not a MIP).
 
     ``line_limit_scale`` < 1.0 tightens the per-line thermal caps
-    uniformly.  gtopt's stored ``ieee_118b`` ships with a uniform
-    9 900 MW limit (loose — total demand is only ~4 200 MW), so OTS
-    has no congestion to relieve at scale 1.0.  Fisher 2008's reported
+    uniformly.  gtopt's stored ``ieee_118b`` lines are unrated (no tmax;
+    the source's RATE_A is MATPOWER's 9 900 MW "unrated" placeholder,
+    ``UNRATED_SOURCE_MW``, dropped by), so OTS has no
+    congestion to relieve at scale 1.0; a scale < 1 gives every unrated
+    line ``scale * 9 900 MW``.  Fisher 2008's reported
     25 % savings assumed realistic per-line limits ~100-500 MW.  Pass
     e.g. 0.02 to bring 9 900 MW down to ~200 MW (a Fisher-style
     congested topology).
@@ -224,8 +232,10 @@ def _build_ots_variant(
     if line_limit_scale != 1.0:
         for ln in out["system"]["line_array"]:
             for k in ("tmax_ab", "tmax_ba"):
-                if k in ln and isinstance(ln[k], (int, float)):
-                    ln[k] = ln[k] * line_limit_scale
+                # an unrated line scales MATPOWER's 9 900 MW RATE_A
+                rating = ln.get(k, UNRATED_SOURCE_MW)
+                if isinstance(rating, (int, float)):
+                    ln[k] = rating * line_limit_scale
 
     if with_line_commitment:
         lines = out["system"]["line_array"]
@@ -295,16 +305,15 @@ def _run_gtopt(
     sol = output_dir / "solution.csv"
     if not sol.is_file():
         raise SystemExit(f"gtopt did not produce a solution.csv under {output_dir}")
-    with sol.open() as f:
-        header = f.readline().rstrip("\n").split(",")
-        row = f.readline().rstrip("\n").split(",")
-    try:
-        idx = header.index("obj_value")
-    except ValueError as exc:
+    with sol.open(newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        row = next(reader, None)
+        header = reader.fieldnames or []
+    if row is None or "obj_value" not in header:
         raise SystemExit(
             f"solution.csv at {sol} has no obj_value column; header was {header}"
-        ) from exc
-    return float(row[idx])
+        )
+    return float(row["obj_value"])
 
 
 def main(argv: list[str] | None = None) -> int:

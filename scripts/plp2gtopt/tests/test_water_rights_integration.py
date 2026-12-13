@@ -18,6 +18,7 @@ from gtopt_shared.testing.external_cases import (
     external_case_path,
     missing_case_reason,
 )
+from gtopt_shared.testing.planning_json import find_planning_json
 
 from plp2gtopt.compressed_open import find_compressed_path
 
@@ -92,16 +93,7 @@ class TestWaterRightsIntegration:
             f"plp2gtopt failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
 
-        # Find the main planning JSON (excluding the manifest fragments
-        # plp2gtopt also emits).
-        _aux_names = {
-            "laja_water_rights.json",
-            "maule_water_rights.json",
-            "ror_promoted.json",
-            "plp2gtopt_state.json",
-        }
-        json_files = [p for p in output_dir.glob("*.json") if p.name not in _aux_names]
-        assert len(json_files) == 1, f"Expected 1 JSON file, got {json_files}"
+        json_files = [find_planning_json(output_dir)]
 
         with open(json_files[0], encoding="utf-8") as f:
             planning = json.load(f)
@@ -117,13 +109,24 @@ class TestWaterRightsIntegration:
     # -- Laja entity checks --
 
     def test_laja_user_constraints_exist(self, converted_case):
-        """Laja partition user constraint is created."""
-        ucs = converted_case["system"].get("user_constraint_array", [])
-        if not ucs:
-            # May be in a PAMPL file instead of inline
+        """Laja partition user constraint is created, inline or in one of
+        the PAMPL files (other inline constraints, e.g. battery
+        ``*_charge_source``, do not mean the agreement is inline)."""
+        system = converted_case["system"]
+        names = {uc["name"] for uc in system.get("user_constraint_array", [])}
+        if "laja_particion_derechos" in names:
             return
-        names = {uc["name"] for uc in ucs}
-        assert "laja_particion_derechos" in names
+        files = list(system.get("user_constraint_files", []))
+        if system.get("user_constraint_file"):
+            files.append(system["user_constraint_file"])
+        pampl = "".join(
+            (converted_case["output_dir"] / f).read_text(encoding="utf-8")
+            for f in files
+            if (converted_case["output_dir"] / f).is_file()
+        )
+        assert "constraint laja_particion_derechos" in pampl, (
+            f"laja_particion_derechos neither inline nor in {files}"
+        )
 
     def test_laja_flow_rights_count(self, converted_case):
         """Laja creates flow rights for irr, elec, mixed, anticipated + districts."""
@@ -457,10 +460,11 @@ class TestWaterRightsIntegration:
             assert uc_files or uc_file, "No user_constraint_array or file(s)"
 
     def test_total_flow_rights(self, converted_case):
-        """Total = 35 water-rights + 3 diversions + 1 qdefm carrier.
+        """Total = 46 flow rights under the default ``agreement`` model.
 
         Layout:
-        * 35 from the Laja + Maule water-rights agreements.  Hydro
+        * 40 from the Laja + Maule water-rights agreements (35 + the 5
+          agreement-model rights listed below).  Hydro
           generator ``pmin`` is no longer converted into a
           ``*_pmin_as_flow_right`` FlowRight — every turbine-linked
           generator with ``pmin > 0`` now keeps ``pmin`` as a soft floor
@@ -505,13 +509,31 @@ class TestWaterRightsIntegration:
         # per-stage net irrigation requirement for the attribution cap)
         # and the `laja_qfilt` carrier (lake filtration at the
         # stage-initial volume, subtracted from it).
-        # plp_2y has RelaxInvern = T, so the Invernada level-rule rights
-        # (embalsar / no_embalsar / holgura) are not emitted; Maule adds
-        # qdrah (maule_deficit_riego), the QDefRiego carrier and the
-        # Melado district deficit (PLP qrhh), plus the Cota 425 carrier
-        # (IExtr425 = 2 -> COLBUN_extrac_1_*).
-        assert len(frs) == 41, f"Expected 41 total flow rights, got {len(frs)}"
-        assert "maule_cota_425" in {fr["name"] for fr in frs}
+        # Maule adds qdrah (maule_deficit_riego), the QDefRiego carrier
+        # and the Melado district deficit (PLP qrhh), plus the Cota 425
+        # carrier (IExtr425 = 2 -> COLBUN_extrac_1_*).
+        #
+        # The default ``--irrigation-model agreement``
+        # (gtopt_expand.irrigation_model, docs/irrigation-agreements.md
+        # §10.6) adds 5 rights over the PLP-flag form of the rules:
+        # * ``invernada_rule = always``: the La Invernada release rule
+        #   (1947 art. 8) is emitted although plp_2y has RelaxInvern = T
+        #   (embalsar / no_embalsar / holgura_superior);
+        # * ``invernada_economy = upper_portion``: the economias ledger
+        #   extraction (maule_econ_invernada; volume invernada_vol_econ);
+        # * maule_regimen_normal: the stage-start normal-regime gate of
+        #   the reserve_start ledger and the economias (upper portion).
+        names = {fr["name"] for fr in frs}
+        assert len(frs) == 46, f"Expected 46 total flow rights, got {len(frs)}"
+        assert "maule_cota_425" in names
+        agreement_rights = {
+            "invernada_embalsar",
+            "invernada_no_embalsar",
+            "invernada_holgura_superior",
+            "maule_econ_invernada",
+            "maule_regimen_normal",
+        }
+        assert agreement_rights <= names, sorted(agreement_rights - names)
 
     def test_no_phantom_rewarded_flow_rights(self, converted_case):
         """Every rewarded (uvalue > 0) FlowRight withdraws at a junction
@@ -543,9 +565,15 @@ class TestWaterRightsIntegration:
         assert not phantoms, f"phantom rewarded FlowRights: {phantoms}"
 
     def test_total_volume_rights(self, converted_case):
-        """Total volume rights = Laja (4) + Maule (6)."""
+        """Total volume rights = Laja (4) + Maule (7).
+
+        Maule's 7th is the La Invernada economias ledger
+        (``invernada_vol_econ``), emitted by the default ``agreement``
+        model (``invernada_economy = upper_portion``).
+        """
         vrs = converted_case["system"].get("volume_right_array", [])
-        assert len(vrs) == 10, f"Expected 10 total volume rights, got {len(vrs)}"
+        assert len(vrs) == 11, f"Expected 11 total volume rights, got {len(vrs)}"
+        assert "invernada_vol_econ" in {vr["name"] for vr in vrs}
 
 
 @pytest.mark.integration
@@ -597,17 +625,7 @@ class TestGtoptLpBuild:
         )
         assert conv_result.returncode == 0, f"plp2gtopt failed: {conv_result.stderr}"
 
-        # Find the planning JSON file (excluding the per-agreement
-        # system fragments and the RoR audit artifact that plp2gtopt
-        # also emits for the manifest).
-        _aux_names = {
-            "laja_water_rights.json",
-            "maule_water_rights.json",
-            "ror_promoted.json",
-            "plp2gtopt_state.json",
-        }
-        json_files = [p for p in output_dir.glob("*.json") if p.name not in _aux_names]
-        assert len(json_files) == 1, f"Expected 1 JSON file, got {json_files}"
+        json_files = [find_planning_json(output_dir)]
 
         # Force constraint_mode=normal so user_constraint assembly is exercised.
         with open(json_files[0], encoding="utf-8") as f:

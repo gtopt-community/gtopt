@@ -27,6 +27,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -88,8 +89,7 @@ namespace
 TEST_CASE(  // NOLINT
     "SDDP hot start - per-iteration versioned cut file loads N > 0 cuts")
 {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_hot_start_load";
+  const auto dir = gtopt::test::unique_test_path("gtopt_test_hot_start_load");
   const auto versioned = train_and_get_versioned(dir);
 
   SUBCASE("recovery_mode = cuts loads the cuts")

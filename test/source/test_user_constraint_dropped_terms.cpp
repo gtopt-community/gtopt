@@ -171,3 +171,51 @@ TEST_CASE("Dropped UC terms: inactive element inside sum is counted")  // NOLINT
   REQUIRE(plp.resolve().has_value());
   CHECK(dropped(plp, "gsum", "inactive element") == 1);
 }
+
+namespace
+{
+
+/// g2 drives a built-in-waterway turbine (junction mode) fed by a 10 m3/s
+/// inflow; g2 has pmax 0 over the whole of stage 2, so neither the turbine
+/// flow nor its generation column exists there.
+constexpr std::string_view turbine_extra = R"js(,
+    "junction_array": [ { "uid": 1, "name": "j1", "drain": true } ],
+    "flow_array": [ { "uid": 1, "name": "f1", "direction": 1,
+                      "junction": 1, "discharge": 10 } ],
+    "turbine_array": [ { "uid": 1, "name": "t1", "junction_a": 1,
+                         "generator": "g2", "production_factor": 1.0 } ])js";
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "Dropped UC terms: turbine of a zero-pmax generator is an implicit 0")
+{
+  // Monolithic, 2 stages in one LP: before the fix strict mode rejected
+  // the stage-2 term as a "registration / scope mismatch" (the turbine
+  // registered its flow in stage 1 but not in stage 2), although the
+  // turbine is legitimately offline there (its generator has no capacity).
+  for (const std::string_view attr : {"flow", "generation"}) {
+    CAPTURE(attr);
+    const auto uc = std::format(
+        R"js({{ "uid": 1, "name": "tmin",
+               "expression": "turbine('t1').{} <= 50" }})js",
+        attr);
+    PlanningLP plp(parse_planning_json(dropped_json(
+        "strict", R"(, "pmax": [[100], [0]])", turbine_extra, uc)));
+    REQUIRE(plp.resolve().has_value());
+    CHECK(dropped(plp, "tmin", "zero capacity") == 1);
+    CHECK(dropped(plp, "tmin", "scope mismatch") == 0);
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "Dropped UC terms: unknown turbine attribute still fails in strict mode")
+{
+  constexpr std::string_view uc =
+      R"js({ "uid": 1, "name": "tbad",
+             "expression": "turbine('t1').flwo <= 50" })js";
+  CHECK_THROWS_AS(
+      PlanningLP(parse_planning_json(dropped_json(
+          "strict", R"(, "pmax": [[100], [0]])", turbine_extra, uc))),
+      std::runtime_error);
+}

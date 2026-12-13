@@ -208,7 +208,11 @@ void bfs_write_tb(const std::filesystem::path& dir,
           },
       .battery_array = {std::move(bat)},
   };
-  system.expand_batteries();
+  // Legacy always-on uc_<bat>_gen (battery_commitment_synthetic): the
+  // schedule redirect must reach the synthesized Commitment too.
+  system.expand_batteries(/*uniform_commitment=*/false,
+                          /*default_flow_mode=*/ {},
+                          /*synthetic_commitment=*/true);
   return system;
 }
 
@@ -375,7 +379,9 @@ TEST_CASE("expand_batteries redirects file schedules to the battery")  // NOLINT
   CHECK(file_of(dem.active) == "Battery@act#7");
   CHECK(file_of(dem.lmax) == "Battery@pmaxc#7");
   CHECK(file_of(dem.lmin) == "Battery@pminc#7");
-  CHECK(file_of(dem.fcost) == "Battery@ccost#7");
+  // charge_cost rides on the sink price (file route: stored pre-negated).
+  CHECK(file_of(dem.sink_price) == "Battery@ccost#7");
+  CHECK(file_of(dem.fcost) == "<unset>");
   CHECK(file_of(conv.active) == "Battery@act#7");
   CHECK(file_of(cmt.active) == "Battery@act#7");
   // No Battery.commitment → pmin_discharge is the hard Generator.pmin.

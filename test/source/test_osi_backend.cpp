@@ -49,6 +49,7 @@
 #include <gtopt/solver_registry.hpp>
 
 #include "require_value.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -183,7 +184,7 @@ struct OsiTrivialLP3
 [[nodiscard]] std::filesystem::path osi_scratch_log_base(std::string_view tag)
 {
   namespace fs = std::filesystem;
-  auto dir = fs::temp_directory_path() / "gtopt_osi_log_test";
+  auto dir = gtopt::test::unique_test_path("gtopt_osi_log_test");
   fs::create_directories(dir);
   return dir / std::string(tag);
 }
@@ -205,7 +206,7 @@ TEST_CASE("OsiSolverBackend default ctor is silent (no stray log)")  // NOLINT
   // been set.  The OsiPrep defaults (log_filename="", log_level=0) must
   // keep the CoinMessageHandler at level 0.
   namespace fs = std::filesystem;
-  const auto dir = fs::temp_directory_path() / "gtopt_osi_silent_default";
+  const auto dir = gtopt::test::unique_test_path("gtopt_osi_silent_default");
   fs::create_directories(dir);
 
   backend->set_prob_name("silent");

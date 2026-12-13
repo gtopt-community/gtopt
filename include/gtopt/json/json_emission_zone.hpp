@@ -26,6 +26,7 @@
 #include <gtopt/emission_zone.hpp>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_single_id.hpp>
+#include <gtopt/json/json_write.hpp>
 
 namespace daw::json
 {
@@ -118,17 +119,17 @@ struct json_data_contract<EmissionZone>
   {
     // Always emit the canonical `emissions[]`; never emit the legacy
     // singular `emission` key.
-    return std::make_tuple(z.uid,
-                           z.name,
-                           z.active,
-                           gtopt::OptSingleId {},
-                           z.emissions,
-                           z.cap,
-                           z.cap_cost,
-                           z.price,
-                           z.allowance_pool,
-                           z.buses,
-                           z.cap_window);
+    return gtopt::json_tuple(z.uid,
+                             z.name,
+                             z.active,
+                             gtopt::OptSingleId {},
+                             z.emissions,
+                             z.cap,
+                             z.cap_cost,
+                             z.price,
+                             z.allowance_pool,
+                             z.buses,
+                             z.cap_window);
   }
 };
 

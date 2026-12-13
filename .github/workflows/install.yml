@@ -14,8 +14,12 @@ name: Installer
 # `gtopt --version`, that `gtopt --solvers` finds HiGHS and CBC/CLP from
 # the install prefix (no GTOPT_PLUGIN_DIR), and solves cases/ieee_4b_ori
 # with HiGHS (the only solver any CI test solves with; the CBC/CLP check
-# only verifies the installer delivers its default plugin set).  The --prefix ~/.local --python mode also checks the
-# Python tools on PATH.
+# only verifies the installer delivers its default plugin set).
+# Modes: `user` (the default: everything in ~/opt/gtopt = GTOPT_HOME, with
+# --python; the ~/.bashrc block, the env script, nothing in ~/.local or
+# /usr/local, then --uninstall), `system` (--system: /opt/gtopt, no rc
+# file) and `legacy` (--legacy-layout --prefix ~/.local --python, the old
+# layout).  The Python tools are checked on PATH.
 #
 # The `unit` job (seconds) checks option parsing, solver selection and
 # commercial/GPU detection against fake trees (tools/test_install_sh.sh),
@@ -80,12 +84,14 @@ jobs:
         # prebuilt-release path most users take.
         image: ['ubuntu:26.04', 'ubuntu:24.04', 'debian:13']
         source: [published, checkout]
-        mode: [system, home]
+        mode: [user, system, legacy]
         exclude:
           # The published script only changes on public pushes; the
-          # weekly published run covers the default (sudo) path.
+          # weekly published run covers the default (user) path.
           - source: published
-            mode: home
+            mode: system
+          - source: published
+            mode: legacy
           - image: 'ubuntu:24.04'
             source: checkout
     steps:
@@ -108,11 +114,14 @@ jobs:
           cat > "$RUNNER_TEMP/inner.sh" <<'EOF'
           set -euo pipefail
           url=https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh
-          args=()
-          if [[ $MODE == home ]]; then
-            args=(--prefix "$HOME/.local" --python)
-            export PATH="$HOME/.local/bin:$PATH"
-          fi
+          args=() gh=$HOME/opt/gtopt
+          case $MODE in
+            user) args=(--python) ;;
+            system) args=(--system) gh=/opt/gtopt ;;
+            legacy)
+              args=(--legacy-layout --prefix "$HOME/.local" --python)
+              export PATH="$HOME/.local/bin:$PATH" ;;
+          esac
           inst() {
             if [[ $SOURCE == published ]]; then
               curl -fsSL "$url" | bash -s -- "${args[@]}"
@@ -127,7 +136,22 @@ jobs:
           echo "::group::re-run (idempotency)"
           inst | tail -n 20
           echo "::endgroup::"
+          if [[ $MODE != legacy ]]; then
+            # The env script of the install, as a new login shell would.
+            test -f "$gh/env"
+            # shellcheck disable=SC1091
+            . "$gh/env"
+            test "$GTOPT_HOME" = "$gh"
+            test ! -e "$HOME/.local/bin/gtopt" && test ! -e /usr/local/bin/gtopt
+          fi
+          if [[ $MODE == user ]]; then
+            test "$(grep -c '^# >>> gtopt >>>$' "$HOME/.bashrc")" = 1
+            test ! -e "$HOME/.local/share/gtopt"
+          elif [[ -f $HOME/.bashrc ]]; then
+            ! grep -q '>>> gtopt >>>' "$HOME/.bashrc"
+          fi
           hash -r
+          test "$(command -v gtopt)" = "$gh/bin/gtopt" || [[ $MODE == legacy ]]
           gtopt --version
           solvers=$(env -u GTOPT_PLUGIN_DIR gtopt --solvers)
           echo "$solvers"
@@ -140,11 +164,16 @@ jobs:
           work=$(mktemp -d)
           cp /repo/cases/ieee_4b_ori/ieee_4b_ori.json "$work/"
           (cd "$work" && gtopt ieee_4b_ori.json --solver highs)
-          if [[ $MODE == home ]]; then
+          if [[ $MODE != system ]]; then
             for t in plp2gtopt run_gtopt gtopt_diagram; do
               "$t" --help >/dev/null
               echo "$t: $(command -v "$t")"
             done
+          fi
+          if [[ $MODE == user && $SOURCE == checkout ]]; then
+            bash /repo/install.sh --uninstall -y
+            test ! -e "$gh"
+            ! grep -q '>>> gtopt >>>' "$HOME/.bashrc"
           fi
           EOF
           docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" \

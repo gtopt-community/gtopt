@@ -22,6 +22,16 @@ parser/writer must handle:
 All expected values are asserted exactly in `test_raw_parser.py` /
 `test_gtopt_writer.py`.
 
+## `rev36_case.raw` — the same case in the revision-36 layout
+
+`synthetic.raw` rewritten by hand in the PSS®E revision-36 layout
+(`@!` column headers, system-wide data block, NREG in the generator
+record, NAME + 12 ratings in the branch record, NOD in the winding
+records, the voltage-droop and switching-device rating-table sections)
+plus one closed breaker 3-6 in SYSTEM SWITCHING DEVICE DATA whose
+ratings come from the rating table `RS1`. It must
+parse to the same network as `synthetic.raw` plus that breaker.
+
 ## `ieee14.raw`, `ieee39.raw` — generated from MATPOWER `case14` / `case39`
 
 These are the classic **IEEE 14-bus** and **New England 39-bus** test

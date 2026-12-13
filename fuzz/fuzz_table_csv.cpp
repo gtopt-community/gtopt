@@ -24,7 +24,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
 {
   const auto file = gtopt::fuzz::write_input("table.csv", data, size);
   try {
-    (void)gtopt::csv_read_table(file.parent_path() / "table");
+    [[maybe_unused]] const auto result =
+        gtopt::csv_read_table(file.parent_path() / "table");
   } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
   }
   return 0;

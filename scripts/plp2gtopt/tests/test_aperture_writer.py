@@ -256,12 +256,12 @@ def test_phase_aperturess_empty_inputs() -> None:
 def test_phase_aperturess_multistage_duplicates(
     idap2_varying: IdAp2Parser,
 ) -> None:
-    """Multi-stage phase preserves duplicate aperture UIDs.
+    """A multi-stage phase merges its repeats into weighted apertures.
 
-    Stage 1 has apertures [51,52] and Stage 2 has [51,52,53].
-    A phase spanning both stages should include duplicates for the
-    apertures that appear in both stages (51 and 52), so the C++
-    solver can weight them correctly by their repetition count.
+    Stage 1 has apertures [51,52] and Stage 2 has [51,52,53].  The phase
+    spanning both lists each hydrology once; the repetition count becomes
+    the probability (51: 2/5, 52: 2/5, 53: 1/5), the weight gtopt gave
+    the unmerged list.
     """
     scenario_hydro_map = {0: 10, 50: 1, 51: 2, 52: 3}
     aperture_array = build_aperture_array(
@@ -274,23 +274,79 @@ def test_phase_aperturess_multistage_duplicates(
     ]
     build_phase_apertures(idap2_varying, aperture_array, phase_array, 3)
 
-    # Phase 1 (stages 1+2): stage 1 → [51,52], stage 2 → [51,52,53]
-    # With extend: hydros = [51,52,51,52,53] → sorted UIDs with duplicates
-    ap_set_1 = phase_array[0]["apertures"]
-    from collections import Counter
+    ph1 = phase_array[0]
+    assert sorted(ph1["apertures"]) == [51, 52, 53]
+    weight = dict(zip(ph1["apertures"], ph1["aperture_probabilities"]))
+    assert weight == pytest.approx({51: 0.4, 52: 0.4, 53: 0.2})
 
-    counts_1 = Counter(ap_set_1)
-    # Aperture UID = 1-based hydrology number (PLP Fortran convention):
-    # hydro 51 → UID 51 appears 2× (stage 1 + stage 2)
-    # hydro 52 → UID 52 appears 2× (stage 1 + stage 2)
-    # hydro 53 → UID 53 appears 1× (stage 2 only)
-    assert counts_1[51] == 2
-    assert counts_1[52] == 2
-    assert counts_1[53] == 1
-
-    # Phase 2 (stage 3): [1,51,52,53] → 4 unique aperture UIDs, no duplicates
+    # Phase 2 (stage 3): [1,51,52,53] -> 4 distinct, uniform: no weights.
     ap_set_2 = phase_array[1]["apertures"]
-    assert len(ap_set_2) == len(set(ap_set_2))
+    assert len(ap_set_2) == len(set(ap_set_2)) == 4
+    assert "aperture_probabilities" not in phase_array[1]
+
+
+def _items(entries: dict[int, list[int]]) -> SimpleNamespace:
+    """IdAp2Parser stand-in: ``items`` + ``get_apertures``."""
+    items = [{"stage": st, "indices": idx} for st, idx in entries.items()]
+    return SimpleNamespace(items=items, get_apertures=lambda st: entries.get(st, []))
+
+
+def test_phase_apertures_rebuild_snowmelt_block_weighted() -> None:
+    """FDesh stage 2 lists h2 twice: its 2/3 go to h1, h2 by scenario weight.
+
+    scenario_array weighs h1 3 and h2 1, so the block's 2/3 splits 3/4,
+    1/4; h1 keeps its own 1/3 on top.  ``keep`` only merges.
+    """
+    idap2 = _items({1: [1, 2], 2: [1, 2, 2]})
+    aps = [
+        {"uid": 1, "source_scenario": 1, "probability_factor": 0.5},
+        {"uid": 2, "source_scenario": 2, "probability_factor": 0.5},
+    ]
+    scen = [
+        {"uid": 1, "probability_factor": 3.0},
+        {"uid": 2, "probability_factor": 1.0},
+    ]
+
+    def run(mode: str) -> list[dict]:
+        phases = [
+            {"uid": 1, "first_stage": 0, "count_stage": 1},
+            {"uid": 2, "first_stage": 1, "count_stage": 1},
+        ]
+        build_phase_apertures(
+            idap2,
+            aps,
+            phases,
+            2,
+            snowmelt_stages={2},
+            snowmelt_mode=mode,
+            scenario_array=scen,
+        )
+        return phases
+
+    rebuilt = run("rebuild")
+    assert rebuilt[1]["apertures"] == [1, 2]
+    assert rebuilt[1]["aperture_probabilities"] == pytest.approx(
+        [1 / 3 + 2 / 3 * 0.75, 2 / 3 * 0.25]
+    )
+    assert "aperture_probabilities" not in rebuilt[0]
+    kept = run("keep")
+    assert kept[1]["aperture_probabilities"] == pytest.approx([1 / 3, 2 / 3])
+
+
+def test_phase_apertures_skip_empty_and_out_of_range_stages() -> None:
+    """A stage without apertures and stages past num_stages are ignored."""
+    idap2 = _items({1: [1, 2], 2: [], 3: [9]})
+    aps = [{"uid": 1, "source_scenario": 1}, {"uid": 2, "source_scenario": 2}]
+    phases = [
+        {"uid": 1, "first_stage": 0, "count_stage": 1},
+        {"uid": 2, "first_stage": 1, "count_stage": 1},
+        {"uid": 3, "first_stage": 0, "count_stage": 5},
+    ]
+    build_phase_apertures(idap2, aps, phases, 2)
+    # every list is uniform and in global order (phase 3 sees stages 1-2
+    # only): compacted, as before the merge rule
+    assert all("apertures" not in ph for ph in phases)
+    assert all("aperture_probabilities" not in ph for ph in phases)
 
 
 # ---------------------------------------------------------------------------

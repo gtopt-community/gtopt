@@ -50,6 +50,7 @@
 #pragma once
 
 #include <gtopt/capacity.hpp>
+#include <gtopt/geo_point.hpp>
 #include <gtopt/line_dlr.hpp>
 #include <gtopt/line_enums.hpp>
 #include <gtopt/lp_class_name.hpp>
@@ -91,8 +92,14 @@ struct Line
   SingleId bus_a {unknown_uid};  ///< Sending-end (from) bus ID
   SingleId bus_b {unknown_uid};  ///< Receiving-end (to) bus ID
 
-  OptTRealFieldSched voltage {};  ///< Nominal voltage level [kV].
-                                  ///< Omit or set to 1.0 for per-unit mode.
+  /// Nominal voltage level [kV].  Omit for per-unit mode (V = 1:
+  /// `x_τ = X` [rad/MW], a 1 MVA base).  Under
+  /// `model_options.line_impedance_units = "pu"` a line without voltage
+  /// has R / X in p.u. on the system base
+  /// (`model_options.ac_check_base_mva`, default 100 MVA), which the
+  /// losses, `angle_max_deg` and `phase_shift_deg` also use
+  ///.
+  OptTRealFieldSched voltage {};
   OptTRealFieldSched resistance {};  ///< Series resistance [Ω].
                                      ///< Use p.u. when voltage is omitted.
   /// Series reactance for DC power flow [Ω] (p.u. when voltage is
@@ -130,8 +137,13 @@ struct Line
 
   OptName loss_allocation_mode {};  ///< How losses are allocated between
                                     ///< sender and receiver buses:
-                                    ///< `"receiver"` (default), `"sender"`,
-                                    ///< or `"split"` (50/50, PLP default).
+                                    ///< `"receiver"`, `"sender"`, or
+                                    ///< `"split"` (50/50, PLP default).
+                                    ///< Unset: the global
+                                    ///< `model_options.loss_allocation_mode`,
+                                    ///< else `split` for
+                                    ///< `tangent_signed_flow` and
+                                    ///< `receiver` for the other modes.
 
   OptTRealFieldSched loss_envelope {};  ///< Upper envelope [MW] over which the
                                         ///< K loss-PWL segments are spread.
@@ -175,6 +187,19 @@ struct Line
           .value_or(LinePwlLayout::uniform);
     }
     return LinePwlLayout::uniform;
+  }
+
+  /// Parse loss_allocation_mode string to enum; ``nullopt`` when unset
+  /// (or not a known name), so the caller can fall back to the global
+  /// ``model_options.loss_allocation_mode`` and then to the losses-mode
+  /// default (see ``LineLP``).
+  [[nodiscard]] constexpr std::optional<LossAllocationMode>
+  loss_allocation_mode_opt() const noexcept
+  {
+    if (loss_allocation_mode.has_value()) {
+      return enum_from_name<LossAllocationMode>(*loss_allocation_mode);
+    }
+    return std::nullopt;
   }
 
   /// Parse loss_allocation_mode string to enum (receiver if unset).
@@ -371,6 +396,32 @@ struct Line
   /// constraint: `f = B_eff · (θ_a − θ_b − φ)`.  Positive values reduce
   /// the natural power flow from bus_a to bus_b.  Defaults to 0.0.
   OptTRealFieldSched phase_shift_deg {};
+
+  /// @name Controllable phase-shifting transformer (PST)
+  /// `phase_shift_mode = "controllable"` turns the fixed angle into a
+  /// per-block LP column α [degrees] within
+  /// `[phase_shift_min_deg, phase_shift_max_deg]`: the KVL row becomes
+  /// `f = B_eff · (θ_a − θ_b − α)`, the same sign convention as
+  /// `phase_shift_deg` (which is ignored in this mode).  DC KVL only
+  /// (`use_kirchhoff`, node_angle or cycle_basis); the loss models apply
+  /// unchanged.  Outputs: `Line/phase_shift_angle_sol` [deg] and its
+  /// reduced cost `Line/phase_shift_angle_cost` [$/(deg·h)], nonzero
+  /// only when the angle range binds.
+  /// @{
+  /// `"fixed"` (default, unset) or `"controllable"` (`PhaseShiftMode`).
+  OptName phase_shift_mode {};
+  /// Lower bound of the controllable angle α [degrees]; per-stage
+  /// schedule.  Required in controllable mode.
+  OptTRealFieldSched phase_shift_min_deg {};
+  /// Upper bound of the controllable angle α [degrees]; per-stage
+  /// schedule.  Required in controllable mode.
+  OptTRealFieldSched phase_shift_max_deg {};
+  /// Optional tie-breaker on the angle magnitude [$/(deg·h)]: adds
+  /// `cost · |α|` per block (one auxiliary column and two rows per
+  /// block).  Unset / 0 (default) → no cost, no auxiliary column.  Use
+  /// only to break the degeneracy of α when the PST does not bind.
+  OptTRealFieldSched phase_shift_cost {};
+  /// @}
 
   /// Number of L-secant segments for the ``tangent_signed_flow`` loss-
   /// upper-bound chord (issue #504).  When ``L > 1`` the single
@@ -628,6 +679,13 @@ struct Line
   /// conductor in a warming scenario.  LinDistFlow only; unset = 1.
   OptTBRealFieldSched ldf_rating_factor {};
 
+  /// Optional route (trace) between the two bus positions: interior
+  /// vertices of the line polyline in order from `bus_a` to `bus_b`
+  /// (the endpoints are the bus positions), WGS84 decimal degrees; each
+  /// a plain point or a tower (GeoPoint).  Empty = straight segment.
+  /// Pure metadata: never read by the LP.
+  Array<GeoPoint> waypoints {};
+
   /// True when any rating / classified limit beyond the plain flow limit
   /// is set (these lines report per-component limit duals).
   [[nodiscard]] constexpr bool has_rating_limits() const noexcept
@@ -649,6 +707,22 @@ struct Line
       return enum_from_name<LineOverloadSlackBound>(*overload_slack_bound);
     }
     return std::nullopt;
+  }
+
+  /// Parse phase_shift_mode (unset → `fixed`; nullopt = unknown name).
+  [[nodiscard]] constexpr std::optional<PhaseShiftMode> phase_shift_mode_enum()
+      const noexcept
+  {
+    if (phase_shift_mode.has_value()) {
+      return enum_from_name<PhaseShiftMode>(*phase_shift_mode);
+    }
+    return PhaseShiftMode::fixed;
+  }
+
+  /// True for a controllable phase-shifting transformer.
+  [[nodiscard]] constexpr bool is_controllable_pst() const noexcept
+  {
+    return phase_shift_mode_enum() == PhaseShiftMode::controllable;
   }
 
   /// Parse flow_direction (nullopt = follow the global mode).

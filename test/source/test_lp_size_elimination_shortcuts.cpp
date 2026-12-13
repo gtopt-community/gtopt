@@ -29,6 +29,7 @@
 
 #include <filesystem>
 
+#include <arrow/api.h>
 #include <doctest/doctest.h>
 #include <gtopt/array_index_traits.hpp>
 #include <gtopt/commitment_lp.hpp>
@@ -45,6 +46,9 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/waterway_lp.hpp>
+
+#include "output_stream_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -91,13 +95,13 @@ namespace
 [[nodiscard]] std::filesystem::path leaf_parquet(
     const std::filesystem::path& dataset_dir)
 {
-  return dataset_dir / "scene=0" / "phase=0" / "part.parquet";
+  return gtopt::test::osp_parquet_leaf(dataset_dir);
 }
 
 [[nodiscard]] std::filesystem::path leaf_parquet_stem(
     const std::filesystem::path& dataset_dir)
 {
-  return dataset_dir / "scene=0" / "phase=0" / "part";
+  return gtopt::test::osp_parquet_leaf_stem(dataset_dir);
 }
 
 }  // namespace
@@ -304,9 +308,9 @@ TEST_CASE(  // NOLINT
   };
 
   const auto base_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_rsv_extract_base";
+      gtopt::test::unique_test_path("gtopt_test_rsv_extract_base");
   const auto zero_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_rsv_extract_skip";
+      gtopt::test::unique_test_path("gtopt_test_rsv_extract_skip");
   std::filesystem::remove_all(base_dir);
   std::filesystem::remove_all(zero_dir);
   std::filesystem::create_directories(base_dir);
@@ -512,9 +516,9 @@ TEST_CASE(  // NOLINT
   };
 
   const auto base_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_uc_status_base";
+      gtopt::test::unique_test_path("gtopt_test_uc_status_base");
   const auto zero_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_uc_status_skip";
+      gtopt::test::unique_test_path("gtopt_test_uc_status_skip");
   std::filesystem::remove_all(base_dir);
   std::filesystem::remove_all(zero_dir);
   std::filesystem::create_directories(base_dir);
@@ -965,8 +969,10 @@ TEST_CASE("LP-size: InertiaZoneLP skips zero-requirement rows")
   const auto base_rows = build_rows(/*requirement=*/200.0);
   const auto zero_rows = build_rows(/*requirement=*/0.0);
 
-  // One requirement row per block disappears when requirement == 0.
-  CHECK(base_rows - zero_rows == 2);
+  // One requirement row per block disappears when requirement == 0, and
+  // with it the provision's coupling row (`p − r ≥ 0`): a provision with
+  // no zone row to serve builds no column (active audit).
+  CHECK(base_rows - zero_rows == 4);
 }
 
 // ---------------------------------------------------------------------------

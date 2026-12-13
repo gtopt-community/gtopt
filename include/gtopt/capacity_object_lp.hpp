@@ -29,6 +29,7 @@
  */
 #pragma once
 
+#include <gtopt/build_lifetime.hpp>
 #include <gtopt/capacity.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object_lp.hpp>
@@ -125,6 +126,28 @@ struct CapacityObjectBase
   {
     m_fixed_om_cost_ = OptTRealSched {
         ic, m_class_name_.full_name(), id(), std::forward<OF>(fixed_om_cost)};
+  }
+
+  /**
+   * @brief Set the lifetime [years] of the capacity built
+   *
+   * A build of the stage starting at τ_s is in service while
+   * τ − τ_s < lifetime·8760 h: at the first stage past that age its
+   * capacity leaves `capainst` and its annuity leaves `capacost`
+   * (OSeMOSYS `OperationalLife` / CAa1; age test and calendar in
+   * build_lifetime.hpp).  Unset (default) = builds stay until the end
+   * of the horizon — the LP is unchanged.  Only elements that opt in
+   * (`HasBuildLifetime`) set it.
+   */
+  constexpr void set_lifetime(OptReal lifetime) noexcept
+  {
+    m_lifetime_ = lifetime;
+  }
+
+  /// Lifetime [years] of the capacity built (nullopt = no retirement).
+  [[nodiscard]] constexpr OptReal lifetime() const noexcept
+  {
+    return m_lifetime_;
   }
 
   /**
@@ -297,6 +320,11 @@ private:
   OptTRealSched m_wacc_ {};
   /// Fixed O&M [$/unit-year] of the expansion capacity.  Empty by default.
   OptTRealSched m_fixed_om_cost_ {};
+  /// Lifetime [years] of the capacity built.  Unset = no retirement.
+  OptReal m_lifetime_ {};
+  /// Hourly carrying cost [$/unit-h] of each stage's build, kept to
+  /// retire the annuity with the build (only filled with a lifetime).
+  TIndexHolder<double> m_build_hour_capcost_ {};
 
   TIndexHolder<ColIndex> capainst_cols;
   TIndexHolder<ColIndex> capacost_cols;
@@ -318,10 +346,17 @@ struct CapacityObjectLP
     , public CapacityObjectBase
 {
   using Base = ObjectLP<Object>;
-  using Base::id;
+  // `id()` is the stored `CapacityObjectBase::m_id_` (a `const Id&`),
+  // not `ObjectLP::id()`, which builds a fresh `pair<Uid, Name>` (a name
+  // copy) per call.  The element constructors pass `id()` to some 20-35
+  // schedules each (`const Id&` parameters), so the by-value form copied
+  // the name that many times per element.  Both carry the same
+  // (uid, name): `m_id_` is initialised from `Base::id()` below and no
+  // code renames an element after construction.
   using Base::is_active;
   using Base::object;
   using Base::uid;
+  using CapacityObjectBase::id;
 
   using CapacityObjectBase::add_to_lp;
   using CapacityObjectBase::add_to_output;
@@ -350,7 +385,7 @@ struct CapacityObjectLP
       : ObjectLP<Object>(std::forward<ObjectT>(pobject), ic, cname)
       , CapacityObjectBase(ic,
                            cname,
-                           id(),
+                           Base::id(),  // m_id_ is not constructed yet
                            std::move(object().capacity),
                            std::move(object().expcap),
                            std::move(object().capmax),
@@ -372,6 +407,9 @@ struct CapacityObjectLP
     }
     if constexpr (requires(const Object& o) { o.fixed_om_cost; }) {
       set_fixed_om_cost(ic, std::move(object().fixed_om_cost));
+    }
+    if constexpr (HasBuildLifetime<Object>) {
+      set_lifetime(object().lifetime);
     }
   }
 };

@@ -15,7 +15,8 @@ preparing, converting, visualizing, and post-processing data for use with GTOpt.
 - **Data Preparation & Conversion**
   - [gtopt_diagram](#gtopt_diagram) · [full docs](scripts/gtopt_diagram.md)
   - [plp2gtopt](#plp2gtopt) · [full docs](scripts/plp2gtopt.md)
-  - [gtopt-fetch](#gtopt-fetch)
+  - [gtopt-fetch](#gtopt-fetch) · [cen2gtopt](scripts/cen2gtopt.md) — CEN
+    operation data · [cen_demanda](#cen_demanda)
   - [plexos2gtopt](scripts/plexos2gtopt.md) — PLEXOS XML / CEN PCP bundles,
     typical weeks / days
   - [sddp2gtopt](#sddp2gtopt) · [full docs](scripts/sddp2gtopt.md)
@@ -23,13 +24,26 @@ preparing, converting, visualizing, and post-processing data for use with GTOpt.
     [gtopt2plexos](scripts/gtopt2plexos.md) — export a gtopt case to PLP /
     PSR SDDP `.dat` files / a PLEXOS dataset (+ PLEXOS solution tables)
   - [psse2gtopt](#psse2gtopt) · [full docs](scripts/psse2gtopt.md)
+  - [pf2gtopt](#pf2gtopt) · [full docs](scripts/pf2gtopt.md)
   - [opendss2gtopt / gtopt2opendss](#opendss2gtopt) · [full docs](scripts/opendss2gtopt.md)
+  - [gtopt2pf](scripts/gtopt2pf.md) — export the network (+ one solved block)
+    to DIgSILENT PowerFactory (DGS)
   - [pp2gtopt](#pp2gtopt) · [full docs](scripts/pp2gtopt.md)
   - [nrel2gtopt](#nrel2gtopt) · [full docs](scripts/nrel2gtopt.md)
   - [cucdata2gtopt](#cucdata2gtopt) · [full docs](scripts/cucdata2gtopt.md)
   - [sienna2gtopt](#sienna2gtopt) · [full docs](scripts/sienna2gtopt.md)
   - [gasnet2gtopt](scripts/gasnet2gtopt.md) — gas networks with native gas elements
+  - [leap2gtopt](scripts/leap2gtopt.md) — LEAP energy-model exports →
+    multi-carrier long-term energy balance
+  - [ose2gtopt](scripts/ose2gtopt.md) — CNE OSE2000 hydrothermal databases
+    (node-price process) → monthly SDDP case
   - [dlr2gtopt](scripts/dlr2gtopt.md) — dynamic line rating inputs (critical spans)
+  - [gtopt_node_price](scripts/gtopt_node_price.md) — expected nodal marginal
+    costs (and node prices) from a solved case
+  - [osemosys2gtopt](scripts/osemosys2gtopt.md) — OSeMOSYS (GNU MathProg
+    data) models → multi-carrier case
+  - [gtopt-wildfire](methods/wildfire-span-risk.md) — per-span wildfire
+    risk (CONAF map x live fire weather) → PSPS `status_cost`
   - [infotec2gtopt](scripts/infotec2gtopt.md) — SEN AC network from CEN
     Infotécnica, per-block AC power flow checks
   - [tcheby2gtopt](scripts/tcheby2gtopt.md) — Chebyshev point-stage test cases
@@ -77,8 +91,13 @@ preparing, converting, visualizing, and post-processing data for use with GTOpt.
 - **Validation & Diagnostics**
   - [gtopt_check_json](#gtopt_check_json) — validate JSON planning files
   - [gtopt_check_lp](#gtopt_check_lp) — diagnose infeasible LP files
+  - [gtopt_lp_parity](scripts/gtopt_lp_parity.md) — class-by-class parity
+    report of a PLP phase LP and a gtopt phase LP
   - gtopt_check_topology — network islands per stage, KVL loops, bridges · [full
     docs](scripts/gtopt_check_topology.md)
+  - gtopt_check_system — buses, lines, units and batteries vs CEN
+    Infotécnica and independent sources · [full
+    docs](scripts/gtopt_check_system.md)
   - [gtopt_check_output](#gtopt_check_output) — analyze solver output
   - [gtopt_check_solvers](#gtopt_check_solvers) — discover and validate LP
     solver plugins
@@ -89,9 +108,17 @@ preparing, converting, visualizing, and post-processing data for use with GTOpt.
     and LP resolution
   - [gtopt_check_cases](#gtopt_check_cases) — check a case collection
     (`gtopt-cases`) against its catalog
-  - [plp_compress_case](#plp_compress_case) — compress PLP case files
+  - [plp_compress_case](#plp_compress_case) /
+    [plexos_compress_case](#plexos_compress_case) — compress PLP case
+    files / PLEXOS bundles
 - **Utilities**
   - [gtopt_config](#gtopt_config) — unified configuration for all tools
+  - [gtopt_expand](#gtopt_expand) · [gtopt-net](#gtopt-net) ·
+    [gtopt_results_summary](#gtopt_results_summary) ·
+    [gtopt_timeseries_export](#gtopt_timeseries_export) ·
+    [gtopt_pricing_uplift](#gtopt_pricing_uplift) ·
+    [gtopt-wildfire](#gtopt-wildfire) ·
+    [gtopt-sealed-install](#gtopt-sealed-install-and-gtopt-verify-install)
   - [gtopt_field_extractor](#gtopt_field_extractor) (developer tool, `python -m`)
 - [Tool Comparison (gtopt vs PLP vs pandapower)](tools/comparison.md)
 - [Using with gtopt\_guisrv and gtopt\_websrv](#using-with-gtopt_guisrv-and-gtopt_websrv)
@@ -175,19 +202,26 @@ One line per console script installed by `pip install ./scripts`:
 | `gtopt2sddp` | gtopt JSON → PSR SDDP `.dat` block study (read back by `sddp2gtopt`) | [gtopt2sddp](scripts/gtopt2sddp.md) |
 | `gtopt2plexos` | gtopt JSON → PLEXOS MasterDataSet XML + Data Files (read back by `plexos2gtopt`); gtopt results → PLEXOS solution tables | [gtopt2plexos](scripts/gtopt2plexos.md) |
 | `psse2gtopt` | PSS®E RAW → gtopt DC OPF case | [psse2gtopt](scripts/psse2gtopt.md) |
+| `pf2gtopt` | DIgSILENT PowerFactory DGS export → gtopt case + dynamic side-car | [pf2gtopt](scripts/pf2gtopt.md) |
 | `opendss2gtopt` | OpenDSS `.dss` distribution circuit → gtopt (DC or LinDistFlow) case | [opendss2gtopt](scripts/opendss2gtopt.md) |
 | `gtopt2opendss` | gtopt case (+ solved dispatch) → OpenDSS script for AC validation | [opendss2gtopt](scripts/opendss2gtopt.md) |
+| `gtopt2pf` | gtopt case (+ one solved block) → DIgSILENT PowerFactory DGS file (terminals, lines, transformers, generators, loads) | [gtopt2pf](scripts/gtopt2pf.md) |
 | `gasnet2gtopt` | `*.gasnet.json` gas network + power system → gtopt JSON with native gas elements | [gasnet2gtopt](scripts/gasnet2gtopt.md) |
+| `leap2gtopt` | LEAP (SEI) Excel/CSV exports → multi-carrier final-energy case (electricity level 1, gas, H2) + balance report | [leap2gtopt](scripts/leap2gtopt.md) |
+| `gtopt_node_price` | solved case → expected nodal marginal cost per bus/stage/block (mean, std, energy); basic energy price, peak power price, market band | [gtopt_node_price](scripts/gtopt_node_price.md) |
+| `ose2gtopt` | CNE OSE2000 database (node-price process, `Dat/` CSV tables) → monthly multi-bus hydrothermal SDDP case + published marginal costs as Parquet | [ose2gtopt](scripts/ose2gtopt.md) |
 | `pp2gtopt` | pandapower network → gtopt JSON | [pp2gtopt](scripts/pp2gtopt.md) |
 | `gtopt2pp` | gtopt JSON → pandapower network | [gtopt2pp](#gtopt2pp) |
 | `nrel2gtopt` | NREL test systems (`--case`, default `nrel118`) → multi-stage gtopt case (`nrel118_to_gtopt` is a deprecated alias) | [nrel2gtopt](scripts/nrel2gtopt.md) |
 | `sienna2gtopt` | Sienna (PowerSimulations.jl) reference systems → gtopt JSON (`sienna_to_gtopt` is a deprecated alias) | [sienna2gtopt](scripts/sienna2gtopt.md) |
 | `cucdata2gtopt` | Clustered-UC benchmark (Morales-España & Tejada-Arango 2019, IEEE 39/118-bus) → gtopt IUC case | [cucdata2gtopt](scripts/cucdata2gtopt.md) |
+| `osemosys2gtopt` | OSeMOSYS GNU MathProg data file (e.g. UTOPIA) → gtopt multi-carrier expansion case (`CommodityNode` / `CarrierProcess`); `compare` checks a run against the OSeMOSYS result tables | [osemosys2gtopt](scripts/osemosys2gtopt.md) |
 | `dlr2gtopt` | Towers + weather → IEEE 738 span ratings → critical spans (Matus et al. 2012) → `Line.dlr` input | [dlr2gtopt](scripts/dlr2gtopt.md) |
 | `infotec2gtopt` | CEN Infotécnica API → SEN AC network (R/X/B, taps, shunts, Q limits) + per-block operating points of a gtopt dispatch → pandapower AC power flow | [infotec2gtopt](scripts/infotec2gtopt.md) |
 | `tcheby2gtopt` | tcheby SQLite test systems → gtopt JSON (hourly block and Chebyshev point-stage cases) | [tcheby2gtopt](scripts/tcheby2gtopt.md) |
 | `rtsgmlc2gtopt` | RTS-GMLC test system → single-day gtopt dispatch case with emissions, reserves and inertia (`rts_gmlc_to_gtopt` is a deprecated alias) | [rtsgmlc2gtopt](scripts/rtsgmlc2gtopt.md) |
 | `mpdist2gtopt` | MATPOWER distribution reconfiguration benchmarks (`case33bw`, `case69`, `case136ma`) → gtopt LinDistFlow MIP, solved and scored with an exact AC flow | [mpdist2gtopt](scripts/mpdist2gtopt.md) |
+| `gtopt-wildfire` | Per-span, date- and weather-dependent wildfire risk (CONAF structural map × DMC / GWIS / Open-Meteo FWI fire danger) → `LineCommitment.status_cost` (PSPS) | [wildfire-span-risk](methods/wildfire-span-risk.md), [options](#gtopt-wildfire) |
 | `re2gtopt` | Wind / PV plant profiles (`GeneratorProfile`) on the hours of the `dlr2gtopt` typical year | [re2gtopt](scripts/re2gtopt.md) |
 | `gtopt_weather` | Consistent weather scenarios (ERA5 bias-corrected onto Explorador Solar) → block schedules for transmission and distribution studies | [gtopt_weather](scripts/gtopt_weather.md) |
 | `opendss2gtopt-vad-cascade`, `opendss2gtopt-vad-days`, `opendss2gtopt-vad-decomp`, `opendss2gtopt-vad-stochastic`, `opendss2gtopt-atd`, `opendss2gtopt-bench-itdep`, `opendss2gtopt-bench-tsodso` | Distribution-study drivers and T&D literature benchmarks built on `opendss2gtopt` | [opendss2gtopt](scripts/opendss2gtopt.md#study-drivers) |
@@ -195,14 +229,16 @@ One line per console script installed by `pip install ./scripts`:
 | `cvs2parquet` | CSV → Parquet converter for gtopt input tables | [cvs2parquet](scripts/cvs2parquet.md) |
 | `gridrecon2gtopt` | Distribution network of a real system reconstructed from public data (SEC transformers, sales, OpenStreetMap roads): mixed DC / LinDistFlow, all-LinDistFlow or DC-equivalent case | [gridrecon2gtopt](scripts/gridrecon2gtopt.md) |
 | `ts2gtopt` | Project time series onto a gtopt block horizon | [ts2gtopt](scripts/ts2gtopt.md) |
-| `gtopt_expand` | Expansion transforms: LNG terminal, ROR promotion, pumped storage, irrigation agreements | [irrigation](irrigation-agreements.md) |
-| `gtopt-net` | Network reduction (reduce / project results / cascade run) | [proposal](network_reduction_proposal.md) |
+| `gtopt_expand` | Expansion transforms: LNG terminal, ROR promotion, pumped storage, irrigation agreements | [gtopt_expand](#gtopt_expand), [irrigation](irrigation-agreements.md) |
+| `gtopt-net` | Network reduction (reduce / project results / cascade run / LinDistFlow leaf elimination / exact DC-transport reduction) and hydro-network hygiene (hydro-check / hydro-reduce / hydro-recover) | [gtopt-net](#gtopt-net), [proposal](network_reduction_proposal.md), [hydro hygiene](scripts/gtopt_net_hydro.md) |
 | `run_gtopt` | Smart gtopt wrapper with pre/post-flight checks | [run_gtopt](#run_gtopt) |
 | `gtopt_monitor` | Live solver status dashboard (GUI or `--no-gui`) | [gtopt_monitor](#gtopt_monitor) |
 | `gtopt_check_json` | Validate a gtopt planning JSON | [gtopt_check_json](#gtopt_check_json) |
 | `gtopt_check_topology` | Pre-flight network topology analysis (per-stage islands, KVL loops) | [gtopt_check_topology](scripts/gtopt_check_topology.md) |
+| `gtopt_check_system` (`gtopt-check-system`) | System-definition input check: line R/X/rating, unit Pmax/Pmin/production factor, batteries and unit location vs CEN Infotécnica, with a verdict per difference and correction tables | [gtopt_check_system](scripts/gtopt_check_system.md) |
 | `gtopt_check_pampl` | Validate PAMPL/TAMPL user-constraint files | [gtopt_check_pampl](#gtopt_check_pampl) |
 | `gtopt_check_lp` | Diagnose infeasible LP files | [gtopt_check_lp](#gtopt_check_lp) |
+| `gtopt_lp_parity` | Class-by-class parity report of a PLP phase LP and a gtopt phase LP (counts, bounds, coefficient ranges, unmapped classes); `--strict` fails on integer / commitment content | [gtopt_lp_parity](scripts/gtopt_lp_parity.md) |
 | `gtopt_check_output` | Analyse a gtopt output directory | [gtopt_check_output](#gtopt_check_output) |
 | `gtopt_check_solvers` | Discover and validate LP solver plugins | [gtopt_check_solvers](#gtopt_check_solvers) |
 | `gtopt_check_fingerprint` | Compute / verify / compare LP structural fingerprints | [lp-fingerprint](lp-fingerprint.md) |
@@ -213,7 +249,7 @@ One line per console script installed by `pip install ./scripts`:
 | `gtopt_diagram` | Network topology and planning-structure diagrams | [gtopt_diagram](scripts/gtopt_diagram.md) |
 | `gtopt_usage` | Usage accounting of runs (operating hours, starts, hours at pmin, ramp mileage, reserve MW·h, BESS cycles), maintenance-cost deltas between runs | [gtopt_usage](scripts/gtopt_usage.md) |
 | `gtopt-cuts` | Inspect, verify, certify (sign), transform and convert auditable Benders cut files | [gtopt-cuts](scripts/gtopt_cuts.md) |
-| `gtopt_results_summary` | Summarise a gtopt output directory | — |
+| `gtopt_results_summary` | Summarise a gtopt output directory | [gtopt_results_summary](#gtopt_results_summary) |
 | `gtopt-mcp` | MCP server: gtopt tools (validate, run, summarize, Excel, unit economics, case diff / derive) for AI assistants | [MCP server](mcp.md) |
 | `gtopt_pricing_uplift` | Make-whole and lost-opportunity uplift and price statistics of unit-commitment runs (compare `pricing_mode`s) | [Pricing modes](unit-commitment.md#111-pricing-modes) |
 | `gtopt_cost_recovery` | Per-project cost recovery of expansion runs: revenue at marginal prices vs opex + annualised capex, profit, make-whole uplift, market balance | [gtopt_cost_recovery](scripts/gtopt_cost_recovery.md) |
@@ -223,21 +259,21 @@ One line per console script installed by `pip install ./scripts`:
 | `gtopt_sced` | Sub-hourly (1-60 min) rolling look-ahead SCED around a solved case, and 1-min optimal AGC | [gtopt_sced](scripts/gtopt_sced.md) |
 | `gtopt_unit_study` | Add one unit to a solved base, re-solve SDDP and report its market statistics (revenue, capture price, NPV / IRR, system impact) | [gtopt_unit_study](scripts/gtopt_unit_study.md) |
 | `gtopt-daily` | One consistent short / medium-term case per day from the CEN programming inputs (hourly UC week + monthly medium term) | [gtopt-daily](scripts/gtopt_daily.md) |
-| `gtopt_timeseries_export` | Export gtopt results as tidy time series | — |
+| `gtopt_timeseries_export` | Export gtopt results to one Excel workbook (Overview + one sheet per output table) | [gtopt_timeseries_export](#gtopt_timeseries_export) |
 | `gtopt2pbi` | Reshape gtopt Parquet outputs for Power BI | — |
 | `gtopt-marginal-units` | Marginal-unit / marginal-emission identification from gtopt results (negative LMPs kept by default, `--clamp-negative-lmp`); `storage-impact` and `bess-screen` sub-commands | [gtopt-marginal-units](scripts/gtopt_marginal_units.md) |
 | `plp_compress_case` | Compress / decompress PLP case directories | [plp_compress_case](#plp_compress_case) |
-| `plexos_compress_case` | Compress / decompress PLEXOS bundle directories | — |
-| `cen_demanda` | Download CEN SIPUB hourly demand data | — |
-| `cen2gtopt` | Fetch CEN real-operation data into a canonical feed | `--help` |
-| `cen2gtopt-marginal-period` | Multi-day CEN marginal-unit runs → Parquet dataset | `--help` |
-| `cen2gtopt-buses` | CEN bus catalogue and operational islands | `--help` |
-| `cen2gtopt-cache` | Inspect / pre-warm the CEN download cache | `--help` |
+| `plexos_compress_case` | Compress / decompress PLEXOS bundle directories | [plexos_compress_case](#plexos_compress_case) |
+| `cen_demanda` | Download CEN SIPUB hourly demand data | [cen_demanda](#cen_demanda) |
+| `cen2gtopt` | Fetch CEN real-operation data into a canonical feed | [cen2gtopt](scripts/cen2gtopt.md) |
+| `cen2gtopt-marginal-period` | Multi-day CEN marginal-unit runs → Parquet dataset | [cen2gtopt](scripts/cen2gtopt.md#cen2gtopt-marginal-period) |
+| `cen2gtopt-buses` | CEN bus catalogue and operational islands | [cen2gtopt](scripts/cen2gtopt.md#cen2gtopt-buses) |
+| `cen2gtopt-cache` | Inspect / pre-warm the CEN download cache | [cen2gtopt](scripts/cen2gtopt.md#cen2gtopt-cache) |
 | `gtopt-fetch` | Download operator data (CEN, AMM, EOR, AEMO, …) through the source registry, with a checksummed cache | [gtopt-fetch](#gtopt-fetch) |
-| `cen2gtopt-pcp-archive` | Download CEN PCP base / solution bundles (deprecated: use `gtopt-fetch cen`) | `--help` |
-| `cen2gtopt-pcp-inputs` | Read CEN PCP LP-input CSV bundles | `--help` |
-| `cen2gtopt-pcp-solution` | Read CEN PCP `.accdb` solution files (needs `mdbtools`) | `--help` |
-| `cen2gtopt-heat-rate` | CEN declared specific-consumption curves → Generator heat-rate segments (needs `pdftotext`) | [README](../scripts/cen2gtopt/README.md) |
+| `cen2gtopt-pcp-archive` | Download CEN PCP base / solution bundles (deprecated: use `gtopt-fetch cen`) | [cen2gtopt](scripts/cen2gtopt.md#cen2gtopt-pcp-archive) |
+| `cen2gtopt-pcp-inputs` | Read CEN PCP LP-input CSV bundles | [cen2gtopt](scripts/cen2gtopt.md#cen2gtopt-pcp-inputs) |
+| `cen2gtopt-pcp-solution` | Read CEN PCP `.accdb` solution files (needs `mdbtools`) | [cen2gtopt](scripts/cen2gtopt.md#cen2gtopt-pcp-solution) |
+| `cen2gtopt-heat-rate` | CEN declared specific-consumption curves → Generator heat-rate segments (needs `pdftotext`) | [cen2gtopt](scripts/cen2gtopt.md#cen2gtopt-heat-rate), [README](../scripts/cen2gtopt/README.md) |
 
 Deprecated aliases (each prints a note and runs the new name):
 `nrel118_to_gtopt` → `nrel2gtopt`, `rts_gmlc_to_gtopt` →
@@ -261,6 +297,7 @@ may apply at once and an unsupported one is ignored with a warning.
 | `plp2gtopt` | PLP Fortran `.dat` (known variants) | `CEN65`, `ESS`, `BESS`, `maule-agreement`, `laja-agreement`, `cenfi-legacy`, `cenfi-segmented`, `cuts-plpplaem`, `cuts-plpplem` | all | files present / layouts (`plpstrcen.dat` → unsupported `PLPv6.1-strcen`); several tags at once | log, `plp2gtopt_state.json` |
 | `sddp2gtopt` | PSR SDDP / NCP `.dat` | `16`, `17` | `16`, `17` | a `!Code,` CSV header → 17; else undetectable | log |
 | `psse2gtopt` | PSS®E RAW | `32`, `33` | `32`, `33` | `REV` field of the case-id line | log |
+| `pf2gtopt` | PowerFactory DGS | `5.0`, `6.0`, `7.0` | `5.0`, `7.0` | `$$General` `Version` row | log, `*.dyn.json` |
 | `pp2gtopt` | pandapower | `2.13`, `2.14`, `3.0`–`3.5` | `3.4`, `3.5` | `net.version` | log, `pp2gtopt_state.json` (time-series mode) |
 | `cen2gtopt` | CEN SIP API | `4` | `4` (recorded fixtures) | endpoint versions in a `--cache` fetch cache | log, `manifest.json` |
 | `rtsgmlc2gtopt` | RTS-GMLC release | `0.2.3` | `0.2.3` (slow CTest) | `SOURCE_VERSION` marker of a fresh cache | log, summary line |
@@ -432,9 +469,18 @@ reduction options:
   --focus-area KV       Focus on buses at or above this voltage level (kV)
   --focus-hops N        Hops for --focus-bus (default: 2)
   --max-nodes N         Hard cap; escalate aggregation until ≤ N nodes
-  -V, --voltage-threshold KV  Lump buses below KV into HV neighbours
+  --voltage-threshold KV  Lump buses below KV into HV neighbours
   --hide-isolated       Remove unconnected nodes
   --compact             Omit detail labels (names/counts only)
+  --draw-logical        Also draw logical / LP-internal entities
+  --collapse PREFIXES   HTML: groups collapsed on load (basin, community,
+                        substation, plant, fuel, reserve_zone, all)
+  --show                Open the output in a viewer (default without -o)
+
+general:
+  -V, --version         Show version and exit
+  -l, --log-level LEVEL Logging verbosity (default: INFO)
+  --no-color            Disable coloured output
 ```
 
 ---
@@ -740,7 +786,9 @@ gtopt-fetch verify case/source                     # sha256 vs MANIFEST.jsonl
   Files already downloaded by `cen2gtopt-pcp-archive` are reused.
 - `--out DIR` hard-links the files into `DIR` and writes the manifest
   there; `gtopt-fetch verify DIR --write-lock` pins them in a
-  `sources.lock` (`sha256sum` format) for a case repository.
+  `sources.lock` (`sha256sum` format) for a case repository, and
+  `gtopt-fetch verify DIR [--lock FILE]` checks the files against it
+  (default `DIR/sources.lock`).
 - Datasets whose source forbids redistribution (AEMO workbooks and
   models) are `manual`: `get` prints the page and the terms (exit 3);
   download the file yourself and register it with `--file`.  Never
@@ -837,6 +885,27 @@ gtopt -s gtopt_case/gtopt_case.json --set output_directory=out  # solve DC OPF
 
 ---
 
+## pf2gtopt
+
+> **[→ Full documentation](scripts/pf2gtopt.md)**
+
+Converts a **DIgSILENT PowerFactory** study case exported as **DGS**
+(ASCII, versions 5.0 / 6.0 / 7.0; `.pfd` projects are encrypted) into a
+single-snapshot gtopt planning: node-breaker terminals collapsed through
+closed couplers, lines (types, towers, sections), 2- and 3-winding
+transformers, generators, loads, shunts and external grids.  A
+`*.dyn.json` side-car carries the synchronous machines and the standard
+IEEE / PSS®E controllers for gtopt-stability; `pf2gtopt_*` reports list
+what was converted, merged or skipped and why.
+
+```bash
+pf2gtopt --info case.dgs                                   # summary
+pf2gtopt case.dgs -o gtopt_case                            # DC OPF
+pf2gtopt case.dgs --legacy-profile powerfactory --ac-check report  # PF load flow
+```
+
+---
+
 ## opendss2gtopt
 
 > **[→ Full documentation](scripts/opendss2gtopt.md)**
@@ -913,7 +982,8 @@ sienna2gtopt reserves --golden reserves_uc.json --ordc auto -o res.json
 Converts NREL test systems; `--case` picks the dataset (only `nrel118`
 today, the default).  `nrel118_to_gtopt` is kept as a deprecated alias.
 With `--case nrel118` it builds the **NREL-118** extended IEEE 118-bus
-test system (Peña et al. 2018) as a full-network gtopt case: 118 buses, 186 lines, 327 generators
+test system (Peña et al. 2018) as a full-network gtopt case: 118 buses,
+186 lines, 327 generators
 at their buses, hourly regional load distributed by bus participation
 factors (`Demand/lmax.parquet`), hourly wind / solar / hydro
 availability (`GeneratorProfile/profile.parquet`) and IPCC AR6 CO₂
@@ -1221,6 +1291,11 @@ array sheet (e.g. `lmax` in `demand_array`) should contain the string
 | `--schema-file FILE` | — | Use a saved `gtopt --json-schema` dump |
 | `--gtopt-bin PATH` | autodetect | gtopt binary for `--schema-source gtopt` / `auto` |
 | `--list-sheets` | off | Print the template sheets (with column counts) and exit |
+| `--no-color` | off | Disable coloured output |
+
+`--header-dir DIR` is deprecated, hidden and ignored (it warns): the
+template is built from `gtopt --json-schema` or the bundled snapshot,
+see `--schema-source`.
 
 ---
 
@@ -1575,11 +1650,58 @@ After the solver completes, `run_gtopt`:
   `SKIPPED` and the others still run.  With `encrypt_outputs` and the
   key the summary is written sealed, as
   `check_output_summary.json.gtseal` (see
-  [Sealed outputs](#sealed-outputs-confidential-market-mode))
+  [Sealed outputs](#sealed-outputs-confidential-market-mode)).
+  `--output-checks cheap|full|off` (default `cheap`) picks the tier, and
+  a cascade is checked at **every level**: each intermediate level as
+  soon as its `level_summary.json` appears (while gtopt still runs), then
+  the final output; per-level reports go to `<output>/checks/<level>.json`
+  and `<output>/checks/summary.json`, and the final-validation block
+  lists one line per level.  For a cascade run_gtopt adds
+  `--set cascade_options.write_level_outputs=true` unless it is set;
+  `full` adds the negative-price pockets, forced injections and the loss
+  above the physical curve (and `--write-out sol,dual,rc,extras:Line`
+  unless `write_out` is set).  See [Output checks](output-checks.md)
 - Prints a results summary: solution status, objective, output
   directory, gtopt log file and status file.  A `solution.csv` older than
   the run is reported as "NO NEW SOLUTION" rather than as this run's
   result.
+
+### Market conventions and final analyses (`--market`, `--postproc`)
+
+`--market NAME` (alias `--price-convention`) selects how the nodal
+marginal costs (CMg) are priced and reported, following one market's
+rules: `default`, `cl` (Chile, CEN), `pe` (Peru, COES), `bo` (Bolivia,
+CNDC), `pjm`, `nyiso`, `ercot` (`--list-markets` prints the table).  It
+passes gtopt `--price-convention NAME`, which picks the post-MIP
+`pricing_mode` of that market (pjm / nyiso: `fast_start`; the others:
+`fixed`); `--pricing-mode` overrides it, and so does a
+`--pricing-mode` / `--set model_options.pricing_mode=` after `--`.
+Sources, and the conventions gtopt does not reproduce (aemo, sem, LMP
+decomposition, caps / floors), are in
+[Market price conventions](market-price-conventions.md).
+
+After a successful run, `run_gtopt` analyses the **final** output (for
+a cascade the last level, which gtopt writes into `<output>` itself)
+into `<output>/postproc/` and prints a `== run_gtopt final analyses ==`
+block:
+
+| Analysis | Default | Files | What |
+|---|---|---|---|
+| `cmg` | on (cheap) | `cmg.parquet`, `cmg_by_bus.parquet` | Expected nodal CMg [USD/MWh] per bus, stage and block (`--cmg-level stage`: hour-weighted stage mean); negative values are kept and counted, never clipped |
+| `emissions` | on (cheap) | `emissions_by_unit.parquet`, `emissions_by_block.parquet`, `emissions_by_stage.parquet`, `emission_cap_duals.parquet`, `marginal_emissions.parquet` | Emissions per source / generator, pollutant and zone (t and tCO2e with the zone GWP weights), zone totals and average intensity [tCO2e/MWh] over the generation in the zone, the cap duals, and (with `marginal`) the marginal emission factor (LME / MOER) per bus and block |
+| `marginal` | off; on with `--market cl` | `marginal_units/`, `marginal_units.md`, `cmg_marginal_unit.parquet` | Marginal units (centrales marginales) per bus and block with their cost, next to the bus dual (`gtopt_marginal_units`) |
+
+`--postproc LIST` (comma list, `all`, `none`) replaces the set;
+`--no-postproc` turns them off.  `<output>/postproc/summary.json` holds
+the summary.  An analysis only reads the output: a failure is a
+warning and never changes the exit code; a failed gtopt run is not
+analysed.
+
+```bash
+run_gtopt case --market cl                       # CEN style: + marginal units
+run_gtopt case --market pjm --postproc all       # fast-start prices, all analyses
+run_gtopt case --pricing-mode relaxed --no-postproc
+```
 
 ### Check workers (`--check-workers`)
 
@@ -1642,7 +1764,8 @@ stdout/stderr (early failures that never reach its log file) is saved to
 `<output>/logs/run_gtopt_stderr_<timestamp>.log`.  On failure the banner
 shows what the exit code means, gtopt's critical/error lines, the last
 lines it printed, and — when gtopt dumped error LPs for infeasible
-solves — the first error LP files with the command
+solves (`error_*.lp.zst` by default; `.lp.gz` / plain `.lp` with
+`lp_compression=gzip` / `none`) — the first error LP files with the command
 `gtopt_check_lp <file> --solver all`.
 
 **Stale files.**  Before a run, `run_gtopt` removes only
@@ -1651,16 +1774,128 @@ directory (each removal is logged; a leftover stop request would stop the
 new SDDP run after one iteration).  Results, cuts (needed by
 `--recover`) and logs are never deleted.
 
+### Staged SDDP -> MIP runs (`--stage`)
+
+A sddp or cascade case whose first phase is a MIP (e.g. an hourly unit
+commitment week ahead of LP weeks and months, as `gtopt-daily` builds)
+can run in one go or in two stages:
+
+```bash
+run_gtopt case.json --stage all              # SDDP + MIP in one run (default)
+run_gtopt case.json --stage sddp             # LP levels only -> results_sddp/
+run_gtopt case.json --stage mip              # phase-0 MIP -> results_mip/
+run_gtopt case.json --stage mip -- --solver cplex   # again, other solver
+```
+
+- **`sddp`** keeps the cascade's leading levels that relax every phase
+  (`model_options.continuous_phases = "all"`) and drops the rest; a plain
+  SDDP case gets `continuous_phases = "all"`.  The levels stop on gtopt's
+  convergence criteria as in the case.  gtopt writes the text cut files
+  (`integrity_options.cut_text_output`: `cuts/sddp_cuts.csv` for the last
+  level, `cuts/<level>/sddp_cuts.csv` for the others).  run_gtopt then
+  writes `stage_manifest.json` (the case and cut-file SHA-256, the levels
+  run and dropped, gtopt's exit code) and `stage_report.md` (per-level
+  bounds and iterations, the cut files, aperture drops split into
+  timeouts and genuine drops, the reservoir end-of-stage volumes).
+- **`mip`** never reruns the SDDP.  It writes a sub-case with the first
+  phase only (its stages and blocks), `method = monolithic`, the model
+  options of the case's MIP level without `continuous_phases` (phase 0
+  keeps its integer variables), and one FutureCost element
+  `stage_boundary` holding the phase-0 cuts of the sddp stage
+  (`gtopt-cuts transform --role boundary`, phase selection only: the
+  sub-case has the source's clock and discounting).  The case's own
+  end-of-horizon FutureCost and the elements' `efin` / `efin_cost` are
+  dropped (they target the end of the full horizon; the cuts price the
+  phase-end state); `--mip-keep-efin` keeps them.  The report adds the
+  objective per scene and the negative bus prices (their attribution,
+  KVL angular coupling or other, stays manual).
+- **Guard.**  Before the `mip` stage, the cut file's SHA-256 is compared
+  with the one recorded by the sddp stage, and the case's planning JSON
+  with the one the cuts came from.  A mismatch, a missing stage manifest
+  or a failed sddp stage stops the run (exit 2) unless `--force`.  A
+  resumed SDDP (`--hot-start`, `--recover`, `cut_recovery_mode`) is
+  recorded in the manifest; its cuts are used as they are when gtopt kept
+  the loaded cuts in the saved files (`sddp_options.hot_start_cuts_persist`,
+  the default), and refused unless `--allow-resumed-cuts` when the stage
+  ran with `hot_start_cuts_persist = false` (the file then holds only
+  the cuts of the resumed run).  A non-converged sddp stage only warns.
+- **Prices.**  A fixed-integer pricing LP is often dual-degenerate (a
+  load met exactly by units at their bounds): any price in an interval
+  is optimal and the solver's LP algorithm picks the vertex.  The
+  coupled run prices phase 0 in its SDDP forward pass, with
+  `sddp_options.forward_solver_options` over `solver_options` and
+  barrier when no algorithm is set.  `--mip-solver-options sddp` (the
+  default) gives the `mip` stage the same options, so its prices match
+  the coupled run; `case` uses the case's `solver_options` as a
+  monolithic run would.  The non-optional solver fields (`algorithm`,
+  `threads`, `presolve`, `log_level`, `crossover`, `max_fallbacks`,
+  `advanced_basis`) also travel as `--set solver_options.<field>=...`
+  ahead of the user's own `--` arguments (which win): older gtopt
+  binaries dropped them from the planning JSON.
+- **CPLEX.**  With `--solver cplex`, a case `solvers/cplex.prm` that pins
+  iterative-LP settings (plp2gtopt: dual simplex, advanced basis,
+  presolve off) is copied for the `mip` stage without them.
+- Coupled and split runs give the same week MIP (decisions and prices)
+  when the coupled run's MIP level adds no new cuts that change the
+  decisions; the coupled
+  objective also carries the rebase constant of the case's end-of-horizon
+  FutureCost, which the `mip` stage replaces.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--stage {all,sddp,mip}` | `all` | Which part of the case runs |
+| `--cuts-from DIR` | `results_sddp` next to the JSON | `mip`: output directory of the sddp stage |
+| `--level NAME` | last level | `mip`: use the cuts of this cascade level |
+| `--force` | off | `mip`: use the cuts although the guard fails |
+| `--allow-resumed-cuts` | off | `mip`: accept the cuts of a resumed SDDP |
+| `--mip-keep-efin` | off | `mip`: keep `efin` / `efin_cost` |
+| `--mip-cut-sharing {per_scene,shared,multicut}` | `per_scene` | `mip`: `FutureCost.sharing` of the boundary cuts |
+| `--mip-solver-options {sddp,case}` | `sddp` | `mip`: solver options of the coupled SDDP forward pass, or the case's |
+| `--deterministic` | off | `solver_options.deterministic_parallel = true` (any stage) |
+
+The staged planning JSONs are kept next to the case
+(`<stem>.stage_sddp.json`, `<stem>.stage_mip.json`, and the boundary
+cuts in `<stem>.stage_mip/`).  A certified case runs only with
+`--stage all`.
+
 ### Interrupting a run
 
 | Action | Effect |
 |--------|--------|
-| 1st Ctrl-C, or `s` | Graceful stop: writes `sddp_stop_request.json`; SDDP / cascade finish the current iteration, save cuts and exit 0 (a monolithic solve cannot stop early) |
+| 1st Ctrl-C, or `s` | Graceful stop: writes `sddp_stop_request.json` (atomic, mode 0600); SDDP / cascade finish the current iteration and save cuts; a monolithic solve interrupts the running LP / MIP and keeps its incumbent |
 | 2nd Ctrl-C, or `q` | Terminate gtopt (SIGTERM); the dashboard shows "stopping…" |
 | 3rd Ctrl-C | Kill gtopt (SIGKILL); also sent automatically 10 s after an unanswered SIGTERM |
 | SIGTERM to run_gtopt | Forwarded to gtopt, same SIGKILL fallback |
 
 With `--attach`, `q` detaches and leaves gtopt running.
+
+**From another shell or an agent** — `run_gtopt --stop`:
+
+```bash
+run_gtopt --stop <output_dir|case_dir|pid>      # request + wait for the end
+run_gtopt --stop <output_dir> --stop-wait 600   # wait at most 10 min (exit 3)
+run_gtopt --stop <output_dir> --stop-wait 0     # request only
+```
+
+It writes `<output>/sddp_stop_request.json` the way gtopt trusts it by
+default (`sddp_options.api_stop_auth = owner`: an own regular file, no
+symlink, mode 0600, written atomically), prints the status while the run
+winds down and returns when `solver_status.json` reports a terminal
+status; then it removes the request so the next run in that directory is
+not stopped.  Nothing is written when the run already ended.  Exit codes:
+`0` ended (or request written with `--stop-wait 0`), `1` the file could
+not be written, `2` unknown target, `3` timeout.  A hand-made stop file
+be your own regular file (plain `touch` works under a 002 umask when the
+group is your own primary group; `0600` always works): under the default
+policy a world-writable file, a file writable by another group, a symlink
+or a file of another user is ignored with a warning.  `kill -TERM <pid>` once
+is the signal equivalent.  See
+[usage.md](usage.md#stopping-a-run-gracefully-stop-file).
+
+`run_gtopt --list` shows the runs of every host that shares the home
+(NFS): registry entries are `<pid>@<host>`, and entries of another host
+are listed (`[host NAME]`) but never pruned, since their pid cannot be
+probed from here.
 
 ### Exit status
 
@@ -1705,6 +1940,13 @@ With `--attach`, `q` detaches and leaves gtopt running.
 | `--no-color` | off | Disable colour (also `NO_COLOR`) |
 | `--ascii` | auto | ASCII-only dashboard (also `GTOPT_TUI_ASCII=1`) |
 | `--fail-on-not-converged` | off | Exit 4 when SDDP did not converge |
+| `--stage`, `--cuts-from`, ... | `all` | Staged SDDP -> MIP runs, see [above](#staged-sddp---mip-runs---stage) |
+| `--market NAME` (`--price-convention`) | `default` | Market price convention preset; passes gtopt `--price-convention` (see [above](#market-conventions-and-final-analyses---market---postproc)) |
+| `--pricing-mode MODE` | preset | `fixed`, `relaxed`, `fast_start`; forwarded as gtopt `--pricing-mode`, wins over `--market` |
+| `--cmg-level {block,stage}` | `block` | Time aggregation of the reported CMg |
+| `--postproc LIST` | `cmg,emissions` (+`marginal` for `cl`) | Final-output analyses: `cmg`, `emissions`, `marginal`, `all`, `none` |
+| `--no-postproc` | — | Same as `--postproc none` |
+| `--list-markets` | — | Table of market presets, then exit |
 | `-V, --version` | — | Print version and exit |
 | `-- [ARGS]` | — | Pass the remaining arguments to the gtopt binary |
 
@@ -1782,6 +2024,15 @@ cases with `python tools/migrate_future_cost.py FILE...`.
 | `--config PATH` | `~/.gtopt.conf` | Path to configuration file |
 | `--init-config` | off | Run interactive configuration setup |
 | `--no-color` | off | Disable colored output |
+| `--show-config` | off | Print the active configuration and exit |
+| `-q, --quiet` | off | Only warnings and critical findings |
+| `-l, --log-level LEVEL` | `WARNING` | Logging verbosity |
+| `--ai` / `--no-ai` | from config | Send the report to an AI provider for a diagnosis |
+| `--ai-provider PROVIDER` | `claude` | `claude`, `openai`, `deepseek` or `github` |
+| `--ai-model MODEL` | provider default | Model name override |
+| `--ai-prompt PROMPT` | built-in | Custom prompt template; must contain a `{report}` placeholder |
+| `--ai-key KEY` | environment | API key override (else the provider's environment variable) |
+| `-V, --version` | — | Show version and exit |
 
 ---
 
@@ -1791,16 +2042,28 @@ Diagnoses **infeasible LP files** generated by the GTOpt solver.  Combines
 static analysis, local IIS (Irreducible Infeasible Subsystem) solvers, and
 optional NEOS remote analysis to pinpoint the root cause of infeasibility.
 
+gtopt compresses every LP / MPS file it writes (`--lp-file`, `--lp-only`,
+`lp_debug`, the SDDP `error_*.lp` dumps and the dumps under
+`<log_directory>/aperture_failures/` and
+`<log_directory>/infeasibility_loops/`): `<stem>.lp.zst` by default,
+`<stem>.lp.gz` with `lp_compression=gzip`, plain `<stem>.lp` only with
+`lp_compression=none`.  `gtopt_check_lp` reads all three directly (it
+decompresses to a temporary file when an external solver needs a plain
+one), and a path given as `error_0.lp` falls back to `error_0.lp.zst` /
+`.lp.gz` when the plain file does not exist.  To get a plain file for
+another tool: `zstd -d error_0.lp.zst` (or `gunzip error_0.lp.gz`).
+
 ### Basic usage
 
 ```bash
-# Analyze an LP file
+# Analyze an LP file as gtopt writes it (zstd, the default)
+gtopt_check_lp error_0.lp.zst
+
+# Analyze a gzip-compressed (lp_compression=gzip) or a plain LP file
+gtopt_check_lp error_0.lp.gz
 gtopt_check_lp error_0.lp
 
-# Analyze a gzip-compressed LP file
-gtopt_check_lp error_0.lp.gz
-
-# Auto-find the newest error*.lp[.gz] in the current directory
+# Auto-find the newest error*.lp[.zst|.gz] in the current directory
 gtopt_check_lp --last
 
 # Static analysis only (no solver invocation)
@@ -1902,26 +2165,38 @@ not take it.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `LP_FILE` (positional) | — | Path to LP file (`.lp`, `.lp.gz`, `.lp.gzip`); several files are checked one after the other, or `--workers` at a time |
+| `LP_FILE` (positional) | — | Path to LP file (`.lp.zst` as gtopt writes it by default, `.lp.gz`, `.lp.gzip`, plain `.lp`; `.mps` likewise); several files are checked one after the other, or `--workers` at a time |
 | `--workers N` | auto | Several `LP_FILE`s: N worker processes, each report printed whole in argument order; `--threads 0` becomes `cores / N` per file; `--output R.txt` writes `R.<lp name>.txt` per file; exit code 1 if any file failed, else 3 if any solver timed out; `1` = one after the other; default `$GTOPT_CHECK_WORKERS`, else every core gtopt detects |
-| `--last` | off | Auto-find newest `error*.lp[.gz]` |
+| `--last` | off | Auto-find newest `error*.lp`, `error*.lp.zst` or `error*.lp.gz` |
 | `--analyze-only` | off | Static analysis only, no solver |
 | `-q, --quiet` | off | Non-failing quiet mode |
 | `--solver SOLVER` | `all` | Solver strategy: `all`, `auto`, `cplex`, `highs`, `coinor`, `glpk`, `neos` |
 | `--timeout SECONDS` | `7200` | Time budget of each solver (1 s .. 7 days; larger values clamped) |
+| `--algo {default,primal,dual,barrier}` | `barrier` | LP algorithm for COIN-OR (CLP/CBC) and CPLEX (set by the gtopt binary) |
+| `--optimal-eps EPS` | solver default | Optimality (dual) tolerance for COIN-OR and CPLEX (set by the gtopt binary to match its own) |
+| `--feasible-eps EPS` | solver default | Feasibility (primal) tolerance for COIN-OR and CPLEX |
+| `--barrier-eps EPS` | solver default | Barrier convergence tolerance for COIN-OR and CPLEX |
 | `--threads N` | `0` | CPLEX / highspy threads (0 = automatic, all cores) |
 | `--no-presolve` | off | Disable solver presolve before the conflict / IIS run |
 | `--no-neos` | off | Skip NEOS submissions |
 | `--email EMAIL` | — | Email for NEOS submissions |
-| `--output FILE` | — | Write report to file |
-| `--ai` | off | Opt in to AI diagnostics (sends the report to the provider) |
-| `--no-ai` | on | Disable AI diagnostics (default; kept for compatibility) |
-| `--ai-provider P` | `claude` | `claude`, `openai`, `deepseek`, `github`, `local` |
-| `--ai-model M` | provider default | Model name override |
-| `--ai-key KEY` | env var | API key override (else the provider's env var) |
+| `--solver-url URL` | `https://neos-server.org:3333` | XML-RPC endpoint of a NEOS-compatible server (config key `neos_url`) |
+| `--output FILE` | — | Write report to file (ANSI codes stripped) |
+| `--full` | off | Print every solver output line instead of the last 30 per solver |
+| `--no-color` | off | Disable ANSI colours |
 | `-v, --verbose` | off | Verbose logging |
-| `--config FILE` | `~/.gtopt.conf` | Config file path |
+| `-l, --log-level LEVEL` | — | Logging verbosity; overrides `--verbose` |
+| `--config FILE` | `~/.gtopt.conf` | Config file path (section `[gtopt_check_lp]`) |
 | `--init-config` | off | Interactive config wizard |
+| `--no-setup` | off | Skip the interactive first-run setup even when no config file exists (automated pipelines) |
+| `--show-config` | off | Print the active configuration (file + CLI overrides) and exit |
+| `--benchmark` | off | Benchmark mode: solve the LP with every available solver, dual and barrier, threads 0 / 2 / 4, and print a timing table instead of the infeasibility analysis |
+| `--ai` / `--no-ai` | on when an API key is available | Send the report to an AI provider for a diagnosis |
+| `--ai-provider PROVIDER` | `claude` | `claude`, `openai`, `deepseek`, `github` or `local` |
+| `--ai-model MODEL` | provider default | Model name override |
+| `--ai-prompt PROMPT` | built-in | Custom prompt template; must contain a `{report}` placeholder |
+| `--ai-key KEY` | environment | API key override (else the provider's environment variable) |
+| `--version` | — | Show version and exit |
 
 ---
 
@@ -2278,10 +2553,19 @@ The tool searches for the `gtopt` binary in this order:
 
 ## gtopt_compress_lp
 
-Compresses **LP debug files** generated by the GTOpt solver (when
-`lp_debug=true` or `lp_only=true`, i.e. CLI `--lp-debug` / `--lp-only`).
+Compresses **plain LP debug files** generated by the gtopt solver (when
+`lp_debug=true` or `lp_only=true`, i.e. CLI `--lp-debug` / `--lp-only`,
+with `lp_compression=none`).
 Supports multiple compression
 formats and integrates seamlessly with the solver's post-solve workflow.
+
+gtopt itself compresses every LP / MPS file it writes by default
+(`<stem>.lp.zst`; `<stem>.lp.gz` with `lp_compression=gzip`), so this
+tool is only needed for plain files.  A file that already ends in a
+compression suffix (`.zst`, `.gz`, `.gzip`, `.lz4`, `.bz2`, `.xz`,
+`.lzma`) is left untouched and reported as already compressed (exit 0),
+never compressed twice.  Read a compressed LP with `zstd -d file.lp.zst`
+(`gunzip file.lp.gz`), or give it to `gtopt_check_lp` directly.
 
 ### Basic usage
 
@@ -2330,9 +2614,11 @@ gtopt_compress_lp --init-config
 | `--quiet` | off | Non-interactive, never-fail mode |
 | `--codec CODEC` | — | Codec suggestion: `gzip`, `zstd`, `lz4`, etc. |
 | `--compressor TOOL` | — | Override configured compressor |
-| `--config PATH` | `~/.gtopt_compress_lp.conf` | Config file path |
-| `--color {auto,always,never}` | `auto` | Terminal color output |
-| `--version` | — | Show version and exit |
+| `--config PATH` | `~/.gtopt.conf` | Config file path |
+| `--no-color` | off | Disable coloured output |
+| `--show-config` | off | Print the active configuration and exit |
+| `-l, --log-level LEVEL` | `WARNING` | Logging verbosity |
+| `-V, --version` | — | Show version and exit |
 
 ---
 
@@ -2363,6 +2649,12 @@ gtopt_check_fingerprint compare --actual actual.json --expected golden.json
 | `compute` | Parse an LP file and write a fingerprint JSON |
 | `verify` | Parse an LP file and compare against a golden JSON |
 | `compare` | Compare two fingerprint JSON files |
+| `manifest verify\|show\|diff` | Re-hash the inputs of a run manifest (`gtopt_manifest.json`), summarise one, or diff two at input level |
+| `values-check FP` | Check the value Merkle tree of a level >= 2 fingerprint JSON |
+| `values-diff A B` | Name the elements whose values differ between two fingerprints |
+| `reproduce A B` | Check that a re-run (output dir B) reproduced a run (A): same inputs and options, identical LP hashes, results within tolerance |
+| `policy verify\|check\|init\|keyid` | Signed run policies (`gtopt --policy`) |
+| `case verify\|inspect\|certify\|keygen` | Input-case credentials; the same commands as `gtopt-case` |
 
 ### Compute options
 
@@ -2384,6 +2676,62 @@ gtopt_check_fingerprint compare --actual actual.json --expected golden.json
 |------|---------|-------------|
 | `--actual` | — | Actual fingerprint JSON |
 | `--expected` | — | Expected (golden) fingerprint JSON |
+
+### Manifest, values and reproduce options
+
+| Subcommand | Flag | Default | Description |
+|------------|------|---------|-------------|
+| `manifest verify` | `--rebase OLD=NEW` | — | Replace the recorded path prefix OLD by NEW (repeatable) |
+| `manifest verify` | `--inputs-only` | off | Skip the gtopt binary and the solver plugins |
+| `manifest verify` | `--check-outputs` | off | Also check `gtopt.manifest_id` in the Parquet outputs and the `solver_status.json` audit block next to the manifest |
+| `manifest verify`, `reproduce` | `-v, --verbose` | off | List every item / check |
+| `values-diff` | `--rounded` | off | Compare the 12-significant-digit digests (ignore last-bit noise) |
+| `reproduce` | `--rtol RTOL` | `1e-6` | Relative tolerance of the results |
+| `reproduce` | `--atol ATOL` | `1e-9` | Absolute tolerance of the results |
+| `reproduce` | `--allow-input-changes` | off | Report input differences without failing |
+
+### Policy options
+
+| Subcommand | Flag | Default | Description |
+|------------|------|---------|-------------|
+| `policy verify`, `policy check` | `--pubkey FILE` | — | Approver's minisign public key file (never read from the run) |
+| `policy verify`, `policy check` | `-P BASE64` | — | Approver's public key, base64 |
+| `policy verify`, `policy check` | `--signature FILE` | `POLICY.minisig` | Detached minisign signature |
+| `policy check` | `--manifest MANIFEST` | required | `gtopt_manifest.json` of the run |
+| `policy check` | `--rehash` | off | Also re-hash every file the manifest lists (`manifest verify`) |
+| `policy init` | `--from-manifest FILE` | required | `gtopt_manifest.json` the draft policy is made from |
+| `policy init` | `--policy-id ID` | required | Identifier of the policy |
+| `policy init` | `--description TEXT` | — | Free-text description |
+| `policy init` | `--expires-at TIME` | — | Expiry, `YYYY-MM-DDTHH:MM:SSZ` (UTC) |
+| `policy init` | `--pin-model-input` | off | Pin `model_input_hash` (the merged `gtopt_state.json`; it includes the output directory, so reruns must use the same paths) |
+| `policy init` | `--min-input-verify {off,warn,strict}` | — | Add `integrity.min_input_verify`, the weakest accepted `integrity_options.input_verify` |
+| `policy init` | `--pin-case-keys` | off | Pin the keys that signed the run's case credentials; a credential signed by any other key is refused |
+| `policy init` | `-o, --output FILE` | stdout | Where to write the draft |
+| `policy keyid` | `PUBKEY_FILE` (positional) | — | Print the key id of a minisign public key |
+
+### Case credential options (`case` / `gtopt-case`)
+
+`gtopt_check_fingerprint case ...` and the `gtopt-case` command are the
+same tool ([certification spec](design/certification-spec.md)).
+
+| Subcommand | Flag | Default | Description |
+|------------|------|---------|-------------|
+| `verify TARGET` | `--trust-dir DIR` | `$GTOPT_CASE_TRUST_DIR` / `$GTOPT_OUTPUT_TRUST_DIR` / `$GTOPT_RELEASE_TRUST_DIR` / `/etc/gtopt/*_keys.d` | Trusted `*.pub` keys (+ `revoked.list`) |
+| `verify TARGET` | `--strict` | off | Exit 1 unless intact AND signed by a trusted key |
+| `verify TARGET` | `--light` | off | Case: skip the data-table hashes (gtopt light tier) |
+| `verify TARGET` | `--case DIR` | — | Output dir / cut file: the case dir holding the credential (a cut file's state units are checked against it) |
+| `verify`, `inspect` | `--json` | off | Machine-readable report (`inspect`: the raw file) |
+| `certify TARGET` | `--key KEY` | unsigned | minisign secret key (`gtopt-case keygen`) |
+| `certify TARGET` | `--update` | off | Re-hash the inputs after a reviewed manual edit |
+| `certify TARGET` | `--author NAME` | — | Editor name recorded by `--update` |
+| `certify TARGET` | `--from-manifest FILE` | — | Pin the options and LP fingerprints of a reference run |
+| `certify TARGET` | `--allow-cuts CSV [CSV ...]` | — | Boundary-cut files the case may load |
+| `certify TARGET` | `--expires-at TIME` | — | UTC `YYYY-MM-DDTHH:MM:SSZ` expiry |
+| `certify TARGET` | `--lp-only` | off | Pin the LP fingerprint of an LP-build-only gtopt run (files kept in `<case>/fingerprints`) |
+| `certify TARGET` | `--gtopt BIN` | `$GTOPT_BIN` | gtopt binary for `--lp-only` |
+| `certify TARGET` | `--level LEVEL` | — | Certification level recorded |
+| `certify TARGET` | `--no-state-units` | off | Do not pin the units of the case's state variables |
+| `keygen [NAME]` | `--dir DIR` | `~/.config/gtopt/keys` | Key directory (`NAME` = key file stem) |
 
 Exit code 0 = match, 1 = structural mismatch.  The `stats` section
 (element counts) is always ignored — only structural template and hash
@@ -2495,6 +2843,74 @@ In headless mode (`--no-gui`), the tool prints a summary table to stdout:
 | `--poll SECONDS` | `1.0` | Polling interval |
 | `--no-gui` | off | Print to stdout instead of GUI windows |
 
+### Reading the status file
+
+`gtopt_monitor` (like `run_gtopt`) reads `solver_status.json` through
+`gtopt_shared.status.read_status`: a regular file only (a FIFO or device
+planted at the name never blocks it), at most 64 MiB
+(`MAX_STATUS_BYTES`), parsed with `json` (never `eval` / `pickle`); a
+half-written, malformed or oversized document is skipped until the next
+poll.  gtopt writes the file with mode 0600 by default
+(`sddp_options.api_status_mode`), so watch it as the user who runs the
+solve, or set `api_status_mode = group` to let the file's group read it.
+`gtopt_monitor` never writes a stop file; use `run_gtopt --stop`.
+
+### The generic `progress` block
+
+Besides the SDDP / monolithic members, `solver_status.json` may carry a
+generic `"progress"` object that any long computation fills (a DAE /
+time-domain integration, a sweep of cases, ...; C++ `StatusProgress` in
+`include/gtopt/solver_status_document.hpp`).  It is written right after
+`"status"` and only when the producer sets it, so every document without
+it is byte for byte the former one.  Inside the block only the members
+that are set are written:
+
+| Member | Type | Meaning |
+|--------|------|---------|
+| `kind` | string (required) | what is progressing: `dae`, `sddp`, `sweep`, ... |
+| `label` | string | current stage, e.g. `fault bus 7` |
+| `unit` | string | unit of `t_start` / `t` / `t_end` / `step_size` (e.g. `s`) |
+| `t_start`, `t`, `t_end` | number | continuous position: start, current, end |
+| `done`, `total` | integer | discrete position: items finished / in all |
+| `steps`, `rejected` | integer | accepted / rejected steps (cumulative) |
+| `iterations` | integer | nonlinear iterations (cumulative) |
+| `factorizations` | integer | matrix factorizations (cumulative) |
+| `events` | integer | discrete events handled (cumulative) |
+| `step_size` | number | last accepted step, in `unit` |
+| `eta_s` | number | estimated wall-clock seconds to completion |
+
+Non-finite numbers are left out (JSON has no `inf` / `nan`).  The
+completed fraction is `(t - t_start) / (t_end - t_start)` (`t_start`
+defaults to 0) when `t` and `t_end` are set, else `done / total`.
+
+```json
+{
+  "version": 1,
+  "elapsed_s": 42.0,
+  "status": "running",
+  "progress": {
+    "kind": "dae",
+    "unit": "s",
+    "t": 2.5,
+    "t_end": 10.0,
+    "steps": 1500,
+    "iterations": 4200,
+    "eta_s": 126.0
+  }
+}
+```
+
+`gtopt_monitor --no-gui` prints the block as one line
+(`dae  t=2.5/10 s  25.0%  steps=1500  iters=4200  ETA 2m06s`), on its own
+for a document without `iteration`, else below the iteration line; the
+GUI shows it in the title of the real-time figure.  The `run_gtopt`
+dashboard adds a **Progress** panel (bar, counters, ETA).  The shared
+readers are `status_progress`, `progress_fraction` and `format_progress`
+in `gtopt_shared.status`.  A C++ producer fills
+`SolverStatusDocument::progress` and publishes the document with
+`write_solver_status_document(doc, path)` (atomic replace; no planning
+header involved).
+
 ---
 
 ## gtopt_field_extractor
@@ -2588,6 +3004,23 @@ gtopt_check_pampl --constraint-file constraints.json cases/mycase/mycase.json
 - Diagnose resolution errors (unknown elements, bad expression syntax)
 - Confirm LP column names in constraint expressions match the actual LP
 
+### All options
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `files` (positional) | — | `.pampl` / `.tampl` file(s) to check |
+| `--info` | off | Print file statistics and exit |
+| `--config CONFIG` | `~/.gtopt.conf` | Config file path |
+| `--init-config` | off | Run the interactive configuration setup |
+| `--no-color` | off | Disable coloured output |
+| `--show-config` | off | Print the active configuration and exit |
+| `-q, --quiet` | off | Only warnings and critical findings |
+| `-l, --log-level LEVEL` | `WARNING` | Logging verbosity |
+| `--ai` / `--no-ai` | from config | Send the report to an AI provider for a diagnosis |
+| `--ai-provider PROVIDER` | `claude` | `claude`, `openai`, `deepseek` or `github` |
+| `--ai-model MODEL` | provider default | Model name override |
+| `-V, --version` | — | Show version and exit |
+
 ## gtopt_check_cases
 
 Checks every case of a case collection — a directory with a
@@ -2618,21 +3051,498 @@ summary lists the cases with unserved energy.  It is an `ERROR` (exit
 code 1) with `--fail-on-unserved`, or for a catalog entry with
 `"serves_all_load": true` (cases whose README says all load is served).
 
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--repo DIR` | `.` | Collection root (holds `catalog.json`) |
+| `--gtopt BIN` | `$GTOPT_BIN`, else `PATH` | gtopt binary |
+| `--only ID [ID ...]` | all | Keep the cases whose id contains one of these substrings |
+| `--application APP` | all | Keep the cases of this catalog `application` (`daily_scheduling`, `medium_long_term`, ...) |
+| `--solve` | off | Also solve the cases |
+| `--update` | off | Write the measured LP sizes back into `catalog.json` (`size.lp`) |
+| `--out DIR` | `$GTOPT_CASES_OUT`, else `~/gtopt-cases-out` | Results root of `--solve` (outside the collection) |
+| `--results FILE` | — | Reference objectives JSON for `--solve` |
+| `-j, --jobs N` | `1` | Cases run in parallel |
+| `--threads N` | `8` | Solver threads per job |
+| `--cpus LIST` | — | `taskset` CPU list for every job (e.g. `0-7`) |
+| `--cpus-base N` | — | Pin job k to CPUs `N + k*threads ..` (`threads` CPUs each) |
+| `--set KEY=VALUE` | — | Extra `gtopt --set` (repeatable) |
+| `--rtol R` | `0.005` | Relative tolerance of the objective comparison |
+| `--fail-on-unserved` | off | With `--solve`: unserved energy is an error, not a warning |
+| `--workdir DIR` | under `$TMPDIR` | Scratch directory of the LP builds |
+| `--keep` | off | Keep the LP work directories |
+
 ## plp_compress_case
 
 Compresses a PLP case directory for archival or transport, using xz compression
 on the data files.
 
 ```bash
-# Compress a PLP case directory
-plp_compress_case /path/to/plp/case
+# Compress a PLP case directory in place (xz -T0, split at 10 MB)
+plp_compress_case plp_case/source/
 
-# Decompress
-plp_compress_case --decompress /path/to/plp/case.tar.xz
+# Smaller split parts
+plp_compress_case cases/plp_case_2y --split-mb 8
 
-# List contents
-plp_compress_case --list /path/to/plp/case.tar.xz
+# Decompress (reassembles the split parts)
+plp_compress_case --decompress plp_case/source/
+
+# Another codec, no extra arguments
+plp_compress_case cases/my_case --codec zstd --codec-args ""
 ```
+
+The `.dat`, `.csv`, `.prn` and `.png` files of the directory are
+compressed; large compressed files are split into numbered parts.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `DIRECTORY` (positional) | — | PLP case directory to compress or decompress |
+| `-d, --decompress` | off | Restore the original files (reassembling splits) |
+| `--codec CODEC` | config, else `xz` | Compression program (`xz`, `gzip`, `zstd`, `lz4`, ...) |
+| `--codec-args ARGS` | config, else `-T0` | Extra arguments of the codec command |
+| `--split-mb N` | `10` | Largest compressed file (MB) before it is split |
+| `--config PATH` | `~/.gtopt.conf` | Config file path |
+| `--show-config` | off | Print the active configuration and exit |
+| `--no-color` | off | Disable coloured output |
+| `-l, --log-level LEVEL` | `WARNING` | Logging verbosity |
+| `-V, --version` | — | Show version and exit |
 
 A Bash variant `plp_compress_case.sh` is also available in the `scripts/`
 directory for environments without Python.
+
+## plexos_compress_case
+
+Compresses or decompresses a PLEXOS bundle directory (the `.zip`
+files of a CEN PCP / PID case).  By default the `PLEXOS<YYYYMMDD>.zip`
+outer wrappers are unwrapped first: the inner `DATOS<date>.zip` /
+`RES<date>.zip` are extracted and the wrapper is dropped (the round
+trip recovers them byte-exact).
+
+```bash
+plexos_compress_case pcp_2026-04-22/source/
+plexos_compress_case pcp_2026-04-22/source/ --no-unwrap
+plexos_compress_case --decompress pcp_2026-04-22/source/ --rewrap
+plexos_compress_case pcp_2026-04-22/source/ --codec zstd --codec-args "-19"
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `DIRECTORY` (positional) | — | PLEXOS bundle directory to compress or decompress |
+| `-d, --decompress` | off | Restore the original `.zip` files |
+| `--codec CODEC` | config, else `xz` | Compression program (`xz`, `gzip`, `zstd`, `lz4`, ...) |
+| `--codec-args ARGS` | config, else `-T0 -9` | Extra arguments of the codec command |
+| `--unwrap` / `--no-unwrap` | unwrap | On compress: extract the `PLEXOS<date>.zip` wrappers into their inner zips and drop the wrapper, or keep the wrappers verbatim |
+| `--rewrap` | off | On decompress: re-bundle each `DATOS<date>.zip` + `RES<date>.zip` into a `PLEXOS<date>.zip` wrapper |
+| `--config PATH` | `~/.gtopt.conf` | Config file path |
+| `--show-config` | off | Print the active configuration and exit |
+| `--no-color` | off | Disable coloured output |
+| `-l, --log-level LEVEL` | `WARNING` | Logging verbosity |
+| `-V, --version` | — | Show version and exit |
+
+---
+
+## gtopt_expand
+
+Expands canonical intermediate JSON files (irrigation agreements, LNG
+terminals, run-of-river promotion, pumped storage) into gtopt entities
+that are merged into a case.  The agreements are described in
+[irrigation agreements](irrigation-agreements.md).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--version` | — | show program's version number and exit |
+
+`gtopt_expand laja`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--input, --in INPUT_PATH` | required | path to laja.json |
+| `--output, --out OUTPUT_DIR` | required | output directory for entities + PAMPL file |
+| `--stages STAGES_PATH` | — | optional JSON file with per-stage metadata (list of {number, month} dicts) |
+| `--last-stage LAST_STAGE` | all | truncate the stage list to this stage number (default: all) |
+| `--blocks-per-stage BLOCKS_PER_STAGE` | `1` | number of blocks per stage (default: 1) |
+| `--auto-water-fail-cost / --no-auto-water-fail-cost` | on | when set (default since 2026-05-11), compute water-shortfall fail_costs from the case's max(falla.gcost) anchor scaled by per-central cascade lost_pf (requires --plp-case-dir; pass --no-auto-water-fail-cost to disable) |
+| `--water-fail-cost WATER_FAIL_COST` | — | explicit water-fail-cost anchor in $/MWh; overrides the auto-derived value when set (requires --plp-case-dir) |
+| `--plp-case-dir PLP_CASE_DIR` | — | path to a PLP case directory (containing plpcnfce.dat / plpcenre.dat); enables --auto-water-fail-cost / --water-fail-cost. When omitted, the auto-water-fail flags are no-ops (legacy PLP costs preserved). |
+| `--irrigation-model {agreement,plp,legacy}` | — | agreement (default) or plp (alias legacy): the variant of every mechanism whose PLP form differs from the agreement text; overrides irrigation_model in the input JSON |
+| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: plp, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)) (repeatable) |
+
+`gtopt_expand maule`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--input, --in INPUT_PATH` | required | path to maule.json |
+| `--output, --out OUTPUT_DIR` | required | output directory for entities + PAMPL file |
+| `--stages STAGES_PATH` | — | optional JSON file with per-stage metadata (list of {number, month} dicts) |
+| `--last-stage LAST_STAGE` | all | truncate the stage list to this stage number (default: all) |
+| `--blocks-per-stage BLOCKS_PER_STAGE` | `1` | number of blocks per stage (default: 1) |
+| `--auto-water-fail-cost / --no-auto-water-fail-cost` | on | when set (default since 2026-05-11), compute water-shortfall fail_costs from the case's max(falla.gcost) anchor scaled by per-central cascade lost_pf (requires --plp-case-dir; pass --no-auto-water-fail-cost to disable) |
+| `--water-fail-cost WATER_FAIL_COST` | — | explicit water-fail-cost anchor in $/MWh; overrides the auto-derived value when set (requires --plp-case-dir) |
+| `--plp-case-dir PLP_CASE_DIR` | — | path to a PLP case directory (containing plpcnfce.dat / plpcenre.dat); enables --auto-water-fail-cost / --water-fail-cost. When omitted, the auto-water-fail flags are no-ops (legacy PLP costs preserved). |
+| `--irrigation-model {agreement,plp,legacy}` | — | agreement (default) or plp (alias legacy): the variant of every mechanism whose PLP form differs from the agreement text; overrides irrigation_model in the input JSON |
+| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: plp, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)) (repeatable) |
+| `--planning PLANNING_PATH` | — | path to the companion plp2gtopt planning JSON used to auto-detect the Machicura topology variant (embalse when MACHICURA appears in reservoir_array, pasada otherwise). When omitted, the CLI probes for gtopt.json / planning.json / system.json next to --input. Has no effect if cfg['machicura_model'] is already set in the input JSON. |
+| `--no-auto-detect-machicura` | on | disable the sibling-planning auto-detection for the Machicura variant (forces the 'pasada' default unless cfg['machicura_model'] is set). |
+
+`gtopt_expand lng`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--input, --in INPUT_PATH` | required | path to lng.json |
+| `--output, --out OUTPUT_DIR` | required | output directory for LNG entity JSON |
+| `--num-stages NUM_STAGES` | required | total number of planning stages (for delivery schedule sizing) |
+| `--uid-start UID_START` | `1` | first UID to assign to LNG terminals (default: 1) |
+
+`gtopt_expand ror`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--input, --in INPUT_PATH` | bundled `ror_equivalence.csv` | path to ror_equivalence.csv whitelist (default: bundled ror_equivalence.csv) |
+| `--planning PLANNING_PATH` | required | path to the gtopt planning JSON (for central discovery) |
+| `--output, --out OUTPUT_DIR` | required | output directory for RoR expansion JSON |
+| `--selection SELECTION` | `all` | 'all' (default), 'none', or comma-separated central names to promote |
+
+`gtopt_expand pmin_as_flowright`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--input, --in INPUT_PATH` | required | path to the planning JSON to mutate |
+| `--output, --out OUTPUT_PATH` | required | path where the mutated planning JSON is written (may be the same as --input for in-place edits) |
+| `--csv CSV_PATH` | bundled `pmin_as_flowright.csv` | path to pmin_as_flowright.csv whitelist (default: bundled pmin_as_flowright.csv) |
+| `--uid-start UID_START` | `5000` | first UID assigned to new FlowRights (default: 5000) |
+
+`gtopt_expand pumped_storage`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--input, --in INPUT_PATHS` | required | path to a canonical pumped-storage config JSON; may be repeated to expand multiple units in a single invocation (repeatable) |
+| `--planning PLANNING_PATH` | required | path to the gtopt planning JSON — used to verify the lower reservoir exists and, when the config's vmin/vmax are 0 or absent, to read the upper reservoir's emin/emax |
+| `--output, --out OUTPUT_DIR` | required | output directory for per-unit {name}.json files |
+| `--bus BUS_NAME` | — | bus for the aux generator + aux demand (default: lower-cased upper-reservoir name) |
+| `--uid-start UID_START` | `900000` | first UID to assign for the first unit (default: 900000) |
+
+## gtopt-net
+
+Network reduction of a gtopt case (`gtopt_reduce_network`): bus
+clustering into K zones (or fixed zones), equivalent lines, projection
+of the reduced results back onto the nodal network, and a one-shot
+reduce → solve → project run.  See the
+[network reduction proposal](network_reduction_proposal.md).  The hydro
+subcommands `hydro-check`, `hydro-reduce` and `hydro-recover` are
+described in [gtopt-net hydro](scripts/gtopt_net_hydro.md).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-l, --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}` | `INFO` | logging verbosity (default: INFO) |
+
+`gtopt-net reduce`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `INPUT` (positional) | required | input gtopt JSON case |
+| `-o, --output OUTPUT` | — | output JSON path (default: <input>.reduced.K{K}.json) |
+| `-K, --target-buses TARGET_BUSES` | — | target bus count after reduction (or use --bus-ratio) |
+| `--bus-ratio R` | — | target bus count as a fraction of the original bus count (0 < R <= 1); mutually exclusive with -K/--target-buses |
+| `--bus-group-regex REGEX` | — | fixed zonal reduction: group buses by a regex on the bus name (capture group 1, else the whole match), e.g. '^(CL\|PE)_' for a two-node Chile/Peru model; one reduced bus per group, inter-group lines aggregated, no clustering. Replaces -K/--bus-ratio |
+| `--bus-groups CSV` | — | fixed zonal reduction from a 'bus,group' CSV (bus = uid or name); same semantics as --bus-group-regex |
+| `--partition {hac,louvain-mincut}` | `hac` | partition backend: 'hac' (electrical-distance hierarchical clustering) or 'louvain-mincut' (NetworkX Louvain communities iteratively split at internal capacity min-cuts / merged by strongest coupling until exactly K clusters) |
+| `--nx-weight {capacity,susceptance}` | `capacity` | edge weight for --partition=louvain-mincut: mean directional capacity (congestion-oriented, default) or 1/X |
+| `--seed SEED` | `0` | random seed for the Louvain community pass (default: 0) |
+| `--distance {reactance-shortest-path,zbus,ptdf}` | `reactance-shortest-path` | distance metric for clustering (default: reactance-shortest-path) |
+| `--reactance-rule {series-parallel,ptdf-fit}` | `series-parallel` | equivalent-reactance rule for aggregated lines: 'series-parallel' (default) or 'ptdf-fit' (fit the AC corridor reactances to the full case's own corridor flows, from a gtopt solution given by --fit-flows; writes <out>.ptdf_fit.json). See [reduction equivalents: PTDF fit and loop shifts](network-reduction-ptdf-fit.md) |
+| `--fit-flows DIR` | — | ptdf-fit: gtopt output directory of the FULL case (Line/flow_sol.parquet): every (scenario, stage, block) is a fit sample |
+| `--fit-blocks LIST` | all | ptdf-fit: block uids of the samples, e.g. '1-12,20' |
+| `--fit-regularization MW` | `30` | ptdf-fit: pull toward the series-parallel reactance, in MW of flow error per decade of reactance change |
+| `--fit-max-decades D` | `1` | ptdf-fit: bound \|log10(x / x_series_parallel)\| <= D |
+| `--fit-weight {duration,uniform}` | `duration` | ptdf-fit: sample weights, block duration or uniform |
+| `--dc-reactance-threshold X` | `0.0001` | lines with per-unit reactance <= X are treated as DC (no KVL, transport capacity only): near-jumper lines whose huge 1/X susceptance would wreck KVL conditioning. Default 1e-4 = PSS/E THRSHZ closed-switch standard. The reduced case emits them without reactance (DC); note gtopt itself treats tiny/zero X as a zero-impedance tie (model_options.tiny_reactance_mode='tie') |
+| `--dc-voltage-threshold KV` | `0.0` | lines whose voltage level min(kV(bus_a), kV(bus_b)) <= KV are treated as DC: the sub-transmission lines that should not carry the transmission KVL network. kV is derived from the endpoint BUS NAMES (Salar110 -> 110), not line.voltage. 0 = disabled (default); <=66 recommended for the SEN |
+| `--dc-power-threshold MW` | `0.0` | lines with capacity max(tmax_ab, tmax_ba) <= MW (schedule-flattened) are treated as DC: the small / low-capacity lines whose flow barely matters and only add KVL rows. 0 = disabled (default); ~30 MW recommended for the SEN |
+| `--protect-constraint-lines` | off | keep every line referenced by a full-model constraint (user constraints, uc_*.pampl, line commitment) INTACT — original uid/name/params, endpoints pinned as anchors — so its transmission-security / comparison constraint stays valid in the reduced case. Essential when the reduced commitment is a MIP warm-start seed for the full model. With --bus-ratio the ratio then applies to the REDUCIBLE (non-protected) buses only |
+| `--protect-line UID` | — | keep this line INTACT (original uid/name/params, endpoints pinned) — e.g. an interconnector the study is about; may be passed multiple times. Under --bus-ratio its endpoint buses count as protected (repeatable) |
+| `--anchor-uid UID` | — | bus uid to pin as anchor (may be passed multiple times) (repeatable) |
+| `--min-load-mw MIN_LOAD_MW` | — | also pin buses with peak load above this threshold (MW) |
+| `--min-gen-capacity-mw MIN_GEN_CAPACITY_MW` | — | also pin buses with gen capacity above this threshold (MW) |
+| `--no-reservoir-anchors` | off | do not pin reservoir-host buses |
+| `--skip-local-simplify` | off | skip parallel-merge + degree-2 elimination passes |
+| `--drop-lines-below-mw DROP_LINES_BELOW_MW` | — | drop equivalent lines with capacity below this threshold (MW) |
+| `--transport-only` | off | produce a transport-only (no-KVL) reduced case by setting options.use_kirchhoff=false; line capacities still bind, but flows are not constrained by reactance |
+| `--loss-mode {keep,linear,off,uplift,gen-lossfactor}` | `keep` | loss formulation in the reduced case: 'keep' (no change), 'linear' (loss_segments=1, one PWL segment per line; keeps two directional flow variables per line), 'off' (use_line_losses=false, no loss vars/rows, one signed flow variable per line), 'uplift' (losses off + per-demand lossfactor = pct/100: load coefficient becomes -(1+lf)), 'gen-lossfactor' (losses off + per-generator lossfactor = pct/100: injection coefficient becomes (1-lf) — the classic uninodal penalty factor; keeps demand/VoLL/reserves truthful) |
+| `--loss-uplift-pct LOSS_UPLIFT_PCT` | `3.0` | percent loss factor for --loss-mode=uplift (demands) or gen-lossfactor (generators) (default: 3.0%) |
+| `--reduced-tag TAG` | — | when set, aggregate per-line parquet schedules from <input_dir>/Line/<field>.parquet into sibling <input_dir>/Line/<field>_<TAG>.parquet files and rewrite each reduced line's JSON field to the new stem. Aggregates active / tmax_ab / tmax_ba / voltage / reactance / resistance; other fields are warned + skipped. |
+| `--summary` | off | print before/after bus and line counts |
+
+`gtopt-net project-results`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `REDUCED_DIR` (positional) | required | reduced run output directory |
+| `-o, --output-dir OUTPUT_DIR` | required | Output directory |
+| `--busmap BUSMAP` | required | `<reduced>.busmap.csv` written by `reduce` |
+| `--linemap LINEMAP` | required | `<reduced>.linemap.csv` written by `reduce` |
+| `--aggregator AGGREGATOR` | required | `<reduced>.aggregator.csv` written by `reduce` |
+
+`gtopt-net project-investment`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `REDUCED_INVESTMENT` (positional) | required | JSON of per-cluster expansion deltas |
+| `--original-case ORIGINAL_CASE` | required | Original (nodal) case JSON, for the per-bus shares |
+| `--busmap BUSMAP` | required | `<reduced>.busmap.csv` written by `reduce` |
+| `--linemap LINEMAP` | required | `<reduced>.linemap.csv` written by `reduce` |
+| `--aggregator AGGREGATOR` | required | `<reduced>.aggregator.csv` written by `reduce` |
+| `--share-mode {existing,load,resource,nodal_lp,manual}` | `existing` | How a cluster's new capacity is split over its buses: by existing capacity, by load, by resource quality (falls back to existing capacity without resource data), by a nodal LP, or from `--share-csv` |
+| `--share-csv SHARE_CSV` | — | Per-bus shares for `--share-mode manual` |
+| `--line-share-mode {capacity}` | `capacity` | How an equivalent line's new capacity is split over the original lines (by capacity) |
+| `-o, --output OUTPUT` | required | Output patch JSON |
+| `--audit-csv AUDIT_CSV` | — | optional path for the per-bus audit CSV |
+
+`gtopt-net cascade-run`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `INPUT` (positional) | required | input gtopt JSON case |
+| `-K, --target-buses TARGET_BUSES` | required | Target bus count |
+| `-o, --output-dir OUTPUT_DIR` | required | Output directory |
+| `--gtopt-bin GTOPT_BIN` | autodetect | gtopt binary |
+| `--distance {reactance-shortest-path,zbus,ptdf}` | `reactance-shortest-path` | Distance metric for clustering |
+| `--also-run-full` | off | also run gtopt on the original full case for comparison |
+| `--loop-shift-iterations N` | `0` | after the reduced run, N times: calibrate loop shifts against the full network (see `loop-shifts`) and re-solve (0 = no shifts) |
+| `--loop-shift-damping A` | `1` | fraction of each shift correction applied, in (0, 1] |
+
+Arguments after a bare `--` are forwarded verbatim to gtopt
+(`cascade-run` only).
+
+`gtopt-net loop-shifts` (per-stage `Line.phase_shift_deg` of the reduced
+lines that make the reduced network's lossless DC flows equal the full
+network's at the reduced solution's own dispatch; cumulative, so it is
+the recalibration step of an iteration;
+[details](network-reduction-ptdf-fit.md)):
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `FULL` (positional) | required | the FULL gtopt JSON case |
+| `REDUCED` (positional) | required | the reduced JSON case (gtopt-net reduce) |
+| `--busmap BUSMAP` | required | the reduction's `<reduced>.busmap.csv` |
+| `--solution DIR` | required | gtopt output directory of the REDUCED case |
+| `-o, --output OUTPUT` | the reduced case | shifted reduced case; the schedule goes to `<input_directory>/Line/phase_shift_deg_<tag>.parquet` next to it, the report to `<output>.<tag>.json` |
+| `--tag TAG` | `loopshift` | schedule stem suffix: `phase_shift_deg_<tag>` |
+| `--damping A` | `1` | fraction of the shift correction applied, in (0, 1] |
+
+`gtopt-net leaf-eliminate` (exact leaf elimination of a radial
+LinDistFlow network, the `leaf_elimination` pass; usable alone, no
+clustering; [math and certificate](methods/leaf-elimination.md)):
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `INPUT` (positional) | required | input gtopt JSON case (`network_model = "lindistflow"`) |
+| `-o, --output OUTPUT` | `<input>.leaves.json` | reduced case JSON |
+| `--leaf-loss-policy {keep_lossy,booked_expected,drop}` | required | losses of the eliminated branches: `keep_lossy` = eliminate only lossless branches (exact); `booked_expected` = book the branch loss at the expected net flow as a constant withdrawal at the junction (certificate: `recover-leaves`); `drop` = no losses on the eliminated branches (MODEL CHANGE) |
+| `--protect-bus NAME_OR_UID` | — | never eliminate this bus (repeatable) |
+| `--hv-kv KV` | `60` | buses at or above this voltage [kV] are never eliminated |
+| `--max-row-terms N` | `32` | largest kept row (variables) a leaf may produce; a bigger row keeps the leaf |
+| `--max-rounds N` | none | stop the subtree collapse after N rounds |
+| `--mapping PATH` | `<output>.leafmap.json` | leaf mapping JSON |
+| `--dry-run` | off | print the counts and write the mapping, not the case |
+
+`gtopt-net recover-leaves` (leaf voltages, branch flows and the loss
+certificate of a solved leaf-reduced run):
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `REDUCED_DIR` (positional) | required | output directory of the reduced run |
+| `--mapping MAPPING` | required | the `leaf-eliminate` mapping JSON |
+| `-o, --output-dir OUTPUT_DIR` | required | writes `leaf_bus.parquet`, `leaf_line.parquet`, `leaf_certificate.json` |
+
+`gtopt-net exact-reduce` (EXACT reduction of a DC / transport case:
+parallel circuits, series chains through bare buses, dead ends and
+never-binding antennas; same objective, dispatch and kept-bus prices;
+no clustering; [rules and proofs](methods/exact-network-reduction.md)):
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `INPUT` (positional) | required | input gtopt JSON case (Kirchhoff and/or transport; LinDistFlow refused) |
+| `-o, --output OUTPUT` | `<input>.exact.json` | reduced case JSON; also writes `.busmap.csv`, `.linemap.csv`, `.aggregator.csv`, `.reducer_config.json` and `.exactmap.json` next to it |
+| `--no-parallel` | off | skip the parallel-circuit merge |
+| `--no-series` | off | skip the series merge of bare degree-2 buses |
+| `--no-dead-ends` | off | skip the removal of bare dead-end buses |
+| `--no-antennas` | off | skip the collapse of never-binding antennas |
+| `--protect-line UID` | — | keep this line unchanged (repeatable) |
+| `--protect-bus NAME_OR_UID` | — | never eliminate this bus (repeatable) |
+
+`gtopt-net exact-recover` (per-circuit line flows of a solved
+exact-reduced run):
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `REDUCED_DIR` (positional) | required | output directory of the reduced run |
+| `--mapping MAPPING` | required | the `.exactmap.json` written by `exact-reduce` |
+| `-o, --output-dir OUTPUT_DIR` | required | writes `Line/flow_sol.parquet` keyed by the original line uids |
+
+## gtopt_results_summary
+
+Writes a KPI summary (JSON) of a gtopt output directory or results ZIP.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `SOURCE` (positional) | required | Path to the output directory or a results .zip file. |
+| `--scale-objective SCALE_OBJECTIVE` | — | Legacy outputs only. solution.csv reports obj_value in physical units and records scale_objective in its own column; for such outputs this value is only checked against the column (a mismatch is an error). For old outputs without the column it is the factor used to convert the LP-raw obj_value to physical units (default: 1000, the monolithic default). |
+| `--tech-map TECH_MAP` | — | Optional path to a JSON file mapping generator UIDs (as strings) to a technology label (hydro/solar/wind/thermal/battery/other). |
+| `--pretty` | off | Pretty-print the JSON output with indent=2. |
+
+## gtopt_timeseries_export
+
+Exports a gtopt output directory or results ZIP to one Excel workbook
+(an Overview sheet and one sheet per output table).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `SOURCE` (positional) | required | Path to the output directory or a results .zip file. |
+| `-o, --output OUTPUT` | — | Destination .xlsx path (default: <source>.xlsx). |
+| `--scale-objective SCALE_OBJECTIVE` | — | Legacy outputs only: objective scale factor for solution.csv files written before the scale_objective column existed. For current outputs obj_value is already physical and this value is only checked against the column (a mismatch is an error). |
+| `--tech-map TECH_MAP` | — | Optional JSON file mapping generator UIDs to technology labels. |
+
+## gtopt_pricing_uplift
+
+Make-whole and lost-opportunity uplift and price statistics of solved
+unit-commitment runs, to compare `pricing_mode`s (see
+[Pricing modes](unit-commitment.md#111-pricing-modes)).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `RESULTS_DIRS` (positional) | required | gtopt output directories |
+| `--planning PLANNING` | — | planning JSON (default: <results_dir>/planning.json) |
+| `--case-dir CASE_DIR` | — | directory a relative input_directory is resolved against (file-scheduled costs / limits); default: the planning file's dir |
+| `--ref-bus REF_BUS` | — | reference bus (name or uid) for the λ_ref statistics (default: first bus of bus_array) |
+| `--top TOP` | `15` | units listed per case (0 = all) |
+| `--json-out JSON_OUT` | — | write the full report(s) as JSON |
+| `--csv-out CSV_OUT` | — | write the per-unit table as CSV |
+| `-q, --quiet` | off | no console tables |
+
+## cen_demanda
+
+Downloads hourly demand data from the CEN SIPUB API, one JSON file per
+day (days already downloaded are skipped unless `--no-resume`).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--start START` | required | First day to download (YYYY-MM-DD). |
+| `--end END` | required | Last day to download, inclusive (YYYY-MM-DD). |
+| `--endpoint ENDPOINT` | `demanda_sistema_real` | SIPUB endpoint name (default: demanda_sistema_real). For per-barra hourly demand, look up the exact endpoint in the SIPUB v2 docs. |
+| `--output-dir OUTPUT_DIR` | required | Destination root directory; a <endpoint>/ subdir is created. |
+| `--user-key USER_KEY` | — | SIPUB API user_key (or set CEN_USER_KEY environment variable). |
+| `--rate-per-hour RATE_PER_HOUR` | `60` | Max requests per hour (default: 60). |
+| `--base-url BASE_URL` | `https://sipub.api.coordinador.cl/sipub/api/v2` | Override SIPUB base URL (default: https://sipub.api.coordinador.cl/sipub/api/v2). |
+| `--no-resume` | off | Re-download and overwrite days that already have an output file. |
+| `-v, --verbose` | off | Debug logging. |
+
+## gtopt-wildfire
+
+Per-span wildfire risk of transmission lines →
+`LineCommitment.status_cost` (PSPS); the method, data sources and
+outputs are in [wildfire span risk](methods/wildfire-span-risk.md).
+`run` takes the options of `structural`, `danger`, `risk` and `emit`
+together (it emits only with `-K`) and writes to `-o, --out-dir`.
+
+``gtopt-wildfire``: per-span, date- and weather-dependent wildfire risk
+of transmission lines -> gtopt ``LineCommitment.status_cost`` (PSPS).
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-v, --verbose` | off | INFO logging (before the sub-command) |
+
+`gtopt-wildfire structural`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--towers TOWERS` | — | dlr2gtopt towers CSV (repeat) (repeatable) |
+| `--planning PLANNING` | — | gtopt planning JSON (Line.waypoints / Bus lat,lon) |
+| `--lines LINES ...` | — | only these lines (names or uids) |
+| `--min-length MIN_LENGTH` | `1.0` | merge vertices closer [m] |
+| `--raster RASTER` | required | class raster file or directory of *riesgo*.tif (repeat) (repeatable) |
+| `--step-m STEP_M` | `50.0` | sampling step on a span [m] |
+| `--span-agg {max,mean,weighted}` | `max` | [max] |
+| `--class-weights CLASS_WEIGHTS` | — | class:weight list [default "0:0,1:1,2:2,3:4,4:8"] |
+| `-o, --structural STRUCTURAL` | required | output CSV |
+
+`gtopt-wildfire danger`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--structural STRUCTURAL` | required | structural CSV |
+| `--danger-source DANGER_SOURCE` | `gwis,openmeteo-fwi` | sources in priority order, comma separated, from dmc, gwis, openmeteo-fwi [gwis,openmeteo-fwi] |
+| `--start START` | — | first day YYYY-MM-DD [today, --tz] |
+| `--days DAYS` | `8` | days [8] |
+| `--tz TZ` | `America/Santiago` | local time zone [America/Santiago] |
+| `--cache-root CACHE_ROOT` | `~/.cache/gtopt/wildfire` | Live cache root (`<root>/<source>/cache`) |
+| `--offline` | off | only the cache |
+| `--pause PAUSE` | `2.0` | s between requests |
+| `--retries RETRIES` | `2` | network retries |
+| `--dmc-max-km DMC_MAX_KM` | `40.0` | max span-station distance |
+| `--gwis-layer GWIS_LAYER` | `ecmwf.fwi` | [ecmwf.fwi] |
+| `--gwis-res GWIS_RES` | `0.05` | GetMap cell [deg] |
+| `--om-snap OM_SNAP` | `0.1` | Open-Meteo point grid [deg] |
+| `--om-spinup-days OM_SPINUP_DAYS` | `30` | FWI spin-up days (<= 92) |
+| `--noon-utc NOON_UTC` | `16` | UTC hour of local-standard noon (Chile UTC-4: 16) |
+| `-o, --danger DANGER` | required | output JSON |
+
+`gtopt-wildfire risk`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--structural STRUCTURAL` | required | Structural CSV of `structural` |
+| `--danger DANGER` | required | Danger JSON of `danger` |
+| `--fwi-multipliers FWI_MULTIPLIERS` | — | g per EFFIS class low..very_extreme [0,0.25,0.5,1,2,3] |
+| `--dmc-multipliers DMC_MULTIPLIERS` | — | g per 30-30-30 count 0..3 [0,0.5,1,3] |
+| `--line-agg {sum,max,mean}` | `sum` | Line risk from its spans: total exposure, worst span or mean |
+| `--map-date MAP_DATE` | — | GeoJSON danger/risk date [first day] |
+| `--prefix PREFIX` | `wildfire` | output prefix |
+| `-o, --out-dir OUT_DIR` | required | Output directory |
+
+`gtopt-wildfire emit`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--risk RISK` | required | risk JSON of `risk` |
+| `--prefix PREFIX` | `wildfire` | Output prefix |
+| `-K, --k-price K_PRICE` | — | $/h per unit of risk (status_cost = K * R) |
+| `--block-hours BLOCK_HOURS` | `1` | [1] |
+| `--blocks BLOCKS` | — | blocks CSV [stage,]block,hours (from day 0) |
+| `--format {parquet,csv}` | `parquet` | Schedule file format |
+| `--missing {hold,zero,error}` | `hold` | Days without danger data: hold the last known value, zero, or fail |
+| `--uid-base UID_BASE` | `1` | first commitment uid |
+| `--gtopt-line GTOPT_LINE` | — | RISK_LINE=GTOPT_LINE name map (repeat) (repeatable) |
+| `-o, --out-dir OUT_DIR` | required | Output directory |
+
+## gtopt-sealed-install and gtopt-verify-install
+
+Install the Python tools as a sealed, read-only, signed tree, and
+verify such an install against its signed manifest (every file
+re-hashed; added, missing, modified or writable files and the signature
+are reported).  See [sealed install](security/sealed-install.md).
+
+`gtopt-sealed-install`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--prefix PREFIX` | required | fresh install prefix |
+| `--python PYTHON` | the running interpreter | target interpreter (>= 3.11; default: this one) |
+| `--lock LOCK` | `scripts/requirements-sealed-lock.txt` | runtime hash lock (default: scripts/requirements-sealed-lock.txt) |
+| `--main-lock MAIN_LOCK` | `scripts/requirements-lock.txt` | check the lock against this one (default: scripts/requirements-lock.txt; 'none' skips) |
+| `--wheel WHEEL` | — | prebuilt gtopt-scripts wheel |
+| `--source SOURCE` | — | scripts/ directory to build from |
+| `--wheelhouse WHEELHOUSE` | — | offline wheels (no index) |
+| `--gtopt-bin GTOPT_BIN` | — | pin GTOPT_BIN to this binary |
+| `--sign-key SIGN_KEY` | — | minisign secret key |
+| `--require-signature` | off | refuse to run when no trusted key verifies the manifest |
+| `--tool TOOL` | — | install only this tool (repeatable) |
+| `--uv UV` | `uv` | uv executable |
+| `--minisign MINISIGN` | `minisign` | minisign executable |
+
+`gtopt-verify-install`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--prefix PREFIX` | — | install prefix (default: the install this command belongs to) |
+| `--trust-dir TRUST_DIR` | — | release trust dir with minisign *.pub keys (default: /etc/gtopt/release_keys.d) |
+| `--require-signature` | off | fail unless a trusted key verifies the manifest |
+| `--no-modes` | off | do not check ownership and write permissions |
+| `--json` | off | machine-readable report |

@@ -61,8 +61,14 @@ import scipy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# pylint: disable=wrong-import-position
+# pylint: disable=wrong-import-position,wrong-import-order
 import n1_reference as ref
+from gtopt_shared.committed_csv import (
+    csv_stem,
+    read_csv_dicts,
+    resolve_csv_path,
+    store_for_commit,
+)
 from n1_reference import Contingency, FlowLimit, Gen, Line, Load, Network
 
 REPO = Path(__file__).resolve().parent.parent
@@ -596,6 +602,9 @@ def write_case(
             for s in checked:
                 err = s.cross["pandapower_err"]
                 w.writerow([s.variant.key, f"{err:.1e}", int(err < 1e-6)])
+    # Committed CSVs >= 4 KiB are stored as .csv.zst (docs/input-data.md).
+    for path in sorted(out.rglob("*.csv")):
+        store_for_commit(path)
     return solved
 
 
@@ -1402,10 +1411,8 @@ def _close(a: Any, b: Any) -> bool:
 
 
 def _csv_close(new: Path, old: Path) -> bool:
-    with new.open(newline="", encoding="utf-8") as fh:
-        a = list(csv.DictReader(fh))
-    with old.open(newline="", encoding="utf-8") as fh:
-        b = list(csv.DictReader(fh))
+    a = read_csv_dicts(new)
+    b = read_csv_dicts(old)
     if len(a) != len(b):
         return False
     for ra, rb in zip(a, b, strict=True):
@@ -1431,7 +1438,7 @@ def same_golden(new: Path, old: Path) -> bool:
             json.loads(new.read_text(encoding="utf-8")),
             json.loads(old.read_text(encoding="utf-8")),
         )
-    if new.suffix == ".csv":
+    if csv_stem(new) is not None:  # .csv or .csv.zst (size rule)
         return _csv_close(new, old)
     return new.read_bytes() == old.read_bytes()
 
@@ -1444,6 +1451,10 @@ def _compare_trees(new: Path, old: Path) -> list[str]:
         if path.is_dir() or rel.as_posix() in INFO_FILES:
             continue
         other = old / rel
+        stem = csv_stem(other)
+        if not other.exists() and stem is not None:
+            # The same CSV on the other side of the 4 KiB size rule.
+            other = resolve_csv_path(stem.with_name(stem.name + ".csv"))
         if not other.exists():
             diffs.append(f"missing: {rel}")
         elif not same_golden(path, other):

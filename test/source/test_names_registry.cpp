@@ -216,9 +216,9 @@ TEST_CASE(
     // §11.10 rename: hydro_fail_cost → hydro_spill_cost.
     CHECK(r.canonical_for("hydro_fail_cost").value_or("")
           == "hydro_spill_cost");
-    // §11.10 rename: state_fail_cost → state_violation_cost.
-    CHECK(r.canonical_for("state_fail_cost").value_or("")
-          == "state_violation_cost");
+    // state_violation_cost was removed (elastic slacks are priced at
+    // demand_fail_cost): its legacy alias is gone too.
+    CHECK_FALSE(r.canonical_for("state_fail_cost").has_value());
     // §11.10 rename: demand_option_c → demand_fail_rhs_shift.
     // The legacy name is now the alias; the descriptive name is canonical.
     CHECK(r.canonical_for("demand_option_c").value_or("")

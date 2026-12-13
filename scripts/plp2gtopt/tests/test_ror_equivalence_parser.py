@@ -8,6 +8,8 @@ import pytest
 
 from ..ror_equivalence_parser import (
     RorSpec,
+    chain_production_factor,
+    pond_energy_mwh,
     parse_ror_equivalence_file,
     parse_ror_selection,
     pasada_unscale_map,
@@ -403,17 +405,31 @@ def test_resolve_missing_from_case_raises(tmp_path: Path) -> None:
     path = _csv(tmp_path, [("Ghost", 1.5, 0.42)])
     with pytest.raises(ValueError, match="Ghost"):
         resolve_ror_reservoir_spec(
-            {"ror_as_reservoirs": "all", "ror_as_reservoirs_file": path},
+            {"ror_as_reservoirs": "Ghost", "ror_as_reservoirs_file": path},
             [_central("A")],
         )
+    # ``all`` skips whitelist entries the case does not have.
+    assert not resolve_ror_reservoir_spec(
+        {"ror_as_reservoirs": "all", "ror_as_reservoirs_file": path},
+        [_central("A")],
+    )
 
 
 def test_resolve_rejects_embalse(tmp_path: Path) -> None:
     path = _csv(tmp_path, [("Dam", 1.5, 0.42)])
-    with pytest.raises(ValueError, match="type"):
+    with pytest.raises(ValueError, match="'Dam' is a PLP embalse"):
         resolve_ror_reservoir_spec(
             {"ror_as_reservoirs": "all", "ror_as_reservoirs_file": path},
             [_central("Dam", ctype="embalse")],
+        )
+
+
+def test_resolve_rejects_non_hydro_type(tmp_path: Path) -> None:
+    path = _csv(tmp_path, [("T", 1.5, 0.42)])
+    with pytest.raises(ValueError, match="has type 'termica'"):
+        resolve_ror_reservoir_spec(
+            {"ror_as_reservoirs": "all", "ror_as_reservoirs_file": path},
+            [_central("T", ctype="termica")],
         )
 
 
@@ -633,9 +649,9 @@ def test_packaged_ror_equivalence_csv_is_discoverable() -> None:
         "irrigation auto-detection will silently fall back to pasada"
     )
     machicura = spec["MACHICURA"]
-    assert machicura.vmax_hm3 == pytest.approx(12.0)
-    assert machicura.production_factor == pytest.approx(0.327)
-    assert machicura.pmax_mw == pytest.approx(95.0)
+    assert machicura.vmax_hm3 == pytest.approx(13.0)
+    assert machicura.production_factor == pytest.approx(0.3393)
+    assert machicura.pmax_mw == pytest.approx(90.0)
 
 
 def test_packaged_ror_template_is_the_argparse_default() -> None:
@@ -651,3 +667,151 @@ def test_packaged_ror_template_is_the_argparse_default() -> None:
     # When --ror-as-reservoirs is not given, resolve_ror_reservoir_spec
     # must still return {} (feature disabled) despite the non-None path.
     assert namespace.ror_as_reservoirs is None
+
+
+# ---------------------------------------------------------------------------
+# --ror-as-reservoirs-min-mwh: chain production factor + energy threshold
+# ---------------------------------------------------------------------------
+
+
+def _chain_centrals() -> list[dict]:
+    """P (pasada, 1) -> S1 (serie, 2) -> N (serie bus 0, 3) -> S2 (serie, 4)
+    -> E (embalse, 5) -> S3 (serie, 6)."""
+
+    def c(name: str, num: int, ctype: str, eff: float, ser_hid: int, bus: int = 1):
+        return {
+            **_central(name, ctype=ctype, bus=bus, efficiency=eff),
+            "number": num,
+            "ser_hid": ser_hid,
+        }
+
+    return [
+        c("P", 1, "pasada", 1.0, 2),
+        c("S1", 2, "serie", 2.0, 3),
+        c("N", 3, "serie", 9.0, 4, bus=0),
+        c("S2", 4, "serie", 0.5, 5),
+        c("E", 5, "embalse", 1.0, 6),
+        c("S3", 6, "serie", 7.0, 0),
+    ]
+
+
+def test_chain_production_factor_stops_at_embalse() -> None:
+    pf, below = chain_production_factor("P", 3.0, _chain_centrals())
+    # 3 (own) + S1 2 + S2 0.5; the bus-0 node N is passed, E stops the walk.
+    assert pf == pytest.approx(5.5)
+    assert below == ["S1", "S2"]
+    assert chain_production_factor("GHOST", 1.0, _chain_centrals()) == (1.0, [])
+    loop = [
+        {
+            "name": "A",
+            "number": 1,
+            "type": "serie",
+            "ser_hid": 2,
+            "bus": 1,
+            "efficiency": 1.0,
+        },
+        {
+            "name": "B",
+            "number": 2,
+            "type": "serie",
+            "ser_hid": 1,
+            "bus": 1,
+            "efficiency": 1.0,
+        },
+    ]
+    assert chain_production_factor("A", 1.0, loop)[0] == pytest.approx(2.0)
+
+
+def test_pond_energy_mwh() -> None:
+    # 0.36 hm3 at 1 MW/(m3/s) = 360000 m3 / 3600 = 100 MWh
+    assert pond_energy_mwh(0.36, 1.0) == pytest.approx(100.0)
+
+
+def test_threshold_skips_small_ponds(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A: 1e-6 hm3 * 1 -> 0.28 MWh (< 0.5);  B: 0.01 hm3 -> 2.8 MWh
+    path = _csv(tmp_path, [("A", 1e-6, 1.0), ("B", 0.01, 1.0)])
+    opts = {"ror_as_reservoirs": "all", "ror_as_reservoirs_file": path}
+    centrals = [_central("A"), _central("B")]
+    with caplog.at_level("INFO", logger="plp2gtopt.ror_equivalence_parser"):
+        result = resolve_ror_reservoir_spec(opts, centrals)
+    assert set(result) == {"B"}
+    assert "skipped (< 0.5 MWh)" in caplog.text
+    assert set(
+        resolve_ror_reservoir_spec({**opts, "ror_as_reservoirs_min_mwh": 0.0}, centrals)
+    ) == {"A", "B"}
+    assert not resolve_ror_reservoir_spec(
+        {**opts, "ror_as_reservoirs_min_mwh": 1e6}, centrals
+    )
+
+
+def test_threshold_uses_the_own_energy(tmp_path: Path, caplog) -> None:
+    """The threshold is the OWN energy (gtopt's definition); the cascade
+    energy is only logged.  1e-4 hm3 * 3 / 3600 * 1e6 = 0.083 MWh own;
+    chain 5.5 -> 0.153 MWh cascade: below 0.1 MWh whatever the chain."""
+    path = _csv(tmp_path, [("P", 1e-4, 3.0)])
+    opts = {
+        "ror_as_reservoirs": "all",
+        "ror_as_reservoirs_file": path,
+        "ror_as_reservoirs_min_mwh": 0.1,
+    }
+    centrals = _chain_centrals()
+    with caplog.at_level("INFO"):
+        assert not resolve_ror_reservoir_spec(opts, centrals[:1], centrals)
+    assert "0.2" in caplog.text  # cascade 0.153 MWh reported (%10.1f)
+    opts["ror_as_reservoirs_min_mwh"] = 0.08
+    assert set(resolve_ror_reservoir_spec(opts, centrals[:1], centrals)) == {"P"}
+
+
+def test_own_energy_pins_machicura_antuco() -> None:
+    """Packaged whitelist: own energy V·1e6·pf/3600 (MACHICURA 13 hm3 at
+    0.3393 -> 1225.2 MWh; ANTUCO 1.0 hm3 at 1.6 -> 444.4 MWh)."""
+    from gtopt_expand.ror_expand import DEFAULT_ROR_CSV
+
+    spec = parse_ror_equivalence_file(DEFAULT_ROR_CSV)
+    machicura = spec["MACHICURA"]
+    assert pond_energy_mwh(
+        machicura.vmax_hm3, machicura.production_factor
+    ) == pytest.approx(1225.25, abs=0.01)
+    antuco = spec["ANTUCO"]
+    assert pond_energy_mwh(antuco.vmax_hm3, antuco.production_factor) == (
+        pytest.approx(444.44, abs=0.01)
+    )
+
+
+def test_packaged_whitelist_default_threshold_keeps_every_entry() -> None:
+    """The 0.5 MWh default never drops an enabled packaged entry."""
+    from gtopt_expand.ror_expand import DEFAULT_ROR_CSV
+
+    for name, spec in parse_ror_equivalence_file(DEFAULT_ROR_CSV).items():
+        assert pond_energy_mwh(spec.vmax_hm3, spec.production_factor) >= 0.5, name
+
+
+def test_vmin_column(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "name,vmax_hm3,production_factor,vmin_hm3\nA,1.0,2.0,0.25\nB,1.0,2.0,\n",
+    )
+    spec = parse_ror_equivalence_file(path)
+    assert spec["A"].vmin_hm3 == pytest.approx(0.25)
+    assert spec["B"].vmin_hm3 == 0.0
+
+
+@pytest.mark.parametrize("vmin", ["1.0", "-0.1", "abc"])
+def test_vmin_column_rejects_bad_values(tmp_path: Path, vmin: str) -> None:
+    path = _write(
+        tmp_path, f"name,vmax_hm3,production_factor,vmin_hm3\nA,1.0,2.0,{vmin}\n"
+    )
+    with pytest.raises(ValueError, match="vmin_hm3"):
+        parse_ror_equivalence_file(path)
+
+
+def test_unscale_uses_plp_rendi(tmp_path: Path) -> None:
+    """Rendi already real -> factor 1; Rendi 1 placeholder -> 1/pf."""
+    resolved = {"R": RorSpec(1.0, 4.0), "P": RorSpec(1.0, 4.0)}
+    centrals = [
+        _central("R", efficiency=4.0),
+        _central("P", efficiency=1.0),
+    ]
+    assert pasada_unscale_map(resolved, centrals) == {"R": 1.0, "P": 0.25}

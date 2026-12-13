@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -55,6 +56,7 @@ void share_cuts_for_phase(
     const StrongIndexVector<SceneIndex, std::vector<SparseRow>>& scene_cuts,
     CutSharingMode mode,
     PlanningLP& planning,
-    IterationIndex iteration_index = IterationIndex {0});
+    IterationIndex iteration_index = IterationIndex {0},
+    std::span<const int> scene_groups = {});
 
 }  // namespace gtopt

@@ -8,10 +8,12 @@
     "method": "sddp",
     "model_options": {
       "auto_scale": true,
-      "demand_fail_cost": 0.0,
+      "battery_cost_eps": 0.1,
+      "demand_fail_cost": 9999.0,
+      "loss_cost_eps": 0.1,
       "lp_reduction": true,
-      "state_violation_cost": 1000,
-      "strict_storage_emin": false,
+      "spill_om_cost": 0.1,
+      "strict_storage_emin": true,
       "use_kirchhoff": true,
       "use_single_bus": true
     },
@@ -21,18 +23,10 @@
     "sddp_options": {
       "aperture_chunk_mode": "per_scene",
       "aperture_solve_mode": "warm",
-      "backward_solver_options": {
-        "algorithm": "dual"
-      },
-      "basis_cross_mode": "full_cross",
       "convergence_tol": 0.01,
       "cut_coeff_eps": 1e-08,
       "cut_sharing_mode": "multicut",
-      "elastic_mode": "multi_cut",
-      "forward_solver_options": {
-        "advanced_basis": true,
-        "algorithm": "dual"
-      }
+      "elastic_mode": "multi_cut"
     },
     "write_out": "solution,dual,reduced_cost:Generator,Line,extras:Generator,Line"
   },
@@ -90,7 +84,6 @@
     "demand_array": [
       {
         "bus": 1,
-        "fcost": 9999.0,
         "lmax": "lmax",
         "name": "Bus1",
         "uid": 1

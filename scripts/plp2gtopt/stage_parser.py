@@ -9,6 +9,16 @@ from typing import Any, List, Dict, Optional
 from .base_parser import BaseParser
 
 
+def _parse_fortran_bool(token: str) -> bool:
+    """Fortran list-directed LOGICAL: ``T``/``.TRUE.``/``F``/``.FALSE.``."""
+    t = token.strip().strip(".").strip("'").upper()
+    if t.startswith("T"):
+        return True
+    if t.startswith("F"):
+        return False
+    raise ValueError(f"invalid FDesh flag {token!r} (expected T or F)")
+
+
 class StageParser(BaseParser):
     """Parser for plpeta.dat format files containing stage data.
 
@@ -45,6 +55,12 @@ class StageParser(BaseParser):
             hydro_month = int(parts[1])
             month = ((hydro_month + 2) % 12) + 1
             stage_num = int(parts[2])  # Etapa is the stage number
+            # FDesh: dependent-hydrology (snowmelt) stage.  In PLP's
+            # backward pass the apertures of such a stage re-draw only the
+            # centrals with Hid_Indep = T (plp-fasedual.f: ApertInd2 vs
+            # ApertInd(IApert, ISimul, IEta); plpidape.dat lists the
+            # simulation's own hydrology for every aperture there).
+            dependent_hydrology = parts[3].strip().upper() == "T"
             duration = float(parts[4])  # NHoras is the duration
             # Calculate discount factor from FactTasa if present, default to 1.0
             discount_factor = (
@@ -62,6 +78,13 @@ class StageParser(BaseParser):
                 "year": int(parts[0]),
                 "duration": duration,
                 "discount_factor": discount_factor,
+                "dependent_hydrology": dependent_hydrology,
+                # PLP `FDesh` (FDepHidEta, leeeta.f): T on the snowmelt
+                # (deshielo) stages.  PLP then keeps each simulation on its
+                # own hydrology class: identity transition of the future
+                # cost (plp-fijasimu.f, defprbpd.f) and own-class openings
+                # for the snowmelt-dependent inflows (plpidape.dat).
+                "hydro_dependent": _parse_fortran_bool(parts[3]),
             }
 
             self._append(stage)

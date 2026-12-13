@@ -443,3 +443,61 @@ TEST_CASE(
   CHECK(s.resolve_calls == 1);
   CHECK(s.total_solve_calls() == 1);
 }
+
+// ---------------------------------------------------------------------------
+// Non-optimal breakdown of the end-of-run summary.  Regression (CEN PCP
+// 2026-05-25): a MIP that stopped at its time limit with a polished
+// incumbent plus one infeasible MIP-start probe printed
+// "infeasible : 2 (primal)", read as two infeasible pricing solves.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("SolverStats other_non_optimal separates limit stops")  // NOLINT
+{
+  SolverStats s {};
+  CHECK(s.other_non_optimal() == 0);
+
+  s.infeasible_count = 2;
+  s.primal_infeasible = 1;
+  CHECK(s.other_non_optimal() == 1);
+
+  s.dual_infeasible = 1;
+  CHECK(s.other_non_optimal() == 0);
+
+  // Never wraps when the subsets exceed the total (inconsistent deltas).
+  s.primal_infeasible = 3;
+  CHECK(s.other_non_optimal() == 0);
+}
+
+TEST_CASE("format_non_optimal_breakdown lists each cause")  // NOLINT
+{
+  SUBCASE("PCP time-limit stop plus one infeasible MIP-start probe")
+  {
+    const SolverStats s {
+        .infeasible_count = 2,
+        .primal_infeasible = 1,
+    };
+    CHECK(format_non_optimal_breakdown(s)
+          == "2 (primal infeasible=1, limit/other=1)");
+  }
+  SUBCASE("pure limit stop is not reported as dual infeasible")
+  {
+    const SolverStats s {
+        .infeasible_count = 1,
+    };
+    CHECK(format_non_optimal_breakdown(s) == "1 (limit/other=1)");
+  }
+  SUBCASE("primal and dual infeasible")
+  {
+    const SolverStats s {
+        .infeasible_count = 3,
+        .primal_infeasible = 2,
+        .dual_infeasible = 1,
+    };
+    CHECK(format_non_optimal_breakdown(s)
+          == "3 (primal infeasible=2, dual infeasible=1)");
+  }
+  SUBCASE("nothing non-optimal")
+  {
+    CHECK(format_non_optimal_breakdown(SolverStats {}) == "0");
+  }
+}

@@ -127,7 +127,13 @@ def detect_version(input_dir: str | Path | None) -> list[str]:
     if _has(case_dir, "plplajam.dat"):
         tags.append("laja-agreement")
     tags.extend(_cenfi_layouts(case_dir))
-    planos = find_planos_files(case_dir)
+    try:
+        planos = find_planos_files(case_dir)
+    except FileNotFoundError:
+        # one file of the pair only: the converter refuses it; here we
+        # just describe the source
+        tags.append("cuts-incomplete")
+        planos = None
     if planos is not None:
         prefix = "plpplaem" if planos[0].name.startswith("plpplaem") else "plpplem"
         tags.append(f"cuts-{prefix}")

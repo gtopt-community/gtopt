@@ -55,7 +55,14 @@ from pathlib import Path, PureWindowsPath
 
 from ._native_reserve import dated_row, hourly_values
 from .entities import BatterySpec, PlexosCase, ReserveProvisionSpec
-from .plexos_csv import sniff_delimiter
+from ._timeslice_pattern import (
+    PatternError,
+    calendar_for,
+    data_file_names,
+    is_pattern_file,
+    read_pattern_csv,
+)
+from .plexos_csv import bundle_start, read_long_stepped, sniff_delimiter
 from .plexos_loader import PlexosBundle
 from .plexos_xml import PlexosDataRow, PlexosDb, load_xml
 
@@ -348,14 +355,76 @@ def _with_response_caps(
     )
 
 
+#: ``--bess-energy-usage`` choices; the first is the default.
+BESS_ENERGY_USAGE_MODES = ("file", "static")
+
+
+class _UsageFiles:  # pylint: disable=too-few-public-methods
+    """Hourly ``Provision Coefficient`` series from tagged pattern Data Files."""
+
+    def __init__(
+        self, db: PlexosDb, bundle: PlexosBundle, n_hours: int, mode: str
+    ) -> None:
+        if mode not in BESS_ENERGY_USAGE_MODES:
+            raise ValueError(
+                f"--bess-energy-usage must be one of "
+                f"{', '.join(BESS_ENERGY_USAGE_MODES)} (got {mode!r})"
+            )
+        self.db = db
+        self.bundle = bundle
+        self.n_hours = n_hours
+        self.on = mode == "file"
+        self.files = data_file_names(db) if self.on else {}
+        self._cache: dict[str, dict[str, list[float]]] = {}
+
+    def series(self, row: PlexosDataRow, column: str) -> tuple[float, ...] | None:
+        """``column`` of the Data File tagged on ``row`` (``None``: no file)."""
+        tagged = [
+            self.files[t]
+            for t in self.db.tag_for_data.get(row.data_id, [])
+            if t in self.files
+        ]
+        start = bundle_start(self.bundle)
+        if not tagged or start is None:
+            return None
+        base = PureWindowsPath(tagged[0]).name
+        if not self.bundle.has(base):
+            raise PatternError(
+                f"Provision Coefficient Data File {base} is not in the bundle"
+            )
+        if base not in self._cache:
+            path = self.bundle.csv(base)
+            self._cache[base] = (
+                read_pattern_csv(
+                    path,
+                    start=start,
+                    n_hours=self.n_hours,
+                    calendar=calendar_for(self.bundle, self.db),
+                )
+                if is_pattern_file(path)
+                else read_long_stepped(path, start=start, n_hours=self.n_hours)
+            )
+        values = self._cache[base].get(column)
+        if values is None:
+            raise PatternError(f"{base}: no column / row {column!r}")
+        return tuple(values)
+
+
 def _with_energy_usage(
-    rp: ReserveProvisionSpec, battery: str, idx: _PairIndex
+    rp: ReserveProvisionSpec,
+    battery: str,
+    idx: _PairIndex,
+    files: _UsageFiles | None = None,
 ) -> ReserveProvisionSpec:
     """Per-provision deployment energy from the reserve's ``CF_*_COMP`` row.
 
     Raise reserves read ``<bat>_CF_LOAD_COMP``, lower ones
-    ``<bat>_CF_GEN_COMP`` (``Provision Coefficient``, 0.3 CSF / 0 CPF/CTF
-    in CEN PCP); only a positive coefficient is emitted.
+    ``<bat>_CF_GEN_COMP`` (``Provision Coefficient``).  CEN PCP tags that
+    row with ``ReserveUsageTxCompensation.csv``, a timeslice-pattern file
+    whose column ``<reserve><bat>_CF_*_COMP`` holds the hourly value (CPF
+    0.29-0.42, the static ``t_data`` value 0 / 0.3 is a placeholder):
+    with ``files`` (``--bess-energy-usage file``) the hourly series is
+    used, else the static value.  Only a positive coefficient is emitted.
     """
     _, sep, reserve = rp.name.partition("__")
     if not sep:
@@ -365,12 +434,22 @@ def _with_energy_usage(
     row = _in_force(
         idx.get(reserve, battery + suffix, "Provision Coefficient"), idx.start
     )
-    coef = row.value if row is not None else 0.0
-    if coef <= 0.0 or coef >= _NO_LIMIT:
+    if row is None:
+        return rp
+    usage: float | tuple[float, ...] = row.value
+    hourly = (
+        files.series(row, f"{reserve}{battery}{suffix}")
+        if files is not None and files.on
+        else None
+    )
+    if hourly is not None:
+        usage = hourly[0] if all(v == hourly[0] for v in hourly) else hourly
+    peak = max(usage) if isinstance(usage, tuple) else usage
+    if peak <= 0.0 or peak >= _NO_LIMIT:
         return rp
     if up:
-        return replace(rp, ur_energy_usage=coef)
-    return replace(rp, dr_energy_usage=coef)
+        return replace(rp, ur_energy_usage=usage)
+    return replace(rp, dr_energy_usage=usage)
 
 
 def _dated_capacity(idx: _PairIndex, bat: BatterySpec, n_hours: int) -> BatterySpec:
@@ -399,7 +478,10 @@ def _dated_capacity(idx: _PairIndex, bat: BatterySpec, n_hours: int) -> BatteryS
 
 
 def apply_native_bess_reserve(
-    case: PlexosCase, bundle: PlexosBundle, db: PlexosDb | None = None
+    case: PlexosCase,
+    bundle: PlexosBundle,
+    db: PlexosDb | None = None,
+    energy_usage: str = "file",
 ) -> PlexosCase:
     """Rewrite ``case`` so CEN's BESS SSCC rows use gtopt's native primitive."""
     if not case.batteries:
@@ -408,6 +490,7 @@ def apply_native_bess_reserve(
         db = load_xml(bundle.xml_path)
     idx = _PairIndex(db)
     n_hours = max(1, case.bundle.n_days) * 24
+    usage_files = _UsageFiles(db, bundle, n_hours, energy_usage)
     root = getattr(bundle, "root", None)
     natives: set[str] = set()
     batteries = []
@@ -460,7 +543,7 @@ def apply_native_bess_reserve(
                 ),
             )
             rp = _with_response_caps(rp, bat_by_name[bat_name], idx, root, n_hours)
-            rp = _with_energy_usage(rp, bat_name, idx)
+            rp = _with_energy_usage(rp, bat_name, idx, usage_files)
         provisions.append(rp)
 
     logger.info(

@@ -101,6 +101,46 @@ TEST_CASE("TupleHash")
   }
 }
 
+TEST_CASE("SparseColLabelHash spreads (uid, block) labels")  // NOLINT
+{
+  // Regression: the previous shift-xor `hash_combine` mapped the labels of
+  // one class over (uid, block) to ~2 % distinct hash values, so the eager
+  // LP label dedup maps turned into long chains and the LP build went
+  // quadratic in the number of blocks.  Every distinct label must now
+  // hash to a distinct value (a 64-bit collision here is ~1e-8 likely).
+  constexpr int n_uids = 120;
+  constexpr int n_blocks = 2000;
+  const SparseColLabelHash hasher;
+  std::unordered_set<std::size_t> hashes;
+  hashes.reserve(static_cast<std::size_t>(n_uids) * n_blocks);
+  for (int u = 1; u <= n_uids; ++u) {
+    for (int b = 1; b <= n_blocks; ++b) {
+      hashes.insert(hasher(SparseColLabel {
+          .class_name = "Line",
+          .variable_name = "flowp",
+          .variable_uid = Uid {u},
+          .context = make_block_context(
+              make_uid<Scenario>(1), make_uid<Stage>(1), make_uid<Block>(b)),
+      }));
+    }
+  }
+  CHECK(hashes.size() == static_cast<std::size_t>(n_uids) * n_blocks);
+
+  SUBCASE("scenario / stage axes are spread too")
+  {
+    std::unordered_set<std::size_t> st;
+    for (int s = 1; s <= 50; ++s) {
+      for (int t = 1; t <= 50; ++t) {
+        for (int b = 1; b <= 10; ++b) {
+          st.insert(TupleHash {}(make_block_context(
+              make_uid<Scenario>(s), make_uid<Stage>(t), make_uid<Block>(b))));
+        }
+      }
+    }
+    CHECK(st.size() == std::size_t {50} * 50 * 10);
+  }
+}
+
 TEST_CASE("LpContext variant")
 {
   SUBCASE("default is monostate")

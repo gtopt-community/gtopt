@@ -68,8 +68,26 @@ gtopt::SolverBackend* gtopt_create_backend(  // NOLINT
   return nullptr;
 }
 
+// Release this thread's HiGHS task executor (joins its worker threads)
+// while the process still runs.  On Windows the executor's destructor
+// otherwise runs in libhighs' DLL detach, after ExitProcess has already
+// terminated the workers, and waits for them forever (exit hang seen in
+// CI: ExitProcess -> LdrShutdownProcess -> libhighs -> winpthread join).
+// A later run() rebuilds the executor.
+void gtopt_plugin_shutdown()  // NOLINT
+{
+  Highs::resetGlobalScheduler(/*blocking=*/true);
+}
+
 // Plugin-level infinity query (no instance allocated).  Shares the
 // `kHighsInf = 1e+30` constant with `HighsSolverBackend::infinity()`.
+// Solve interrupt (signal manager): remember the host's interrupt words;
+// the backend checks them while an interruptible solve runs.
+void gtopt_solver_set_interrupt_flag(int* word)  // NOLINT
+{
+  gtopt::plugin_interrupt_slot().store(word, std::memory_order_release);
+}
+
 double gtopt_solver_infinity(const char* solver_name)  // NOLINT
 {
   if (std::strcmp(solver_name, "highs") == 0) {
@@ -81,43 +99,51 @@ double gtopt_solver_infinity(const char* solver_name)  // NOLINT
 // Solver-library identity: HiGHS version from the headers this plugin was
 // compiled with vs the libhighs actually loaded (SolverRegistry refuses a
 // major.minor mismatch, e.g. ~/.local/lib/libhighs.so.1 from HiGHS 1.10
-// shadowing the 1.16 the plugin was built against).
+// shadowing the 1.16 the plugin was built against).  The bounded write
+// (`out_size` is the HOST's sizeof) keeps a newer, larger
+// SolverBuildInfo from ever overflowing the host's buffer.
 int gtopt_solver_build_info(const char* solver_name,  // NOLINT
-                            gtopt::SolverBuildInfo* out)
+                            gtopt::SolverBuildInfo* out,
+                            int out_size)
 {
-  if (out == nullptr || std::strcmp(solver_name, "highs") != 0) {
+  if (std::strcmp(solver_name, "highs") != 0) {
     return 0;
   }
-  *out = gtopt::SolverBuildInfo {
-      .struct_version = gtopt::k_solver_build_info_version,
-      .compiled_major = HIGHS_VERSION_MAJOR,
-      .compiled_minor = HIGHS_VERSION_MINOR,
-      .compiled_patch = HIGHS_VERSION_PATCH,
-      .runtime_major = static_cast<int>(highsVersionMajor()),
-      .runtime_minor = static_cast<int>(highsVersionMinor()),
-      .runtime_patch = static_cast<int>(highsVersionPatch()),
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      .library_anchor = reinterpret_cast<const void*>(&highsVersionMajor),
-  };
-  return gtopt::k_solver_build_info_version;
+  return gtopt::versioned_pod_write(
+      gtopt::SolverBuildInfo {
+          .struct_version = gtopt::k_solver_build_info_version,
+          .compiled_major = HIGHS_VERSION_MAJOR,
+          .compiled_minor = HIGHS_VERSION_MINOR,
+          .compiled_patch = HIGHS_VERSION_PATCH,
+          .runtime_major = static_cast<int>(highsVersionMajor()),
+          .runtime_minor = static_cast<int>(highsVersionMinor()),
+          .runtime_patch = static_cast<int>(highsVersionPatch()),
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+          .library_anchor = reinterpret_cast<const void*>(&highsVersionMajor),
+      },
+      out,
+      out_size);
 }
 
 // The HiGHS release this gtopt pins: SolverRegistry refuses the plugin
 // when the libhighs loaded at runtime is another release (unless built
 // with -DGTOPT_HIGHS_ALLOW_UNPINNED=ON or $GTOPT_HIGHS_ALLOW_UNPINNED=1).
 int gtopt_solver_version_pin(const char* solver_name,  // NOLINT
-                             gtopt::SolverVersionPin* out)
+                             gtopt::SolverVersionPin* out,
+                             int out_size)
 {
-  if (out == nullptr || std::strcmp(solver_name, "highs") != 0) {
+  if (std::strcmp(solver_name, "highs") != 0) {
     return 0;
   }
-  *out = gtopt::SolverVersionPin {
-      .struct_version = gtopt::k_solver_version_pin_version,
-      .pinned_major = GTOPT_HIGHS_PIN_MAJOR,
-      .pinned_minor = GTOPT_HIGHS_PIN_MINOR,
-      .pinned_patch = GTOPT_HIGHS_PIN_PATCH,
-      .allow_unpinned = GTOPT_HIGHS_ALLOW_UNPINNED_BUILD,
-  };
-  return gtopt::k_solver_version_pin_version;
+  return gtopt::versioned_pod_write(
+      gtopt::SolverVersionPin {
+          .struct_version = gtopt::k_solver_version_pin_version,
+          .pinned_major = GTOPT_HIGHS_PIN_MAJOR,
+          .pinned_minor = GTOPT_HIGHS_PIN_MINOR,
+          .pinned_patch = GTOPT_HIGHS_PIN_PATCH,
+          .allow_unpinned = GTOPT_HIGHS_ALLOW_UNPINNED_BUILD,
+      },
+      out,
+      out_size);
 }
 }

@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
@@ -495,4 +496,151 @@ TEST_CASE("try_read_table - parquet format, only zstd parquet present")
   auto result = try_read_table(stem, "parquet");
   REQUIRE(result.has_value());
   CHECK((*result)->num_rows() == 2);
+}
+
+// ---------------------------------------------------------------------------
+// A file that exists but cannot be read is the error: its compressed twin
+// or other-format twin (likely stale) is never read in its place (#863).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("csv_read_table - unreadable .csv never falls back to its twin")
+{
+  const auto stem = tmp_path("ait_csv_stale_twin");
+  write_csv(stem, "val\n1.0,2.0\n");  // 2 fields, header has 1
+  write_csv_zst(stem, "val\n7.0\n");
+
+  const auto result = csv_read_table(stem);
+  REQUIRE_FALSE(result.has_value());
+  // The sniffer rejects the ragged row before Arrow parses the file:
+  // "<stem>.csv line 2: 2 fields, but the header has 1".
+  CHECK(result.error().find(stem.string() + ".csv line 2")
+        != std::string::npos);
+  CHECK(result.error().find(".csv.zst") == std::string::npos);
+}
+
+TEST_CASE("csv_read_table - no variant names every candidate")
+{
+  const auto stem = tmp_path("ait_csv_none_of_them");
+  const auto result = csv_read_table(stem);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().find(".csv.gz") != std::string::npos);
+  CHECK(result.error().find(".csv.zst") != std::string::npos);
+}
+
+TEST_CASE("parquet_read_table - unreadable .parquet never falls back")
+{
+  const auto stem = tmp_path("ait_parquet_stale_twin");
+  {
+    std::ofstream ofs(stem.string() + ".parquet");
+    ofs << "this is definitely not parquet content";
+  }
+  write_parquet_zst(stem);
+
+  const auto result = parquet_read_table(stem);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().find(stem.string() + ".parquet:") != std::string::npos);
+}
+
+TEST_CASE("try_read_table - unreadable preferred format is the error")
+{
+  SUBCASE("csv preferred, broken csv, valid parquet")
+  {
+    const auto stem = tmp_path("ait_try_broken_csv");
+    write_csv(stem, "val\n1.0,2.0\n");
+    write_parquet(stem);
+    const auto result = try_read_table(stem, "csv");
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().find(".csv") != std::string::npos);
+  }
+  SUBCASE("parquet preferred, broken parquet, valid csv")
+  {
+    const auto stem = tmp_path("ait_try_broken_parquet");
+    {
+      std::ofstream ofs(stem.string() + ".parquet");
+      ofs << "not parquet";
+    }
+    write_csv(stem, "val\n9.9\n");
+    const auto result = try_read_table(stem, "parquet");
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().find(".parquet") != std::string::npos);
+  }
+  SUBCASE("both valid: input_format decides")
+  {
+    const auto stem = tmp_path("ait_try_both_valid");
+    write_csv(stem, "val\n9.9\n");
+    write_parquet(stem);  // 2 rows
+    const auto csv = try_read_table(stem, "csv");
+    REQUIRE(csv.has_value());
+    CHECK((*csv)->num_rows() == 1);
+    const auto pq = try_read_table(stem, "parquet");
+    REQUIRE(pq.has_value());
+    CHECK((*pq)->num_rows() == 2);
+  }
+  SUBCASE("neither: every candidate named")
+  {
+    const auto stem = tmp_path("ait_try_neither");
+    const auto result = try_read_table(stem, "csv");
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().find(".parquet.zst") != std::string::npos);
+    CHECK(result.error().find(".csv.zst") != std::string::npos);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// check_long_table_holes – elements with fewer rows than the file's keys
+// (input_options.missing_rows, #885)
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+[[nodiscard]] auto long_table(const std::vector<int32_t>& stages,
+                              const std::vector<int32_t>& uids) -> ArrowTable
+{
+  const auto ints = [](const std::vector<int32_t>& v)
+  {
+    arrow::Int32Builder b;
+    REQUIRE(b.AppendValues(v).ok());
+    std::shared_ptr<arrow::Array> a;
+    REQUIRE(b.Finish(&a).ok());
+    return a;
+  };
+  arrow::DoubleBuilder vb;
+  for (std::size_t i = 0; i < stages.size(); ++i) {
+    REQUIRE(vb.Append(1.0).ok());
+  }
+  std::shared_ptr<arrow::Array> values;
+  REQUIRE(vb.Finish(&values).ok());
+  const auto schema = arrow::schema({
+      arrow::field("stage", arrow::int32()),
+      arrow::field("uid", arrow::int32()),
+      arrow::field("value", arrow::float64()),
+  });
+  return arrow::Table::Make(schema, {ints(stages), ints(uids), values});
+}
+
+}  // namespace
+
+TEST_CASE("check_long_table_holes")  // NOLINT
+{
+  // uid 1 has stages 1, 2; uid 2 only stage 1 -> one hole.
+  const auto holed = long_table({1, 2, 1}, {1, 1, 2});
+  const auto full = long_table({1, 2, 1, 2}, {1, 1, 2, 2});
+
+  CHECK_NOTHROW(
+      check_long_table_holes(*holed, MissingRowsPolicy::warn, "D", "lmax"));
+  CHECK_NOTHROW(
+      check_long_table_holes(*holed, MissingRowsPolicy::zero, "D", "lmax"));
+  CHECK_NOTHROW(
+      check_long_table_holes(*full, MissingRowsPolicy::error, "D", "lmax"));
+
+  try {
+    check_long_table_holes(*holed, MissingRowsPolicy::error, "D", "lmax");
+    FAIL("expected an error");
+  } catch (const std::runtime_error& e) {
+    const std::string what = e.what();
+    CHECK(what.contains("'D/lmax'"));
+    CHECK(what.contains("uid 2: 1 of 2"));
+    CHECK(what.contains("missing_rows"));
+  }
 }

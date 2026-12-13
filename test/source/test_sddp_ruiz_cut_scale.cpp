@@ -184,7 +184,7 @@ constexpr std::array<double, 4> kPriceLevels {40.0, 120.0, 300.0, 850.0};
   return std::format(
       R"({{"options":{{"method":"{}",)"
       R"("model_options":{{"use_single_bus":true,"demand_fail_cost":850.0,)"
-      R"("state_violation_cost":1000.0,"scale_objective":{}}},)"
+      R"("scale_objective":{}}},)"
       R"("lp_matrix_options":{{"equilibration_method":"{}"}}{}}},)"
       R"("simulation":{{"block_array":[{}],"stage_array":[{}],)"
       R"("scenario_array":[{{"uid":1}}],"phase_array":[{}]}},)"
@@ -268,6 +268,14 @@ struct SddpOutcome
   SDDPOptions opts;
   opts.max_iterations = 30;
   opts.convergence_tol = 1.0e-9;
+  // Strict gap test only.  The default `gap_stationary` mode stops (and
+  // reports `converged`) as soon as the UB is stationary within a signed
+  // gap of up to ~1-3 %; whether that happens at a tight or a loose
+  // forward trial depends on which degenerate optimal basis CPLEX
+  // returns, so the final UB was 2.8 % above the optimum in ~15-20 % of
+  // runs while the LB was always exact.  This test asserts LB == UB ==
+  // optimum, hence it needs the gap criterion.
+  opts.convergence_mode = ConvergenceMode::gap_only;
   opts.cut_sharing = CutSharingMode::none;
   opts.enable_api = false;
 
@@ -343,6 +351,12 @@ struct SddpOutcome
             const double ref = kReservoirs[idx].rho * g;
             err = std::min(err, std::abs(slope - ref) / ref);
           }
+          // Water worth nothing (full reservoir, spill marginal): slope 0
+          // is a valid subgradient too (the gap-only run keeps iterating
+          // until such a degenerate trial point shows up as the last cut).
+          err = std::min(
+              err,
+              std::abs(slope) / (kReservoirs[idx].rho * kPriceLevels.front()));
           out.max_slope_rel_err = std::max(out.max_slope_rel_err, err);
           ++out.slopes_checked;
         }

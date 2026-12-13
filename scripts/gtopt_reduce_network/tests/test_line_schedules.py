@@ -19,6 +19,7 @@ import pytest
 
 from gtopt_reduce_network._aggregate import AggregatedLine
 from gtopt_reduce_network._line_schedules import aggregate_line_schedules
+from gtopt_shared.dataframe import to_wide_layout
 
 
 # ─── Helpers ────────────────────────────────────────────────────────────
@@ -53,7 +54,12 @@ def _write_block_parquet(
 
 
 def _read_parquet(path: Path) -> pd.DataFrame:
-    return pq.read_table(path).to_pandas()
+    """Read a reducer output (long layout on disk) back as wide ``uid:N``."""
+    df = pq.read_table(path).to_pandas()
+    assert {"uid", "value"} <= set(df.columns), f"{path.name} is not long"
+    wide = to_wide_layout(df)
+    assert wide is not None
+    return wide
 
 
 def _line(uid: int, **kwargs: Any) -> dict[str, Any]:
@@ -165,6 +171,7 @@ def test_tmax_ab_gated_sum_with_maintenance(tmp_path: Path) -> None:
         reduced_tag="t",
         aggregated_lines=[_eq(99, absorbed=[1, 2])],
         original_line_array=[_line(1), _line(2)],
+        corridor_capacity="sum",  # the gating mechanics, not the rule
     )
     df = _read_parquet(line_dir / "tmax_ab_t.parquet")
     # stages 1, 4 → both active → 150; stages 2, 3 → only #1 → 100.
@@ -195,6 +202,7 @@ def test_tmax_ab_with_no_active_parquet_treats_all_active(tmp_path: Path) -> Non
         reduced_tag="t",
         aggregated_lines=[_eq(99, absorbed=[1, 2])],
         original_line_array=[_line(1), _line(2)],
+        corridor_capacity="sum",  # the gating mechanics, not the rule
     )
     df = _read_parquet(line_dir / "tmax_ab_t.parquet")
     assert df.sort_values("block")["uid:99"].tolist() == [70.0, 130.0]
@@ -459,7 +467,143 @@ def test_columnless_active_with_real_tmax_ab(tmp_path: Path) -> None:
         reduced_tag="t",
         aggregated_lines=[_eq(99, absorbed=[1, 2])],
         original_line_array=[_line(1), _line(2)],
+        corridor_capacity="sum",  # the gating mechanics, not the rule
     )
-    assert out == {"tmax_ab": "tmax_ab_t"}
+    assert out == {"tmax_ab": "tmax_ab_t", "tmax_ba": "tmax_ba_t"}
     df = _read_parquet(line_dir / "tmax_ab_t.parquet")
     assert df["uid:99"].tolist() == pytest.approx([150.0, 160.0])
+    # tmax_ba is not scheduled: the JSON scalars, summed per row
+    df = _read_parquet(line_dir / "tmax_ba_t.parquet")
+    assert df["uid:99"].tolist() == pytest.approx([200.0, 200.0])
+
+
+def test_dc_equivalent_gets_active_and_tmax_not_impedance(tmp_path: Path) -> None:
+    """A DC equivalent keeps its originals' commissioning (``active``) and
+    capacity (``tmax``) schedules, but no reactance / resistance column:
+    gtopt models it without impedance."""
+    case_dir = tmp_path / "case"
+    line_dir = case_dir / "Line"
+    _write_stage_parquet(
+        line_dir / "active.parquet",
+        stages=[1, 2],
+        cols={1: [0, 1], 2: [1, 1], 3: [1, 1]},
+        dtype="int32",
+    )
+    _write_stage_parquet(
+        line_dir / "voltage.parquet",
+        stages=[1, 2],
+        cols={2: [220.0, 220.0], 3: [220.0, 220.0]},
+    )
+    _write_block_parquet(
+        line_dir / "tmax_ab.parquet",
+        stages=[1, 2],
+        blocks=[1, 2],
+        cols={1: [100.0, 100.0], 2: [50.0, 50.0], 3: [50.0, 50.0]},
+    )
+    dc = _eq(98, absorbed=[1], reactance=None)
+    dc.is_dc = True
+    out = aggregate_line_schedules(
+        case_dir=case_dir,
+        input_directory=".",
+        reduced_tag="t",
+        aggregated_lines=[dc, _eq(99, absorbed=[2, 3])],
+        original_line_array=[
+            _line(1, reactance=None),
+            _line(2, voltage=220.0),
+            _line(3, voltage=220.0),
+        ],
+    )
+    assert out == {
+        "active": "active_t",
+        "reactance": "reactance_t",
+        "resistance": "resistance_t",
+        "tmax_ab": "tmax_ab_t",
+        "tmax_ba": "tmax_ba_t",  # emitted with tmax_ab (orientation, gating)
+    }
+    active = _read_parquet(line_dir / "active_t.parquet")
+    assert active["uid:98"].tolist() == [0, 1]  # commissioned in stage 2
+    tmax = _read_parquet(line_dir / "tmax_ab_t.parquet")
+    assert tmax["uid:98"].tolist() == [pytest.approx(0.0), pytest.approx(100.0)]
+    for field in ("reactance", "resistance"):
+        z = _read_parquet(line_dir / f"{field}_t.parquet")
+        assert "uid:98" not in z.columns and "uid:99" in z.columns
+
+
+def test_dc_only_corridors_emit_no_impedance_table(tmp_path: Path) -> None:
+    """All equivalents DC: a scheduled voltage yields no reactance file."""
+    case_dir = tmp_path / "case"
+    _write_stage_parquet(
+        case_dir / "Line" / "voltage.parquet", stages=[1], cols={1: [220.0]}
+    )
+    dc = _eq(98, absorbed=[1], reactance=None)
+    dc.is_dc = True
+    out = aggregate_line_schedules(
+        case_dir=case_dir,
+        input_directory=".",
+        reduced_tag="t",
+        aggregated_lines=[dc],
+        original_line_array=[_line(1, reactance=None)],
+    )
+    assert not out
+
+
+# ─── an unlimited member (no tmax) makes the equivalent unlimited ──────
+
+
+def test_unlimited_member_drops_the_equivalent_limit(tmp_path: Path) -> None:
+    """#2 has no tmax (unlimited): corridor 99 gets no column, 98 keeps it."""
+    case_dir = tmp_path / "case"
+    line_dir = case_dir / "Line"
+    _write_stage_parquet(
+        line_dir / "active.parquet",
+        stages=[1, 2],
+        cols={1: [1, 0], 2: [1, 1], 3: [1, 1]},
+        dtype="int32",
+    )
+    _write_block_parquet(
+        line_dir / "tmax_ab.parquet",
+        stages=[1, 2],
+        blocks=[1, 2],
+        cols={1: [40.0, 60.0], 3: [10.0, 20.0]},
+    )
+    unlimited = _line(2)
+    del unlimited["tmax_ab"]
+    aggregate_line_schedules(
+        case_dir=case_dir,
+        input_directory=".",
+        reduced_tag="t",
+        aggregated_lines=[_eq(99, absorbed=[1, 2]), _eq(98, absorbed=[1, 3])],
+        original_line_array=[_line(1), unlimited, _line(3)],
+        corridor_capacity="sum",  # the gating mechanics, not the rule
+    )
+    df = _read_parquet(line_dir / "tmax_ab_t.parquet")
+    assert "uid:99" not in df.columns
+    # stage 2: #1 inactive -> only #3 (no nan from inf x 0 either)
+    assert df.sort_values("block")["uid:98"].tolist() == [50.0, 20.0]
+
+
+def test_outputs_are_long_layout(tmp_path: Path) -> None:
+    """gtopt rejects wide input tables: every ``<field>_<tag>.parquet``
+    is written long ``[<index cols>, uid, value]`` with the equivalent
+    uid (regression: the reducer wrote wide ``uid:N`` columns and the
+    reduced case failed to load hist20 L2)."""
+    case_dir = tmp_path / "case"
+    line_dir = case_dir / "Line"
+    line_dir.mkdir(parents=True)
+    _write_stage_parquet(
+        line_dir / "active.parquet",
+        stages=[1, 2],
+        cols={1: [1, 0], 2: [0, 1]},
+        dtype="int32",
+    )
+    aggregate_line_schedules(
+        case_dir=case_dir,
+        input_directory=".",
+        reduced_tag="t",
+        aggregated_lines=[_eq(99, absorbed=[1, 2])],
+        original_line_array=[_line(1), _line(2)],
+    )
+    raw = pq.read_table(line_dir / "active_t.parquet").to_pandas()
+    assert list(raw.columns) == ["stage", "uid", "value"]
+    assert raw["uid"].tolist() == [99, 99]
+    assert raw.sort_values("stage")["value"].tolist() == [1, 1]

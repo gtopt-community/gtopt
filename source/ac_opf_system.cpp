@@ -27,6 +27,7 @@
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <gtopt/ac_check.hpp>
+#include <gtopt/ac_network.hpp>
 #include <gtopt/ac_opf_system.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/capacitor_lp.hpp>
@@ -36,12 +37,13 @@
 #include <gtopt/lindistflow.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/saturating.hpp>
 #include <gtopt/solver_monitor.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/warn_once.hpp>
 #include <gtopt/work_pool.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -49,10 +51,10 @@ namespace gtopt
 namespace
 {
 
-constexpr double nan_v = std::numeric_limits<double>::quiet_NaN();
-constexpr double inf_v = std::numeric_limits<double>::infinity();
+constexpr double opf_nan_v = std::numeric_limits<double>::quiet_NaN();
+constexpr double opf_inf_v = std::numeric_limits<double>::infinity();
 
-[[nodiscard]] std::string lower(std::string_view t)
+[[nodiscard]] std::string opf_lower(std::string_view t)
 {
   std::string s(t);
   std::ranges::transform(s,
@@ -64,10 +66,17 @@ constexpr double inf_v = std::numeric_limits<double>::infinity();
 
 }  // namespace
 
+double ac_opf_shed_cost(bool load_shed, double demand_fail_cost) noexcept
+{
+  return load_shed
+      ? std::max(PlanningOptionsLP::voll_fallback_price, demand_fail_cost)
+      : 0.0;
+}
+
 AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
 {
   AcOpfConfig c;
-  const auto mode = lower(mo.ac_opf_mode.value_or("off"));
+  const auto mode = opf_lower(mo.ac_opf_mode.value_or("off"));
   if (mode == "off") {
     c.mode = AcOpfMode::off;
   } else if (mode == "validate") {
@@ -80,7 +89,7 @@ AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_opf_mode '{}': expected off, validate, redispatch or cost", mode));
   }
-  const auto solver = lower(mo.ac_opf_solver.value_or("slp"));
+  const auto solver = opf_lower(mo.ac_opf_solver.value_or("slp"));
   if (solver == "slp") {
     c.method = acopf::Method::slp;
   } else if (solver == "ipopt") {
@@ -89,13 +98,13 @@ AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(
         std::format("ac_opf_solver '{}': expected slp or ipopt", solver));
   }
-  const auto blocks = lower(mo.ac_opf_blocks.value_or("selected"));
+  const auto blocks = opf_lower(mo.ac_opf_blocks.value_or("selected"));
   if (blocks != "selected" && blocks != "all") {
     throw std::invalid_argument(
         std::format("ac_opf_blocks '{}': expected selected or all", blocks));
   }
   c.all_blocks = blocks == "all";
-  const auto warm = lower(mo.ac_opf_warm_start.value_or("automatic"));
+  const auto warm = opf_lower(mo.ac_opf_warm_start.value_or("automatic"));
   static const std::map<std::string, AcOpfWarm, std::less<>> warms {
       {"none", AcOpfWarm::none},
       {"power_flow", AcOpfWarm::power_flow},
@@ -112,7 +121,7 @@ AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
                     warm));
   }
   c.warm = wit->second;
-  c.nlp_linear_solver = lower(mo.ac_opf_nlp_linear_solver.value_or("auto"));
+  c.nlp_linear_solver = opf_lower(mo.ac_opf_nlp_linear_solver.value_or("auto"));
   if (c.nlp_linear_solver == "auto") {
     c.nlp_linear_solver.clear();
   }
@@ -207,8 +216,10 @@ std::optional<acopf::WarmStart> AcOpfWarmCache::fetch(
   }
   for (const auto& u : unit_keys) {
     const auto f = ui.find(u);
-    w.pg.push_back(f != ui.end() ? pick(e.w.pg, f->second, nan_v) : nan_v);
-    w.qg.push_back(f != ui.end() ? pick(e.w.qg, f->second, nan_v) : nan_v);
+    w.pg.push_back(f != ui.end() ? pick(e.w.pg, f->second, opf_nan_v)
+                                 : opf_nan_v);
+    w.qg.push_back(f != ui.end() ? pick(e.w.qg, f->second, opf_nan_v)
+                                 : opf_nan_v);
   }
   if (hits == 0) {
     return std::nullopt;
@@ -504,7 +515,19 @@ public:
     m_opts_.vmax = m_cfg_.vmax;
     m_opts_.redispatch_premium = m_cfg_.redispatch_premium;
     m_opts_.load_shed = m_cfg_.load_shed;
-    m_fail_cost_ = opts.demand_fail_cost();
+    m_fail_cost_ = ac_opf_shed_cost(m_cfg_.load_shed, opts.demand_fail_cost());
+    if (m_cfg_.load_shed
+        && opts.demand_fail_cost() < PlanningOptionsLP::voll_fallback_price)
+    {
+      static WarnOnceFlag warned_shed_floor;
+      warn_once(
+          warned_shed_floor,
+          "AC-OPF: ac_opf_load_shed with demand_fail_cost = {} USD/MWh; "
+          "load shedding is priced at the fallback price {} USD/MWh (VOLL "
+          "absent or below 1 USD/MWh)",
+          opts.demand_fail_cost(),
+          PlanningOptionsLP::voll_fallback_price);
+    }
   }
 
   AcOpfStats run();
@@ -554,7 +577,6 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
                                             const std::vector<double>& dual)
 {
   const auto& li = m_sys_.linear_interface();
-  const auto& opts = m_sys_.options();
   const auto suid = stage.uid();
   const auto bu = block.uid();
   const auto& buses = m_sys_.elements<BusLP>();
@@ -576,26 +598,25 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
   std::vector<double> p_inj(nb_all, 0.0);
   std::vector<double> q_cons(nb_all, 0.0);
   std::vector<double> b_sh(nb_all, 0.0);
-  for (const auto& line : m_sys_.elements<LineLP>()) {
-    if (!line.is_active(stage)) {
-      continue;
-    }
-    const int a = bus_of(line.line().bus_a);
-    const int b = bus_of(line.line().bus_b);
-    if (a < 0 || b < 0 || a == b) {
-      continue;
-    }
-    const auto xs = line.param_reactance(suid);
-    const auto vopt = line.param_voltage(suid);
-    if (opts.classify_line_reactance(xs, vopt.value_or(1.0)) == LineKvlKind::dc)
-    {
-      continue;  // a DC link: its LP flow stays an injection
-    }
+  // the one planning → AC conversion (p.u. on 1 MVA), shared with the
+  // AC check and gtopt-stability
+  const auto net_ac =
+      acpf::network_from_system(m_sys_,
+                                stage,
+                                {
+                                    .s_base_mva = 1.0,
+                                    .pu_base_mva = m_chk_.base_mva,
+                                });
+  const auto& lines = m_sys_.elements<LineLP>();
+  for (const auto& lb : net_ac.branches) {
+    const auto& line = lines[lb.line];
+    const int a = lb.br.from;
+    const int b = lb.br.to;
     const auto* terms = line.ac_terms(scenario, stage, bu);
     if (terms == nullptr || terms->empty()) {
       continue;
     }
-    double built = inf_v;
+    double built = opf_inf_v;
     if (const auto c = line.capacity_col_at(stage)) {
       built = at(*c);
     } else {
@@ -603,6 +624,18 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
     }
     if (!(built > 1e-6)) {
       continue;
+    }
+    // Phase shift [rad]: the fixed `phase_shift_deg`, or the solved
+    // angle α of a controllable PST in this block.
+    double shift_rad = 0.0;
+    if (line.is_controllable_pst()) {
+      const auto& acols = line.phase_shift_cols_at(scenario, stage);
+      if (const auto it = acols.find(bu); it != acols.end()) {
+        shift_rad = at(it->second) * std::numbers::pi / 180.0;
+      }
+    } else {
+      shift_rad = line.param_phase_shift_deg(suid).value_or(0.0)
+          * std::numbers::pi / 180.0;
     }
     double pa = 0.0;
     double pb = 0.0;
@@ -612,9 +645,6 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
     }
     p_inj[static_cast<std::size_t>(a)] -= pa;
     p_inj[static_cast<std::size_t>(b)] -= pb;
-    const double vline = vopt.value_or(1.0);
-    const double zbase =
-        vopt.has_value() && *vopt > 0.0 ? vline * vline : m_chk_.base_mva;
     double rate = line.line().smax.value_or(0.0);
     if (!(rate > 0.0)) {
       double r = std::max(line.param_tmax_ab(suid, bu).value_or(0.0),
@@ -631,16 +661,12 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
         .b = b,
         .uid = static_cast<int>(line.uid()),
         .br =
-            {
-                .from = a,
-                .to = b,
-                .r = line.param_resistance(suid).value_or(0.0) / zbase,
-                .x = xs.value_or(0.0) / zbase,
-                .tap = line.param_tap_ratio(suid).value_or(1.0),
-                .b = line.line().shunt_q.value_or(0.0),
-                .shift = line.param_phase_shift_deg(suid).value_or(0.0)
-                    * std::numbers::pi / 180.0,
-            },
+            [&]
+        {
+          auto br = lb.br;
+          br.shift = shift_rad;
+          return br;
+        }(),
         .rate = rate,
         .flow = 0.5 * (pb - pa),
     });
@@ -710,7 +736,7 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
     const double c1 =
         gens[g].param_gcost(scenario.uid(), suid, bu).value_or(0.0);
     bc.cost_dc += c1 * p;
-    const auto type = lower(gen.type.value_or(""));
+    const auto type = opf_lower(gen.type.value_or(""));
     const bool solar =
         type.contains("solar") || type == "pv" || type.contains("photovolt");
     if (solar || type.contains("wind") || type.contains("eolic")) {
@@ -719,15 +745,26 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
     if (solar) {
       bc.solar += p;
     }
-    // Q as in the AC check: a voltage-regulating unit (`vset`) has
-    // [qmin, qmax], else ±√(smax² − p²), else free; any other unit is
-    // PQ: Q at its power factor, else 0 clamped into [qmin, qmax]
-    double qmin = gen.qmin.value_or(nan_v);
-    double qmax = gen.qmax.value_or(nan_v);
-    if (gen.vset.has_value()) {
+    // Q: a voltage-regulating unit (`vset`) has [qmin, qmax], else
+    // ±√(smax² − p²), else free.  A unit without `vset` but with a Q
+    // range (`qmin` / `qmax`, no `power_factor`) is dispatchable in that
+    // range with its voltage free in the bus band, as in MATPOWER /
+    // PowerModels (it was held at Q = 0, silently
+    // ignoring the range); a missing side is 0.  Any other unit is PQ:
+    // Q at its power factor, else 0.
+    double qmin = gen.qmin.value_or(opf_nan_v);
+    double qmax = gen.qmax.value_or(opf_nan_v);
+    const bool q_range = !gen.power_factor.has_value()
+        && (gen.qmin.has_value() || gen.qmax.has_value())
+        && gen.qmax.value_or(std::max(0.0, qmin))
+            > gen.qmin.value_or(std::min(0.0, qmax));
+    if (q_range && !gen.vset.has_value()) {
+      qmin = gen.qmin.value_or(std::min(0.0, qmax));
+      qmax = gen.qmax.value_or(std::max(0.0, qmin));
+    } else if (gen.vset.has_value()) {
       const double cap = gen.smax
           ? std::sqrt(std::max((*gen.smax * *gen.smax) - (p * p), 0.0))
-          : inf_v;
+          : opf_inf_v;
       qmin = std::isnan(qmin) ? -cap : qmin;
       qmax = std::isnan(qmax) ? cap : qmax;
     } else {
@@ -736,8 +773,8 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
       const double q = ratio != 0.0
           ? ratio * p
           : std::clamp(0.0,
-                       std::isnan(qmin) ? -inf_v : qmin,
-                       std::isnan(qmax) ? inf_v : qmax);
+                       std::isnan(qmin) ? -opf_inf_v : qmin,
+                       std::isnan(qmax) ? opf_inf_v : qmax);
       qmin = q;
       qmax = q;
     }
@@ -766,7 +803,7 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
   }
   // ---- shunts ----
   for (std::size_t i = 0; i < nb_all; ++i) {
-    b_sh[i] += buses[i].bus().shunt_q.value_or(0.0);
+    b_sh[i] += net_ac.b_shunt[i];
   }
   for (const auto& cap : m_sys_.elements<CapacitorLP>()) {
     if (!cap.is_active(stage)) {
@@ -867,14 +904,14 @@ std::optional<BlockCase> AcOpfRunner::build(const ScenarioLP& scenario,
     d.shed_cost.push_back(m_cfg_.load_shed ? m_fail_cost_ : 0.0);
     bc.bus_uid.push_back(static_cast<int>(buses[ui].uid()));
     // the LP's own price [$/MWh]
-    double lmp = nan_v;
+    double lmp = opf_nan_v;
     const auto& rows = buses[ui].balance_rows_at(scenario, stage);
     if (const auto rit = rows.find(bu); rit != rows.end() && !dual.empty()) {
       const double cf = CostHelper::cost_factor(scenario, stage, block);
       // get_row_dual is already in objective units: ÷ the cost factor
       lmp = cf > 0.0
           ? dual[static_cast<std::size_t>(rit->second.value_of())] / cf
-          : nan_v;
+          : opf_nan_v;
     }
     bc.lmp_dc.push_back(lmp);
   }
@@ -1027,7 +1064,7 @@ BlockOut AcOpfRunner::solve_one(const BlockCase& bc,
     for (const auto& u : bc.data.units) {
       net.s_load[static_cast<std::size_t>(u.bus)] -= acpf::Complex {u.p0, 0.0};
     }
-    net.v_set.assign(net.s_load.size(), nan_v);
+    net.v_set.assign(net.s_load.size(), opf_nan_v);
     for (const auto& u : bc.data.units) {
       if (u.qmax > u.qmin) {
         net.v_set[static_cast<std::size_t>(u.bus)] = 1.0;
@@ -1098,7 +1135,7 @@ void AcOpfRunner::tables(const BlockCase& bc, const BlockOut& bo)
            bo.warm,
            static_cast<int>(r.fallback)});
   const auto pick = [](const std::vector<double>& v, std::size_t i)
-  { return i < v.size() ? v[i] : nan_v; };
+  { return i < v.size() ? v[i] : opf_nan_v; };
   for (std::size_t i = 0; i < bc.bus_uid.size() && i < r.vm.size(); ++i) {
     const double lp = pick(r.lmp_p, i);
     const double le = pick(r.lmp_energy, i);

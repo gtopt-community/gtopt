@@ -3,7 +3,9 @@
 Current gtopt writes LONG tables (``scenario,stage,block,uid,value``; rows
 with a zero value omitted) split into per-(scene, phase) CSV shards
 ``<Class>/<stem>_s<N>_p<M>.csv`` or a hive-partitioned Parquet dataset
-``<Class>/<stem>.parquet/scene=N/phase=M/part.parquet``.  The viewer must
+``<Class>/<stem>.parquet/scene=N/phase=M/part.parquet`` (``per_phase``),
+or one file per scene with a ``phase`` column, ``<stem>_s<N>.csv`` /
+``<stem>.parquet/scene=N/part.parquet`` (``per_scene``).  The viewer must
 pivot those back to the wide ``uid:N`` layout its plotting code consumes,
 while legacy wide files keep working unchanged.
 """
@@ -95,6 +97,26 @@ class TestLongLayout:
                 }
             )
         )
+        assert list(results["outputs"]) == ["Generator/generation_sol"]
+        _assert_expected(results["outputs"]["Generator/generation_sol"])
+
+    def test_per_scene_csv_shard(self):
+        # output_partition = per_scene (the default): one shard per scene,
+        # an explicit ``phase`` column, no ``_p<M>`` suffix.
+        p0 = pd.read_csv(io.StringIO(_SHARD_P0)).assign(phase=0)
+        p1 = pd.read_csv(io.StringIO(_SHARD_P1)).assign(phase=1)
+        both = pd.concat([p0, p1]).to_csv(index=False)
+        results = _parse_results_zip(_zip({"output/Generator/generation_sol_s0.csv": both}))
+        assert list(results["outputs"]) == ["Generator/generation_sol"]
+        _assert_expected(results["outputs"]["Generator/generation_sol"])
+
+    def test_per_scene_parquet(self):
+        p0 = pd.read_csv(io.StringIO(_SHARD_P0)).assign(phase=0)
+        p1 = pd.read_csv(io.StringIO(_SHARD_P1)).assign(phase=1)
+        both = pd.concat([p0, p1], ignore_index=True)
+        both["phase"] = both["phase"].astype("int32")
+        stem = "output/Generator/generation_sol.parquet"
+        results = _parse_results_zip(_zip({f"{stem}/scene=0/part.parquet": _parquet(both)}))
         assert list(results["outputs"]) == ["Generator/generation_sol"]
         _assert_expected(results["outputs"]["Generator/generation_sol"])
 

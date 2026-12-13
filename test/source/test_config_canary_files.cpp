@@ -47,6 +47,7 @@
 
 #include "config_test_helpers.hpp"
 #include "log_capture.hpp"
+#include "output_stream_paths.hpp"
 
 using namespace gtopt;
 namespace cfg = gtopt::test::config;
@@ -242,7 +243,8 @@ TEST_CASE(  // NOLINT
     CHECK(state.options.sddp_options.max_iterations.value_or(-1) == 4242);
     CHECK(state.options.output_format.value_or(DataFormat::parquet)
           == DataFormat::csv);
-    CHECK(fs::exists(t.out / "Generator" / "generation_sol_s0_p0.csv"));
+    CHECK(gtopt::test::osp_csv_shard_exists(t.out / "Generator"
+                                            / "generation_sol"));
     CHECK_FALSE(fs::exists(t.out / "Generator" / "generation_sol.parquet"));
   }
 

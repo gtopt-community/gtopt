@@ -26,6 +26,15 @@
  *    exact when spilling energy never pays (non-negative prices; Al Taha &
  *    Bitar, arXiv 2403.14010).  The slack of the tighter row is energy
  *    thrown away — the post-solve spill check below reports it.
+ *
+ *    Throughput cost: when the effective ε_b (`Battery.cost_eps`, else
+ *    `model_options.battery_cost_eps`) is > 0, each block gets ONE extra
+ *    column `u ≥ 0` (`throughput`, cost ε_b·block energy factor) and two
+ *    rows `u ≥ p` (`throughput_pos`), `u ≥ −p` (`throughput_neg`), so
+ *    `u = |p|` at the optimum.  Charging x MW only to spill it earns
+ *    `(−π − ε_b)·Δ·x` at bus price π, so a spill pays only while
+ *    `π < −ε_b` — independent of η_c, η_d (the spilled energy is lost
+ *    whole).  ε_b = 0 (default) builds nothing: the LP is unchanged.
  */
 
 #pragma once

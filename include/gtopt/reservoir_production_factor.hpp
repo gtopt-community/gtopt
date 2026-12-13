@@ -59,6 +59,8 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <limits>
 #include <vector>
 
@@ -120,10 +122,24 @@ struct ReservoirProductionFactor
   SingleId turbine {unknown_uid};  ///< ID of the related turbine
   SingleId reservoir {unknown_uid};  ///< ID of the related reservoir
 
-  Real mean_production_factor {1.0};  ///< Fallback / average production factor
+  /// Default of an unset `mean_production_factor` for every LP consumer.
+  static constexpr Real default_mean_production_factor = 1.0;
+
+  /// Fallback / average production factor [MW·s/m³].  Unset (JSON key
+  /// absent or null) is kept distinct from an explicit value: the
+  /// energy-equivalent chain then evaluates the head curve; every other
+  /// consumer reads mean_production_factor_or_default() (1.0).
+  OptReal mean_production_factor {};
 
   std::vector<ProductionFactorSegment>
       segments {};  ///< Piecewise-linear segments (slopes in decreasing order)
+
+  /// Effective mean production factor: the explicit value, else 1.0.
+  [[nodiscard]] constexpr auto mean_production_factor_or_default()
+      const noexcept -> Real
+  {
+    return mean_production_factor.value_or(default_mean_production_factor);
+  }
 };
 
 /**
@@ -167,6 +183,68 @@ struct ReservoirProductionFactor
     result = std::min(result, val);
   }
   return std::max(result, 0.0);
+}
+
+/**
+ * @brief Slope `pf'(V)` of the active segment of the concave curve
+ *
+ * The active segment is the one attaining the minimum in
+ * `evaluate_production_factor`; at a kink (two segments tie) the smaller
+ * slope is returned, the conservative super-gradient (least head value).
+ * Where the curve is clamped to 0 (`pf(V) <= 0`) the slope is 0.
+ * Empty segments: 0 (the constant fallback 1.0 has no volume
+ * dependence).
+ */
+[[nodiscard]] inline auto production_factor_slope(
+    const std::vector<ProductionFactorSegment>& segments, Real volume) noexcept
+    -> Real
+{
+  auto best = std::numeric_limits<Real>::max();
+  Real slope = 0.0;
+  for (const auto& seg : segments) {
+    const auto val = seg.constant + (seg.slope * (volume - seg.volume));
+    const auto tol = 1e-12 * std::max(1.0, std::abs(val));
+    if (val < best - tol || (std::abs(val - best) <= tol && seg.slope < slope))
+    {
+      best = val;
+      slope = seg.slope;
+    }
+  }
+  return best > 0.0 ? slope : 0.0;
+}
+
+/**
+ * @brief Largest production factor of the curve on `[lo, hi]`
+ *
+ * A min of lines attains its maximum on an interval at an end point or
+ * at a kink (the crossing of two lines), so the candidates are `lo`,
+ * `hi` and every pairwise crossing inside the interval.
+ */
+[[nodiscard]] inline auto max_production_factor(
+    const std::vector<ProductionFactorSegment>& segments,
+    Real lo,
+    Real hi) noexcept -> Real
+{
+  auto best = std::max(evaluate_production_factor(segments, lo),
+                       evaluate_production_factor(segments, hi));
+  for (std::size_t i = 0; i < segments.size(); ++i) {
+    for (std::size_t j = i + 1; j < segments.size(); ++j) {
+      const auto& a = segments[i];
+      const auto& b = segments[j];
+      const auto ds = a.slope - b.slope;
+      if (ds == 0.0) {
+        continue;
+      }
+      // a.c + a.s (x - a.v) = b.c + b.s (x - b.v)
+      const auto x = ((b.constant - (b.slope * b.volume))
+                      - (a.constant - (a.slope * a.volume)))
+          / ds;
+      if (x > lo && x < hi) {
+        best = std::max(best, evaluate_production_factor(segments, x));
+      }
+    }
+  }
+  return best;
 }
 
 }  // namespace gtopt

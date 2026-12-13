@@ -49,6 +49,8 @@
 #include <gtopt/turbine.hpp>
 #include <gtopt/waterway.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -262,8 +264,7 @@ TEST_CASE(
   //   <out>/<class>/<fname>_<sname>.parquet/scene=<S>/phase=<P>/part.parquet
   auto inputs = make_combined_inputs();
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_storage_dual_sign";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_storage_dual_sign");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 

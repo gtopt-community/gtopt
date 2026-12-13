@@ -7,19 +7,15 @@
  *            see LICENSING.md
  */
 
-#include <stdexcept>
 #include <utility>
 
-#include <gtopt/ammonia_node_lp.hpp>
-#include <gtopt/bus_lp.hpp>
 #include <gtopt/carrier_converter_lp.hpp>
-#include <gtopt/hydrogen_node_lp.hpp>
-#include <gtopt/junction_lp.hpp>
+#include <gtopt/carrier_node_visit.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reported_emission.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/system_context.hpp>
-#include <gtopt/thermal_node_lp.hpp>
 
 namespace gtopt
 {
@@ -27,61 +23,12 @@ namespace gtopt
 namespace
 {
 
-/// Resolves the balance_rows of a node identified by ``(carrier, sid)``
-/// against the matching XxxNodeLP collection in the SystemContext.
-/// Returns a const reference — every carrier-node LP exposes its
-/// per-(scenario, stage) row map via the same shape.
-/// Call @p fn with the balance-node LP element of @p carrier named by
-/// @p sid (BusLP, JunctionLP, ThermalNodeLP, HydrogenNodeLP or
-/// AmmoniaNodeLP).
-template<typename Fn>
-decltype(auto) visit_node(const SystemContext& sc,
-                          Carrier carrier,
-                          const SingleId& sid,
-                          Fn&& fn)
-{
-  switch (carrier) {
-    case Carrier::Electric:
-      return std::forward<Fn>(fn)(sc.element<BusLP>(BusLPSId {sid}));
-    case Carrier::Water:
-      return std::forward<Fn>(fn)(sc.element<JunctionLP>(JunctionLPSId {sid}));
-    case Carrier::Thermal:
-      return std::forward<Fn>(fn)(
-          sc.element<ThermalNodeLP>(ThermalNodeLPSId {sid}));
-    case Carrier::Hydrogen:
-      return std::forward<Fn>(fn)(
-          sc.element<HydrogenNodeLP>(HydrogenNodeLPSId {sid}));
-    case Carrier::Ammonia:
-      return std::forward<Fn>(fn)(
-          sc.element<AmmoniaNodeLP>(AmmoniaNodeLPSId {sid}));
-  }
-  throw std::invalid_argument {std::format(
-      "CarrierConverterLP: unknown carrier {}", static_cast<int>(carrier))};
-}
-
 [[nodiscard]] bool node_is_active(const SystemContext& sc,
                                   Carrier carrier,
                                   const SingleId& sid,
                                   const StageLP& stage)
 {
-  return visit_node(sc,
-                    carrier,
-                    sid,
-                    [&](const auto& node) { return node.is_active(stage); });
-}
-
-[[nodiscard]] const BIndexHolder<RowIndex>& balance_rows_for(
-    const SystemContext& sc,
-    Carrier carrier,
-    const SingleId& sid,
-    const ScenarioLP& scenario,
-    const StageLP& stage)
-{
-  return visit_node(sc,
-                    carrier,
-                    sid,
-                    [&](const auto& node) -> const BIndexHolder<RowIndex>&
-                    { return node.balance_rows_at(scenario, stage); });
+  return carrier_node_is_active(sc, carrier, sid, stage);
 }
 
 }  // namespace
@@ -92,6 +39,17 @@ CarrierConverterLP::CarrierConverterLP(const CarrierConverter& pcc,
     , efficiency(ic, Element::class_name, id(), std::move(object().efficiency))
     , ocost(ic, Element::class_name, id(), std::move(object().ocost))
 {
+}
+
+bool CarrierConverterLP::is_built(const SystemContext& sc,
+                                  const StageLP& stage) const
+{
+  const auto& cc = carrier_converter();
+  return is_active(stage)
+      && (!cc.from_node.has_value()
+          || node_is_active(sc, cc.from_carrier, *cc.from_node, stage))
+      && (!cc.to_node.has_value()
+          || node_is_active(sc, cc.to_carrier, *cc.to_node, stage));
 }
 
 bool CarrierConverterLP::add_to_lp(SystemContext& sc,
@@ -120,7 +78,9 @@ bool CarrierConverterLP::add_to_lp(SystemContext& sc,
     return true;
   }
 
-  if (const auto& t = carrier_converter().type) {
+  if (const auto& t = carrier_converter().type;
+      t && sc.need_ampl_element_metadata(ampl_name, uid()))
+  {
     AmplElementMetadata metadata;
     metadata.emplace_back(TypeKey, *t);
     sc.register_ampl_element_metadata(ampl_name, uid(), std::move(metadata));
@@ -133,8 +93,13 @@ bool CarrierConverterLP::add_to_lp(SystemContext& sc,
 
   const auto efficiency_at = [&](BlockUid b)
   { return efficiency.optval(stage.uid(), b).value_or(1.0); };
+  // Operating money: 0 tCO₂-eq under objective_mode = emissions (the
+  // emissions are those of the burning element, not this price).
   const auto ocost_at = [&](BlockUid b)
-  { return ocost.optval(stage.uid(), b).value_or(0.0); };
+  {
+    return reported_emission_cost(
+        sc.options(), ocost.optval(stage.uid(), b).value_or(0.0), {});
+  };
 
   const bool has_from = cc.from_node.has_value();
   const bool has_to = cc.to_node.has_value();
@@ -142,6 +107,9 @@ bool CarrierConverterLP::add_to_lp(SystemContext& sc,
   BIndexHolder<ColIndex> inputs;
   BIndexHolder<RowIndex> crows;
   map_reserve(inputs, blocks.size());
+  if (capacity_col) {
+    map_reserve(crows, blocks.size());
+  }
 
   for (auto&& block : blocks) {
     const auto buid = block.uid();
@@ -185,7 +153,7 @@ bool CarrierConverterLP::add_to_lp(SystemContext& sc,
 
   // Stamp into the from-node balance row: −1 × input (withdrawal).
   if (has_from) {
-    const auto& brows_from = balance_rows_for(
+    const auto& brows_from = carrier_node_balance_rows(
         sc, cc.from_carrier, cc.from_node.value(), scenario, stage);
     for (auto&& block : blocks) {
       const auto buid = block.uid();
@@ -196,7 +164,7 @@ bool CarrierConverterLP::add_to_lp(SystemContext& sc,
 
   // Stamp into the to-node balance row: +efficiency × input (injection).
   if (has_to) {
-    const auto& brows_to = balance_rows_for(
+    const auto& brows_to = carrier_node_balance_rows(
         sc, cc.to_carrier, cc.to_node.value(), scenario, stage);
     for (auto&& block : blocks) {
       const auto buid = block.uid();

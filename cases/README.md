@@ -27,7 +27,9 @@ gtopt ieee_9b.json --output-directory results --write-out all
   files from a relative `input_directory`.
 
 The objective value is in `results/solution.csv`, and the results of
-each element in `results/<Element>/<field>_s0_p0.csv`; they correspond
+each element in `results/<Element>/<field>_s0.csv` (scene 0, every
+phase; `_s0_p0.csv` per phase under `--set output_partition=per_phase`;
+read either layout with `gtopt_shared.output_reader`); they correspond
 to `output/<Element>/<field>.csv`.
 
 Cases that need special instructions:
@@ -38,7 +40,7 @@ Cases that need special instructions:
 | `sddp_hydro_3phase` | SDDP: set the iterations and Parquet output, and check with `tools/validate_sddp_output.py` against the `golden_iter*.json` files |
 | `ieee_24b_rts` | Optional PAMPL operating limits (`uc_opf_limits.pampl`), attached through the JSON |
 | `uc_small`, `ieee_118b` | No reference results; they are run by hand (`uc_small` is also checked by a unit test) |
-| `aysen_sea` | Three variants in three directories (`aysen_sea.json`, `ldf/`, `dc_equiv/`); the mixed case takes about 4 minutes and is a test only with `GTOPT_SLOW_TESTS=ON`, the DC-equivalent one is always tested |
+| `aysen_sea` | Three variants in three directories (`aysen_sea.json.zst`, `ldf/`, `dc_equiv/`); the mixed case takes about 4 minutes and is a test only with `GTOPT_SLOW_TESTS=ON`, the DC-equivalent one is always tested |
 | `case3375wp` | No golden file: the test checks only that it solves and that the solution is consistent |
 
 ## Checking the results: the test suite
@@ -93,6 +95,7 @@ can be checked by hand.
 | [`c0`](c0/) | One bus, five stages: demand expansion with an annual investment cost and a 10% discount rate. The demand profile is read from Parquet (`system_c0/Demand/lmax.parquet`). Used as the example in [`docs/usage.md`](../docs/usage.md). |
 | [`c1`](c1/) | Same as `c0` with a zero discount rate, to check discounting. |
 | [`ieee_4b_ori`](ieee_4b_ori/) | Four-bus meshed network (based on the Grainger and Stevenson four-bus system) with DC power flow and two generators: the simplest optimal power flow. Also compared against pandapower. |
+| [`pst_3bus`](pst_3bus/) | Kirschen & Strbac three-bus DC-OPF with a controllable phase-shifting transformer added on line 1-2: the optimised angle relieves the congestion (2835 → 2710 \$/h at \|φ\| ≤ 0.1 rad; binding-range dual −1250 \$/(rad·h)). |
 | [`exp_gen_4b`](exp_gen_4b/) | The four-bus network with generation expansion: the cheap generator can expand from 10 to 300 MW at an annual capacity cost. |
 | [`bat_4b`](bat_4b/) | The four-bus network with a battery (200 MWh, 60 MW, 95% charge and discharge efficiency) and a solar profile, four blocks. |
 | [`bat_4b_24`](bat_4b_24/) | `bat_4b` over 24 hours: daily battery cycling. Also compared against pandapower. Used in [`docs/storage-and-water-values.md`](../docs/storage-and-water-values.md). |
@@ -106,6 +109,9 @@ can be checked by hand.
 | [`ldf_tiny`](ldf_tiny/) | 12.47/4.16 kV radial feeder converted from OpenDSS, `network_model = "lindistflow"`: squared voltages, reactive balance, optimised regulator taps, capacitor and line-charging shunts over 24 hours ([distribution expansion](../docs/methods/distribution-expansion.md)). |
 | [`ldf_vad3`](ldf_vad3/) | 4-bus LinDistFlow MIP: switchable ties under `ldf_radiality`, reconductoring and a discrete-tap regulator as `replaces` alternatives, a switched capacitor-bank candidate. |
 | [`aysen_sea`](aysen_sea/) | Sistema Mediano de Aysén (Chile) reconstructed from public data: the 33 / 23 kV backbone, 12 feeders (2 891 buses) rebuilt from the SEC transformer layer and OpenStreetMap roads, every plant, 22 representative blocks of 2024. Three network variants: mixed DC transmission + LinDistFlow feeders, all LinDistFlow, DC with feeder equivalents; validated against the published energy, mix and losses. |
+| [`vad_synth31`](vad_synth31/) | VAD sizing LP (`opendss2gtopt --study vad`) on a synthetic 31-bus radial feeder: built fractions and annuities of the reconductoring candidates, substation energy and the loss-price structure. |
+| [`vad_atd1_f1`](vad_atd1_f1/) | One synthetic área-típica feeder of `opendss2gtopt-atd` (140 buses, sized from the public CNE / SEC data of the VAD 2020-2024 process): the VAD sizing MIP on the LP shortlist. |
+| [`pncp_sic2006_2m`](pncp_sic2006_2m/) | The CNE OSE2000 node-price base of October 2006 (SIC, 178 buses) through `ose2gtopt`, two months: objective and the bar-to-bar price structure; `gtopt_node_price` runs on it in the pytest suite. |
 | [`uc_small`](uc_small/) | One bus, three units with unit commitment over six hours: minimum output, no-load and start-up costs, minimum up and down times and initial status. |
 | [`uc_power_based`](uc_power_based/) | One bus, three units over eight hours with the power-based unit commitment (`uc_formulation = "power_based"`): boundary powers, trapezoid energies, ramp limits on the instantaneous power, start-up and shut-down trajectories. |
 | [`uc_power_based_philipsen2019`](uc_power_based_philipsen2019/) | Power-based schedule from the literature: Philipsen et al., Applied Energy 2019, Scenario 2 — two ramp-limited units, published optimum 12 570 (Table 9) and schedule (Table 8). |
@@ -116,6 +122,7 @@ can be checked by hand.
 | [`reserve_sscc_full`](reserve_sscc_full/) | One bus, eight hours: CPF, CSF (equality) and CTF with shared headroom, cold CTF from a peaker and a BESS offering both sides with per-side caps. |
 | [`unit_study_demo`](unit_study_demo/) | Four buses, a reservoir, coal / CCGT / diesel and a solar plant, 24 monthly SDDP phases of 4 representative-day blocks, three hydrologies. Synthetic public base of the new-unit workflow (`gtopt_unit_study`): add a unit at a bus, hot-start from the base cuts, report its revenue statistics. |
 | [`sddp_hydro_3phase`](sddp_hydro_3phase/) | One reservoir (150 hm³), a hydro and a thermal unit, three phases of 24 hours solved with SDDP. Regression case for SDDP: the `golden_iter*.json` files pin the results after 0, 3 and 50 iterations, also with the low-memory modes and hot start. |
+| [`sddp_bess_degeneracy`](sddp_bess_degeneracy/) | One bus, solar, coal, gas and a 400 MWh battery carried across two SDDP phases: charging from curtailed solar ties with curtailing, so the end-of-phase SoC sits on a face. Shows the free simulation leaving the training trajectory (CPLEX +2.2 % sim UB), the default `simulation_state_mode = training`, and `battery_cost_eps = 0.1` collapsing the face. |
 
 ## IEEE and standard test networks
 
@@ -145,10 +152,21 @@ implementations.
 | Case | Source |
 |------|--------|
 | [`hydro_thermal_sddpjl`](hydro_thermal_sddpjl/) | SDDP.jl *Hydro_thermal* example (O. Dowson, MPL-2.0): one reservoir and a thermal unit. |
+| [`hydro_thermal_eflow`](hydro_thermal_eflow/) | *Hydro_thermal* with an environmental flow below the dam: fixed (Tennant 1976) vs inflow-linked `fmin_rule` (Richter et al. 2012), monolithic and SDDP hazard-decision tree. |
 | [`fast_hydro_thermal`](fast_hydro_thermal/) | SDDP.jl *FAST hydro-thermal* example, itself a re-implementation of L. Cambier's FAST example. |
 | [`hydro_valley_sddpjl`](hydro_valley_sddpjl/) | SDDP.jl *Hydro Valleys* example: two reservoirs in cascade with piecewise-linear turbines. |
 | [`psri_case2_via_sddp2gtopt`](psri_case2_via_sddp2gtopt/) | PSR SDDP sample *case2* (two systems, three thermal and two hydro plants, twelve months), from `psrenergy/PSRClassesInterface.jl` (MPL-2.0), converted with `sddp2gtopt`. |
 | [`psri_case3_via_sddp2gtopt`](psri_case3_via_sddp2gtopt/) | PSR SDDP sample *case3*, a variant of *case2* with a shorter inflow series, converted with `sddp2gtopt`. |
+
+## Energy-system models (multi-carrier)
+
+Long-term energy-balance expansion models with fuels, conversion
+technologies and service demands, converted from their reference
+implementations and checked against their published results.
+
+| Case | Source |
+|------|--------|
+| [`osemosys_utopia`](osemosys_utopia/) | OSeMOSYS *UTOPIA* test model (OSeMOSYS_GNU_MathProg, Apache-2.0): 21 years, 6 time slices, 7 fuels and 3 service demands, 21 technologies incl. a refinery with two outputs and a two-mode pumped-hydro plant. Converted with `osemosys2gtopt`; objective 29446.86269 M$ as upstream. |
 
 ## Other case libraries in the repository
 
@@ -178,11 +196,14 @@ registered (CTest) when it is unset.
 
 The cases written for GTOpt follow the licence of the repository.  The
 converted cases keep the terms of their sources: MATPOWER (BSD-3-Clause),
-pandapower (BSD-3-Clause), pglib-opf (CC BY 4.0), plexos-coad
+pandapower (BSD-3-Clause), pglib-opf (CC BY 4.0), OSeMOSYS (Apache-2.0),
+plexos-coad
 (BSD-3-Clause, NREL), UnitCommitment.jl
 (BSD-style licence of UChicago Argonne), SDDP.jl and
 PSRClassesInterface.jl (MPL-2.0).  The IEEE test systems are public
-benchmark data.  `aysen_sea` is built from public Chilean data (SEC /
+benchmark data.  `pncp_sic2006_2m` and `vad_atd1_f1` are derived from public CNE
+(and SEC) documents that state no licence; their READMEs cite the
+source URLs.  `vad_synth31` is synthetic.  `aysen_sea` is built from public Chilean data (SEC /
 Ministerio de Energía, CNE) and from OpenStreetMap (© OpenStreetMap
 contributors): its feeder routes are derived from OpenStreetMap roads,
 so the case is a derived database under the Open Database License

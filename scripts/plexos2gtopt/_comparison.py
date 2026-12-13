@@ -115,7 +115,11 @@ _INPUT_FILE_INDICATORS: tuple[tuple[str, str, str], ...] = (
     ),
     ("Gen_HeatRate.csv", "heat rate (+ segments)", "avg heat rate (fuel/MWh)"),
     ("Gen_VOMCharge.csv", "VOM charge (folded → gcost)", "avg/min/max gen cost"),
-    ("Gen_AuxUse.csv", "aux-use fraction (folded → gcost)", "avg/min/max gen cost"),
+    (
+        "Gen_AuxUse.csv",
+        "station service MW (informational; --generation-aux-use-file)",
+        "avg/min/max gen cost",
+    ),
     (
         "Gen_FuelTransportCharge.csv",
         "fuel transport (folded → gcost)",

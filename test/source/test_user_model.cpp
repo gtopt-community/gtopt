@@ -22,6 +22,7 @@
  */
 
 #include <filesystem>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -36,7 +37,9 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/user_model.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -173,7 +176,7 @@ TEST_CASE("UserModel — parses inside a System, defaults stay empty")  // NOLIN
         "variable_array": [ {"uid": 1, "name": "x"} ] }
     ]
   })";
-  const auto sys = daw::json::from_json<System>(js);
+  const auto sys = gtopt::test_json::system_from_json(js);
   REQUIRE(sys.user_model_array.size() == 1);
   const auto& um = sys.user_model_array.front();
   CHECK(um.uid == Uid {7});
@@ -252,7 +255,7 @@ TEST_CASE(
 
   // `temp_directory_path()` honours $TMPDIR (never a hardcoded /tmp).
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_user_model_capture_test";
+      gtopt::test::unique_test_path("gtopt_user_model_capture_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -352,8 +355,8 @@ TEST_CASE(  // NOLINT
   using namespace usermodel_test;
 
   // `temp_directory_path()` honours $TMPDIR (never a hardcoded /tmp).
-  const auto tmpdir = std::filesystem::temp_directory_path()
-      / "gtopt_user_model_notag_capture_test";
+  const auto tmpdir =
+      gtopt::test::unique_test_path("gtopt_user_model_notag_capture_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -524,8 +527,8 @@ TEST_CASE(  // NOLINT
 {
   using namespace usermodel_test;
 
-  const auto tmpdir = std::filesystem::temp_directory_path()
-      / "gtopt_user_model_compress_capture_test";
+  const auto tmpdir =
+      gtopt::test::unique_test_path("gtopt_user_model_compress_capture_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -590,6 +593,75 @@ TEST_CASE(  // NOLINT
     }
   }
   CHECK(has_x_sol);
+
+  std::filesystem::remove_all(tmpdir);
+}
+
+TEST_CASE(  // NOLINT
+    "UserModel — soft equality slacks are slack_pos / slack_neg, like "
+    "UserConstraint")
+{
+  using namespace usermodel_test;
+
+  const auto tmpdir = std::filesystem::temp_directory_path()
+      / "gtopt_user_model_slack_pos_test";
+  std::filesystem::remove_all(tmpdir);
+  std::filesystem::create_directories(tmpdir);
+
+  const auto json = std::format(
+      R"({{
+    "options": {{
+      "annual_discount_rate": 0.0,
+      "output_format": "csv",
+      "output_compression": "uncompressed",
+      "output_directory": "{}",
+      "model_options": {{ "use_single_bus": true, "demand_fail_cost": 1000,
+                          "scale_objective": 1 }}
+    }},
+    "simulation": {{
+      "block_array": [ {{ "uid": 1, "duration": 8 }} ],
+      "stage_array": [ {{ "uid": 1, "first_block": 0, "count_block": 1,
+                          "active": 1 }} ],
+      "scenario_array": [ {{ "uid": 1, "probability_factor": 1 }} ]
+    }},
+    "system": {{
+      "name": "slack_pos",
+      "bus_array": [ {{ "uid": 1, "name": "b1" }} ],
+      "generator_array": [ {{ "uid": 1, "name": "g1", "bus": "b1", "pmin": 0,
+          "pmax": 200, "gcost": 5, "capacity": 200 }} ],
+      "demand_array": [ {{ "uid": 1, "name": "d1", "bus": "b1",
+          "lmax": [ [ 100.0 ] ] }} ],
+      "user_model_array": [ {{
+        "uid": 1, "name": "m", "tag": "eqtag",
+        "variable_array": [ {{ "uid": 1, "name": "x", "lower_bound": 0,
+                               "upper_bound": 10 }} ],
+        "constraint_array": [ {{ "uid": 1, "name": "pin", "penalty": 50,
+            "expression": "decision_variable('x').value = 5" }} ]
+      }} ]
+    }}
+  }})",
+      tmpdir.string());
+
+  Planning base;
+  base.merge(parse_planning_json(json));
+  PlanningLP planning_lp(std::move(base));
+  REQUIRE(planning_lp.resolve().has_value());
+  planning_lp.write_out();
+
+  bool has_slack_pos = false;
+  bool has_slack_neg = false;
+  bool has_plain_slack = false;
+  const auto pin_dir = tmpdir / "UserModel" / "eqtag" / "pin";
+  REQUIRE(std::filesystem::is_directory(pin_dir));
+  for (const auto& e : std::filesystem::directory_iterator(pin_dir)) {
+    const auto fn = e.path().filename().string();
+    has_slack_pos = has_slack_pos || fn.starts_with("slack_pos_sol");
+    has_slack_neg = has_slack_neg || fn.starts_with("slack_neg_sol");
+    has_plain_slack = has_plain_slack || fn.starts_with("slack_sol");
+  }
+  CHECK(has_slack_pos);
+  CHECK(has_slack_neg);
+  CHECK_FALSE(has_plain_slack);
 
   std::filesystem::remove_all(tmpdir);
 }

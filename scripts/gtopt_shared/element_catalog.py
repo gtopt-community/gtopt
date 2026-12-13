@@ -72,7 +72,11 @@ DOMAINS: tuple[Domain, ...] = (
             "fuel_array",
         ),
     ),
-    Domain("demand", "Demand", ("demand_array", "demand_profile_array")),
+    Domain(
+        "demand",
+        "Demand",
+        ("demand_array", "demand_profile_array", "datacenter_array"),
+    ),
     Domain("storage", "Storage", ("battery_array", "converter_array")),
     Domain(
         "hydro",
@@ -137,6 +141,10 @@ DOMAINS: tuple[Domain, ...] = (
             "ammonia_node_array",
             "ammonia_storage_array",
             "carrier_converter_array",
+            "commodity_node_array",
+            "commodity_storage_array",
+            "commodity_demand_array",
+            "carrier_process_array",
         ),
     ),
     Domain(
@@ -175,6 +183,7 @@ INPUT_SECTIONS: dict[str, tuple[str, str]] = {
     "fuel_array": ("input-data.md", "3.29 Fuel"),
     "demand_array": ("input-data.md", "3.3 Demand"),
     "demand_profile_array": ("input-data.md", "3.16 Demand Profile"),
+    "datacenter_array": ("input-data.md", "3.39 Data Center"),
     "battery_array": ("input-data.md", "3.5 Battery"),
     "converter_array": ("input-data.md", "3.6 Converter"),
     "junction_array": ("input-data.md", "3.7 Junction"),
@@ -232,6 +241,22 @@ INPUT_SECTIONS: dict[str, tuple[str, str]] = {
         "input-data.md",
         "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
     ),
+    "commodity_node_array": (
+        "input-data.md",
+        "3.38 Commodities and carrier processes (OSeMOSYS-style)",
+    ),
+    "commodity_storage_array": (
+        "input-data.md",
+        "3.38 Commodities and carrier processes (OSeMOSYS-style)",
+    ),
+    "commodity_demand_array": (
+        "input-data.md",
+        "3.38 Commodities and carrier processes (OSeMOSYS-style)",
+    ),
+    "carrier_process_array": (
+        "input-data.md",
+        "3.38 Commodities and carrier processes (OSeMOSYS-style)",
+    ),
     "hydrogen_demand_array": (
         "input-data.md",
         "3.28 Multi-carrier nodes and storage (hydrogen, ammonia, thermal)",
@@ -268,6 +293,156 @@ INPUT_SECTIONS: dict[str, tuple[str, str]] = {
 #: them to stay out of ``FIELD_META``.
 #: Same tuple layout: ``(field, json_type, required, description, example)``.
 EXTRA_FIELD_META: dict[str, list[tuple[str, str, bool, str, object]]] = {
+    "datacenter_array": [
+        ("uid", "integer", True, "Unique data-center identifier", 1),
+        (
+            "name",
+            "string",
+            True,
+            "Site name (cohort demands are <name>_<cohort>)",
+            "dc_rm",
+        ),
+        (
+            "active",
+            "integer | array | filename",
+            False,
+            "1 = active, 0 = inactive (default: 1)",
+            None,
+        ),
+        ("type", "string", False, "Optional tag; metadata only", None),
+        ("bus", "integer or string (uid or name)", True, "Bus of the site", "b1"),
+        (
+            "cohort_array",
+            "JSON array",
+            True,
+            "GPU cohorts {uid, name, tokens_per_mwh [Gtok/MWh], capacity, "
+            "expcap, expmod, capmax, annual_capcost, overnight_capcost, "
+            "economic_life, wacc, fixed_om_cost, lifetime, integer_expmod}",
+            None,
+        ),
+        (
+            "token_tranches",
+            "JSON array",
+            False,
+            "Token-demand curve: tranches {price [$/Gtok], quantity [Gtok/h]}",
+            None,
+        ),
+        (
+            "firm_share",
+            "number",
+            False,
+            "Share of the built IT capacity served every block [p.u.]; default 0",
+            None,
+        ),
+        (
+            "utilization",
+            "number",
+            False,
+            "Nominal utilisation of the IT capacity in the budget row [p.u.]; "
+            "default 1",
+            None,
+        ),
+        (
+            "curtail_budget",
+            "number",
+            False,
+            "Largest unserved share of the nominal window energy [p.u.]; "
+            "unset = no budget row",
+            None,
+        ),
+        (
+            "flex_window",
+            "string",
+            False,
+            "Window of the curtailment budget: day (default) or stage",
+            None,
+        ),
+        (
+            "shift_array",
+            "JSON array",
+            False,
+            "Spatial shifts {datacenter, cost [$/Gtok], quantity [Gtok/h]}",
+            None,
+        ),
+        (
+            "capacity",
+            "number | array | filename",
+            False,
+            "Installed facility (shell + connection) capacity [MW]",
+            None,
+        ),
+        (
+            "expcap",
+            "number | array | filename",
+            False,
+            "Facility capacity per module [MW]",
+            None,
+        ),
+        (
+            "expmod",
+            "number | array | filename",
+            False,
+            "Maximum facility modules",
+            None,
+        ),
+        (
+            "capmax",
+            "number | array | filename",
+            False,
+            "Maximum facility capacity [MW]",
+            None,
+        ),
+        (
+            "annual_capcost",
+            "number | array | filename",
+            False,
+            "Annual facility cost [$/MW-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            "number | array | filename",
+            False,
+            "Annual facility derating [p.u./year]",
+            None,
+        ),
+        (
+            "integer_expmod",
+            "boolean (true/false)",
+            False,
+            "Integer facility modules",
+            None,
+        ),
+        (
+            "overnight_capcost",
+            "number | array | filename",
+            False,
+            "Overnight facility cost [$/MW]",
+            None,
+        ),
+        (
+            "economic_life",
+            "number | array | filename",
+            False,
+            "Facility annuity life [years]",
+            None,
+        ),
+        ("wacc", "number | array | filename", False, "Private rate [p.u./year]", None),
+        (
+            "fixed_om_cost",
+            "number | array | filename",
+            False,
+            "Facility fixed O&M [$/MW-year]",
+            None,
+        ),
+        (
+            "lifetime",
+            "number",
+            False,
+            "Facility service life [years] (retirement, opt-in)",
+            None,
+        ),
+    ],
     "reserve_market_array": [
         ("uid", "integer", True, "Unique market identifier", 1),
         ("name", "string", True, "Market name", "daily"),
@@ -393,6 +568,134 @@ EXTRA_FIELD_META: dict[str, list[tuple[str, str, bool, str, object]]] = {
         ("offer_table", "string", False, "Input table with more offer rows", None),
         ("pivotal_table", "string", False, "Input table with more pivotal rows", None),
     ],
+    "carrier_process_array": [
+        ("uid", "integer", True, "Unique process identifier", 1),
+        ("name", "string", True, "Process (technology) name", "SRE"),
+        (
+            "active",
+            "integer | array | filename",
+            False,
+            "1 = active, 0 = inactive (default: 1)",
+            None,
+        ),
+        ("type", "string", False, "Optional tag; metadata only", None),
+        (
+            "inputs",
+            "JSON array",
+            False,
+            "Input flows {node_carrier, node, ratio, mode} withdrawn per "
+            "unit of activity",
+            None,
+        ),
+        (
+            "outputs",
+            "JSON array",
+            False,
+            "Output flows {node_carrier, node, ratio, mode} injected per "
+            "unit of activity",
+            None,
+        ),
+        (
+            "vcost",
+            "number | array | filename",
+            False,
+            "Variable cost per unit of activity [$/energy]",
+            None,
+        ),
+        (
+            "capacity_factor",
+            "number | array | filename",
+            False,
+            "Share of the capacity usable per block [p.u.]; default 1",
+            None,
+        ),
+        (
+            "capacity_to_activity",
+            "number",
+            False,
+            "Activity rate of one capacity unit [activity/capacity]; default 1",
+            None,
+        ),
+        (
+            "annual_fixed_cost",
+            "number | array | filename",
+            False,
+            "Fixed cost of the installed capacity, residual included [$/capacity-year]",
+            None,
+        ),
+        (
+            "capmin",
+            "number | array | filename",
+            False,
+            "Minimum installed capacity per stage [capacity]",
+            None,
+        ),
+        (
+            "lifetime",
+            "number",
+            False,
+            "Operational life of each build [years]; unset = never retires",
+            None,
+        ),
+        (
+            "capacity",
+            "number | array | filename",
+            False,
+            "Residual (existing) capacity per stage [capacity]",
+            None,
+        ),
+        ("expcap", "number | array | filename", False, "Capacity per module", None),
+        (
+            "expmod",
+            "number | array | filename",
+            False,
+            "Maximum expansion modules per stage",
+            None,
+        ),
+        (
+            "capmax",
+            "number | array | filename",
+            False,
+            "Maximum total installed capacity [capacity]",
+            None,
+        ),
+        (
+            "annual_capcost",
+            "number | array | filename",
+            False,
+            "Annuity of a build [$/capacity-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            "number | array | filename",
+            False,
+            "Annual derating factor [p.u./year]",
+            None,
+        ),
+        ("integer_expmod", "boolean", False, "Integer expansion modules", None),
+        (
+            "overnight_capcost",
+            "number | array | filename",
+            False,
+            "Overnight cost [$/capacity]; annuity when annual_capcost is unset",
+            None,
+        ),
+        (
+            "economic_life",
+            "number | array | filename",
+            False,
+            "Annuity life [years]",
+            None,
+        ),
+        (
+            "wacc",
+            "number | array | filename",
+            False,
+            "Discount rate of the annuity [p.u./year]",
+            None,
+        ),
+    ],
     "user_model_array": [
         ("uid", "integer", True, "Unique model identifier", 1),
         ("name", "string", True, "Model name", "m1"),
@@ -432,7 +735,10 @@ _BEGIN_RE = re.compile(
     r"<!-- BEGIN generated-fields (\w+) -->\n.*?<!-- END generated-fields \1 -->",
     re.DOTALL,
 )
-_UNIT_TAG_RE = re.compile(r"\[([^\]\[{}\"=,]{1,24})\]")
+#: ``[unit]`` tag of a field description.  A Markdown link label
+#: (``[label](target)``, ``[label][ref]``) is not a unit: the closing
+#: bracket must not be followed by ``(`` or ``[``.
+_UNIT_TAG_RE = re.compile(r"(?<!\])\[([^\]\[{}\"=,]{1,24})\](?![(\[])")
 _DEFAULT_RE = re.compile(r"\bdefault[:=]?\s+([^;,)]+)", re.IGNORECASE)
 _TICK_RE = re.compile(r"`([a-z_][a-z0-9_]*)`")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*$")

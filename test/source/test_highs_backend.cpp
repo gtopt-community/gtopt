@@ -56,12 +56,25 @@
 #include <gtopt/solver_registry.hpp>
 #include <unistd.h>
 
+#include "native_option_test_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
 {
 
 using namespace gtopt;
+
+// Thread count the backend actually reports for a request: clamped to
+// physical_concurrency() (issue #1079), further capped in tests by
+// $GTOPT_TEST_THREADS (ctest sets it — see test/CMakeLists.txt).
+[[nodiscard]] auto expected_threads(int requested) -> int
+{
+  const auto physical = gtopt::physical_concurrency();
+  return physical > 0 ? std::min(requested, static_cast<int>(physical))
+                      : requested;
+}
 
 /// Return a fresh HiGHS backend, or nullptr if the plugin is unavailable.
 [[nodiscard]] std::unique_ptr<SolverBackend> make_highs_or_skip()
@@ -189,7 +202,7 @@ struct HighsTrivialLP3
 [[nodiscard]] std::filesystem::path highs_scratch_log_base(std::string_view tag)
 {
   namespace fs = std::filesystem;
-  auto dir = fs::temp_directory_path() / "gtopt_highs_log_test";
+  auto dir = gtopt::test::unique_test_path("gtopt_highs_log_test");
   fs::create_directories(dir);
   return dir / std::string(tag);
 }
@@ -213,7 +226,7 @@ TEST_CASE("HighsSolverBackend default ctor is silent (no highs.log)")  // NOLINT
   // before any passModel() / run() call.  We assert no stray file named
   // highs.log lands next to us.
   namespace fs = std::filesystem;
-  const auto dir = fs::temp_directory_path() / "gtopt_highs_silent_default";
+  const auto dir = gtopt::test::unique_test_path("gtopt_highs_silent_default");
   fs::create_directories(dir);
   const auto stray = dir / "highs.log";
   fs::remove(stray);
@@ -804,4 +817,210 @@ TEST_CASE(  // NOLINT
   backend->resolve();
   REQUIRE(backend->is_proven_optimal());
   CHECK(backend->get_threads() == lp_threads);
+}
+
+// ─── small_matrix_value: HiGHS must not drop what gtopt keeps ─────────────
+//
+// HiGHS treats |a| <= small_matrix_value (default 1e-9) as zero in
+// passModel / addRow(s), silently.  gtopt's own tiny threshold is 1e-10
+// (`drop_tiny_cut_coeffs` drops below it WITH a bound relaxation), so a
+// cut coefficient in (1e-10, 1e-9] lost its term with no relaxation, and
+// coefficients gtopt deliberately keeps (test_cut_lp_tiny_coeff.cpp:
+// unbounded column, ranged row, drop off) vanished.  The plugin sets
+// small_matrix_value = 1e-12 (the HiGHS minimum) on every instance.
+
+TEST_CASE("HiGHS backend keeps coefficients down to 1e-12")  // NOLINT
+{
+  auto backend = make_highs_or_skip();
+  if (!backend) {
+    return;
+  }
+  HighsTrivialLP2 lp {backend->infinity()};
+  lp.load_into(*backend);
+
+  const std::array<int, 2> cols {
+      0,
+      1,
+  };
+  for (const double tiny : {5e-10, 3e-11, 2e-12}) {
+    CAPTURE(tiny);
+    const std::array<double, 2> vals {
+        1.0,
+        tiny,
+    };
+    const int row = backend->get_num_rows();
+    backend->add_row(2, cols.data(), vals.data(), 0.0, backend->infinity());
+    CHECK(backend->get_coeff(row, 1)
+          == doctest::Approx(tiny).epsilon(1e-9).scale(0.0));
+    CHECK(backend->get_coeff(row, 1) > 0.0);
+  }
+
+  SUBCASE("bulk add_rows and clone keep them too")
+  {
+    const std::array<int, 2> rowbeg {
+        0,
+        2,
+    };
+    const std::array<double, 2> vals {
+        1.0,
+        3e-11,
+    };
+    const std::array<double, 1> lb {0.0};
+    const std::array<double, 1> ub {backend->infinity()};
+    const int row = backend->get_num_rows();
+    backend->add_rows(
+        1, rowbeg.data(), cols.data(), vals.data(), lb.data(), ub.data());
+    CHECK(backend->get_coeff(row, 1) > 0.0);
+    const auto copy = backend->clone();
+    REQUIRE(copy != nullptr);
+    CHECK(copy->get_coeff(row, 1) > 0.0);
+    // A tiny coefficient loaded with the model (passModel) survives.
+    const std::array<double, 2> one_row_vals {
+        1.0,
+        4e-11,
+    };
+    const std::array<int, 3> matbeg {
+        0,
+        1,
+        2,
+    };
+    const std::array<int, 2> matind {
+        0,
+        0,
+    };
+    const std::array<double, 2> collb {
+        0.0,
+        0.0,
+    };
+    const std::array<double, 2> colub {
+        backend->infinity(),
+        backend->infinity(),
+    };
+    const std::array<double, 2> obj {
+        1.0,
+        1.0,
+    };
+    backend->load_problem(2,
+                          1,
+                          matbeg.data(),
+                          matind.data(),
+                          one_row_vals.data(),
+                          collb.data(),
+                          colub.data(),
+                          obj.data(),
+                          lb.data(),
+                          ub.data());
+    CHECK(backend->get_coeff(0, 1) > 0.0);
+  }
+}
+
+// ─── Highs::clear() in load_problem resets every option ───────────────────
+//
+// load_problem calls Highs::clear(), which also resets every HiGHS option
+// to its default.  Every option the plugin owns must be back in force
+// after it: the caller's SolverOptions (replayed from the prep cache), the
+// fixed options (no console output, small_matrix_value), an engaged
+// robust solve and an open log.  Read the live values back from HiGHS.
+
+TEST_CASE("HiGHS options survive load_problem (Highs::clear)")  // NOLINT
+{
+  auto backend = make_highs_or_skip();
+  if (!backend) {
+    return;
+  }
+  const auto opt = [&](std::string_view name)
+  { return solver_test::native_text(backend->get_native_option(name)); };
+  const auto num = [&](std::string_view name)
+  { return solver_test::native_num(backend->get_native_option(name)); };
+
+  SolverOptions so;
+  so.threads = 3;
+  so.presolve = false;
+  so.time_limit = 123.0;
+  so.optimal_eps = 2e-8;
+  so.feasible_eps = 3e-8;
+  so.mip_gap = 0.0125;
+  so.algorithm = LPAlgo::dual;
+  backend->apply_options(so);
+
+  const auto check_all = [&]
+  {
+    CHECK(opt("threads") == std::to_string(expected_threads(3)));
+    CHECK(opt("presolve") == "off");
+    CHECK(num("time_limit") == doctest::Approx(123).epsilon(1e-12).scale(0.0));
+    CHECK(num("dual_feasibility_tolerance")
+          == doctest::Approx(2e-08).epsilon(1e-12).scale(0.0));
+    CHECK(num("primal_feasibility_tolerance")
+          == doctest::Approx(3e-08).epsilon(1e-12).scale(0.0));
+    CHECK(num("mip_rel_gap")
+          == doctest::Approx(0.0125).epsilon(1e-12).scale(0.0));
+    CHECK(opt("solver") == "simplex");
+    CHECK(opt("simplex_strategy") == "1");
+    CHECK(opt("output_flag") == "false");
+    CHECK(opt("log_to_console") == "false");
+    CHECK(num("small_matrix_value")
+          == doctest::Approx(1e-12).epsilon(1e-12).scale(0.0));
+  };
+  check_all();
+
+  HighsTrivialLP2 lp {backend->infinity()};
+  lp.load_into(*backend);
+  check_all();
+  // A second reload (the model is replaced) keeps them as well.
+  lp.load_into(*backend);
+  check_all();
+  backend->initial_solve();
+  CHECK(backend->is_proven_optimal());
+  check_all();
+
+  SUBCASE("a clone carries them too")
+  {
+    const auto copy = backend->clone();
+    REQUIRE(copy != nullptr);
+    CHECK(solver_test::native_text(copy->get_native_option("threads"))
+          == std::to_string(expected_threads(3)));
+    CHECK(solver_test::native_text(copy->get_native_option("presolve"))
+          == "off");
+    CHECK(solver_test::native_num(copy->get_native_option("small_matrix_value"))
+          == doctest::Approx(1e-12).epsilon(1e-12).scale(0.0));
+  }
+
+  SUBCASE("an engaged robust solve survives a reload")
+  {
+    backend->engage_robust_solve();
+    CHECK(num("primal_feasibility_tolerance")
+          == doctest::Approx(3e-07).epsilon(1e-12).scale(0.0));
+    CHECK(num("dual_feasibility_tolerance")
+          == doctest::Approx(2e-07).epsilon(1e-12).scale(0.0));
+    CHECK(opt("presolve") == "on");
+    CHECK(opt("simplex_scale_strategy") == "4");
+    lp.load_into(*backend);
+    CHECK(num("primal_feasibility_tolerance")
+          == doctest::Approx(3e-07).epsilon(1e-12).scale(0.0));
+    CHECK(num("dual_feasibility_tolerance")
+          == doctest::Approx(2e-07).epsilon(1e-12).scale(0.0));
+    CHECK(opt("presolve") == "on");
+    CHECK(opt("simplex_scale_strategy") == "4");
+    backend->disengage_robust_solve();
+    CHECK(num("primal_feasibility_tolerance")
+          == doctest::Approx(3e-08).epsilon(1e-12).scale(0.0));
+    CHECK(opt("presolve") == "off");
+  }
+
+  SUBCASE("an open log survives a reload; a closed one stays closed")
+  {
+    backend->open_log(nullptr, 1);
+    CHECK(opt("output_flag") == "true");
+    lp.load_into(*backend);
+    CHECK(opt("output_flag") == "true");
+    CHECK(opt("log_to_console") == "false");
+    backend->close_log();
+    lp.load_into(*backend);
+    CHECK(opt("output_flag") == "false");
+  }
+
+  SUBCASE("unknown option: nullopt")
+  {
+    CHECK_FALSE(backend->get_native_option("no_such_option").has_value());
+  }
 }

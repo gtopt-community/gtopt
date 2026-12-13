@@ -211,6 +211,7 @@ element controls this:
 | `cut_source_discount_rate` | manifest | Source annual discount rate |
 | `cut_pv_offset_hours` | 0 | Hours from the source start to this case's start |
 | `cut_missing_state` | `drop` | Unmatched states: `drop` (warning) or `fail` |
+| `cut_target_discount` | `stage` | Target PV factor: `stage` (annual factor x the target's stage `discount_factor` override) or `annual` (annual factor only, the behaviour before 1.4.0) |
 
 With `auto`, gtopt does the following:
 
@@ -224,9 +225,21 @@ With `auto`, gtopt does the following:
    source overrides stage discount factors: then it is the manifest's
    `discount_factor_end` of the phase ending at `T_cuts`.  If no such
    factor is recorded, the annual rate is used with a warning.  An
-   explicit `cut_source_discount_rate` always uses the rate.  A change in
-   the discount rate is logged.  Costs beyond the boundary stay discounted
-   at the source rate inside the cuts.
+   explicit `cut_source_discount_rate` always uses the rate.
+   `df_target` is the factor this case's LP applies after its horizon:
+   `(1+r_t)^(-T/8760)` times the last stage's `discount_factor` override
+   (1 when the stage sets none; `cut_target_discount = stage`).  It is
+   the same rule as the manifest's `discount_factor_end`, so cuts of the
+   **same case** (e.g. plp2gtopt boundary cuts, whose manifest records
+   PLP's last-stage `1/FactTasa`) are loaded as written: the shift is
+   exactly 1.  `cut_target_discount = annual` drops the target override
+   (before 1.4.0 this was the only behaviour: a plp2gtopt case at
+   rate 0 got `1 / 0.7633 = 1.31` on a 2-year national case).  A
+   target whose discount lives in stage overrides has no factor beyond
+   its horizon;
+   the last stage's override is used (PLP discounts its planes the same
+   way).  A change in the discount rate is logged.  Costs beyond the
+   boundary stay discounted at the source rate inside the cuts.
 3. **Scene probabilities.** If the source folded scene probabilities into
    a per-scene alpha, it re-weights by `p_target / p_source`.
 4. **Units.** It converts the currency and state units to the target's.
@@ -355,6 +368,7 @@ only when the splice is not the identity.
 | `hot_start_cut_state_map` | - | as `cut_state_map` |
 | `hot_start_cut_source_discount_rate` | manifest | source annual rate |
 | `hot_start_cut_pv_offset_hours` | 0 | hours from the source start to this case's start |
+| `hot_start_cut_target_discount` | `stage` | as `cut_target_discount`, per phase end |
 
 The hot-start plan differs from the boundary plan only in its phase
 handling:
@@ -367,7 +381,9 @@ handling:
    `E` the phase end hours (target: from its stages; source: the
    manifest phase table, else `E_t(dst(p)) + pv_offset`; under stage
    discount overrides `df_source` is the recorded `discount_factor_end`,
-   as for the boundary).  A difference
+   as for the boundary; `df_target` includes the target's stage override
+   after `dst(p)`, the first stage of the next phase, unless
+   `hot_start_cut_target_discount = annual`).  A difference
    `|E_s(p) - (E_t(dst(p)) + offset)| > 1 h` is a
    representative-date warning.
 3. Scene re-weighting, units, rhs currency and states are as for the

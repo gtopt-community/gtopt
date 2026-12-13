@@ -506,6 +506,118 @@ def test_reservoir_no_outflow_flagged_e2():
     assert any("no outflow path" in i.issue for i in report.reservoir_cascade_issues)
 
 
+def _outflow_plan(**system: Any) -> dict[str, Any]:
+    plan = _planning(["A"], [])
+    plan["system"]["reservoir_array"] = [
+        {"uid": 1, "name": "R1", "junction": "J1", "eini": 100.0}
+    ]
+    plan["system"]["junction_array"] = [
+        {"uid": 1, "name": "J1"},
+        {"uid": 2, "name": "J2"},
+    ]
+    plan["system"]["waterway_array"] = []
+    plan["system"].update(system)
+    return plan
+
+
+def _stranded(plan: dict[str, Any]) -> bool:
+    report = analyse_planning(plan)
+    return any("no outflow path" in i.issue for i in report.reservoir_cascade_issues)
+
+
+@pytest.mark.parametrize(
+    "system",
+    [
+        # turbine to the sea (built-in waterway, no junction_b): RAPEL
+        {"turbine_array": [{"uid": 1, "name": "T", "junction_a": "J1"}]},
+        # turbine to a junction with a drain: PANGUE -> ANGOSTURA
+        {
+            "turbine_array": [
+                {"uid": 1, "name": "T", "junction_a": 1, "junction_b": "J2"}
+            ],
+            "junction_array": [
+                {"uid": 1, "name": "J1"},
+                {"uid": 2, "name": "J2", "drain": True},
+            ],
+        },
+        # waterway without junction_b: an outflow
+        {"waterway_array": [{"uid": 1, "name": "W", "junction_a": "J1"}]},
+        # reservoir storage drain (spillway) to the sea
+        {
+            "reservoir_array": [
+                {
+                    "uid": 1,
+                    "name": "R1",
+                    "junction": "J1",
+                    "eini": 1.0,
+                    "spillway_cost": 0.0,
+                }
+            ]
+        },
+        # consumptive flow right
+        {
+            "flow_right_array": [
+                {"uid": 1, "name": "FR", "junction_a": "J1", "consumptive": True}
+            ]
+        },
+    ],
+)
+def test_reservoir_outflow_not_only_waterways_e2(system: dict[str, Any]) -> None:
+    """Regression: turbines, drains, spillways and outflow waterways are
+    outlets (plp_2y PEHUENCHE / RAPEL / CANUTILLAR / PANGUE / PILMAIQUEN
+    were reported as stranded)."""
+    assert not _stranded(_outflow_plan(**system))
+
+
+def test_reservoir_stranded_behind_dead_end_e2() -> None:
+    """A turbine into a junction without any outlet still strands R1; a
+    zero-capacity spillway is no outlet; an inflow Flow counts as source."""
+    plan = _outflow_plan(
+        turbine_array=[{"uid": 1, "name": "T", "junction_a": "J1", "junction_b": "J2"}],
+        flow_array=[{"uid": 1, "name": "F", "junction": "J1", "discharge": 1.0}],
+    )
+    plan["system"]["reservoir_array"][0].update(
+        {"eini": 0.0, "spillway_cost": 1.0, "spillway_capacity": 0.0}
+    )
+    report = analyse_planning(plan)
+    issues = {i.issue for i in report.reservoir_cascade_issues}
+    assert "no outflow path (water stranded)" in issues
+    assert "no inflow source and no initial volume" not in issues
+
+
+def test_reservoir_outflow_flow_withdrawal_and_return_e2() -> None:
+    plan = _outflow_plan(
+        flow_array=[{"uid": 1, "name": "F", "junction": "J1", "direction": -1}],
+    )
+    assert not _stranded(plan)
+    plan = _outflow_plan(
+        flow_right_array=[
+            {"uid": 1, "name": "FR", "junction_a": "J1", "junction_b": "J2"}
+        ],
+    )
+    assert _stranded(plan)  # the return lands in J2, which has no outlet
+
+
+def test_reservoir_cycle_through_turbine_e2() -> None:
+    plan = _outflow_plan(
+        turbine_array=[{"uid": 1, "name": "T", "junction_a": "J1", "junction_b": "J2"}],
+        waterway_array=[
+            {"uid": 1, "name": "W", "junction_a": "J2", "junction_b": "J1"}
+        ],
+    )
+    report = analyse_planning(plan)
+    assert any("cycle" in i.issue for i in report.reservoir_cascade_issues)
+
+
+def test_waterway_missing_junction_a_e2() -> None:
+    plan = _outflow_plan(waterway_array=[{"uid": 7, "name": "W"}])
+    report = analyse_planning(plan)
+    assert any(
+        i.issue == "waterway missing junction_a"
+        for i in report.reservoir_cascade_issues
+    )
+
+
 def test_reservoir_cascade_cycle_flagged_e2():
     plan = _planning(["A"], [])
     plan["system"]["reservoir_array"] = []
@@ -672,3 +784,120 @@ def test_battery_uc_hint_is_rendered_literally():
     buf = io.StringIO()
     render_console_report(report, console=Console(file=buf, width=200))
     assert "[in: uc_a]" in buf.getvalue()
+
+
+def _plp_2y_outlets_plan() -> dict[str, Any]:
+    """The outlets of the 5 plp_2y reservoirs, as plp2gtopt writes them
+    (gtopt_case_2y, both the PLP network and --topology-override)."""
+    plan = _planning(["A"], [])
+    names = [
+        "PEHUENCHE",
+        "BCanelon",
+        "BPretilCol",
+        "RieCMNB",
+        "RAPEL",
+        "CANUTILLAR",
+        "PANGUE",
+        "ANGOSTURA",
+        "PILMAIQUEN",
+        "RUCATAYO",
+        "LOS_LAGOS",
+    ]
+    drains = {"RieCMNB", "ANGOSTURA", "LOS_LAGOS"}
+    plan["system"]["junction_array"] = [
+        {"uid": i + 1, "name": n, "drain": n in drains} for i, n in enumerate(names)
+    ]
+    plan["system"]["reservoir_array"] = [
+        {"uid": i + 1, "name": n, "junction": n, "eini": 10.0}
+        for i, n in enumerate(
+            ["PEHUENCHE", "RAPEL", "CANUTILLAR", "PANGUE", "PILMAIQUEN"]
+        )
+    ]
+    plan["system"]["waterway_array"] = [
+        {
+            "uid": 1,
+            "name": "BCanelon_gen_25_26",
+            "junction_a": "BCanelon",
+            "junction_b": "BPretilCol",
+        },
+        {
+            "uid": 2,
+            "name": "BPretilCol_gen_26_27",
+            "junction_a": "BPretilCol",
+            "junction_b": "RieCMNB",
+        },
+        {
+            "uid": 3,
+            "name": "RUCATAYO_ver_84_85",
+            "junction_a": "RUCATAYO",
+            "junction_b": "LOS_LAGOS",
+        },
+    ]
+    plan["system"]["turbine_array"] = [
+        {
+            "uid": 21,
+            "name": "PEHUENCHE",
+            "junction_a": "PEHUENCHE",
+            "junction_b": "BCanelon",
+        },
+        {"uid": 63, "name": "RAPEL", "junction_a": "RAPEL"},
+        {"uid": 64, "name": "CANUTILLAR", "junction_a": "CANUTILLAR"},
+        {
+            "uid": 67,
+            "name": "PANGUE",
+            "junction_a": "PANGUE",
+            "junction_b": "ANGOSTURA",
+        },
+        {"uid": 68, "name": "ANGOSTURA", "junction_a": "ANGOSTURA"},
+        {
+            "uid": 83,
+            "name": "PILMAIQUEN",
+            "junction_a": "PILMAIQUEN",
+            "junction_b": "RUCATAYO",
+        },
+        {
+            "uid": 84,
+            "name": "RUCATAYO",
+            "junction_a": "RUCATAYO",
+            "junction_b": "LOS_LAGOS",
+        },
+        {"uid": 85, "name": "LOS_LAGOS", "junction_a": "LOS_LAGOS"},
+    ]
+    return plan
+
+
+@pytest.mark.parametrize(
+    ("reservoir", "outlet"),
+    [
+        ("PEHUENCHE", "turbine -> BCanelon -> BPretilCol -> RieCMNB drain"),
+        ("RAPEL", "turbine to the sea"),
+        ("CANUTILLAR", "turbine to the sea"),
+        ("PANGUE", "turbine -> ANGOSTURA (drain, turbine to the sea)"),
+        ("PILMAIQUEN", "turbine -> RUCATAYO -> LOS_LAGOS (drain, turbine)"),
+    ],
+)
+def test_plp_2y_reservoirs_not_stranded_e2(reservoir: str, outlet: str) -> None:
+    """Regression (plp_2y): each of the 5 reservoirs reported as "no
+    outflow path (water stranded)" has an outlet (``outlet``)."""
+    report = analyse_planning(_plp_2y_outlets_plan())
+    stranded = {
+        i.name for i in report.reservoir_cascade_issues if "no outflow path" in i.issue
+    }
+    assert reservoir not in stranded, outlet
+
+
+@pytest.mark.parametrize(
+    "cut", ["PEHUENCHE", "RAPEL", "CANUTILLAR", "PANGUE", "PILMAIQUEN"]
+)
+def test_plp_2y_reservoir_stranded_without_its_outlet_e2(cut: str) -> None:
+    """Without its turbine each reservoir IS stranded: the check still
+    catches a converter that drops the outlet."""
+    plan = _plp_2y_outlets_plan()
+    plan["system"]["turbine_array"] = [
+        t for t in plan["system"]["turbine_array"] if t["name"] != cut
+    ]
+    report = analyse_planning(plan)
+    stranded = {
+        i.name for i in report.reservoir_cascade_issues if "no outflow path" in i.issue
+    }
+    assert stranded == {cut}

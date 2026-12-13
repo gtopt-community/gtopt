@@ -102,7 +102,7 @@ TEST_CASE("StateVariable core functionality")
       .scene_index = SceneIndex {1},
       .phase_index = PhaseIndex {2},
   };
-  StateVariable var {lp_key, ColIndex {3}, 0.0, 1.0, LpContext {}};
+  StateVariable var {lp_key, ColIndex {3}, 1.0, LpContext {}};
 
   SUBCASE("Basic properties")
   {
@@ -145,7 +145,6 @@ TEST_CASE("StateVariable physical accessors")
   };
   StateVariable var {lp_key,
                      ColIndex {0},
-                     /*scost=*/0.0,
                      /*var_scale=*/8.0,
                      LpContext {}};
 
@@ -177,7 +176,7 @@ TEST_CASE("StateVariable physical accessors")
 
   SUBCASE("var_scale = 1 means physical equals LP")
   {
-    StateVariable unit_var {lp_key, ColIndex {1}, 0.0, 1.0, LpContext {}};
+    StateVariable unit_var {lp_key, ColIndex {1}, 1.0, LpContext {}};
     unit_var.set_col_sol(3.14);
     unit_var.set_reduced_cost(-1.5, 1.0);
     CHECK(unit_var.col_sol_physical() == doctest::Approx(3.14));
@@ -190,7 +189,6 @@ TEST_CASE("StateVariable dependent variable templates")
   StateVariable var {
       {.scene_index = SceneIndex {1}, .phase_index = PhaseIndex {2}},
       ColIndex {3},
-      0.0,
       1.0,
       LpContext {}};
 
@@ -224,13 +222,11 @@ TEST_CASE("StateVariable carries LpContext")
   const StateVariable var {
       {.scene_index = first_scene_index(), .phase_index = PhaseIndex {1}},
       ColIndex {5},
-      10.0,
       100.0,
       ctx,
   };
 
   CHECK(var.col() == 5);
-  CHECK(var.scost() == doctest::Approx(10.0));
   CHECK(var.var_scale() == doctest::Approx(100.0));
 
   REQUIRE(std::holds_alternative<StageContext>(var.context()));
@@ -248,7 +244,6 @@ TEST_CASE("StateVariable with BlockContext")
   const StateVariable var {
       {.scene_index = first_scene_index(), .phase_index = first_phase_index()},
       ColIndex {8},
-      0.0,
       1.0,
       ctx,
   };
@@ -267,7 +262,6 @@ TEST_CASE("StateVariable default context is monostate")
   const StateVariable var {
       {.scene_index = first_scene_index(), .phase_index = first_phase_index()},
       ColIndex {0},
-      0.0,
       1.0,
       LpContext {},
   };

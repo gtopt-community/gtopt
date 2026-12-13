@@ -284,18 +284,17 @@ def test_non_promoted_central_is_untouched(tmp_path: Path):
 
 
 @pytest.mark.integration
-def test_pasada_promotion_requires_pasada_mode_hydro(tmp_path: Path):
-    """Pasada centrals are only reachable from JunctionWriter in 'hydro' mode.
+def test_pasada_promotion_in_both_pasada_modes(tmp_path: Path):
+    """A whitelisted pasada is promoted in ``flow-turbine`` and ``hydro`` mode.
 
-    This is a silent-no-op gotcha: in the default ``flow-turbine`` mode
-    pasadas never reach ``JunctionWriter``, so a CSV whitelist entry for
-    a pasada is quietly ignored.  This test pins the two behaviors — it
-    will fail loudly if either path starts emitting a promotion under
-    the wrong mode.
+    ``flow-turbine`` (the CLI default) gives the pasada a junction
+    ``<name>`` (drain), the Flow on it, the daily-cycle Reservoir and a
+    built-in turbine with the whitelist production factor (the discharge
+    is un-scaled by ``Rendi / pf``).  Before, the pasada was silently left
+    a flow-turbine while its inflow was still un-scaled.
     """
     csv = _write_csv(tmp_path, [("HydroRoR", 1.0, 2.0)])
 
-    # flow-turbine mode: no promotion, no bypass, no daily-cycle reservoir.
     opts_ft = _make_opts(
         tmp_path,
         "pasada_flow_turbine",
@@ -304,11 +303,21 @@ def test_pasada_promotion_requires_pasada_mode_hydro(tmp_path: Path):
         pasada_mode="flow-turbine",
     )
     system_ft = _load_system(opts_ft)
-    assert not [
-        r
-        for r in system_ft.get("reservoir_array", [])
-        if r.get("name") == "HydroRoR" and r.get("daily_cycle") is True
-    ]
+    reservoir_ft = _find_daily_cycle(system_ft, "HydroRoR")
+    assert reservoir_ft["emax"] == pytest.approx(1.0)
+    assert reservoir_ft["junction"] == "HydroRoR"
+    # stateless daily pond, extraction bounded by +/- Qmax = pmax / pf
+    assert reservoir_ft["use_state_variable"] is False
+    assert reservoir_ft["fmax"] == pytest.approx(-reservoir_ft["fmin"])
+    assert reservoir_ft["fmax"] > 0.0
+    turbine = next(t for t in system_ft["turbine_array"] if t["name"] == "HydroRoR")
+    assert "flow" not in turbine
+    assert turbine["junction_a"] == "HydroRoR"
+    assert turbine["production_factor"] == pytest.approx(2.0)
+    junction = next(j for j in system_ft["junction_array"] if j["name"] == "HydroRoR")
+    assert junction["drain"] is True
+    flow = next(f for f in system_ft["flow_array"] if f["name"] == "HydroRoR")
+    assert flow["junction"] == "HydroRoR"
     _assert_no_bypass(system_ft)
 
     # hydro mode: pasada reaches the junction writer and gets promoted.
@@ -324,6 +333,8 @@ def test_pasada_promotion_requires_pasada_mode_hydro(tmp_path: Path):
     system_h = _load_system(opts_h)
     reservoir = _find_daily_cycle(system_h, "HydroRoR")
     assert reservoir["emax"] == pytest.approx(1.0)
+    assert reservoir["use_state_variable"] is False
+    assert reservoir["fmax"] == pytest.approx(reservoir_ft["fmax"])
     _assert_no_bypass(system_h)
     # Post-86616b80: drain is True only when BOTH gen and ver waterways
     # are absent (junction_writer.py:979); HydroRoR has its gen waterway,
@@ -383,17 +394,15 @@ def test_selection_without_file_falls_back_to_packaged_default(tmp_path: Path):
     """Omitting ``--ror-as-reservoirs-file`` falls back to the packaged CSV.
 
     Programmatic callers of ``convert_plp_case`` (who do not go through
-    argparse) must see the same packaged-default fallback that CLI users
-    get via ``_parsers.DEFAULT_ROR_RESERVOIRS_FILE``.  With that fallback
-    active, ``ror_selection='all'`` tries to promote the whitelist entries
-    shipped in ``templates/ror_equivalence.csv`` (LA_HIGUERA, LA_CONFLUENCIA,
-    ANGOSTURA, MACHICURA).  This synthetic fixture only contains TurbineA
-    / HydroRoR, so the resolver fails with a "not present in the current
-    PLP case" error — wrapped by ``convert_plp_case`` as a ``RuntimeError``.
+    argparse) see the same packaged-default fallback as CLI users.  With
+    ``all``, packaged entries absent from this synthetic case (LA_HIGUERA,
+    ANGOSTURA, ...) are skipped with an info log, so nothing is promoted.
     """
-    opts = _make_opts(tmp_path, "err_no_file", ror_selection="all")
-    with pytest.raises(RuntimeError, match="not present in the current PLP case"):
-        convert_plp_case(opts)
+    opts = _make_opts(tmp_path, "no_file", ror_selection="all")
+    system = _load_system(opts)
+    assert not any(
+        r.get("daily_cycle") is True for r in system.get("reservoir_array", [])
+    )
 
 
 @pytest.mark.integration
@@ -412,12 +421,13 @@ def test_unknown_name_raises(tmp_path: Path):
 
 @pytest.mark.integration
 def test_whitelist_entry_not_in_case_raises(tmp_path: Path):
-    """A whitelist entry that isn't present in plpcnfce.dat is a hard error."""
+    """A NAMED whitelist entry absent from plpcnfce.dat is a hard error
+    (with ``all`` it is skipped)."""
     csv = _write_csv(tmp_path, [("Ghost", 1.0, 0.5)])
     opts = _make_opts(
         tmp_path,
         "err_missing",
-        ror_selection="all",
+        ror_selection="Ghost",
         ror_file=csv,
     )
     with pytest.raises(RuntimeError, match="Ghost"):

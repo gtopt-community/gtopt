@@ -38,6 +38,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtopt/fmap.hpp>
@@ -117,6 +118,45 @@ public:
   [[nodiscard]] std::optional<std::string_view> alias_for(
       std::string_view canonical, std::string_view dialect) const noexcept;
 
+  /// Every dialect tag the dictionary mentions (aliases, class aliases
+  /// and pass-through declarations), sorted.  Used to validate
+  /// `model_options.naming_dialect` / `--naming-dialect`.
+  [[nodiscard]] std::vector<std::string_view> dialects() const;
+
+  /// True when `dialect` is one of `dialects()`.
+  [[nodiscard]] bool has_dialect(std::string_view dialect) const noexcept;
+
+  /// True when `class_aliases[]` holds an entry of `dialect` for
+  /// `class_name.canonical` (the class-scoped counterpart of
+  /// `alias_for`).
+  [[nodiscard]] bool has_class_alias(std::string_view dialect,
+                                     std::string_view class_name,
+                                     std::string_view canonical) const noexcept;
+
+  /// Wildcard of a `passthrough[]` declaration: the dialect has no
+  /// counterpart of the whole element class.
+  static constexpr std::string_view kPassthroughAll {"*"};
+
+  /// True when `passthrough[]` declares that `dialect` spells
+  /// `class_name.field` exactly like gtopt (no alias) — the field is
+  /// listed, or the class is declared with `"*"`.  A missing alias is
+  /// never an error at runtime (canonical keys always pass through the
+  /// rewrite in both directions); the declaration only records that the
+  /// absence was decided, so the completeness test can tell it from an
+  /// entry nobody wrote yet.
+  [[nodiscard]] bool is_passthrough(std::string_view dialect,
+                                    std::string_view class_name,
+                                    std::string_view field) const noexcept;
+
+  /// The `(dialect, class) -> fields` pass-through declarations, for
+  /// the completeness test (stale-entry detection).
+  [[nodiscard]] const gtopt::flat_map<std::pair<std::string, std::string>,
+                                      std::vector<std::string>>&
+  passthrough() const noexcept
+  {
+    return m_passthrough_;
+  }
+
   /// Path the registry was loaded from, or `nullopt` if loaded from
   /// the built-in fallback or an explicit JSON string.
   [[nodiscard]] const std::optional<std::filesystem::path>& source_path()
@@ -161,8 +201,30 @@ private:
   /// active `model_options.naming_dialect`.
   gtopt::flat_map<std::pair<std::string, std::string>, std::string>
       m_canonical_dialect_to_alias_;
+  /// Dialect tags seen anywhere in the dictionary (value unused; a byte,
+  /// not bool: libc++ rejects vector<bool> as a flat_map value container).
+  gtopt::flat_map<std::string, std::uint8_t> m_dialects_;
+  /// `(dialect, "class.canonical")` pairs of `class_aliases[]` (value
+  /// unused, a byte for the same reason).
+  gtopt::flat_map<std::pair<std::string, std::string>, std::uint8_t>
+      m_class_alias_dialects_;
+  /// `(dialect, class) -> fields` of `passthrough[]`.
+  gtopt::flat_map<std::pair<std::string, std::string>, std::vector<std::string>>
+      m_passthrough_;
   std::optional<std::filesystem::path> m_source_path_;
 };
+
+/// Validate a `model_options.naming_dialect` / `--naming-dialect` value:
+/// `nullopt` when `dialect` is empty (unset) or a dialect tag of
+/// `registry`, else an error message listing the known dialects.  A typo
+/// must not silently write canonical keys and flag every alias of the
+/// input as foreign.
+[[nodiscard]] std::optional<std::string> unknown_naming_dialect_error(
+    std::string_view dialect, const NamesRegistry& registry);
+
+/// Same, against the process-wide registry.
+[[nodiscard]] std::optional<std::string> unknown_naming_dialect_error(
+    std::string_view dialect);
 
 /// Resolve the override file the registry singleton would load from:
 /// `$GTOPT_NAMING_DIALECTS_FILE` when set and existing, else `nullopt`

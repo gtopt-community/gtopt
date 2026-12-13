@@ -68,6 +68,7 @@
 #include <tuple>
 #include <vector>
 
+#include <arrow/api.h>
 #include <arrow/io/file.h>
 #include <arrow/table.h>
 #include <arrow/util/config.h>
@@ -77,28 +78,32 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/sddp_enums.hpp>
+#include <gtopt/solution_csv.hpp>
 #include <gtopt/solver_stats.hpp>
 #include <gtopt/system_lp.hpp>
 #include <parquet/arrow/reader.h>
 
 #include "cascade_helpers.hpp"
+#include "output_stream_paths.hpp"
 #include "sddp_helpers.hpp"
+#include "test_csv_helpers.hpp"
 
 using namespace gtopt;
 
 namespace
 {
 
-// Read one (scene, phase) shard of a hive-partitioned parquet output
-// directory.  Returns nullptr if the part file is missing — caller
-// asserts on the result.
+// Read the rows of one (scene, phase) of a hive-partitioned parquet output
+// directory, in either `output_partition` layout (a per_scene leaf is
+// sliced to that phase and its `phase` column dropped).  Returns nullptr
+// if the part file is missing — caller asserts on the result.
 [[nodiscard]] auto read_parquet_shard(const std::filesystem::path& dataset,
                                       gtopt::uid_t scene_uid,
                                       gtopt::uid_t phase_uid)
     -> std::shared_ptr<arrow::Table>
 {
-  const auto path = dataset / std::format("scene={}", scene_uid)
-      / std::format("phase={}", phase_uid) / "part.parquet";
+  const auto path = gtopt::test::osp_parquet_leaf(
+      dataset, static_cast<int>(scene_uid), static_cast<int>(phase_uid));
   if (!std::filesystem::exists(path)) {
     return nullptr;
   }
@@ -126,7 +131,8 @@ namespace
   if (!table.ok()) {
     return nullptr;
   }
-  return *table;
+  return gtopt::test::osp_drop_phase_column(
+      gtopt::test::osp_phase_rows(*table, static_cast<int>(phase_uid)));
 }
 
 // Read an Arrow numeric array element as double (handles the int32 keys and
@@ -269,6 +275,10 @@ auto run_cascade_and_check_outputs(LowMemoryMode memory_mode, int max_iters)
   auto planning = make_3phase_hydro_planning();
   planning.options.output_directory = tmpdir.string();
   planning.options.output_format = DataFormat::parquet;
+  // Kappa on, so solution.csv carries the kappa / max_kappa columns the
+  // cascade-summary check below reads (the compiled default is `off` in
+  // release builds, which drops both columns).
+  planning.options.solver_options.kappa_mode = KappaMode::estimate;
   // Long output: per-cell totals come from a (scenario, stage, block)
   // GROUP BY over the single `value` column (zero rows dropped), so the
   // correctness assertions below count balanced *cells*, not raw rows.
@@ -428,69 +438,57 @@ auto run_cascade_and_check_outputs(LowMemoryMode memory_mode, int max_iters)
   // for at least half.
   CHECK(total_finite_duals >= expected_balanced_cells / 2);
 
-  // ── 4. solution.csv: 16-column header + row width via the extracted
-  //       solution_csv.hpp formatter, exercised on the real write_out() path.
+  // ── 4. solution.csv: header of the extracted solution_csv.hpp
+  //       formatter (kappa on: 16 columns), exercised on the real
+  //       write_out() path; values read by column name.
   const auto sol_csv = std::filesystem::path(tmpdir) / "solution.csv";
   REQUIRE(std::filesystem::exists(sol_csv));
   {
-    const auto split = [](const std::string& line)
     {
-      std::vector<std::string> out;
-      std::size_t start = 0;
-      for (;;) {
-        const auto pos = line.find(',', start);
-        out.push_back(line.substr(start, pos - start));
-        if (pos == std::string::npos) {
-          break;
-        }
-        start = pos + 1;
-      }
-      return out;
-    };
-
-    std::ifstream in(sol_csv);
-    REQUIRE(in.is_open());
-
-    std::string header;
-    REQUIRE(std::getline(in, header));
-    const auto hcols = split(header);
-    REQUIRE(hcols.size() == 16);
-    CHECK(hcols[9] == "solve_ticks");
-    CHECK(hcols[10] == "solve_time_s");
-    CHECK(hcols[11] == "solve_calls");
-    CHECK(hcols[12] == "infeasible_count");
-    CHECK(hcols[13] == "scale_objective");
-    CHECK(hcols[14] == "gtopt_version");
-    CHECK(hcols[15] == "gtopt_revision");
-
-    std::string data_row;
-    REQUIRE(std::getline(in, data_row));
-    const auto rcols = split(data_row);
-    REQUIRE(rcols.size() == hcols.size());  // header/row widths stay in sync
-    // status (col 2) and status_name (col 3) agree; feasible fixture → optimal.
-    if (rcols[2] == "0") {
-      CHECK(rcols[3] == "optimal");
+      std::ifstream in(sol_csv);
+      std::string header;
+      REQUIRE(std::getline(in, header));
+      CHECK(header + "\n" == solution_csv_header(/*with_kappa=*/true));
     }
-    CHECK(std::stod(rcols[10]) >= 0.0);  // solve_time_s parses, non-negative
-    CHECK(std::stoul(rcols[12]) == 0);  // infeasible_count: feasible fixture
+
+    auto tbl = read_csv_output_table(sol_csv.parent_path() / "solution");
+    REQUIRE(tbl.has_value());
+    const auto table = (*tbl)->CombineChunks().ValueOrDie();
+    REQUIRE(table->num_rows() > 0);
+    const auto chunk = [&](const char* name)
+    {
+      const auto col = table->GetColumnByName(name);
+      REQUIRE_MESSAGE(col != nullptr, name);
+      REQUIRE(col->num_chunks() == 1);
+      return col->chunk(0);
+    };
+    const auto num = [&](const char* name)
+    { return gtopt::test_helpers::chunk_value_at(chunk(name), 0); };
+
+    // status and status_name agree; feasible fixture → optimal.
+    if (num("status") == 0.0) {
+      const auto names =
+          std::static_pointer_cast<arrow::StringArray>(chunk("status_name"));
+      CHECK(names->GetView(0) == "optimal");
+    }
+    CHECK(num("solve_time_s") >= 0.0);  // parses, non-negative
+    CHECK(num("infeasible_count") == 0.0);  // feasible fixture
     // Cascade runs the SDDP path, whose LP objective scale is 1.0 unless
     // overridden — obj_value is physical either way.
-    CHECK(std::stod(rcols[13]) > 0.0);
+    CHECK(num("scale_objective") > 0.0);
 
     // The cascade sets the solution.csv summary of its last level's LP:
     // max_kappa is the run-wide max, so it is never below a cell's
     // kappa.  Before, a cascade left it at the -1 default next to a
     // valid per-cell kappa (cases/reserve_cascade_hydro: 1132 vs -1).
-    CHECK(hcols[5] == "kappa");
-    CHECK(hcols[6] == "max_kappa");
-    const double kappa = std::stod(rcols[5]);
-    const double max_kappa = std::stod(rcols[6]);
+    const double kappa = num("kappa");
+    const double max_kappa = num("max_kappa");
     CAPTURE(kappa);
     CAPTURE(max_kappa);
     if (kappa >= 0.0) {
       CHECK(max_kappa >= kappa * (1.0 - 1e-12));
     }
-    CHECK(std::stod(rcols[7]) >= 0.0);  // gap from the last level
+    CHECK(num("gap") >= 0.0);  // gap from the last level
   }
 
   std::filesystem::remove_all(tmpdir);

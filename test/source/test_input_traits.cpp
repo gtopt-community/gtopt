@@ -33,6 +33,8 @@
 #include <gtopt/system_lp.hpp>
 #include <parquet/arrow/writer.h>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -231,8 +233,7 @@ TEST_CASE("InputTraits FileSched double - TBRealSched via Parquet")
 {
   using namespace gtopt;
 
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_tb";
+  const auto tmp_root = gtopt::test::unique_test_path("test_input_traits_tb");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -276,8 +277,7 @@ TEST_CASE("InputTraits FileSched double - STBRealSched via Parquet")
 {
   using namespace gtopt;
 
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_stb";
+  const auto tmp_root = gtopt::test::unique_test_path("test_input_traits_stb");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -320,8 +320,7 @@ TEST_CASE("InputTraits FileSched double - TRealSched via Parquet")
 {
   using namespace gtopt;
 
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_t";
+  const auto tmp_root = gtopt::test::unique_test_path("test_input_traits_t");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -377,8 +376,7 @@ TEST_CASE("InputTraits FileSched int32 - ActiveSched via Parquet")
 {
   using namespace gtopt;
 
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_int";
+  const auto tmp_root = gtopt::test::unique_test_path("test_input_traits_int");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -416,8 +414,7 @@ TEST_CASE("InputTraits FileSched - OptSchedule via Parquet")
 {
   using namespace gtopt;
 
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_opt";
+  const auto tmp_root = gtopt::test::unique_test_path("test_input_traits_opt");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -479,7 +476,7 @@ TEST_CASE("InputTraits FileSched - wide input is rejected")
   using namespace gtopt;
 
   const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_wide_reject";
+      gtopt::test::unique_test_path("test_input_traits_wide_reject");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -575,8 +572,7 @@ TEST_CASE("InputTraits FileSched - float32 widened to double")
 {
   using namespace gtopt;
 
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_f32";
+  const auto tmp_root = gtopt::test::unique_test_path("test_input_traits_f32");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -632,8 +628,7 @@ TEST_CASE("InputTraits FileSched - int16 widened to int32")
 {
   using namespace gtopt;
 
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_i16";
+  const auto tmp_root = gtopt::test::unique_test_path("test_input_traits_i16");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -689,8 +684,7 @@ TEST_CASE("InputTraits FileSched - CSV fallback")
 {
   using namespace gtopt;
 
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_csv";
+  const auto tmp_root = gtopt::test::unique_test_path("test_input_traits_csv");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
   const auto class_dir = input_dir / "TestCSV";
@@ -865,7 +859,7 @@ TEST_CASE(
   using namespace gtopt;
 
   const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_t_broadcast";
+      gtopt::test::unique_test_path("test_input_traits_t_broadcast");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -917,7 +911,7 @@ TEST_CASE("InputTraits per-(stage, block) Parquet still works (OptTBRealSched)")
   using namespace gtopt;
 
   const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_input_traits_tb_unchanged";
+      gtopt::test::unique_test_path("test_input_traits_tb_unchanged");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -962,8 +956,8 @@ TEST_CASE(
   // across both the scenario and block axes.
   using namespace gtopt;
 
-  const auto tmp_root = std::filesystem::temp_directory_path()
-      / "test_input_traits_stb_broadcast";
+  const auto tmp_root =
+      gtopt::test::unique_test_path("test_input_traits_stb_broadcast");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 

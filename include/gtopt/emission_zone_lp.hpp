@@ -49,15 +49,17 @@
  * constraint set" is now zero LP variables and zero LP rows.
  *
  * With `cap_window` set the per-stage cap row is replaced by
- * a cumulative-emissions state: one `cumulative` column `C_t` [tCO₂-eq]
- * and one balance row per (scenario, stage)
+ * a cumulative-emissions stock on the common storage base (`StorageLP`,
+ * the same stock `AllowancePool` banks): one level column `C_b`
+ * [tCO₂-eq] and one `energy_balance` row per block
  *
- *   C_t − C_{t−1} − Σ_b Σ_s α_{s,b} · gen_{s,b} = 0
+ *   C_b − C_{b−1} − Σ_s α_{s,b} · gen_{s,b} = 0
  *
- * (`C_{t−1}` ≡ 0 at a window's first stage; across a phase boundary a
- * `cumulative_sini` column linked to the previous phase's `C` state
- * variable), and the cap row `C_t (− slack) ≤ cap` at the window's last
- * stage only.
+ * (free level; `C` ≡ 0 at a window's first stage — a fresh start
+ * column, `break_stage_chain` inside a phase, an unlinked `sini`
+ * (`skip_state_link`) across a phase boundary; otherwise the previous
+ * stage's end level, an SDDP `efin` state across phases), and the cap
+ * row `C_end (− slack) ≤ cap` at the window's last stage only.
  *
  * `AllowancePoolLP` is visited before `EmissionZoneLP` (see
  * `system_lp.hpp` `collections_t` ordering) so its energy rows exist
@@ -74,6 +76,7 @@
 #include <gtopt/scenario_lp.hpp>
 #include <gtopt/schedule.hpp>
 #include <gtopt/stage_lp.hpp>
+#include <gtopt/storage_lp.hpp>
 
 namespace gtopt
 {
@@ -84,20 +87,20 @@ class LinearProblem;
 class OutputContext;
 class SystemContext;
 
-class EmissionZoneLP : public ObjectLP<EmissionZone>
+class EmissionZoneLP : public StorageLP<ObjectLP<EmissionZone>>
 {
 public:
-  using Base = ObjectLP<EmissionZone>;
+  using StorageBase = StorageLP<ObjectLP<EmissionZone>>;
 
   /// Row / col name constants (snake_case for output filenames).
   /// `production` / `balance` are no longer emitted — the column and
   /// equality row have been substituted out (see file header).
   static constexpr std::string_view CapName {"cap"};
   static constexpr std::string_view CapSlackName {"cap_slack"};
-  /// Cumulative-emissions state column / balance row (`cap_window`).
+  /// Output name of the cumulative-emissions stock (`cap_window`):
+  /// `cumulative_sol` / `cumulative_dual`; also the `variable_scales`
+  /// key of its columns.
   static constexpr std::string_view CumulativeName {"cumulative"};
-  /// Cross-phase incoming copy of the cumulative state.
-  static constexpr std::string_view CumulativeSiniName {"cumulative_sini"};
 
   explicit EmissionZoneLP(const EmissionZone& zone, const InputContext& ic);
 
@@ -138,13 +141,9 @@ public:
   {
     return cap_slack_cols_;
   }
-  /// Cumulative-emissions balance rows (`cap_window` set): sources
-  /// stamp `−α_{s,b}` on their dispatch columns here instead of `+α`
-  /// on a cap row.
-  [[nodiscard]] constexpr const auto& cumulative_rows() const noexcept
-  {
-    return cumulative_rows_;
-  }
+  /// Stage-end cumulative emissions (`cap_window` set): the StorageLP
+  /// `efin` column of each (scenario, stage).  Sources stamp `−α_{s,b}`
+  /// on the per-block `energy_balance` rows (`find_energy_rows`).
   [[nodiscard]] constexpr const auto& cumulative_cols() const noexcept
   {
     return cumulative_cols_;
@@ -168,10 +167,10 @@ private:
   STIndexHolder<RowIndex> cap_rows_;
   STIndexHolder<ColIndex> cap_slack_cols_;
 
-  // `cap_window` state: per-(scenario, stage) cumulative column and its
-  // balance row; per-global-stage window index (built on first use).
+  // `cap_window` state: per-(scenario, stage) stage-end cumulative column
+  // (the StorageLP efin); per-global-stage window index (built on first
+  // use).
   STIndexHolder<ColIndex> cumulative_cols_;
-  STIndexHolder<RowIndex> cumulative_rows_;
   std::vector<int> window_of_stage_;
 
   [[nodiscard]] bool add_cap_window_to_lp(SystemContext& sc,

@@ -132,9 +132,11 @@ TEST_CASE("MonolithicOptions - Merge nested solver_options")
 
     base.merge(std::move(overlay));
 
+    // merge_pass: an explicit (non-default_algo) per-pass
+    // algorithm in the overlay wins; base-only optional fields are kept.
     REQUIRE(base.solver_options.has_value());
     CHECK(test_support::require_value(base.solver_options).algorithm
-          == LPAlgo::barrier);
+          == LPAlgo::dual);
     REQUIRE(test_support::require_value(base.solver_options)
                 .optimal_eps.has_value());
     CHECK(test_support::require_value(base.solver_options)
@@ -142,6 +144,33 @@ TEST_CASE("MonolithicOptions - Merge nested solver_options")
           == doctest::Approx(1e-8));
     REQUIRE(test_support::require_value(base.solver_options)
                 .feasible_eps.has_value());
+    CHECK(test_support::require_value(base.solver_options)
+              .feasible_eps.value_or(0.0)
+          == doctest::Approx(1e-7));
+  }
+
+  SUBCASE("overlay algorithm default_algo (unset): base algorithm kept")
+  {
+    MonolithicOptions base {
+        .solver_options =
+            SolverOptions {
+                .algorithm = LPAlgo::barrier,
+            },
+    };
+
+    MonolithicOptions overlay {
+        .solver_options =
+            SolverOptions {
+                .algorithm = LPAlgo::default_algo,
+                .feasible_eps = 1e-7,
+            },
+    };
+
+    base.merge(std::move(overlay));
+
+    REQUIRE(base.solver_options.has_value());
+    CHECK(test_support::require_value(base.solver_options).algorithm
+          == LPAlgo::barrier);
     CHECK(test_support::require_value(base.solver_options)
               .feasible_eps.value_or(0.0)
           == doctest::Approx(1e-7));

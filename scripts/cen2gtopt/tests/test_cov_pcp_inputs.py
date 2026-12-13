@@ -528,6 +528,25 @@ def test_cli_merit(
     assert "total units with derived MC: 2" in out
 
 
+def test_cli_merit_without_period_keeps_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`merit` without `--period` uses the 18:00 default, never None."""
+    calls = _patch_loader(monkeypatch, _pcp(tmp_path))
+    seen: list[Any] = []
+    original = pi.PcpInputs.marginal_cost_per_unit
+
+    def _spy(self: pi.PcpInputs, **kw: Any) -> pd.DataFrame:
+        seen.append(kw.get("period"))
+        return original(self, **kw)
+
+    monkeypatch.setattr(pi.PcpInputs, "marginal_cost_per_unit", _spy)
+    assert pi.main(["merit", "--date", DATE, "--limit", "5"]) == 0
+    assert seen == [pi.DEFAULT_MERIT_PERIOD] == [18]
+    assert calls[0]["period"] is None  # PID selection stays automatic
+    assert "=== merit order at period=18" in capsys.readouterr().out
+
+
 def test_cli_merit_and_epsilon_empty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -580,3 +599,37 @@ def test_cli_loss_factors_requires_pid(
     _patch_loader(monkeypatch, _pcp(tmp_path))
     assert pi.main(["loss-factors", "--date", DATE]) == 2
     assert "only available in PID" in capsys.readouterr().out
+
+
+def test_missing_bundle_file_warns_with_path(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An absent bundle CSV is never silent."""
+    inputs = _pcp(tmp_path)
+    caplog.set_level("DEBUG", logger="cen2gtopt.pcp_inputs")
+    assert inputs.gen_start_cost.empty
+    warned = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert any("Gen_StartCost.csv not found" in r.getMessage() for r in warned)
+    caplog.clear()
+    # PID-only files in a PCP bundle: expected, DEBUG only.
+    assert inputs.nod_loss.empty
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "PID-only file" in caplog.text
+
+
+def test_bundle_csv_dialect_checked(tmp_path: Path) -> None:
+    """A ';' bundle CSV is read (auto), an error when comma is forced (#861)."""
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_shared.csv_dialect import CsvDialectError, CsvSettings
+
+    inputs = _pcp(tmp_path)
+    root = inputs._model_root()  # pylint: disable=protected-access
+    (root / "Gen_StartCost.csv").write_text("NAME;VALUE\nU1;1,5\n", encoding="utf-8")
+    assert inputs.gen_start_cost["VALUE"].tolist() == [1.5]
+    forced = pi.PcpInputs(
+        date_iso=inputs.date_iso,
+        datos_dir=inputs.datos_dir,
+        csv_settings=CsvSettings(delimiter="comma"),
+    )
+    with pytest.raises(CsvDialectError, match="Gen_StartCost.csv"):
+        _ = forced.gen_start_cost

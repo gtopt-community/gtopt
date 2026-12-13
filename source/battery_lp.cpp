@@ -23,6 +23,7 @@
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/sparse_row.hpp>
 #include <gtopt/storage_state_defaults.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
@@ -140,7 +141,9 @@ bool BatteryLP::add_to_lp(SystemContext& sc,
   // `sum(battery(all : type=...).charge)` must see an inactive battery
   // and count its term as an inactive drop, exactly as the unfiltered
   // `sum(battery(all).charge)` does — not silently filter it out.
-  if (const auto& t = battery().type) {
+  if (const auto& t = battery().type;
+      t && sc.need_ampl_element_metadata(ampl_name, uid()))
+  {
     AmplElementMetadata metadata;
     metadata.emplace_back(TypeKey, *t);
     sc.register_ampl_element_metadata(ampl_name, uid(), std::move(metadata));
@@ -241,10 +244,13 @@ bool BatteryLP::add_to_lp(SystemContext& sc,
       .relax_unchargeable_close = !explicit_close && relax_on,
       .no_charge_blocks = no_charge,
       .max_cycles_day = battery().max_cycles_day.value_or(0.0),
+      .cycle_window_hours = battery().cycle_window.value_or(0.0),
       .class_name = Element::class_name.full_name(),
       .variable_uid = uid(),
       .energy_scale = es,
       .flow_scale = fs,
+      .energy_equivalent_factor =
+          battery().energy_equivalent_factor.value_or(1.0),
       // Absent `annual_standing_loss` → planning-wide battery default
       // (4 %/month unless `model_options.battery_annual_standing_loss`
       // overrides it).
@@ -354,8 +360,7 @@ bool BatteryLP::add_single_flow_to_lp(SystemContext& sc,
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
 
   // One signed column per block, p ∈ [−Pc, Pd] (+ = discharge), straight
-  // into the bus balance.  No throughput cost: |p| has no column, so
-  // `battery_cost_eps` does not apply (validate_planning warns).
+  // into the bus balance.
   BIndexHolder<ColIndex> pcols;
   map_reserve(pcols, blocks.size());
   auto& bus_rows = m_bus_rows_[st_key];
@@ -391,6 +396,55 @@ bool BatteryLP::add_single_flow_to_lp(SystemContext& sc,
   const double fs =
       pcols.empty() ? 1.0 : lp.get_col_scale(pcols.begin()->second);
 
+  // Throughput cost ε_b (battery_flow_mode.hpp): one column
+  // u ≥ max(p, −p) = |p| per block, priced ε_b·(block energy factor),
+  // built ONLY when ε_b > 0 — with ε_b = 0 (default) the LP is the
+  // plain single-flow model, column for column and row for row.
+  // Charging x MW only to spill it then earns (−π − ε_b)·Δ·x: it stops
+  // paying while the bus price π ≥ −ε_b, independent of η_c, η_d.
+  const double cost_eps =
+      battery().cost_eps.value_or(sc.options().battery_cost_eps());
+  if (cost_eps > 0.0) {
+    auto& tcols = throughput_cols[st_key];
+    map_reserve(tcols, blocks.size());
+    for (const auto& block : blocks) {
+      const auto buid = block.uid();
+      const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+      const auto tcol = lp.add_col(SparseCol {
+          .cost = CostHelper::block_ecost(scenario, stage, block, cost_eps),
+          .class_name = Element::class_name.full_name(),
+          .variable_name = ThroughputName,
+          .variable_uid = uid(),
+          .context = ctx,
+      });
+      tcols[buid] = tcol;
+      const auto pcol = pcols.at(buid);
+      // u − p ≥ 0 and u + p ≥ 0.
+      auto pos_row =
+          SparseRow {
+              .class_name = Element::class_name.full_name(),
+              .constraint_name = ThroughputPosName,
+              .variable_uid = uid(),
+              .context = ctx,
+          }
+              .greater_equal(0.0);
+      pos_row[tcol] = 1.0;
+      pos_row[pcol] = -1.0;
+      [[maybe_unused]] const auto prow = lp.add_row(std::move(pos_row));
+      auto neg_row =
+          SparseRow {
+              .class_name = Element::class_name.full_name(),
+              .constraint_name = ThroughputNegName,
+              .variable_uid = uid(),
+              .context = ctx,
+          }
+              .greater_equal(0.0);
+      neg_row[tcol] = 1.0;
+      neg_row[pcol] = 1.0;
+      [[maybe_unused]] const auto nrow = lp.add_row(std::move(neg_row));
+    }
+  }
+
   const auto stage_pos = to_size(stage.stage_index());
   const auto explicit_close = cycle_close_at(battery().cycle_close, stage_pos);
   const bool relax_on = sc.options().auto_relax_unchargeable_close();
@@ -415,6 +469,8 @@ bool BatteryLP::add_single_flow_to_lp(SystemContext& sc,
       .variable_uid = uid(),
       .energy_scale = energy_scale,
       .flow_scale = fs,
+      .energy_equivalent_factor =
+          battery().energy_equivalent_factor.value_or(1.0),
       .default_annual_standing_loss =
           sc.options().battery_annual_standing_loss(),
       .integration = integration,
@@ -452,6 +508,11 @@ bool BatteryLP::add_single_flow_to_lp(SystemContext& sc,
   flow_cols[st_key] = std::move(pcols);
   sc.add_ampl_variable(
       ampl_name, uid(), FlowName, scenario, stage, flow_cols.at(st_key));
+  if (const auto it = throughput_cols.find(st_key); it != throughput_cols.end())
+  {
+    sc.add_ampl_variable(
+        ampl_name, uid(), ThroughputName, scenario, stage, it->second);
+  }
   return true;
 }
 
@@ -462,6 +523,7 @@ void BatteryLP::add_single_flow_output(OutputContext& out) const
   // Output schema of `split`: charge = max(−p, 0), discharge = max(p, 0).
   STBIndexHolder<double> charge;
   STBIndexHolder<double> discharge;
+  map_reserve_all(flow_cols.size(), charge, discharge);
   for (const auto& [st_key, cols] : flow_cols) {
     auto& c = charge[st_key];
     auto& d = discharge[st_key];
@@ -477,6 +539,10 @@ void BatteryLP::add_single_flow_output(OutputContext& out) const
   out.add_col_sol_values(cname.full_name(), FoutName, id(), discharge);
   out.add_col_sol(cname, FlowName, id(), flow_cols);
   out.add_col_cost(cname, FlowName, id(), flow_cols);
+  if (!throughput_cols.empty()) {
+    out.add_col_sol(cname, ThroughputName, id(), throughput_cols);
+    out.add_col_cost(cname, ThroughputName, id(), throughput_cols);
+  }
 
   if (m_spill_check_ == BatterySpillCheck::off) {
     return;

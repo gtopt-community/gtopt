@@ -1,5 +1,9 @@
 # re2gtopt — wind and PV profiles on the DLR typical year
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 `re2gtopt` turns hourly weather into per-plant wind and PV output and
 writes it as gtopt `GeneratorProfile` schedules (per unit of the plant's
 Pmax).  It works on the same historical hours that
@@ -46,8 +50,8 @@ downloaded data is stored in the repository.
 
 ## Main options
 
-Every sub-command takes `-o`, `--output`; `-v` (before the
-sub-command) enables verbose logs.  Run `re2gtopt <sub-command> --help`
+Every sub-command takes `-o`, `--output`; `-v`, `--verbose` (before
+the sub-command) enables verbose logs.  Run `re2gtopt <sub-command> --help`
 for the full list.
 
 | Sub-command | Main options |
@@ -61,6 +65,44 @@ for the full list.
 | `to-blocks` | `--block-map`, `--planning`, `--hour-bands`, `--block-hours`, `--block-stat`, `--dlr-blocks`, `--cf-history`, `--plants`, `--stages`, `--first-month`, `--scenarios`, `--format` |
 | `repeat` | `--plants`, `--stages`, `--first-month`, `--first-stage`, `--stage-months`, `--first-block`, `--prefix`, `--scenarios`, `--format` |
 | `validate` | `--plants`, `--cf` (required), `--compare name=cf_history`, `--observed`, `--rating` |
+
+Further options (defaults from the code; the model choices are
+explained in the package README):
+
+| Sub-command | Option | Default | Meaning |
+|-------------|--------|---------|---------|
+| `history` | `--explorador-model NAME` | `recon` | Explorador Eólico model of the hub wind |
+| `history` | `--levels LIST` | `10,20,40,60,80,100,120,140` | Explorador heights [m] read (recon has 10..140) |
+| `history` | `--ratio-model NAME`, `--ratio-ref M` | `wrf2010`, `20` | `--shear ratio`: WRF year and reference height [m] of the month x hour hub / reference speed ratio |
+| `history` | `--alpha A`, `--z0 M` | `1/7`, `0.03` | Exponent of `--shear power`, roughness [m] of `--shear log` |
+| `history` | `--era5-snap DEG`, `--era5-model NAME` | `0` (per plant), `era5` | ERA5 request grid and model of `--wind-source era5` |
+| `inventory` | `--api URL` | CEN Infotécnica API | Infotécnica API base URL |
+| `to-blocks` | `--map-hour-base {0,1}` | `1` | Hour numbering of `--block-map` |
+| `model` | `--tolerance R` | `0.05` | Relative tolerance of the Pmax sizing check (`peak_ok`) |
+| `model` (wind) | `--restart V` | `20` | `--cutout-mode hysteresis`: speed [m/s] below which a stopped farm restarts |
+| `model` (wind) | `--soft-width V` | `5` | `--cutout-mode soft` (default): output ramps to 0 between `--cut-out` and `--cut-out` + V [m/s] |
+| `model` (wind) | `--smoothing-a A`, `--smoothing-b B` | `0.6`, `0.2` | `--smoothing gaussian`: sigma = A + B·v of the farm smoothing |
+| `model` (wind) | `--wake-mode {speed,power}` | `speed` | `--wake-loss` as a speed deficit or as a flat output factor |
+| `model` (wind) | `--electrical-loss F` | `0.02` | Electrical losses (fraction) |
+| `model` (PV) | `--max-angle DEG` | `60` | Single-axis tracker rotation limit |
+| `model` (PV) | `--backtrack on\|off` | `on` | Tracker backtracking |
+| `model` (PV) | `--gcr F` | `0.35` | Ground coverage ratio |
+| `model` (PV) | `--albedo F` | `0.25` | Ground albedo |
+| `model` (PV) | `--iam {ashrae,none}` | `ashrae` | Incidence-angle modifier |
+| `model` (PV) | `--soiling F` | `0.03` | Soiling loss (fraction) |
+| `model` (PV) | `--gamma-pdc G` | `-0.0035` | Power temperature coefficient [1/K] (CEC module value when the model matches) |
+| `model` (PV) | `--dc-ac-table LIST` | `2015:1.05,2019:1.2,9999:1.3` | DC/AC by commissioning year (`LASTYEAR:RATIO,...`) for `--dc-ac-ratio auto` |
+| `model` (PV) | `--dc-loss F`, `--ac-loss F` | `0.07`, `0.01` | DC and AC losses (fractions) |
+| `model` (PV) | `--pv-availability F` | `0.98` | PV plant availability |
+| `model` (PV) | `--time-label {start,end,instant}` | `start` | What a weather time stamp means: start or end of its hour (sun position at the half hour), or the instant |
+| `calibrate` | `--price-eps P` | `1.0` | Hours with a price <= P count as curtailed (with `--prices`) |
+| `calibrate`, `typical`, `validate` | `--obs-utc-offset H` | `0` | UTC offset [h] of the observed time stamps |
+| `calibrate` | `--envelope-q Q` | `0.75` | `--censoring envelope`: quantile of the upper envelope |
+| `calibrate` | `--unconstrained-frac F` | `0.5` | `--censoring unconstrained`: fit on hours whose potential is below F of the ceiling |
+| `calibrate` | `--ceiling-quantile Q` | `0.995` | Quantile of the non-curtailed observed output taken as the fitted ceiling |
+| `calibrate` | `--min-hours N` | `2000` | Fewer valid hours: the plant falls back (`--fallback`) |
+| `calibrate` | `--fallback {none,nearest}` | `nearest` | Nearest calibrated plant of the same type, or the uncalibrated model |
+| `typical` | `--uncertainty S` | `0` | `--p-method normal`: extra uncertainty, root-sum-squared with the inter-annual variability |
 
 The time options (`--timezone auto` from the plant coordinates,
 `--dst off` = fixed standard time, `--utc-offset`) match dlr2gtopt, so

@@ -709,6 +709,13 @@ Objective terms (PLP):
 - `+FCau * CostoEmbalsar * IQHEIN` (storage cost)
 - `+FCau * CostoNoEmbalsar * IQHNEIN` (bypass penalty)
 
+Under `rules_mode = hard_first` (default) both costs are dropped: they
+steer PLP and are not terms of the 1947 Convenio.  With
+`invernada_rule = always` the art. 8 rule they priced becomes hard
+(`invernada_embalsar` closed except for inflow above the release
+capacity); `legacy` keeps both costs.  See
+docs/irrigation-agreements.md §7.6.
+
 ```json maule.tson flow_right
 {
   "name": "invernada_embalsar",
@@ -782,7 +789,8 @@ PLP variable `IVMDEIF`.  La Invernada winter economy is modeled as a
 # La Invernada winter economy parameters
 # ---------------------------------------------------------------------------
 
-# La Invernada winter economy usage cost [$/hm3]
+# La Invernada winter economy stock cost [$/dam3, raw plpmaulen value;
+# the VolumeRight ecost is x 1000 in $/hm3]
 param econ_inver_costo = {{ econ_inver_costo | default(0.0) }};
 ```
 

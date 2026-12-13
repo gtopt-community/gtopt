@@ -32,6 +32,8 @@
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
 
+#include "lp_file_helpers.hpp"
+
 using namespace gtopt;
 // NOLINTBEGIN(modernize-use-designated-initializers)
 
@@ -91,6 +93,7 @@ TEST_CASE(
     "compress_labels_meta_if_needed COW-detaches when a shallow "
     "clone shares the metadata")
 {
+  const test::PlainLpFiles plain_lp_files;
   auto [src, flat] = make_lowmem_lp();
   src.set_low_memory(LowMemoryMode::compress);
   src.save_snapshot(FlatLinearProblem {flat});
@@ -136,6 +139,7 @@ TEST_CASE(
     "source can reconstruct its backend after the clone retained the "
     "pre-compress metadata")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Sister test: after the COW detach + compression, the source
   // should still be able to reconstruct its backend (via the
   // snapshot path) and hit the decompress branch in
@@ -172,6 +176,7 @@ TEST_CASE(
 
 TEST_CASE("clone matrix: low-memory modes × clone routes × kinds")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Parametric coverage of the meaningful (mode, route, kind) cells:
   //   - {off,      plugin, deep/shallow}  — no snapshot, no compression
   //   - {compress, plugin, deep/shallow}  — snapshot retained, source can
@@ -272,6 +277,7 @@ TEST_CASE(
     "compress mode: deep clone + source release_backend — clone is "
     "fully independent")
 {
+  const test::PlainLpFiles plain_lp_files;
   // Sister to the existing shallow-clone-survives test, but for the
   // DEEP path: a deep clone owns its own copy of the metadata at
   // clone time, so the source's compression cycle CANNOT reach the
@@ -309,6 +315,7 @@ TEST_CASE(
 
 TEST_CASE("compress mode: clone_from_flat survives source's release_backend")
 {
+  const test::PlainLpFiles plain_lp_files;
   // The manual route (clone_from_flat) builds the clone via load_flat
   // from the source's snapshot — bypassing backend.clone() entirely.
   // Once built, the clone holds its own backend + metadata and is

@@ -37,6 +37,15 @@ let solverPollTimer = null;
 let monitorPollTimer = null;
 let monitorCharts = {};
 let webserviceUrl = "";
+// Element groups and generated option sections (/api/catalog).
+let catalog = { groups: [], options: [] };
+// Element types always listed in the navigation (others only when the
+// case has some, a filter matches, or "show all types" is on).
+const CORE_ELEMENTS = new Set([
+  "bus", "generator", "demand", "line", "battery", "converter",
+  "junction", "waterway", "reservoir", "turbine", "flow",
+  "generator_profile", "demand_profile",
+]);
 const SCHEMA_RETRY_BUDGET_MS = 2000;
 const SCHEMA_RETRY_DELAY_MS = 400;
 
@@ -75,14 +84,21 @@ async function fetchSchemasWithRetry(budgetMs = SCHEMA_RETRY_BUDGET_MS, delayMs 
 document.addEventListener("DOMContentLoaded", async () => {
   // Set up nav clicks first so static tabs remain responsive even if schema
   // loading is delayed during service startup.
-  document.querySelectorAll(".nav-link").forEach((link) => {
-    link.addEventListener("click", (e) => {
-      e.preventDefault();
-      switchTab(link.dataset.tab);
-    });
+  // Delegated: the element links are generated (renderElementNav).
+  document.getElementById("mainNav").addEventListener("click", (e) => {
+    const link = e.target.closest(".nav-link");
+    if (!link) return;
+    e.preventDefault();
+    switchTab(link.dataset.tab);
   });
 
   schemas = await fetchSchemasWithRetry();
+  try {
+    const resp = await fetch("/api/catalog");
+    if (resp.ok) catalog = await resp.json();
+  } catch (e) {
+    // Older service: the navigation falls back to the schema keys.
+  }
   updateBadges();
 
   // Load webservice config
@@ -125,6 +141,9 @@ function switchTab(tab) {
     if (!topoNetworks[_activeTopoSubtab]) {
       renderTopoSubtab(_activeTopoSubtab);
     }
+  } else if (tab === "map") {
+    showPanel("panel-map");
+    if (typeof mapShow === "function") mapShow();
   } else if (tab === "results") {
     showPanel("panel-results");
   } else if (tab === "logs") {
@@ -136,7 +155,7 @@ function switchTab(tab) {
     currentElementType = tab;
     document.getElementById("panel-element").style.display = "block";
     document.getElementById("panel-element").classList.add("active");
-    document.getElementById("elementTitle").textContent = schemas[tab].label + "s";
+    document.getElementById("elementTitle").textContent = schemas[tab].plural || schemas[tab].label + "s";
     document.getElementById("addElementBtn").textContent = "+ Add " + schemas[tab].label;
     renderCurrentElementView();
   }
@@ -243,6 +262,7 @@ function gatherOptions() {
   }
   if (Object.keys(model).length > 0) opts.model_options = model;
   else delete opts.model_options;
+  applyAdvancedOptions(opts);
   return opts;
 }
 
@@ -442,16 +462,124 @@ function updateElementField(i, field, value, fieldType) {
     elements[i][field] = value ? Number(value) : null;
   } else if (fieldType === "boolean") {
     elements[i][field] = value === "" ? null : value === "true";
-  } else if (fieldType === "number_or_file") {
-    if (value === "" || value === null) {
-      elements[i][field] = null;
-    } else {
-      const num = Number(value);
-      elements[i][field] = isNaN(num) ? value : num;
-    }
+  } else if (fieldType === "number_or_file" || fieldType === "json") {
+    const parsed = parseCellValue(value, fieldType);
+    if (parsed === undefined) return false;  // invalid JSON: keep the old value
+    elements[i][field] = parsed;
   } else {
     elements[i][field] = value || null;
   }
+  return true;
+}
+
+// Text of a cell / input -> value.  Schedules accept a number, a file
+// name or a JSON array (per-stage / per-block values); "json" fields a
+// JSON value.  Returns undefined for text that is not valid JSON.
+function parseCellValue(value, fieldType) {
+  if (value === "" || value === null || value === undefined) return null;
+  const text = String(value).trim();
+  if (fieldType === "json" || text.startsWith("[") || text.startsWith("{")) {
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      return fieldType === "json" || text.startsWith("[") ? undefined : text;
+    }
+  }
+  if (fieldType === "number_or_file") {
+    const num = Number(text);
+    return isNaN(num) ? text : num;
+  }
+  return text;
+}
+
+// Value -> text of a cell / input (arrays and objects as JSON).
+function cellText(val) {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "object") return JSON.stringify(val);
+  return String(val);
+}
+
+function onElementInput(input, i, field, fieldType) {
+  const ok = updateElementField(i, field, input.value, fieldType);
+  input.classList.toggle("invalid", ok === false);
+  input.title = ok === false ? "Not valid JSON: the previous value is kept" : input.dataset.help || "";
+}
+
+// <datalist> of the names of every element of a type (reference inputs).
+function refDatalist(refType) {
+  const id = "dl-ref-" + refType;
+  let dl = document.getElementById(id);
+  if (!dl) {
+    dl = document.createElement("datalist");
+    dl.id = id;
+    document.body.appendChild(dl);
+  }
+  dl.innerHTML = (caseData.system[refType] || [])
+    .map((e) => `<option value="${escapeHtml(e.name != null ? e.name : e.uid)}"></option>`)
+    .join("");
+  return id;
+}
+
+// Marks an HTML fragment built ONLY from escapeHtml / jsAttrString
+// output and literals, so it may be interpolated into more markup
+// (test_static_js_escaping accepts trustedHtml(...) for that reason).
+function trustedHtml(fragment) {
+  return fragment;
+}
+
+function fieldLabel(field) {
+  const unit = field.unit ? ` <span class="unit">[${escapeHtml(field.unit)}]</span>` : "";
+  return escapeHtml(field.name) + unit + (field.required ? " *" : "");
+}
+
+function fieldHelp(field) {
+  let help = field.description || "";
+  if (field.default !== undefined) help += (help ? " " : "") + "(default: " + field.default + ")";
+  if (field.ref) help += (help ? " " : "") + "→ " + field.ref;
+  return help;
+}
+
+function fieldInputHtml(field, i, val) {
+  const help = fieldHelp(field);
+  const head = `<label class="${isJsonField(field, val) ? "wide" : ""}" data-help="${escapeHtml(help)}" title="${escapeHtml(help)}">`;
+  const label = trustedHtml(head + fieldLabel(field));
+  if (field.type === "boolean" && (val === null || val === undefined || typeof val === "boolean")) {
+    return `${trustedHtml(label)}
+      <select onchange="updateElementField(${i},${jsAttrString(field.name)},this.value,'boolean')">
+        <option value="" ${val == null ? "selected" : ""}>—</option>
+        <option value="true" ${val === true ? "selected" : ""}>Yes</option>
+        <option value="false" ${val === false ? "selected" : ""}>No</option>
+      </select></label>`;
+  }
+  if ((field.type === "integer" || field.type === "number") && (val == null || typeof val === "number")) {
+    return `${trustedHtml(label)}
+      <input type="number" step="${field.type === "integer" ? "1" : "any"}" value="${escapeHtml(cellText(val))}"
+        onchange="updateElementField(${i},${jsAttrString(field.name)},this.value,${jsAttrString(field.type)})"></label>`;
+  }
+  if (isJsonField(field, val)) {
+    return `${trustedHtml(label)}
+      <textarea rows="2" spellcheck="false"
+        onchange="onElementInput(this,${i},${jsAttrString(field.name)},${field.type === "json" ? "'json'" : "'number_or_file'"})">${escapeHtml(cellText(val))}</textarea></label>`;
+  }
+  if (field.type === "number_or_file") {
+    return `${trustedHtml(label)}
+      <input type="text" value="${escapeHtml(cellText(val))}" placeholder="number, [array] or file"
+        onchange="onElementInput(this,${i},${jsAttrString(field.name)},'number_or_file')"></label>`;
+  }
+  const hasList = !!(field.ref && schemas[field.ref]);
+  return `${trustedHtml(label)}
+    <input type="text" value="${escapeHtml(cellText(val))}" list="${escapeHtml(hasList ? refDatalist(field.ref) : "")}"
+      placeholder="${escapeHtml(field.ref ? field.ref + " name or uid" : "")}"
+      onchange="updateElementField(${i},${jsAttrString(field.name)},this.value,'string')"></label>`;
+}
+
+function isJsonField(field, val) {
+  return field.type === "json" || (val !== null && val !== undefined && typeof val === "object");
+}
+
+// Geographic metadata: shown with the main fields of every card.
+function isGeoField(name) {
+  return name === "lat" || name === "lon" || name === "waypoints";
 }
 
 function renderElements() {
@@ -471,36 +599,29 @@ function renderElements() {
         <button class="btn-danger" onclick="removeElement(${i})">Remove</button>
       </div>`;
 
-    let fieldsHtml = '<div class="form-grid">';
+    const primary = [];
+    const advanced = [];
     for (const field of schema.fields) {
-      const val = el[field.name];
-      const displayVal = val != null ? val : "";
-
-      if (field.type === "boolean") {
-        fieldsHtml += `<label>${escapeHtml(field.name)}
-          <select onchange="updateElementField(${i},${jsAttrString(field.name)},this.value,'boolean')">
-            <option value="" ${val == null ? "selected" : ""}>—</option>
-            <option value="true" ${val === true ? "selected" : ""}>Yes</option>
-            <option value="false" ${val === false ? "selected" : ""}>No</option>
-          </select></label>`;
-      } else if (field.type === "integer") {
-        fieldsHtml += `<label>${escapeHtml(field.name)}${field.required ? " *" : ""}
-          <input type="number" value="${escapeHtml(displayVal)}" onchange="updateElementField(${i},${jsAttrString(field.name)},this.value,'integer')"></label>`;
-      } else if (field.type === "number") {
-        fieldsHtml += `<label>${escapeHtml(field.name)}${field.required ? " *" : ""}
-          <input type="number" step="any" value="${escapeHtml(displayVal)}" onchange="updateElementField(${i},${jsAttrString(field.name)},this.value,'number')"></label>`;
-      } else if (field.type === "number_or_file") {
-        fieldsHtml += `<label>${escapeHtml(field.name)}${field.required ? " *" : ""}
-          <input type="text" value="${escapeHtml(displayVal)}" placeholder="number or filename"
-            onchange="updateElementField(${i},${jsAttrString(field.name)},this.value,'number_or_file')"></label>`;
-      } else {
-        // string or ref
-        fieldsHtml += `<label>${escapeHtml(field.name)}${field.required ? " *" : ""}
-          <input type="text" value="${escapeHtml(displayVal)}"
-            onchange="updateElementField(${i},${jsAttrString(field.name)},this.value,'string')"></label>`;
-      }
+      if (field.advanced && !isGeoField(field.name)) advanced.push(field);
+      else primary.push(field);
     }
+    let fieldsHtml = '<div class="form-grid">';
+    for (const field of primary) fieldsHtml += fieldInputHtml(field, i, el[field.name]);
     fieldsHtml += "</div>";
+    if (advanced.length) {
+      const set = advanced.filter((f) => el[f.name] !== null && el[f.name] !== undefined).length;
+      fieldsHtml += `<details class="more-fields"${set ? " open" : ""}>
+        <summary>More fields (${escapeHtml(set)} set of ${escapeHtml(advanced.length)})</summary>
+        <div class="form-grid">`;
+      for (const field of advanced) fieldsHtml += fieldInputHtml(field, i, el[field.name]);
+      fieldsHtml += "</div></details>";
+    }
+    // Keys the schema does not know (kept untouched on save).
+    const known = new Set(schema.fields.map((f) => f.name));
+    const extra = Object.keys(el).filter((k) => !known.has(k) && el[k] !== null);
+    if (extra.length) {
+      fieldsHtml += `<p class="help-text">Also kept: ${escapeHtml(extra.join(", "))}</p>`;
+    }
 
     card.innerHTML = headerHtml + fieldsHtml;
     container.appendChild(card);
@@ -562,18 +683,19 @@ function renderSpreadsheet(retryCount) {
   var elements = getElements();
   var schema = schemas[currentElementType];
   if (!schema) return;
+  var shown = spreadsheetFields(schema, elements);
 
-  var columns = schema.fields.map(function (field) {
+  var columns = shown.map(function (field) {
     var col = { title: field.name, width: 120 };
     if (field.type === "boolean") {
       col.type = "dropdown";
       col.source = ["—", "true", "false"];
       col.width = 80;
-    } else if (field.type === "integer") {
+    } else if (field.type === "integer" && !columnHasObjects(elements, field.name)) {
       col.type = "numeric";
       col.mask = "#,##0";
       col.decimal = ".";
-    } else if (field.type === "number") {
+    } else if (field.type === "number" && !columnHasObjects(elements, field.name)) {
       col.type = "numeric";
       col.decimal = ".";
     } else {
@@ -584,25 +706,25 @@ function renderSpreadsheet(retryCount) {
 
   // Build data rows from existing elements
   var data = elements.map(function (el) {
-    return schema.fields.map(function (field) {
+    return shown.map(function (field) {
       var val = el[field.name];
       if (val === null || val === undefined) {
         return field.type === "boolean" ? "—" : "";
       }
       if (field.type === "boolean") return String(val);
-      return val;
+      return cellText(val);
     });
   });
 
   // Ensure at least one empty row when no elements exist
   if (data.length === 0) {
-    data = [schema.fields.map(function () { return ""; })];
+    data = [shown.map(function () { return ""; })];
   }
 
   spreadsheetInstance = jspreadsheet(container, {
     data: data,
     columns: columns,
-    minDimensions: [schema.fields.length, 1],
+    minDimensions: [shown.length, 1],
     allowInsertRow: true,
     allowDeleteRow: true,
     allowInsertColumn: false,
@@ -627,13 +749,35 @@ function renderSpreadsheet(retryCount) {
   });
 }
 
+// Columns of the spreadsheet: the primary fields plus every advanced
+// field some element sets (all of them with "show all columns").
+function spreadsheetFields(schema, elements) {
+  var all = document.getElementById("sheetAllColumns");
+  if (all && all.checked) return schema.fields.slice();
+  return schema.fields.filter(function (f) {
+    if (!f.advanced || isGeoField(f.name)) return true;
+    return elements.some(function (el) { return el[f.name] !== null && el[f.name] !== undefined; });
+  });
+}
+
+function columnHasObjects(elements, name) {
+  return elements.some(function (el) { return el[name] !== null && typeof el[name] === "object"; });
+}
+
 function syncSpreadsheetToData() {
   if (!spreadsheetInstance || !currentElementType) return;
   var schema = schemas[currentElementType];
   if (!schema) return;
+  var old = getElements();
+  var shown = spreadsheetFields(schema, old);
 
   var tableData = spreadsheetInstance.getData();
   var newElements = [];
+  // Rows may be re-sorted: match them to the old elements by uid.
+  var byUid = {};
+  old.forEach(function (el) { if (el.uid !== null && el.uid !== undefined) byUid[String(el.uid)] = el; });
+  var uidCol = shown.findIndex(function (f) { return f.name === "uid"; });
+  var bad = [];
 
   for (var r = 0; r < tableData.length; r++) {
     var row = tableData[r];
@@ -641,24 +785,33 @@ function syncSpreadsheetToData() {
     var allEmpty = row.every(function (cell) { return cell === "" || cell === null || cell === undefined; });
     if (allEmpty) continue;
 
-    var el = {};
-    for (var c = 0; c < schema.fields.length; c++) {
-      var field = schema.fields[c];
+    var prev = uidCol >= 0 ? byUid[String(row[uidCol])] : old[r];
+    // Start from the old element: fields not shown as columns survive.
+    var el = prev ? JSON.parse(JSON.stringify(prev)) : {};
+    for (var c = 0; c < shown.length; c++) {
+      var field = shown[c];
       var val = row[c];
 
       if (val === "" || val === null || val === undefined) {
         el[field.name] = null;
+      } else if (prev && cellText(prev[field.name]) === String(val)) {
+        el[field.name] = prev[field.name];  // unchanged cell: keep the exact value
       } else if (field.type === "integer") {
         el[field.name] = parseInt(val, 10);
         if (isNaN(el[field.name])) el[field.name] = null;
-      } else if (field.type === "number") {
+      } else if (field.type === "number" && !String(val).trim().startsWith("[")) {
         el[field.name] = Number(val);
         if (isNaN(el[field.name])) el[field.name] = null;
       } else if (field.type === "boolean") {
         el[field.name] = val === "true" ? true : val === "false" ? false : null;
-      } else if (field.type === "number_or_file") {
-        var num = Number(val);
-        el[field.name] = isNaN(num) ? val : num;
+      } else if (field.type === "number_or_file" || field.type === "json" || field.type === "number") {
+        var parsed = parseCellValue(val, field.type === "number" ? "number_or_file" : field.type);
+        if (parsed === undefined) {
+          bad.push(field.name + " (row " + (r + 1) + ")");
+          el[field.name] = prev ? prev[field.name] : null;
+        } else {
+          el[field.name] = parsed;
+        }
       } else {
         el[field.name] = val || null;
       }
@@ -668,6 +821,7 @@ function syncSpreadsheetToData() {
 
   caseData.system[currentElementType] = newElements;
   updateBadges();
+  if (bad.length) notify("Not valid JSON, previous value kept: " + bad.join(", "), "warn");
 }
 
 // ---------------------------------------------------------------------------
@@ -675,6 +829,7 @@ function syncSpreadsheetToData() {
 // ---------------------------------------------------------------------------
 
 function updateBadges() {
+  renderElementNav();
   for (const elemType of Object.keys(schemas)) {
     const badge = document.getElementById("badge-" + elemType);
     if (badge) {
@@ -724,7 +879,7 @@ async function downloadCase() {
     });
     if (!resp.ok) {
       const err = await resp.json();
-      alert("Error: " + (err.error || "Unknown error"));
+      notify("Error: " + (err.error || "Unknown error"), "error");
       return;
     }
     const blob = await resp.blob();
@@ -735,7 +890,7 @@ async function downloadCase() {
     a.click();
     URL.revokeObjectURL(url);
   } catch (e) {
-    alert("Download failed: " + e.message);
+    notify("Download failed: " + e.message, "error");
   }
 }
 
@@ -754,7 +909,7 @@ async function uploadCase(input) {
     });
     if (!resp.ok) {
       const err = await resp.json();
-      alert("Error: " + (err.error || "Unknown error"));
+      notify("Error: " + (err.error || "Unknown error"), "error");
       return;
     }
     const data = await resp.json();
@@ -769,10 +924,13 @@ async function uploadCase(input) {
     caseData.options = data.options || {};
 
     loadOptions(data.options);
+    renderAdvancedOptions();
     updateBadges();
+    if (typeof mapInvalidate === "function") mapInvalidate();
+    notify("Loaded " + (data.case_name || "case") + ": " + countElements() + " elements", "ok");
     switchTab("options");
   } catch (e) {
-    alert("Upload failed: " + e.message);
+    notify("Upload failed: " + e.message, "error");
   }
 }
 
@@ -788,7 +946,7 @@ async function previewJSON() {
     document.getElementById("jsonPreview").textContent = JSON.stringify(json, null, 2);
     document.getElementById("jsonModal").style.display = "flex";
   } catch (e) {
-    alert("Preview failed: " + e.message);
+    notify("Preview failed: " + e.message, "error");
   }
 }
 
@@ -803,7 +961,7 @@ function closeModal() {
 async function saveWsConfig() {
   const url = document.getElementById("wsUrl").value.trim();
   if (!url) {
-    alert("Please enter a webservice URL.");
+    notify("Please enter a webservice URL.", "error");
     return;
   }
   try {
@@ -882,6 +1040,7 @@ async function solveCase() {
     if (!resp.ok) {
       showSolverProgress(true, 100, "Submission failed: " + (result.error || "Unknown error"), true);
       updateWsDot(false);
+      notify("Solve not submitted: " + (result.error || "unknown error"), "error");
       return;
     }
 
@@ -894,6 +1053,7 @@ async function solveCase() {
     startPolling();
   } catch (e) {
     showSolverProgress(true, 100, "Submission failed: " + e.message, true);
+    notify("Solve not submitted: " + e.message, "error");
   }
 }
 
@@ -942,6 +1102,15 @@ async function pollStatus() {
       document.getElementById("solverActions").style.display = "block";
       // Do a final monitor poll to capture the finished state
       pollMonitor();
+    } else if (status === "failed" && data.stopped_on_request) {
+      // gtopt exit 4/5/6: stopped on request, not a failure.
+      stopPolling();
+      showSolverProgress(true, 100, data.stop_message || "Stopped on request", false, true);
+      document.getElementById("solverControls").style.display = "none";
+      if (data.stop_outcome !== "immediate") {
+        document.getElementById("solverActions").style.display = "block";
+      }
+      pollMonitor();
     } else if (status === "failed") {
       stopPolling();
       const errMsg = data.error || "Unknown error";
@@ -958,11 +1127,14 @@ async function pollStatus() {
 // ---------------------------------------------------------------------------
 
 async function stopCurrentJob(mode) {
+  // Each request is one escalation step (see /api/solve/stop): 1st =
+  // graceful stop (SIGTERM; gtopt saves cuts and writes its outputs),
+  // 2nd = fast stop, 3rd = immediate exit; Force Stop after that kills.
   if (!solverJobId) return;
   const isSoft = mode === "soft";
   const confirmMsg = isSoft
-    ? "Request a graceful stop? The SDDP solver will finish the current iteration and save cuts before stopping."
-    : "Force-stop the job immediately? This sends SIGTERM and cuts will NOT be saved.";
+    ? "Request a stop? gtopt saves cuts and writes its outputs before stopping (a second request hurries it up)."
+    : "Force the next stop step? Each Force Stop escalates: graceful, fast, immediate exit, then SIGKILL (outputs incomplete).";
   if (!confirm(confirmMsg)) return;
   const params = new URLSearchParams({ mode: isSoft ? "soft" : "force" });
   const url = `/api/solve/stop/${encodeURIComponent(solverJobId)}?${params}`;
@@ -970,15 +1142,12 @@ async function stopCurrentJob(mode) {
     const resp = await fetch(url, { method: "POST" });
     const data = await resp.json();
     if (resp.ok) {
-      const msg = isSoft
-        ? "Graceful stop requested — solver will finish the current iteration…"
-        : "Force-stop signal sent. Waiting for job to terminate…";
-      setSolverStatus(msg);
+      setSolverStatus(data.message || "Stop requested. Waiting for the job to stop…");
     } else {
-      alert("Stop failed: " + (data.error || "Unknown error"));
+      notify("Stop failed: " + (data.error || "Unknown error"), "error");
     }
   } catch (e) {
-    alert("Stop failed: " + e.message);
+    notify("Stop failed: " + e.message, "error");
   }
 }
 
@@ -1249,7 +1418,7 @@ function showSolverProgress(show, percent, text, isError, isComplete) {
 
 async function loadSolverResults() {
   if (!solverJobId) {
-    alert("No completed job to load.");
+    notify("No completed job to load.", "error");
     return;
   }
 
@@ -1257,14 +1426,14 @@ async function loadSolverResults() {
     const resp = await fetch(`/api/solve/results/${encodeURIComponent(solverJobId)}`);
     if (!resp.ok) {
       const data = await resp.json();
-      alert("Failed to load results: " + (data.error || "Unknown error"));
+      notify("Failed to load results: " + (data.error || "Unknown error"), "error");
       return;
     }
     resultsData = await resp.json();
     switchTab("results");
     renderResults();
   } catch (e) {
-    alert("Failed to load results: " + e.message);
+    notify("Failed to load results: " + e.message, "error");
   }
 }
 
@@ -1277,11 +1446,11 @@ async function refreshJobsList() {
       updateWsDot(true);
     } else {
       const data = await resp.json();
-      alert(data.error || "Failed to list jobs.");
+      notify(data.error || "Failed to list jobs.", "error");
       updateWsDot(false);
     }
   } catch (e) {
-    alert("Failed to list jobs: " + e.message);
+    notify("Failed to list jobs: " + e.message, "error");
   }
 }
 
@@ -1352,14 +1521,14 @@ async function loadJobResults(token) {
     const resp = await fetch(`/api/solve/results/${safeToken}`);
     if (!resp.ok) {
       const data = await resp.json();
-      alert("Failed to load results: " + (data.error || "Unknown error"));
+      notify("Failed to load results: " + (data.error || "Unknown error"), "error");
       return;
     }
     resultsData = await resp.json();
     switchTab("results");
     renderResults();
   } catch (e) {
-    alert("Failed to load results: " + e.message);
+    notify("Failed to load results: " + e.message, "error");
   }
 }
 
@@ -1369,7 +1538,7 @@ async function viewJobLogs(token) {
     var resp = await fetch("/api/solve/job_logs/" + safeToken);
     if (!resp.ok) {
       var errData = await resp.json().catch(function () { return {}; });
-      alert("Failed to load job logs: " + (errData.error || "Unknown error"));
+      notify("Failed to load job logs: " + (errData.error || "Unknown error"), "error");
       return;
     }
     var data = await resp.json();
@@ -1385,7 +1554,7 @@ async function viewJobLogs(token) {
     switchTab("results");
     renderResults();
   } catch (e) {
-    alert("Failed to load job logs: " + e.message);
+    notify("Failed to load job logs: " + e.message, "error");
   }
 }
 
@@ -1408,14 +1577,14 @@ async function uploadResults(input) {
     });
     if (!resp.ok) {
       const err = await resp.json();
-      alert("Error: " + (err.error || "Unknown error"));
+      notify("Error: " + (err.error || "Unknown error"), "error");
       return;
     }
     resultsData = await resp.json();
     switchTab("results");
     renderResults();
   } catch (e) {
-    alert("Upload failed: " + e.message);
+    notify("Upload failed: " + e.message, "error");
   }
 }
 
@@ -1431,7 +1600,7 @@ function renderResults() {
     solDiv.style.display = "block";
     for (const [k, v] of Object.entries(resultsData.solution)) {
       const tr = document.createElement("tr");
-      tr.innerHTML = `<td>${escapeHtml(k)}</td><td>${escapeHtml(String(v))}</td>`;
+      tr.innerHTML = `<td>${escapeHtml(k)}</td><td title="${escapeHtml(String(v))}">${escapeHtml(formatSummaryValue(v))}</td>`;
       solBody.appendChild(tr);
     }
   }
@@ -2294,4 +2463,157 @@ function closeTopoPopup(subsystem) {
   var s = subsystem || _activeTopoSubtab || "electrical";
   var popup = document.getElementById("topoPopup-" + s);
   if (popup) popup.style.display = "none";
+}
+
+
+// ---------------------------------------------------------------------------
+// Notifications (non-blocking; replace alert() for status messages)
+// ---------------------------------------------------------------------------
+
+function notify(msg, kind) {
+  let box = document.getElementById("toastBox");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "toastBox";
+    box.setAttribute("role", "status");
+    box.setAttribute("aria-live", "polite");
+    document.body.appendChild(box);
+  }
+  const div = document.createElement("div");
+  div.className = "toast toast-" + (kind || "info");
+  div.textContent = msg;
+  div.onclick = () => div.remove();
+  box.appendChild(div);
+  setTimeout(() => div.remove(), kind === "error" ? 12000 : 5000);
+}
+
+function countElements() {
+  return Object.values(caseData.system || {}).reduce((n, a) => n + (Array.isArray(a) ? a.length : 0), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Element navigation (generated from the catalog groups)
+// ---------------------------------------------------------------------------
+
+function navGroups() {
+  if (catalog.groups && catalog.groups.length) return catalog.groups;
+  return [{ slug: "all", title: "Elements", elements: Object.keys(schemas) }];
+}
+
+function renderElementNav() {
+  const nav = document.getElementById("elementNav");
+  if (!nav) return;
+  const filterEl = document.getElementById("navFilter");
+  const filter = filterEl ? filterEl.value.trim().toLowerCase() : "";
+  const allEl = document.getElementById("navShowAll");
+  const showAll = !!(allEl && allEl.checked);
+  let html = "";
+  for (const group of navGroups()) {
+    const items = [];
+    for (const key of group.elements) {
+      const schema = schemas[key];
+      if (!schema) continue;
+      const count = (caseData.system[key] || []).length;
+      const label = schema.plural || schema.label;
+      const match = filter && (label.toLowerCase().includes(filter) || key.includes(filter));
+      if (filter ? !match : !(showAll || count > 0 || CORE_ELEMENTS.has(key) || key === currentTab)) continue;
+      items.push(`<a href="#" class="nav-link${key === currentTab ? " active" : ""}" data-tab="${escapeHtml(key)}"
+        title="${escapeHtml(schema.type || key)}">${escapeHtml(label)}
+        <span class="badge${count ? " badge-set" : ""}" id="badge-${escapeHtml(key)}">${escapeHtml(count)}</span></a>`);
+    }
+    if (!items.length) continue;
+    html += `<div class="nav-group"><h4>${escapeHtml(group.title)}</h4>${trustedHtml(items.join(""))}</div>`;
+  }
+  nav.innerHTML = html || '<p class="help-text">No element type matches.</p>';
+}
+
+// ---------------------------------------------------------------------------
+// All options (generated from the JSON contract)
+// ---------------------------------------------------------------------------
+
+let advancedOptionsRendered = false;
+
+// Keys the basic form above edits (not repeated in the generated editor).
+function basicOptionKeys() {
+  const keys = new Set();
+  document.querySelectorAll('[id^="opt-"]').forEach((el) => keys.add(el.id.slice(4)));
+  return keys;
+}
+
+function optionSectionValues(opts, key) {
+  if (!key) return opts || {};
+  return (opts && typeof opts[key] === "object" && opts[key]) || {};
+}
+
+function renderAdvancedOptions() {
+  const box = document.getElementById("advancedOptions");
+  if (!box || !catalog.options || !catalog.options.length) return;
+  const filterEl = document.getElementById("advOptFilter");
+  const filter = filterEl ? filterEl.value.trim().toLowerCase() : "";
+  const basic = basicOptionKeys();
+  const opts = caseData.options || {};
+  let html = "";
+  for (const section of catalog.options) {
+    const values = optionSectionValues(opts, section.key);
+    const rows = [];
+    for (const f of section.fields) {
+      if (basic.has(f.name) && (section.key === "" || section.key === "model_options")) continue;
+      const text = (section.key + " " + f.name + " " + (f.description || "")).toLowerCase();
+      if (filter && !text.includes(filter)) continue;
+      const val = values[f.name];
+      const help = (f.description || "") + (f.default !== undefined ? " (default: " + f.default + ")" : "");
+      const attrs = trustedHtml(`data-sec="${escapeHtml(section.key)}" data-field="${escapeHtml(f.name)}"
+        data-type="${escapeHtml(f.type)}" title="${escapeHtml(help)}"`);
+      let input;
+      if (f.type === "boolean") {
+        input = `<select ${trustedHtml(attrs)}><option value="">—</option>
+          <option value="true" ${val === true ? "selected" : ""}>Yes</option>
+          <option value="false" ${val === false ? "selected" : ""}>No</option></select>`;
+      } else {
+        input = `<input type="text" ${trustedHtml(attrs)} placeholder="${escapeHtml(f.default !== undefined ? f.default : "")}"
+          value="${escapeHtml(cellText(val))}">`;
+      }
+      rows.push(`<label title="${escapeHtml(help)}">${escapeHtml(f.name)}${trustedHtml(input)}</label>`);
+    }
+    if (!rows.length) continue;
+    const title = section.key || "top level";
+    const nset = Object.keys(values).filter((k) => typeof values[k] !== "object" || values[k] === null).length;
+    html += `<details class="opt-section"${filter ? " open" : ""}><summary>${escapeHtml(title)}
+      <span class="badge${nset ? " badge-set" : ""}">${escapeHtml(rows.length)}</span></summary>
+      <div class="form-grid">${trustedHtml(rows.join(""))}</div></details>`;
+  }
+  box.innerHTML = html || '<p class="help-text">No option matches.</p>';
+  advancedOptionsRendered = true;
+}
+
+function applyAdvancedOptions(opts) {
+  if (!advancedOptionsRendered) return;
+  document.querySelectorAll("#advancedOptions [data-field]").forEach((el) => {
+    const sec = el.dataset.sec;
+    const name = el.dataset.field;
+    const target = sec ? (opts[sec] = opts[sec] && typeof opts[sec] === "object" ? opts[sec] : {}) : opts;
+    const raw = el.value.trim();
+    if (raw === "") {
+      delete target[name];
+    } else if (el.dataset.type === "boolean") {
+      target[name] = raw === "true";
+    } else {
+      const parsed = parseCellValue(raw, el.dataset.type === "number" ? "number_or_file" : "json");
+      target[name] = parsed === undefined || parsed === null ? raw : parsed;
+    }
+    if (sec && Object.keys(target).length === 0) delete opts[sec];
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const det = document.querySelector("details.advanced-options");
+  if (det) det.addEventListener("toggle", () => { if (det.open) renderAdvancedOptions(); });
+});
+
+// Summary values: numbers with at most 6 significant decimals and
+// thousands separators (the exact value stays in the tooltip).
+function formatSummaryValue(v) {
+  const num = typeof v === "number" ? v : Number(v);
+  if (v === "" || v === null || !Number.isFinite(num)) return String(v);
+  return num.toLocaleString("en-US", { maximumFractionDigits: Math.abs(num) >= 1000 ? 2 : 6 });
 }

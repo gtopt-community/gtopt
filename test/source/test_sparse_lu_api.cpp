@@ -25,9 +25,12 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/closed_runtime.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/sparse_lu.hpp>
 #include <gtopt/sparse_lu_backend.hpp>
 
+#include "config_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -322,13 +325,16 @@ TEST_CASE("sparse LU: a malformed pattern names its first defect")  // NOLINT
             .has_value());
 }
 
-TEST_CASE("sparse LU: exe_dir and the plugin search path")  // NOLINT
+TEST_CASE("sparse LU: exe_dir and the closed plugin search path")  // NOLINT
 {
   namespace fs = std::filesystem;
   const auto dir = gtopt::test::unique_test_dir("sparse_lu_exe_dir");
 
   SUBCASE("exe_dir is the parent of the link target")
   {
+    if constexpr (gtopt::platform::is_windows) {
+      return;  // needs a symlink (a Windows privilege)
+    }
     const auto link = dir / "self";
     fs::create_symlink("/opt/gtopt/bin/gtopt", link);
     CHECK(detail::exe_dir(link) == fs::path {"/opt/gtopt/bin"});
@@ -336,6 +342,9 @@ TEST_CASE("sparse LU: exe_dir and the plugin search path")  // NOLINT
 
   SUBCASE("a long target is read whole, never truncated")
   {
+    if constexpr (gtopt::platform::is_windows) {
+      return;  // needs a symlink (a Windows privilege)
+    }
     // close to PATH_MAX: the old fixed 4096-byte readlink buffer kept
     // only a prefix of a longer target without an error
     fs::path target {"/"};
@@ -365,22 +374,26 @@ TEST_CASE("sparse LU: exe_dir and the plugin search path")  // NOLINT
     CHECK_FALSE(detail::exe_dir().empty());
   }
 
-  SUBCASE("plugin_dirs: GTOPT_PLUGIN_DIR first, exe-relative, then system")
+  SUBCASE("the search path is closed: an external GTOPT_PLUGIN_DIR is out")
   {
-    const fs::path exe {"/x/bin"};
-    CHECK(detail::plugin_dirs("/p", exe)
-          == std::vector<fs::path> {
-              "/p",
-              exe / ".." / "lib" / "gtopt" / "plugins",
-              exe / "plugins",
-              exe / ".." / "plugins",
-              exe,
-              "/usr/local/lib/gtopt/plugins",
-          });
-    CHECK(detail::plugin_dirs("", exe).front()
-          == exe / ".." / "lib" / "gtopt" / "plugins");
-    CHECK(detail::plugin_dirs("", "")
-          == std::vector<fs::path> {"/usr/local/lib/gtopt/plugins"});
+    // gtoptTests runs in its build tree; the scratch dir lies outside it.
+    REQUIRE_FALSE(path_inside(dir, running_own_tree().root));
+    const test::config::ScopedEnv env {"GTOPT_PLUGIN_DIR", dir.string()};
+    const test::config::ScopedEnv allow {"GTOPT_ALLOW_EXTERNAL_PLUGINS",
+                                         std::nullopt};
+    const auto dirs = detail::plugin_search_dirs();
+    CHECK(std::ranges::find(dirs, dir) == dirs.end());
+    CHECK(std::ranges::find(dirs, fs::path {"/usr/local/lib/gtopt/plugins"})
+          == dirs.end());
+  }
+
+  SUBCASE("opt-in: GTOPT_ALLOW_EXTERNAL_PLUGINS=1 searches it first")
+  {
+    const test::config::ScopedEnv env {"GTOPT_PLUGIN_DIR", dir.string()};
+    const test::config::ScopedEnv allow {"GTOPT_ALLOW_EXTERNAL_PLUGINS", "1"};
+    const auto dirs = detail::plugin_search_dirs();
+    REQUIRE_FALSE(dirs.empty());
+    CHECK(dirs.front() == dir);
   }
   fs::remove_all(dir);
 }

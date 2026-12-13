@@ -45,6 +45,7 @@
    - [5.18 Energy Carriers (Thermal, Hydrogen, Ammonia)](#518-energy-carriers-thermal-hydrogen-ammonia)
    - [5.19 Gas Network (Nodes, Pipes, Compressors, Gas Turbines)](#519-gas-network-nodes-pipes-compressors-gas-turbines)
    - [5.20 Plant Configuration Groups](#520-plant-configuration-groups)
+   - [5.21 Data Center (Token Market)](#521-data-center-token-market)
 6. [Scaling and Solver Options](#6-scaling-and-solver-options)
    - [6.1 Objective Scaling](#61-objective-scaling)
    - [6.2 Voltage Angle Scaling](#62-voltage-angle-scaling)
@@ -208,6 +209,7 @@ scenarios, stages, and blocks.
 | $\overline{F}_o$ | `fmax` (volume right) | Volume-right per-block extraction cap | m³/s |
 | $D_o$ | `demand` (volume right) | Stage demand target | m³ |
 | $c_o^f$ | `fail_cost` (volume right) | Volume-right deficit penalty | \$/m³ |
+| $c_o^e$ | `ecost` (volume right) | Cost of the held rights volume, charged per `ecost_mode` | \$/hm³ |
 | $\alpha_o$ | `flow_conversion_rate` | Flow-to-volume conversion (= $0.0036$) | hm³/((m³/s)·h) |
 | $\rho_\tau$ | `fcr` (LNG) | Flow conversion rate (tank volume) | — |
 | $\lambda_\tau$ | `annual_standing_loss` (LNG) | Boil-off rate | 1/year |
@@ -335,7 +337,7 @@ appended in the same order.
 | (C4) | Generator output bounds | §5.2 | $g, s, t, b$ |
 | (C5) | Capacity expansion | §5.11 | $g, t$ |
 | (C6) | Generator profile | §5.3 | $g, s, t, b$ |
-| (C7) | Demand minimum energy | §5.4 | $d, s, t$ |
+| (C7) | Demand minimum energy (`served`: per period; `lman`: per stage) | §5.4 | $d, s, t$ |
 | (C8) | Line capacity | §5.5 | $l, s, t, b$ |
 | (C9) | Battery state of charge | §5.7 | $e, s, t, b$ |
 | (C10) | Converter coupling | §5.8 | $v, s, t, b$ |
@@ -448,6 +450,20 @@ Additional OPEX terms may include:
 - **Spillway cost**: $`\sum_{r} c_{r,t}^{\text{spill}} \; \text{spill}_{r,s,t,b}`$
 - **Junction drain cost**: $`\sum_{j} c_{j}^{\text{drain}} \; \delta_{j,s,t,b}`$
   (§5.10)
+- **Spill O&M cost** (default on, `spill_om_cost`):
+  $`\sum_{r} 0.0036 \, c_r^{\text{om}} \bigl( \text{spill}_{r,s,t,b} + \delta_{j(r),s,t,b} + \sum_{w \in \mathcal{W}_r^{\text{spill}}} Q_{w,s,t,b} \bigr)`$,
+  with $c_r^{\text{om}}$ [\$/hm³] the reservoir's `spill_om_cost`, else
+  $`\min\bigl(c^{\text{om}}, 0.01 \, E_r / 0.0036\bigr)`$ for the global
+  $c^{\text{om}}$ (default 1 \$/hm³; no cap when $E_r = 0$), $E_r$ the
+  downstream chain [MW/(m³/s)] ($\sum$ downstream production factors, or
+  explicit `energy_equivalent_factor` $\times \alpha_r$); 0.0036 is the
+  physical hm³ per (m³/s)·h, independent of the volume unit $\alpha_r$
+  (`flow_conversion_rate`); $j(r)$ the reservoir's junction (only when it
+  drains) and $\mathcal{W}_r^{\text{spill}}$ the spill waterways
+  (`_ver`, `Vert_`, `type = "spill"`) leaving $j(r)$.  Added on top of
+  $c^{\text{spill}}$, $c^{\text{drain}}$ and $c_w$; its energy
+  equivalent is at most 0.01 \$/MWh.  Breaks spill-degenerate SDDP
+  faces.  <!-- source: source/spill_om_cost.cpp -->
 - **Emission price and CCS cost**:
   $`\sum_{\nu} c^{\text{em}}_{z(\nu),t} \, (\alpha^{\text{em}}_{\nu,t,b} / \Delta_b) \, p_{g(\nu),s,t,b}`$
   plus capture cost (§5.14 bis); soft emission-cap slack
@@ -860,6 +876,21 @@ $c_g^{\text{spill}} \cdot \omega\_{s,t,b}$.
 > kept in that (rare) case instead.
 > <!-- source: include/gtopt/profile_object_lp.hpp (add_profile_to_lp) -->
 
+**Capacity profiles.**  A `capacity_profile_array` entry is the
+owner-tagged form of both profile rows: `owner_kind = "generator"`
+builds the row of this section on the owner's generation columns,
+`owner_kind = "demand"` the row of §5.4 bis on its load columns, with
+`scost` as $c^{\text{spill}}$.  The legacy `generator_profile_array` and
+`demand_profile_array` entries are folded into it when the case is
+read, so both go through one LP assembly.  The owner must define a
+`capacity` or an expansion (else the build fails); an owner with no
+column in the stage (zero `pmax` in every block, not yet in service)
+gets no row; a demand owner with `fail_segments` is rejected.  Rows,
+columns and output files keep the legacy class names
+(`GeneratorProfile`, `DemandProfile`).
+<!-- source: source/capacity_profile_lp.cpp -->
+<!-- source: include/gtopt/capacity_profile_traits.hpp -->
+
 ### 5.4 Demand Constraints
 
 #### Demand Balance
@@ -977,30 +1008,56 @@ lower bound is $\max(0, p^{\min})$).
 
 #### Minimum Energy Constraint (Optional)
 
-When a minimum energy requirement $E_d^{\min}$ is specified:
+A minimum energy requirement $E_d^{\min}$ [MWh] (`Demand.emin`) has two
+formulations, chosen per demand by `Demand.emin_mode` (default
+`model_options.demand_emin_mode`, itself `"served"` when unset; a demand
+with `emin_period` and no `emin_mode` is `"served"`).
+$c^{e}_{d,t}$ is `Demand.ecost` [\$/MWh], $\pi_s$ the scenario
+probability, $\delta_t$ the stage discount factor.
+
+**`served` (default): energy on the served load.**  The requirement is
+on the served load $`\ell_{d,s,t,b} \in [\underline{L}, \overline{L}]`$
+itself (no extra column), per period $`\mathcal{P}`$:
 
 ```math
-\sum_{b \in \mathcal{B}_t} \ell_{d,s,t,b}^{\text{man}} \cdot \Delta_b \;\geq\; E_d^{\min}
+\sum_{b \in \mathcal{P}} \ell_{d,s,t,b}\, \tau_b \;+\; u_{d,s,\mathcal{P}}
+\;\ge\; E_d^{\min} \cdot h_{\mathcal{P}} / 24,
+\qquad 0 \le u_{d,s,\mathcal{P}} \le E_d^{\min} h_{\mathcal{P}} / 24,
+\qquad \text{cost}(u) = c^{e}_{d,t}\, \pi_s\, \delta_t\, u
+```
+
+(`emin_period = "day"`: $`\mathcal{P}`$ the 24 h windows of the real
+block hours $`\tau_b`$, grouped as the battery cycle limit,
+$`h_{\mathcal{P}}`$ their hours; `"stage"` or unset: one period,
+$`\tau_b = \Delta_b`$, RHS $`E_d^{\min}`$).  The shortfall
+$`u \ge 0`$ [MWh] (`eshort`) exists only when `ecost` is set; otherwise
+the floor is hard.  This is a flexible load with an energy need (managed
+EV charging: $`\overline{L}`$ = plugged cars × charger power, with
+`fcost: 0`).
+
+**`lman` (legacy PLP managed demand).**  An extra load
+$`\ell^{\text{man}}_{d,s,t,b} \in [0, E_d^{\min}/\Delta_b]`$ per block,
+withdrawn from the bus balance as
+$`(1+\lambda_d)\,\ell^{\text{man}}`$ and independent of
+$`\overline{L}`$, with one stage row and a per-MWh reward:
+
+```math
+\sum_{b \in \mathcal{B}_t} \ell_{d,s,t,b}^{\text{man}} \cdot \Delta_b \;\le\; E_d^{\min},
+\qquad
+\text{cost}(\ell^{\text{man}}_{d,s,t,b})
+  = -c^{e}_{d,t}\, \pi_s\, \delta_t\, \Delta_b\, \ell^{\text{man}}_{d,s,t,b}
 \qquad \forall \; d, s, t
 ```
 
-**Per-period energy on the served load** (`Demand.emin_period`,
-opt-in).  With `"stage"` or `"day"` the requirement is on the served
-load $`\ell_{d,s,t,b} \in [\underline{L}, \overline{L}]`$ itself (no
-$`\ell^{\text{man}}`$ column):
-
-```math
-\sum_{b \in \mathcal{P}} \ell_{d,s,t,b}\, \tau_b \;+\; u_{d,\mathcal{P}}
-\;=\; E_d^{\min} \cdot h_{\mathcal{P}} / 24
-\qquad \forall\, \mathcal{P} \in \text{days}(t)
-```
-
-(`"day"`: $`\mathcal{P}`$ the 24 h windows of the real block hours
-$`\tau_b`$, grouped as the battery cycle limit, $`h_{\mathcal{P}}`$ their
-hours; `"stage"`: one period, $`\tau_b = \Delta_b`$, RHS $`E_d^{\min}`$).
-$`u \ge 0`$ priced at `ecost` exists only when `ecost` is set; otherwise
-the row is hard.  This is a flexible load with a daily energy need
-(managed EV charging: $`\overline{L}`$ = plugged cars × charger power).
+Here $c^{e}$ falls back to the top tranche cost of a stepwise curve,
+then `fcost` at the stage's first block, then
+`model_options.demand_fail_cost`; only when none resolves is the row an
+equality.  When the floor is met and the ordinary load carries no value
+(`fcost = 0`), the two formulations give the same dispatch and the
+`lman` objective is lower by the constant
+$`c^{e}_{d,t}\, \pi_s\, \delta_t\, E_d^{\min}`$; with `fcost > 0`
+`served` counts the ordinary load toward $E_d^{\min}$ while `lman` adds
+it on top.
 
 ### 5.4 bis Demand Profile Constraints
 
@@ -1133,9 +1190,15 @@ $$
 
 `line_losses_mode` (per line, else `model_options`) selects the loss
 model.  The built-in default is `adaptive` with `loss_segments` $K = 4$
-and `loss_cost_eps` $\varepsilon_l = 0.1$ \$/MWh; `use_line_losses =
-false` (line or global) always wins and gives `none`.  A line with
-$R_l = 0$ or no rating is lossless in every mode.
+and `loss_cost_eps` $\varepsilon_l = 0.1$ \$/MWh; an explicit
+`use_line_losses = false` wins over a `line_losses_mode` of the same
+scope (the line, else `model_options`) and gives `none`.  Per-line
+values win over the global ones, so a line with `use_line_losses =
+true` keeps its losses under a global `false` (a warning counts such
+lines); `model_options.line_losses_override = true` (CLI
+`--no-line-losses` for the off case) applies the global switch to every
+line instead.  A line with $R_l = 0$ or no rating is lossless in every
+mode.
 
 | Mode | Columns per line and block | Rows per line and block |
 |---|---|---|
@@ -1187,7 +1250,7 @@ $c_l(b_{j-1}+b_j)$, priced by `loss_overflow_cost` (below).
 The bus balances get, per direction, $-f^\pm$ at the sending bus and
 $+f^\pm$ at the receiving bus, and the loss column according to
 `loss_allocation_mode`: $`-\ell^\pm_l`$ at the receiving bus
-(`receiver`, default), at the sending bus (`sender`), or
+(`receiver`, the default of these per-direction modes), at the sending bus (`sender`), or
 $`-\tfrac12\ell^\pm_l`$ at each end (`split`).  The loss column costs
 $`\varepsilon_l\,\omega_{s,t,b}`$ and each flow column the transfer cost
 $`c_{l,t}\,\omega_{s,t,b}`$.  The two directions are independent, so
@@ -1476,6 +1539,46 @@ past it stays **quadratic** (PLEXOS keeps $\ell = c_l f^2$ above the
 rating; a linear extrapolation on the last segment's slope would
 under-state it by about $2\times$ at $3 E_l$).
 
+**Unlimited lines are lossless by default**
+(`model_options.unlimited_line_losses`).  A line with no flow cap
+($`\overline{F}_l`$ unset) or a placeholder cap
+($`\overline{F}_l \ge 9999`$ MW: the "unlimited" value of MATPOWER /
+PSS/E / PLP data, or a hand-written $`10^6`$ / $`10^{30}`$), with no
+`loss_envelope` and not expandable, is an **unlimited** line: if its
+limit does not matter, neither do its losses.  Under the default
+`unlimited_line_losses = none` it is built lossless whatever its loss
+mode: ONE free signed flow column
+$`f_{l,b} \in [-\overline{F}_l, \overline{F}_l]`$ (unbounded when
+unset), the same column as `line_losses_mode = none`, so no
+$`f^+ = f^-`$ circulation can exist by construction.  The count and the
+names of such lines are logged once per run.  `unlimited_line_losses =
+tangent_signed_flow` keeps their losses with the `tangent_signed_flow`
+model (single signed flow column) over the envelope $`E_l`$ below, the
+only loss model the unlimited-capacity matrix test proves free of
+phantom losses under negative prices; `keep` is the historical
+behaviour described next (the line's own loss mode).
+
+**Unrated lines with losses** (`unlimited_line_losses
+= tangent_signed_flow | keep`).  Such a line has no physical range:
+spreading $K$ segments over $\pm 9999$ MW makes the first secant
+thousands of MW wide (WSCC 9: 508 MWh of LP losses against 48.5 MWh
+AC, with load shed).  Unless `loss_envelope` is set, it gets the
+decoupled envelope
+
+```math
+E_l = \min\Bigl(\sum_g \max_b \overline{P}_{g,b},\;
+      1.2 \max_b \sum_d \overline{L}_{d,b}\Bigr),
+```
+
+the per-stage generator capacity, or the peak system demand plus a
+20 % loss margin (in a DC network without phase-shifter loops each MW on
+a line is delivered to a load or lost on the way).  The flow cap is not
+changed; flow past $E_l$ keeps the overflow ladder below.  The number of
+unrated lossy lines is logged once per stage.  The fix at the source is
+to leave `tmax` empty for an unrated branch.  Only when neither side is
+defined (no generator capacity, no demand) is the line modelled
+lossless, with a warning.
+
 When $\overline{F}_l > E_l$, the range $[E_l, \overline{F}_l]$ is
 covered by a coarse geometric ladder
 
@@ -1572,6 +1675,32 @@ exactly $\kappa_l$ per MWh of loss above $c_l E_l^2$:
 * **No change** when $|f| \le E_l$ and no incentive exists: the tier is
   then idle (the rising prices also fix its bottom-up fill), so the
   optimum is the unguarded one.
+
+**Unlimited lines.**  A line with a `loss_envelope` but no flow cap
+(`tmax` / capacity unset, $\overline{F}_l = \infty$) has no finite end
+for the ladder.  Each emitter then adds ONE unbounded overflow column
+past $E_l$, priced like the ladder ($\kappa_l$ per MWh of the loss it
+carries):
+
+| Mode | Unbounded overflow column | Loss slope | Cost per unit |
+|------|---------------------------|------------|---------------|
+| `tangent_signed_flow` (segment form) | $u \ge 0$ in the abs rows | $2 c_l E_l$ | $2\kappa_l c_l E_l$ |
+| `tangent_signed_flow` + SOS2 | $u^\pm \ge 0$, $f = \sum_l b_l \lambda_l + u^+ - u^-$ | $2 c_l E_l$ | $2\kappa_l c_l E_l$ |
+| `bidirectional`, `piecewise` (secant layouts) | segment $K+1$ (the $K$ inner segments keep their width cap) | last inner slope $c_l (b_{K-1} + E_l)$ | $\kappa_l$ × slope |
+| `piecewise_direct` | segment $K+1$ | $c_l w (2K-1)$, $w = E_l / K$ | $\kappa_l$ × slope (+ `tcost`) |
+| `piecewise` + `tangent` layout | $\ell^{\text{ov}} \ge \ell - c_l E_l^2$, unbounded | — | $\kappa_l$ |
+
+In the tangent families the envelope tangents at $\pm E_l$ are added
+too, so $\ell$ reaches $c_l E_l^2$ at the envelope; the overflow chord
+slope $2 c_l E_l$ is that tangent's slope, hence never below a tangent
+row.  Past $E_l$ the loss continues linearly (below $c_l f^2$; set a
+finite `tmax` to get the quadratic ladder).  Before this tier existed
+the flow past $E_l$ rode an unbounded segment or loss column priced
+only at $\varepsilon_l$ — a free energy sink under bus prices below
+$-\varepsilon_l$ — and in `tangent_signed_flow` the $|f|$ ladder
+stopped at $E_l$, so the envelope capped the flow.  `linear` losses
+have no loss column; `make_config` warns for them on unlimited lines
+too.  Finite-`tmax` LPs are unchanged.
 
 The `midpoint` layout's de-biased loss row is two-sided,
 $`-s\,(w/2)^2 c_l \le s\,\ell - \sum_k s\,\text{loss}_k\,\text{seg}_k \le 0`$:
@@ -1883,6 +2012,41 @@ opts a line out, `auto` applies the certificate to that line under any
 global mode.  `gtopt_check_topology --directions` previews the
 classification.
 
+**Reactive direction (LinDistFlow).** Under `network_model = lindistflow`
+the same certificate runs on the reactive balance, independently of the
+active one (a line can be P-`both` and Q-one-way, or the reverse).  Each
+element of a bus's Q balance is classed by the sign of its reactive
+*injection* over the phase:
+
+* demand: $`Q = -\rho\,\ell_d`$, $`\ell_d \ge 0`$, with
+  $`\rho = q^{\mathrm{load}}/\overline{\ell}`$ (per block) or the
+  power-factor ratio: *withdraw* for $`\rho > 0`$, *inject* for
+  $`\rho < 0`$;
+* capacitor bank $`Q = q^{\mathrm{step}} n\, w`$, $`n, w \ge 0`$:
+  *inject*, a reactor ($`q^{\mathrm{step}} < 0`$) *withdraw*;
+* generator: a Q column in $`[\underline{Q}, \overline{Q}]`$ (unset =
+  $`\mp\infty`$; an inverter capability is symmetric) is *both* when the
+  range spans 0, else the sign of the range; a fixed power factor gives
+  $`Q = \rho\,p_g`$, the sign of $\rho$ (*both* when
+  $`\underline{P}_g < 0`$); unity pf adds nothing;
+* bus shunt $`Q = b\,w`$ and line charging $`(b/2)\,w`$ at both ends: the
+  sign of $b$ ($`w \ge 0`$); a booked reactive loss (`ldf_qloss_a/b`) is
+  a fixed withdrawal of its sign;
+* a bus outside the LinDistFlow zone (no Q balance) is *both*; batteries,
+  converters and processes have no Q term.
+
+Parallel circuits are never Q-certified (no KVL couples their reactive
+flows).  For a certified line `structural` bounds
+$`\mathrm{qflow}_l \in [0, \overline{Q}_l]`$ ($a\to b$) or
+$`[-\overline{Q}_l, 0]`$, with $`\overline{Q}_l`$ the exact box of its
+MVA polygon (`ldf_qflow_bound = rating`; $+\infty$ without a finite
+rating), and builds only the matching piece of the reactive-loss split
+$`Q = q^+ - q^-`$ (no direction binary).  The Q certificate is off when
+an AC correction loop books reactive terms after the build
+(`ldf_ac_check = slp`, `ac_check = derate`), and for switchable lines
+and the guard-rail lines above.  An explicit `Line.flow_direction` is
+P-only.  `report` logs both counts.
+
 #### Dynamic Line Rating through Critical Spans (`Line.dlr`)
 
 A line with a `dlr` object carries a set $\mathcal{K}_l$ of **critical
@@ -2056,13 +2220,30 @@ $$
 \frac{\theta_{a,s,t,b} - \theta_{b,s,t,b}}{X_l / V^2} = f_{l,s,t,b}^{+} - f_{l,s,t,b}^{-}
 $$
 
-> **Unit convention:** $V$ is the line's `voltage` field (defaults to 1.0)
-> and $X_l$ is the `reactance`. The two must use a consistent unit system:
+> **Unit convention**: $V^2$ is the impedance base of
+> the line, and $x_\tau = \tau X_l/V^2$ is in rad/MW, so $\theta$, the
+> phase shift $\varphi_l$ and `angle_max_deg` are in rad:
 >
-> | Mode | $V$ | $X_l$ | $B_l = V^2/X_l$ |
-> |------|-----|-------|------------------|
-> | **Per-unit** (default, `voltage` omitted) | 1.0 | p.u. | p.u. |
-> | **Physical** (`voltage` in kV) | kV | Ω | MW/rad |
+> | Mode | $V^2$ | $X_l$, $R_l$ |
+> |------|-------|--------------|
+> | **Physical** (`voltage` in kV) | kV² | Ω (kV² = Ω·MW) |
+> | **Per-unit, declared** (`line_impedance_units = "pu"`, `voltage` omitted) | $S_\text{base}$ [MVA] | p.u. on $S_\text{base}$ |
+> | **Per-unit, undeclared** (default, `voltage` omitted) | 1 | p.u. on 1 MVA, i.e. $X_l$ = $x_\tau$ [rad/MW] |
+>
+> $S_\text{base}$ is `model_options.ac_check_base_mva` (default
+> 100 MVA), the base the AC check and AC-OPF already use.  The same
+> $V^2$ divides the loss ($\ell = R_l f^2/V^2$) and gives the angle cap
+> of `angle_max_deg` ($\lvert f \rvert \le V^2 \delta/(\tau X_l)$,
+> $\delta$ in rad).  The phase shift $\varphi_l$ is never scaled.  The
+> zero-impedance tie floor and the DC-link classification read $X_l$
+> with $V = 1$ on a line without voltage in both per-unit modes.  The
+> three modes are a pure rescaling of one another: the same physical
+> network written in any of them has the same optimum, flows and phase
+> shifter effect.  Undeclared, p.u. values on 100 MVA without voltage
+> are read as 100× larger impedances (the PST and the angle cap then
+> act 100× weaker, the loss is 100× larger): declare
+> `line_impedance_units = "pu"` for such data, or divide $X_l$, $R_l$ by
+> $S_\text{base}$.
 >
 > Mixing conventions (e.g. $V = 220$ kV with $X = 0.01$ p.u.) produces
 > an enormous susceptance and will cause numerical issues.
@@ -2081,6 +2262,16 @@ the constraint becomes:
 -\theta_{a,s,t,b} + \theta_{b,s,t,b} + \chi_l \, f_{l,s,t,b}^{+} - \chi_l \, f_{l,s,t,b}^{-} = 0
 \qquad \forall \; l, s, t, b
 ```
+
+The `node_angle` row is stored in rad (coefficients $\pm 1$ on
+$\theta$, $x_\tau$ on $f$) with row scale $1/\sigma_\theta$, the same
+row scale as the `cycle_basis` rows: the LP coefficients are $\pm 1$
+on $\theta^{\text{LP}}$ and $\chi_l \approx 1/3$ on the median line's
+flow, whatever the impedance base, and the row dual reads back in
+USD/rad.  This row scale is `lp_matrix_options.kvl_theta_row_scale`; unset,
+it is on only under `line_impedance_units = "pu"` (rows with
+$x_\tau = X/S_\text{base}$), otherwise the natural row (scale 1) is
+kept.  It changes numerics only, not the optimum.
 
 #### Transformer and Phase-Shifting Transformer Model
 
@@ -2111,6 +2302,58 @@ line constraint above. The parameters support per-stage schedules (scalar,
 inline array, or Parquet filename) — useful for OLTC (on-load tap changer)
 models where the tap position can vary across planning stages.
 
+##### Controllable phase shifter (`phase_shift_mode = "controllable"`)
+
+A controllable PST makes the angle a per-block decision
+$`\alpha_{l,s,t,b}`$ [degrees] (column `Line.phase_shift_angle`) that
+replaces the fixed $`\varphi_l`$, within the per-stage range
+$`[\underline{\alpha}_{l,t}, \overline{\alpha}_{l,t}]`$
+(`phase_shift_min_deg`, `phase_shift_max_deg`):
+
+```math
+-\theta_{a,s,t,b} + \theta_{b,s,t,b} +
+(\tau_l \, \chi_l) \left(f_{l,s,t,b}^{+} - f_{l,s,t,b}^{-}\right)
++ \sigma_\theta \, \tfrac{\pi}{180} \, \alpha_{l,s,t,b} = 0,
+\qquad
+\underline{\alpha}_{l,t} \le \alpha_{l,s,t,b} \le \overline{\alpha}_{l,t}
+```
+
+so $`f_l = (\theta_a - \theta_b - \alpha_l)/x_l`$ (a positive angle reduces
+the a→b flow, as `phase_shift_deg` does).  In `cycle_basis` mode the
+column enters every loop row through the line with the loop orientation,
+$`\sum_{e \in C} o_{e,C}\,(x_{\tau,e} f_e + \tfrac{\pi}{180}\alpha_e) = -\sum_{e \in C,\,\text{fixed}} o_{e,C}\,\varphi_{e,\text{rad}}`$,
+and the
+big-M bounds of disjunctive loop / candidate rows count
+$`\max(|\underline{\alpha}|, |\overline{\alpha}|)`$ where a fixed shift
+counts $`|\varphi|`$.  The reduced cost of $`\alpha`$ is the marginal value
+of the angle range (\$/(deg·h), zero inside the range).  An optional tie-breaker
+$`c^\alpha_l \, \omega_{s,t,b} \, |\alpha_{l,s,t,b}|`$ (`phase_shift_cost`, default none) uses one column
+$`a \ge \pm\alpha`$.  The losses are unchanged; $`\alpha`$ is never an SDDP
+state.  A controllable PST may be switchable (`LineCommitment`, OTS) or an
+expansion candidate: in the KVL big-M disjunction (§ "Kirchhoff KVL big-M
+disjunction") the angle column stays in the gated row,
+
+```math
+-\theta_a + \theta_b + x_\tau f_{l,s,t,b} + \tfrac{\pi}{180}\alpha_{l,s,t,b}
++ M_l u_{l,s,t,b} \le M_l,
+\qquad
+-\theta_a + \theta_b + x_\tau f_{l,s,t,b} + \tfrac{\pi}{180}\alpha_{l,s,t,b}
+- M_l u_{l,s,t,b} \ge -M_l,
+```
+
+with
+
+```math
+M_l = 2\theta_{\max} + \tfrac{\pi}{180}\max(|\underline{\alpha}_{l,t}|, |\overline{\alpha}_{l,t}|)
+```
+
+(the fixed $`|\varphi_l|`$ term is 0 for a controllable PST); the shortest-path bound adds the same angle range, and
+the candidate rewrite of `node_angle` rows adds it to both its $`M`$ and
+its span.  At $`u = 0`$ the angle column is free inside its range and the
+flow is 0.  Validation warns when no DC KVL row exists.
+Literature check: `cases/pst_3bus` (Kirschen & Strbac 2004, §6.3.2, with
+a PST added on line 1–2).
+
 To model a transformer element in the JSON input, set `"type": "transformer"`
 on the line entry (optional tag used by the `pp2gtopt` converter and for
 documentation purposes):
@@ -2137,23 +2380,48 @@ A line's `reactance` field selects one of three KVL treatments:
 | $X_l = 0$ or $\lvert X_l / V^2 \rvert < \epsilon_X$ | zero-impedance tie | DC link (no KVL row) |
 | $\lvert X_l / V^2 \rvert \ge \epsilon_X$ | regular KVL row (above) | regular KVL row (above) |
 
-where $\epsilon_X$ is the effective zero-impedance floor
+where $\epsilon_X = \epsilon_X(k)$ is the effective zero-impedance floor
+of the line's voltage level $k$
 
 ```math
-\epsilon_X = \max\bigl(\epsilon_X^{\text{abs}},\;
-   \rho_X \cdot \operatorname{median}_{l : X_l \neq 0} \lvert X_l / V_l^2 \rvert\bigr),
+\epsilon_X(k) = \max\bigl(\epsilon_X^{\text{abs}},\;
+   \rho_X \cdot \operatorname{median}_{l \in L_k,\, X_l \neq 0}
+   \lvert X_l / V_l^2 \rvert\bigr),
 ```
 
-with $\epsilon_X^{\text{abs}}$ = `model_options.dc_line_reactance_threshold`
-(default $10^{-6}$ p.u.) and $\rho_X$ =
-`model_options.tiny_reactance_rel_threshold` (default $0.01$; $0$
+where $L_k$ is the set of lines of voltage level $k$ (the line
+`voltage`, $1$ when unset) and a line of level $k$ is a tie below
+$`\epsilon_X(k)`$ (`model_options.tiny_reactance_rel_scope =
+"voltage_level"`, default; `"global"`, the legacy rule, takes one median
+over every line), with $\epsilon_X^{\text{abs}}$ =
+`model_options.dc_line_reactance_threshold` (default $10^{-6}$ p.u.)
+and $\rho_X$ = `model_options.tiny_reactance_rel_threshold` (default $0.01$; $0$
 restores the absolute-only floor).  The relative term is independent of
 the unit system (per-unit, Ω/kV, or the PLEXOS $V = \sqrt{S_\text{base}}$
 convention) and catches placeholder reactances that sit at the absolute
 floor (PLEXOS generator-connection links with $X = 10^{-4}$ p.u.,
 $\chi = 10^{-6}$).  Tying a line whose $\chi_l$ is $\rho_X$ of the
 median shifts the flow split of a parallel path of median impedance by
-at most $\approx \rho_X$.  Setting both floors to $0$ leaves only explicit
+at most $\approx \rho_X$.
+
+*Why per voltage level.*  The per-unit impedance of a line class scales
+with its voltage: on a distribution feeder the LV service drops and the
+transformers sit two decades above the MV sections, so a pooled median
+is set by the most numerous class.  On a SMART-DS feeder (1,552 LV lines
+at $`\lvert X/V^2\rvert \approx 4 \cdot 10^{-2}`$, 802 lines at
+12.47 kV) the pooled floor is $`3.6 \cdot 10^{-4}`$ and ties real MV
+sections, dropping their $R$ and $X$ (AC losses 189 kW instead of
+387 kW).  The bound that justifies $\rho_X$ concerns the paths a tie
+actually parallels, and those are of its own voltage level, so the
+median is taken per level.  A fixed per-unit floor was the other
+option, but it is not independent of the unit system, which is what
+the relative term is for.  On single-voltage data (per unit, PLEXOS)
+both rules coincide, and on the CEN/PLP, COES and PET cases they tie
+the same lines.  The per-level floors travel in
+`model_options.tie_floor_levels` (derived at validation, not an input),
+read by every consumer: KVL rows, islands, AC check, $\theta$ scaling.
+
+Setting both floors to $0$ leaves only explicit
 $X_l = 0$ as ties.  HVDC links and PLP DC lines are emitted **without**
 `reactance`.
 
@@ -2182,11 +2450,7 @@ is lossless — no loss column, segment or link row is built for it;
 closes loops and contributes only $\varepsilon_l \varphi_l$ to the
 cycle right-hand side.  A cycle made only of ties degenerates to
 $0 = \sum \varepsilon_l \varphi_l$ and is dropped (with a warning when
-the net phase shift is nonzero).  Consequently the circulating split
-around a loop made only of ties is free, exactly as on a merged bus that
-keeps its branch flows and limits: any tiny-$X$ model fixes it by the
-ratio of the tiny reactances (placeholders in practice), and the tie LP
-is a relaxation of it (cost never higher).  A single tie in a loop with
+the net phase shift is nonzero).  A single tie in a loop with
 normal lines, ties in series and a tie in parallel with a normal line
 reproduce the $X \to 0$ flows exactly.  Ties join their buses for island
 detection and reference-angle pinning, like any AC line.  A tie between
@@ -2197,6 +2461,51 @@ The legacy `dc` treatment drops the KVL row, so the LP may open an
 arbitrary angle difference across a physically near-zero-impedance
 branch and use it as a free phase shifter, distorting loop flows and
 nodal prices.
+
+##### Cycles of zero-impedance ties
+
+A loop made only of ties (two parallel ties, a triangle of ties, ...)
+has no flow term in any KVL row, so a circulating flow around it costs
+nothing and changes nothing else: the LP is degenerate along it, and
+the solver's vertex may report flows up to the ties' ratings in
+opposite directions (9,999 MW each way on a double
+tie) with the objective and the duals unchanged.  The same holds for
+the LinDistFlow ties (§5.6 bis), on $`P_\ell`$ and $`Q_\ell`$.
+
+Under `model_options.tie_cycle_mode = "split"` (default), per stage the
+ties that circulate for free — built, lossless (one signed flow
+column), neither expansion candidates nor switchable, with symmetric
+flow bounds $`[-w_e, w_e]`$ in every block — form the tie subgraph
+$`\mathcal{T}_t`$; it is the tie set the AC check merges
+(`acpf::is_lp_tie`).  Each fundamental cycle $`C`$ of
+$`\mathcal{T}_t`$ (BFS spanning forest, as in `cycle_basis`) gets one
+row per block
+
+```math
+\sum_{e \in C} \varepsilon_e \, \frac{w_{\min,C}}{w_{e,b}} \, f_{e,s,t,b}
+= 0
+\qquad \forall \; s, t, b,
+```
+
+$`\varepsilon_e = \pm 1`$ the traversal sign, $`w_{e,b}`$ the tie's
+rating (its flow bound) at block $`b`$ and $`w_{\min,C}`$ the smallest
+one of the cycle (normalisation); equal weights when a rating is
+unbounded, no row at a block where one is zero (the rest of the cycle is
+then a path).  LinDistFlow ties get the same row on $`Q_\ell`$.  Rows
+and balances together fix the tie flows uniquely: they are the flows
+of a network whose impedances are $`\propto 1/w_e`$.  Parallel ties
+share a transfer in proportion to their ratings (equal ratings: equal
+shares), so their summed rating stays available and the feasible set
+of bus injections is unchanged; on a loop of ties between different
+buses the split can bind earlier than a free circulation when a tie
+rating binds.  Bus angles, balances and duals are those of `keep`;
+the cost is one row per tie cycle and block.  The phase shifts play no
+part: the flows of a tie have no KVL term.  The AC check reports the
+loop ties of a merged bus with the same rule
+(`acpf::merged_tie_flows` with the ratings).
+
+`tie_cycle_mode = "keep"` leaves the LP as before and warns once with
+the list of tie cycles.
 
 #### Reference Bus
 
@@ -2218,6 +2527,19 @@ For non-reference buses:
 \qquad \forall \; n \neq n^{\text{ref}},\; s, t, b
 ```
 
+Unless set (`model_options.theta_max`), the bound is derived so that it
+never caps a line flow:
+
+```math
+\theta_{\max} = \sum_l \overline{F}_l \, x_{\tau,l}
+```
+
+(each term at most $`10^3`$ rad, the sum in $`[2\pi, 10^5]`$).  A line
+with no flow cap, or a placeholder cap $`\ge 9999`$ MW, contributes $`E \, x_{\tau,l}`$ with the physical range
+$`E`$ of the unrated-line loss envelope above (from the planning data;
+unknown, e.g. a file schedule: the per-line ceiling), so an unrated line
+never gets the fictitious cap $`2\pi / x_{\tau,l}`$ of the $`2\pi`$
+floor.
 #### Enabling Conditions
 
 Kirchhoff constraints are added when **all** of:
@@ -2795,6 +3117,60 @@ feasible $`(w_a, y_\ell)`$ gives
 $`t_\ell = \sqrt{w_a/y_\ell} \in [\underline{t}_\ell, \overline{t}_\ell]`$.  The optimal tap is reported
 through `Line.vsqtap` and `Bus.vsq`.
 
+**Zero-impedance ties** (`model_options.tiny_reactance_mode = "tie"`,
+default).  As in the DC model (§5.6, "DC Links and Zero-Impedance
+Ties"), a LinDistFlow line whose drop coefficients are numerically
+negligible collapses to a tie: when both
+
+```math
+\frac{\lvert r_\ell \rvert}{V_\ell^2} < \epsilon_X^{\text{abs}}
+\quad\text{and}\quad
+\frac{\lvert x_\ell \rvert}{V_\ell^2} < \epsilon_X^{\text{abs}}
+```
+
+(or $`r_\ell = x_\ell = 0`$), with $`\epsilon_X^{\text{abs}}`$ =
+`model_options.dc_line_reactance_threshold` (default $10^{-6}$ p.u.) and
+$`V_\ell`$ the line `voltage`, else the receiving bus voltage (the $V$
+the drop row uses; $`\lvert Z/V^2\rvert`$ in p.u. on a 1 MVA base, the
+Kirchhoff $`x_\tau`$ measure), the drop row becomes
+
+```math
+\frac{w_{a}}{t_\ell^2} \;-\; w_{b} \;=\; -\delta_\ell
+```
+
+($`t_\ell`$ and the SLP offset $`\delta_\ell`$ kept; with optimised taps
+$`y_\ell - w_b = -\delta_\ell`$).  $`P_\ell`$ and $`Q_\ell`$ stay free
+within the rating and in both balances, and the line still joins its
+buses for radiality, loops and islands (a loop row sees a zero angle
+drop).  The tie is lossless: no active-loss model and no reactive-loss
+secants, unless `model_options.tie_line_losses = true`.  A candidate tie
+keeps its big-M drop pair; its hull rows have no drop terms and are not
+emitted.  The relative per-level floors of the DC model (medians of the
+θ lines) do not apply, and the resistance is held to the same floor
+(`dc_line_resistance_threshold` only drops a line's loss model).  With
+`model_options.ldf_tie_floor = "level"` (default `"absolute"`) the
+floor is per voltage level, as in the DC model but over the LinDistFlow
+lines themselves:
+
+```math
+\epsilon_X(V) \;=\; \max\Bigl(\epsilon_X^{\text{abs}},\;
+  \rho \cdot \operatorname{median}_{\ell \in \mathcal{L}^{\mathrm{LDF}}_V}
+  \frac{\lvert z_\ell \rvert}{V^2}\Bigr)
+```
+
+($\rho$ = `tiny_reactance_rel_threshold`, default 0.01;
+$`\lvert z_\ell \rvert = \sqrt{r_\ell^2 + x_\ell^2}`$), and both
+$`\lvert r_\ell \rvert / V^2`$ and $`\lvert x_\ell \rvert / V^2`$ must be
+below it.  The AC
+check merges such a line like a DC tie (`ac_check_tie_mode = merge`);
+`ldf_ac_check` keeps its physical $r_\ell, x_\ell$.  On the Santiago MV
+case the 12.5 kV segments ($`0.000171 + j0.0003`$ Ω:
+$`1.1 \cdot 10^{-6}`$ and $`1.9 \cdot 10^{-6}`$ p.u.) sit just above
+the absolute floor; the per-level floor ($`\approx 2.7 \cdot 10^{-6}`$
+from a median $`\lvert Z \rvert/V^2 \approx 2.7 \cdot 10^{-4}`$) ties
+them.  `tiny_reactance_mode = "dc"` (legacy) keeps the full drop row on
+every line.
+
 **MVA polygon** (`Line.mva`, $k = 0,\dots,K-1$,
 $`\theta_k = 2\pi k / K`$, $K$ = `mva_polygon_sides`, default 8):
 
@@ -2817,6 +3193,24 @@ right-hand side $`R^{\mathrm{DLR}}_{\ell b}`$ (rows $`K, \dots, 2K-1`$)
 when that rating is below $`\overline{C}_\ell`$.  The polygon circumscribes the circle
 $P^2 + Q^2 \le S^2$: it over-estimates the rating by at most
 $1/\cos(\pi/K) - 1$ (8.2 % for $K = 8$, 2.0 % for $K = 16$).
+
+*Reactive box* (`model_options.ldf_qflow_bound = "rating"`; default
+`"free"`).  The polygon's vertices sit at angles
+$`2\pi(k+\tfrac12)/K`$ at distance $`R/\cos(\pi/K)`$, so every feasible
+point has
+
+```math
+\lvert Q_\ell \rvert \;\le\; R \cdot f(K), \qquad
+f(K) = \frac{\max_k \sin\bigl(2\pi(k+\tfrac12)/K\bigr)}{\cos(\pi/K)}
+```
+
+($`R`$ the polygon radius of the block, rating factor and inscribed factor
+included; $`\overline{C}_\ell`$ for an expandable or candidate line),
+attained at a vertex: the box is exact ($`f = 1`$ when 4 divides $`K`$,
+$`1/\cos(\pi/K)`$ when $`K \equiv 2 \pmod 4`$, in between for odd
+$`K`$, e.g. $`f(3) = \sqrt3`$).  With `"rating"` it becomes the bound of
+the `Line.qflow` column, so the free columns turn boxed without cutting
+anything.  Lines without a finite rating or polygon stay free.
 
 **Candidate lines** (a line with no installed capacity and an
 expansion column $`C_\ell \in [0, \overline{C}_\ell]`$,
@@ -3072,6 +3466,21 @@ optimism of the lossless drop; the
 [gtopt2opendss](../scripts/opendss2gtopt.md#gtopt2opendss-and-ac-validation) `--tighten` step instead
 raises $`\underline{v}_i`$ by the LinDistFlow-minus-AC gap of a solved
 case, bus by bus, before a re-solve.
+
+**Isolated buses** (`model_options.ldf_isolated_bus_mode`, default
+`"drop"`).  At LP build the buses are grouped into islands over every
+in-service line.  An island with no voltage source (no bus with
+`reference_voltage` / `reference_theta`, no generator, no DC-zone bus
+of the mixed model) has no defined voltage, the Matpower / PowerModels
+isolated bus (type 4).  Under `"drop"` its buses keep the active
+balance, so their load is unserved through `demand_fail` exactly as an
+islanded bus of the DC model (§5.6), but get no $`w_n`$ column, no
+voltage bounds and no reactive balance, and their lines no voltage-drop,
+reactive-flow or charging rows.  One warning gives the count and up to
+ten bus names.  `"keep"` (legacy) builds the full rows: an isolated bus
+with $`\underline{v}_n > 0`$ and a shunt $`B_n \ne 0`$ (or a reactive
+load) needs $`B_n w_n = 0`$ (or a reactive source) and the LP is
+infeasible.
 
 **Scope.**  Balanced single-phase equivalent (see
 [opendss2gtopt](../scripts/opendss2gtopt.md) for the reduction of
@@ -3344,7 +3753,8 @@ $I - \Phi_{K,K}$ splits an island; it is skipped with a warning
 (`contingency_islanding = skip`, default) or rejected (`error`).
 
 **Row C81.**  For a contingency $c$, a monitored line $m \notin K_c$
-(`Line.monitored` ≠ false, a finite post-contingency limit) and a block
+(`Line.monitored` ≠ false, or $m$ in `Contingency.monitored` when that
+list is set; a finite post-contingency limit) and a block
 $(s, t, b)$ selected by the screening:
 
 ```math
@@ -3707,14 +4117,44 @@ banded row mixes neighbouring blocks).  A user constraint / PAMPL reference to t
 `<bat>_gen`, `<bat>_dem`, `<bat>_conv`, `uc_<bat>_gen` or to
 `battery.charge` / `battery.discharge` fails at build with an error naming
 the battery and the mode; the signed flow is `battery("<bat>").flow`.
-`battery_cost_eps` has no $|p|$
-column to price and is ignored with a warning; `battery_energy_envelope`
-and the simultaneity check are moot.  State variables, `cycle_close`,
+`battery_energy_envelope` and the simultaneity check are moot.  State
+variables, `cycle_close`,
 `daily_cycle`, periodic storage, energy expansion, `offtake` and
 self-discharge act on the energy columns and are unchanged.  Outputs keep
 the split schema: `Battery/finp_sol` $= \max(-p, 0)$,
 `Battery/fout_sol` $= \max(p, 0)$, plus `Battery/flow_sol` ($p$) and the
 `energy_balance_c` dual.
+
+**Throughput cost under `single`.**  When the effective
+$\varepsilon_e$ (`Battery.cost_eps`, else `battery_cost_eps`) is
+positive, each block gets one auxiliary column $u_{e,s,t,b} \ge 0$
+(`throughput`) and two rows (`throughput_pos`, `throughput_neg`)
+
+```math
+u_{e,s,t,b} \;\ge\; p_{e,s,t,b}, \qquad
+u_{e,s,t,b} \;\ge\; -\,p_{e,s,t,b},
+\qquad \text{cost } \varepsilon_e\,\Delta_b\,c_{s,t,b}\,u_{e,s,t,b} .
+```
+
+$u$ enters no other row, so $u = |p|$ at the optimum: the objective is
+split's $\varepsilon_e (p^{\text{in}} + p^{\text{out}})$ without
+simultaneity.  Charging $x$ MW only to spill it withdraws
+$\Delta_b x$ from the bus, earns $-\pi_b \Delta_b x$ and costs
+$\varepsilon_e \Delta_b x$, so a spill pays only where
+
+```math
+\pi_b \;<\; -\,\varepsilon_e
+```
+
+independent of $\eta^{\text{in}}, \eta^{\text{out}}$ (the spilled
+energy is lost whole; compare split's
+$-\varepsilon_e (1+\eta_{rt})/(1-\eta_{rt})$).  With every bus price
+$\ge -\varepsilon_e$ the relaxation is exact up to degenerate ties at
+equality.  The cost: $+1$ column and $+2$ rows per battery and block.
+With $\varepsilon_e = 0$ (default) nothing is built and the LP is the
+plain single-flow model, row for row.  Output:
+`Battery/throughput_sol` (only when built); PAMPL
+`battery("<bat>").throughput`.
 
 **Post-solve spill check (`battery_spill_check`, default `warn` when
 `single`).**  For every battery block,
@@ -3729,7 +4169,8 @@ $s_b > $ `battery_spill_tol` $\cdot \max(\overline{E}_b, 1)$ (default
 $10^{-6}$) are counted; the log gives per battery the count, the total
 MWh spilled and the three worst blocks with their bus LMP, and
 `Battery/spill_sol` (MWh) lists the flagged blocks.  `error` also fails
-the run; `off` skips the check.  Remedy: `flow_mode = split`.
+the run; `off` skips the check.  Remedies: `cost_eps` above the
+magnitude of the most negative bus price, or `flow_mode = split`.
 Spills at a zero bus price ($|\lambda_b| \le 10^{-6}$ \$/MWh) are
 counted apart and only logged at info level: the surplus is free there,
 so charging and spilling costs the same as charging less, which the
@@ -3792,15 +4233,38 @@ where $E_e^{\text{ini}}$ defaults to the stage bounds if not specified.
 
 For the **last block** of the horizon a final SoC target is enforced
 only when `efin` is set (otherwise the energy bound $\underline{E}$ is
-the only floor):
+the only floor).  `emin` is the **physical floor** (vmin: e.g. the
+intake level of a reservoir's turbines) and `efin` the
+**end-of-horizon target**; $`E^{\text{fin}} \ge \underline{E}_{T,b_{\text{last}}}`$
+is an input invariant, and a lower `efin` is treated as the floor
+(`validate_planning` warns):
 
 ```math
-e_{e,s,T,b_{\text{last}}} \;\geq\; E_e^{\text{fin}}
+e_{e,s,T,b_{\text{last}}} \;\geq\; \max\bigl(E_e^{\text{fin}},\;
+\underline{E}_{T,b_{\text{last}}}\bigr)
 ```
 
-On a `Reservoir`, `efin_cost` makes the row soft:
-$e + s^{\text{fin}} \ge E^{\text{fin}}$ with $s^{\text{fin}} \ge 0$
-priced at `efin_cost`.
+On a storage with `efin_cost > 0` (Reservoir, Battery, LNG terminal, …)
+the row is soft: $e + s^{\text{fin}} \ge E^{\text{fin}}$, priced at
+`efin_cost`, with the slack bounded by the hard terminal floor
+
+```math
+0 \;\le\; s^{\text{fin}} \;\le\;
+\max\!\bigl(0,\; E^{\text{fin}} - \underline{E}_{T,b_{\text{last}}}\bigr)
+```
+
+where $`\underline{E}_{T,b_{\text{last}}}`$ is the `emin` of the last
+block (capped by the emin ramp).  The soft target relaxes down to the
+floor, never below it,
+
+```math
+e \;\ge\; E^{\text{fin}} - s^{\text{fin}} \;\ge\; \underline{E}_{T,b_{\text{last}}}
+```
+
+also under `strict_storage_emin = false`, where the energy column
+carries no floor.  An `efin` at the floor gets a zero slack bound: the
+target may be missed, the physical floor never.
+`free_level` storages (no floor) keep the slack unbounded.
 
 #### Inter-Stage Linking
 
@@ -3896,6 +4360,26 @@ the horizon; a free start level, such as a later SDDP phase without a
 state variable, would let `le` create energy).  The load-time bound
 check (`sanity_options.bound_check`) reports the unrelaxed case before
 the LP is built: an error under `strict`, a warning under `warn`.
+
+#### Cyclic Window Inside a Stage (`cycle_window`)
+
+<!-- source: include/gtopt/storage_lp.hpp (StorageOptions::cycle_window_hours) -->
+
+A closing storage (no state variable) with `cycle_window` $`W > 0`$ h
+(Battery and Reservoir; LP row `cycle_window`) also returns to its start
+level at every window boundary strictly inside the stage: for each block
+$`b`$ whose cumulative end time $`\sum_{b' \le b} \Delta_{b'}`$ is a
+multiple of $`W`$ and $`b \ne b_{\text{last}}`$,
+
+```math
+e_{e,s,t,b} = e_{e,s,t}^{\text{ini}}
+\qquad(\le\ \text{with the le close})
+```
+
+With hourly blocks and $`W = 24`$ this is one cycle per day inside a
+chronological week.  The rows are not written on a PLP-compressed
+`daily_cycle` stage (its blocks already stand for one day), nor under
+`cycle_close = none`.
 
 #### Weighted Cycle Groups (`Stage.cycle_group`)
 
@@ -4214,6 +4698,24 @@ e_{k-1} - \sum_{j \in S_k} D^+_{kj}\,\rho\,
 
 Storages whose input and output share one signed column get no envelope.
 
+#### Elements on the Storage Base
+
+Every element that keeps a stock across blocks, stages or phases builds
+it with this storage model (`StorageLP`, `include/gtopt/storage_lp.hpp`):
+batteries, reservoirs, LNG terminals, volume rights, allowance pools,
+carrier storages, the GasPipe line pack (§5.19) and the EmissionZone
+cumulative emissions of a `cap_window` (§5.14 bis).  The base owns the
+level columns, the balance row, the stage chain, the SDDP state
+(`efin` → `sini`), `eini` / `efin` and the cyclic close.  Three
+options let an element without the user-facing storage fields use it:
+an `eini` / `efin` given by the element (`StorageOptions::eini`,
+`efin`: GasPipe passes the line pack of the nodes' `p_init`,
+EmissionZone 0 t), missing `emin` / `emax` / `ecost` / `soft_emin`
+fields (empty schedules), and a signed stock without a floor
+(`free_level`: every level column is free below).  Unset, the LP is
+unchanged.
+<!-- source: include/gtopt/storage_lp.hpp -->
+
 ### 5.8 Converter Constraints
 
 A converter $v$ couples a battery $e$ to a generator $g$ (discharge path) and
@@ -4249,9 +4751,23 @@ $$
 (a negative, i.e. consuming / reverse, lower bound is kept).  For the
 converter: if the converter is inactive or the battery is not in
 service, $p\_{g,s,t,b}$, $p^{\text{in}}\_{e,s,t,b}$ and
-$p^{\text{out}}\_{e,s,t,b}$ are closed (the charge demand is a consumer and
-is untouched).  Without this rule each of those stages produced energy
-from nothing.
+$p^{\text{out}}\_{e,s,t,b}$ are closed, and the charge demand keeps its
+upper bound but loses its floor, $\ell_{d,s,t,b} \ge \min(\underline{\ell}, 0)$
+(a `pmin_charge` floor would otherwise draw energy into nothing).
+Without this rule each of those stages produced energy from nothing.
+
+**Stranded elements.**  An element that is active but whose required
+part is out of service in the stage builds nothing there, exactly as if
+it were inactive: a generator, demand or capacitor on an inactive bus, a
+line with an inactive end bus, a waterway with an inactive junction, a
+flow on an inactive junction, a gas supply / demand / pipe / compressor
+on an inactive gas node, a carrier converter / process with an inactive
+node.  A user-constraint term on such an element is an implicit 0 (an
+"inactive element" drop).  A carrier storage on an inactive node keeps
+its state but its flows are pinned at 0; an inertia provision whose
+zones are all inactive builds no provision column.  A state-carrying
+reservoir must not be active while its junction is inactive
+(`validate_planning`): its volume would restart unlinked.
 
 The closing is a *backstop*: `validate_planning` rejects the inconsistent
 inputs up front (class / uid / name and stage / phase in the message):
@@ -4327,6 +4843,33 @@ same block:
 u^{\text{in}}_{e,s,t,b} + u^{\text{out}}_{e,s,t,b} \;\le\; 1
 \qquad \forall \; s, t, b
 ```
+
+**Battery commitment is opt-in.**  The discharge commitment
+`uc_<bat>_gen` (status $u^{\text{out}}$) exists only when the modeller
+asks for battery commitment: `Battery.commitment = true` (binary), an
+explicit charge-mode Commitment of the battery (the relaxed
+$u^{\text{out}}$ then pairs with the charge status in the exclusivity
+row above), or an explicit discharge-mode Commitment (which replaces it).
+A plain battery has **no** commitment column and no `gen_upper` /
+`gen_lower` rows: its discharge column is bounded by
+$\underline{P}^{\text{out}} \le p \le \overline{P}^{\text{out}}$ only.
+The legacy always-on form — an LP-relaxed, cost-free
+$u^{\text{out}} \in [0, 1]$ with
+$p \le \overline{P}^{\text{out}} u^{\text{out}}$ and the vacuous
+$p \ge 0 \cdot u^{\text{out}}$ for every battery, mirroring PLEXOS's
+*Units* flag — is reachable with
+`model_options.battery_commitment_synthetic = true` (monolithic only;
+ignored with a warning under `method = sddp` / `cascade`, where it only
+added one column, two rows and three non-zeros per battery and block to
+every phase LP).  Since $u^{\text{out}}$ is free in $[0, 1]$ at zero
+cost there, $u^{\text{out}} = p/\overline{P}^{\text{out}}$ is always
+feasible and the optimum is the same with or without it, except where
+another element reads that status: a user constraint
+`commitment("uc_<bat>_gen")`, the `commitment` inertia plane of an
+InertiaProvision on `<bat>_gen`, or the priority cut of a ReserveMarket
+in which `<bat>_gen` bids (without a status the battery's deliverable
+offer is a constant).  A user constraint naming `uc_<bat>_gen` of a
+battery without it fails with an error that names these options.
 
 With `exclusive_charge_discharge = false` the row is omitted and
 simultaneous partial operation is limited only by the power envelope
@@ -5354,6 +5897,179 @@ soft `pmin` of a generator.  Without `fmin_fcost` the floor stays a hard
 column bound.
 <!-- source: source/waterway_lp.cpp (soft fmin) -->
 
+**Inflow-driven minimum flow (`fmin_rule`, `axis = "inflow"`).**  The
+floor may be a function of the same-stage natural inflow
+$`Q_{s,t,b} = \sum_{f \in F_w} q_{f,s,t,b}`$ of a set $`F_w`$ of Flows
+(or its stage duration-weighted mean $`\bar Q_{s,t}`$):
+
+```math
+\underline{Q}_{w,s,t,b} = \min\bigl(\overline{Q}_{w,t,b},\;
+  g_w(Q_{s,t,b})\bigr), \qquad
+g_w(Q) = \operatorname{clamp}\bigl(a_i + k_i Q,\; F^{lo}_w, F^{hi}_w\bigr)
+```
+
+with $`g_w`$ piecewise linear (the `bound_rule` segments).  The same
+rule exists for the hard minimum of a water right (`FlowRight.fmin_rule`,
+§5.13.1).
+
+*Month filter and combination.*  With segment `months`, the rule of
+stage $`t`$ is $`g_{w,m(t)}`$, built from the segments listed for the
+stage's calendar month $`m(t)`$ only; when $`m(t)`$ has none the rule is
+inactive and $`\underline{Q}_{w,s,t,b} = \underline{Q}^{0}_{w,t,b}`$, the
+element's own `fmin`.  With `combine = "max"` the active rule raises the
+own floor instead of replacing it:
+
+```math
+\underline{Q}_{w,s,t,b} = \min\Bigl(\overline{Q}_{w,t,b},\;
+  \max\bigl(\underline{Q}^{0}_{w,t,b},\; g_{w,m(t)}(Q_{s,t,b})\bigr)\Bigr).
+```
+
+Both choices depend only on the stage (its month) and on the same
+pinned $`\hat q`$, so everything below — data-only evaluation,
+convexity and cut validity — holds unchanged.
+
+*Convexity.*  $`g_w`$ is in general neither convex nor concave (the cap
+makes a ramp non-convex as a constraint $`\varphi \ge g_w(Q)`$ in
+$`Q`$).  It never enters the LP as a row in $`Q`$: in every LP the Flow
+discharge columns are pinned by their bounds ($`q = \hat q`$), so
+$`g_w(\hat q)`$ is a number and the floor a column bound (or the RHS of
+the soft-floor row).  Each LP is therefore the original LP with
+different data, and is convex for any $`g_w`$.
+
+*Non-anticipativity and cut validity.*  $`\hat q`$ is the inflow of
+the stage being decided — the same information the stage LP already
+uses in its water balance (hazard–decision timing) — and the floor is
+recomputed whenever $`\hat q`$ is: at build from the scenario's
+schedule, and under SDDP after every backward aperture and every
+sampled forward realization overwrites the Flow bounds
+(`FlowLP::update_aperture`, then `apply_inflow_bound_rules`).  The
+aperture LP of stage $`t`$ for realization $`\xi`$ is thus exactly
+$`Q_t(x_{t-1}, \xi)`$ with the floor $`g_w(\hat q(\xi))`$, its dual
+gives a valid subgradient of $`Q_t(\cdot, \xi)`$ in the state, and the
+cut $`\sum_\xi p_\xi\,[Q_t(\bar x,\xi) + \pi_\xi^\top (x - \bar x)]`$
+under-estimates $`\mathcal{Q}_t`$ (the usual SDDP argument, unchanged:
+the data randomness only changed which bounds each $`\xi`$ carries).
+The rule is never indexed by scenario id: a scenario-indexed floor
+would let a stage use the future of its scenario (e.g. "this is the
+year that turns out dry"), which is anticipative.  A Flow with
+`inflow_model` (AR(1), [`sddp-ar-inflows.md`](sddp-ar-inflows.md)) is
+refused: there $`q`$ is an LP variable driven by the lagged-inflow
+state, $`g_w`$ would become a non-convex function of the state, and the
+cuts would lose validity.  PLP precedent: `genpdmaule.f`
+`friego_corr = min(1, …QAflMaule…)`, recomputed per aperture in the RHS.
+<!-- source: source/inflow_bound_rule.cpp, source/waterway_lp.cpp (fmin_rule) -->
+
+#### Waterway Travel Time (Routing)
+
+With `travel_time` $`\tau_w > 0`$ h, `model_options.use_water_travel_time`
+true (default false) and `method = monolithic` (never under SDDP /
+cascade, whose phase LPs keep instantaneous links) the downstream junction is credited with the
+**arrival** $`a_{w,s,t,b}`$ [m³/s] instead of the release
+$`\varphi_{w,s,t,b}`$: the term $`(1-\lambda_w)\,\varphi`$ of the
+`junction_b` balance becomes $`(1-\lambda_w)\,a`$, while `junction_a`
+still debits $`\varphi`$.  The floors of the waterway (`fmin`, soft
+`fmin`, `fmin_rule`) keep bounding the release $`\varphi`$.  Times are hours from the start of stage
+$`t`$; block $`b`$ spans $`[t_0^b, t_1^b]`$, release sources $`j`$
+(blocks of $`t`$ and of the earlier stages of the same phase) span
+$`[s_j, e_j]`$, and the phase-local chain opens at $`P \le 0`$ with an
+incoming in-transit volume $`V^{in}_w`$ [hm³].
+
+**Lag mode** (`travel_mode = lag`, pure translation, exact time overlap):
+
+```math
+a_{w,s,t,b} = \sum_j \varphi_{w,s,j}\,
+  \frac{\bigl|[t_0^b-\tau_w,\,t_1^b-\tau_w] \cap [s_j, e_j]\bigr|}{t_1^b - t_0^b}
+  + \frac{V^{in}_w}{\alpha\,\tau_w}\,
+  \frac{\bigl|[t_0^b-\tau_w,\,t_1^b-\tau_w] \cap [P-\tau_w, P]\bigr|}{t_1^b - t_0^b}
+```
+
+```math
+X_{w,s,t} = \alpha \sum_j \varphi_{w,s,j}\,
+  \bigl|[D_t-\tau_w,\,D_t] \cap [s_j, e_j]\bigr|
+  + \frac{V^{in}_w}{\tau_w}\,\bigl|[D_t-\tau_w,\,D_t] \cap [P-\tau_w, P]\bigr|
+```
+
+$`\alpha = 0.0036`$ hm³/((m³/s)·h), $`D_t`$ the stage duration and
+$`X_{w,s,t}`$ the water still in transit at the stage end (`transit`).
+With hourly blocks and $`\tau_w = n + f`$:
+$`a_t = (1-f)\,\varphi_{t-n} + f\,\varphi_{t-n-1}`$ — the integer lag
+$`\varphi_{t-\tau}`$ of Orero & Irving (1998) and DESSEM `TVIAG` type 1
+when $`f = 0`$.  Mass balance:
+$`\alpha\sum_b \Delta_b \varphi_b + V^{in} = \alpha\sum_b \Delta_b a_b + X`$.
+
+**Buffer mode** (`travel_mode = buffer`, $`n`$ = `travel_buffers` linear
+reservoirs, $`k = \tau_w/n`$, implicit Euler):
+
+```math
+S_{i,b}\,(1 + \Delta_b/k) - S_{i,b-1} - \alpha\,\Delta_b\,I_{i,b} = 0,\quad
+I_{1,b} = \varphi_b,\;\; I_{i,b} = \frac{S_{i-1,b}}{\alpha k},\quad
+a_b = \frac{S_{n,b}}{\alpha k}
+```
+
+(Muskingum with $`X = 0`$ per buffer; a Nash cascade of mean delay
+$`\tau_w`$.)  Each buffer is a storage of the common base (§ storage
+balance, `StorageLP`; class `<Link>Buffer<i>`, e.g. `WaterwayBuffer1`):
+its balance $`S_{i,b} = S_{i,b-1} + \alpha\,\Delta_b\,(I_{i,b} - Q_{i,b})`$,
+start level and cross-phase state are the storage rows, and the routing
+adds only the linear outflow law $`Q_{i,b} = S_{i,b}/(\alpha k)`$
+(row `outflow`), with $`I_{i+1,b} = Q_{i,b}`$ and $`a_b = Q_{n,b}`$.
+Eliminating $`Q`$ gives the implicit-Euler step above.
+
+**Boundary conditions.**  At the horizon start
+$`V^{in} = \alpha\,\tau_w\,Q^0_w`$ (lag) or $`S_{i,0} = \alpha\,k\,Q^0_w`$
+(buffer), with $`Q^0_w`$ = `initial_transit_flow` (steady state; 0 when
+unset).  Across a phase boundary $`V^{in}`$ (resp. $`S_{i,0}`$) is a
+dependent column linked to the previous phase's $`X`$ (resp.
+$`S_{i,\text{last}}`$) StateVariable, exactly like a reservoir
+`eini`/`efin`.  The in-transit water at the end of the horizon is left
+in $`X`$ (no terminal credit).
+Both carry the energy factor of a reservoir state (5 MWh/hm³, the
+default production factor), so their elastic slack is priced at VOLL
+(`demand_fail_cost`) × 5 MWh/hm³ (§6.13).
+<!-- source: source/water_travel_route.cpp (add_lag / add_buffer), include/gtopt/water_travel_buffer.hpp, include/gtopt/state_chain.hpp -->
+
+**Other water links.**  The same routing rows (lag or buffer, with
+their own `transit` / `buffer_i` states) replace the direct
+`junction_b` credit of every other link that moves water downstream,
+with the link's release $`\varphi`$ and credit factor:
+
+- Turbine in built-in mode (`junction_a`/`junction_b`): $`\varphi`$ =
+  turbined flow, credit 1; generation still follows the release.
+- Reservoir spill to `spill_junction` (`spill_travel_*` fields):
+  $`\varphi`$ = spill (drain) flow, credit 1.
+- FlowRight with `junction_b`: $`\varphi`$ = non-consumptive served
+  flow (or its stage-uniform `qeh`) plus the bypass flow, credit 1.
+- Filtration: the seepage flows on a Waterway and uses its fields.
+
+Several release columns per block (FlowRight return + bypass) enter
+the window sums with coefficient 1 each.
+
+#### Regulation Ponds (`Turbine.regulation_*`)
+
+<!-- source: source/system_regulation_ponds.cpp -->
+
+With `model_options.regulation_ponds = cyclic`, a turbine $`u`$ with
+`regulation_volume` $`V_u`$ [hm³] and pond energy
+$`E_u = V_u\,\kappa_u / 0.0036`$ MWh (or `regulation_energy`) of at
+least `regulation_pond_min_mwh` gets a reservoir $`r(u)`$ on its intake
+junction $`j`$.  It is an ordinary reservoir of this section: the intake
+balance gains the reservoir's extraction, so with intake inflow
+$`q^{in}_{j,b}`$ (natural inflow, upstream releases and delayed
+arrivals), turbined flow $`q_{u,b}`$ and overflow
+$`q^{spill}_{j,b}`$ (drain or spill waterway)
+
+```math
+v_{r,b} = v_{r,b-1}
+  + 0.0036\,\Delta_b\,\bigl(q^{in}_{j,b} - q_{u,b} - q^{spill}_{j,b}\bigr),
+\qquad
+\underline{V}_u \le v_{r,b} \le V_u
+```
+
+closed per cycle (`regulation_cycle`): `daily` = `daily_cycle` plus a
+24 h `cycle_window`, `weekly` = a 168 h `cycle_window` without a state
+variable, `stage` = the stage close.  No volume crosses a phase, so the
+same rows hold under SDDP.
+
 #### Reservoir Volume Balance
 
 Reservoir volume dynamics follow the same storage template as batteries:
@@ -5384,6 +6100,107 @@ SDDP carries them through its cuts (`cases/reservoir_water_value`).
 <!-- source: include/gtopt/storage_lp.hpp (StorageBase::add_to_lp),
      include/gtopt/reservoir_lp.hpp (flow_conversion_rate) -->
 
+#### Overflow-Only Spill (`spill_mode`)
+
+By default (`spill_mode = "free"`) the spill column is a controlled outlet
+usable at any level, up to `spillway_capacity`.  An uncontrolled overflow
+spillway obeys instead the law
+
+```math
+\text{spill}_{r,s,t,b} > 0 \;\Rightarrow\; v_{r,s,t,b} = C_{r,t,b},
+```
+
+with $`C_{r,t,b} = \min(\text{crest}_r, \overline{V}_{r,t,b})`$ (`spill_crest`) the
+crest (default `emax`; PLP: `VolReb` of `plpvrebemb.dat`).
+
+**No LP encodes this law exactly without an objective term.**  Take a block
+with fixed start volume, inflow and a turbine flow $q$: the schedules
+$(q = 0,\ v = C,\ \text{spill} = 1)$ (one unit of overflow) and
+$(q = 2,\ v = C - 1,\ \text{spill} = 0)$ both obey the law; their midpoint
+$(q = 1,\ v = C - \tfrac12,\ \text{spill} = \tfrac12)$ spills below the
+crest.  Any convex (LP) feasible set containing both contains the midpoint,
+so without a cost (or binaries) some voluntary spill below the crest stays
+feasible.  PLP's `vrbp - vrbn = V - VolReb`,
+$`\text{qrb}\,\Delta \le \text{vrbp}`$ (`genpdreb.f`) is not exact either: `vrbn` is free and
+uncosted, so `vrbp` can be inflated; PLP relies on the Costo de Rebalse on
+`qrb`.  gtopt offers, with **no cost on the spill**:
+
+- `overflow` — the tightest LP.  With $`L_{r,t,b}`$ the lower bound of
+  $`v_{r,s,t,b}`$ and $`Q_r`$ the spillway capacity:
+
+  ```math
+  v_{r,s,t,b} \le C_{r,t,b}, \qquad
+  \text{spill}_{r,s,t,b}\,(C_{r,t,b} - L_{r,t,b})
+  \;\le\; Q_r\,(v_{r,s,t,b} - L_{r,t,b})
+  ```
+
+  This is the convex hull of the overflow law over $`v \in [L, C]`$
+  (the disjunction "$`\text{spill} = 0,\ v \in [L, C]`$" or
+  "$`v = C,\ \text{spill} \in [0, Q]`$"): every physical overflow stays
+  feasible (at the crest the full capacity is available) and the spill
+  vanishes linearly toward the floor.
+- `overflow_mip` — exact, one binary $`y_{r,s,t,b}`$ per block:
+  $`\text{spill} \le Q_r\, y`$, $`v \ge L + (C - L)\, y`$.  Projecting
+  $y \in [0, 1]$ out of its LP relaxation gives exactly the `overflow`
+  hull, so `overflow` is the ideal LP formulation of the law.  For
+  monolithic / unit-commitment runs, not SDDP phases.
+
+**Inflow cap (both overflow modes).**  A valid inequality the hull with a
+fixed $Q_r$ does not imply: spill at the crest never exceeds the water
+arriving at the reservoir junction $j$ in the block,
+
+```math
+\text{spill}_{r,s,t,b} \;\le\; \sum_{k \in \text{in}(j)} x_{k,s,t,b}
+```
+
+where $`\text{in}(j)`$ are the positive terms of the junction balance
+other than the reservoir's own extraction (natural inflows, incoming
+waterways, upstream spill routed to $`j`$).  Proof: the junction balance
+is
+
+```math
+\textstyle\sum_\text{in} + \text{ext}_b - \sum_\text{out} = 0
+```
+
+and the storage balance is
+
+```math
+v_b = a\,v_{b-1} - \phi\,\Delta_b\,(\text{ext}_b + \text{spill}_b) - \ldots
+```
+
+($`a \le 1`$, the omitted terms are losses).  A block that spills ends at
+$`v_b = C_b`$; if $`v_{b-1} \le C_b`$ then
+$`\phi\,\Delta_b\,(\text{ext}_b + \text{spill}_b) \le 0`$, so
+
+```math
+\text{spill}_b \le -\text{ext}_b = \textstyle\sum_\text{in} - \sum_\text{out} \le \sum_\text{in}
+```
+
+A block that does not spill satisfies the row because the inflows are
+non-negative.  The row is therefore emitted only when every other balance
+term has a non-negative lower bound and the previous storage column is
+bounded by the crest ($`\overline{v}_{b-1} \le C_b`$); it is added after
+the whole cell is assembled (it needs every balance term).  With no inflow
+it forbids any spill below the crest, exactly as the MIP does.
+<!-- source: source/reservoir_lp.cpp (ReservoirLP::add_overflow_inflow_cap) -->
+
+**When the LP is exact anyway (dominance).**  Inside the hull a
+voluntary spill below the crest is never strictly profitable when the
+spilled water is worth no more than the retained water: (i) a spill to a
+sink (no `spill_junction`, the plp2gtopt default) loses the water, while
+retaining it keeps an option of non-negative value (future cost
+non-increasing in storage, `ecost` $\le 0$), and a later overflow, if
+any, happens at the crest where the hull allows it; (ii) a routed spill
+reaching the same junction as a turbine with spare capacity is dominated
+by turbining (same water downstream plus energy at a non-negative
+price).  The remaining case — a routed spill past a binding outlet cap —
+is the "Ralco bypass"; it is closed structurally by capping the net
+drawdown (`ReservoirDischargeLimit.applies_to = "net_drawdown"`, §5.10
+ter), which counts the spill.  At a full reservoir, spill and turbine tie
+only if the turbined energy is worth zero; the tie changes neither the
+cost nor the duals.
+<!-- source: source/reservoir_lp.cpp (ReservoirLP::add_overflow_spill) -->
+
 #### Volume Bounds
 
 ```math
@@ -5393,6 +6210,77 @@ SDDP carries them through its cuts (`cases/reservoir_water_value`).
 
 with initial volume $v_{r,s,t_0,b_0} = V_r^0$ and optional final volume
 target.
+
+<a id="emin-ramp-from-eini"></a>
+
+#### emin Ramp from eini (`emin_ramp`)
+
+Under `model_options.strict_storage_emin = true` the floor
+$\underline{V}\_{r,t,b}$ (`emin`) is a hard lower bound of every volume
+column, the stage-start (`sini`) and stage-end handoff included.  A
+reservoir that starts below it, $V_r^0 < \underline{V}\_{r,t_0,b_0}$, is
+infeasible in the first blocks.  With `Reservoir.emin_ramp = "from_eini"`
+(or the default `model_options.emin_ramp`) the floor becomes the
+**deliverable** level, rising from $V_r^0$:
+
+```math
+\underline{V}^{\text{ramp}}_{r,t,b} = \max\bigl(0,\ \min(\underline{V}_{r,t,b},\ L_{r,k})\bigr),
+\qquad L_{r,k} = L_{r,k-1} + \Delta L_{r,k}(L_{r,k-1}),\quad L_{r,-1} = V_r^0
+```
+
+over the reservoir's blocks $k = (t, b)$ in time order from the first
+stage it is active in.  The ramp ends at the first block with
+$L_{r,k} \ge \underline{V}\_{r,k}$; from there on the floor is
+`emin` again.  The stage-start column gets
+$\min(\underline{V}\_{r,t,b_0}, L_{r,k_0-1})$, the level at the end of
+the previous block.  Two growth modes (`emin_ramp_mode`):
+
+- `rate`: $\Delta L_{r,k} = \rho_r \Delta_k$ with
+  $\rho_r$ = `emin_ramp_rate` [hm³/h] (default mode when the rate is
+  set).
+- `inflow`:
+
+  ```math
+  \Delta L_{r,k} = \alpha_r \Delta_k \Bigl(\min_{\omega} \sum_{f \in \mathcal{F}(j_r)} \pm q_{f,\omega,k} - \sum_{w \in \mathcal{W}^{\text{out}}(j_r)} \underline{f}_{w,k} - \sum_{\sigma} \max\bigl(\underline{f}_{w_\sigma,k}, \overline{\phi}_{\sigma}(L_{r,k-1})\bigr)\Bigr)
+  ```
+
+  the minimum over **all** scenarios $\omega$ of the simulation (aperture
+  sources included) of the exogenous `Flow` inflow at the reservoir
+  junction $j_r$, minus the mandatory outflows — the `fmin` of the
+  waterways leaving $j_r$ and the seepage $\sigma$ of the reservoir at the
+  ramp level (largest seepage line).  Upstream releases are decisions and
+  are not counted, so the floor is conservative.
+
+No column, row or penalty is added: only the lower bounds change, so the
+LP size equals the lax (`strict_storage_emin = false`) LP and no soft
+`emin` or fictitious inflow enters the objective.  With `eini` ≥ `emin` the
+ramp is a no-op; `strict_storage_emin = false` makes it irrelevant (the
+floor is 0 there).
+
+**SDDP non-anticipativity.**  The schedule $L_{r,k}$ is evaluated once
+from the **case** initial volume $V_r^0$ (the `eini` of the first stage),
+never from a phase's trial state `sini`, and its inputs are
+scenario-independent (`rate`, or the minimum over all scenarios in
+`inflow` mode).  Every (scene, phase) LP therefore carries the identical
+floor in every iteration: the bound is input data, not a state-dependent
+constraint, and the Benders cuts stay valid.  A per-scenario inflow ramp
+would be anticipative (the floor of stage $t$ would read the scenario's
+future inflows) and a state-dependent ramp from `sini` would make the
+feasible set a function of the trial point; both are excluded by
+construction.  Since the `inflow` floor is reachable with zero release in
+the driest hydrology of the set, it is deliverable in every forward
+scenario and every aperture drawn from it; an aperture hydrology outside
+the scenario set may be drier (then the elastic filter handles it as for
+any hard bound).
+
+`validate_planning` warns when `strict_storage_emin` is on, `eini` is
+below an inline `emin` and no ramp is set; the LP build logs, once per
+reservoir, the block where the ramp reaches `emin` (or a warning when it
+never does within the horizon).  Case:
+[`cases/emin_ramp_hydro_thermal`](../../cases/emin_ramp_hydro_thermal/README.md).
+<!-- source: include/gtopt/emin_ramp.hpp, source/reservoir_lp.cpp
+(ReservoirLP::make_emin_ramp_schedule), include/gtopt/storage_lp.hpp
+(StorageOptions::emin_ramp_caps) -->
 
 #### Turbine Power Conversion
 
@@ -5448,7 +6336,7 @@ instead of dropping it (a `drain` turbine keeps its column bounds).
 
 In practice, the conversion rate $\kappa_u$ is not constant — it depends
 on the hydraulic head, which is a function of the reservoir volume.  When
-a `ReservoirEfficiency` element is defined for a turbine, the solver
+a `ReservoirProductionFactor` element is defined for a turbine, the solver
 replaces the static $\kappa_u$ with a volume-dependent function.
 
 The efficiency is modelled as a **concave piecewise-linear envelope**
@@ -5470,12 +6358,84 @@ The result is clamped to zero: $\kappa_u(v) \ge 0$.  The fallback
 `mean_production_factor` $\bar{\kappa}_u$ is used when the solver cannot modify
 LP matrix coefficients in-place.
 
-**SDDP integration**: during the forward pass, the solver evaluates
-$\kappa_u(v_{r}^{(k)})$ using the reservoir volume $v_{r}^{(k)}$ from
-iteration $k$ and updates the LP matrix coefficient via
-`set_coeff(row, col, -kappa_u)` (i.e., $-\kappa_u$).  For the **first iteration**
-($k{=}1$), the initial volume $v_{\text{ini}}$ is used for all phases
-and scenes.
+**How $\kappa_u(v)$ enters the LP** (`model_options.production_factor_mode`).
+The linearisation point is $V_0 = \tfrac12(v^{\text{ini}} + v^{\text{fin}})$
+of the last solve (the propagated start volume and the stage's last solved
+end volume; the case `eini` before any solve), refreshed by `update_lp`
+between SDDP iterations / phases.  Monolithic runs build the LP once and
+never call `update_lp`.
+
+*`fixed`.*  $\kappa_u$ is the turbine's `production_factor`; the curve is
+not used.
+
+*`iterative` (default).*  The coefficient is set to $\kappa_u(V_0)$
+(`set_coeff(row, col, -η·κ_u(V_0))`).  Inside one LP the factor is a
+constant, so stored water has no head value: two trial states that differ
+only in volume have the same generation per m³/s.
+
+*`taylor`.*  The bilinear $`p = \eta\,\kappa_u(v)\,q`$ is replaced by its
+first-order Taylor plane at the operating point $(V_0, q_0)$, $q_0$ the
+block's turbine flow of the last optimal solve (0 before the first solve):
+
+```math
+p_{g,s,t,b} \;\le\; \eta\,\kappa_u(V_0)\, q_{u,s,t,b}
+ + \eta\,\kappa_u'(V_0)\, q^{0}_{u,s,t,b}
+   \Bigl(\tfrac12\bigl(v^{\text{ini}}_{r,s,t} + v^{\text{fin}}_{r,s,t}\bigr) - V_0\Bigr)
+```
+
+```math
+p_{g,s,t,b} \;\le\; \eta\,\kappa^{\max}_u\, q_{u,s,t,b}
+```
+
+$\kappa_u'(V_0)$ is the slope of the active segment (the smaller one at a
+kink, the conservative super-gradient; 0 where $\kappa_u$ is clamped to
+0).  The plane is written into the existing conversion row on the
+reservoir's own $v^{\text{ini}}$ / $v^{\text{fin}}$ columns, so stored
+water gets the marginal head value $`\eta\,\kappa_u'(V_0)\,q^0`$ per hm³
+(half on each column).  $V = \tfrac12(v^{\text{ini}}+v^{\text{fin}})$ is
+the volume the iterative mode evaluates, so at $V = V_0$ the plane is the
+iterative row; in SDDP the $v^{\text{ini}}$ of a phase's first stage is the
+incoming-state column, so the head term is part of its reduced cost and
+of the Benders cut coefficient with no special case (the LP stays linear
+in the state, so the cuts are valid for the LP it is solved with; like
+the iterative mode, the plane moves between iterations).
+
+$p = \kappa(v) q$ is not concave, so the plane is exact only along the
+two axes through $(V_0, q_0)$: it over-estimates for $(v > V_0, q < q_0)$
+and $(v < V_0, q > q_0)$ and under-estimates in the other two quadrants.
+Two guards follow: the row becomes $\le$ (an equality would pin $v$ to
+$V_0$ in blocks with $q = 0$, and $p \ge 0$ forces
+$`\kappa(V_0)\,q \ge \kappa'(V_0)\,q_0\,(V_0 - v)`$, a flow of at most the
+relative head loss times $q_0$), and the guard row caps the power at the
+curve's largest value $\kappa^{\max}_u$ on the $v^{\text{fin}}$ column
+bounds (or the build-time rate when larger), so the plane never yields
+power without water.  The concave envelope of the neighbouring segments is
+not added: `update_lp` re-selects the active segment at every refresh.
+
+`fixed` and `taylor` are opt-in; with `taylor` the head value removes the
+degenerate tie between "spill now" and "keep the water" that the
+iterative coefficient leaves when the only difference is the head.
+
+*SDDP caveat.*  Each cut is exact for the plane it was built with, but
+cuts of earlier iterations stay in the LP after the plane has moved.
+Because the `taylor` plane also moves the state coefficient (the
+$v^{\text{ini}}$ term), the earlier cuts go stale faster than with
+`iterative`, where only the flow coefficient changes.  Stale cuts can
+push LB above UB and bias the policy.
+
+On the Orero–Irving 4-reservoir, 24 h cascade (pf(V)·q refit, no travel
+delays), the true cost of each schedule compares as follows (USD):
+
+| Method                        | True cost | vs NLP optimum |
+|-------------------------------|----------:|---------------:|
+| exact NLP optimum             |   912,534 |              — |
+| successive LP, `taylor` planes|   912,611 |         +0.01% |
+| SDDP `iterative`              |   918,937 |         +0.70% |
+| SDDP `taylor`                 |   926,149 |         +1.49% |
+
+The successive LP re-solves the whole horizon with no cuts.  So the plane
+itself is accurate; the SDDP loss comes from stale cuts, not from the
+linearisation.
 
 #### Filtration (Water Seepage)
 
@@ -5495,7 +6455,7 @@ A set of segments $\lbrace(V_k, b_k, c_k)\rbrace_{k=1}^{K}$ defines the lines
 $\ell_k(V) = c_k + b_k \cdot V$ ($c_k$ is the intercept at $V = 0$; PLP
 `Constante`).  `model_options.seepage_mode` selects how they enter the LP.
 
-*`max_of_lines` (default).*  The curve is evaluated at the end-of-stage
+*`max_of_lines`.*  The curve is evaluated at the end-of-stage
 volume as the upper envelope of the lines, one row per segment and block:
 
 ```math
@@ -5530,6 +6490,54 @@ $\varphi$ may sit above $M$ (at most up to the chord); `gtopt_check_output`
 (`seepage_floor`) reports those stages.  The reported `seepage` dual is the sum of the
 per-segment row duals of the block.
 
+*`convex_hull` (default).*  Let
+$`C(v) = \max\lbrace \underline{\varphi}_i, c_{k(v)} + b_{k(v)} v\rbrace`$
+be the curve itself (segment $`k(v)`$ selected at $`v`$, clipped at the
+waterway's `fmin`) on the efin range $`[\underline{v}, \overline{v}]`$.
+The tightest linear description of its graph is the convex hull
+$`\mathcal{H} = \operatorname{conv}\lbrace (v, C(v)) \rbrace`$ over that
+range; since $`C`$ is piecewise linear, $`\mathcal{H}`$ is the polygon
+spanned by the piece end-points (computed by a monotone chain), bounded by
+lower lines $`L_j`$ and upper lines $`U_j`$:
+
+```math
+\varphi_{i,s,t,b} \;\ge\; L_j(v^{\text{fin}}_{r,s,t})\ \ \forall j,
+\qquad
+\varphi_{i,s,t,b} \;\le\; U_j(v^{\text{fin}}_{r,s,t})\ \ \forall j .
+```
+
+For a convex $`C`$ this is $`C \le \varphi \le`$ chord (the `max_of_lines`
+rows); for a concave $`C`$ it is chord $`\le \varphi \le C`$; for a linear
+$`C`$ it is $`\varphi = C`$.  A solution leaves the curve by at most the
+hull gaps
+$`\Delta^{+} = \max_v (\min_j U_j(v) - C(v))`$
+(fictitious seepage, when the water is worth more downstream) and
+$`\Delta^{-} = \max_v (C(v) - \max_j L_j(v))`$
+(hidden seepage, when the water has value), attained at piece end-points
+and logged once per element at build.  CEN CIPRESES (4.72 to 176.9 hm³,
+concave at 70 hm³, convex at 98 hm³): $`\Delta^{+} = 1.20`$ m³/s at
+98 hm³, $`\Delta^{-} = 5.83`$ m³/s at 70 hm³.
+The rows are fixed, so SDDP cuts stay valid.
+
+*`exact_mip`.*  The hull rows plus one binary $`z_p`$ per piece
+$`p = [v_p^0, v_p^1]`$, $`\ell_p(v) = c_p + b_p v`$, of $`C`$:
+
+```math
+\sum_p z_p = 1, \qquad
+\sum_p v_p^0 z_p \;\le\; v^{\text{fin}}_{r,s,t} \;\le\; \sum_p v_p^1 z_p,
+```
+```math
+-M_p^{-}(1 - z_p) \;\le\; \varphi_{i,s,t,b} - \ell_p(v^{\text{fin}}_{r,s,t})
+\;\le\; M_p^{+}(1 - z_p)\quad \forall p, b,
+```
+
+with $`M_p^{+} = \max_v (C(v) - \ell_p(v))^{+}`$ and
+$`M_p^{-} = \max_v (\ell_p(v) - C(v))^{+}`$ over the range (finite,
+attained at piece end-points).  Hence $`\varphi = C(v^{\text{fin}})`$ exactly, for any shape of
+$`C`$.  A MIP: `method = monolithic` only (validation error otherwise); a
+continuous (relaxed) phase leaves the binaries continuous and the hull rows
+keep the relaxation tight.
+
 *`segment_at_start` (PLP).*  The segment $k^{\ast}$ with the largest breakpoint
 $V_{k^*} \le V^{\text{ini}}$ (start-of-stage volume, PLP `FFiltracionesi`) is
 frozen for the stage and one equality row per block is written:
@@ -5543,6 +6551,11 @@ phases (always re-issuing the coefficient and the right-hand side).  With
 $\varphi \ge 0$ a negative $c_{k^{\ast}}$ is a per-stage floor
 $v^{\text{fin}} \ge -c_{k^{\ast}}/b_{k^*}$, which can sit far above `emin`
 (Colbún: 460 / 660.3 / 666.2 hm³ against emin 381.6 hm³).
+*`segment_at_start_hull`.*  The equality above on the first stage of each
+phase (where $V^{\text{ini}}$ is data or the previous phase's solved
+$v^{\text{fin}}$), the `convex_hull` rows on the later stages of the phase,
+whose $V^{\text{ini}}$ is a column of the same LP (plain `segment_at_start`
+takes the segment of the case `eini` for those stages).
 This is analogous to the piecewise-linear efficiency update for turbines
 (§5.10).
 
@@ -5594,6 +6607,11 @@ additional per-block cap is added on the waterway flow:
 ```
 <!-- source: source/pump_lp.cpp:99-112 -->
 
+Under `model_options.lp_reduction` the row is replaced by the tightened
+upper bound $`\min(\overline{\varphi}_w, \overline{Q}_{h,t})`$ of the
+waterway column, as for the turbine capacity (same feasible set and
+optimum; no `capacity_dual` output).
+
 The waterway and demand referenced by the pump retain their native
 contributions to the junction water balance (§5.10) and the bus power
 balance (§5.1) respectively; the pump element adds only the coupling row
@@ -5614,6 +6632,29 @@ set on the element:
   own flow column $\tilde{\varphi}_{u,s,t,b}$ (the LP picks the
   source via `ReservoirDischargeLimitLP::uses_turbine()`); a block
   whose turbine flow column is elided gets no row.
+
+`applies_to` selects what is capped: `turbine` (default, the rows below)
+or `net_drawdown`.
+
+#### Net-Drawdown Cap (`applies_to = "net_drawdown"`)
+
+PLP's Ralco constraint (`genpdralco.f`) caps the stage-average reservoir
+flow `qe`, i.e. the net storage drawdown, not the turbine flow.  With the
+balance $`v_b = v_{b-1} - \alpha_r (d_b + \text{spill}_b)\,\Delta_b`$, one
+stage row
+
+```math
+\sum_{b \in \mathcal{B}_t} \frac{\Delta_b}{\sum_{b'} \Delta_{b'}}
+\bigl(d_{r,s,t,b} + \text{spill}_{r,s,t,b}\bigr)
+\;-\; m_{k^*}^\ell\, v^{\text{fin}}_{r,s,t} \;\leq\; c_{k^*}^\ell
+```
+
+caps turbine + spill + every other release net of the arrivals: spill can
+no longer bypass the cap, and with a turbine of spare capacity the LP
+prefers turbining (dominance).  No `waterway` / `turbine` reference is
+needed.  The row is stored under the stage's first block, so the segment
+update below patches it like a block row.
+<!-- source: source/reservoir_discharge_limit_lp.cpp (net_drawdown) -->
 
 #### Volume-Dependent Cap
 
@@ -5702,6 +6743,24 @@ unset and `overnight_capcost` is given,
 $K_g^{\text{cap}} = I_g \cdot \mathrm{CRF}(\rho_g, n_g)$, plus the
 fixed O&M $F_g$ when `fixed_om_cost` is set (§4.3).
 
+#### Retirement at the End of Life (opt-in)
+
+A `CarrierProcess` or a `Demand` with `lifetime` $L$ [years] retires
+each build when it reaches that age: the build of the stage starting
+at $\tau\_s$ leaves the installed capacity, and its annuity and fixed
+O&M leave the accumulated `capacost`, at the first stage $t$ with
+
+```math
+\tau_{t-1} - \tau_s < 8760\, L \le \tau_t - \tau_s
+```
+
+(the recursion of §5.18, "Commodities and carrier processes").  Unset
+(default) = builds stay to the end of the horizon.  `economic_life`
+only sets the annuity length; `lifetime` is the service life (e.g. a
+GPU cohort of a `DataCenter`, 4–6 years).  Not combined with
+`annual_derating`; a build and its retirement must fall in the same
+phase.
+
 #### Variable Type
 
 By default, $m_{g,t}$ is a **continuous** variable (LP relaxation). When
@@ -5719,8 +6778,9 @@ the `user_constraint_array` (inline) or `user_constraint_file`
 Each user constraint defines:
 - A **sense** (`<=`, `>=`, or `=`)
 - A **right-hand side** value, optionally a per-(stage, block)
-  schedule (`rhs [v_0, v_1, ...]`) that overrides the inline scalar
-  block-by-block
+  schedule (PAMPL `rhs [v_0, v_1, ...]` for one stage,
+  `rhs [[...], [...], ...]` with one row per stage, or `rhs "field"`)
+  that overrides the inline scalar block-by-block
 - A set of **coefficient entries** mapping (component class, element
   UID, variable name) triples to coefficients
 
@@ -5915,7 +6975,19 @@ with $\underline{B}$ = `floor` (default 0) and $\overline{B}$ = `cap`
 (no cap when unset; an empty rule returns `cap`).  The axis is the
 reservoir volume (`axis: reservoir_volume`, default: the start-of-phase
 volume, refreshed by `update_lp` between SDDP iterations) or the
-stage's calendar month (`stage_month`).  The rule is evaluated outside
+stage's calendar month (`stage_month`).  With `reservoirs` the volume
+axis is the SUM over a reservoir set $`R_i`$,
+
+```math
+x_{s,t} \;=\; \sum_{r \in R_i} V^{\text{ini}}_{r,s,t},
+```
+
+each term read exactly as the single-reservoir axis reads its volume
+(LP build: the predecessor phase's solved `efin` state, else the case
+`eini`; `update_lp`: the stage-start volume of each reservoir), so a
+one-element set is the single-reservoir rule.  The sum is a number
+when the bound is set: like the single volume it is a step / ramp in
+the state that the Benders cuts do not see (`state_bound_rule_check`).  The rule is evaluated outside
 the LP and only moves bounds, so the LP stays linear.
 
 **Time resolution (`flow_mode`).**  `per_block` (default) has one flow
@@ -6048,6 +7120,30 @@ penalty) is added with the stage-integrated satisfaction row:
 ```
 <!-- source: source/volume_right_lp.cpp:313-346 -->
 
+**Stock cost (`ecost`, `ecost_mode`).**  A rights cost
+$c^e_{o,t,b}$ [\$/hm³] is charged, by default (`ecost_mode =
+"per_stage"`), **once per stage** on the stage-end volume, sampled at the
+stage's last block $b_N$:
+
+```math
+\pi_s\,\delta_t\, c^e_{o,t,b_N}\; \nu_{o,s,t,b_N}
+\qquad \forall\; o \in \mathcal{VR},\; s, t
+```
+
+the PLP charge of the Maule Invernada economy cost,
+`FO(vmdeif) = FVol · EconInvernCosto` on the stage-final economy volume
+(`genpdmaule.f:529`, $\text{FVol} = \text{ScaleVol}/\text{FPhi}$, the
+same discount weighting $\delta_t$).  On a periodic (cycle-scaled)
+stage the charge rides the stage-end `efin` column instead of
+$\nu_{o,s,t,b_N}$.  The legacy form, `ecost_mode = "per_block"` (gtopt
+before 2026-12), charges every block's volume,
+$`\sum_{b \in \mathcal{B}_t} \pi_s\,\delta_t\, c^e_{o,t,b}\, \nu_{o,s,t,b}`$,
+i.e. $N_t$ times the held stock on an $N_t$-block
+stage; it is still the default of the other storages (Reservoir,
+Battery, …), whose `ecost` is a per-block holding cost
+(`StorageOptions::ecost_mode`, `reservoir_enums.hpp`).
+<!-- source: include/gtopt/storage_lp.hpp (StorageBase::add_to_lp, ecost_here) -->
+
 **Free disposal (`forfeit`).**  With `forfeit: true` a zero-cost
 column $\xi^{\text{ff}}_{o,s,t,b} \ge 0$ enters the balance with
 $-\alpha_o\Delta_b$, the rights analogue of a spillway: unused rights
@@ -6089,9 +7185,13 @@ heat rates. The formulation reuses the `StorageLP` balance template
 
 - `finp` = delivery inflow column $d_{\tau,s,t,b}^{\text{lng}}$
   (fixed-rate across the stage: bounds set to $D_\tau/T_t$);
-- `fout` = 0 (no direct outflow — generator consumption is injected
-  into the balance row below);
-- `drain` = venting column with penalty `spillway_cost`;
+- `fout` = the send-out into the gas network $r_{\tau,s,t,b}$ when
+  `gas_node` is set (see *Send-out into a Gas Network* below), else 0;
+  the linked generators' consumption is injected into the balance row
+  below;
+- `drain` = the flare column $\text{fl}_{\tau,s,t,b}$ (only with the
+  flare outlet, `surplus_mode = "flare"`; cost `spillway_cost`, default
+  1.1 \$/m³);
 - `annual_standing_loss` = boil-off rate $\lambda_\tau$.
 
 <!-- source: source/lng_terminal_lp.cpp:62-132 -->
@@ -6102,16 +7202,18 @@ heat rates. The formulation reuses the `StorageLP` balance template
 \begin{aligned}
 e_{\tau,s,t,b}^{\text{lng}} \;=\;& e_{\tau,s,t,b-1}^{\text{lng}} \cdot (1 - \lambda_\tau^h\,\Delta_b) \\
 & \;+\; \rho_\tau\,\Delta_b\,d_{\tau,s,t,b}^{\text{lng}} \\
-& \;-\; \rho_\tau\,\Delta_b\,\text{vent}_{\tau,s,t,b} \\
-& \;-\; \rho_\tau\,\Delta_b\,\sum_{g \in \mathcal{G}_\tau} \eta_g^{hr}\, p_{g,s,t,b}
+& \;-\; \rho_\tau\,\Delta_b\,\text{fl}_{\tau,s,t,b} \\
+& \;-\; \rho_\tau\,\Delta_b\,\sum_{g \in \mathcal{G}_\tau} \eta_g^{hr}\, p_{g,s,t,b} \\
+& \;-\; \rho_\tau\,\Delta_b\,r_{\tau,s,t,b}
 \qquad \forall \; \tau,\; s,t,b
 \end{aligned}
 ```
 <!-- source: source/lng_terminal_lp.cpp:134-164 -->
 
 where $\mathcal{G}\_\tau$ is the set of generators linked to terminal
-$\tau$, $\eta_g^{hr}$ is the generator's heat rate in m³/MWh, and
-$\lambda\_\tau^h = \lambda\_\tau / 8760$.
+$\tau$, $\eta_g^{hr}$ is the generator's heat rate in m³/MWh,
+$\lambda\_\tau^h = \lambda\_\tau / 8760$, and $r_{\tau,s,t,b}$ the
+send-out into the gas network (only with `gas_node`; absent otherwise).
 
 The last term is added directly to the existing energy balance row by
 setting
@@ -6132,7 +7234,110 @@ d_{\tau,s,t,b}^{\text{lng}} \;=\; \frac{D_{\tau,t}}{T_t}
 ```
 <!-- source: source/lng_terminal_lp.cpp:71-88 -->
 
-#### Bounds, Vent and Costs
+This is `delivery_mode = "uniform"` (the default): the stage volume
+$D\_{\tau,t}$ trickles in at a constant rate.  With
+`delivery_mode = "arrival"` the whole stage volume lands at the start
+of the stage — a ship berthing — the way the LNG annual delivery
+program / inventory-routing models add a full cargo to the terminal
+inventory on its arrival day [[56]](#ref56), [[57]](#ref57):
+
+```math
+d_{\tau,s,t,b_1}^{\text{lng}} = \frac{D_{\tau,t}}{\Delta_{b_1}},
+\qquad d_{\tau,s,t,b}^{\text{lng}} = 0 \;\; (b \ne b_1)
+```
+
+and, with `room_bound` (default true in arrival mode), the tank must
+have room for the whole cargo before the ship berths — the gas is
+used in the previous stages, or what the plants cannot take goes out by
+the terminal's outlet (`surplus_mode`: none for `hard`, the cargo
+release for `reroute`, the flare for `flare`):
+
+```math
+e_{\tau,s,t}^{\text{start}} \;+\; \rho_\tau D_{\tau,t}
+  \;+\; \rho_\tau V^{\text{sp}}_\tau\, n_{\tau,s,t}
+  \;\le\; \overline{V}_{\tau,t,b_1}
+```
+
+$e^{\text{start}}$ is the level when the stage starts (the `eini`
+column, the previous stage's closing level, or the SDDP `sini` state),
+so the gas already in the tank has to be burnt in the previous stages.
+The row dual (`LngTerminal/room_dual`, \$/m³, $\le 0$: the cost
+decrease per m³ of extra room) is the endogenous value
+of that forced use, i.e. the value of one more m³ of room: the
+displaced-energy loss of using the gas earlier (e.g. coal instead of
+diesel, `cases/lng_room_2s`) or of burning it against curtailed free
+energy (`hard`), else the outlet cost: $\ge -(c - v)$ for `reroute`,
+$\ge -c^{\text{fl}}$ for `flare` (`cases/lng_bog_divert_2w`,
+`cases/lng_bog_flare_2w`).  The outlet is chosen by the contract, never
+by a penalty-priced slack: a high flare penalty would pass into the room
+dual and from there into negative CMg.  With a cheap outlet the room
+lowers a linked unit's bus price by at most (outlet cost) ×
+$\rho\eta^{hr}$ — 0.33 \$/MWh for the 1.1 \$/m³ flare and a CCGT at
+0.3 m³/MWh.  Under `hard` a surplus the plants and the network cannot
+take is an infeasible LP: a real data / physics signal, handled in SDDP
+by the elastic filter.  It lowers the tank shadow value $\vartheta$ before
+the arrival, possibly below zero, and with it the dispatch cost
+$c\_g + \rho\eta^{hr}\_g\vartheta$ of the linked units — the Chilean
+NT GNL (2021) [[58]](#ref58) programming of an excess inflexible volume through a
+final-volume constraint whose dual enters the merit order.  A negative
+nodal price that results is legitimate.  Without the row
+(`room_bound: false`, or `uniform`) only the end-of-block bound
+$e^{\text{lng}} \le \overline{V}$ applies, so the first block's own
+burn also makes room.  A first stage whose fixed `eini` plus the cargo
+exceeds `emax` is infeasible and warned at build.
+<!-- source: source/lng_terminal_lp.cpp (add_room_row) -->
+
+#### Cargo Release (Diversion / Cancellation)
+
+A contracted cargo need not land: LNG sale and purchase agreements let
+the buyer divert a cargo (freely under FOB; under DES with the seller's
+consent, typically sharing the extra profit), cancel it against a fee
+(US FOB tolling: the sunk liquefaction fee) or resell it, and the
+take-or-pay payment is due either way [[59]](#ref59).  The Chilean NT
+GNL obliges a company with surplus regasified LNG to try, within four
+days, to cancel, delay, sell, swap, redirect or partially unload the
+cargo before the remaining excess is programmed as inflexible
+[[58]](#ref58) (Arts. 5-15 to 5-18).  With `diversion_cost`
+$c^{\text{div}}\_{\tau,t}$ [\$/m³] and/or `diversion_value`
+$v^{\text{div}}\_{\tau,t}$ [\$/m³] set for a stage with a delivery
+$D\_{\tau,t} > 0$, one column per (scenario, stage) releases a share
+$x$ of it:
+
+```math
+0 \le x_{\tau,s,t} \le \overline{x}_\tau
+  \quad (x \in \{0,1\} \text{ (binary option)}),
+\qquad
+\text{cost } \pi_s\delta_t\,\bigl(c^{\text{div}}_{\tau,t} - v^{\text{div}}_{\tau,t}\bigr)\,D_{\tau,t}\,x_{\tau,s,t}
+```
+
+($\overline{x}$ = `diversion_max`, default 1).  The released volume
+$\rho\_\tau D\_{\tau,t} x$ leaves the tank: in arrival mode the first
+block's balance and the room row,
+
+```math
+e_{\tau,s,t}^{\text{start}} + \rho_\tau D_{\tau,t}\,(1 - x_{\tau,s,t})
+  + \rho_\tau V^{\text{sp}}_\tau n_{\tau,s,t} \le \overline{V}_{\tau,t,b_1},
+```
+
+in uniform mode every block's balance pro rata $\Delta\_b/T\_t$.
+$c^{\text{div}}$ is the **avoidable** cost of not landing the cargo —
+reroute (extra voyage days, charter, boil-off), cancellation fee, profit
+share — never the purchase price: `delivery_cost` stays a constant of
+the objective (paid whether the cargo lands or not), so only the
+release cost is marginal.  The net-back $v^{\text{div}}$ of a resale
+lowers it.  At the optimum the forced-use value floors at
+$\vartheta \ge -(c^{\text{div}} - v^{\text{div}})/\rho\_\tau$: the LP
+burns surplus gas while that is cheaper than releasing the cargo and
+releases it otherwise (just enough to make room).  Production-cost
+tools write such flexibility per period and continuous (PLEXOS fuel
+contracts), the delivery-program models per cargo and binary
+[[56]](#ref56), [[57]](#ref57); `diversion_integer` gives the
+all-or-nothing form (a MIP).  Unset fields = no column.  Outputs
+`LngTerminal/diversion_sol` [p.u.], `diversion_cost` (reduced cost);
+PAMPL variable `lng_terminal("X").diversion`.
+<!-- source: source/lng_terminal_lp.cpp (add_diversion) -->
+
+#### Bounds, Flare and Costs
 
 The deliveries are data: the column is fixed at the constant rate above
 (none when $D\_{\tau,t} = 0$).  With `delivery_cost`
@@ -6147,10 +7352,32 @@ its contract cost to the objective constant — same optimum and tank
 duals; `delivery_sol` and `lng_terminal.delivery` report the constant
 rate (no reduced cost is written).  The linked generators' `gcost` must then hold
 only their non-fuel VOM: the tank gas they burn is priced by the tank
-balance dual (below), and a fuel cost in `gcost` would count it twice.  The vent
-column exists only when `spillway_cost` $c^{\text{vent}}\_\tau$ is set,
-with $0 \le \text{vent} \le \overline{\text{vent}}\_\tau$
-(`spillway_capacity`, default 1000 m³/h).  The volume stays within the
+balance dual (below), and a fuel cost in `gcost` would count it twice.  The flare
+column exists only with the flare outlet (`surplus_mode = "flare"`, or,
+mode unset, `spillway_cost` set / `spillway_capacity > 0` as in the
+former LP; terminals never cold-vent), with
+$0 \le \text{fl} \le \overline{F}\_\tau$ (`spillway_capacity`, default 1000 m³/h) and
+operating cost $c^{\text{fl}}\_\tau$ (`spillway_cost`, default 1.1 \$/m³ =
+0.05 \$/MMBtu: the flare's marginal O&M, not the gas, which was paid on
+the ship).  The gas is first used by the linked plants (their `gcost` is
+only the non-fuel VOM) or sent into the gas network; only what they
+cannot take before the ship is flared.  Its emissions are
+**reported, never priced** (no cap, price or allowance-pool term, even
+when an emission zone exists): per block,
+$`\text{CO}_2 = f^{\text{co2}}_\tau \rho_\tau \Delta_b\,\text{fl}`$ and
+$`\text{CH}_4 = f^{\text{ch4}}_\tau \rho_\tau \Delta_b\,\text{fl}`$ [t]
+(`flare_co2_factor`, default 1.224 tCO₂/m³ = 56.1 tCO₂/TJ × 22.6 GJ/m³ ×
+96.5 % combustion efficiency; `flare_ch4_factor`, default 0.0083 tCH₄/m³
+= 2 % unburnt at 98 % destruction efficiency), written as
+`LngTerminal/flare_co2_sol`, `flare_ch4_sol` and `flare_co2e_sol`
+(CO₂ + 29.8 · CH₄, GWP100 AR6).  Under `objective_mode = emissions`
+the flare's cost $`c^{\text{fl}}_\tau`$ is replaced by its CO₂-eq
+$`(f^{\text{co2}}_\tau + 29.8 f^{\text{ch4}}_\tau)\rho_\tau`$ [tCO₂-eq per
+m³/h·h], and the cargo, spot and reroute costs by 0
+(`reported_emission_cost`).  A linked generator $`g`$ with no emission
+data of its own emits $`h_{\tau g} f^{\text{comb}}_\tau`$ tCO₂/MWh
+(`combustion_co2_factor`, default 1.268 tCO₂/m³) through a synthesized
+`EmissionSource`.  The volume stays within the
 per-block bounds
 $\underline{V}\_{\tau,t,b} \le e^{\text{lng}}\_{\tau,s,t,b} \le \overline{V}\_{\tau,t,b}$
 (`emin` / `emax`; the per-block floor is enforced while
@@ -6159,7 +7386,7 @@ objective adds
 
 ```math
 \pi_s\delta_t \sum_{b} \bigl( c^{e}_{\tau,t,b}\, e^{\text{lng}}_{\tau,s,t,b} +
-  \Delta_b\, c^{\text{vent}}_\tau\, \text{vent}_{\tau,s,t,b} \bigr) +
+  \Delta_b\, c^{\text{fl}}_\tau\, \text{fl}_{\tau,s,t,b} \bigr) +
   \pi_s\delta_t \bigl( c^{\text{sm}}_{\tau,t}\, s^{\text{sm}}_{\tau,s,t} +
   c^{\text{fin}}_\tau\, s^{\text{fin}}_{\tau,s} \bigr)
 ```
@@ -6195,6 +7422,51 @@ regasified draw of the linked generators:
 `enforce_sendout` is false, which restores the former behaviour of
 ignoring both fields).  A block where no linked generator has a column
 gets no row.  The row dual is reported as `LngTerminal/sendout_dual`.
+With `gas_node` the send-out $r_{\tau,s,t,b}$ joins the row
+($\sum_g \eta^{hr}_g p_g + r$), so the generators and the network share
+one regasification capacity; a terminal without linked generators
+bounds the column itself, $\underline{S}\_\tau \le r \le \overline{S}\_\tau$.
+
+#### Send-out into a Gas Network
+
+With `gas_node` $n(\tau)$ set, one column per block
+
+```math
+r_{\tau,s,t,b} \;\ge\; 0 \quad [\text{m}^3_{\text{LNG}}/\text{h}],
+\qquad \text{cost } 0
+```
+
+drains the tank (the last term of the tank balance above, the
+`StorageLP` `fout` column) and injects its gas into the node's balance
+(§5.19):
+
+```math
+\text{balance}_{n(\tau),b}:\quad \cdots \;+\; \rho^{g}_\tau\, r_{\tau,s,t,b} \;\cdots \;=\; \sum_{d\in n} D_d
+```
+
+$\rho^g\_\tau$ (`regas_factor`, default 0.6 km³ of gas per m³ of LNG:
+1 m³ LNG ≈ 600 Sm³) converts the tank unit into the gas-balance unit.
+The column has no cost: the gas is bought on the ship (`delivery_cost`,
+`spot_cost`) and valued by the tank balance dual.  It is not the
+flare: LNG leaves the tank regasified into the network, burnt by the
+linked generators, or, with the flare outlet, flared at its O&M cost
+$c^{\text{fl}}$; under `hard` take-or-pay and a ship arriving, the
+room bound forces the use before the cargo lands.  Stationarity of the
+(uncapped, interior) send-out column gives
+
+```math
+\rho^g_\tau\,\lambda_{n(\tau),b} \;=\; \rho_\tau\,\Delta_b\,\vartheta_{\tau,b}
+```
+
+with $\lambda\_n$ the nodal gas price [\$/km³] and $\vartheta\_{\tau,b}$ the
+tank balance dual: the gas price at the terminal node is the tank
+value of the LNG per km³ of gas.  When $\overline{S}\_\tau$ binds the two
+decouple by the send-out row dual.  Outputs:
+`LngTerminal/regas_sol` [m³/h] and `LngTerminal/gas_injection_sol`
+$=\rho^g\_\tau r$ [km³/h].  Do not model the same regasification as a
+`GasSupply` of type `lng_regas` at the node (validation rejects it).
+A terminal without `gas_node` builds no column (the former LP).
+<!-- source: source/lng_terminal_lp.cpp (add_regas_cols) -->
 
 #### Generator Fuel Curve
 
@@ -6299,9 +7571,9 @@ With `use_state_variable` (default true) the end-of-stage volume is
 shared with the next stage inside a phase and, at a phase boundary, is
 an SDDP state variable (the next phase's `sini` column is fixed to its
 trial value; the cuts carry its value).  The elastic filter prices a
-violation of that copy at `scost` (default
-`model_options.state_violation_cost`) × `mean_production_factor`
-(default 5 MWh/m³).  Without the state variable each stage is closed
+violation of that copy at VOLL (`model_options.demand_fail_cost`)
+× `energy_equivalent_factor` (default: the mean over the
+linked generators of 1 / heat_rate, MWh/m³; see §6.13).  Without the state variable each stage is closed
 with $e_{\text{end}} = e_{\text{ini}}$.
 <!-- source: source/lng_terminal_lp.cpp:101-115,
 include/gtopt/storage_lp.hpp:1052-1084 -->
@@ -6339,14 +7611,14 @@ $b$ (objective decrease per extra m³); the reported
 `LngTerminal` energy-balance dual is
 $\vartheta_{\tau,b} = \theta_{\tau,b}/(\pi_s\delta_t)$ [\$/m³] (sign already
 flipped).
-Stationarity of $e^{\text{lng}}_b$, of the vent column and of a linked
+Stationarity of $e^{\text{lng}}_b$, of the flare column and of a linked
 generator strictly between its bounds give
 
 ```math
 \theta_{\tau,b} = (1-\lambda^h_\tau\Delta_{b+1})\,\theta_{\tau,b+1} -
   \pi_s\delta_t\, c^e_{\tau,t,b} + \nu^{\text{lo}}_{\tau,b} - \nu^{\text{up}}_{\tau,b},
 \qquad
-\vartheta_{\tau,b} \ge -c^{\text{vent}}_\tau/\rho_\tau,
+\vartheta_{\tau,b} \ge -c^{\text{fl}}_\tau/\rho_\tau,
 \qquad
 \lambda^{\text{bus}}_{n(g),b} = c_g + \rho_\tau\,\eta^{hr}_g\,\vartheta_{\tau,b}
 ```
@@ -6364,11 +7636,12 @@ with $\upsilon_k \ge 0$ the duals of the active cuts (summing to the
 objective weight of $\alpha$) and $\hat\mu_{k,\tau} \le 0$ their slopes
 on the tank volume (plus the `efin` dual in the last phase): the LNG
 water value.  In a single LP without cuts or a final target the
-leftover is worth nothing, and the LP burns or vents it before the end.
+leftover is worth nothing (it is left in the tank, or flared only if
+the tank must make room).
 
 - **Take-or-pay cargo** (fixed delivery, no LP cost): only
   $\vartheta$ prices the gas: zero, or negative down to
-  $-c^{\text{vent}}/\rho$, while the tank must be emptied before a
+  $-c^{\text{fl}}/\rho$ (the flare O&M), while the tank must be emptied before a
   deadline; up to the cost of the displaced generation when gas is
   short.
 - **Purchasable gas** at price $c^{\text{sp}}$ through a priced inflow
@@ -6380,12 +7653,14 @@ leftover is worth nothing, and the LP burns or vents it before the end.
 - **Refill vs operation.**  The contracted cargoes (`delivery_cost`)
   and the spot cargoes (`spot_cost`) are charged at their purchase
   price; the dispatch of the linked units uses $\vartheta$, the
-  opportunity cost of the gas already in the tank.  The vent /
-  diversion cost $c^{\text{vent}}$ should then hold only the loss of
-  diverting a surplus cargo beyond its purchase price (resale netback
-  shortfall, penalty), not the price itself: a must-take cargo is paid
-  in full whether it is burnt or vented, and
-  $\vartheta \ge -c^{\text{vent}}/\rho$ is the value of a surplus m³.
+  opportunity cost of the gas already in the tank, and a linked
+  unit's `gcost` is only its non-fuel VOM (never the gas price again;
+  validation warns on a priced `Fuel` of a tank-fed unit).  The
+  diversion cost should then hold only the loss of releasing a cargo
+  beyond its purchase price (fee net of the resale), not the price
+  itself: a must-take cargo is paid in full whether it is burnt or
+  flared, and $\vartheta \ge -c^{\text{fl}}/\rho$ is the value of a
+  surplus m³.
 - **Priced `Fuel` with offtake rows**: for a unit strictly between its
   bounds,
   $\lambda^{\text{bus}} = c^0_g + h_g(P_f - \hat\nu^{\min}_f + \hat\nu^{\max}_f)$
@@ -6439,11 +7714,11 @@ default through `enforce_sendout`; see *Send-out Limits* above) are
 modelled.  What remains outside the LP/MIP:
 
 - the arrival date of a **scheduled** cargo (`delivery`) is data:
-  choosing or rescheduling a delayed contracted cargo is not a decision
-  (spot slots are offered in the first block of each stage only);
-- the send-out is not linked to a `GasNode` of the gas network: model
-  regasification into the network as a `GasSupply` with
-  `type: lng_regas`;
+  choosing or rescheduling a contracted cargo is not a decision
+  (releasing it is, see *Cargo Release*; spot slots are offered in the
+  first block of each stage only); an arrival lands at the start of
+  its stage, never mid-stage;
+- an annual take-or-pay floor / DQT on the landed cargoes;
 - make-up / carry-forward banks between contract periods (a shortfall
   or surplus against a take-or-pay floor is not carried over).
 
@@ -6616,29 +7891,34 @@ Without `cap_cost` the cap is hard.
 **Multi-stage cap window.** When the zone sets `cap_window`, the cap
 $`\overline{E}_{z}`$ is a budget per window $W$ (consecutive stages:
 `annual`, `monthly`, `horizon` or an integer stage count) and the
-per-stage row above is replaced by a cumulative-emissions state
-$`C_{z,s,t}`$ [t] (`EmissionZone/cumulative`, free):
+per-stage row above is replaced by a cumulative-emissions stock on the
+common storage base (§5.7, `StorageLP`, the same stock an
+`AllowancePool` banks): a free level $`C_{z,s,t,b}`$ [t]
+(`EmissionZone/cumulative`) per block with the base's `energy_balance`
 
 ```math
-C_{z,s,t} \;-\; C_{z,s,t-1}\,[t-1 \in W(t)]
-  \;-\; \sum_{b \in \mathcal{B}_t} \sum_{\nu:\,z(\nu)=z}
+C_{z,s,t,b} \;-\; C_{z,s,t,b-1}
+  \;-\; \sum_{\nu:\,z(\nu)=z}
   \alpha^{\text{em}}_{\nu,t,b}\; p_{g(\nu),s,t,b} \;=\; 0
-\qquad \forall \; z,\; s,t
+\qquad \forall \; z,\; s,t,b
 ```
 
 ```math
-C_{z,s,t_W} \;-\; s^{\text{cap}}_{z,s,t_W} \;\leq\; \overline{E}_{z,t_W}
+C_{z,s,t_W,\text{end}} \;-\; s^{\text{cap}}_{z,s,t_W} \;\leq\; \overline{E}_{z,t_W}
 \qquad t_W = \text{last stage of window } W
 ```
 <!-- source: source/emission_zone_lp.cpp (add_cap_window_to_lp) ;
-source/emission_source_lp.cpp -->
+source/emission_source_lp.cpp ; include/gtopt/storage_lp.hpp -->
 
-The previous total is dropped at a window's first stage (the budget
-resets). Inside a phase $`C_{z,s,t-1}`$ is the previous stage's column;
-across a phase boundary it is a `cumulative_sini` column linked to the
-previous phase's $C$, registered as an SDDP state variable whenever the
-window continues into the next stage, so the backward pass builds
-Benders cuts on the remaining budget. The slack and its cost are as for
+$`C_{z,s,t,0}`$ is the previous stage's end level inside a window
+(the same column inside a phase; across a phase boundary a `sini`
+column linked to the previous phase's `efin` state variable, so the
+backward pass builds Benders cuts on the remaining budget), and 0 at a
+window's first stage: a fresh start column pinned at 0 (the base's
+`break_stage_chain` inside a phase, an unlinked `sini`,
+`skip_state_link`, across a phase boundary).  The level is free
+(`StorageOptions::free_level`): net-negative sources may take it below
+zero. The slack and its cost are as for
 the per-stage cap. Windows follow the stage months when every stage
 carries one (a new year when the month decreases, a new month when it
 changes), else the accumulated stage durations (8760 h per year, 730 h
@@ -6785,6 +8065,35 @@ tier rows are an interval matrix, totally unimodular once $v$, $w$ are
 integral).  `relax`, `continuous_phases` and `--no-mip` relax all of
 them together.
 
+**Across stages of one phase** (`model_options.commitment_cross_stage`,
+default `true`).  Consecutive chronological, non-cyclic stages of the
+same phase are one LP, so the first period $p_0$ of stage $t$ continues
+the last period $p_{\text{last}}$ of stage $t-1$ instead of restarting
+from `initial_status`:
+
+```math
+u_{g,s,t,p_0} - u_{g,s,t-1,p_{\text{last}}} = v_{g,s,t,p_0} - w_{g,s,t,p_0}
+```
+
+with $u_{g,s,t-1,p_{\text{last}}} = 0$ when the unit had no dispatch at
+$t-1$ (pmax = 0 there).  When the stage boundary is not a
+`commitment_breaks` hour (both pieces lie in one daily cell),
+$v_{g,s,t,p_0} = w_{g,s,t,p_0} = 0$: the cell has one status.  The
+backward ramp rows C4 / C5 of the first block use
+$p_{g,s,t-1,\text{last}}$ and $u_{g,s,t-1,\text{last}}$ in place of
+`initial_power` / `initial_status`, and a min up (down) window that
+starts in stage $t-1$ and runs past its end adds, over the window $W$
+continued into stage $t$, the row
+
+```math
+\sum_{q \in W} u_q \ge |W| \cdot v_p
+\qquad \Bigl(\sum_{q \in W} u_q + |W| \cdot w_p \le |W|\Bigr)
+```
+
+(the truncated row of stage $t-1$ stays).  A phase boundary (another LP: SDDP / cascade
+phases) keeps `initial_status`; the start-up tiers keep their per-stage
+`initial_hours`.  `false` restores the per-stage restart.
+
 #### C3 — Generation Bounds Coupled to Status
 
 ```math
@@ -6802,6 +8111,28 @@ p_{g,s,t,b} \;-\; \underline{P}_{g,t,b}\,u_{g,s,t,p(b)} \;\geq\; 0
 \end{aligned}
 ```
 <!-- source: source/commitment_lp.cpp:364-377 -->
+
+$\overline{P}_{g,t,b}$ is the upper bound of the gated column (the
+generation column, or the served-load column of a demand target).  It is
+the big-M of the first row and the default of the ramp, start / shut-down
+ramp and operation-wear terms below, so a commitment that uses it — a
+conditional `pmin`, ramps, wear, start-up / shut-down / no-load costs,
+the power-based rows, a u-gated reserve, or the battery charge /
+discharge exclusivity — needs it finite: otherwise the LP build fails
+(field `pmax`) and `validate_planning` reports it first, instead of
+writing the unbounded sentinel into the matrix.  A commitment that uses
+none of these on an unbounded column has a vacuous gate
+($p \le \infty \cdot u$): its first row is omitted.  This is the
+cost-free legacy `uc_<bat>_gen` (`battery_commitment_synthetic`) of a
+battery with no power rating.  A bus-form battery without `pmax_discharge` takes
+$\overline{P}$ of its `<bat>_gen` from its power axis when it has one —
+the largest per-stage `power_capmax`, else `power_capacity` +
+`power_expcap`·`power_expmod` (expandable), else the fixed
+`power_capacity` — a value the converter capacity row never lets the
+discharge reach, so it only provides a finite big-M.  As a general
+safety net, `LinearProblem::flatten` rejects any matrix coefficient whose
+physical or scaled value is NaN, $\pm\infty$ or at / past the solver
+infinity.
 
 #### C4 — Ramp-Up
 
@@ -7393,7 +8724,59 @@ assumes free intra-stage hydrogen storage; use a `HydrogenStorage` plus
 a per-block `lmin`/`lmax` profile to model storage explicitly.  The
 dual of the $E^{min}$ row is the stage marginal cost of hydrogen
 [\$/MWh$\_{\text{LHV}}$].
-<!-- source: source/hydrogen_demand_lp.cpp -->
+<!-- source: source/carrier_demand_lp.cpp (template, HydrogenDemand and CommodityDemand) -->
+
+#### Commodities and carrier processes
+
+A `CommodityNode` $n$ (carrier `commodity`: any fuel or energy
+service) has one balance row per block, like a bus; `CommodityStorage`
+and `CommodityDemand` are the hydrogen storage and demand above on a
+commodity node.  A `CarrierProcess` $p$ with modes $m \in M_p$ has
+activity columns $a_{p,m,s,t,b} \ge 0$; each flow $f$ (node $n_f$ of
+any carrier, ratio $r_f$, mode $m_f$) adds
+$`\pm r_f\, a_{p,m_f,s,t,b}`$ to the balance of $n_f$ (inputs $-$,
+outputs $+$), and the objective gets
+$`\pi_s \delta_t \Delta_b\, c^{var}_{p,t,b} \sum_m a_{p,m,s,t,b}`$.
+With a capacity,
+
+```math
+\kappa_{p,t,b}\, \gamma_p\, C_{p,t} - \sum_{m \in M_p} a_{p,m,s,t,b} \;\ge\; 0
+```
+
+($\kappa \in [0, 1]$ `capacity_factor`, $\gamma > 0$
+`capacity_to_activity`; a column bound when the capacity is fixed and
+$|M_p| = 1$).  The row is a `≥` row like the Generator and
+CarrierConverter capacity rows, so its dual is $\ge 0$: the value of
+one more unit of activity rate in block $b$ (it carries
+$\pi_s \delta_t \Delta_b$ like a bus dual).
+`capmin` raises the lower bound of $C_{p,t}$, and `annual_fixed_cost`
+$\Phi$ adds $\pi_s \delta_t H_t \Phi_{p,t} C_{p,t} / 8760$.  With
+`lifetime` $L_p$ the capacity recursion of §5.3 drops each build when
+it reaches its life:
+
+```math
+C_{p,t} = C_{p,t-1} + e_p x_{p,t} + (R_{p,t} - R_{p,t-1})
+          - \sum_{s:\; \tau_{t-1} - \tau_s < 8760 L_p \le \tau_t - \tau_s} e_p x_{p,s},
+\qquad
+K_{p,t} = K_{p,t-1} + e_p h_{p,t} x_{p,t}
+          - \sum_{s:\,\dots} e_p h_{p,s} x_{p,s}
+```
+
+($K$ the accumulated annuity `capacost`, $h_{p,s}$ the per-hour
+annuity of a build of stage $s$, $\tau$ the stage start hour; the age
+test carries a relative tolerance of $10^{-9} \cdot 8760 L_p$ h, and
+a build and its retirement must fall in the same phase).  With
+the stage discount factor at mid-year and an annuity-due
+`annual_capcost`, this reproduces the OSeMOSYS capital cost with its
+salvage value exactly ([OSeMOSYS mapping](../design/osemosys-mapping.md#3-costs-and-discounting)).
+
+Free disposal: the OSeMOSYS `≥` balances become equalities plus a
+zero-cost dump process $d_{n,s,t,b} \ge 0$ per node
+($\ldots - d_{n,s,t,b} = 0$).  The dump's reduced cost is the node
+dual $\lambda_{n,s,t,b}$, so every node price is $\ge 0$ and $0$ in a
+block with surplus — the OSeMOSYS shadow-price semantics
+([OSeMOSYS mapping](../design/osemosys-mapping.md#7-duals)).
+<!-- source: source/carrier_process_lp.cpp, source/capacity_object_lp.cpp -->
 
 ### 5.19 Gas Network (Nodes, Pipes, Compressors, Gas Turbines)
 
@@ -7415,7 +8798,7 @@ De Wolf & Smeers [[23]](#ref23); compressor fuel after Saldarriaga
 | `GasNode` $n$ | `gas_node_array` | $\varpi_n$ | `balance` |
 | `GasSupply` $g$ | `gas_supply_array` | $x_g$ | `volume` |
 | `GasDemand` $d$ | `gas_demand_array` | $u_d$ (shedding) | — (balance RHS) |
-| `GasPipe` $\ell$ | `gas_pipe_array` | $f\_\ell$ or $f^{in}\_\ell, f^{out}\_\ell, L\_\ell$; $d^\pm\_\ell$ (SLP) | `weymouth` ×N, `linepack_def`, `linepack_balance`, `linepack_end`, `slp_proximal` |
+| `GasPipe` $\ell$ | `gas_pipe_array` | $f\_\ell$ or $f^{in}\_\ell, f^{out}\_\ell, L\_\ell$ (StorageLP `energy`, `eini`, `sini`); $d^\pm\_\ell$ (SLP) | `weymouth` ×N, `linepack_def`, StorageLP `energy_balance` and `efin`, `slp_proximal` |
 | `GasCompressor` $c$ | `gas_compressor_array` | $\Psi_c$, $LC_c$, $P^{el}_c$ | `ratio`, `noexpand`, `fuel_plane`, `motor` |
 | `GasTurbine` $k$ | `gas_turbine_array` | — (uses the generator's $P_k$) | `pressure_gate`, `derate` |
 
@@ -7432,12 +8815,15 @@ De Wolf & Smeers [[23]](#ref23); compressor fuel after Saldarriaga
  \sum_{c:\,\to n} \Psi_c - \sum_{c:\,n\to} (1+\chi_c\gamma^{ff}_c)\Psi_c -
  \sum_{c:\,n\to}^{\text{gas drive}} LC_c -
  \sum_{k\in n} h_k P_k +
+ \sum_{\tau:\,n(\tau)=n} \rho^g_\tau r_\tau +
  \sum_{d\in n} u_d
 \;=\; \sum_{d\in n} D_d
 ```
 
 Here $\chi_c = 1$ for `drive: gas` and 0 for an electric drive (whose
-suction node supplies only $\Psi_c$).  The dual of the balance row is
+suction node supplies only $\Psi_c$); $r_\tau$ is the send-out of an LNG
+terminal attached to the node (`LngTerminal.gas_node`, §5.14), converted
+by `regas_factor` $\rho^g\_\tau$ [km³/m³].  The dual of the balance row is
 the nodal gas price $\lambda_n$ [\$/km³].  $c^{\varpi}\_n$ (`pressure_cost`) is
 a tiny *negative*
 tie-break (e.g. $-10^{-4}$ \$/(bar² h)): among the LP-optimal
@@ -7607,19 +8993,27 @@ bands) through $p \approx (\varpi + p_r^2)/(2p_r)$:
 ```math
 L_{\ell,b} - \tfrac{c}{4p_r}(\varpi_{a,b}+\varpi_{b,b}) = \tfrac{c\,p_r}{2},
 \qquad
-\Delta_b (f^{in}_{\ell,b} - f^{out}_{\ell,b}) - L_{\ell,b} + L_{\ell,b-1} = 0,
+L_{\ell,b} - L_{\ell,b-1} - \Delta_b (f^{in}_{\ell,b} - f^{out}_{\ell,b}) = 0,
 \qquad
-L_{\ell,\text{last}} \ge L^{0}_\ell
+L_{\ell,T} \ge L^{0}_\ell
 ```
 
 with $L_{\ell,0} = L^0_\ell$ (`linepack_ini`, default from the nodes'
 `p_init`) and $c$ [km³/bar] = `linepack_coeff` or the geometric volume
 $`\pi D^2 L/4\,/(Z P_b)\cdot(T_b/T)`$ ($T_b$ = 288.15 K, $P_b$ = 1.01325
-bar, $T$ the flowing temperature).  The line pack cycles within each
-stage (daily cycle); it is not an SDDP state variable.  The terminal row is
-dropped with
-`options.gas_options.linepack_cyclic: false`, so the pack may be drawn
-down to the pressure bounds (multi-day outage studies). The tangent-at-$p_r$
+bar, $T$ the flowing temperature).  The line pack is a stock on the
+common storage base (§5.7, `StorageLP`): the middle row is the base's
+`energy_balance` with $\eta = 1$, no self-discharge, inflow
+$f^{in}$ and outflow $f^{out}$; $L_\ell$ is carried from stage to
+stage (the previous stage's last $L_\ell$ starts the next stage) and
+across phases as an SDDP state variable (`efin` → `sini`), starts at
+the fixed `eini` column $L^0_\ell$, and the cyclic close
+$L_{\ell,T} \ge L^0_\ell$ is the base's `efin` row on the horizon's last
+stage $T$.  Only `linepack_def` (the pressure relation, first row) is
+the pipe's own row; the pack has no bounds of its own (the pressures
+bound it).  With `options.gas_options.linepack_cyclic: false` there is
+no terminal row, so the pack may be drawn down to the pressure bounds
+(multi-day outage studies). The tangent-at-$p_r$
 linearisation over-estimates $p$ by
 $(p-p_r)^2/(2p_r)$ (≈ 5 % of the absolute line pack for ±20 bar).
 <!-- source: source/gas_pipe_lp.cpp -->
@@ -7711,7 +9105,9 @@ never generates without burning gas.
 `GasNode/{pi_sol, pressure_sol, balance_dual}` (pressure $=\sqrt\varpi$,
 gas price \$/km³); `GasSupply/flow_sol`; `GasDemand/{load_sol,
 fail_sol}`; `GasPipe/{flow_sol}` or `{flow_in_sol, flow_out_sol,
-linepack_sol, linepack_balance_dual}`, plus `GasPipe/{weymouth_gap_sol,
+linepack_sol, linepack_dual, eini_sol, sini_sol, efin_sol}`
+(`linepack_dual` = value of stored gas, \$/km³, positive), plus
+`GasPipe/{weymouth_gap_sol,
 pressure_error_sol}`; `GasCompressor/{flow_sol,
 fuel_sol, ratio_sol, power_sol, ratio_dual}`; `GasTurbine/{fuel_sol,
 pressure_gate_dual, derate_dual}`.
@@ -7779,6 +9175,87 @@ reuses that row, so the rows are in effect one per commitment period (one
 per stage when the period spans the stage).  Members without a
 `Commitment` do not enter them.
 <!-- source: include/gtopt/plant.hpp, source/plant_lp.cpp -->
+
+### 5.21 Data Center (Token Market)
+
+A `DataCenter` $n$ is a site at a bus that sells **tokens**.  Its GPU
+cohorts $k \in \mathcal{K}_n$ become sink demands
+(`System::expand_datacenters`, `<dc>_<k>`, `sink_price: 0`): each one
+contributes its served-load column $`p_{k,s,t,b} \ge 0`$ to the bus
+balance, the Demand capacity row $`p_{k,s,t,b} \le X_{k,t}`$ and the
+expansion, annuity and `lifetime` retirement of §5.11 for its IT
+capacity $`X_{k,t}`$ [MW].  The element adds the economic layer, with
+$`\eta_k`$ the cohort yield `tokens_per_mwh` [Gtok/MWh],
+$`T_t = \sum_{b} \Delta_b`$ the stage hours and token rates in Gtok/h.
+
+Facility envelope (when the site has a `capacity` or an expansion; the
+facility capacity $`F_{n,t}`$ is a §5.11 capacity object with its own,
+longer life):
+
+```math
+\sum_{k \in \mathcal{K}_n} p_{k,s,t,b} \;\le\; F_{n,t}
+\qquad \forall\; n, s, t, b
+```
+
+Token market of decreasing price tranches $j$ (price $`P_{n,j,t}`$
+[$/Gtok], width $`\bar{T}_{n,j,t}`$ [Gtok/h]) and spatial shifts
+$`\sigma_{n \to m,s,t} \ge 0`$ of token demand of site $n$ served by
+site $m$ (cost $`c_{n \to m,t}`$ [$/Gtok], cap $`\bar{\sigma}`$):
+
+```math
+\sum_{j} \tau_{n,j,s,t} \;-\; \sum_{m} \sigma_{n \to m,s,t}
+\;+\; \sum_{m} \sigma_{m \to n,s,t}
+\;-\; \sum_{k \in \mathcal{K}_n} \eta_k \sum_{b} \frac{\Delta_b}{T_t}\,
+p_{k,s,t,b} \;\le\; 0,
+\qquad 0 \le \tau_{n,j,s,t} \le \bar{T}_{n,j,t}
+```
+
+with objective terms
+$`-\pi_s \delta_t T_t \sum_j P_{n,j,t}\, \tau_{n,j,s,t}`$ (revenue as a
+negative cost) and
+$`+\pi_s \delta_t T_t\, c_{n \to m,t}\, \sigma_{n \to m,s,t}`$.
+The balance is a `≤` row so a firm floor that
+produces more tokens than the market takes stays feasible (the excess
+earns nothing).  Its dual divided by $`\pi_s \delta_t T_t`$ is the
+token shadow price $`\mu_{n,t}`$ [$/Gtok], and $`\eta_k \mu_{n,t}`$ is
+the willingness to pay of cohort $k$ for energy [$/MWh]: a cohort is
+curtailed in block $b$ exactly when the LMP
+$`\lambda_b > \eta_k \mu_{n,t}`$.  Newer, more efficient cohorts fill the expensive
+tranches first, so the value of old vintages falls endogenously.
+
+Firm share $`\phi`$ (`firm_share`) and curtailment budget $`\psi`$
+(`curtail_budget`, nominal utilisation $`\nu`$ = `utilization`) over
+the windows $w$ of `flex_window` (24 h of real block hours, or the
+stage):
+
+```math
+p_{k,s,t,b} - \phi\, X_{k,t} + e^{f}_{k,s,t,b} \;\ge\; 0,
+\qquad
+\sum_{k} \sum_{b \in w} \Delta_b\, p_{k,s,t,b}
+- (1-\psi)\,\nu \sum_{b \in w} \Delta_b \sum_{k} X_{k,t}
++ e^{w}_{n,s,t,w} \;\ge\; 0
+```
+
+The windows close inside the stage, so curtailment and deferral add no
+SDDP state; only $X$ and $F$ cross phases (as `capainst` / `capacost`).
+
+**Priority against public demand** (`model_options.datacenter_priority`).
+Under `economic` the slacks $e$ do not exist (hard rows) and the prices
+enter as given.  Under `below_public` (default) the marginal value of a
+served data-center MWh — token value plus the avoided firm and budget
+penalties — is bounded by $`\alpha\, c^{\text{fail}}`$ with
+$`\alpha = 0.9`$ and $`c^{\text{fail}}`$ = `demand_fail_cost`.  With
+$`n_\text{terms} = 1 + [\phi > 0] + [\psi \text{ set}]`$, the slacks
+cost $`\alpha\, c^{\text{fail}} / n_\text{terms}`$ per MWh and the
+prices are clipped to
+
+```math
+\min\Big\{P_{n,j,t},\; \frac{\alpha\, c^{\text{fail}}}{n_\text{terms} \max_k \eta_k}\Big\}
+```
+
+so public demand valued at $`c^{\text{fail}}`$ or
+more is never curtailed while a data center is served.
+<!-- source: include/gtopt/datacenter.hpp, source/datacenter_lp.cpp -->
 
 > **Note on renumbering.** Capacity Expansion (§5.11) and User
 > Constraints (§5.12) retain their numbering even though §5.13–§5.17
@@ -7984,9 +9461,11 @@ norms of Ruiz.  See [LP scales](../lp-scales.md).
 | Row equilibration | `lp_matrix_options.equilibration_method` | `ruiz` / `row_max` | §6.3 bis |
 | Pinned logic rows | `lp_matrix_options.pin_logic_rows` | `false` | §6.3 bis |
 | Kirchhoff threshold | `kirchhoff_threshold` | `0` | Minimum bus count for Kirchhoff activation |
-| Tiny-reactance floor | `dc_line_reactance_threshold` | `1e-6` | $\lvert X/V^2 \rvert$ below which the KVL flow term is dropped (§5.6) |
-| Tiny-reactance mode | `tiny_reactance_mode` | `"tie"` | `tie`: zero / sub-threshold $X$ is a zero-impedance tie ($\theta_a - \theta_b = \varphi$); `dc`: legacy DC link (§5.6) |
-| Relative tie floor | `tiny_reactance_rel_threshold` | `0.01` | Tie floor $`\max(\epsilon_X^{\text{abs}}, \rho_X \cdot \text{median}\,\lvert X/V^2 \rvert)`$; `0` = absolute floor only (§5.6) |
+| Tiny-reactance floor | `dc_line_reactance_threshold` | `1e-6` | $\lvert X/V^2 \rvert$ below which the KVL flow term is dropped (§5.6); also the LinDistFlow tie floor on $\lvert R/V^2\rvert$, $\lvert X/V^2\rvert$ (§5.6 bis) |
+| Tiny-reactance mode | `tiny_reactance_mode` | `"tie"` | `tie`: zero / sub-threshold $X$ is a zero-impedance tie ($\theta_a - \theta_b = \varphi$); `dc`: legacy DC link (§5.6); LinDistFlow: $\lvert R/V^2\rvert$ and $\lvert X/V^2\rvert$ both below the floor → $w_a/t^2 = w_b$, lossless (§5.6 bis) |
+| Tie-cycle mode | `tie_cycle_mode` | `"split"` | `split`: one row $`\sum_C \varepsilon_e f_e / w_e = 0`$ per cycle of zero-impedance ties and block (no free circulation, parallel ties share by rating); `keep`: legacy degenerate LP, one warning (§5.6) |
+| Relative tie floor | `tiny_reactance_rel_threshold` | `0.01` | Tie floor $`\max(\epsilon_X^{\text{abs}}, \rho_X \cdot \text{median}_k\,\lvert X/V^2 \rvert)`$ per voltage level $k$; `0` = absolute floor only (§5.6) |
+| Tie-floor median scope | `tiny_reactance_rel_scope` | `voltage_level` | `voltage_level`: one median per line voltage level; `global`: one median over every line (legacy) (§5.6) |
 | Tie losses | `tie_line_losses` | `false` | `false`: ties are lossless; `true`: legacy, ties keep their loss model (§5.6) |
 | Segment bound | `loss_segment_bound` | `true` | Ordered-fill upper bound on PWL loss segments, $\min(w_k, \max(0, \overline{F} - b_{k-1}))$ (§5.5) |
 | Objective scale | `scale_objective` | `1000` | Divides all cost coefficients |
@@ -8124,16 +9603,106 @@ The `solution.csv` output file includes two convergence columns:
 | `stationary_tol` | $\varepsilon_s$ | 0.0 | Stationary gap-change tolerance (0 = disabled) |
 | `stationary_window` | $w$ | 10 | Look-back window for stationary gap check |
 
+##### Simulation pass on the training trajectory
+
+The bounds certify one policy: the trajectory
+$`\hat x_1, \ldots, \hat x_{T-1}`$ of the last training forward pass, whose
+cost is $\text{UB}^{(k)}$ and whose future-cost cuts $`\underline{Q}_t`$
+make $\text{LB}^{(k)}$.  When a phase problem
+$`\min_{x_t} c_t^\top x_t + \underline{Q}_{t+1}(x_t)`$ has a **face** of
+optimal end states (a spilling reservoir: every end volume above some level
+costs the same against the current cuts), the cuts are tight only near the
+points the forward pass visited.  An interior (barrier, no crossover)
+forward pass visits the centre of the face; a simplex or crossover solve of
+the same problem can return a vertex on its edge, where $`\underline{Q}_{t+1}`$
+still underestimates the true cost-to-go, so a *free* re-optimisation of the
+simulation pass can leave the certified policy (gtopt2sddp tiny round trip:
+$\text{LB} = \text{UB} = 690{,}563.10$ USD, free simulation
+$875{,}234.83$ USD).  The finite-convergence argument of Philpott and Guan
+[R6] relies on forward solutions that are basic (vertices) of the phase
+problems; an interior forward pass is not, so the training and the
+simulation must at least walk the same points.
+
+With `simulation_state_mode = training` (default) the simulation pass runs
+free first; when the training converged but the free simulation upper bound
+departs from $\text{UB}^{(k)}$ by more than $\varepsilon$, it runs again on
+the training trajectory.  There each phase is solved from the incoming
+state $`\hat x_{t-1}`$, first free (with crossover).  If the free outgoing state matches the training value
+$\hat x_t$ (relative $10^{-6}$) that vertex is kept; otherwise the
+outgoing state columns are fixed,
+
+$$
+\underline{x}_t = \overline{x}_t = \hat x_t,
+$$
+
+and the phase is re-solved with crossover.  The phase cost is that of the
+training pass (the remaining decisions are optimised for the same
+$`(\hat x_{t-1}, \hat x_t)`$), so the simulation upper bound equals
+$\text{UB}^{(k)}$; the written duals are the vertex duals of the
+state-fixed problem, and the reduced cost of the fixed $x_t$ bound is the
+marginal value of the state.  `simulation_ub_check` (default
+`warn_and_unconverge`) reports any remaining departure
+
+$$
+\frac{\lvert \text{UB}_{\text{sim}} - \text{UB}^{(k)} \rvert}
+     {\max(1, \lvert \text{UB}^{(k)} \rvert)} > \varepsilon
+$$
+
+and then marks the run as not converged.
+
+[R6] A. B. Philpott and Z. Guan, "On the convergence of stochastic dual
+dynamic programming and related methods," *Operations Research Letters*,
+vol. 36, no. 4, pp. 450–455, 2008. doi:10.1016/j.orl.2008.01.013
+
 #### Cut Sharing
 
-Cuts generated in one scenario can be shared across scenarios to accelerate
-convergence. Three modes are supported:
+Cuts generated in one scene can be shared with the other scenes
+(`sddp_options.cut_sharing_mode`):
 
 | Mode | Description |
 |------|-------------|
-| `none` | No sharing — each scene uses only its own cuts |
-| `expected` | Compute probability-weighted average cut; share to all scenes |
-| `max` | Share every cut from every scene to all other scenes |
+| `none` | No sharing: one $\alpha$ per scene LP, bounded only by its own cuts |
+| `multicut` | One column $\varphi_r$ per source scene in every scene LP; scene $r$'s cuts bound only $\varphi_r$ (PLP multicut) |
+| `markov` | One column per Markov state, priced with the transition probabilities (opt-in) |
+| `one_phi` / `exchangeable` | One $\alpha$; every scene's cut rescaled by $p_d / p_s$ onto the others (only for scenes proven to share the same future) |
+
+(The former `accumulate`, `expected` and `max` modes were removed: they are
+not valid for distinct sample paths, see `docs/formulation/sddp-cut-validity.md`.)
+
+Under `multicut` the cut of scene $r$ is built from the LP of scene $r$
+folded by its probability $p_r$, so $`\varphi_r \ge p_r \underline{Q}_r(x)`$.  Phase $k$ of scene $s$
+prices the columns with the transition weights $w_{s,r}^k$:
+
+```math
+\min\; c_s^k x_s^k + \sum_{r} w_{s,r}^k \varphi_r^k ,
+\qquad
+w_{s,r}^k =
+\begin{cases}
+p_s & \text{uniform transition (default)} \\[2pt]
+\mathbb{1}[r = s] & \text{phase } k \text{ dependent, mode persistent}
+\end{cases}
+```
+
+With uniform weights the future term is $p_s \sum_r p_r Q_r$: the scene is
+re-drawn at the boundary (stagewise-independent process).  A phase is
+*dependent* when its last stage carries `Stage.dependent_hydrology` (PLP
+`FDesh = T`, the snowmelt months); PLP then sets the transition matrix to
+the identity (`FijaVar`, `plp-fijasimu.f`): the weight is 1 on the own
+column and 0 on the others, so the future term is $\varphi_s = p_s Q_s$ and
+the hydrological class of scene $s$ persists across the boundary.  The
+probability folding composes exactly once in both cases, so the lower bound
+$\sum_s V_s^0$ stays in the units of the upper bound.  The cuts other scenes
+broadcast onto $\varphi_r$, $r \ne s$, of a dependent phase are valid but
+unpriced rows.  The terminal phase keeps its boundary-cut pricing, and
+`dependent_hydrology_mode = apertures` (default) or `off` keeps the uniform
+weights everywhere (`off` reproduces the cuts of an unflagged case bit for
+bit).
+
+Under `forward_sampling = resampled` the forward pass re-draws the scene at
+every phase boundary except into a phase that keeps the scene's own
+hydrology: a phase with a dependent stage (its apertures keep the forward
+inflow of the non-independent flows, below) and, under `persistent`, the
+phase after a dependent one (identity transition).
 
 ### 6.7 Apertures — Backward-Pass Scenario Sampling
 
@@ -8155,6 +9724,28 @@ $$
 Each aperture $a$ references a **source scenario** $s_a$ whose affluent
 data (flow column bounds) are applied to the cloned backward-pass LP.
 
+#### Dependent-hydrology stages
+
+A stage may be flagged `dependent_hydrology` (PLP `FDesh = T`, a snowmelt
+stage) and a flow `independent_hydrology` (PLP `Hid_Indep = T`, a rain-fed
+series).  Let $F^{\text{ind}}$ be the flagged flows and $s$ the scenario
+of the scene being solved.  The inflow that aperture $a$ applies to flow
+$f$ in stage $t$, block $b$ is
+
+```math
+q_{f,t,b}^{a,s} =
+\begin{cases}
+q_{f,s,t,b} & t \text{ dependent and } f \notin F^{\text{ind}} \\[2pt]
+q_{f,s_a,t,b} & \text{otherwise}
+\end{cases}
+```
+
+so in a dependent stage only the independent flows are re-drawn and
+every other flow keeps the forward value of the scene.  Without flagged
+stages (or with `sddp_options.dependent_hydrology_mode = off`) the second
+line applies everywhere.  See
+[SDDP — dependent-hydrology stages](../methods/sddp.md#dependent-hydrology-stages).
+
 #### Expected Benders Cut
 
 Instead of a single backward-pass solve, the solver generates one cut per
@@ -8171,6 +9762,38 @@ aperture and computes the **probability-weighted average** cut:
 where $z_{t,a}^{(k)}$ and $\bar{\pi}_{i,a}^{(k)}$ are the objective value
 and dual prices from solving the stage-$t$ LP with aperture $a$'s parameter
 values.
+
+#### Per-phase aperture weights
+
+The weights $`\rho_a`$ are per phase.  Let $`L_t = (a_1, \ldots, a_n)`$ be
+the list `Phase.apertures` of the phase holding stage $`t`$ (repeats
+allowed; empty means every active aperture once), and
+$`S_t \subseteq \lbrace 1, \ldots, n\rbrace`$ the positions kept by
+`num_apertures` / `aperture_selection_mode` (all of them by default).
+The unnormalised weight of aperture $`a`$ in phase $`t`$ is
+
+```math
+w_{t,a} =
+\begin{cases}
+\displaystyle\sum_{j \in S_t,\; a_j = a} \omega_{t,j}
+  & \text{if } \omega_t \text{ is given} \\[6pt]
+\bigl|\lbrace j \in S_t : a_j = a\rbrace\bigr| \cdot \rho^{0}_a
+  & \text{otherwise}
+\end{cases}
+\qquad
+\rho_{t,a} = \frac{w_{t,a}}{\sum_{b} w_{t,b}}
+```
+
+with $`\omega_t = (\omega_{t,1}, \ldots, \omega_{t,n})`$ the list
+`Phase.aperture_probabilities` (parallel to $`L_t`$) and $`\rho^{0}_a`$
+the global `probability_factor` (a non-positive value counts as 1).  The
+expected cut above uses $`\rho_{t,a}`$.  A truncation by `num_apertures`
+therefore renormalises over the kept entries, an aperture with
+$`w_{t,a} = 0`$ is not solved, and the solve order
+(`aperture_solve_order`) never changes a weight.  Validation requires
+$`\omega_t`$ to have the length of $`L_t`$, finite non-negative entries
+and a positive sum.  The same weights enter the probability-preserving
+cut of dropped apertures and the cut oracle.
 
 #### JSON Configuration
 
@@ -8351,7 +9974,7 @@ its own $`s_i`$ and the row stops being a subgradient of $`V_t`$: on the
 example above with $`s = (10, 1)`$ and the trial $`(50, 50)`$ it would read
 $`10x_1 + \tfrac12 x_2 \ge 675`$ instead of $`x_1 + \tfrac12 x_2 \ge 90`$
 and remove $`(40, 100)`$.
-The aperture feasibility cut below and the `farkas_recursive` cut use the
+The aperture feasibility cut below and the `elastic_recursive` cut use the
 same $`-y_i / s_i`$ convention.
 
 In GTOpt, the `CutType` enum distinguishes the two:
@@ -8408,12 +10031,66 @@ repair goes through one of them, the reduced row
 $`\pi_1 x_1 \ge \pi_1(\hat{x}_1 + \Delta_1)`$ removes feasible states that
 compensate with $`x_2 > \hat{x}_2`$.
 
-**Soft → hard switch.**  An aperture is first handled by
-drop-and-rescale: the cut is built only once the same
-(scene, stage, aperture) has been proven infeasible
-`aperture_fcut_after_drops` times (default 2, i.e. the cut comes at
-the third infeasibility; 0 = at once).  This
-changes when cuts are added, not their validity.
+**Tiny cut coefficients.**  Every cut row
+$`\underline{b} \le \sum_i a_i x_i \le \overline{b}`$ installed by SDDP
+(optimality, feasibility, shared, loaded) is cleaned of terms with
+$`|a_i| <`$ `cut_coeff_eps` or
+$`|a_i|(u_i - l_i) <`$ `cut_coeff_rel_eps` $`\cdot \max_j |a_j|(u_j - l_j)`$.
+A dropped term moves the bounds by its worst case over the column box,
+$`\underline{b} \leftarrow \underline{b} - \max(a_i l_i, a_i u_i)`$ and
+$`\overline{b} \leftarrow \overline{b} - \min(a_i l_i, a_i u_i)`$, so the
+cleaned row is implied by the original on the box.  The box is the
+column's LP box when the cut is installed: the cleaned row stays valid
+only while the column's box stays inside it.  Fixed columns
+($`l_i = u_i`$, e.g. $`\alpha`$ pinned at $`[0, 0]`$ before its first cut)
+and unbounded columns are never dropped; a later bound that widens a
+column past the box of a dropped term is logged.
+
+**Soft → hard switch.**  With `aperture_fcut_after_drops` $`= N > 0`$ an
+aperture is first dropped: the cut is built only once the same
+(scene, stage, aperture) has been proven infeasible $`N`$ times.  The
+default is $`N = 0`$ (the cut at the first infeasibility, the L-shaped
+rule).  This changes when feasibility cuts are added, not their
+validity; the optimality cut of a cell with dropped apertures follows
+`aperture_drop_weighting` (below).
+
+**Repeated cuts: outward margin (`aperture_fcut_eps`).**  With
+`aperture_fcut_eps` $`= \varepsilon > 0`$ a new cut $`(a, r_a)`$ of a
+(scene, stage, aperture) is compared with the previous cut $`(b, r_b)`$
+of the same aperture after dividing each by its largest coefficient
+($`\hat a = a/\|a\|_\infty`$, $`\hat r_a = r_a/\|a\|_\infty`$):
+```math
+d = \max\Big( \max_i |\hat a_i - \hat b_i| ,\;
+      \frac{|\hat r_a - \hat r_b|}{\max(1, |\hat r_a|, |\hat r_b|)} \Big).
+```
+If $`d \le`$ `aperture_fcut_repeat_tol` the cut is a repeat and
+$`k`$ = its number of consecutive repeats ($`k \ge 1`$); otherwise it
+is a new cut, $`k = 0`$ and no margin is added.  The cut built at
+repeat $`k`$ is
+```math
+\sum_i \pi_i\, x_{t-1,i} \;\ge\; r + k\,\varepsilon \max(1, |r|) + |\delta|,
+\qquad r = \sum_i \pi_i (\hat{x}_{t-1,i} + \Delta_i),\quad
+\delta = \sum_i \pi_i \Delta_i ,
+```
+i.e. the right-hand side grows by $`\varepsilon \max(1,|r|)`$ per
+repetition and by the measured repair distance $`\delta`$ (the cut's
+separation of $`\hat{x}_{t-1}`$, $`V_{t,a}(\hat{x}_{t-1})`$ in slack-price
+units).  The margin tightens the row: it removes states inside
+$`[r, r + \text{margin})`$ that the aperture LP may accept, in exchange
+for a trial state strictly inside the aperture's feasible set, so a cut
+that keeps being re-generated because the solver still declares the
+aperture infeasible at the boundary moves away from it.  This follows
+PLP's feasibility cut, which adds `FactEPS` $`\cdot|r|`$ once
+(`plp-agrespd.f`, `rhs = rhs + FactEPS*ABS(rhs)`, `rowlb = rhs`); PLP's
+margin does not grow with repetition.  A row whose separation
+$`\delta \le`$ `cut_coeff_eps` (otherwise discarded as degenerate) is
+kept when $`\delta`$ + margin clears it.  After
+`aperture_fcut_max_repeats` proven infeasibilities of the aperture,
+changed cuts included ($`-1`$ = auto = $`2N`$, $`N`$ = number of state
+variables coupling into stage $`t`$; PLP caps the cycles with
+`FactMXC`) the aperture gets no further cut, margin or dump and is
+dropped (`aperture_drop_weighting`).  $`\varepsilon = 0`$ (default) leaves the
+cut unchanged.
 
 **Timing.**  Cuts built during the backward pass of iteration $`k`$ are
 staged and committed after it completes, so they are active from the
@@ -8430,11 +10107,103 @@ aperture is feasible (the infeasible aperture's cost is replaced by the
 others').  Following the L-shaped method, the cell therefore installs only
 the feasibility cut(s) in that iteration and no optimality cut.
 
+**Optimality cut with dropped apertures (`aperture_drop_weighting`).**
+When apertures are dropped without a feasibility cut (`drop` mode, the
+soft window $`N > 0`$, a cut that cannot be built, a time-out or an
+abandoned solve), let $`F`$ be the feasible and $`D`$ the dropped
+apertures, $`\rho_F = \sum_{a \in F} \rho_a`$, and
+$`c_a(x) = z_{t,a} + \bar{\pi}_a^\top (x - \hat{x}) \le \mathcal{Q}_{t,a}(x)`$
+the aperture cuts ($`\sum_a \rho_a = 1`$).  The renormalised cut
+$`\alpha_{t-1} \ge \rho_F^{-1} \sum_{a \in F} \rho_a c_a(x)`$ is a lower
+bound of $`\mathcal{Q}_t(x) = \sum_a \rho_a \mathcal{Q}_{t,a}(x)`$ only if
+$`(1 - \rho_F)\,\rho_F^{-1}\sum_{a \in F}\rho_a \mathcal{Q}_{t,a}(x) \le \sum_{a \in D} \rho_a \mathcal{Q}_{t,a}(x)`$,
+which fails when the
+dropped apertures are the cheap ones (a full reservoir without spillway
+makes the wet apertures infeasible).  The default `lower_bound` keeps the
+probability mass:
+```math
+\alpha_{t-1} \;\ge\; \sum_{a \in F} \rho_a\, c_a(x_{t-1}) \;+\; \sum_{a \in D} \rho_a\, \underline{\alpha},
+```
+valid whenever $`\underline{\alpha} \le \mathcal{Q}_{t,a}(x)`$ for every
+$`a`$ and $`x`$; $`\underline{\alpha}`$ is the declared `alpha_min` (e.g.
+$`0`$ with non-negative costs).  Without it the cell installs no
+optimality cut (`skip_cut`, always valid).  `renormalise` keeps the old
+cut, tagged `rcut` and counted.
+
+**Valuing a failed aperture (`aperture_failure_value`).**  Before an
+aperture enters $`D`$ it may get its own valid term
+$`\tilde c_a(x) \le \mathcal{Q}_{t,a}(x)`$ and stay in $`F`$ at its full
+probability:
+
+- `elastic`: the aperture LP with the fixed state columns relaxed by
+  slacks $`s^\pm \ge 0`$ priced in money at VOLL,
+  $`p_i = V |f_i| \rho_s \delta_t`$ per physical unit ($`V`$ = `demand_fail_cost`, §6.13
+  "Elastic slack prices"; the same units as $`c`$), original objective
+  kept,
+  ```math
+  V^{el}_{t,a}(\hat x) = \min\{ c^\top y + p^\top (s^+ + s^-) :
+     y \text{ feasible},\; x_{dep} + s^+ - s^- = \hat x \},
+  ```
+  is a relaxation, so $`V^{el}_{t,a}(x) \le \mathcal{Q}_{t,a}(x)`$
+  wherever $`\mathcal{Q}_{t,a}`$ is finite, and $`V^{el}`$ is convex in
+  $`x`$; with $`g`$ the duals of the fixing rows (per physical unit),
+  $`\tilde c_a(x) = V^{el}_{t,a}(\hat x) + g^\top (x - \hat x)`$ is a
+  valid term (Proposition FC of the cut-sharing note, termwise).
+- `stale`: the last optimality cut $`c_a`$ of the same (scene, stage,
+  aperture): later cuts on $`\alpha_t`$ only raise
+  $`\mathcal{Q}_{t,a}`$, so it stays $`\le \mathcal{Q}_{t,a}`$.
+- `wettest` (default since 1.4; owner rule 2026-12-12): the
+  proven-infeasible aperture $`a`$ TRANSFERS its whole probability
+  $`\rho_a`$ to the optimality cut of the nearest FEASIBLE aperture
+  $`t`$ on the WET side of the ordered wetness list — the feasible
+  aperture with the greatest rank strictly smaller than $`a`$'s in the
+  wettest → driest `Phase.apertures` list — by adding $`\rho_a`$ to
+  that cut's weight in the cell's expected cut
+  ($`\tilde c_a`$ is $`c_t`$, carried at the enlarged weight
+  $`\rho_t + \rho_a`$): no new row, no renormalisation, the cell keeps
+  its full mass, and several failures may collapse on one target.  The
+  feasibility cut still carries the infeasibility, next to the
+  optimality cut, in the same iteration.  Valid under-estimator: the
+  cost-to-go is non-increasing in the inflow, so for $`t`$ wetter than
+  $`a`$ $`c_t(x) \le \mathcal{Q}_{t,t}(x) \le \mathcal{Q}_{t,a}(x)`$
+  wherever $`\mathcal{Q}_{t,a}`$ is finite.  Tighter than the 1.4.0 wet
+  fill ($`\tilde c_a = c_w`$ with $`w`$ the wettest feasible aperture):
+  the nearest wetter target carries a higher valid cut, so the cell's
+  lower bound is at least as good.  When no feasible aperture is wetter
+  than $`a`$ (it is the cell's wettest, or nothing solved): `stale`,
+  else dropped.  A memo-hit duplicate of an already-transferred uid
+  transfers nothing again.
+- otherwise (and under `drop_weighting`) the aperture is
+  dropped and the cut follows `aperture_drop_weighting`; only these
+  count as dropped (`aperture_drop_tolerance`, weight lost).
+
+The risk-neutral expectation is the only aggregation of the backward
+pass; `risk_measure` (CVaR) is monolithic-only.
+
 **Cross-scene validity.**  The cut depends on stage $`t`$'s constraints and
 on aperture $`a`$'s data only.  It is valid on stage $`t{-}1`$ of another
 scene when that scene's stage-$`t`$ aperture LP has the same feasible set
 in $`x_{t-1}`$, i.e. when scenes differ only in data the apertures
 overwrite; `aperture_fcut_sharing` opts into that broadcast.
+
+**Re-forward variant (`feasibility_cut_reforward`, PLP fasedual).**  The
+row is the same,
+$`\sum_i \pi_i x_{i,t-1} \ge \sum_i \pi_i\,\mathrm{clamp}(\hat{x}_{i,t-1} + \Delta_i)`$;
+only its timing changes.  Within the backward step of stage $`t`$ of
+iteration $`k`$ the cut is added to stage $`t{-}1`$ of the same scene at
+once, the forward recursion is re-solved over $`t{-}1..t`$ (while
+$`k <`$ `aperture_fcut_reduced_iterations`) or $`t{-}1..T`$, giving a new
+trial state $`\hat{x}'_{t-1}`$ that satisfies every cut added so far, and
+the apertures of stage $`t`$ are re-solved at $`\hat{x}'_{t-1}`$.  The
+optimality cut of the cell is the usual
+$`\alpha_{t-1} \ge \sum_a \rho_a [\,z_{t,a} + \bar{\pi}_a^\top (x - \hat{x}'_{t-1})\,]`$
+once all apertures are feasible.  Each cycle cuts off the previous trial
+state, so the cycle count is finite; it is capped by `fact_max_cycles`,
+after which the remaining infeasible apertures are dropped and the cut is
+renormalised (and the iteration is not converged).  The validity argument
+is unchanged: each feasibility cut is valid for the scene's stage-$`t`$
+feasible set, and the optimality cut is built at a trial state where the
+expectation is finite.
 
 ### 6.9 Boundary Cuts and Future Cost
 
@@ -8482,6 +10251,40 @@ the gap depends on the cuts, not on how the LP is scaled.
 
 ### 6.10 Hot Start
 
+**Feasibility rows** (`FutureCost.load_feasibility_cuts = true`, default
+false).  A cut-file row whose `type` is `feasibility` (CSV column `type`
+= `feasibility` / `1`; internal SDDP Parquet row with `type = 1`) carries
+no $\alpha_T$:
+
+```math
+0 \;\ge\; \beta_0^{(k)} + \sum_i \rho_i^{(k)} x_{i,T}
+\quad\Longleftrightarrow\quad
+\sum_i \bigl(-\rho_i^{(k)}\bigr) x_{i,T} \;\ge\; \beta_0^{(k)}
+\qquad \forall\, k \in \mathcal{K}^{\text{feas}}_{\text{boundary}} .
+```
+
+It is a plain constraint on the state variables (a hard rule learned by
+an earlier run, e.g. an irrigation minimum the horizon must leave room
+for).  It is installed on the cut's own scene under `mode = separated`
+and on every scene otherwise, never mean-shifted and never part of the
+single-cut equality.  With the option off the rows are skipped with a
+warning and the LP is the one without them.
+
+### 6.9.1 Feasibility-cut transfer between cascade levels
+
+A cascade transition hands over the stored cuts of the previous level by
+type: `inherit_optimality_cuts` for the optimality cuts
+$`\alpha_t \ge \beta + \pi^\top x_t`$ and `inherit_feasibility_cuts`
+(default 0) for the feasibility cuts $`\pi^\top x_t \ge \beta`$ that the
+elastic filter produced on the previous level.  Both take the same values
+(0 none, −1 keep, $N > 0$ forget after $N$ iterations; two positive values
+must be equal).  The hand-off file records each cut's type, and the
+loader installs a feasibility cut as a row on the state columns with no
+α term, so the next level's forward pass starts inside the feasible
+region already found (no elastic slack for the same rule).
+
+### 6.10 Hot Start
+
 The SDDP solver supports **hot-starting** from previously saved cuts to
 accelerate convergence. When `hot_start` is enabled:
 
@@ -8493,6 +10296,11 @@ accelerate convergence. When `hot_start` is enabled:
    forward pass, providing an initial outer approximation of the
    future cost function
 4. The SDDP iterations then refine this approximation further
+5. Under `sddp_options.hot_start_cuts_persist = true` (default,
+   ) the loaded cuts also enter the cut store: the files
+   rewritten under `cut_recovery_mode = replace` and the cascade hand-off
+   keep them (`false`: LP rows only, the previous behaviour; never stored
+   under `append`, whose combined file already holds them)
 
 Hot start is particularly useful for:
 - **Interrupted runs**: if the solver was stopped (sentinel file, time
@@ -8621,6 +10429,103 @@ back to the default.
 
 > **See also**: [`docs/SDDP_SOLVER.md`](../methods/sddp.md) Section 5.4
 > for a detailed comparison of elastic filter modes.
+
+#### Elastic slack prices (energy valued at VOLL)
+
+Every element that carries an energy state $x_i$ has an
+**energy-equivalent factor** $f_i$ [deliverable MWh per state unit]
+(`energy_equivalent_factor`; filled by validation when unset: the
+downstream hydro chain for a reservoir, the mean of $1/\text{heat rate}$
+over the consuming units for an LNG tank, the discharge efficiency for a
+battery or carrier storage, else 1 with a warning).  **Every** elastic
+slack, in **every** `penalty_scaled` elastic clone — the Phase-1 filters
+(forward elastic filter, aperture feasibility cuts, chinneck) and the
+elastic value cut (`aperture_failure_value = elastic`) — is priced in
+money, as energy valued at VOLL, whatever `elastic_cost_model` is:
+
+```math
+p_i = V\, |f_i|\, \rho_s \delta_t
+\quad [\$\text{ per physical unit}],
+\qquad
+c_i = \frac{p_i\, s_i}{\kappa}\quad[\text{raw LP coefficient}],
+```
+
+where $V = \max(1, \text{demand\_fail\_cost})$ \$/MWh
+(`PlanningOptionsLP::elastic_voll`: when VOLL is absent or below
+1 \$/MWh, e.g. hard demand with `demand_fail_cost: 0`, the 1 \$/MWh
+fallback price applies so the elastic cuts never lose their cost; one
+validation warning; per-demand `Demand.fcost` schedules do not enter), $\rho_s \delta_t$ is the `CostHelper` cost factor (scenario
+probability × discount of the first stage of phase $t$, the folding of
+every objective coefficient of that phase LP, which the aperture clones
+inherit), $s_i$ the column scale of the dependent column (one raw slack
+unit moves it by $s_i$ physical units) and $\kappa$ = `scale_objective`
+(applied once, by `add_col`).  No other cost enters the price: the
+former `state_violation_cost`, element `scost` and `elastic_energy_value`
+were removed.
+
+- **Elastic-value solves** (`aperture_failure_value = elastic`) keep the
+  original objective and use $c_i$ as written: the clone value is a
+  relaxation of the aperture cost in objective units, and its duals are
+  read like any optimality cut.
+- **Phase-1 clones** (objective zeroed: forward elastic filter, aperture
+  feasibility cuts) divide every $c_i$ by the common reference
+  $\bar c = \bar\sigma \rho_s \delta_t / \kappa$ ($\bar\sigma$ the
+  global state-violation cost) and multiply by the mode's base price
+  (`elastic_penalty × discount`; 1 per physical unit in
+  `elastic_recursive`).  The slack weights become
+  $w_i s_i = (\sigma_i / \bar\sigma) f_i s_i$ [MWh per raw unit],
+  so the fixing-row duals — the feasibility-cut coefficients — are
+  energy-weighted repair prices, independent of `scale_objective`, the
+  probability, the discount and the VOLL level.  Any positive weights
+  give a valid Phase-1 objective (a valid elastic-filter certificate up to scale); the
+  energy weights repair the cheapest **energy** first instead of the
+  cheapest physical unit.
+- **Price blend** (`sddp_options.elastic_energy_alpha` $\alpha \in [0,1]$,
+  default 1; `sddp_options.elastic_base_cost` $b$, dimensionless): with
+  $\bar p = V \rho_s \delta_t$ the money value of one MWh,
+  ```math
+  \tilde p_i = \max\bigl((1-\alpha)\, b\,\bar p + \alpha\, p_i,\;
+  \varepsilon\, b\, \bar p\bigr), \qquad \varepsilon = 10^{-3},
+  ```
+  both terms in money.  Unset $b$ is the mean $\frac1n\sum_i |f_i|$ over
+  the phase's states with an energy factor, so $b\bar p$ is $V$ × the mean
+  energy factor: the uniform money price.  `elastic_cost_model = energy`
+  uses this blend; `penalty` (the default) takes $\alpha = 0$: the uniform
+  price $b \bar p$ on every state (flat per physical unit, in money).
+- **States without an energy factor** ($f_i = 0$: rights, flow states,
+  decision variables) get the mean $p_j$ of the phase's energy states
+  (else $\bar p$ per unit), never a bare LP unit, with one warning each.
+- **Elastic-value solves** keep the original objective: the clone value
+  $V_{el}$ is the aperture cost plus the money value of the state
+  violation, a relaxation of the aperture LP ($V_{el} \le Q$ wherever $Q$
+  is finite), and its fixing-row duals $y_i$ give the cut
+  $\alpha - \sum_i g_i x_i \ge V_{el} - \sum_i g_i \hat x_i$,
+  $g_i = y_i / s_i$ [\$ per physical unit].
+- **Phase-1 clones** zero the objective: the clone is homogeneous in the
+  slack prices, so pricing them in money changes $V$ and every
+  fixing-row dual by one positive factor and leaves the repair unchanged.
+  The cut builders divide the duals by the clone's
+  $\kappa_{\text{price}} = b\bar p / \pi_{\text{legacy}}$
+  (`RelaxedVarInfo::price_scale`; $\pi_{\text{legacy}}$ =
+  `elastic_penalty × discount`, × $b$ under the energy model), so the
+  feasibility-cut rows — and every threshold, margin and dedup applied
+  to them — are the legacy rows: one price definition, unchanged cuts.
+- **Unit chain** (any column scaling): `get_row_dual` returns the raw
+  dual × $\kappa$, i.e. \$ per raw unit of the dependent column; dividing
+  by $s_i$ gives \$ per physical unit, $= \tilde p_i$ at an active slack:
+  the slack price per physical unit, the cut coefficients and $V$ (\$,
+  `get_obj_value`) are invariant to $s_i$ and to `scale_objective`.
+- `elastic_mode = state_repair` (PLP `AgrElastici`, unit price with the
+  rc tilt) and `farkas_recursive` (Füllner–Rebennack $e^\top y$, unit
+  price per physical unit) are on the same money scale: their slacks
+  cost $\kappa_{\text{price}}$ × the unit price (× the energy weight
+  under `energy`), and the installed-cut slacks $z_r$ cost
+  $\kappa_{\text{price}}$ × row scale.  The whole clone is then a
+  $\kappa_{\text{price}}$-multiple of the unit clone under `penalty`,
+  so $\sigma$, $\omega$ and $V$ carry $\kappa_{\text{price}}$; the
+  builders divide them by it and the §17.3 intercept
+  $\sigma^\top\hat v + V$ composes across phases with the installed
+  cuts (stored in unit form) exactly as before.
 
 ### 6.14 Cascade Solver — Multi-Level Decomposition
 
@@ -8785,6 +10690,9 @@ mathematical symbols used in this formulation.
 |-----------|--------|-------------|
 | `demand_array[].lmax` | $\overline{L}_d$ | Max demand (MW) |
 | `demand_array[].lossfactor` | $\lambda_d$ | Withdrawal loss |
+| `demand_array[].emin` | $E_d^{\min}$ | Minimum energy (MWh per stage, or per day) |
+| `demand_array[].ecost` | $c^{e}_{d,t}$ | Shortfall price (`served`) / `lman` reward (\$/MWh) |
+| `demand_array[].emin_mode` | — | `served` (default) or `lman` |
 
 ### Line
 
@@ -8841,6 +10749,7 @@ mathematical symbols used in this formulation.
 | `waterway_array[].lossfactor` | $\lambda_w$ | Transport loss |
 | `reservoir_array[].emin` | $\underline{V}_r$ | Min volume (hm³) |
 | `reservoir_array[].emax` | $\overline{V}_r$ | Max volume (hm³) |
+| `reservoir_array[].spill_om_cost`, `model_options.spill_om_cost` | $c_r^{\text{om}}$, $c^{\text{om}}$ | Spill O&M cost (\$/hm³, §4.2) |
 | `variable_scales` (Reservoir, energy) | $\sigma_V$ | Volume variable scale factor (Section 6.3) |
 | `turbine_array[].conversion_rate` | $\kappa_u$ | Water-to-power factor |
 | `turbine_array[].main_reservoir` | — | Reservoir for efficiency lookup |
@@ -8972,7 +10881,7 @@ were removed; their role is taken by a system-wide zone `price` and
 | `line_array[].loss_pwl_layout` | — | `uniform` / `midpoint` / `equal_error` / `tangent` (piecewise) |
 | `line_array[].loss_cost_eps` | $\varepsilon_l$ | Loss-column price (\$/MWh, default 0.1) |
 | `line_array[].loss_envelope` | $E_l$ | PWL envelope decoupled from the rating (MW) |
-| `line_array[].loss_allocation_mode` | — | `receiver` / `sender` / `split` |
+| `line_array[].loss_allocation_mode` / `model_options.loss_allocation_mode` | — | `receiver` / `sender` / `split`; unset: `split` under `tangent_signed_flow` (always `split` there), `receiver` otherwise |
 | `line_array[].resistance`, `voltage` | $R_l$, $V_l$ | $c_l = R_l / V_l^2$ |
 
 ### Energy Carriers and Plants
@@ -9350,6 +11259,36 @@ DOI: [10.1287/educ.1053.0020](https://doi.org/10.1287/educ.1053.0020).
 > Documents the COIN-OR CBC (Coin-or Branch and Cut) solver used as
 > gtopt's default MIP solver. CLP (COIN-OR Linear Programming) is used
 > for pure LP problems.
+
+### LNG Terminals (§5.14)
+
+<a id="ref56"></a>
+**[56]** Goel, V., Furman, K.C., Song, J.-H., and El-Bakry, A.S.
+(2012). "Large neighborhood search for LNG inventory routing."
+*Journal of Heuristics*, 18(6), pp. 821–848.
+DOI: [10.1007/s10732-012-9206-6](https://doi.org/10.1007/s10732-012-9206-6).
+
+<a id="ref57"></a>
+**[57]** Rakke, J.G., Stålhane, M., Moe, C.R., Christiansen, M.,
+Andersson, H., Fagerholt, K., and Norstad, I. (2011). "A rolling
+horizon heuristic for creating a liquefied natural gas annual delivery
+program." *Transportation Research Part C*, 19(5), pp. 896–911.
+DOI: [10.1016/j.trc.2010.09.006](https://doi.org/10.1016/j.trc.2010.09.006).
+
+<a id="ref58"></a>
+**[58]** Comisión Nacional de Energía (2021). *Norma Técnica para la
+Programación y Coordinación de la Operación de Unidades que Utilicen
+GNL Regasificado* (NT GNL), October 2021, Arts. 5-15 to 5-18.
+[cne.cl](https://www.cne.cl/wp-content/uploads/2021/10/NT-GNL-Oct-2021.pdf).
+
+<a id="ref59"></a>
+**[59]** Ason, A. (2022). *Price reviews and arbitrations in Asian
+LNG markets: the impact of the COVID-19 pandemic*, OIES Paper NG 175,
+Oxford Institute for Energy Studies (take-or-pay, DQT, 2020
+rescheduling and diversions); Finizio, S.P. (2019). "LNG disputes",
+in *The Guide to Energy Arbitrations*, 3rd ed., Global Arbitration
+Review, ch. 14 (DES / FOB diversion and profit sharing).
+[oxfordenergy.org](https://www.oxfordenergy.org/publications/).
 
 ### Natural-Gas Networks (§5.19)
 

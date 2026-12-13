@@ -119,7 +119,11 @@ class TestInvernadaLevelRule:
         """RelaxInvern = T: PLP's IQNINV becomes `<=` with qninv free
         below, which deactivates IQRNIN — nothing is emitted."""
         agreement = MauleAgreement(
-            _cfg(flag_embalsa_1=True, inflow_ref_invernada="CIPRESES")
+            _cfg(
+                flag_embalsa_1=True,
+                inflow_ref_invernada="CIPRESES",
+                irrigation_model="plp",
+            )
         )
         names = _by_name(agreement.flow_rights)
         assert "invernada_embalsar" not in names
@@ -143,7 +147,21 @@ class TestInvernadaLevelRule:
             ),
             stage_parser=_stages([6, 1]),
         )
-        frs = _by_name(agreement.flow_rights)
+        legacy = MauleAgreement(
+            _cfg(
+                flag_embalsa_1=False,
+                inflow_ref_invernada="CIPRESES",
+                seepage_ref_invernada="CIPRESES_seepage_1",
+                q_hoya_inter_maule=[0.0, 0.0],
+                q_afl_invernada=[5.0, 5.0],
+                rules_mode="legacy",
+            ),
+            stage_parser=_stages([6, 1]),
+        )
+        hard = _by_name(agreement.flow_rights)
+        assert "uvalue" not in hard["invernada_embalsar"]
+        assert "uvalue" not in hard["invernada_no_embalsar"]
+        frs = _by_name(legacy.flow_rights)
         assert frs["invernada_embalsar"]["uvalue"] == pytest.approx(-1500.0)
         assert frs["invernada_no_embalsar"]["uvalue"] == pytest.approx(-1000.0)
         assert "uvalue" not in frs["invernada_holgura_superior"]
@@ -222,7 +240,14 @@ class TestOrdinaryReserve:
         ) in text
 
     def test_normal_regime_zeroes_reserve(self):
-        agreement = MauleAgreement(_cfg(v_ini_maule=900.0), stage_parser=_stages([4]))
+        """maule_reserve_ledger = accrue: PLP's zero in the normal regime."""
+        agreement = MauleAgreement(
+            _cfg(
+                v_ini_maule=900.0,
+                irrigation_options={"maule_reserve_ledger": "accrue"},
+            ),
+            stage_parser=_stages([4]),
+        )
         vrs = _by_name(agreement.volume_rights)
         assert vrs["maule_vol_reserva_ord_riego"]["eini"] == pytest.approx(0.0)
         assert vrs["maule_vol_reserva_ord_elec"]["eini"] == pytest.approx(0.0)
@@ -240,7 +265,13 @@ class TestOrdinaryReserve:
             active = [sg for sg in segs if sg["volume"] <= v][-1]
             return active["constant"] + active["slope"] * v
 
-        agreement = MauleAgreement(_cfg(v_ini_maule=400.0), stage_parser=_stages([1]))
+        agreement = MauleAgreement(
+            _cfg(
+                v_ini_maule=400.0,
+                irrigation_options={"maule_reserve_ledger": "accrue"},
+            ),
+            stage_parser=_stages([1]),
+        )
         vrs = _by_name(agreement.volume_rights)
         for name in ("maule_vol_reserva_ord_riego", "maule_vol_reserva_ord_elec"):
             vr = vrs[name]

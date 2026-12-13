@@ -1,0 +1,623 @@
+{
+  "travel_lag": {
+    "description": "tau = 2 h integer lag, 20 m3/s in transit at t=0",
+    "objective": 20500.0,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 20
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 20
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 100.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 50.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 20
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 20
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 100.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 50.0
+      },
+      {
+        "file": "Waterway/transit_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 0.108
+      }
+    ]
+  },
+  "travel_lag_frac": {
+    "description": "tau = 1.5 h: a_t = 0.5 q(t-1) + 0.5 q(t-2)",
+    "objective": 21000.0,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 20.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 10.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 50.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 50.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 25.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 25.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 20.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 10.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 50.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 50.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 25.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 25.0
+      },
+      {
+        "file": "Waterway/transit_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 0.108
+      }
+    ]
+  },
+  "travel_buffer": {
+    "description": "one linear reservoir k = 2 h, implicit Euler, steady start",
+    "objective": 21574.759945130314,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 13.333333333333334
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 42.22222222222222
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 28.14814814814815
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 35.4320987654321
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 23.621399176954736
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 25.74759945130316
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 13.333333333333334
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 42.22222222222222
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 28.14814814814815
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 35.4320987654321
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 23.621399176954736
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 25.74759945130316
+      }
+    ]
+  },
+  "travel_off": {
+    "description": "travel-time data present, model_options.use_water_travel_time unset (default false): instantaneous waterways",
+    "objective": 21000.0,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 100.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 50.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 30.0
+      }
+    ]
+  },
+  "travel_lag_sddp": {
+    "description": "SDDP never applies water travel times (use_water_travel_time = true is ignored with one info line): same dispatch as travel_off",
+    "objective": 21000.0,
+    "rtol": 1e-06,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 100.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 50.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 30.0
+      }
+    ]
+  },
+  "travel_buffer_sddp": {
+    "description": "SDDP never applies water travel times (use_water_travel_time = true is ignored with one info line): same dispatch as travel_off",
+    "objective": 21000.0,
+    "rtol": 1e-06,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 100.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 50.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 30.0
+      }
+    ]
+  },
+  "travel_turbine": {
+    "description": "tau = 2 h on the built-in outlet of turbine tur_up (generates at release, j_down receives 2 h later)",
+    "objective": 41500.0,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 3,
+        "stage": 1,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 3,
+        "stage": 2,
+        "value": 100.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 3,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 3,
+        "stage": 4,
+        "value": 50.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 3,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 3,
+        "stage": 6,
+        "value": 30.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 20.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 20.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 100.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 50.0
+      },
+      {
+        "file": "Turbine/arrival_sol",
+        "uid": 2,
+        "stage": 1,
+        "value": 20.0
+      },
+      {
+        "file": "Turbine/arrival_sol",
+        "uid": 2,
+        "stage": 2,
+        "value": 20.0
+      },
+      {
+        "file": "Turbine/arrival_sol",
+        "uid": 2,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Turbine/arrival_sol",
+        "uid": 2,
+        "stage": 4,
+        "value": 100.0
+      },
+      {
+        "file": "Turbine/arrival_sol",
+        "uid": 2,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Turbine/arrival_sol",
+        "uid": 2,
+        "stage": 6,
+        "value": 50.0
+      },
+      {
+        "file": "Turbine/transit_sol",
+        "uid": 2,
+        "stage": 6,
+        "value": 0.108
+      }
+    ]
+  },
+  "travel_spill": {
+    "description": "tau = 2 h on the spill of the full reservoir r_up to j_down",
+    "objective": 20500.0,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 20.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 20.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 100.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 50.0
+      },
+      {
+        "file": "Reservoir/spill_arrival_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 20.0
+      },
+      {
+        "file": "Reservoir/spill_arrival_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 20.0
+      },
+      {
+        "file": "Reservoir/spill_arrival_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Reservoir/spill_arrival_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 100.0
+      },
+      {
+        "file": "Reservoir/spill_arrival_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Reservoir/spill_arrival_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 50.0
+      },
+      {
+        "file": "Reservoir/spill_transit_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 0.108
+      }
+    ]
+  },
+  "travel_spill_sddp": {
+    "description": "SDDP never applies water travel times: the spill arrives instantly",
+    "objective": 21000.0,
+    "rtol": 1e-06,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 100.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 3,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 4,
+        "value": 50.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 5,
+        "value": 0.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 6,
+        "value": 30.0
+      }
+    ]
+  }
+}

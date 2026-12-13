@@ -30,6 +30,9 @@
  *     pass.  Integer columns are accepted (they implicitly convert to
  *     float downstream), as are Float32 / Float64 columns.  Any other
  *     column type triggers a hard fail with file / column context.
+ *   * :func:`gtopt::reject_null_cells`  — called where an input table is
+ *     loaded (``ArrayIndexBase::read_arrow_table``): an empty / ``NA`` /
+ *     ``NaN`` cell is an error, never a silent 0.
  *   * :func:`gtopt::normalize_integer_columns_to_int32`  — called once
  *     where an input table is loaded (schedules, aperture tables,
  *     reserve-market tables, planning-bound checks): every integer column
@@ -160,6 +163,46 @@ inline void reject_non_numeric_columns(const arrow::Table& table,
         path,
         field.name(),
         type.ToString()));
+  }
+}
+
+/// Scan every column of @p table for null cells (an empty CSV field, or
+/// one Arrow reads as null: `NA`, `NaN`, `null`, ...; a Parquet null) and
+/// throw ``std::runtime_error`` on the first one, naming the source, the
+/// column and the data row.  A null cell has no value: the schedule
+/// readers used to read it as 0 (or as whatever the null slot held), so
+/// a blank spreadsheet cell silently became a zero demand, capacity or
+/// cost.  Opt-out: `options.input_options.null_cells = "zero"`.
+///
+/// @param table  Arrow table to scan (must not be ``nullptr``).
+/// @param path   Source label (file path, table name, ...).
+/// @throws std::runtime_error  on the first null cell.
+inline void reject_null_cells(const arrow::Table& table, std::string_view path)
+{
+  const auto& schema = *table.schema();
+  for (int col_i = 0; col_i < table.num_columns(); ++col_i) {
+    const auto& column = *table.column(col_i);
+    if (column.null_count() == 0) {
+      continue;
+    }
+    int64_t row_offset = 0;
+    for (const auto& chunk : column.chunks()) {
+      for (int64_t i = 0; i < chunk->length(); ++i) {
+        if (chunk->IsNull(i)) {
+          throw std::runtime_error(std::format(
+              "input '{}' column '{}' data row {}: empty / NA / NaN cell "
+              "({} such cell(s) in the column).  gtopt does not read a "
+              "missing value as 0: fill in the value (write 0 where 0 is "
+              "meant), or set options.input_options.null_cells = \"zero\" "
+              "for the legacy read",
+              path,
+              schema.field(col_i)->name(),
+              row_offset + i + 1,
+              column.null_count()));
+        }
+      }
+      row_offset += chunk->length();
+    }
   }
 }
 

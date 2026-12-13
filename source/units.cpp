@@ -9,7 +9,6 @@
  */
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -26,9 +25,10 @@
 #include <daw/daw_read_file.h>
 #include <daw/json/daw_json_link.h>
 #include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/units.hpp>
 #include <gtopt/units_catalog_builtin.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::units_detail
 {
@@ -156,13 +156,19 @@ constexpr std::string_view kOperatorChars = "*/^()";
 /// Largest |exponent| accepted after `^` and in a resolved dimension.
 constexpr int kMaxExponent = 99;
 
+/// A-Z lower-cased, every other byte kept: locale-independent, as the
+/// Python mirror (`_ascii_lower`).  `std::tolower` follows the C locale
+/// of the process, and under a single-byte locale (es_CL.ISO-8859-1) it
+/// rewrote UTF-8 lead bytes (0xC2 of "°", 0xCE of "Ω"), so the folded
+/// key of a non-ASCII symbol and the case-typo hint depended on LC_CTYPE.
 [[nodiscard]] std::string ascii_lower(std::string_view s)
 {
   std::string out {s};
-  std::ranges::transform(out,
-                         out.begin(),
-                         [](unsigned char c)
-                         { return static_cast<char>(std::tolower(c)); });
+  for (char& c : out) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
   return out;
 }
 
@@ -282,6 +288,11 @@ void UnitCatalog::build(std::string_view json_content)
     // scanner may read one byte past a bare view (audit D-02) and a
     // trailing `#` comment scans for a newline (D-13).
     std::string text {json_content};
+    // Raw invalid UTF-8 would make daw's writer over-read the string
+    // buffer (validate_json_utf8).
+    if (auto err = validate_json_utf8(text)) {
+      throw std::runtime_error(*err);
+    }
     file = daw::json::from_json<JsonCatalog>(json_document(text),
                                              StrictParsePolicy);
   } catch (const std::exception& ex) {
@@ -387,9 +398,9 @@ void UnitCatalog::build(std::string_view json_content)
                  });
     }
   }
-  spdlog::debug("units_catalog: {} units, {} symbols + aliases",
-                m_entries_.size(),
-                m_lookup_.size());
+  SPDLOG_DEBUG("units_catalog: {} units, {} symbols + aliases",
+               m_entries_.size(),
+               m_lookup_.size());
 }
 
 const CatalogEntry* UnitCatalog::find_symbol(
@@ -741,7 +752,7 @@ std::expected<Unit, UnitError> UnitCatalog::parse(std::string_view expr,
   result->offset = parser.saw_offset_unit ? result->offset : 0.0;
   result->warnings = std::move(parser.warnings);
   for (const auto& w : result->warnings) {
-    spdlog::warn("units: {}", w);
+    SPDLOG_WARN("units: {}", w);
   }
   return result;
 }

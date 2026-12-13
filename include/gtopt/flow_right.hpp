@@ -62,6 +62,7 @@
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object.hpp>
 #include <gtopt/right_bound_rule.hpp>
+#include <gtopt/water_travel_mode.hpp>
 
 namespace gtopt
 {
@@ -284,6 +285,29 @@ struct FlowRight
   /// ``use_bypass`` arc).
   OptBool consumptive {};
 
+  /// @name Water travel time of the water credited to `junction_b`
+  /// Same model as `Waterway.travel_time` (water_travel_mode.hpp): the
+  /// non-consumptive return (`consumptive = false`) and the `bypass`
+  /// arc reach `junction_b` `travel_time` hours after leaving
+  /// `junction_a`.
+  /// @{
+  OptReal travel_time {};  ///< Travel time to `junction_b` [h]
+  OptName travel_mode {};  ///< `none` / `lag` / `buffer`
+  OptInt travel_buffers {};  ///< Buffers of the `buffer` mode (1..8)
+  OptReal initial_transit_flow {};  ///< Steady flow before t = 0 [m³/s]
+  /// @}
+
+  /// Travel-time fields of the `junction_a → junction_b` water.
+  [[nodiscard]] constexpr WaterTravelFields water_travel() const noexcept
+  {
+    return {
+        .travel_time = travel_time,
+        .travel_mode = travel_mode,
+        .travel_buffers = travel_buffers,
+        .initial_transit_flow = initial_transit_flow,
+    };
+  }
+
   /// Resolved opt-in for the pass-through ``bypass`` arc (see
   /// ``use_bypass``).  Does not check that the junctions are set.
   [[nodiscard]] constexpr bool bypass_requested() const noexcept
@@ -291,6 +315,16 @@ struct FlowRight
     return use_bypass.value_or(bypass_cost.has_value()
                                || bypass_fmax.has_value());
   }
+
+  /// Hydrology-dependent hard minimum (opt-in).  A `RightBoundRule` with
+  /// ``axis = "inflow"``: the per-block ``fmin`` becomes
+  /// ``clamp(constant_i + slope_i · Q, floor, cap)`` with ``Q`` the
+  /// SAME-STAGE natural inflow (summed ``discharge`` of ``flows``, per
+  /// block or the stage mean).  Replaces ``fmin`` when set; the usual
+  /// ``(fmin, target, fmax)`` resolution (and a volume ``bound_rule``
+  /// cap) still applies on top.  Re-evaluated as data per SDDP aperture
+  /// and per sampled forward realization (see `inflow_bound_rule.hpp`).
+  std::optional<RightBoundRule> fmin_rule {};
 };
 
 }  // namespace gtopt

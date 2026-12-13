@@ -72,12 +72,6 @@ class CostDefault:
     unit_cost: str
     unit_emissions: str
     help_text: str
-    #: Other cost-mode values a converter stamps by default (e.g.
-    #: plp2gtopt's ``state_violation_cost = 1000``).  They are converters'
-    #: choices, not the user's, so ``apply_emission_overrides`` converts
-    #: them as well (``value / scc``); any other explicit
-    #: value is still left untouched.
-    converter_defaults: tuple[float, ...] = ()
 
 
 def _div_by_scc(x: float, scc: float = DEFAULT_SCC) -> float:
@@ -113,18 +107,6 @@ COST_DEFAULTS: dict[str, CostDefault] = {
         unit_cost="USD/MWh",
         unit_emissions="tCO2e/MWh",
         help_text="Penalty for unmet reserve requirement.",
-    ),
-    "state_violation_cost": CostDefault(
-        cost_mode=500.0,
-        emissions_mode=_div_by_scc(500.0),  # ≈ 14.286 tCO2/MWh
-        unit_cost="USD/MWh",
-        unit_emissions="tCO2e/MWh",
-        help_text=(
-            "Penalty for state-constraint violation (commitment / "
-            "user-constraint slack)."
-        ),
-        # plp2gtopt --state-fail-cost default.
-        converter_defaults=(1000.0,),
     ),
     "water_fail_cost": CostDefault(
         cost_mode=100.0,
@@ -242,9 +224,7 @@ def apply_emission_overrides(
     overlay; default 35 USD/tCO2eq Chile CNE).
 
     Conservative: only replaces a value when it equals the cost-mode
-    default (i.e., the user took the default) or one of the entry's
-    ``converter_defaults`` (a converter's own default, converted as
-    ``value / scc``).  Special-cases:
+    default (i.e., the user took the default).  Special-cases:
 
     * ``Demand.fcost`` — unconditional override to ``uns_price_dollar
       / scc`` (PLEXOS CEN ships $467 per demand which we deliberately
@@ -304,10 +284,6 @@ def apply_emission_overrides(
         elif entry.cost_mode is not None and abs(float(cur) - entry.cost_mode) < 1e-9:
             mo[name] = entry.emissions_mode
             applied[f"model_options.{name}"] = entry.emissions_mode
-        elif any(abs(float(cur) - v) < 1e-9 for v in entry.converter_defaults):
-            # A converter's own default in $: same $ → tCO2 bridge.
-            mo[name] = float(cur) / scc
-            applied[f"model_options.{name}"] = mo[name]
 
     # 3. Commitment startup/shutdown via fuel-chain → tCO2.
     #

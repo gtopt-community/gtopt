@@ -63,9 +63,10 @@ double gtopt_solver_infinity(const char* solver_name)  // NOLINT
 // the packed SCIP_VERSION of older releases) vs SCIP{major,minor,tech}Version()
 // of the loaded libscip.
 int gtopt_solver_build_info(const char* solver_name,  // NOLINT
-                            gtopt::SolverBuildInfo* out)
+                            gtopt::SolverBuildInfo* out,
+                            int out_size)
 {
-  if (out == nullptr || std::strcmp(solver_name, "scip") != 0) {
+  if (std::strcmp(solver_name, "scip") != 0) {
     return 0;
   }
 #if defined(SCIP_VERSION_MAJOR) && defined(SCIP_VERSION_MINOR) \
@@ -78,17 +79,19 @@ int gtopt_solver_build_info(const char* solver_name,  // NOLINT
   constexpr int c_minor = (SCIP_VERSION / 10) % 10;
   constexpr int c_patch = SCIP_VERSION % 10;
 #endif
-  *out = gtopt::SolverBuildInfo {
-      .struct_version = gtopt::k_solver_build_info_version,
-      .compiled_major = c_major,
-      .compiled_minor = c_minor,
-      .compiled_patch = c_patch,
-      .runtime_major = SCIPmajorVersion(),
-      .runtime_minor = SCIPminorVersion(),
-      .runtime_patch = SCIPtechVersion(),
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      .library_anchor = reinterpret_cast<const void*>(&SCIPmajorVersion),
-  };
-  return gtopt::k_solver_build_info_version;
+  return gtopt::versioned_pod_write(
+      gtopt::SolverBuildInfo {
+          .struct_version = gtopt::k_solver_build_info_version,
+          .compiled_major = c_major,
+          .compiled_minor = c_minor,
+          .compiled_patch = c_patch,
+          .runtime_major = SCIPmajorVersion(),
+          .runtime_minor = SCIPminorVersion(),
+          .runtime_patch = SCIPtechVersion(),
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+          .library_anchor = reinterpret_cast<const void*>(&SCIPmajorVersion),
+      },
+      out,
+      out_size);
 }
 }

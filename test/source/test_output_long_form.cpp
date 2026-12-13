@@ -37,6 +37,7 @@
 #include <parquet/file_reader.h>
 #include <parquet/metadata.h>
 
+#include "output_stream_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -99,18 +100,38 @@ auto make_tiny_system()
   return std::pair {system, simulation};
 }
 
-// Read the per-cell parquet leaf for a hive-partitioned long-form
-// dataset via the project's `parquet_read_table` helper.  Returns an
+// Read the scene 0 / phase 0 rows of a hive-partitioned long-form dataset
+// via the project's `parquet_read_table` helper, in either
+// `output_partition` layout: a per_scene leaf is sliced to phase 0 and
+// its trailing `phase` column dropped, so the table is always the
+// `(scenario, stage, block, uid, value)` rows of the cell.  Returns an
 // empty pointer when the file is missing.
 auto read_long_leaf(const std::filesystem::path& dataset_dir)
     -> std::shared_ptr<arrow::Table>
 {
-  const auto leaf_stem = dataset_dir / "scene=0" / "phase=0" / "part";
-  auto result = parquet_read_table(leaf_stem);
+  auto result =
+      parquet_read_table(gtopt::test::osp_parquet_leaf_stem(dataset_dir));
   if (!result.has_value()) {
     return {};
   }
-  return *result;
+  return gtopt::test::osp_drop_phase_column(
+      gtopt::test::osp_phase_rows(*result, 0));
+}
+
+// The raw scene 0 leaf schema of @p dataset_dir: five key / value columns,
+// plus, in the per_scene layout only, an int32 `phase` column last.
+void check_long_leaf_phase_column(const std::filesystem::path& dataset_dir)
+{
+  const auto leaf = gtopt::test::osp_parquet_leaf_stem(dataset_dir);
+  const auto raw = parquet_read_table(leaf);
+  REQUIRE(raw.has_value());
+  const auto& schema = *(*raw)->schema();
+  const bool per_scene = leaf.parent_path().filename() == "scene=0";
+  CHECK(schema.num_fields() == (per_scene ? 6 : 5));
+  if (per_scene) {
+    CHECK(schema.field(5)->name() == "phase");
+    CHECK(schema.field(5)->type()->id() == arrow::Type::INT32);
+  }
 }
 }  // namespace
 
@@ -119,8 +140,7 @@ TEST_CASE(
     "with int32 keys")  // NOLINT
 {
   auto [system, simulation] = make_tiny_system();
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_lf_schema";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_lf_schema");
   gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -139,6 +159,7 @@ TEST_CASE(
   const auto table =
       read_long_leaf(tmpdir / "Generator" / "generation_sol.parquet");
   REQUIRE(table != nullptr);
+  check_long_leaf_phase_column(tmpdir / "Generator" / "generation_sol.parquet");
   REQUIRE(table->num_columns() == 5);
   CHECK(table->schema()->field(0)->name() == "scenario");
   CHECK(table->schema()->field(1)->name() == "stage");
@@ -205,8 +226,7 @@ TEST_CASE(
       .generator_array = generator_array,
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_lf_big_uid";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_lf_big_uid");
   gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -246,8 +266,7 @@ TEST_CASE(
 
   gtopt::test::remove_test_path(tmpdir);
   // The CSV writer shares the int32 key table: no 16-bit wrap either.
-  const auto csvdir =
-      std::filesystem::temp_directory_path() / "gtopt_lf_big_uid_csv";
+  const auto csvdir = gtopt::test::unique_test_path("gtopt_lf_big_uid_csv");
   gtopt::test::remove_test_path(csvdir);
   std::filesystem::create_directories(csvdir);
   PlanningOptions csv_opts = opts;
@@ -261,7 +280,8 @@ TEST_CASE(
   REQUIRE(csv_system_lp.linear_interface().resolve().has_value());
   csv_system_lp.write_out();
 
-  const auto csv_file = csvdir / "Generator" / "generation_sol_s0_p0.csv";
+  const auto csv_file =
+      gtopt::test::osp_csv_shard_file(csvdir / "Generator" / "generation_sol");
   REQUIRE(std::filesystem::exists(csv_file));
   std::ifstream in(csv_file);
   std::string header;
@@ -278,7 +298,7 @@ TEST_CASE("output long-form: value column is float32 when 1 <= d <= 7")
 // NOLINT
 {
   auto [system, simulation] = make_tiny_system();
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_f32";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_lf_f32");
   gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -306,7 +326,7 @@ TEST_CASE("output long-form: value column is float32 when 1 <= d <= 7")
 TEST_CASE("output long-form: value column is float64 when d >= 8")  // NOLINT
 {
   auto [system, simulation] = make_tiny_system();
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_f64";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_lf_f64");
   gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -342,7 +362,7 @@ TEST_CASE(
   // differently; we still assert the bits match the round-then-cast
   // prediction for whatever value is stored.
   auto [system, simulation] = make_tiny_system();
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_rtc";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_lf_rtc");
   gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -392,7 +412,7 @@ TEST_CASE("output long-form: exact-zero rows are dropped")  // NOLINT
   // blocks; g2 (expensive) stays at exactly 0 and should be absent
   // from the long-form output.
   auto [system, simulation] = make_tiny_system();
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_drop";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_lf_drop");
   gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -470,7 +490,7 @@ TEST_CASE("SystemLP::total_write_ms / total_write_cells accumulate")  // NOLINT
   const auto ms_before = SystemLP::total_write_ms();
 
   auto [system, simulation] = make_tiny_system();
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_cum";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_lf_cum");
   gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -513,7 +533,7 @@ TEST_CASE("output long-form: dual files keep zero cells")  // NOLINT
       .bus = Uid {2},
       .capacity = 50.0,
   });
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_lf_dual";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_lf_dual");
   gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -553,8 +573,8 @@ TEST_CASE("output long-form: dual files keep zero cells")  // NOLINT
   // Dense dual files go through the same writer as `_sol` / `_cost`:
   // every column chunk carries the `output_compression` codec (unset →
   // `PlanningOptionsLP::default_output_compression`, zstd).
-  const auto dual_leaf = tmpdir / "Bus" / "balance_dual.parquet" / "scene=0"
-      / "phase=0" / "part.parquet";
+  const auto dual_leaf =
+      gtopt::test::osp_parquet_leaf(tmpdir / "Bus" / "balance_dual.parquet");
   REQUIRE(std::filesystem::exists(dual_leaf));
   const auto reader = parquet::ParquetFileReader::OpenFile(dual_leaf.string());
   const auto meta = reader->metadata();

@@ -284,9 +284,22 @@ yourself with a valid license and point the build at them (see
 
 ## Plugin search path
 
-Plugins are looked up in, in order: `$GTOPT_PLUGIN_DIR`,
-`<exe>/../lib/gtopt/plugins/`, `<exe>/plugins/`,
-`/usr/local/lib/gtopt/plugins/`.
+Plugins load only from gtopt's own tree (closed by default,
+[security.md](security.md#closed-by-default)):
+
+- an **installed** gtopt (install marker present) searches
+  `$GTOPT_PLUGIN_DIR` if it lies inside the install prefix, then
+  `<prefix>/lib/gtopt/plugins/` only;
+- a gtopt in its **build tree** (developer runs, ctest) searches
+  `$GTOPT_PLUGIN_DIR` if it lies inside the build directory, then
+  `<exe>/../lib/gtopt/plugins/`, `<exe>/plugins/`, `<exe>/../plugins/`
+  and `<exe>/`.
+
+A `$GTOPT_PLUGIN_DIR` outside that tree (and the old
+`/usr/local/lib/gtopt/plugins/` fallback, unless the prefix is
+`/usr/local`) is ignored with a warning; `--allow-external-plugins` (or
+`GTOPT_ALLOW_EXTERNAL_PLUGINS=1`) searches it anyway and warns.  A sealed
+gtopt and `--plugin-trust strict` keep their stricter rules.
 
 A plugin file that is world-writable, or that sits in a world-writable
 directory (such as `/tmp`), is never loaded; the refusal is listed by
@@ -545,6 +558,15 @@ needed.
    `gtopt_plugin_name()`, `gtopt_solver_names()` (the names accepted by
    `--solver`), `gtopt_create_backend(name)` and
    `gtopt_solver_infinity(name)`.  Copy them from an existing plugin.
+   Optional: `gtopt_solver_set_interrupt_flag(int* word)` receives the
+   process-wide interrupt words of the signal manager (`word[0]` != 0 =
+   stop requested, CPLEX `CPXsetterminate`-compatible; `word[1]` > 0 = a
+   monolithic solve may be interrupted).  Read them through
+   `plugin_interrupt_requested()` / `plugin_interrupt_armed()`
+   (`solver_backend.hpp`) and make the solver return with its incumbent
+   when set (a callback or event handler).  Plugins without it finish
+   the running solve before a SIGTERM stop applies.  No ABI bump: the
+   symbol is looked up with `dlsym` and may be absent.
 3. **Build** — a `Find<Name>.cmake` module in `cmake_local/` that locates
    headers and libraries (search the usual system paths and the user's
    home, e.g. `/opt/<name>` and `~/opt/<name>`), a three-line

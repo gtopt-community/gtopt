@@ -12,17 +12,42 @@
 #include <utility>
 
 #include <gtopt/cascade_method.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/monolithic_method.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_method.hpp>
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/run_control.hpp>
 #include <gtopt/sddp_method.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/solver_registry.hpp>
 
 namespace gtopt
 {
 
 namespace
 {
+
+/// `sddp_options.sentinel_file`, or "" when a path sandbox is active and
+/// the path lies outside it (a case must not probe files outside the
+/// sandbox, even by existence).  Relative paths stay relative to the
+/// working directory, as before.
+[[nodiscard]] std::string confined_sentinel_file(
+    const PlanningOptionsLP& options)
+{
+  std::string sentinel {options.sddp_sentinel_file()};
+  if (sentinel.empty() || !path_sandbox_active()) {
+    return sentinel;
+  }
+  if (auto ok = sandbox_check(sentinel, SandboxAccess::read); !ok) {
+    SPDLOG_WARN(
+        "sddp_options.sentinel_file {} ignored: outside the path sandbox "
+        "({})",
+        sentinel,
+        ok.error());
+    return {};
+  }
+  return sentinel;
+}
 
 /// Populate a fresh `SDDPOptions` from a `PlanningOptionsLP`.
 ///
@@ -50,10 +75,41 @@ namespace
   sddp_opts.stationary_gap_ceiling = options.sddp_stationary_gap_ceiling();
   sddp_opts.stationary_gap_floor = options.sddp_stationary_gap_floor();
   sddp_opts.stationary_bound = options.sddp_stationary_bound();
+  sddp_opts.stationary_ub_best_filter =
+      options.sddp_stationary_ub_best_filter();
+  sddp_opts.stationary_ub_best_max_gap =
+      options.sddp_stationary_ub_best_max_gap();
+  sddp_opts.stationary_window_scope = options.sddp_stationary_window_scope();
+  sddp_opts.cut_audit_oracle = options.sddp_cut_audit_oracle();
+  sddp_opts.cut_sharing_sync = options.sddp_cut_sharing_sync();
+  sddp_opts.exchangeability_check = options.sddp_exchangeability_check();
   sddp_opts.terminal_failure_threshold =
       options.sddp_terminal_failure_threshold();
   sddp_opts.forward_fail_stop = options.sddp_forward_fail_stop();
+  sddp_opts.forward_no_progress_stop = options.sddp_forward_no_progress_stop();
+  sddp_opts.forward_snap_tol = options.sddp_forward_snap_tol();
+  sddp_opts.forward_tolerance_factor = options.sddp_forward_tolerance_factor();
+  sddp_opts.forward_roundoff_factor = options.sddp_forward_roundoff_factor();
+  sddp_opts.fcut_inward_margin = options.sddp_fcut_inward_margin();
+  sddp_opts.multi_cut_projection = options.sddp_multi_cut_projection();
+  sddp_opts.fcut_deepen = options.sddp_fcut_deepen();
+  sddp_opts.fcut_skip_implied = options.sddp_fcut_skip_implied();
+  sddp_opts.fcut_box_check = options.sddp_fcut_box_check();
+  sddp_opts.elastic_algorithm = options.sddp_elastic_algorithm();
+  sddp_opts.elastic_second_pass = options.sddp_elastic_second_pass();
+  sddp_opts.forward_accept_elastic = options.sddp_forward_accept_elastic();
+  sddp_opts.forward_accept_price = options.demand_fail_cost();
+  sddp_opts.elastic_energy_alpha = options.sddp_elastic_energy_alpha();
+  sddp_opts.elastic_base_cost = options.sddp_elastic_base_cost();
+  sddp_opts.fcut_strip_edge_duals = options.sddp_fcut_strip_edge_duals();
+  sddp_opts.fcut_slack_cost_factor = options.sddp_fcut_slack_cost_factor();
+  sddp_opts.fcut_edge_nudge_shrink = options.sddp_fcut_edge_nudge_shrink();
+  sddp_opts.fcut_edge_dual_mode = options.sddp_fcut_edge_dual_mode();
+  sddp_opts.cut_coeff_rel_eps = options.sddp_cut_coeff_rel_eps();
+  sddp_opts.cut_coeff_safe_drop = options.sddp_cut_coeff_safe_drop();
   sddp_opts.forward_infeas_rollback = options.sddp_forward_infeas_rollback();
+  sddp_opts.forward_infeas_rollback_scope =
+      options.sddp_forward_infeas_rollback_scope();
   sddp_opts.backward_resolve_target = options.sddp_backward_resolve_target();
   sddp_opts.aperture_cut_resolve = options.sddp_aperture_cut_resolve();
 
@@ -76,6 +132,8 @@ namespace
   sddp_opts.apertures = options.sddp_apertures();
   sddp_opts.num_apertures = options.sddp_num_apertures();
   sddp_opts.aperture_selection_mode = options.sddp_aperture_selection_mode();
+  sddp_opts.aperture_solve_order = options.sddp_aperture_solve_order();
+  sddp_opts.dependent_hydrology_mode = options.sddp_dependent_hydrology_mode();
   sddp_opts.aperture_timeout = options.sddp_aperture_timeout();
   sddp_opts.save_aperture_lp = options.sddp_save_aperture_lp();
   sddp_opts.lp_debug_passes = std::string(options.sddp_lp_debug_passes());
@@ -84,22 +142,85 @@ namespace
   sddp_opts.release_backends = options.sddp_release_backends();
   sddp_opts.free_solver_scratch = options.sddp_free_solver_scratch();
   sddp_opts.release_after_alpha = options.sddp_release_after_alpha();
+  sddp_opts.share_cell_scales = options.sddp_share_cell_scales();
   sddp_opts.aperture_chunk_mode = options.sddp_aperture_chunk_mode();
   sddp_opts.aperture_chunk_size = options.sddp_aperture_chunk_size();
   sddp_opts.aperture_solve_mode = options.sddp_aperture_solve_mode();
   sddp_opts.aperture_screen_count = options.sddp_aperture_screen_count();
   sddp_opts.aperture_seed_basis = options.sddp_aperture_seed_basis();
+  sddp_opts.aperture_warm_presolve = options.sddp_aperture_warm_presolve();
+  sddp_opts.backward_update_lp = options.sddp_backward_update_lp();
+  sddp_opts.aperture_dedup = options.sddp_aperture_dedup();
   sddp_opts.aperture_infeasibility = options.sddp_aperture_infeasibility();
   sddp_opts.aperture_fcut_sharing = options.sddp_aperture_fcut_sharing();
   sddp_opts.aperture_fcut_after_drops =
       options.sddp_aperture_fcut_after_drops();
+  sddp_opts.aperture_drop_weighting = options.sddp_aperture_drop_weighting();
+  sddp_opts.aperture_failure_dump = options.sddp_aperture_failure_dump();
+  sddp_opts.aperture_failure_dump_max =
+      options.sddp_aperture_failure_dump_max();
+  sddp_opts.aperture_rescue = options.sddp_aperture_rescue();
+  sddp_opts.aperture_fcut_cell_cut = options.sddp_aperture_fcut_cell_cut();
+  sddp_opts.aperture_failure_value = options.sddp_aperture_failure_value();
+  sddp_opts.aperture_fcut_eps = options.sddp_aperture_fcut_eps();
+  sddp_opts.aperture_fcut_max_repeats =
+      options.sddp_aperture_fcut_max_repeats();
+  sddp_opts.aperture_fcut_repeat_tol = options.sddp_aperture_fcut_repeat_tol();
+  sddp_opts.aperture_fcut_dump_after = options.sddp_aperture_fcut_dump_after();
+  sddp_opts.aperture_drop_tolerance = options.sddp_aperture_drop_tolerance();
+  sddp_opts.infeasibility_dump_after = options.sddp_infeasibility_dump_after();
+  sddp_opts.infeasibility_dump_iis = options.sddp_infeasibility_dump_iis();
+  sddp_opts.infeasibility_dump_factor =
+      options.sddp_infeasibility_dump_factor();
+  sddp_opts.infeasibility_dump_keep = options.sddp_infeasibility_dump_keep();
+  sddp_opts.infeasibility_dump_max_mb =
+      options.sddp_infeasibility_dump_max_mb();
+  sddp_opts.aperture_fcut_reduced_iterations =
+      options.sddp_aperture_fcut_reduced_iterations();
   sddp_opts.feasibility_cut_links = options.sddp_feasibility_cut_links();
   sddp_opts.basis_cross_mode = options.sddp_basis_cross_mode();
+  // HiGHS-conditional default (perf/highs-hotstart, issue #1076): with
+  // `off`, every SDDP pass re-solves cold — HiGHS "choose" picks
+  // IPM+crossover (~2 s per phase cell on guatemala sddp_plp) — while a
+  // cross-pass seed turns the same solve into a warm dual re-solve.
+  // Measured 2026-12-12 (gtopt 1.4 + HiGHS 1.16.1, same binary A/B):
+  // solver time -30..-32 % and simplex iterations -29..-33 % on
+  // unit_study_demo (24 phases x 3 scenes, 8 iterations) and
+  // emin_ramp inflow_sddp, with identical convergence.  The `off` default
+  // stays for every other backend: on CPLEX + a national 2y case the
+  // forward->forward seeds cost ~7.8k dual pivots (1.4.0 CHANGELOG).
+  // Only an UNSET option is overridden — an explicit value (even `off`)
+  // always wins.  With no pin, consult the registry default (GTOPT_SOLVER
+  // env / priority); `available_solvers()` guards the unit-test case of
+  // no solver plugins loaded at all (`default_solver()` would throw).
+  if (!options.sddp_basis_cross_mode_raw().has_value()) {
+    const auto& pinned = options.lp_solver_name();
+    const bool highs_is_default = pinned.empty()
+        && !SolverRegistry::instance().available_solvers().empty()
+        && SolverRegistry::instance().default_solver() == "highs";
+    if (pinned == "highs" || highs_is_default) {
+      sddp_opts.basis_cross_mode = BasisCrossMode::full_cross;
+    }
+  }
+  sddp_opts.forward_param_profile = options.sddp_forward_param_profile();
+  sddp_opts.forward_crossover_with_simulation =
+      options.sddp_forward_crossover_with_simulation();
+  sddp_opts.algorithm_switch_iteration =
+      options.sddp_algorithm_switch_iteration();
+  sddp_opts.algorithm_after_switch = options.sddp_algorithm_after_switch();
+  sddp_opts.simulation_state_mode = options.sddp_simulation_state_mode();
+  sddp_opts.simulation_ub_check = options.sddp_simulation_ub_check();
   sddp_opts.max_cuts_per_phase = options.sddp_max_cuts_per_phase();
   sddp_opts.cut_prune_interval = options.sddp_cut_prune_interval();
   sddp_opts.prune_dual_threshold = options.sddp_prune_dual_threshold();
   sddp_opts.single_cut_storage = options.sddp_single_cut_storage();
   sddp_opts.max_stored_cuts = options.sddp_max_stored_cuts();
+  sddp_opts.cut_filter_mode = options.sddp_cut_filter_mode();
+  sddp_opts.cut_filter_interval = options.sddp_cut_filter_interval();
+  sddp_opts.cut_filter_keep_recent_iters =
+      options.sddp_cut_filter_keep_recent_iters();
+  sddp_opts.cut_filter_min_cell_cuts = options.sddp_cut_filter_min_cell_cuts();
+  sddp_opts.cut_filter_tol = options.sddp_cut_filter_tol();
   sddp_opts.low_memory_mode = options.sddp_low_memory();
   sddp_opts.memory_codec = options.sddp_memory_codec();
   sddp_opts.memory_checksum = options.sddp_memory_checksum();
@@ -109,6 +230,7 @@ namespace
   // directory so all solver output is self-contained.
   sddp_opts.cut_sharing = options.sddp_cut_sharing_mode_enum();
   sddp_opts.forward_sampling = options.sddp_forward_sampling_mode_enum();
+  sddp_opts.lower_bound_mode = options.sddp_lower_bound_mode();
   sddp_opts.integer_cuts = options.sddp_integer_cuts_mode_enum();
   sddp_opts.strengthened_mip_time_limit =
       options.sddp_strengthened_mip_time_limit();
@@ -117,6 +239,9 @@ namespace
   sddp_opts.markov = make_markov_config(options.sddp_markov_states(),
                                         options.sddp_markov_transition());
   sddp_opts.cut_drain_mode = options.sddp_cut_drain_mode();
+  sddp_opts.stop_simulation_mode = options.sddp_stop_simulation_mode();
+  sddp_opts.stateless_mode = options.sddp_stateless_mode();
+  sddp_opts.cut_dedup = options.sddp_cut_dedup();
   const auto output_dir_sv = options.output_directory();
   const auto cut_dir =
       (std::filesystem::path(output_dir_sv.empty() ? "output"
@@ -145,9 +270,10 @@ namespace
   // ``named_cuts_file`` retired 2026-05 — internal hot-start cuts
   // come from ``cuts_input_file`` (Parquet) above.
 
-  if (const auto sentinel = options.sddp_sentinel_file(); !sentinel.empty()) {
-    sddp_opts.sentinel_file = sentinel;
-  }
+  sddp_opts.sentinel_file = confined_sentinel_file(options);
+  sddp_opts.setup_honours_stop = options.sddp_setup_honours_stop();
+  sddp_opts.hot_start_cuts_persist = options.sddp_hot_start_cuts_persist();
+  sddp_opts.api_stop_auth = options.sddp_api_stop_auth();
 
   // Logging and API.  The stop-request file lets the webservice trigger
   // a graceful stop without using the raw sentinel path.
@@ -167,8 +293,23 @@ namespace
         (std::filesystem::path(output_dir) / sddp_file::stop_request).string();
   }
 
-  // Simulation mode: clear output file to suppress all cut persistence
+  // Simulation mode: clear output file to suppress all cut persistence.
+  // A hot start (`--hot-start` / cut_recovery_mode != none, recovery_mode
+  // >= cuts) with no explicit cuts_input_file loads the cut directory,
+  // which `SDDPMethod` derives from cuts_output_file: clearing it made a
+  // simulation_mode hot start load NO cut. Keep the
+  // directory for the hot start: it loads the per-scene cut files there
+  // as a training hot start does (the combined file as cuts_input_file
+  // would give every scene the cuts of all scenes).
   if (simulation_mode) {
+    if (sddp_opts.cut_recovery_mode != HotStartMode::none
+        && !sddp_opts.cuts_output_file.empty())
+    {
+      sddp_opts.hot_start_cut_directory =
+          std::filesystem::path(sddp_opts.cuts_output_file)
+              .parent_path()
+              .string();
+    }
     sddp_opts.cuts_output_file.clear();
   }
 
@@ -206,6 +347,10 @@ std::unique_ptr<PlanningMethod> make_planning_method(
   for (const auto& w : PlanningOptionsLP::validate_enum_options()) {
     SPDLOG_WARN("Options: {}", w);
   }
+
+  // Run-control API: the mode every status writer gives
+  // solver_status.json (process-wide; one planning per process).
+  set_api_status_mode(options.sddp_api_status_mode());
 
   // The in-process AC checks run after each monolithic (scene, phase)
   // solve only (`PlanningLP::resolve_scene_phases`); the SDDP / cascade
@@ -254,9 +399,23 @@ std::unique_ptr<PlanningMethod> make_planning_method(
       cascade_opts.sddp_options = options.cascade_sddp_options();
       cascade_opts.write_level_outputs =
           OptBool {options.cascade_write_level_outputs()};
+      cascade_opts.reenter_changed_levels =
+          OptBool {options.cascade_reenter_changed_levels()};
       if (options.has_cascade_levels()) {
         cascade_opts.level_array = {options.cascade_levels().begin(),
                                     options.cascade_levels().end()};
+      }
+      // The global `sddp_options.simulation_mode` covers every level: a
+      // level's own max_iterations would otherwise train it anyway
+      //.
+      if (options.sddp_simulation_mode()) {
+        cascade_opts.sddp_options.simulation_mode = OptBool {true};
+        for (auto& level : cascade_opts.level_array) {
+          if (!level.sddp_options) {
+            level.sddp_options = CascadeLevelMethod {};
+          }
+          level.sddp_options->simulation_mode = OptBool {true};
+        }
       }
 
       return std::make_unique<CascadePlanningMethod>(std::move(sddp_opts),
@@ -271,7 +430,14 @@ std::unique_ptr<PlanningMethod> make_planning_method(
     solver->enable_api = true;
     solver->api_status_file =
         (std::filesystem::path(output_dir_m) / "solver_status.json").string();
+    // The monolithic solve honours the API stop file too (graceful stop:
+    // a running LP / MIP returns its incumbent), like SDDP and cascade.
+    solver->api_stop_request_file =
+        (std::filesystem::path(output_dir_m) / sddp_file::stop_request)
+            .string();
   }
+  solver->sentinel_file = confined_sentinel_file(options);
+  solver->api_stop_auth = options.sddp_api_stop_auth();
   solver->lp_debug = options.lp_debug();
   solver->lp_error = options.lp_error();
   solver->lp_debug_directory = std::string(options.log_directory());

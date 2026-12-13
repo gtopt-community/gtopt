@@ -7,6 +7,7 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -101,8 +102,81 @@ void check_seepage_line(std::vector<SeepageFinding>& out,
   }
 }
 
+Real seepage_lines_envelope(std::span<const ReservoirSeepageSegment> segments,
+                            Real v) noexcept
+{
+  if (segments.empty()) {
+    return 0.0;
+  }
+  Real q = -inf;
+  for (const auto& seg : segments) {
+    q = std::max(q, seg.constant + (seg.slope * v));
+  }
+  return q;
+}
+
+namespace
+{
+/// `max_of_lines` over-statement of a curve with a slope decrease: the
+/// envelope − segment-line gap is convex in V, so its maximum on a
+/// segment's range is at an end-point (V_k, and V_{k+1} when the segment
+/// is not the last one).  Appends one `non_convex` finding when the
+/// largest gap exceeds @p tolerance.
+void check_seepage_envelope_excess(
+    std::vector<SeepageFinding>& out,
+    std::span<const ReservoirSeepageSegment> segments,
+    Real tolerance)
+{
+  std::size_t first_drop = SeepageFinding::npos;
+  for (std::size_t k = 1; k < segments.size(); ++k) {
+    if (segments[k].slope < segments[k - 1].slope) {
+      first_drop = k;
+      break;
+    }
+  }
+  if (first_drop == SeepageFinding::npos) {
+    return;  // non-decreasing slopes: the envelope is the curve (convex)
+  }
+  Real excess = 0.0;
+  Real excess_volume = segments.front().volume;
+  for (std::size_t k = 0; k < segments.size(); ++k) {
+    const auto& seg = segments[k];
+    const auto gap_at = [&](Real v)
+    {
+      const Real gap = seepage_lines_envelope(segments, v)
+          - (seg.constant + (seg.slope * v));
+      if (gap > excess) {
+        excess = gap;
+        excess_volume = v;
+      }
+    };
+    gap_at(seg.volume);
+    if (k + 1 < segments.size()) {
+      gap_at(segments[k + 1].volume);
+    }
+  }
+  if (excess <= tolerance) {
+    return;
+  }
+  const auto& seg = segments[first_drop];
+  const Real v0 = segments.front().volume;
+  out.push_back({
+      .issue = SeepageIssue::non_convex,
+      .segment = first_drop,
+      .value = seepage_lines_envelope(segments, v0),
+      .limit = v0,
+      .slope = seg.slope,
+      .constant = seg.constant,
+      .excess = excess,
+      .excess_volume = excess_volume,
+  });
+}
+}  // namespace
+
 std::vector<SeepageFinding> check_seepage_segments_structure(
-    std::span<const ReservoirSeepageSegment> segments, Real tolerance)
+    std::span<const ReservoirSeepageSegment> segments,
+    Real tolerance,
+    SeepageMode mode)
 {
   std::vector<SeepageFinding> out;
   for (std::size_t k = 0; k < segments.size(); ++k) {
@@ -132,6 +206,13 @@ std::vector<SeepageFinding> check_seepage_segments_structure(
       });
       continue;
     }
+    if (mode != SeepageMode::segment_at_start
+        && mode != SeepageMode::segment_at_start_hull)
+    {
+      // max_of_lines: the rows use every line, never one segment alone;
+      // convex_hull / exact_mip: the jump is part of the curve they model.
+      continue;
+    }
     const Real left = prev.constant + (prev.slope * seg.volume);
     const Real right = seg.constant + (seg.slope * seg.volume);
     if (std::abs(right - left) > tolerance) {
@@ -144,6 +225,9 @@ std::vector<SeepageFinding> check_seepage_segments_structure(
           .constant = seg.constant,
       });
     }
+  }
+  if (mode == SeepageMode::max_of_lines) {
+    check_seepage_envelope_excess(out, segments, tolerance);
   }
   return out;
 }
@@ -255,6 +339,23 @@ std::string describe_seepage_finding(const SeepageFinding& f)
           f.value,
           f.limit,
           line);
+    case SeepageIssue::non_convex:
+      return std::format(
+          "curve is not convex (segment {} slope {:.6g} m³/s per hm³ is below "
+          "the "
+          "previous one) but seepage_mode = max_of_lines evaluates it as "
+          "the max of its lines: the rows force q ≥ {:.6g} m³/s already at "
+          "{:.6g} hm³ and exceed the curve by up to {:.6g} m³/s (at "
+          "{:.6g} hm³), a hidden volume floor in dry stages; use "
+          "model_options.seepage_mode = convex_hull (LP, SDDP-valid), "
+          "exact_mip (monolithic MIP) or segment_at_start (PLP) with "
+          "seepage_mode_reservoirs listing this reservoir",
+          f.segment,
+          f.slope,
+          f.value,
+          f.limit,
+          f.excess,
+          f.excess_volume);
   }
   return {};
 }

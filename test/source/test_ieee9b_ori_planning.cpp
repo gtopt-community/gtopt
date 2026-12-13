@@ -30,6 +30,7 @@
 #include <gtopt/planning_lp.hpp>
 
 #include "test_csv_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 using gtopt::test_helpers::read_uid_values_long;
@@ -307,7 +308,7 @@ TEST_CASE("IEEE 9-bus original - solution correctness")
   // The adaptive bound `Σ_l tmax_l · x_τ_l` removes the artifact and
   // the true unconstrained-by-θ optimum is recovered.
   const auto out_dir =
-      std::filesystem::temp_directory_path() / "gtopt_ieee9b_correctness";
+      gtopt::test::unique_test_path("gtopt_ieee9b_correctness");
   std::filesystem::create_directories(out_dir);
 
   Planning base;

@@ -15,11 +15,11 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <ranges>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -27,9 +27,11 @@
 #include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/constraint_parser.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/lp_fingerprint.hpp>
-#include <gtopt/path_sandbox.hpp>
+#include <gtopt/output_write_status.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/utils.hpp>
 
@@ -435,11 +437,14 @@ namespace
 {
 
 /// Escape a string for JSON output (handles quotes and backslashes).
-auto json_escape(std::string_view s) -> std::string
+auto fp_json_escape(std::string_view s) -> std::string
 {
+  // Names may come from Parquet / CSV: invalid UTF-8 becomes U+FFFD, so
+  // the fingerprint file stays valid JSON.
+  const auto repaired = repaired_utf8(s);
   std::string result;
-  result.reserve(s.size());
-  for (const char c : s) {
+  result.reserve(repaired.size());
+  for (const char c : repaired) {
     if (c == '"' || c == '\\') {
       result += '\\';
     }
@@ -455,14 +460,9 @@ void write_lp_fingerprint(const LpFingerprint& fingerprint,
                           int scene_uid,
                           int phase_uid)
 {
-  // Ensure parent directory exists
-  if (const auto parent = std::filesystem::path(filepath).parent_path();
-      !parent.empty())
-  {
-    sandbox_create_directories_or_throw(parent);
-  }
-
-  auto out = sandbox_ofstream(filepath);
+  // Built in memory, committed atomically: the former
+  // ofstream was never checked, and a missing directory threw.
+  std::ostringstream out;
 
   out << "{\n";
   if (fingerprint.level >= 2) {
@@ -484,9 +484,9 @@ void write_lp_fingerprint(const LpFingerprint& fingerprint,
     out << std::format(
         "        {{\"class\": \"{}\", \"variable\": \"{}\", "
         "\"context_type\": \"{}\"}}",
-        json_escape(e.class_name),
-        json_escape(e.variable_name),
-        json_escape(e.context_type));
+        fp_json_escape(e.class_name),
+        fp_json_escape(e.variable_name),
+        fp_json_escape(e.context_type));
     out << (i + 1 < fingerprint.col_template.size() ? ",\n" : "\n");
   }
   out << "      ],\n";
@@ -502,9 +502,9 @@ void write_lp_fingerprint(const LpFingerprint& fingerprint,
     out << std::format(
         "        {{\"class\": \"{}\", \"constraint\": \"{}\", "
         "\"context_type\": \"{}\"}}",
-        json_escape(e.class_name),
-        json_escape(e.variable_name),
-        json_escape(e.context_type));
+        fp_json_escape(e.class_name),
+        fp_json_escape(e.variable_name),
+        fp_json_escape(e.context_type));
     out << (i + 1 < fingerprint.row_template.size() ? ",\n" : "\n");
   }
   out << "      ],\n";
@@ -526,7 +526,7 @@ void write_lp_fingerprint(const LpFingerprint& fingerprint,
   {
     size_t i = 0;
     for (const auto& [cls, count] : fingerprint.stats.cols_by_class) {
-      out << std::format("      \"{}\": {}", json_escape(cls), count);
+      out << std::format("      \"{}\": {}", fp_json_escape(cls), count);
       out << (++i < fingerprint.stats.cols_by_class.size() ? ",\n" : "\n");
     }
   }
@@ -537,7 +537,7 @@ void write_lp_fingerprint(const LpFingerprint& fingerprint,
   {
     size_t i = 0;
     for (const auto& [cls, count] : fingerprint.stats.rows_by_class) {
-      out << std::format("      \"{}\": {}", json_escape(cls), count);
+      out << std::format("      \"{}\": {}", fp_json_escape(cls), count);
       out << (++i < fingerprint.stats.rows_by_class.size() ? ",\n" : "\n");
     }
   }
@@ -551,8 +551,8 @@ void write_lp_fingerprint(const LpFingerprint& fingerprint,
     for (const auto& [i, inc] : enumerate(fingerprint.incidence)) {
       out << std::format(
           R"(    {{"row_class": "{}", "col_class": "{}", "nnz": {}}})",
-          json_escape(inc.row_class),
-          json_escape(inc.col_class),
+          fp_json_escape(inc.row_class),
+          fp_json_escape(inc.col_class),
           inc.nnz);
       out << (i + 1 < fingerprint.incidence.size() ? ",\n" : "\n");
     }
@@ -566,7 +566,7 @@ void write_lp_fingerprint(const LpFingerprint& fingerprint,
       out << std::format(
           "      {{\"class\": \"{}\", \"exact\": \"{}\", \"rounded\": \"{}\", "
           "\"elements\": [\n",
-          json_escape(cls.class_name),
+          fp_json_escape(cls.class_name),
           cls.exact,
           cls.rounded);
       for (const auto& [ei, e] : enumerate(cls.elements)) {
@@ -596,6 +596,14 @@ void write_lp_fingerprint(const LpFingerprint& fingerprint,
   }
 
   out << "\n}\n";
+
+  // The parent directory is created by the atomic writer; a failure is
+  // reported and counted (exit 7), never thrown out of the solve.
+  if (auto w = fio::write_atomic(filepath, out.view(), fio::FileClass::bulk);
+      !w)
+  {
+    record_output_write_failure(filepath, w.error().message());
+  }
 }
 
 }  // namespace gtopt

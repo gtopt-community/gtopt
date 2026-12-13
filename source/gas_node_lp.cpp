@@ -89,7 +89,9 @@ bool GasNodeLP::add_to_lp(SystemContext& sc,
   balance_rows_[st_key] = std::move(brows);
   sc.add_ampl_variable(
       ampl_name, uid(), PiName, scenario, stage, pi_cols_.at(st_key));
-  if (const auto& t = gas_node().type) {
+  if (const auto& t = gas_node().type;
+      t && sc.need_ampl_element_metadata(ampl_name, uid()))
+  {
     AmplElementMetadata metadata;
     metadata.emplace_back(TypeKey, *t);
     sc.register_ampl_element_metadata(ampl_name, uid(), std::move(metadata));
@@ -109,6 +111,7 @@ bool GasNodeLP::add_to_output(OutputContext& out) const
     return true;
   }
   STBIndexHolder<double> pressure;
+  map_reserve(pressure, pi_cols_.size());
   for (const auto& [st_key, cols] : pi_cols_) {
     BIndexHolder<double> vals;
     map_reserve(vals, cols.size());

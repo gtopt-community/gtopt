@@ -86,10 +86,12 @@ bool FutureCostLP::add_to_output(OutputContext& out) const
   // SELF-FIND: reach the persistent registries through the output context.
   // Both `sim` (state-variable map) and the scene/phase coordinates outlive
   // the per-cell LP rebuild that `write_out` performs under compress.
-  const auto& sc = out.system_context();
-  const auto& sim = sc.simulation();
-  const auto& scene = sc.system().scene();
-  const auto& phase = sc.system().phase();
+  // `simulation()` / `cell_scene()` / `cell_phase()` instead of
+  // `system_context()`: no other collection is reached, so an
+  // `output_plan = capture` cell can drop the other types.
+  const auto& sim = out.simulation();
+  const auto& scene = out.cell_scene();
+  const auto& phase = out.cell_phase();
 
   // α columns registered on this (scene, phase) cell, in source-scene order:
   // single layout → 1 entry; multicut → N varphi_s.  Empty when α was never
@@ -140,6 +142,7 @@ bool FutureCostLP::add_to_output(OutputContext& out) const
     // string_views until the deferred flush (see alpha_stream_name).
     const std::string_view name = multi ? alpha_stream_name(s) : AlphaName;
     STBIndexHolder<ColIndex> cols;
+    map_reserve(cols, scene.scenarios().size());
     for (const auto& scenario : scene.scenarios()) {
       cols[std::tuple {scenario.uid(), last_stage.uid()}][last_block] =
           acols[s].first;
@@ -152,6 +155,7 @@ bool FutureCostLP::add_to_output(OutputContext& out) const
   const double c_bar = sim.alpha_offset(scene.index());
   if (c_bar != 0.0) {
     STBIndexHolder<double> rebase;
+    map_reserve(rebase, scene.scenarios().size());
     for (const auto& scenario : scene.scenarios()) {
       rebase[std::tuple {scenario.uid(), last_stage.uid()}][last_block] = c_bar;
     }

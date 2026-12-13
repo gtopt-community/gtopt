@@ -526,9 +526,19 @@ def cmd_stop(args: argparse.Namespace) -> int:
     gtopt polls ``<output_directory>/sddp_stop_request.json``; it then
     finishes the iteration, saves the cuts and writes the outputs.
     """
-    path = args.out / "runs" / args.name / "sddp_stop_request.json"
-    path.write_text(json.dumps({"reason": "run_emissions_lt stop"}), encoding="utf-8")
-    logger.warning("wrote %s", path)
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    from gtopt_shared.status import write_stop_request
+
+    written = write_stop_request(
+        args.out / "runs" / args.name, source="run_emissions_lt stop"
+    )
+    if written is None:
+        logger.error(
+            "could not write the stop request in %s", args.out / "runs" / args.name
+        )
+        return 1
+    logger.warning("wrote %s", written)
     return 0
 
 

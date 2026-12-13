@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from gtopt_reduce_network._io import Case, load_case
+from gtopt_reduce_network._io import Case, _index_buses, load_case
 from gtopt_reduce_network._reduce import ReduceConfig, reduce_case
 
 
@@ -76,3 +77,59 @@ def test_reduce_writes_aggregator_for_every_referenced_element(
     kinds = [r.component_kind for r in result.aggregator]
     assert kinds.count("generator") == n_gen
     assert kinds.count("demand") == n_dem
+
+
+def test_reduce_keeps_unlimited_corridors_unlimited() -> None:
+    """A line without tmax is unlimited.  Under the share rule it never
+    binds, so a corridor with a limited member stays limited (the 50 MW
+    member binds at 100 MW, equal X); with ``sum`` (and when every member
+    is unlimited) the equivalent is unlimited."""
+    case = Case(
+        raw={
+            "system": {
+                "bus_array": [{"uid": u, "name": f"b{u}"} for u in (1, 2, 3)],
+                "line_array": [
+                    {"uid": 1, "bus_a": "b1", "bus_b": "b2", "reactance": 0.1},
+                    {
+                        "uid": 2,
+                        "bus_a": "b1",
+                        "bus_b": "b2",
+                        "reactance": 0.1,
+                        "tmax_ab": 50.0,
+                        "tmax_ba": 50.0,
+                    },
+                    {
+                        "uid": 3,
+                        "bus_a": "b2",
+                        "bus_b": "b3",
+                        "reactance": 0.1,
+                        "tmax_ab": 30.0,
+                        "tmax_ba": 20.0,
+                    },
+                ],
+                "generator_array": [{"uid": 1, "bus": "b1"}, {"uid": 2, "bus": "b3"}],
+                "demand_array": [{"uid": 1, "bus": "b2"}],
+            }
+        }
+    )
+    _index_buses(case)
+
+    def corridors(rule: str) -> dict[frozenset[str], dict[str, Any]]:
+        result = reduce_case(
+            case,
+            ReduceConfig(
+                target_buses=3, skip_local_simplify=True, corridor_capacity=rule
+            ),
+        )
+        return {
+            frozenset((ln["bus_a"], ln["bus_b"])): ln
+            for ln in result.case.array("line_array")
+        }
+
+    b12 = corridors("share")[frozenset(("b1", "b2"))]
+    assert b12["tmax_ab"] == pytest.approx(100.0)
+    lines = corridors("sum")
+    b12 = lines[frozenset(("b1", "b2"))]
+    assert "tmax_ab" not in b12 and "tmax_ba" not in b12
+    b23 = lines[frozenset(("b2", "b3"))]
+    assert {b23["tmax_ab"], b23["tmax_ba"]} == {30.0, 20.0}

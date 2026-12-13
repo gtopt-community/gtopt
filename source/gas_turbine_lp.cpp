@@ -18,13 +18,14 @@
 #include <gtopt/gas_turbine_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -92,6 +93,10 @@ bool GasTurbineLP::add_to_lp(SystemContext& sc,
   BIndexHolder<RowIndex> drows;
   // PAMPL `gas_turbine.fuel = heat_rate · P` (weighted single leg).
   BIndexHolder<std::vector<std::pair<ColIndex, double>>> fuel_terms;
+  map_reserve_all(blocks.size(), gcols, hrs, fuel_terms);
+  if (p_min) {
+    map_reserve_all(blocks.size(), grows, drows);
+  }
 
   for (const auto& block : blocks) {
     const auto buid = block.uid();
@@ -113,11 +118,33 @@ bool GasTurbineLP::add_to_lp(SystemContext& sc,
     // Fuel-gas pressure gate: P ≤ s π + c (concave PWL in π).
     const double pmax =
         gen.param_pmax(stage_uid, buid).value_or(lp.col_at(*gcol).uppb);
+    // The capability slopes scale with pmax and enter the gate rows as
+    // coefficients (−s·π): an unbounded unit (the DblMax / solver-
+    // infinity column bound) must not reach the matrix.
+    if (!std::isfinite(pmax)
+        || is_infinity(pmax, std::min(lp.infinity(), LinearProblem::DblMax)))
+    {
+      fail_lp(*this,
+              scenario,
+              stage,
+              {
+                  .field = "pmax",
+                  .value = "unbounded",
+                  .expected = "a finite Generator.pmax / capacity for the "
+                              "fuel-gas pressure gate",
+                  .detail = std::format(
+                      "generator '{}' has no finite upper bound in block "
+                      "{}; the pressure-gate slope scales with it",
+                      gen.generator().name,
+                      buid),
+                  .block = buid,
+              });
+    }
     const auto cap =
         gas::plant_capability_rows(pmax, *p_min, band, p_nom, out_min);
     if (cap.derate_dropped) {
       warn_once_per_key(
-          std::format("GasTurbine:{}:derate_dropped", uid()),
+          WarnKey {"GasTurbine:derate_dropped", uid()},
           "GasTurbine '{}': derate line steeper than the minimum-pressure "
           "ramp; derate row dropped (first at stage={} block={}).  Logged "
           "once per element.",
@@ -145,7 +172,7 @@ bool GasTurbineLP::add_to_lp(SystemContext& sc,
     }
   }
 
-  {
+  if (sc.need_ampl_element_metadata(ampl_name, uid())) {
     AmplElementMetadata metadata;
     metadata.reserve(3);
     if (gt.type) {
@@ -185,6 +212,7 @@ bool GasTurbineLP::add_to_output(OutputContext& out) const
   }
   // Fuel burnt [km³/h] = heat_rate · P.
   STBIndexHolder<double> fuel;
+  map_reserve(fuel, gen_cols_.size());
   for (const auto& [st_key, gcols] : gen_cols_) {
     const auto& hrs = heat_rates_.at(st_key);
     BIndexHolder<double> fv;

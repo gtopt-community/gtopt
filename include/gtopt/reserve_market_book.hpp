@@ -296,8 +296,11 @@ struct Planning;
 /// `reserve_market_options.delta_table` from
 /// `<input_directory>/ReserveMarket/<name>` (standard input reader, run
 /// manifest role `input_table`) and append the rows to the inline arrays.
+/// @p reset_rejects clears the process-wide raw-offer reject table first
+/// (the main case); a swapped cascade / aperture system passes false so the
+/// main case's rejects survive.
 [[nodiscard]] std::expected<void, std::string> load_reserve_market_tables(
-    Planning& planning);
+    Planning& planning, bool reset_rejects = true);
 
 /// δ of (market, service, block) from the operator rows (0 when absent).
 [[nodiscard]] double reserve_market_delta(

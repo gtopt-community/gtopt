@@ -63,6 +63,7 @@ NO_BUILTIN_DEFAULT: dict[str, frozenset[str]] = {
     "model": frozenset(
         {
             "commitment_breaks",  # array; unset = no breaks
+            "seepage_mode_reservoirs",  # array; unset = every reservoir
             "contingency_min_kv",  # unset = every voltage
             "contingency_penalty",  # unset = hard N-1 rows
             "continuous_phases",  # unset = no phase relaxed
@@ -72,12 +73,16 @@ NO_BUILTIN_DEFAULT: dict[str, frozenset[str]] = {
             "hydro_spill_cost",  # unset = element fail_cost / 0
             "hydro_use_value",  # unset = element use_value / 0
             "ldf_voltage_max",  # unset = no mixed LinDistFlow zone
+            "line_impedance_units",  # unset = no declared unit (per line)
+            "ac_check_emit_operating_points",  # unset = off (opt-in output)
             "long_transition",  # unset = none
+            "loss_allocation_mode",  # unset = follows the losses mode
             "loss_overflow_cost",  # unset = demand_fail_cost
             "naming_dialect",  # unset = no dialect enforced
+            "f_base",  # unset = not fixed (stability keeps its default)
             "objective_mode",  # unset = cost objective
+            "price_convention",  # unset = no market preset
             "reserve_shortage_cost",  # unset = per-zone cost
-            "state_violation_cost",  # unset = derived from the case
         }
     ),
     "sddp": frozenset(
@@ -89,6 +94,7 @@ NO_BUILTIN_DEFAULT: dict[str, frozenset[str]] = {
             "apertures",  # array; unset = Phase.apertures
             "backward_solver_options",  # sub-object
             "cuts_input_file",  # unset = none
+            "elastic_base_cost",  # unset = per-phase mean energy weight
             "forward_max_fallbacks",  # unset = solver_options.max_fallbacks
             "forward_solver_options",  # sub-object
             "lp_debug_passes",  # unset = none
@@ -143,6 +149,8 @@ NOT_YET_MIGRATED: dict[str, frozenset[str]] = {
             "battery_flow_mode",
             "battery_spill_check",
             "battery_spill_tol",
+            # demand emin formulation (default in the code)
+            "demand_emin_mode",
             # AC check options of the ac-transmission stack (defaults in the code)
             "ac_check_max_mip_resolves",
             "ac_check_reactive_candidate_cost",
@@ -187,6 +195,12 @@ NOT_YET_MIGRATED: dict[str, frozenset[str]] = {
             "ac_check_slack",
             "ac_check_subset_apply",
             "ac_check_threads",
+            "ac_check_tie_mode",
+            "ac_check_lindistflow",
+            "ac_check_slack_buses",
+            "ac_check_voltage_control",
+            "ac_check_pv_dispatched",
+            "ac_check_q_limits_retry",
             "ac_check_tolerance",
             "ac_check_validator",
             "ac_check_voltage_row_cost",

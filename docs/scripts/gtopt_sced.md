@@ -61,8 +61,10 @@ fallback of a dispatcher that misses its deadline) and is flagged in
 ## `gtopt_sced sced` options
 
 ```text
-gtopt_sced sced CASE --upstream-out DIR --out DIR [options]
+gtopt_sced [-v] sced CASE --upstream-out DIR --out DIR [options]
 ```
+
+`-v, --verbose` (before the sub-command) enables verbose logs.
 
 | Option | Default | Meaning |
 |--------|---------|---------|

@@ -92,3 +92,48 @@ repos:
         language: system
         files: \.md$
         exclude: ^studies/
+      #: one atomic writer per language
+      # (include/gtopt/atomic_file.hpp, gtopt_shared/atomic_write.py).
+      - id: check-atomic-writes
+        name: no hand-rolled temp + rename (use the atomic writer)
+        entry: python3 tools/check_atomic_writes.py
+        language: system
+        files: ^(source|include|standalone|plugins|scripts|guiservice)/.*\.(cpp|hpp|h|cc|py)$
+      #: every C++ file write through the shared file layer
+      # (include/gtopt/file_io.hpp, atomic_file.hpp); allow list with reasons.
+      - id: check-raw-file-io
+        name: no raw file writes outside gtopt::fio (use the file layer)
+        entry: python3 tools/check_raw_file_io.py
+        language: system
+        files: ^(source|include|standalone|plugins)/.*\.(cpp|hpp|h|cc)$
+      # JSON / CSV through a library only: daw_json_link + arrow::csv in
+      # C++, json / csv / pyarrow in Python (tools/handrolled_io_allow.txt).
+      # Committed CSVs: >= 4 KiB stored as .csv.zst (zstd -19), smaller
+      # plain, never .csv.gz/.xz/.bz2/.lz4 (docs/input-data.md,
+      # tools/csv_uncompressed_allow.txt).
+      - id: check-committed-csv
+        name: committed CSV size rule (.csv.zst from 4 KiB)
+        entry: python3 tools/check_committed_csv.py
+        language: system
+        files: \.csv(\.(zst|gz|xz|bz2|lz4))?$|^tools/csv_uncompressed_allow\.txt$
+      # Committed JSON >= 1 MiB is stored as .json.zst (zstd -19);
+      # MIN_JSON_ZST_BYTES in tools/check_committed_json.py.
+      - id: check-committed-json
+        name: committed JSON size rule (.json.zst from 1 MiB)
+        entry: python3 tools/check_committed_json.py
+        language: system
+        files: \.json(\.(zst|gz))?$|^tools/json_uncompressed_allow\.txt$
+      - id: check-handrolled-io
+        name: no hand-rolled JSON / CSV reading or writing
+        entry: python3 tools/check_handrolled_io.py
+        language: system
+        files: ^(source|include|standalone|plugins|scripts|guiservice|tools|integration_test)/.*\.(cpp|hpp|h|cc|py)$
+      # Log arguments are evaluated only when the line is emitted: lazy
+      # SPDLOG_* / GTOPT_LOG macros of include/gtopt/logging.hpp, no
+      # direct spdlog:: calls, no std::format / as_label / to_string in
+      # log arguments (tools/lazy_logging_allow.txt).
+      - id: check-lazy-logging
+        name: lazy log calls (SPDLOG_* macros, no eager log arguments)
+        entry: python3 tools/check_lazy_logging.py
+        language: system
+        files: ^(source|include|standalone|plugins)/.*\.(cpp|hpp|h|cc)$|^tools/lazy_logging_allow\.txt$

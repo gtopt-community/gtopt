@@ -29,6 +29,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
+from gtopt_shared.json_input import load_json
+
 SEALED_SUFFIX = ".gtseal"
 CEN_BLOCKS = [
     ("B1", 0, 6),
@@ -82,11 +85,11 @@ def _read_table(input_dir: Path, name: str) -> list[dict[str, Any]]:
         import pyarrow.parquet as pq  # noqa: PLC0415 -- heavy, optional
 
         return list(pq.read_table(pq_path).to_pylist())
-    csv_path = base.with_name(base.name + ".csv")
+    csv_path = resolve_csv_path(base.with_name(base.name + ".csv"))
     if csv_path.exists():
         import csv  # noqa: PLC0415
 
-        with csv_path.open(newline="", encoding="utf-8") as fh:
+        with open_csv_text(csv_path) as fh:
             return list(csv.DictReader(fh))
     raise MappingError(f"mapping table '{name}' not found under {base.parent}")
 
@@ -226,7 +229,7 @@ def check_market(market: dict[str, Any], system: dict[str, Any]) -> Report:
 def check_case(case: Path, input_dir: Path | None = None) -> Report:
     """Check every market of a planning file (plaintext only)."""
     _refuse_sealed(case)
-    planning = json.loads(case.read_text(encoding="utf-8"))
+    planning = load_json(case)
     system = planning.get("system", {})
     opts = planning.get("options", {})
     root = input_dir or (case.parent / opts.get("input_directory", "."))
@@ -244,7 +247,7 @@ def check_case(case: Path, input_dir: Path | None = None) -> Report:
 def template(case: Path, market_name: str) -> list[dict[str, Any]]:
     """Configuration skeleton: one row per provision's generator."""
     _refuse_sealed(case)
-    system = json.loads(case.read_text(encoding="utf-8")).get("system", {})
+    system = load_json(case).get("system", {})
     seen: set[str] = set()
     rows = []
     for p in system.get("reserve_provision_array", []):

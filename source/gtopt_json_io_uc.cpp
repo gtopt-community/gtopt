@@ -19,15 +19,15 @@
 #include <string>
 #include <vector>
 
-#include <daw/daw_read_file.h>
+#include <gtopt/compressed_text_file.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_strict.hpp>
 #include <gtopt/json/json_user_constraint.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/pampl_parser.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/run_manifest.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -45,13 +45,17 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
   for (const auto& uc_name : uc_paths) {
     auto filepath = std::filesystem::path {uc_name};
     // Resolve relative paths against input_directory
+    // A JSON file named `uc.json` may be stored as `uc.json.gz` /
+    // `uc.json.zst` (plain wins; `resolve_json_file` leaves other names,
+    // e.g. `.pampl`, unchanged).
     if (filepath.is_relative() && planning.options.input_directory) {
-      auto alt =
-          std::filesystem::path {*planning.options.input_directory} / filepath;
+      auto alt = resolve_json_file(
+          std::filesystem::path {*planning.options.input_directory} / filepath);
       if (std::filesystem::exists(alt)) {
         filepath = std::move(alt);
       }
     }
+    filepath = resolve_json_file(filepath);
     const auto ext = filepath.extension().string();
     if (auto ok = sandbox_check(filepath, SandboxAccess::read); !ok) {
       return std::unexpected(ok.error());
@@ -81,26 +85,43 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
             PamplParser::parse_file(filepath.string(), next_uid, limits);
 
         // A param redefined by a second file (or by the JSON
-        // user_param_array) used to be shadowed silently, the LP reading
-        // whichever definition came last.
+        // user_param_array) with a DIFFERENT value is rejected: the two
+        // definitions would fight over one name.  An identical
+        // re-declaration is accepted with a warning and skipped — legacy
+        // converter output declares shared penalty tiers (e.g.
+        // ``soft_floor_penalty``) once per uc_<family>.pampl file (#1000).
+        std::vector<UserParam> params_to_add;
         if (limits.effective_enable()) {
-          for (const auto& p : pampl_result.params) {
-            if (std::ranges::contains(
-                    planning.system.user_param_array, p.name, &UserParam::name))
-            {
+          const auto& existing_params = planning.system.user_param_array;
+          for (auto& p : pampl_result.params) {
+            const auto it =
+                std::ranges::find(existing_params, p.name, &UserParam::name);
+            if (it != existing_params.end()) {
+              if (*it == p) {
+                SPDLOG_WARN(
+                    "PAMPL file '{}': ignoring re-declaration of param '{}' "
+                    "(identical value; already defined by an earlier user "
+                    "constraint file or user_param_array)",
+                    filepath.string(),
+                    p.name);
+                continue;
+              }
               return std::unexpected(std::format(
                   "PAMPL file '{}': param '{}' is already defined (by an "
                   "earlier user constraint file or user_param_array)",
                   filepath.string(),
                   p.name));
             }
+            params_to_add.push_back(std::move(p));
           }
+        } else {
+          params_to_add = std::move(pampl_result.params);
         }
-        spdlog::info(
+        SPDLOG_INFO(
             "Loaded {} constraint(s) and {} param(s) from PAMPL"
             " file '{}'",
             pampl_result.constraints.size(),
-            pampl_result.params.size(),
+            params_to_add.size(),
             filepath.string());
 
         auto& arr = planning.system.user_constraint_array;
@@ -110,11 +131,11 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
 
         auto& parr = planning.system.user_param_array;
         parr.insert(parr.end(),
-                    std::make_move_iterator(pampl_result.params.begin()),
-                    std::make_move_iterator(pampl_result.params.end()));
+                    std::make_move_iterator(params_to_add.begin()),
+                    std::make_move_iterator(params_to_add.end()));
       } else {
         // Default: treat as JSON array of UserConstraint
-        auto file_content = daw::read_file(filepath.string());
+        auto file_content = read_json_input_text(filepath);
         if (!file_content) {
           return std::unexpected(std::format(
               "Cannot read user_constraint_file '{}'", filepath.string()));
@@ -124,9 +145,9 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
             *file_content, JsonStrictRoot::user_constraints, filepath.string());
         auto loaded = daw::json::from_json<std::vector<UserConstraint>>(
             json_document(*file_content), BoundedParsePolicy);
-        spdlog::info("Loaded {} user constraint(s) from JSON file '{}'",
-                     loaded.size(),
-                     filepath.string());
+        SPDLOG_INFO("Loaded {} user constraint(s) from JSON file '{}'",
+                    loaded.size(),
+                    filepath.string());
 
         auto& arr = planning.system.user_constraint_array;
         arr.insert(arr.end(),

@@ -673,8 +673,10 @@ TEST_CASE(  // NOLINT
   // with `commitment_cell`; several blocks share a cell.  On a
   // non-chronological stage the status u exists once per cell and every
   // block of the cell must resolve to it (the battery's synthesised
-  // `uc_<bat>_gen` commitment is enough to exercise it).  Its relaxed,
-  // costless u leaves the optimum of the unlabelled case unchanged.
+  // `uc_<bat>_gen` commitment, requested through the legacy
+  // `battery_commitment_synthetic` option, is enough to exercise it).
+  // Its relaxed, costless u leaves the optimum of the unlabelled case
+  // unchanged.
   const auto solve = [](bool cells)
   {
     const auto blk = [&](int uid, double dur, int cell)
@@ -710,7 +712,8 @@ TEST_CASE(  // NOLINT
   "options": {{"annual_discount_rate": 0.0, "output_format": "csv",
                "model_options": {{"use_single_bus": true,
                                   "demand_fail_cost": 1000,
-                                  "scale_objective": 1}}}},
+                                  "scale_objective": 1,
+                                  "battery_commitment_synthetic": true}}}},
   "simulation": {{
     "block_array": [{}],
     "stage_array": [{{"uid": 1, "first_block": 0, "count_block": 4}},

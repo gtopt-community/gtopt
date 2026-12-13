@@ -16,13 +16,13 @@ Usage
 """
 
 import argparse
-import json
 import logging
 import sys
 from pathlib import Path
 from typing import Any
 
 from gtopt_config import get_version
+from gtopt_shared.json_input import find_json_file, load_json
 
 __version__ = get_version()
 
@@ -82,17 +82,17 @@ def _load_planning(
     case_dir = ""
 
     for jp in json_paths:
-        p = Path(jp)
-        if not p.suffix:
-            p = p.with_suffix(".json")
-        if not p.exists():
+        # ``case`` -> case.json; x.json falls back to x.json.gz / x.json.zst.
+        found = find_json_file(jp)
+        if found is None:
+            p = Path(jp)
             print(
-                f"Error: file not found: {p}",
+                f"Error: file not found: {p if p.suffix else p.with_suffix('.json')}",
                 file=sys.stderr,
             )
             sys.exit(1)
-        with open(p, encoding="utf-8") as fh:
-            data = json.load(fh)
+        p = found
+        data = load_json(p)
 
         if not case_dir:
             case_dir = str(p.parent.resolve())
@@ -405,8 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         from plp2gtopt.plp2gtopt import show_simulation_summary  # noqa: PLC0415
 
         for json_file in args.json_files:
-            with open(json_file, encoding="utf-8") as fh:
-                planning = json.load(fh)
+            planning = load_json(find_json_file(json_file) or json_file)
             show_simulation_summary(planning)
         return 0
 

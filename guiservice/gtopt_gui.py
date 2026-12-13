@@ -129,17 +129,20 @@ def find_websrv_script():
 
 
 def find_gtopt_binary():
-    """Find the gtopt binary in common locations.
+    """Find the gtopt binary of this install (closed by default, #798).
+
+    ``GTOPT_BIN`` (explicit), then the bin dir of the install this GUI
+    belongs to (``share/gtopt/guiservice`` -> ``../../../bin``), then the
+    running venv's ``bin``.  A gtopt on ``PATH`` or in other common
+    locations is used only with ``GTOPT_ALLOW_PATH_TOOLS=1`` (warning).
 
     Returns:
         Path to gtopt binary, or None if not found
     """
-    # Try PATH first
-    gtopt_path = shutil.which("gtopt")
-    if gtopt_path:
-        return Path(gtopt_path)
+    env_bin = os.environ.get("GTOPT_BIN")
+    if env_bin and Path(env_bin).is_file():
+        return Path(env_bin)
 
-    # Try common installation locations
     # When installed, guiservice is in share/gtopt/guiservice and bin is at ../../bin
     guiservice_dir = Path(__file__).resolve().parent
     install_prefix = guiservice_dir.parent.parent.parent  # go up from share/gtopt/guiservice
@@ -147,15 +150,20 @@ def find_gtopt_binary():
     possible_locations = [
         install_prefix / "bin" / "gtopt",  # Same install prefix
         Path(sys.prefix) / "bin" / "gtopt",
-        Path("/usr/local/bin/gtopt"),
-        Path("/usr/bin/gtopt"),
-        Path.home() / ".local" / "bin" / "gtopt",
     ]
-
     for location in possible_locations:
         if location.exists() and location.is_file():
             return location
 
+    if os.environ.get("GTOPT_ALLOW_PATH_TOOLS", "") not in ("", "0"):
+        gtopt_path = shutil.which("gtopt")
+        if gtopt_path:
+            print(
+                f"WARNING: GTOPT_ALLOW_PATH_TOOLS is set: using {gtopt_path} "
+                "found on PATH (outside this gtopt install)",
+                file=sys.stderr,
+            )
+            return Path(gtopt_path)
     return None
 
 

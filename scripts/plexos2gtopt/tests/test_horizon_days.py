@@ -613,7 +613,7 @@ def test_e2e_hourly_reads_res_fuel_caps(
     acc.write_bytes(b"")
     seen: list[Path] = []
     monkeypatch.setattr(pbl, "auto_discover_res_zip", lambda _p: tmp_path / "R.zip")
-    monkeypatch.setattr(pbl, "extract_accdb_from_res_zip", lambda _p: acc)
+    monkeypatch.setattr(pbl, "extract_accdb_from_res_zip", lambda _p, **_kw: acc)
     monkeypatch.setattr(
         pbl,
         "read_fuel_offtake_constraints_from_accdb",

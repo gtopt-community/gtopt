@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -31,6 +32,8 @@
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
+#include <arrow/io/compressed.h>
+#include <arrow/util/compression.h>
 #include <doctest/doctest.h>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/csv_table_writer.hpp>
@@ -39,6 +42,7 @@
 #include <gtopt/platform/process.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/sealed_file.hpp>
+#include <gtopt/solver_status_document.hpp>
 #include <parquet/arrow/writer.h>
 #include <sodium.h>
 #include <spdlog/spdlog.h>
@@ -162,10 +166,57 @@ void conf_write(const fs::path& p, std::string_view text)
   f << text;
 }
 
+/// Write @p text zstd-compressed (a committed `.csv.zst`).
+void conf_write_zst(const fs::path& p, std::string_view text)
+{
+  auto file = arrow::io::FileOutputStream::Open(p.string());
+  REQUIRE(file.ok());
+  auto codec = arrow::util::Codec::Create(arrow::Compression::ZSTD);
+  REQUIRE(codec.ok());
+  auto out = arrow::io::CompressedOutputStream::Make(codec->get(), *file);
+  REQUIRE(out.ok());
+  REQUIRE((*out)->Write(text.data(), static_cast<int64_t>(text.size())).ok());
+  REQUIRE((*out)->Close().ok());
+}
+
 [[nodiscard]] std::string conf_read(const fs::path& p)
 {
   std::ifstream f(p, std::ios::binary);
   return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+/// @p name with its per_phase shard tag `_s0_p0.` replaced by the
+/// per_scene `_s0.` (unchanged when it has none).
+[[nodiscard]] std::string conf_per_scene_name(std::string_view name)
+{
+  std::string out {name};
+  constexpr std::string_view tag {"_s0_p0."};
+  if (const auto pos = out.find(tag); pos != std::string::npos) {
+    out.replace(pos, tag.size(), "_s0.");
+  }
+  return out;
+}
+
+/// The result-stream file @p name (spelled with the per_phase `_s0_p0`
+/// shard tag) as written under @p dir in either `output_partition`
+/// layout: @p name when it (or its `.gtseal`) exists, else the per_scene
+/// `_s0` spelling.
+[[nodiscard]] std::string conf_shard(const fs::path& dir, std::string_view name)
+{
+  std::string per_phase {name};
+  if (fs::exists(dir / per_phase) || fs::exists(dir / (per_phase + ".gtseal")))
+  {
+    return per_phase;
+  }
+  return conf_per_scene_name(name);
+}
+
+/// True when @p name exists under @p dir in either layout.
+[[nodiscard]] bool conf_any_shard_exists(const fs::path& dir,
+                                         std::string_view name)
+{
+  return fs::exists(dir / std::string {name})
+      || fs::exists(dir / conf_per_scene_name(name));
 }
 
 /// The offer table as Parquet bytes (price of c1/R- = the sentinel).
@@ -383,19 +434,30 @@ struct ConfCase
   return bad;
 }
 
+[[nodiscard]] bool conf_is_model_file(const fs::path& f)
+{
+  const auto n = f.filename().string();
+  return n.ends_with(".lp") || n.ends_with(".mps") || n.ends_with(".lp.gz")
+      || n.ends_with(".lp.zst") || n.ends_with(".mps.gz")
+      || n.ends_with(".mps.zst") || n.ends_with(".ilp") || n == "core"
+      || n.starts_with("core.") || n.ends_with(".iis")
+      || n.contains("solver_log") || n.ends_with(".clp");
+}
+
 [[nodiscard]] bool conf_has_model_file(const fs::path& root)
 {
-  return std::ranges::any_of(
-      conf_files(root),
-      [](const fs::path& f)
-      {
-        const auto n = f.filename().string();
-        return n.ends_with(".lp") || n.ends_with(".mps")
-            || n.ends_with(".lp.gz") || n.ends_with(".lp.zst")
-            || n.ends_with(".ilp") || n == "core" || n.starts_with("core.")
-            || n.ends_with(".iis") || n.contains("solver_log")
-            || n.ends_with(".clp");
-      });
+  return std::ranges::any_of(conf_files(root), conf_is_model_file);
+}
+
+/// Model files under @p root (sorted), to tell the ones a run created
+/// from those other tests of the same process left in a shared root.
+[[nodiscard]] std::vector<fs::path> conf_model_files(const fs::path& root)
+{
+  auto files = conf_files(root);
+  std::erase_if(files,
+                [](const fs::path& f) { return !conf_is_model_file(f); });
+  std::ranges::sort(files);
+  return files;
 }
 
 /// Run gtopt_main under a log capture at info level; returns the result
@@ -576,6 +638,7 @@ TEST_CASE("confidential mode: sealed book gives the plaintext public results")
   REQUIRE(plain.result.has_value());
   CHECK_FALSE(confidential_mode_active());
 
+  const auto tmp_models_before = conf_model_files(fs::temp_directory_path());
   const auto sealed = conf_run(c.opts("sealed", out_sealed));
   if (!sealed.result) {
     MESSAGE(sealed.result.error());
@@ -599,15 +662,42 @@ TEST_CASE("confidential mode: sealed book gives the plaintext public results")
 
   SUBCASE("public outputs are identical")
   {
-    for (const auto* name : {"ReserveMarket/requirement_sol_s0_p0.csv",
-                             "ReserveMarket/bidder_mw_sol_s0_p0.csv",
-                             "Bus/balance_dual_s0_p0.csv"})
+    for (const auto* raw : {"ReserveMarket/requirement_sol_s0_p0.csv",
+                            "ReserveMarket/bidder_mw_sol_s0_p0.csv",
+                            "Bus/balance_dual_s0_p0.csv"})
     {
+      const auto name = conf_shard(out_plain, raw);
       INFO(name);
       REQUIRE(fs::exists(out_plain / name));
       REQUIRE(fs::exists(out_sealed / name));
       CHECK(conf_read(out_plain / name) == conf_read(out_sealed / name));
     }
+  }
+
+  SUBCASE("solver_status.json: private mode, no objective value")
+  {
+    const auto status = out_sealed / "solver_status.json";
+    if (fs::exists(status)) {
+#ifndef _WIN32
+      CHECK((fs::status(status).permissions() & fs::perms::all)
+            == (fs::perms::owner_read | fs::perms::owner_write));
+#endif
+      const auto text = conf_read(status);
+      CHECK(text.find("\"lower_bound\"") == std::string::npos);
+      CHECK(text.find("\"upper_bound\"") == std::string::npos);
+    }
+    // While the mode is on the serialiser drops every bound.
+    const SolverStatusDocument doc {
+        .status = "running",
+        .lower_bound = 1.5,
+        .upper_bound = 2.5,
+        .gap = 0.4,
+    };
+    const auto json = solver_status_to_json(doc);
+    CHECK(json.find("\"running\"") != std::string::npos);
+    CHECK(json.find("\"lower_bound\"") == std::string::npos);
+    CHECK(json.find("\"upper_bound\"") == std::string::npos);
+    CHECK(json.find("\"gap\"") == std::string::npos);
   }
 
   SUBCASE("offered MW: out of the public summary, sealed like a price")
@@ -619,15 +709,16 @@ TEST_CASE("confidential mode: sealed book gives the plaintext public results")
   {
     const auto sk = seal::load_secret_key_file(c.key);
     REQUIRE(sk.has_value());
-    for (const auto* name : {"ReserveMarket/clearing_price_sol_s0_p0.csv",
-                             "ReserveMarket/payment_total_sol_s0_p0.csv",
-                             "ReserveZone/urequirement_dual_s0_p0.csv",
-                             "ReserveZone/drequirement_dual_s0_p0.csv"})
+    for (const auto* raw : {"ReserveMarket/clearing_price_sol_s0_p0.csv",
+                            "ReserveMarket/payment_total_sol_s0_p0.csv",
+                            "ReserveZone/urequirement_dual_s0_p0.csv",
+                            "ReserveZone/drequirement_dual_s0_p0.csv"})
     {
+      const auto name = conf_shard(out_plain, raw);
       INFO(name);
       REQUIRE(fs::exists(out_plain / name));
-      CHECK_FALSE(fs::exists(out_sealed / name));
-      const auto sealed_name = std::string {name} + ".gtseal";
+      CHECK_FALSE(conf_any_shard_exists(out_sealed, raw));
+      const auto sealed_name = name + ".gtseal";
       REQUIRE(fs::exists(out_sealed / sealed_name));
       const auto opened =
           seal::open(conf_bytes(conf_read(out_sealed / sealed_name)),
@@ -702,24 +793,34 @@ TEST_CASE("confidential mode: sealed book gives the plaintext public results")
   {
     CHECK_FALSE(conf_has_model_file(out_sealed));
     CHECK_FALSE(conf_has_model_file(c.dir / "sealed"));
-    CHECK_FALSE(conf_has_model_file(fs::temp_directory_path()));
+    // The temp dir is shared with the other tests of this process: only
+    // a model file the sealed run created counts.
+    std::vector<fs::path> created;
+    std::ranges::set_difference(conf_model_files(fs::temp_directory_path()),
+                                tmp_models_before,
+                                std::back_inserter(created));
+    for (const auto& f : created) {
+      MESSAGE("model file left in the temp dir: ", f.string());
+    }
+    CHECK(created.empty());
   }
 
   SUBCASE("the confidential parts are sealed to the operator")
   {
     CHECK_FALSE(fs::exists(out_sealed / "ReserveMarket/sscc_offer_audit.csv"));
-    CHECK_FALSE(fs::exists(out_sealed / "ReserveMarket/payment_sol_s0_p0.csv"));
-    CHECK_FALSE(
-        fs::exists(out_sealed / "ReserveMarket/priority_dual_s0_p0.csv"));
+    CHECK_FALSE(conf_any_shard_exists(out_sealed,
+                                      "ReserveMarket/payment_sol_s0_p0.csv"));
+    CHECK_FALSE(conf_any_shard_exists(out_sealed,
+                                      "ReserveMarket/priority_dual_s0_p0.csv"));
     const auto sk = seal::load_secret_key_file(c.key);
     REQUIRE(sk.has_value());
-    for (const auto* name :
-         {"ReserveMarket/sscc_offer_audit.csv.gtseal",
-          "ReserveMarket/sscc_offer_results_s0_p0.csv.gtseal",
-          "ReserveMarket/sscc_priority_dual_s0_p0.csv.gtseal",
-          "gtopt_state.confidential.json.gtseal",
-          "planning.confidential.json.gtseal"})
+    for (const auto* raw : {"ReserveMarket/sscc_offer_audit.csv.gtseal",
+                            "ReserveMarket/sscc_offer_results_s0_p0.csv.gtseal",
+                            "ReserveMarket/sscc_priority_dual_s0_p0.csv.gtseal",
+                            "gtopt_state.confidential.json.gtseal",
+                            "planning.confidential.json.gtseal"})
     {
+      const auto name = conf_shard(out_sealed, raw);
       INFO(name);
       REQUIRE(fs::exists(out_sealed / name));
       const auto bytes = conf_read(out_sealed / name);
@@ -819,6 +920,10 @@ TEST_CASE("confidential mode: debug logging is refused")  // NOLINT
   const auto r = gtopt_main(c.opts("sealed", c.dir / "out"));
   REQUIRE_FALSE(r.has_value());
   CHECK(r.error().contains("debug / trace logging"));
+  // The message names the real flags; gtopt has no `--log-level`.
+  CHECK(r.error().contains("--verbose"));
+  CHECK(r.error().contains("SPDLOG_LEVEL"));
+  CHECK_FALSE(r.error().contains("--log-level"));
   CHECK_FALSE(confidential_mode_active());
   ConfidentialMode::instance().reset();
 }
@@ -932,7 +1037,8 @@ TEST_CASE("confidential mode: encrypt_outputs seals every output")  // NOLINT
 
   const auto sk = seal::load_secret_key_file(c.key);
   REQUIRE(sk.has_value());
-  const auto name = std::string {"ReserveMarket/requirement_sol_s0_p0.csv"};
+  const auto name =
+      conf_shard(out_conf, "ReserveMarket/requirement_sol_s0_p0.csv");
   const auto sealed = conf_bytes(conf_read(out_enc / (name + ".gtseal")));
   const auto opened = seal::open(sealed, "output:" + name, *sk);
   REQUIRE(opened.has_value());
@@ -1078,13 +1184,14 @@ TEST_CASE("confidential mode: raw offers + mapping, in the clear and sealed")
   REQUIRE(r3.result.has_value());
   CHECK(confidential_mode_active());
 
-  for (const auto* name : {"ReserveMarket/clearing_price_sol_s0_p0.csv",
-                           "ReserveMarket/payment_total_sol_s0_p0.csv",
-                           "ReserveMarket/requirement_sol_s0_p0.csv",
-                           "ReserveMarket/bidder_mw_sol_s0_p0.csv",
-                           "ReserveMarket/award_sol_s0_p0.csv",
-                           "ReserveMarket/sscc_public_summary.csv"})
+  for (const auto* raw : {"ReserveMarket/clearing_price_sol_s0_p0.csv",
+                          "ReserveMarket/payment_total_sol_s0_p0.csv",
+                          "ReserveMarket/requirement_sol_s0_p0.csv",
+                          "ReserveMarket/bidder_mw_sol_s0_p0.csv",
+                          "ReserveMarket/award_sol_s0_p0.csv",
+                          "ReserveMarket/sscc_public_summary.csv"})
   {
+    const auto name = conf_shard(out_book, raw);
     INFO(name);
     REQUIRE(fs::exists(out_book / name));
     CHECK(conf_read(out_book / name) == conf_read(out_rawp / name));
@@ -1128,10 +1235,11 @@ TEST_CASE("confidential mode: raw offers + mapping, in the clear and sealed")
     MESSAGE(r4.result.error());
   }
   REQUIRE(r4.result.has_value());
-  for (const auto* name : {"ReserveMarket/clearing_price_sol_s0_p0.csv",
-                           "ReserveMarket/bidder_mw_sol_s0_p0.csv",
-                           "ReserveMarket/award_sol_s0_p0.csv"})
+  for (const auto* raw : {"ReserveMarket/clearing_price_sol_s0_p0.csv",
+                          "ReserveMarket/bidder_mw_sol_s0_p0.csv",
+                          "ReserveMarket/award_sol_s0_p0.csv"})
   {
+    const auto name = conf_shard(out_book, raw);
     INFO(name);
     CHECK(conf_read(out_book / name) == conf_read(out_rawq / name));
   }
@@ -1221,6 +1329,37 @@ TEST_CASE("confidential mode: raw offer table errors")  // NOLINT
     const auto r = run();
     REQUIRE_FALSE(r.result.has_value());
     CHECK(r.result.error().contains("schema"));
+  }
+  SUBCASE("a .csv.zst raw table goes through the typed raw reader")
+  {
+    // The schema line and the text columns need the typed raw reader: the
+    // generic numeric input reader would reject them.
+    conf_write_zst(d / "ReserveMarket" / "raw.csv.zst",
+                   conf_raw_csv(/*with_tag=*/true, /*unmapped=*/true));
+    const auto r = run();
+    REQUIRE_FALSE(r.result.has_value());
+    CHECK(r.result.error().contains("ID-NOPE"));
+    CHECK_FALSE(r.result.error().contains("987654"));
+  }
+  SUBCASE("the offers schema tag of a .csv.zst raw table is checked")
+  {
+    conf_write_zst(
+        d / "ReserveMarket" / "raw.csv.zst",
+        conf_raw_csv(/*with_tag=*/true, /*unmapped=*/false, /*with_mw=*/true));
+    const auto r = run();
+    REQUIRE_FALSE(r.result.has_value());
+    CHECK(r.result.error().contains("reserve_market_raw_offers/1"));
+  }
+  SUBCASE("a .csv.zst raw table next to its sealed twin")
+  {
+    conf_write_zst(d / "ReserveMarket" / "raw.csv.zst",
+                   conf_raw_csv(/*with_tag=*/true, /*unmapped=*/false));
+    c.seal_to(d / "ReserveMarket" / "raw.csv.gtseal",
+              conf_raw_csv(/*with_tag=*/false, /*unmapped=*/false),
+              "table:ReserveMarket/raw.csv");
+    const auto r = run();
+    REQUIRE_FALSE(r.result.has_value());
+    CHECK(r.result.error().contains("sealed twin"));
   }
   SUBCASE("a plaintext raw table next to its sealed twin")
   {
@@ -1519,6 +1658,11 @@ TEST_CASE("price_revealing_output classification")  // NOLINT
         == std::pair<std::string, std::string> {"Bus", "balance_dual"});
   CHECK(cf("Bus/balance_dual_s12_p3.csv.zst")
         == std::pair<std::string, std::string> {"Bus", "balance_dual"});
+  // per_scene spellings (no `_p<M>` tag, no `phase=` directory).
+  CHECK(cf("Bus/balance_dual_s12.csv.zst")
+        == std::pair<std::string, std::string> {"Bus", "balance_dual"});
+  CHECK(cf("Bus/balance_dual.parquet/scene=1/part.parquet")
+        == std::pair<std::string, std::string> {"Bus", "balance_dual"});
   CHECK(cf("Bus/balance_dual.parquet/scene=1/phase=1/part.parquet")
         == std::pair<std::string, std::string> {"Bus", "balance_dual"});
   CHECK(cf("L1_x/ReserveZone/urequirement_dual.parquet/scene=1/phase=1/"
@@ -1528,5 +1672,13 @@ TEST_CASE("price_revealing_output classification")  // NOLINT
   CHECK(cf("ReserveMarket/sscc_public_summary.parquet")
         == std::pair<std::string, std::string> {"ReserveMarket",
                                                 "sscc_public_summary"});
+  // output_partition = per_scene: no phase in the path.
+  CHECK(cf("Bus/balance_dual_s7.csv.gz")
+        == std::pair<std::string, std::string> {"Bus", "balance_dual"});
+  CHECK(cf("ReserveZone/urequirement_dual_s12.csv")
+        == std::pair<std::string, std::string> {"ReserveZone",
+                                                "urequirement_dual"});
+  CHECK(cf("Bus/balance_dual.parquet/scene=1/part.parquet")
+        == std::pair<std::string, std::string> {"Bus", "balance_dual"});
   CHECK_FALSE(output_class_field(fs::path {"solution.csv"}).has_value());
 }

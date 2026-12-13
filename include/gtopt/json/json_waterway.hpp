@@ -2,6 +2,7 @@
 
 #include <daw/json/daw_json_link.h>
 #include <gtopt/json/json_field_sched.hpp>
+#include <gtopt/json/json_right_bound_rule.hpp>
 #include <gtopt/json/json_single_id.hpp>
 #include <gtopt/waterway.hpp>
 
@@ -27,7 +28,12 @@ struct json_data_contract<Waterway>
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
       json_variant_null<"fmax", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
-      json_variant_null<"fcost", OptTRealFieldSched, jvtl_TRealFieldSched>>;
+      json_variant_null<"fcost", OptTRealFieldSched, jvtl_TRealFieldSched>,
+      json_number_null<"travel_time", OptReal>,
+      json_string_null<"travel_mode", OptName>,
+      json_number_null<"travel_buffers", OptInt>,
+      json_number_null<"initial_transit_flow", OptReal>,
+      json_class_null<"fmin_rule", std::optional<gtopt::RightBoundRule>>>;
 
   constexpr static auto to_json_data(Waterway const& waterway)
   {
@@ -43,7 +49,12 @@ struct json_data_contract<Waterway>
                                  waterway.fmin,
                                  waterway.fmin_fcost,
                                  waterway.fmax,
-                                 waterway.fcost);
+                                 waterway.fcost,
+                                 waterway.travel_time,
+                                 waterway.travel_mode,
+                                 waterway.travel_buffers,
+                                 waterway.initial_transit_flow,
+                                 waterway.fmin_rule);
   }
 };
 }  // namespace daw::json

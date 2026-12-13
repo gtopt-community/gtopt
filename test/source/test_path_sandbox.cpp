@@ -7,6 +7,7 @@
  *            see LICENSING.md
  */
 
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -15,9 +16,13 @@
 #include <string_view>
 #include <vector>
 
+#include <arrow/io/compressed.h>
+#include <arrow/io/file.h>
+#include <arrow/util/compression.h>
 #include <doctest/doctest.h>
 #include <fcntl.h>
 #include <gtopt/array_index_traits.hpp>
+#include <gtopt/cut_audit.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/gtopt_main.hpp>
 #include <gtopt/path_sandbox.hpp>
@@ -65,6 +70,20 @@ void touch(const fs::path& p, const std::string& text = "x")
 {
   fs::create_directories(p.parent_path());
   std::ofstream(p) << text;
+}
+
+/// Write @p text zstd-compressed to @p p (no sandbox involved).
+void sbx_write_packed(const fs::path& p, std::string_view text)
+{
+  fs::create_directories(p.parent_path());
+  auto file = arrow::io::FileOutputStream::Open(p.string());
+  REQUIRE(file.ok());
+  auto codec = arrow::util::Codec::Create(arrow::Compression::ZSTD);
+  REQUIRE(codec.ok());
+  auto out = arrow::io::CompressedOutputStream::Make(codec->get(), *file);
+  REQUIRE(out.ok());
+  REQUIRE((*out)->Write(text.data(), static_cast<int64_t>(text.size())).ok());
+  REQUIRE((*out)->Close().ok());
 }
 
 unsigned mode_of(const fs::path& p)
@@ -419,7 +438,111 @@ TEST_CASE("process-wide sandbox gates")  // NOLINT
           std::vector<std::string> {out_json.string()}, std::nullopt, "");
       REQUIRE_FALSE(refused.has_value());
       CHECK(refused.error().contains("path sandbox"));
+
+      // The same for a compressed planning file: refused
+      // outside the sandbox (also through a symlink), and its parse errors
+      // are not echoed inside.
+      sbx_write_packed(l.outside / "packed.json.zst", "{}");
+      const auto refused_zst = parse_planning_files(
+          std::vector<std::string> {(l.outside / "packed").string()},
+          std::nullopt,
+          "");
+      REQUIRE_FALSE(refused_zst.has_value());
+      CHECK(refused_zst.error().contains("path sandbox"));
+      CHECK_FALSE(parse_planning_files(
+                      std::vector<std::string> {
+                          (l.root / "link_out" / "packed.json.zst").string()},
+                      std::nullopt,
+                      "")
+                      .has_value());
+      sbx_write_packed(l.root / "badz.json.zst",
+                       R"({"options": {"use_single_bus": SECRET_TOKEN}})");
+      const auto boxed_zst = parse_planning_files(
+          std::vector<std::string> {(l.root / "badz").string()},
+          std::nullopt,
+          "");
+      REQUIRE_FALSE(boxed_zst.has_value());
+      CHECK(boxed_zst.error().contains("line"));
+      CHECK_FALSE(boxed_zst.error().contains("SECRET"));
     }
+  }
+}
+
+TEST_CASE("cut-file sidecars are read through the sandbox")  // NOLINT
+{
+  //: the manifest / signature sidecars of a cut file were
+  // read with a plain std::ifstream, so a sidecar symlink leading outside
+  // the sandbox was followed.
+  const Layout l;
+  const auto cuts = l.root / "cuts.csv";
+  touch(cuts,
+        "phase,iteration,scene,rhs,Reservoir:rsv1\n"
+        "1,3,1,-5000.5,0.25\n");
+  const auto manifest = cuts::manifest_path_for(cuts);
+  const auto signature = cuts::signature_path_for(cuts);
+  touch(l.outside / "manifest.json", "{\"outside\": true}");
+  fs::create_symlink(l.outside / "manifest.json", manifest);
+  touch(signature, "inside signature");
+
+  // Without a sandbox the symlink is an ordinary file.
+  {
+    const auto c = cuts::read_cut_file(cuts);
+    REQUIRE_MESSAGE(c.has_value(), c.error_or(""));
+    CHECK(c->manifest_text.value_or("").contains("outside"));
+  }
+
+  const SandboxGuard guard;
+  REQUIRE(install_path_sandbox(PathSandboxConfig {.root = l.root}).has_value());
+  const auto c = cuts::read_cut_file(cuts);
+  REQUIRE_MESSAGE(c.has_value(), c.error_or(""));
+  CHECK(c->table.rows.size() == 1);
+  CHECK_FALSE(c->manifest_text.has_value());
+  // A sidecar inside the sandbox is still read.
+  CHECK(c->signature_text.value_or("") == "inside signature");
+}
+
+TEST_CASE("refused sandbox streams test false")  // NOLINT
+{
+  // follow-up: a refused sandbox_ifstream / sandbox_ofstream
+  // was a default-constructed stream, which is good(): a caller testing
+  // `if (!in)` (as the header documents) took the refusal for an empty,
+  // readable file.  A refused or missing stream must be falsy and closed.
+  const Layout l;
+  fs::create_symlink(l.outside / "secret.txt", l.root / "escape.txt");
+  const SandboxGuard guard;
+  REQUIRE(install_path_sandbox(PathSandboxConfig {.root = l.root}).has_value());
+
+  SUBCASE("read outside the sandbox (by path)")
+  {
+    const auto in = sandbox_ifstream(l.outside / "secret.txt");
+    CHECK_FALSE(in.is_open());
+    CHECK(!in);
+    CHECK(in.fail());
+  }
+  SUBCASE("read through a symlink that escapes")
+  {
+    const auto in = sandbox_ifstream(l.root / "escape.txt");
+    CHECK_FALSE(in.is_open());
+    CHECK(!in);
+  }
+  SUBCASE("missing file inside the sandbox")
+  {
+    const auto in = sandbox_ifstream(l.root / "no_such.txt");
+    CHECK_FALSE(in.is_open());
+    CHECK(!in);
+  }
+  SUBCASE("write outside the sandbox")
+  {
+    const auto out = sandbox_ofstream(l.outside / "new.txt");
+    CHECK_FALSE(out.is_open());
+    CHECK(!out);
+    CHECK_FALSE(fs::exists(l.outside / "new.txt"));
+  }
+  SUBCASE("allowed read stays good")
+  {
+    const auto in = sandbox_ifstream(l.root / "data" / "a.txt");
+    CHECK(in.is_open());
+    CHECK(static_cast<bool>(in));
   }
 }
 

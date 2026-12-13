@@ -22,6 +22,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 // -----------------------------------------------------------------------
@@ -780,8 +782,7 @@ TEST_CASE("PumpLP — add_to_output via write_out")  // NOLINT
           },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_pump_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_pump_out");
   std::filesystem::create_directories(tmpdir);
 
   const System system = {
@@ -820,6 +821,11 @@ TEST_CASE("PumpLP — add_to_output via write_out")  // NOLINT
 
   // Exercises PumpLP::add_to_output
   CHECK_NOTHROW(system_lp.write_out());
+
+  // Pump outputs go to the class-name directory `Pump/`, like every
+  // other element (`Generator/`, `Turbine/`, ...), never `pump/`.
+  CHECK(std::filesystem::is_directory(tmpdir / "Pump"));
+  CHECK_FALSE(std::filesystem::exists(tmpdir / "pump"));
 
   std::filesystem::remove_all(tmpdir);
 }

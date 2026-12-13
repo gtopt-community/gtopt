@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
@@ -126,6 +127,9 @@ public:
 
   // ---- coefficients ----
   [[nodiscard]] double get_coeff(int row, int col) const override;
+  void get_row_coeffs(int row,
+                      std::vector<int>& cols,
+                      std::vector<double>& vals) const override;
   void set_coeff(int row, int col, double value) override;
   [[nodiscard]] bool supports_set_coeff() const noexcept override;
 
@@ -191,6 +195,8 @@ public:
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<NativeOptionValue> get_native_option(
+      std::string_view name) const override;
   [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
@@ -219,6 +225,10 @@ private:
                                 const std::vector<double>& ub0);
   /// A CBC branch-and-bound already ran on this model (see `resolve()`).
   bool m_cbc_bnb_done_ {false};
+  /// CLP / CBC interrupt event handlers installed (signal manager).
+  bool m_interrupt_handlers_ {false};
+  /// Install / remove the interrupt event handlers before a solve.
+  void sync_interrupt_handlers();
 
   /// write_lp() helpers: `<filename>.lp` through the Clp interface, and
   /// `<filename>.mps` through CoinMpsIO (uncompressed).
@@ -231,6 +241,8 @@ private:
   /// so every bulk load starts with a clean solver instance, guaranteeing
   /// no leftover per-LP state (basis, factorization, work arrays).
   void reset_solver_();
+  /// Write the engaged robust-solve overrides onto the live solver.
+  void reapply_robust_state_();
 
   OsiSolverType m_type_;
   std::shared_ptr<OsiSolverInterface> m_solver_;
@@ -278,9 +290,20 @@ private:
     double dual_tolerance {};
     double primal_tolerance {};
     int presolve_passes {0};
+    /// CLP scaling flag before the engage (robust forces 2 = geometric).
+    int clp_scaling {-1};
     int engage_count {0};
+    /// Loosened tolerances currently in force (re-applied when
+    /// load_problem recreates the solver while the solve is engaged).
+    double active_dual_tolerance {};
+    double active_primal_tolerance {};
   };
   std::optional<RobustState> m_saved_robust_state_;
+  /// `open_log` destination + level in force (nullptr / 0 = closed).  The
+  /// FILE* is the caller's (LinearInterface keeps it open); load_problem
+  /// re-attaches it to the fresh solver.
+  FILE* m_open_log_file_ {nullptr};
+  int m_open_log_level_ {0};
 };
 
 }  // namespace gtopt

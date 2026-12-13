@@ -134,6 +134,8 @@ if(WIN32)
       test_cut_seal
       test_cut_seal_file
       test_install_manifest
+      test_logging_exit_flush
+      test_logging_robust
       test_run_policy_case_keys
       test_check_lp_spawn
       test_confidential_mode
@@ -183,12 +185,14 @@ add_executable(${PROJECT_NAME} ${sources})
 if(NOT APPLE AND NOT WIN32)
   target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--build-id=sha1")
 endif()
-# MinGW-w64 GCC + GNU ld (native MSYS2 build): linking gtoptTests.exe ran
-# the GitHub windows-2025 runner's ld out of memory.  Besides CIFast's
-# -g0 there (cmake_local/BuildTypeDefault.cmake), ld trades speed for
-# memory and drops any debug info of other build types.  The clang/lld
-# cross build (toolchains/mingw-w64-clang-msys2) is not GNU.
-if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+# MinGW-w64 GCC + GNU ld: linking gtoptTests.exe ran the GitHub
+# windows-2025 runner's ld out of memory.  Besides CIFast's -g0 there
+# (cmake_local/BuildTypeDefault.cmake), GNU ld trades speed for memory and
+# drops any debug info of other build types.  The native MSYS2 preset now
+# links with lld (GTOPT_FAST_LINKER=ON, FastLinker.cmake), which needs
+# far less memory and does not take these GNU-only options.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND NOT (GTOPT_FAST_LINKER AND LLD_LINKER))
   target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--no-keep-memory"
                       "LINKER:--reduce-memory-overheads" "LINKER:--strip-debug")
 endif()
@@ -198,6 +202,79 @@ target_link_libraries(
   doctest::doctest
   gtopt::gtopt
 )
+
+# ---- Fake versioned-table plugins (test_plugin_loader.cpp) ----
+# Plain C tables, no gtopt code; written next to gtoptTests in
+# fake_plugins/, which the test finds from its own executable path.
+if(NOT APPLE AND NOT WIN32)
+  foreach(_fake ok badabi)
+    add_library(gtopt_faketable_${_fake} MODULE
+                "${CMAKE_CURRENT_SOURCE_DIR}/fake_plugin/fake_table_plugin.cpp")
+    set_target_properties(gtopt_faketable_${_fake} PROPERTIES
+      PREFIX "lib" OUTPUT_NAME "gtopt_faketable_${_fake}"
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake_plugins")
+    add_dependencies(${PROJECT_NAME} gtopt_faketable_${_fake})
+  endforeach()
+  target_compile_definitions(gtopt_faketable_badabi PRIVATE FAKE_TABLE_ABI=8)
+  # Fake stability oracle tables (test_oracle_plugin.cpp), same directory
+  foreach(_fake fake fakebadabi faketrunc)
+    add_library(gtopt_oracle_${_fake} MODULE
+                "${CMAKE_CURRENT_SOURCE_DIR}/fake_plugin/fake_oracle_plugin.cpp")
+    target_include_directories(gtopt_oracle_${_fake}
+                               PRIVATE "${PROJECT_SOURCE_DIR}/../include")
+    set_target_properties(gtopt_oracle_${_fake} PROPERTIES
+      PREFIX "lib" OUTPUT_NAME "gtopt_oracle_${_fake}"
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake_plugins")
+    add_dependencies(${PROJECT_NAME} gtopt_oracle_${_fake})
+  endforeach()
+  target_compile_definitions(gtopt_oracle_fakebadabi
+                             PRIVATE "FAKE_ORACLE_ABI=(GTOPT_ORACLE_ABI+1)")
+  # A table that names the right ABI but is smaller than the struct: the
+  # struct_size gate (not the abi gate) must refuse it.
+  target_compile_definitions(gtopt_oracle_faketrunc
+                             PRIVATE "FAKE_ORACLE_STRUCT_SIZE=(sizeof(gtopt_oracle_ops)-sizeof(void*))")
+endif()
+
+# ---- gtopt_core links alone ----
+# A program that links ONLY gtopt::gtopt_core and touches every core
+# piece: proves the core closure never reaches into libgtopt (the
+# contract gtopt-stability relies on).  Built with the tests, run by ctest.
+if(TARGET gtopt::gtopt_core)
+  add_executable(gtoptCoreLinkCheck
+                 "${CMAKE_CURRENT_SOURCE_DIR}/core_link/core_link_check.cpp")
+  target_link_libraries(gtoptCoreLinkCheck PRIVATE gtopt::gtopt_core)
+  add_dependencies(${PROJECT_NAME} gtoptCoreLinkCheck)
+  add_test(NAME gtopt_core.link_check COMMAND gtoptCoreLinkCheck)
+  set_tests_properties(gtopt_core.link_check PROPERTIES TIMEOUT 60)
+  # acpf::Workspace: zero heap allocations after warm-up (counting
+  # operator new of its own; core only)
+  add_executable(gtoptAcpfAllocCheck
+                 "${CMAKE_CURRENT_SOURCE_DIR}/core_link/acpf_alloc_check.cpp")
+  target_link_libraries(gtoptAcpfAllocCheck PRIVATE gtopt::gtopt_core)
+  add_dependencies(${PROJECT_NAME} gtoptAcpfAllocCheck)
+  add_test(NAME gtopt_core.acpf_zero_alloc COMMAND gtoptAcpfAllocCheck)
+  set_tests_properties(gtopt_core.acpf_zero_alloc PROPERTIES TIMEOUT 60)
+endif()
+
+# ---- An installed gtopt is usable ----
+# Install the gtopt library project to a temporary prefix and build a
+# consumer with find_package(gtopt) that links gtopt::gtopt_core and
+# gtopt::gtopt (test/install_consumer).  Needs the library + headers
+# install rules (-DGTOPT_INSTALL_LIBRARY=ON -DGTOPT_INSTALL_HEADERS=ON).
+if(TARGET gtopt::gtopt_core AND GTOPT_INSTALL_LIBRARY AND GTOPT_INSTALL_HEADERS)
+  add_test(
+    NAME gtopt.install_consumer
+    COMMAND
+      "${CMAKE_COMMAND}" "-DGTOPT_BUILD_DIR=${gtopt_BINARY_DIR}"
+      "-DCONSUMER_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/install_consumer"
+      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install_consumer_work"
+      "-DCXX=${CMAKE_CXX_COMPILER}" "-DGENERATOR=${CMAKE_GENERATOR}"
+      "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+      "-DPREFIX_PATH=${CMAKE_PREFIX_PATH}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/install_consumer/run_install_consumer.cmake")
+  set_tests_properties(gtopt.install_consumer PROPERTIES
+    TIMEOUT 900 LABELS "slow" RUN_SERIAL TRUE)
+endif()
 
 # ---- Unity build ----
 # main.cpp is treated the same as every other test file: it participates
@@ -219,16 +296,58 @@ target_link_libraries(
 #
 # -DGTOPT_TIDY_NON_UNITY=ON overrides this (one TU per test file, for the
 # clang-tidy compile database; see cmake_local/UnityBuild.cmake).
-set(GTOPT_TEST_UNITY_BATCH_SIZE 11 CACHE STRING
-    "Test files per gtoptTests unity batch (0 = no unity build)")
-if(GTOPT_TEST_UNITY_BATCH_SIZE GREATER 0)
-  set(GTOPT_UNITY_BUILD ON)
-  include(UnityBuild)
-  target_enable_unity_build(${PROJECT_NAME}
-                            BATCH_SIZE ${GTOPT_TEST_UNITY_BATCH_SIZE})
-else()
-  message(STATUS "Unity build disabled for ${PROJECT_NAME} "
-                 "(GTOPT_TEST_UNITY_BATCH_SIZE=0)")
+set(GTOPT_UNITY_BUILD ON)
+include(UnityBuild)
+# GTOPT_TEST_UNITY_BATCH test files per unity batch (default 11, about
+# 19 batches = 19 compile jobs on the ~200 test files).  Smaller batches
+# rebuild less after a one-file edit or a hub-header touch, larger ones
+# parse the shared headers fewer times in a full build.  Per UNITY_GROUP:
+#   source/      (~163 files) → ceil(163/11) = 15 batches
+#   source/json/ (~ 39 files) → ceil( 39/11) =  4 batches
+set(GTOPT_TEST_UNITY_BATCH 11 CACHE STRING
+    "Test files per gtoptTests unity batch (default 11)")
+if(NOT GTOPT_TEST_UNITY_BATCH MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR
+          "GTOPT_TEST_UNITY_BATCH must be a positive integer, "
+          "got '${GTOPT_TEST_UNITY_BATCH}'")
+endif()
+target_enable_unity_build(${PROJECT_NAME} BATCH_SIZE ${GTOPT_TEST_UNITY_BATCH})
+
+# ---- Debug info of the test executable ----
+# GTOPT_TEST_DEBUG_INFO applies to gtoptTests only (the library keeps the
+# build type's flags, -g1 in CIFast):
+#   g1 -- the build type's debug flags, unchanged
+#   gz -- the same debug info, zstd-compressed in the objects and in the
+#         linked binary (-gz=zstd at compile and link); gdb/addr2line still
+#         give file:line.  Falls back to g1 when the toolchain lacks it.
+#   g0 -- no debug info (-g0): smallest, but backtraces lose file:line
+set(GTOPT_TEST_DEBUG_INFO "g1" CACHE STRING
+    "Debug info of gtoptTests: g1 (build type), gz (zstd-compressed), g0")
+set_property(CACHE GTOPT_TEST_DEBUG_INFO PROPERTY STRINGS g1 gz g0)
+if(GTOPT_TEST_DEBUG_INFO STREQUAL "g0")
+  target_compile_options(${PROJECT_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX,C>:-g0>")
+elseif(GTOPT_TEST_DEBUG_INFO STREQUAL "gz")
+  if(MSVC OR APPLE)
+    message(STATUS "GTOPT_TEST_DEBUG_INFO=gz: not supported here, using g1")
+  else()
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_FLAGS "-g1 -gz=zstd")
+    set(CMAKE_REQUIRED_LINK_OPTIONS "-gz=zstd")
+    check_cxx_source_compiles("int main() { return 0; }" GTOPT_HAVE_GZ_ZSTD)
+    unset(CMAKE_REQUIRED_FLAGS)
+    unset(CMAKE_REQUIRED_LINK_OPTIONS)
+    if(GTOPT_HAVE_GZ_ZSTD)
+      target_compile_options(${PROJECT_NAME}
+                             PRIVATE "$<$<COMPILE_LANGUAGE:CXX,C>:-gz=zstd>")
+      target_link_options(${PROJECT_NAME} PRIVATE "-gz=zstd")
+    else()
+      message(STATUS "GTOPT_TEST_DEBUG_INFO=gz: toolchain lacks -gz=zstd, "
+                     "using g1")
+    endif()
+  endif()
+elseif(NOT GTOPT_TEST_DEBUG_INFO STREQUAL "g1")
+  message(FATAL_ERROR "GTOPT_TEST_DEBUG_INFO must be g1, gz or g0, "
+                      "got '${GTOPT_TEST_DEBUG_INFO}'")
 endif()
 
 # ---- Precompiled headers ----
@@ -337,6 +456,19 @@ include(TestParallelism)
 # get GTOPT_TEST_TMPDIR_BASE below and main.cpp makes a per-process
 # directory under it (see main.cpp).
 include(TestPrivateTmpdir)
+include(TestHermeticPython)
+# The walker of TestHermeticPython reaches every test: this one only prints
+# its environment, which must carry the checkout's scripts/ on PYTHONPATH.
+if(GTOPT_TEST_HERMETIC_PYTHON)
+  get_filename_component(_hermetic_scripts
+                         "${CMAKE_CURRENT_SOURCE_DIR}/../scripts" REALPATH)
+  add_test(NAME gtopt.hermetic_python_pythonpath
+           COMMAND ${CMAKE_COMMAND} -E environment)
+  set_tests_properties(gtopt.hermetic_python_pythonpath PROPERTIES
+    ENVIRONMENT "PYTHONPATH=/test/own/entry"
+    PASS_REGULAR_EXPRESSION
+      "PYTHONPATH=${_hermetic_scripts}:/test/own/entry")
+endif()
 set(_gtopt_doctest_env)
 if(GTOPT_TEST_PRIVATE_TMPDIR)
   target_compile_definitions(${PROJECT_NAME} PRIVATE GTOPT_TEST_PRIVATE_TMPDIR=1)
@@ -344,8 +476,15 @@ if(GTOPT_TEST_PRIVATE_TMPDIR)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
       "GTOPT_TEST_SOURCE_ROOT=\"${CMAKE_CURRENT_SOURCE_DIR}/..\"")
   endif()
-  set(_gtopt_doctest_env
-      ENVIRONMENT "GTOPT_TEST_TMPDIR_BASE=${GTOPT_TEST_TMP_ROOT}/gtoptTests")
+  list(APPEND _gtopt_doctest_env
+       "GTOPT_TEST_TMPDIR_BASE=${GTOPT_TEST_TMP_ROOT}/gtoptTests")
+endif()
+# Thread cap per test process (GTOPT_TEST_THREAD_CAP, default 2; 0 = no
+# cap): GTOPT_TEST_THREADS bounds the work pools and the solvers' default
+# thread count (cmake_local/TestThreadCap.cmake).
+include(TestThreadCap)
+if(GTOPT_TEST_THREAD_CAP GREATER 0)
+  list(APPEND _gtopt_doctest_env "GTOPT_TEST_THREADS=${GTOPT_TEST_THREAD_CAP}")
 endif()
 include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
 # TIMEOUT backstop: a wedged solver call (e.g. a NaN row making CPLEX
@@ -356,9 +495,23 @@ include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
 # Discovery mode: GTOPT_DOCTEST_DISCOVERY = lazy (default: the test list
 # is made by the first ctest after a relink, not after every link) |
 # post_build | doctest (upstream script); cmake_local/DoctestDiscover.cmake.
+# Labels: each doctest::test_suite("x") is the ctest label x (solver_matrix,
+# diag, heavy, perf; `ctest -LE "slow|diag|heavy|perf|solver_matrix"`).
+# Cost hints (GTOPT_TEST_COST_HINTS, default ON): COST from the measured
+# CTestCostData.txt when it holds the test, else from test/test_costs.txt,
+# so `ctest -jN` starts the longest cases first even in a fresh build dir.
+option(GTOPT_TEST_COST_HINTS
+       "Set ctest COST of gtoptTests cases from test/test_costs.txt" ON)
+set(_gtopt_doctest_cost_args)
+if(GTOPT_TEST_COST_HINTS)
+  set(_gtopt_doctest_cost_args
+      COST_FILE "${CMAKE_CURRENT_SOURCE_DIR}/test_costs.txt"
+      COST_DATA "${CMAKE_BINARY_DIR}/Testing/Temporary/CTestCostData.txt")
+endif()
 include(DoctestDiscover)
-gtopt_doctest_discover_tests(${PROJECT_NAME}
-                             PROPERTIES TIMEOUT 3600 ${_gtopt_doctest_env})
+gtopt_doctest_discover_tests(${PROJECT_NAME} ${_gtopt_doctest_cost_args}
+                             PROPERTIES TIMEOUT 3600
+                             ENVIRONMENT ${_gtopt_doctest_env})
 
 # Guard: a ';' in a test-case name makes doctest_discover_tests register
 # a filter that matches nothing, so ctest reports "Passed" without running
@@ -370,19 +523,47 @@ add_test(
 )
 set_tests_properties(gtoptTests.test_names_no_semicolon PROPERTIES TIMEOUT 120)
 
+# The lazy / post_build discovery registers one entry per test case even
+# for names holding '[' / ']' / '\' / UTF-8 (an unbalanced '[' once merged
+# 8130 test cases into one entry that ran none).  Fake executable (sh).
+if(NOT WIN32)
+  add_test(
+    NAME cmake.doctest_discovery_names
+    COMMAND ${CMAKE_COMMAND}
+            "-DCMAKE_LOCAL=${CMAKE_CURRENT_SOURCE_DIR}/../cmake_local"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/doctest_discovery_names"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_doctest_discovery_names.cmake"
+  )
+  set_tests_properties(cmake.doctest_discovery_names PROPERTIES TIMEOUT 120)
+endif()
+
 # Arrow/Parquet pin (cmake_local/ArrowPin.cmake, tools/dep_audit.lock):
 # configure against fake Arrow packages -- another major fails, the
-# opt-out only warns, the pinned version passes.  No build needed.
+# opt-out only warns, the pinned version passes.  No build needed.  Not
+# registered when this build itself opts out of the pin
+# (GTOPT_ALLOW_UNPINNED_ARROW, e.g. the MSYS2 preset with the distro's
+# Arrow): the dep audit then sees the unpinned host Arrow and fails.
+if(NOT GTOPT_ALLOW_UNPINNED_ARROW)
+  add_test(
+    NAME cmake.arrow_pin
+    COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/arrow_pin_check"
+            "-DGENERATOR=${CMAKE_GENERATOR}"
+            "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+            "-DPYTHON=${GTOPT_DEP_AUDIT_PYTHON}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_arrow_pin.cmake"
+  )
+  set_tests_properties(cmake.arrow_pin PROPERTIES TIMEOUT 300)
+endif()
+
+# ELF / Mach-O link spellings (cmake_local/LinkerPlatform.cmake): both
+# branches checked on any host, Linux values unchanged.  No build needed.
 add_test(
-  NAME cmake.arrow_pin
+  NAME cmake.linker_platform
   COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
-          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/arrow_pin_check"
-          "-DGENERATOR=${CMAKE_GENERATOR}"
-          "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
-          "-DPYTHON=${GTOPT_DEP_AUDIT_PYTHON}"
-          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_arrow_pin.cmake"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_linker_platform.cmake"
 )
-set_tests_properties(cmake.arrow_pin PROPERTIES TIMEOUT 300)
+set_tests_properties(cmake.linker_platform PROPERTIES TIMEOUT 60)
 
 # ELF / Mach-O link spellings (cmake_local/LinkerPlatform.cmake): both
 # branches checked on any host, Linux values unchanged.  No build needed.
@@ -419,6 +600,18 @@ set_tests_properties(
              TIMEOUT 120
 )
 
+# Isolation: a gtopt_main() run with lp_compression=gzip must not leave
+# the process-wide LP codec at gzip for the write_lp tests that run after
+# it in the same process (ctest otherwise runs each case alone).
+add_test(
+  NAME gtoptTests.lp_codec_isolation
+  COMMAND $<TARGET_FILE:${PROJECT_NAME}>
+          "--test-case=gtopt_main - lp_debug with gzip writes compressed LP files,write_lp: a compression failure leaves nothing,PlanningLP::write_lp compresses the dump on request"
+          --order-by=file
+)
+set_tests_properties(gtoptTests.lp_codec_isolation
+                     PROPERTIES ENVIRONMENT "${_gtopt_doctest_env}" TIMEOUT 300)
+
 # Two concurrent gtoptTests processes running a fixed-name probe must not
 # collide: proves the per-process private TMPDIR made by main.cpp.
 if(GTOPT_TEST_PRIVATE_TMPDIR)
@@ -432,7 +625,75 @@ if(GTOPT_TEST_PRIVATE_TMPDIR)
                        PROPERTIES TIMEOUT 300)
 endif()
 
+# check_install_rpath_scan.cmake: configure_install_rpath() follows the
+# transitive link graph (gtopt -> gtopt_core -> Parquet -> Arrow) to the
+# non-system library directories, and keeps the plugin order of
+#. Configures a mini project with fake libraries: hermetic,
+# whatever Arrow the host has.  The installed-ELF counterpart is
+# gtopt.install_runpath (standalone/CMakeLists.txt).
+if(NOT APPLE AND NOT WIN32)
+  add_test(
+    NAME gtopt.install_rpath_scan
+    COMMAND ${CMAKE_COMMAND}
+            "-DCMAKE_LOCAL=${CMAKE_CURRENT_SOURCE_DIR}/../cmake_local"
+            "-DCXX=${CMAKE_CXX_COMPILER}" "-DGENERATOR=${CMAKE_GENERATOR}"
+            "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/install_rpath_scan_run"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_install_rpath_scan.cmake"
+  )
+  set_tests_properties(gtopt.install_rpath_scan PROPERTIES TIMEOUT 120)
+  # Regression: run it with the make program's directory OFF the PATH
+  # (as a non-login shell on a host with ninja in ~/.local/bin); it
+  # must pass from CMAKE_MAKE_PROGRAM alone.  A make program in a system
+  # directory stays (removing /usr/bin would drop the toolchain too).
+  if(CMAKE_MAKE_PROGRAM)
+    get_filename_component(_make_dir "${CMAKE_MAKE_PROGRAM}" DIRECTORY)
+    if(NOT _make_dir MATCHES "^/(usr/)?s?bin$")
+      # The configure-time PATH minus that directory, as `set:` (the
+      # `path_list_remove` operation is not in CMake 3.31, the minimum:
+      # ctest reported the test as BAD_COMMAND there).
+      string(REPLACE ":" ";" _rpath_scan_path "$ENV{PATH}")
+      list(REMOVE_ITEM _rpath_scan_path "${_make_dir}")
+      list(JOIN _rpath_scan_path ":" _rpath_scan_path)
+      set_tests_properties(gtopt.install_rpath_scan PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=set:${_rpath_scan_path}")
+    endif()
+  endif()
+endif()
+
 # ---- Plugin trust: --plugin-trust strict and --plugin-allowlist ----
+# check_plugin_runpath.cmake: the installed HiGHS plugin searches the
+# linked HiGHS directory before <prefix>/lib, so a stray libhighs.so.1 in
+# the prefix is never loaded. readelf + ldd only.
+if(TARGET gtopt_solver_highs AND CMAKE_READELF AND NOT APPLE AND NOT WIN32
+   AND NOT GTOPT_STATIC_BUILD)
+  add_test(
+    NAME gtopt.plugin_runpath
+    COMMAND ${CMAKE_COMMAND} "-DPLUGIN=$<TARGET_FILE:gtopt_solver_highs>"
+            "-DINSTALL_RPATH=$<JOIN:$<TARGET_PROPERTY:gtopt_solver_highs,INSTALL_RPATH>,:>"
+            "-DREADELF=${CMAKE_READELF}"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/plugin_runpath_run"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_plugin_runpath.cmake"
+  )
+  set_tests_properties(gtopt.plugin_runpath
+                       PROPERTIES TIMEOUT 60 LABELS plugin_integrity)
+endif()
+# Same check for the Ipopt NLP plugin (DT_RPATH: --disable-new-dtags).
+if(TARGET gtopt_nlp_ipopt AND CMAKE_READELF AND NOT APPLE AND NOT WIN32
+   AND NOT GTOPT_STATIC_BUILD)
+  add_test(
+    NAME gtopt.plugin_runpath.ipopt
+    COMMAND ${CMAKE_COMMAND} "-DPLUGIN=$<TARGET_FILE:gtopt_nlp_ipopt>"
+            -DLIB=ipopt
+            "-DINSTALL_RPATH=$<JOIN:$<TARGET_PROPERTY:gtopt_nlp_ipopt,INSTALL_RPATH>,:>"
+            "-DREADELF=${CMAKE_READELF}"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/plugin_runpath_ipopt_run"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_plugin_runpath.cmake"
+  )
+  set_tests_properties(gtopt.plugin_runpath.ipopt
+                       PROPERTIES TIMEOUT 60 LABELS plugin_integrity)
+endif()
+
 # check_plugin_trust.cmake runs the real gtopt with a copy of the HiGHS
 # plugin in the pinned directory (docs/security.md).
 # (Plugin tests: not in a sealed static build, which has no plugins.)

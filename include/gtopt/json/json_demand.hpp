@@ -77,6 +77,50 @@ struct json_data_contract<DemandAttrs>
   }
 };
 
+using gtopt::ZipLoad;
+
+template<>
+struct json_data_contract<ZipLoad>
+{
+  /// Build the struct from the parsed members: an absent coefficient is
+  /// 0 (a fixed PQ load is the all-zero default).
+  struct constructor_t
+  {
+    [[nodiscard]] gtopt::ZipLoad operator()(OptReal pz,
+                                            OptReal pi,
+                                            OptReal pp,
+                                            OptReal qz,
+                                            OptReal qi,
+                                            OptReal qp) const
+    {
+      return gtopt::ZipLoad {.pz = pz.value_or(0.0),
+                             .pi = pi.value_or(0.0),
+                             .pp = pp.value_or(0.0),
+                             .qz = qz.value_or(0.0),
+                             .qi = qi.value_or(0.0),
+                             .qp = qp.value_or(0.0)};
+    }
+  };
+
+  using type = json_member_list<json_number_null<"pz", OptReal>,
+                                json_number_null<"pi", OptReal>,
+                                json_number_null<"pp", OptReal>,
+                                json_number_null<"qz", OptReal>,
+                                json_number_null<"qi", OptReal>,
+                                json_number_null<"qp", OptReal>>;
+
+  constexpr static auto to_json_data(ZipLoad const& z)
+  {
+    // by value: daw::json stores the tuple; rvalue refs would dangle
+    return std::make_tuple(OptReal {z.pz},
+                           OptReal {z.pi},
+                           OptReal {z.pp},
+                           OptReal {z.qz},
+                           OptReal {z.qi},
+                           OptReal {z.qp});
+  }
+};
+
 using gtopt::Demand;
 
 template<>
@@ -122,12 +166,17 @@ struct json_data_contract<Demand>
       json_variant_null<"fixed_om_cost",
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>,
+      json_number_null<"lifetime", OptReal>,
       json_number_null<"power_factor", OptReal>,
       json_variant_null<"qload", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
+      json_class_null<"zip", gtopt::OptZipLoad>,
       json_variant_null<"sink_price",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
-      json_string_null<"emin_period", OptName>>;
+      json_string_null<"emin_mode", OptName>,
+      json_string_null<"emin_period", OptName>,
+      json_number_null<"lat", OptReal>,
+      json_number_null<"lon", OptReal>>;
 
   constexpr static auto to_json_data(Demand const& demand)
   {
@@ -156,10 +205,15 @@ struct json_data_contract<Demand>
                                  demand.economic_life,
                                  demand.wacc,
                                  demand.fixed_om_cost,
+                                 demand.lifetime,
                                  demand.power_factor,
                                  demand.qload,
+                                 demand.zip,
                                  demand.sink_price,
-                                 demand.emin_period);
+                                 demand.emin_mode,
+                                 demand.emin_period,
+                                 demand.lat,
+                                 demand.lon);
   }
 };
 

@@ -8,24 +8,35 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <charconv>
+#include <cstddef>
+#include <exception>
 #include <format>
 #include <functional>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include <gtopt/as_label.hpp>
 #include <gtopt/bus_lp.hpp>
+#include <gtopt/commitment_lp.hpp>
 #include <gtopt/constraint_expr.hpp>
+#include <gtopt/demand_lp.hpp>
 #include <gtopt/element_column_resolver.hpp>
+#include <gtopt/generator_lp.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/single_id.hpp>
 #include <gtopt/stage_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/turbine_lp.hpp>
+#include <gtopt/warn_once.hpp>
 
 namespace gtopt
 {
@@ -43,11 +54,11 @@ namespace
  *  - `"N"`     — pure decimal integer → UID N
  *  - anything else → Name lookup
  */
-[[nodiscard]] SingleId parse_element_id(const std::string& element_id)
+[[nodiscard]] SingleId parse_element_id(std::string_view element_id)
 {
   // "uid:N" form produced by the constraint parser for bare-integer references
   if (element_id.starts_with("uid:")) {
-    const std::string_view digits = std::string_view {element_id}.substr(4);
+    const std::string_view digits = element_id.substr(4);
     Uid val {};
     const auto [ptr, ec] =
         std::from_chars(digits.data(), digits.data() + digits.size(), val);
@@ -76,6 +87,25 @@ namespace
 
   // Otherwise treat as a name
   return Name {element_id};
+}
+
+/// Iterator to `block` inside the stage's `blocks`.  The row builders pass
+/// a reference INTO `stage.blocks()`, so the position is pointer
+/// arithmetic — O(1) instead of the previous uid scan per (term, block),
+/// which made `_prev` / `prev()` terms O(blocks²) per constraint.  Falls
+/// back to the uid scan for a block that lives elsewhere (direct callers,
+/// tests).
+[[nodiscard]] auto find_stage_block(const std::vector<BlockLP>& blocks,
+                                    const BlockLP& block)
+{
+  const auto* const first = blocks.data();
+  const auto* const last = first + blocks.size();
+  if (std::less_equal<> {}(first, &block) && std::less<> {}(&block, last)) {
+    return blocks.begin() + (&block - first);
+  }
+  const auto buid = block.uid();
+  return std::ranges::find_if(
+      blocks, [buid](const BlockLP& b) { return b.uid() == buid; });
 }
 
 }  // anonymous namespace
@@ -115,7 +145,11 @@ namespace
   // return nullopt so the caller falls through to
   // ``resolve_single_param``, which supplies the boundary constant
   // (``initial_<attr>`` at the horizon start, else 0).
-  std::string normalised_attr {ref.attribute};
+  // A view of `ref.attribute`: this slow path runs per (term, block), so
+  // the name is only copied when the `_in` suffix must be appended (the
+  // first block of a `prev(...)`); the `_prev` strip is a view trim.
+  std::string_view normalised_attr {ref.attribute};
+  std::string incoming_attr;  ///< storage of `<attribute>_in`
   StageUid lookup_suid = stage.uid();
   static constexpr std::string_view PREV_SUFFIX {"_prev"};
   // Convention shared with DecisionVariableLP: a `block_state` variable
@@ -133,8 +167,7 @@ namespace
   // lets a user constraint express a per-block storage balance.
   if (ref.prev_wrapped) {
     const auto& blocks = stage.blocks();
-    const auto it = std::ranges::find_if(
-        blocks, [buid](const BlockLP& b) { return b.uid() == buid; });
+    const auto it = find_stage_block(blocks, block);
     if (it == blocks.end()) {
       return std::nullopt;
     }
@@ -143,13 +176,22 @@ namespace
       // (`value_in`); buid stays at the first block.  This is a coarse state
       // column, NOT an intra-stage lag, so it needs no chronological order
       // (in particular a single-block stage is fine here).
-      normalised_attr += INCOMING_SUFFIX;
+      incoming_attr.reserve(ref.attribute.size() + INCOMING_SUFFIX.size());
+      incoming_attr.append(ref.attribute).append(INCOMING_SUFFIX);
+      normalised_attr = incoming_attr;
     } else if (!stage.is_chronological()) {
       // Interior lag requires a chronological block sequence; without one
       // there is no well-defined "previous block".
-      SPDLOG_WARN(
-          "user_constraint: prev({}({}).{}) references a prior-block value in "
-          "a non-chronological stage — dropping term",
+      // Once per referenced term and process: the same term repeats at
+      // every interior block of every stage and (scene, phase) cell.
+      warn_once_per_key(
+          std::format("user_constraint:prev:{}:{}:{}",
+                      ref.element_type,
+                      ref.element_id,
+                      ref.attribute),
+          "user_constraint: prev({}({}).{}) references a prior-block value "
+          "in a non-chronological stage (Stage.chronological unset or false) "
+          "— dropping the term at interior blocks",
           ref.element_type,
           ref.element_id,
           ref.attribute);
@@ -159,19 +201,23 @@ namespace
       buid = std::prev(it)->uid();
     }
   } else if (normalised_attr.ends_with(PREV_SUFFIX)) {
-    normalised_attr.erase(normalised_attr.size() - PREV_SUFFIX.size());
+    normalised_attr.remove_suffix(PREV_SUFFIX.size());
     if (!stage.is_chronological()) {
-      SPDLOG_WARN(
-          "user_constraint: '{}({}).{}' references prior-block value in "
-          "a non-chronological stage — dropping term",
+      warn_once_per_key(
+          std::format("user_constraint:_prev:{}:{}:{}",
+                      ref.element_type,
+                      ref.element_id,
+                      ref.attribute),
+          "user_constraint: '{}({}).{}' references a prior-block value in "
+          "a non-chronological stage (Stage.chronological unset or false) "
+          "— dropping the term",
           ref.element_type,
           ref.element_id,
           ref.attribute);
       return std::nullopt;
     }
     const auto& blocks = stage.blocks();
-    const auto it = std::ranges::find_if(
-        blocks, [buid](const BlockLP& b) { return b.uid() == buid; });
+    const auto it = find_stage_block(blocks, block);
     if (it == blocks.end()) {
       return std::nullopt;
     }
@@ -290,6 +336,29 @@ namespace
     return std::nullopt;
   }
 
+  // 4. Fallback: the fixed `w` of a DC-zone bus of the mixed LinDistFlow
+  //    model is created lazily by its boundary lines
+  //    (`BusLP::ldf_vsq_cols`), after `BusLP::add_to_lp` registered the
+  //    LinDistFlow-zone `bus.vsq` columns.
+  if (ref.element_type == "bus" && ref.attribute == BusLP::VsqName) {
+    try {
+      const auto& bus_lp = sc.get_element(ObjectSingleId<BusLP> {single_id});
+      if (auto col = bus_lp.lookup_vsq_col(scenario, stage, buid)) {
+        return ResolvedCol {
+            .col = *col,
+            .scale = lp.get_col_scale(*col),
+        };
+      }
+    } catch (const std::exception& ex) {
+      SPDLOG_DEBUG("user_constraint: cannot resolve {}.{}('{}'): {}",
+                   ref.element_type,
+                   ref.attribute,
+                   ref.element_id,
+                   ex.what());
+    }
+    return std::nullopt;
+  }
+
   return std::nullopt;
 }
 
@@ -309,6 +378,21 @@ namespace
 /// shift onto the row's RHS via the existing `param_shift` accumulator.
 namespace
 {
+/// `is_active(stage)` of element @p element_uid of @p class_name through
+/// the class activity probe; nullopt when the class has no probe or the
+/// uid is not an element of the class in this cell.
+[[nodiscard]] std::optional<bool> element_uid_active(
+    const SystemContext& sc,
+    std::string_view class_name,
+    Uid element_uid,
+    const StageLP& stage)
+{
+  if (const auto active_fn = sc.find_ampl_active(class_name)) {
+    return active_fn(sc, element_uid, stage);
+  }
+  return std::nullopt;
+}
+
 /// Resolve the *constant* parts of an element reference — the element-id
 /// parse, the name→uid lookup, and the AMPL-variable find.  Constant per
 /// (class, id, attribute) for a fixed (scenario, stage); see
@@ -347,11 +431,12 @@ namespace
     StageUid stage_uid)
 {
   if (cache != nullptr) {
-    if (const auto it = cache->find(&ref); it != cache->end()) {
+    auto& refs = cache->refs;
+    if (const auto it = refs.find(&ref); it != refs.end()) {
       return it->second;
     }
-    return cache
-        ->emplace(&ref, resolve_element_ref(sc, ref, scenario_uid, stage_uid))
+    return refs
+        .emplace(&ref, resolve_element_ref(sc, ref, scenario_uid, stage_uid))
         .first->second;
   }
   scratch = resolve_element_ref(sc, ref, scenario_uid, stage_uid);
@@ -390,8 +475,8 @@ namespace
   const bool element_id_was_name = res.element_id_was_name;
 
   // ``element_known`` flips to true when the reference is a *defined*
-  // silent-0 case rather than a typo / unsupported reference.  Two
-  // accepted sub-cases (both flow to "term contributes 0 to LHS"):
+  // silent-0 case rather than a typo / unsupported reference.  Three
+  // accepted sub-cases (all flow to "term contributes 0 to LHS"):
   //
   //   (1) Per-cell-dormant: the (class, element_uid, attribute) triple
   //       is registered as an LP variable somewhere in the simulation
@@ -411,12 +496,16 @@ namespace
   //       by GeneratorLP, but PLEXOS treats coefficient × 0 = 0 as a
   //       valid contribution.  The match condition is broader than
   //       (1): the registry hit can be on ANY element of the same
-  //       class.  Restricted to NAME references because a bare integer
-  //       like ``generator(999)`` is not proven to exist by the parser
-  //       alone (parse_element_id happily wraps any digit string in a
-  //       ``Uid``) — out-of-range bare UIDs must keep throwing.
+  //       class.  The element must be proven to exist: a NAME that
+  //       resolved, or a bare uid the class activity probe finds — a
+  //       bare integer like ``generator(999)`` is not proven to exist by
+  //       the parser alone (parse_element_id happily wraps any digit
+  //       string in a ``Uid``), so out-of-range bare UIDs keep throwing.
   //
-  // Both cases are PLEXOS-faithful — the underlying variable is
+  //   (3) Inactive: the element exists and is inactive at this stage
+  // — see below.
+  //
+  // All cases are PLEXOS-faithful — the underlying variable is
   // implicitly 0 and the term legitimately contributes 0 to the LHS.
   //
   // Critically, this still rejects:
@@ -441,15 +530,37 @@ namespace
     {
       return true;
     }
-    // Case (2): LP-attr-dormant — element NAME resolved (so the UID is
-    // genuinely registered) and the (class, attribute) pair is
-    // registered for at least one element of the class.  Catches the
-    // all-horizon zero-capacity case.  Restricted to name references
-    // so out-of-range bare-uid integers keep throwing.
-    if (!element_id_was_name) {
+    // The class activity probe finds the element in this cell's
+    // collection (nullopt when the uid is not a real element of the
+    // class), which also proves a bare-uid reference (`battery(7)`).
+    const auto active =
+        element_uid_active(sc, ref.element_type, *uid_opt, stage);
+    // Case (3): the element exists but is INACTIVE at this stage —
+    // inactive => the term is an implicit 0, for every element class.
+    // Needed on its own: an element inactive in the first stage(s) has
+    // registered no column when that stage's row is built (it registers
+    // only at the later stage where it becomes active), so neither (1)
+    // nor (2) can see it (`battery(7).charge` with the
+    // battery inactive in stage 1 failed "unknown battery name").  An
+    // attribute typo is still caught at any stage where it is active.
+    if (active.has_value() && !*active) {
+      return true;
+    }
+    // Case (2): LP-attr-dormant — the element is proven to exist (NAME
+    // resolved, or a bare uid found by the activity probe) and the
+    // (class, attribute) pair is registered for at least one element of
+    // the class.  Catches the all-horizon zero-capacity case.
+    // Out-of-range bare-uid integers keep throwing.
+    if (!element_id_was_name && !active.has_value()) {
       return false;
     }
-    return sc.find_ampl_class_attribute(ref.element_type, ref.attribute);
+    // The class may support the attribute although NO element of it
+    // built the column anywhere (the only element of its class with zero
+    // capacity on every block, or dropped by `lp_reduction`): the static
+    // catalogue of `register_ampl_variable_attributes` decides then.
+    return sc.find_ampl_class_attribute(ref.element_type, ref.attribute)
+        || sc.simulation().is_ampl_variable_attribute(ref.element_type,
+                                                      ref.attribute);
   };
 
   // `prev(<ref>)` must NOT take the fast `res.var` path: that resolves the
@@ -779,12 +890,11 @@ ResolveColResult resolve_col_to_row(const SystemContext& sc,
     // nullopt flows back to the caller; in the element-term path the
     // strict resolver then raises the authoritative informative error.
     // Trace only here.
-    SPDLOG_DEBUG(
-        std::format("user_constraint: cannot resolve param {}.{}('{}'): {}",
-                    ref.element_type,
-                    ref.attribute,
-                    ref.element_id,
-                    ex.what()));
+    SPDLOG_DEBUG("user_constraint: cannot resolve param {}.{}('{}'): {}",
+                 ref.element_type,
+                 ref.attribute,
+                 ref.element_id,
+                 ex.what());
     return std::nullopt;
   }
 }
@@ -801,15 +911,26 @@ namespace
 {
   using Op = SumPredicate::Op;
 
-  // Set membership: stringify both sides.
+  // Set membership: compare the textual form of the value against the
+  // set literals.  A string value is compared as a view (no copy); a
+  // number is formatted with `{}` (shortest round-trip form, at most 24
+  // chars for a double) into a stack buffer instead of a heap string.
   if (pred.op == Op::In) {
-    std::string s;
-    if (std::holds_alternative<std::string>(value)) {
-      s = std::get<std::string>(value);
-    } else {
-      s = std::format("{}", std::get<double>(value));
+    const auto in_set = [&pred](std::string_view text)
+    {
+      return std::ranges::any_of(
+          pred.set_values,
+          [text](const std::string& literal)
+          { return std::string_view {literal} == text; });
+    };
+    if (const auto* str = std::get_if<std::string>(&value)) {
+      return in_set(*str);
     }
-    return std::ranges::find(pred.set_values, s) != pred.set_values.end();
+    std::array<char, 64> buf {};
+    const auto res =
+        std::format_to_n(buf.data(), buf.size(), "{}", std::get<double>(value));
+    const auto len = std::min(static_cast<std::size_t>(res.size), buf.size());
+    return in_set(std::string_view {buf.data(), len});
   }
 
   // Numeric predicate.
@@ -867,12 +988,17 @@ namespace
 
 /// Return true iff the element identified by (class_name, element_uid)
 /// satisfies every predicate in @p filters (AND semantics).  An element
-/// with no registered metadata fails any non-empty filter list.
+/// with no registered metadata fails any non-empty filter list.  A key
+/// may carry several entries of different value types (a generator's
+/// `fuel` is published as name and as uid): the predicate holds when one
+/// of them satisfies it — a value of the other type never does.  Every
+/// key the element registered is added to @p seen_keys.
 [[nodiscard]] bool element_passes_filters(
     const SystemContext& sc,
     std::string_view class_name,
     Uid element_uid,
-    const std::vector<SumPredicate>& filters)
+    const std::vector<SumPredicate>& filters,
+    std::vector<std::string_view>& seen_keys)
 {
   if (filters.empty()) {
     return true;
@@ -881,17 +1007,59 @@ namespace
   if (metadata == nullptr) {
     return false;
   }
-  for (const auto& pred : filters) {
-    const auto it = std::ranges::find_if(
-        *metadata, [&](const auto& kv) { return kv.first == pred.attr; });
-    if (it == metadata->end()) {
-      return false;
-    }
-    if (!eval_predicate(pred, it->second)) {
-      return false;
+  for (const auto& [key, value] : *metadata) {
+    if (std::ranges::find(seen_keys, key) == seen_keys.end()) {
+      seen_keys.push_back(key);
     }
   }
-  return true;
+  return std::ranges::all_of(filters,
+                             [&](const SumPredicate& pred)
+                             {
+                               return std::ranges::any_of(
+                                   *metadata,
+                                   [&](const auto& kv)
+                                   {
+                                     return kv.first == pred.attr
+                                         && eval_predicate(pred, kv.second);
+                                   });
+                             });
+}
+
+/// A predicate on a key no element of the class can carry is a typo or
+/// a wrong class, never an empty sum: throw, naming the key and the
+/// valid keys.  Valid = the class's declared schema
+/// (`register_ampl_filter_keys`) plus every key an element registered.
+void check_filter_keys(const SystemContext& sc,
+                       std::string_view class_name,
+                       const std::vector<SumPredicate>& filters,
+                       std::vector<std::string_view> valid)
+{
+  for (const auto key : sc.find_ampl_filter_keys(class_name)) {
+    if (std::ranges::find(valid, key) == valid.end()) {
+      valid.push_back(key);
+    }
+  }
+  for (const auto& pred : filters) {
+    if (std::ranges::find(valid, std::string_view {pred.attr}) != valid.end()) {
+      continue;
+    }
+    std::ranges::sort(valid);
+    std::string keys;
+    for (const auto key : valid) {
+      keys += keys.empty() ? "" : ", ";
+      keys += key;
+    }
+    throw std::runtime_error(std::format(
+        "sum({}(all : {} ...)): '{}' is not a filter key of {}; valid "
+        "keys: {}",
+        class_name,
+        pred.attr,
+        pred.attr,
+        class_name,
+        keys.empty() ? std::string {"(none: this class has no filter "
+                                    "metadata)"}
+                     : keys));
+  }
 }
 
 }  // namespace
@@ -906,73 +1074,111 @@ double collect_sum_cols(const SystemContext& sc,
                         double base_coeff,
                         SparseRow& row,
                         const LinearProblem& lp,
-                        std::vector<UnreachableSumElement>* unreachable)
+                        std::vector<UnreachableSumElement>* unreachable,
+                        AmplResolveCache* resolve_cache)
 {
-  double offset_shift = 0.0;
-  // Helper lambda: add one ElementRef to the row.  Uses the compound-aware
-  // `resolve_col_to_row` so sums over a compound attribute (e.g.
-  // `sum(line(all).flow)`) correctly expand each leg.  The per-leg
-  // offset shift (Option C demand etc.) is accumulated into the
-  // outer `offset_shift` so the caller can fold it onto the row RHS.
-  auto add_one = [&](const std::string& eid)
+  // Expand the sum into one `ElementRef` per member: the explicit id
+  // list, or every element of the class passing the filter predicates.
+  // Constant for a fixed (scenario, stage) — the element collection and
+  // the metadata the filters read do not change across blocks — so with
+  // a cache it runs once per constraint build, not once per block.
+  const auto expand_members = [&]
   {
-    ElementRef ref;
-    ref.element_type = sum_ref.element_type;
-    ref.element_id = eid;
-    ref.attribute = sum_ref.attribute;
+    std::vector<ElementRef> members;
+    const auto add_member = [&](std::string eid)
+    {
+      members.push_back(ElementRef {
+          .element_type = sum_ref.element_type,
+          .element_id = std::move(eid),
+          .attribute = sum_ref.attribute,
+      });
+    };
+    if (sum_ref.all_elements) {
+      // Registry-driven dispatch.  The class iterator was registered in
+      // `ampl_dispatch_registry.cpp::register_ampl_iterator_dispatchers` —
+      // a function pointer that walks `sc.elements<LP>()` for the matching
+      // LP class.  Filter evaluation stays here because the iterator
+      // layer is decoupled from `constraint_expr.hpp`; we pass a
+      // captureless C-style callback + state struct so the iterator
+      // signature can be a plain function pointer (no `std::function`).
+      if (const auto iter_fn = sc.find_ampl_iter(sum_ref.element_type)) {
+        struct IterState
+        {
+          const SystemContext* sc;
+          std::string_view class_name;
+          const std::vector<SumPredicate>* filters;
+          std::vector<Uid>* uids;
+          std::vector<std::string_view>* seen_keys;
+        };
+        std::vector<Uid> uids;
+        std::vector<std::string_view> seen_keys;
+        IterState state {
+            .sc = &sc,
+            .class_name = sum_ref.element_type,
+            .filters = &sum_ref.filters,
+            .uids = &uids,
+            .seen_keys = &seen_keys,
+        };
+        iter_fn(
+            sc,
+            &state,
+            +[](void* p, Uid uid)
+            {
+              auto* s = static_cast<IterState*>(p);
+              if (element_passes_filters(
+                      *s->sc, s->class_name, uid, *s->filters, *s->seen_keys))
+              {
+                s->uids->push_back(uid);
+              }
+            });
+        if (!sum_ref.filters.empty()) {
+          check_filter_keys(
+              sc, sum_ref.element_type, sum_ref.filters, std::move(seen_keys));
+        }
+        members.reserve(uids.size());
+        for (const auto uid : uids) {
+          add_member(as_label(uid));
+        }
+      }
+    } else {
+      members.reserve(sum_ref.element_ids.size());
+      for (const auto& eid : sum_ref.element_ids) {
+        add_member(eid);
+      }
+    }
+    return members;
+  };
 
+  std::vector<ElementRef> scratch;
+  const std::vector<ElementRef>* members = &scratch;
+  if (resolve_cache != nullptr) {
+    auto& cached = resolve_cache->sum_members;
+    auto it = cached.find(&sum_ref);
+    if (it == cached.end()) {
+      it = cached.emplace(&sum_ref, expand_members()).first;
+    }
+    members = &it->second;
+  } else {
+    scratch = expand_members();
+  }
+
+  // Each member resolves through the compound-aware `resolve_col_to_row`
+  // so sums over a compound attribute (e.g. `sum(line(all).flow)`)
+  // expand each leg.  The per-member offset shift (Option C demand etc.)
+  // is accumulated so the caller can fold it onto the row RHS.  The
+  // member refs are stable (cache-owned), so they are memoised in the
+  // same cache as top-level term refs.
+  double offset_shift = 0.0;
+  for (const auto& ref : *members) {
     const auto res = resolve_col_to_row(
-        sc, scenario, stage, block, ref, base_coeff, row, lp);
+        sc, scenario, stage, block, ref, base_coeff, row, lp, resolve_cache);
     offset_shift += res.offset_shift;
     if (!res.emitted && unreachable != nullptr) {
       unreachable->push_back(UnreachableSumElement {
-          .element_id = eid,
+          .element_id = ref.element_id,
           .scope = res.unreachable_scope,
           .element_known = res.element_known,
       });
-    }
-  };
-
-  if (sum_ref.all_elements) {
-    // Registry-driven dispatch.  The class iterator was registered in
-    // `ampl_dispatch_registry.cpp::register_ampl_iterator_dispatchers` —
-    // a function pointer that walks `sc.elements<LP>()` for the matching
-    // LP class.  Filter evaluation stays here because the iterator
-    // layer is decoupled from `constraint_expr.hpp`; we pass a
-    // captureless C-style callback + state struct so the iterator
-    // signature can be a plain function pointer (no `std::function`).
-    if (const auto iter_fn = sc.find_ampl_iter(sum_ref.element_type)) {
-      struct IterState
-      {
-        const SystemContext* sc;
-        std::string_view class_name;
-        const std::vector<SumPredicate>* filters;
-        std::function<void(Uid)>* add_uid;
-      };
-      std::function<void(Uid)> add_uid = [&](Uid uid)
-      { add_one(as_label(uid)); };
-      IterState state {
-          .sc = &sc,
-          .class_name = sum_ref.element_type,
-          .filters = &sum_ref.filters,
-          .add_uid = &add_uid,
-      };
-      iter_fn(
-          sc,
-          &state,
-          +[](void* p, Uid uid)
-          {
-            auto* s = static_cast<IterState*>(p);
-            if (!element_passes_filters(
-                    *s->sc, s->class_name, uid, *s->filters)) {
-              return;
-            }
-            (*s->add_uid)(uid);
-          });
-    }
-  } else {
-    for (const auto& eid : sum_ref.element_ids) {
-      add_one(eid);
     }
   }
   return offset_shift;
@@ -1008,8 +1214,23 @@ std::optional<bool> element_ref_active(const SystemContext& sc,
   if (!res.uid) {
     return std::nullopt;
   }
-  if (const auto active_fn = sc.find_ampl_active(ref.element_type)) {
-    return active_fn(sc, *res.uid, stage);
+  return element_uid_active(sc, ref.element_type, *res.uid, stage);
+}
+
+std::optional<Uid> existing_element_uid(const SystemContext& sc,
+                                        const StageLP& stage,
+                                        const ElementRef& ref)
+{
+  const auto single_id = parse_element_id(ref.element_id);
+  if (std::holds_alternative<Name>(single_id)) {
+    return sc.lookup_ampl_element_uid(ref.element_type,
+                                      std::get<Name>(single_id));
+  }
+  if (std::holds_alternative<Uid>(single_id)) {
+    const auto uid = std::get<Uid>(single_id);
+    if (element_uid_active(sc, ref.element_type, uid, stage).has_value()) {
+      return uid;
+    }
   }
   return std::nullopt;
 }
@@ -1045,14 +1266,16 @@ DroppedTermKind classify_dropped_term(const SystemContext& sc,
     return DroppedTermKind::block_omitted;
   }
 
-  if (const auto active_fn = sc.find_ampl_active(ref.element_type)) {
-    if (const auto active = active_fn(sc, uid, stage); active && !*active) {
-      return DroppedTermKind::inactive;
-    }
+  if (const auto active = element_uid_active(sc, ref.element_type, uid, stage);
+      active && !*active)
+  {
+    return DroppedTermKind::inactive;
   }
 
-  // Zero capacity at this block (GeneratorLP / DemandLP / LineLP skip the
-  // block's column under lp_reduction).
+  // Zero capacity at this block (GeneratorLP / DemandLP / WaterwayLP /
+  // GasSupplyLP / CarrierDemand skip the block's column under
+  // lp_reduction).  LineLP never skips a zero-rated block (its KVL row
+  // keeps the angle coupling); the tmax test only labels the drop.
   const auto param_at = [&](std::string_view attr) -> std::optional<double>
   {
     if (const auto fn = sc.find_ampl_param(ref.element_type, attr)) {
@@ -1060,15 +1283,110 @@ DroppedTermKind classify_dropped_term(const SystemContext& sc,
     }
     return std::nullopt;
   };
-  for (const auto attr : {std::string_view {"pmax"}, std::string_view {"lmax"}})
+  for (const auto attr : {std::string_view {"pmax"},
+                          std::string_view {"lmax"},
+                          std::string_view {"fmax"}})
   {
     if (const auto v = param_at(attr); v && *v == 0.0) {
+      return DroppedTermKind::zero_capacity;
+    }
+  }
+  // Flow-bounded elements (waterway, flow_right, volume_right, gas
+  // supply / pipe / compressor): WaterwayLP skips the block's column under
+  // lp_reduction when fmin = fmax = 0 there.
+  if (const auto fmax = param_at("fmax"); fmax && *fmax == 0.0) {
+    if (const auto fmin = param_at("fmin"); !fmin || *fmin == 0.0) {
       return DroppedTermKind::zero_capacity;
     }
   }
   if (const auto ab = param_at("tmax_ab"); ab && *ab == 0.0) {
     if (const auto ba = param_at("tmax_ba"); ba && *ba == 0.0) {
       return DroppedTermKind::zero_capacity;
+    }
+  }
+
+  // A turbine has no capacity parameter of its own that gates its columns:
+  // its `flow` (junction mode) and `generation` exist only where the linked
+  // generator built a generation column.  Under `lp_reduction` a generator
+  // with pmax = pmin = 0 on every block of a stage (maintenance) registers
+  // nothing there, so the turbine registers neither attribute at that
+  // stage either.  That is the same implicit 0 as the generator's own
+  // zero-capacity block, never a scope mismatch, even when an earlier
+  // stage of the same LP did register the turbine's flow.
+  if (ref.element_type == "turbine") {
+    try {
+      const auto& turbine = sc.get_element(ObjectSingleId<TurbineLP> {uid});
+      const auto& generator = sc.element<GeneratorLP>(turbine.generator_sid());
+      if (!generator.is_active(stage)) {
+        return DroppedTermKind::inactive;
+      }
+      if (!generator.lookup_generation_col(scenario, stage, block.uid())) {
+        return DroppedTermKind::zero_capacity;
+      }
+    } catch (const std::exception& ex) {
+      // Unresolvable turbine / generator: fall through to the generic
+      // classification below.
+      SPDLOG_DEBUG("classify_dropped_term: turbine {}: {}", uid, ex.what());
+    }
+  }
+
+  // A commitment has no capacity parameter of its own: its u / v / w
+  // columns (status, startup, shutdown, power, ...) exist only where the
+  // gated generator (or demand) built a dispatch column.  CommitmentLP
+  // returns early at a stage whose target elided every column (pmax = 0
+  // over the whole stage, e.g. one stage per day with the unit out), so
+  // the commitment registers nothing there even when an earlier stage of
+  // the same LP did.  That is the target's own implicit 0, never a scope
+  // mismatch: the pmax test above reads the Commitment, which has none.
+  if (ref.element_type == "commitment") {
+    try {
+      const auto& commitment =
+          sc.get_element(ObjectSingleId<CommitmentLP> {uid});
+      if (commitment.targets_generator()) {
+        const auto& generator =
+            sc.element<GeneratorLP>(commitment.generator_sid());
+        if (!generator.is_active(stage)) {
+          return DroppedTermKind::inactive;
+        }
+        if (!generator.lookup_generation_col(scenario, stage, block.uid())) {
+          return DroppedTermKind::zero_capacity;
+        }
+      } else {
+        const auto& demand = sc.element(commitment.demand_index());
+        if (!demand.is_active(stage)) {
+          return DroppedTermKind::inactive;
+        }
+        if (!demand.lookup_load_cols(scenario, stage).contains(block.uid())) {
+          return DroppedTermKind::zero_capacity;
+        }
+      }
+    } catch (const std::exception& ex) {
+      // Unresolvable commitment / target: fall through to the generic
+      // classification below.
+      SPDLOG_DEBUG("classify_dropped_term: commitment {}: {}", uid, ex.what());
+    }
+  }
+
+  // A generator-coupled element (turbine, gas_turbine) mirrors its
+  // generator's `generation` column and builds nothing at a stage where
+  // that generator has no column at all (pmax = 0 over the whole stage):
+  // offline by design, an implicit 0 like the generator's own term.  The
+  // generator class itself is covered by the pmax test above.
+  if (ref.element_type != "generator"
+      && sc.find_ampl_variable(
+             ref.element_type, uid, "generation", scenario.uid(), stage.uid())
+          == nullptr)
+  {
+    for (auto [prev, prev_phase] = sc.prev_stage(stage);
+         prev != nullptr && prev_phase == nullptr;
+         std::tie(prev, prev_phase) = sc.prev_stage(*prev))
+    {
+      if (sc.find_ampl_variable(
+              ref.element_type, uid, "generation", scenario.uid(), prev->uid())
+          != nullptr)
+      {
+        return DroppedTermKind::zero_capacity;
+      }
     }
   }
 

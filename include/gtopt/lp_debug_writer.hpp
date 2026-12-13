@@ -1,6 +1,6 @@
 /**
  * @file      lp_debug_writer.hpp
- * @brief     LpDebugWriter – reusable LP debug file writer with async gzip
+ * @brief     LpDebugWriter – LP debug dumps through the file layer
  * @date      2026-05-01
  * @author    marcelo
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
@@ -9,16 +9,16 @@
 
 #pragma once
 
-#include <future>
+#include <expected>
 #include <string>
-#include <vector>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/error.hpp>
+#include <gtopt/file_io.hpp>
 
 namespace gtopt
 {
 
-class AdaptiveWorkPool;
 class LinearInterface;
 
 /// Check whether a (scene_uid, phase_uid) pair falls inside the optional
@@ -56,60 +56,63 @@ enum class LpDebugPass : std::uint8_t
 [[nodiscard]] bool lp_debug_passes_includes(std::string_view passes,
                                             LpDebugPass which) noexcept;
 
-/// @name Compression utility functions (detail — exposed for testing)
+/// @name Compression utility functions
+/// Inline codecs only (libzstd, zlib) through the file layer
+/// (`fio::compress_file_atomic`): the compressed file appears only
+/// complete, no external program is run, and the source is removed only
+/// after the compressed file was published.
 /// @{
 
-/// Inline gzip compression via zlib.  Returns .gz path or empty on failure.
+/// Compress @p src_path to `<src_path>.gz`.  Returns the .gz path, or
+/// empty on failure (the source is then kept).
 [[nodiscard]] std::string gzip_lp_file_inline(const std::string& src_path);
 
-/// Inline zstd compression via libzstd.  Returns .zst path or empty on failure.
+/// Compress @p src_path to `<src_path>.zst`.  Returns the .zst path, or
+/// empty on failure (the source is then kept).
 [[nodiscard]] std::string zstd_lp_file_inline(const std::string& src_path);
 
-/// Compress a file using the named codec or auto-cascade.
-/// @param src_path        Path to the source file to compress.
-/// @param lp_compression  "none", "", "gzip", "zstd", "lz4", "bzip2", "xz"
+/// Compress an existing file with the codec named @p lp_compression
+/// (`fio::codec_from_name`: "" / zstd / any unknown name -> zstd, gzip,
+/// none / uncompressed -> no compression).  Returns the compressed path,
+/// or @p src_path when nothing was compressed (codec none, or a failure,
+/// logged; the source is kept).
 [[nodiscard]] std::string compress_lp_file(
     const std::string& src_path, const std::string& lp_compression = {});
 
 /// @}
 
-/// Encapsulates LP debug file writing and optional async gzip compression.
+/// LP debug dumps (`lp_debug`, the SDDP / monolithic per-cell dumps).
 ///
-/// Construct with a non-empty @p directory to activate.  When @p compression
-/// is non-empty and not "uncompressed", each LP file written is gzip-
-/// compressed (removing the original `.lp`).  If a @p pool is provided,
-/// compression runs as an async task; otherwise it runs synchronously.
+/// Construct with a non-empty @p directory to activate.  Every file goes
+/// through `LinearInterface::write_lp`, i.e. the file layer: the solver
+/// writes a registry-tracked raw temporary in @p directory, compressed
+/// (codec from @p compression, `fio::codec_from_name`: default zstd) or
+/// renamed atomically into the final name; the raw temporary never
+/// survives.  A failed dump is logged as a warning and never throws.
+/// Thread-safe: concurrent `write` calls (parallel aperture tasks) share
+/// no mutable state.
 class LpDebugWriter
 {
 public:
   LpDebugWriter() = default;
   explicit LpDebugWriter(std::string directory,
-                         std::string compression = {},
-                         AdaptiveWorkPool* pool = nullptr);
+                         const std::string& compression = {});
 
   /// Returns true when this writer will actually write files.
   [[nodiscard]] bool is_active() const noexcept;
 
-  /// Write LP file synchronously then optionally submit gzip async.
-  /// @param li           LP interface whose state to dump.
-  /// @param filepath_stem  Full path stem — extension `.lp` is appended.
-  void write(const LinearInterface& li, const std::string& filepath_stem);
+  /// The codec of the files written.
+  [[nodiscard]] fio::FileCodec codec() const noexcept { return m_codec_; }
 
-  /// Submit gzip compression for an already-written LP file.
-  /// @param lp_path  Full path including `.lp` extension.
-  void compress_async(const std::string& lp_path);
-
-  /// Wait for all pending async compression futures.
-  void drain();
+  /// Write the LP of @p li to `<filepath_stem>.lp<codec extension>`.
+  /// Returns the path written, or the error (already logged as a
+  /// warning); an inactive writer returns an empty path.
+  [[nodiscard]] std::expected<std::string, Error> write(
+      const LinearInterface& li, const std::string& filepath_stem) const;
 
 private:
   std::string m_directory_ {};
-  std::string m_compression_ {};
-  AdaptiveWorkPool* m_pool_ {nullptr};
-  bool m_dir_created_ {false};
-  std::vector<std::future<std::string>> m_compress_futures_ {};
-
-  void ensure_directory();
+  fio::FileCodec m_codec_ {fio::FileCodec::zstd};
 };
 
 }  // namespace gtopt

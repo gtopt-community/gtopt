@@ -56,21 +56,62 @@ Keep in sync with ``guiservice/tests/conftest.py``.
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import os
 import shutil
 import site
+import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 
 import pytest
-from gtopt_shared.testing.built_gtopt import install_built_gtopt
-from gtopt_shared.testing.xdist_workers import (
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+
+
+def _load_hermetic_guard() -> ModuleType:
+    """``gtopt_shared/testing/hermetic.py`` of THIS checkout, by path.
+
+    Loaded by path (not imported) so a stale installed ``gtopt_shared``
+    can never replace the guard that looks for it.
+    """
+    path = _SCRIPTS_DIR / "gtopt_shared" / "testing" / "hermetic.py"
+    spec = importlib.util.spec_from_file_location("_gtopt_test_hermetic", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load the hermetic-test guard {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# Hermetic tests: every gtopt package must come from this
+# checkout, checked BEFORE any gtopt package is imported; the Python
+# subprocesses the tests start (python -m <tool>) import the checkout too.
+_HERMETIC = _load_hermetic_guard()
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    p for p in (str(_SCRIPTS_DIR), os.environ.get("PYTHONPATH", "")) if p
+)
+if _problems := _HERMETIC.problems(_SCRIPTS_DIR):
+    if not _HERMETIC.allowed():
+        pytest.exit(_HERMETIC.report(_SCRIPTS_DIR, _problems), returncode=4)
+    print(
+        f"WARNING: {_HERMETIC.ALLOW_ENV} is set; running anyway.\n"
+        + _HERMETIC.report(_SCRIPTS_DIR, _problems),
+        file=sys.stderr,
+    )
+
+# pylint: disable=wrong-import-position
+from gtopt_shared.testing.built_gtopt import install_built_gtopt  # noqa: E402
+from gtopt_shared.testing.xdist_workers import (  # noqa: E402
     WORKERS_ENV,
     WorkerCountError,
     auto_num_workers,
     cpu_count,
 )
+
+# pylint: enable=wrong-import-position
 
 for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
@@ -107,7 +148,12 @@ def _install_fake_home() -> tuple[Path, Path]:
 
 
 def _guarded_roots(home: Path) -> list[Path]:
-    """Per-user gtopt state that tests must never touch."""
+    """Per-user gtopt state that tests must never touch.
+
+    Not the install itself (``~/opt/gtopt``) or the shell rc files: a
+    concurrent install from another host sharing this home may change
+    them legitimately, and tests reach them only through the fake HOME.
+    """
     return [
         *home.glob(".gtopt*"),
         *(home / ".config").glob("gtopt*"),
@@ -142,10 +188,21 @@ def _snapshot(home: Path) -> dict[str, tuple[int, int]]:
 _REAL_HOME, _FAKE_HOME = _install_fake_home()
 
 # Solver tests run the gtopt compiled from this checkout (GTOPT_BIN or the
-# in-tree build), never an installed ~/.local/bin/gtopt: see
+# in-tree build), never an installed gtopt (~/opt/gtopt/bin/gtopt, or the
+# old ~/.local/bin/gtopt): see
 # gtopt_shared/testing/built_gtopt.py.
 install_built_gtopt()
 _GUARD_STASH = pytest.StashKey[dict[str, tuple[int, int]]]()
+
+
+def pytest_report_header(config: pytest.Config) -> list[str]:
+    """The interpreter and the checkout the gtopt packages come from."""
+    del config
+    return [
+        f"gtopt tests: python {sys.executable} ({sys.version.split()[0]}); "
+        f"gtopt packages from {_SCRIPTS_DIR} (hermetic guard: "
+        f"{_HERMETIC.ALLOW_ENV}=1 to bypass)"
+    ]
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -196,6 +253,17 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         for line in lines:
             reporter.write_line(line, red=True)
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture(autouse=True)
+def _reset_compress_csv_mode() -> Iterator[None]:
+    """A converter CLI sets the process-wide ``--compress-csv`` mode
+    (:mod:`gtopt_shared.case_csv`); never let it leak into the next test."""
+    yield
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_shared import case_csv
+
+    case_csv.reset()
 
 
 @pytest.fixture(name="fake_home")

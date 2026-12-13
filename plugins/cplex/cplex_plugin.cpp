@@ -55,6 +55,13 @@ gtopt::SolverBackend* gtopt_create_backend(  // NOLINT
 // Delegates to `CplexSolverBackend::plugin_infinity()` so the value
 // is single-source-of-truth shared with the instance method
 // `CplexSolverBackend::infinity()`.  CPLEX uses CPX_INFBOUND = 1e+20.
+// Solve interrupt (signal manager): remember the host's interrupt words;
+// the backend checks them while an interruptible solve runs.
+void gtopt_solver_set_interrupt_flag(int* word)  // NOLINT
+{
+  gtopt::plugin_interrupt_slot().store(word, std::memory_order_release);
+}
+
 double gtopt_solver_infinity(const char* solver_name)  // NOLINT
 {
   if (std::strcmp(solver_name, "cplex") == 0) {
@@ -67,20 +74,23 @@ double gtopt_solver_infinity(const char* solver_name)  // NOLINT
 // libcplex.a), so the anchor resolves to this plugin and the runtime
 // version cannot differ from CPX_VERSION (VVRRMMFF, e.g. 22010100).
 int gtopt_solver_build_info(const char* solver_name,  // NOLINT
-                            gtopt::SolverBuildInfo* out)
+                            gtopt::SolverBuildInfo* out,
+                            int out_size)
 {
-  if (out == nullptr || std::strcmp(solver_name, "cplex") != 0) {
+  if (std::strcmp(solver_name, "cplex") != 0) {
     return 0;
   }
   constexpr int ver = CPX_VERSION;
-  *out = gtopt::SolverBuildInfo {
-      .struct_version = gtopt::k_solver_build_info_version,
-      .compiled_major = ver / 1000000,
-      .compiled_minor = (ver / 10000) % 100,
-      .compiled_patch = (ver / 100) % 100,
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      .library_anchor = reinterpret_cast<const void*>(&CPXopenCPLEX),
-  };
-  return gtopt::k_solver_build_info_version;
+  return gtopt::versioned_pod_write(
+      gtopt::SolverBuildInfo {
+          .struct_version = gtopt::k_solver_build_info_version,
+          .compiled_major = ver / 1000000,
+          .compiled_minor = (ver / 10000) % 100,
+          .compiled_patch = (ver / 100) % 100,
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+          .library_anchor = reinterpret_cast<const void*>(&CPXopenCPLEX),
+      },
+      out,
+      out_size);
 }
 }

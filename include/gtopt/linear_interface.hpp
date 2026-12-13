@@ -18,6 +18,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <expected>
@@ -29,7 +30,9 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/cut_coeff_filter.hpp>
 #include <gtopt/error.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/fmap.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/low_memory_snapshot.hpp>
@@ -40,6 +43,8 @@
 #include <gtopt/lp_scaling.hpp>
 #include <gtopt/lp_snapshot_holder.hpp>
 #include <gtopt/lp_validation.hpp>
+#include <gtopt/lp_write_capture.hpp>
+#include <gtopt/materialized_cell_gauge.hpp>
 #include <gtopt/matrix_stats.hpp>
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/pricing_mode.hpp>
@@ -268,15 +273,15 @@ public:
   /// "get_col_sol_raw transparently routes to the live backend".
   [[nodiscard]] std::size_t cached_col_sol_size() const noexcept
   {
-    return m_cache_.col_sol().size();
+    return m_cache_.col_sol_size();
   }
   [[nodiscard]] std::size_t cached_col_cost_size() const noexcept
   {
-    return m_cache_.col_cost().size();
+    return m_cache_.col_cost_size();
   }
   [[nodiscard]] std::size_t cached_row_dual_size() const noexcept
   {
-    return m_cache_.row_dual().size();
+    return m_cache_.row_dual_size();
   }
   /// Size of the cached column lower/upper-bound vectors.  Non-zero only
   /// after a compress-mode solve snapshots the live backend bounds;
@@ -285,11 +290,11 @@ public:
   /// the col-bound cache lifecycle without a presolve-dependent value.
   [[nodiscard]] std::size_t cached_col_low_size() const noexcept
   {
-    return m_cache_.col_low().size();
+    return m_cache_.col_low_size();
   }
   [[nodiscard]] std::size_t cached_col_upp_size() const noexcept
   {
-    return m_cache_.col_upp().size();
+    return m_cache_.col_upp_size();
   }
 
   /// True when the `get_col_sol()` physical-space clamp against the
@@ -343,9 +348,12 @@ public:
   {
     constexpr std::size_t kDbl = sizeof(double);
     DiagResidentBytes r {};
-    r.cache_bytes = (m_cache_.col_sol().size() + m_cache_.col_cost().size()
-                     + m_cache_.row_dual().size())
-        * kDbl;
+    // Parked (`solution_cache_storage`): the packed copy held in RAM.
+    r.cache_bytes = m_cache_.parked()
+        ? m_cache_.packed_ram_bytes()
+        : (m_cache_.col_sol_size() + m_cache_.col_cost_size()
+           + m_cache_.row_dual_size())
+            * kDbl;
     const auto& snap = m_snapshot_holder_.snapshot();
     r.compressed_bytes = snap.compressed_lp.data.size();
     // Amortised share of a cross-scene dedup base (held by every cell of
@@ -400,6 +408,121 @@ public:
   [[nodiscard]] bool share_label_meta() const noexcept
   {
     return m_share_label_meta_;
+  }
+
+  /// `sddp_options.share_cell_scales`: let this cell share its scale
+  /// metadata (column / row scale vectors, objective scale-type vectors)
+  /// with the bit-identical copies of its sibling cells — the other
+  /// scenes of its (kind, phase) — through the snapshot dedup registry
+  /// (`FlatLpDedupRegistry::intern`).  When on:
+  ///  - `intern_cell_scales()` swaps each private vector for the
+  ///    canonical copy when the bytes match;
+  ///  - `reconstruct_backend()` keeps a vector whose content already
+  ///    equals what `load_flat` + the replay would rebuild, instead of
+  ///    re-materialising a private copy;
+  ///  - `set_col_scale` / `set_row_scale` writing the value already
+  ///    stored are no-ops (no copy-on-write detach).
+  /// Values are identical either way.  Off (the default of a bare
+  /// LinearInterface): every cell owns its vectors, the previous
+  /// behaviour.
+  void set_share_cell_scales(bool share) noexcept
+  {
+    m_share_cell_scales_ = share;
+  }
+  [[nodiscard]] bool share_cell_scales() const noexcept
+  {
+    return m_share_cell_scales_;
+  }
+
+  /// Replace this cell's scale metadata by the canonical copies of its
+  /// (kind, phase) when they hold the same bytes (see
+  /// `set_share_cell_scales`).  Call only where no other thread reads
+  /// this cell: the vectors' storage changes.  No-op (returns false)
+  /// unless sharing is on, the mode is `compress` and the snapshot has a
+  /// dedup registry.  Returns true when it ran.
+  bool intern_cell_scales() noexcept;
+
+  /// `lp_matrix_options.solution_cache_storage`: how this cell's solution
+  /// cache (col_sol, col_cost, row_dual, clamp bounds) waits while the
+  /// backend is released.  `memory` (default) keeps it as it is.
+  void set_solution_cache_storage(SolutionCacheStorage storage)
+  {
+    m_cache_.set_storage(std::move(storage));
+  }
+  [[nodiscard]] ResidentStorage solution_cache_storage() const noexcept
+  {
+    return m_cache_.storage();
+  }
+
+  /// Pack the solution cache of a released backend away
+  /// (`solution_cache_storage = compressed | disk`; no-op for `memory`,
+  /// a live backend or an empty cache).  The next read restores it.
+  /// Call only on the thread owning the cell, with no span of the cache
+  /// in use: the per-cell release points of the SDDP passes (the same
+  /// points as `intern_cell_scales`).  Best effort: on a packing error
+  /// the cache stays resident (a warning is logged).
+  void park_solution_cache() noexcept;
+
+  /// The per-cell release point of a pass: `intern_cell_scales()` +
+  /// `park_solution_cache()`.
+  void park_released_cell() noexcept
+  {
+    std::ignore = intern_cell_scales();
+    park_solution_cache();
+  }
+
+  /// Diagnostics of the solution cache parking.
+  [[nodiscard]] bool solution_cache_parked() const noexcept
+  {
+    return m_cache_.parked();
+  }
+  [[nodiscard]] std::size_t solution_cache_packed_ram_bytes() const noexcept
+  {
+    return m_cache_.packed_ram_bytes();
+  }
+  [[nodiscard]] std::size_t solution_cache_packed_disk_bytes() const noexcept
+  {
+    return m_cache_.packed_disk_bytes();
+  }
+  /// Resident bytes of the solution cache vectors (0 while parked).
+  [[nodiscard]] std::size_t solution_cache_resident_bytes() const noexcept
+  {
+    return m_cache_.size_bytes();
+  }
+
+  /// Diagnostic: identity of the column-scale / row-scale / objective
+  /// scale-type storage (equal across cells that share it).
+  [[nodiscard]] const void* col_scales_identity() const noexcept
+  {
+    return m_scaling_.col_scales.get();
+  }
+  [[nodiscard]] const void* row_scales_identity() const noexcept
+  {
+    return m_scaling_.row_scales.get();
+  }
+  [[nodiscard]] const void* col_cost_scale_types_identity() const noexcept
+  {
+    return m_scaling_.col_cost_scale_types.get();
+  }
+  [[nodiscard]] const void* row_cost_scale_types_identity() const noexcept
+  {
+    return m_scaling_.row_cost_scale_types.get();
+  }
+
+  /// Diagnostic: bytes of scale metadata this cell owns alone (a vector
+  /// shared with a sibling, a clone or the interning registry counts 0).
+  [[nodiscard]] std::size_t private_scale_bytes() const noexcept;
+  /// Diagnostic: the row-scale part of `private_scale_bytes()`.  A cell
+  /// with cuts keeps its own row scales, so tests check
+  /// the column part (`private_scale_bytes() - private_row_scale_bytes()`)
+  /// separately.
+  [[nodiscard]] std::size_t private_row_scale_bytes() const noexcept;
+
+  /// True while this cell is materialised from its snapshot (counted in
+  /// `MaterializedCellGauge`).
+  [[nodiscard]] bool is_materialized() const noexcept
+  {
+    return m_materialized_.held();
   }
 
   void release_backend() noexcept;
@@ -621,7 +744,12 @@ public:
   /// Safe to call multiple times (idempotent).  Must NOT be called
   /// while a `ReplayGuard` is active — the caller is responsible for
   /// ensuring the cell is truly done.
-  void clear_replay() noexcept { m_replay_.clear(); }
+  void clear_replay() noexcept
+  {
+    m_replay_.clear();
+    // The dropped coefficient overrides were part of the matrix cache.
+    m_matrix_cache_stale_ = true;
+  }
 
   /// Install a flat LP snapshot **without** loading the backend.
   ///
@@ -723,14 +851,27 @@ public:
                                                double new_lowb,
                                                double new_uppb) noexcept;
 
-  /// Record a structural row added after the initial flatten/load_flat
-  /// (typically cascade elastic-target constraints).  No-op under
-  /// `LowMemoryMode::off`.  The recorded row is replayed in
-  /// `apply_post_load_replay` BEFORE `save_base_numrows()` so the
-  /// structural-vs-cut boundary correctly classifies it as structural —
-  /// this is what distinguishes it from `record_cut_row`, which records
-  /// post-baseline rows for the SDDP cut store.
-  void record_dynamic_row(SparseRow row);
+  /// Record a structural row added (with `add_row`) after the initial
+  /// flatten/load_flat, e.g. the AC-check / contingency-check rows.  Call
+  /// it right after the `add_row`.  The recorded row is replayed in
+  /// `apply_post_load_replay` BEFORE `save_base_numrows()`, so it counts
+  /// as structural — this is what distinguishes it from `record_cut_row`,
+  /// which records post-baseline rows for the SDDP cut store.
+  ///
+  /// To keep the live and the reconstructed row layouts identical the
+  /// live base row count moves past the new row too.  When cuts are
+  /// already in the LP (e.g. monolithic boundary cuts loaded before the
+  /// first solve, then the contingency / AC rows of the refinement loop),
+  /// the new row -- the LAST live row -- is moved ahead of the cut block:
+  /// the cut rows are deleted and re-added from the replay record (raw
+  /// bounds and recorded coefficient edits restored), so the live LP
+  /// keeps the replay layout `[structural | dynamic rows | cuts]`.  Cut
+  /// row indices shift by one; a caller holding cut RowIndex values (the
+  /// SDDP cut store) must not record structural rows while cuts exist.
+  ///
+  /// @return the row's final index (the old first-cut position when cuts
+  ///         exist, else the index `add_row` returned).
+  RowIndex record_dynamic_row(SparseRow row);
 
   /// Record a Benders cut row addition.
   void record_cut_row(SparseRow row);
@@ -762,6 +903,13 @@ public:
   [[nodiscard]] std::size_t pending_rhs_size() const noexcept
   {
     return m_replay_.pending_rhs_size();
+  }
+
+  /// One-sided row-bound overrides recorded via ``set_row_low_raw`` /
+  /// ``set_row_upp_raw``.
+  [[nodiscard]] std::size_t pending_row_bounds_size() const noexcept
+  {
+    return m_replay_.pending_row_bounds_size();
   }
 
   /// Const view of the live active-cut rows tracked by the replay
@@ -808,6 +956,132 @@ public:
   {
     return has_decompressed_snapshot() ? &m_snapshot_holder_.snapshot().flat_lp
                                        : nullptr;
+  }
+
+  // ── Constraint matrix from gtopt's own model data ──
+  //
+  // The structural rows `[0, flat.nrows)` of the matrix are what gtopt
+  // built (the flat-LP snapshot) plus the raw coefficient overrides it
+  // recorded since (`LpReplayBuffer::pending_coeffs`, written by every
+  // `set_coeff_raw` of a non-throwaway LP).  Rows added after the
+  // snapshot (dynamic rows, cuts) are composed on insertion (column
+  // scales, equilibration, tiny-coefficient drops) and are read back
+  // from the solver.
+
+  /// True when the snapshot plus the replay record describe the
+  /// structural rows exactly, so `get_coeff_raw` / `get_rows_raw` serve
+  /// them without asking the solver.  False when:
+  ///   - no snapshot is held (native or `clone_from_flat` clones, an LP
+  ///     loaded with `load_flat` and never snapshotted, a snapshot
+  ///     dropped by `clear_snapshot` / a low-memory mode switch);
+  ///   - the matrix was changed in a way the record does not mirror:
+  ///     `load_flat` after the snapshot, `clear_replay` (drops the
+  ///     coefficient overrides), a deletion of a structural row;
+  ///   - this LP is a throwaway clone (its writes are not recorded);
+  ///   - a replay is in progress.
+  /// Cuts, dynamic rows / columns, cut deletions and bound / RHS / cost
+  /// changes keep it true: they touch no structural coefficient.  Under
+  /// `low_memory = compress` the snapshot is compressed: still
+  /// authoritative, `get_rows_raw` decompresses a private copy and
+  /// `get_coeff_raw` (one entry, no decompression) asks the solver.
+  [[nodiscard]] bool matrix_cache_authoritative() const noexcept
+  {
+    return m_snapshot_holder_.has_data() && !m_matrix_cache_stale_
+        && !m_is_throwaway_clone_ && !m_replay_.replaying();
+  }
+
+  /// Rows `[first, last)` of the constraint matrix, raw LP units, sparse.
+  /// Structural rows come from the model data when
+  /// `matrix_cache_authoritative()`; every other row is read from the
+  /// solver one sparse row at a time (`SolverBackend::get_row_coeffs`),
+  /// never entry by entry.
+  [[nodiscard]] LpRawRows get_rows_raw(Index first, Index last) const;
+
+  /// True when `model_view` can rebuild the whole LP — bounds, costs,
+  /// right-hand sides and matrix — from gtopt's own data:
+  /// `matrix_cache_authoritative()` and no write the replay record does
+  /// not mirror (a cost change, a one-sided or ranged row-bound change, a
+  /// raw coefficient override on a row past the snapshot).
+  [[nodiscard]] bool model_view_authoritative() const noexcept
+  {
+    return matrix_cache_authoritative() && m_model_unmirrored_ == nullptr;
+  }
+
+  /// The LP from gtopt's own data only — no solver call, no backend
+  /// rebuild under low_memory: the flat-LP snapshot (decompressed into a
+  /// private copy when compressed), the dynamic columns / rows, the
+  /// active cuts and the recorded column-bound / right-hand-side /
+  /// coefficient overrides, in the order `reconstruct_backend` replays
+  /// them.  An error when not `model_view_authoritative()`.
+  /// The matrix rows are included only when `ncols x nrows` is at most
+  /// @p max_matrix_entries (`LpModelView::has_matrix`); 0 skips them.
+  /// The error names why the data cannot rebuild the LP.
+  [[nodiscard]] std::expected<LpModelView, std::string> model_view(
+      std::size_t max_matrix_entries) const;
+
+  /// Entries read from the solver by `get_coeff_raw` / `get_coeff`
+  /// (cache misses).  For regression guards.
+  [[nodiscard]] std::size_t backend_coeff_reads() const noexcept
+  {
+    return m_backend_coeff_reads_;
+  }
+
+  /// Rows read from the solver by `get_rows_raw` (cache misses).
+  [[nodiscard]] std::size_t backend_row_reads() const noexcept
+  {
+    return m_backend_row_reads_;
+  }
+
+  /// While alive, the column / row bound and coefficient setters of @p li
+  /// record their raw writes into @p sink instead of applying them: the
+  /// solver problem, the replay record and the cached solution stay as
+  /// they are.  Readers overlay the capture on the unchanged LP (see
+  /// `LpWriteCapture`).  Getters do NOT see captured writes.  Structural
+  /// changes (rows, columns, objective) throw while a capture is active.
+  /// One capture per LP at a time; not thread-safe on one LP.
+  class WriteCaptureScope
+  {
+  public:
+    WriteCaptureScope(LinearInterface& li, LpWriteCapture& sink) noexcept
+        : m_li_(&li)
+        , m_prev_(std::exchange(li.m_write_capture_, &sink))
+    {
+    }
+    /// Same, and while alive `get_col_low_raw` / `get_col_upp_raw` (and
+    /// their physical views) return @p col_low / @p col_upp (raw, e.g.
+    /// an `LpModelView`'s) instead of reading the solver: an update that
+    /// reads a bound (the AR inflow lag) then runs on gtopt data only.
+    WriteCaptureScope(LinearInterface& li,
+                      LpWriteCapture& sink,
+                      std::span<const double> col_low,
+                      std::span<const double> col_upp) noexcept
+        : WriteCaptureScope(li, sink)
+    {
+      m_prev_low_ = std::exchange(li.m_capture_col_low_, col_low);
+      m_prev_upp_ = std::exchange(li.m_capture_col_upp_, col_upp);
+    }
+    ~WriteCaptureScope()
+    {
+      m_li_->m_write_capture_ = m_prev_;
+      m_li_->m_capture_col_low_ = m_prev_low_;
+      m_li_->m_capture_col_upp_ = m_prev_upp_;
+    }
+    WriteCaptureScope(const WriteCaptureScope&) = delete;
+    WriteCaptureScope& operator=(const WriteCaptureScope&) = delete;
+    WriteCaptureScope(WriteCaptureScope&&) = delete;
+    WriteCaptureScope& operator=(WriteCaptureScope&&) = delete;
+
+  private:
+    LinearInterface* m_li_;
+    LpWriteCapture* m_prev_;
+    std::span<const double> m_prev_low_ {m_li_->m_capture_col_low_};
+    std::span<const double> m_prev_upp_ {m_li_->m_capture_col_upp_};
+  };
+
+  /// True while a `WriteCaptureScope` is active on this LP.
+  [[nodiscard]] bool capturing_writes() const noexcept
+  {
+    return m_write_capture_ != nullptr;
   }
 
   /// Move out the recorded dynamic columns (alpha) so the caller can
@@ -1140,12 +1414,117 @@ public:
    */
   RowIndex add_cut_row(const SparseRow& row, double eps = 0.0)
   {
+    // Cut coefficient filter (`cut_coeff_filter.hpp`): drop tiny terms
+    // validity-preservingly before the row reaches the backend, so the
+    // installed row and the replay record agree.
+    const auto settings = cut_coeff_filter_settings();
+    if (eps > 0.0 || settings.rel_eps > 0.0) {
+      SparseRow filtered = row;
+      std::ignore = filter_cut_row(filtered, eps);
+      const auto idx = add_row(filtered, eps);
+      record_cut_row(filtered);
+      return idx;
+    }
     const auto idx = add_row(row, eps);
     // `record_cut_row` always tracks under every `LowMemoryMode`
     // (the `mode != off` gate was dropped in commit `6cf57176` so
     // that aperture clones under `off` see post-snapshot cuts).
     record_cut_row(row);
     return idx;
+  }
+
+  /**
+   * @brief Drop the negligible terms of a cut row in place, against this
+   *        LP's physical column bounds (`filter_cut_coefficients`, the
+   *        process-wide `cut_coeff_filter_settings()` and @p eps as the
+   *        absolute threshold).
+   */
+  CutCoeffFilterStats filter_cut_row(SparseRow& row, double eps)
+  {
+    const auto settings = cut_coeff_filter_settings();
+    const auto low = get_col_low();
+    const auto upp = get_col_upp();
+    const auto low_raw = get_col_low_raw();
+    const auto upp_raw = get_col_upp_raw();
+    // The bound views may be shorter than the column count (a cache
+    // filled before columns were added): an unknown box is infinite.
+    const auto ncols = static_cast<Index>(std::min({
+        static_cast<size_t>(get_numcols()),
+        low.size(),
+        upp.size(),
+        low_raw.size(),
+        upp_raw.size(),
+    }));
+    std::vector<ColIndex> nonzero_cols;
+    if (settings.safe_drop) {
+      nonzero_cols.reserve(row.cmap.size());
+      for (const auto& [col, a] : row.cmap) {
+        if (a != 0.0) {
+          nonzero_cols.push_back(col);
+        }
+      }
+    }
+    const auto stats = filter_cut_coefficients(
+        row,
+        [&](ColIndex col) -> std::pair<double, double>
+        {
+          const auto c = static_cast<Index>(col);
+          if (c < 0 || c >= ncols) {
+            return {-LinearProblem::DblMax, LinearProblem::DblMax};
+          }
+          // The solver's infinity (CPLEX 1e20, ...) is a finite double:
+          // map it to ±DblMax so an unbounded column (alpha's +inf upper
+          // bound) is never taken for a huge box.  A huge box would make
+          // every other term "relatively tiny" and empty the cut.
+          const auto cu = static_cast<std::size_t>(c);
+          return {
+              is_neg_inf(low_raw[cu]) ? -LinearProblem::DblMax : low[col],
+              is_pos_inf(upp_raw[cu]) ? LinearProblem::DblMax : upp[col],
+          };
+        },
+        eps,
+        settings.rel_eps,
+        settings.safe_drop);
+    // Remember the box each relaxation was computed over (invariant in
+    // `cut_coeff_filter.hpp`): a later bound that widens past it is
+    // logged by `set_col_bounds_raw`.
+    if (stats.dropped_abs + stats.dropped_rel > 0) {
+      for (const auto col : nonzero_cols) {
+        const auto c = static_cast<std::size_t>(col);
+        if (!row.cmap.contains(col) && c < low_raw.size() && c < upp_raw.size())
+        {
+          note_cut_drop_box(col, low_raw[c], upp_raw[c]);
+        }
+      }
+    }
+    return stats;
+  }
+
+  /// Record that a cut term on @p col was dropped with a relaxation
+  /// computed over the LP-raw box [@p lo, @p hi].  The narrowest box
+  /// seen is kept: widening past it may invalidate that cut.
+  void note_cut_drop_box(ColIndex col, double lo, double hi)
+  {
+    const auto [it, inserted] = m_cut_drop_boxes_.try_emplace(
+        static_cast<int>(col), std::pair {lo, hi});
+    if (!inserted) {
+      it->second.first = std::max(it->second.first, lo);
+      it->second.second = std::min(it->second.second, hi);
+    }
+  }
+
+  /// Number of columns whose box is watched because a cut term on them
+  /// was dropped (`note_cut_drop_box`).
+  [[nodiscard]] std::size_t cut_drop_watch_count() const noexcept
+  {
+    return m_cut_drop_boxes_.size();
+  }
+
+  /// Number of watched columns whose bound later widened past the box of
+  /// a dropped cut term (each logged once with `spdlog::warn`).
+  [[nodiscard]] int cut_drop_widen_count() const noexcept
+  {
+    return m_cut_drop_widen_count_;
   }
 
   /**
@@ -1418,6 +1797,12 @@ public:
    * @brief Gets a raw coefficient from the constraint matrix (LP units).
    * @param row Row index of the coefficient
    * @param column Column index of the coefficient
+   *
+   * Released cell (`low_memory = compress`): legitimate — e.g. a
+   * diagnostic reads the matrix between visits.  The read reconstructs
+   * the backend (snapshot + replay) and answers from it, like every
+   * bound / objective getter; it never dereferences the null backend
+   *.
    * @return The raw coefficient value, or 0.0 if the element does not exist
    */
   [[nodiscard]] double get_coeff_raw(RowIndex row, ColIndex column) const;
@@ -1463,6 +1848,12 @@ public:
    * @brief Checks whether the solver supports in-place coefficient updates
    *
    * @return true if set_coeff() is functional
+   *
+   * Released cell (`low_memory = compress`): legitimate — e.g. a
+   * diagnostic reads the matrix between visits.  The read reconstructs
+   * the backend (snapshot + replay) and answers from it, like every
+   * bound / objective getter; it never dereferences the null backend
+   *.
    */
   [[nodiscard]] bool supports_set_coeff() const noexcept;
 
@@ -1658,14 +2049,26 @@ public:
    *                 the other format and logs a warning; `strict` (for
    *                 an explicit user request) returns an error naming the
    *                 backend.
-   * @return The path of the file written (stem plus extension), or an
-   *         error when no file could be written.  An empty `filename`
+   * @param codec    Compression of the file: nullopt (default) = the
+   *                 process-wide `fio::lp_file_codec()` (`lp_compression`,
+   *                 default zstd); `FileCodec::none` writes a plain file.
+   * @return The path of the file written (stem, model extension and codec
+   *         extension, e.g. `x.lp.zst`), or an error when no file could be
+   *         written: `ErrorCode::FileIOError` for a file-system failure
+   *         (open, ENOSPC, rename; `status` = errno), `SolverError` when
+   *         the backend cannot write the format.  An empty `filename`
    *         writes nothing and returns an empty path.
+   *
+   * The backend writes a raw temporary in the target's directory
+   * (`fio::StagedNativeFile`, tracked by the temp registry); it is
+   * compressed or renamed atomically into the final name and always
+   * removed, so no raw or partial model file is ever left behind.
    */
   [[nodiscard]] std::expected<std::string, Error> write_lp(
       const std::string& filename,
       LpFileFormat format = LpFileFormat::lp,
-      LpFormatFallback fallback = LpFormatFallback::other_format) const;
+      LpFormatFallback fallback = LpFormatFallback::other_format,
+      std::optional<fio::FileCodec> codec = std::nullopt) const;
 
   /**
    * @brief Produce `(col_names, row_names)` for the current LP by
@@ -1723,6 +2126,10 @@ private:
   /// cross-backend bulk dispatch.
   void replay_active_cuts();
 
+  /// `record_dynamic_row` with @p ncuts cuts in the LP: move the last live
+  /// row ahead of the cut block (see `record_dynamic_row`).
+  void move_last_row_before_cuts(std::size_t ncuts);
+
   /// Deep-copy helper for `shared_ptr<T>` members.  Returns a fresh
   /// `shared_ptr` owning a value-copy of the source's underlying T —
   /// the deep-clone counterpart to the shallow-clone `shared_ptr`
@@ -1769,6 +2176,29 @@ private:
     return *p;
   }
 
+  /// Which scale vectors `load_flat_impl` keeps as they are because
+  /// they already hold exactly what the load (+ the replay that follows
+  /// it in `reconstruct_backend`) would rebuild (`share_cell_scales`).
+  struct ScaleKeep
+  {
+    bool col_scales {false};
+    bool row_scales {false};
+    bool col_cost_scale_types {false};
+    bool row_cost_scale_types {false};
+  };
+
+  /// `load_flat` with the scale vectors flagged in @p keep left untouched.
+  void load_flat_impl(const FlatLinearProblem& flat_lp, ScaleKeep keep);
+
+  /// The `ScaleKeep` of a snapshot reconstruct: a vector is kept when it
+  /// equals bit for bit the result of `load_flat` + `apply_post_load_replay`
+  /// of `m_replay_` (columns: the flat-LP scales then the dynamic columns'
+  /// non-unit scales; rows: the flat-LP scales when no dynamic row and no
+  /// cut is replayed; scale types: the flat-LP vectors).  All false unless
+  /// `share_cell_scales` is on.
+  [[nodiscard]] ScaleKeep scales_kept_by_reconstruct(
+      const FlatLinearProblem& flat_lp) const noexcept;
+
   /// Pure backend emit: append a column to the solver's matrix with
   /// normalised bounds and the obj-coeff already divided by
   /// `m_scale_objective_`.  No metadata tracking, no `set_col_scale`,
@@ -1794,6 +2224,21 @@ private:
   /// equilibration.  Used as the shared core of `add_row_raw`.  The
   /// disposable APIs do NOT route through this helper.
   [[nodiscard]] RowIndex emit_row_to_backend(const SparseRow& row, double eps);
+
+  /// Physical → LP composition of one post-flatten row, the one body
+  /// behind `add_row(SparseRow)` and `add_rows`: a row installed live
+  /// and the same row replayed by a `low_memory` reconstruct (bulk
+  /// `add_rows`) get bit-identical LP coefficients and bounds.  Returns
+  /// the row with `cmap = phys × col_scale` and `scale = row.scale ×
+  /// scale_objective × norm` (row-max or pivot norm under equilibration);
+  /// `add_row_raw` / `add_rows_raw` divide by `scale` once.  Cut rows
+  /// (`pivot_col` set) drop tiny LP coefficients, relaxing the bound;
+  /// @p col_lo / @p col_up cache the raw column bounds across calls and
+  /// @p note_drops records each drop (`note_cut_drop_box`).
+  [[nodiscard]] SparseRow compose_physical_row(const SparseRow& row,
+                                               std::span<const double>& col_lo,
+                                               std::span<const double>& col_up,
+                                               bool note_drops);
 
   /// Append/update the col-label metadata for a freshly-added column.
   /// Called by `add_col(SparseCol)` and `add_col_raw` after the col
@@ -1842,6 +2287,18 @@ public:
    * @return Expected with solver status code (0 = optimal) or error
    */
   [[nodiscard]] std::expected<int, Error> resolve(
+      const SolverOptions& solver_options = {});
+
+  /**
+   * @brief `resolve` under the backend's robust-solve mode
+   *        (`SolverBackend::engage_robust_solve`: numerical emphasis,
+   *        aggressive scaling, Markowitz tolerance and looser
+   *        feasibility / optimality tolerances on CPLEX; a no-op on
+   *        backends without one).  The backend parameters are restored
+   *        when the solve returns, also on error.  Used by the SDDP
+   *        aperture rescue (`aperture_rescue = numerics`).
+   */
+  [[nodiscard]] std::expected<int, Error> resolve_robust(
       const SolverOptions& solver_options = {});
 
   /**
@@ -1912,6 +2369,21 @@ public:
   }
 
   /**
+   * @brief Top-level solves of THIS LP that ended optimal.
+   *
+   * Counts every `initial_solve()` / `resolve()` /
+   * `fix_integers_and_resolve()` re-solve that left this LP optimal.
+   * Unlike `solver_stats()` it is never fed by `merge_solver_stats()`:
+   * an elastic clone's optimal solve, folded into this LP's counters for
+   * the end-of-run report, does not solve this LP and leaves no solution
+   * (no state) on it. Survives `release_backend`.
+   */
+  [[nodiscard]] constexpr std::size_t own_optimal_solves() const noexcept
+  {
+    return m_own_optimal_solves_;
+  }
+
+  /**
    * @brief Read-only access to this LP's incremental validation stats.
    *
    * Stats are accumulated by every `add_col` / `add_row` / `set_*`
@@ -1968,6 +2440,12 @@ public:
    * bump the count.  No-op when validation is disabled.
    */
   void note_flat_non_finite(const FlatLinearProblem& flat_lp);
+
+  /// Copy the flatten()-time coefficient statistics of @p flat_lp into
+  /// `m_stats_` (`lp_stats_*()`).  Shared by `load_flat` and
+  /// `defer_initial_load`, so a deferred low-memory cell reports them
+  /// before its first reconstruct.
+  void copy_lp_stats_from(const FlatLinearProblem& flat_lp);
 
   /**
    * @brief Analyze coefficient range for a single row.
@@ -2027,6 +2505,12 @@ public:
    * @brief Checks if a variable is continuous
    * @param index Column index to check
    * @return True if continuous, false otherwise
+   *
+   * Released cell (`low_memory = compress`): legitimate — e.g. a
+   * diagnostic reads the matrix between visits.  The read reconstructs
+   * the backend (snapshot + replay) and answers from it, like every
+   * bound / objective getter; it never dereferences the null backend
+   *.
    */
   [[nodiscard]] bool is_continuous(ColIndex index) const;
 
@@ -2034,6 +2518,12 @@ public:
    * @brief Checks if a variable is integer
    * @param index Column index to check
    * @return True if integer, false otherwise
+   *
+   * Released cell (`low_memory = compress`): legitimate — e.g. a
+   * diagnostic reads the matrix between visits.  The read reconstructs
+   * the backend (snapshot + replay) and answers from it, like every
+   * bound / objective getter; it never dereferences the null backend
+   *.
    */
   [[nodiscard]] bool is_integer(ColIndex index) const;
 
@@ -2302,6 +2792,12 @@ public:
   /// released or cannot tell.
   [[nodiscard]] bool has_mip_incumbent() const;
 
+  /// True when the last solve left a solution worth writing: optimal, a
+  /// polished MIP incumbent, or a MIP incumbent of a stopped solve.  False
+  /// for a solve interrupted (or failed) before any feasible point, and
+  /// for a never-solved problem.
+  [[nodiscard]] bool has_usable_solution() const;
+
   /// True iff at least one column is currently flagged integer.
   /// Cheap linear scan; short-circuits on the first integer column.
   /// Used to gate the fix-integers dual-recovery pass so pure-LP solves
@@ -2332,6 +2828,28 @@ public:
   [[nodiscard]] std::span<const int> sos2_member_cols() const noexcept
   {
     return m_sos2_member_cols_;
+  }
+
+  /// Columns DECLARED integer when the LP was built (sorted, unique):
+  /// the flat LP's ``colint`` captured at ``load_flat`` plus every later
+  /// ``set_integer`` (``add_col`` / ``add_cols`` of an ``is_integer``
+  /// column).  Unlike ``is_integer`` (the backend's live flag) this
+  /// record survives ``relax_integers`` / the fix-integers dual-recovery
+  /// pass / ``set_continuous`` and a released backend, so output code
+  /// can ask "is this an integer column of the model" after the solve.
+  /// Feeds ``options.output_dense_integer`` (dense integer `_sol`
+  /// streams, see ``OutputContext``).
+  [[nodiscard]] std::span<const Index> declared_integer_cols() const noexcept
+  {
+    return m_declared_integer_cols_;
+  }
+
+  /// True iff @p index was declared integer (see
+  /// ``declared_integer_cols``).  Binary search, O(log n_int).
+  [[nodiscard]] bool col_declared_integer(ColIndex index) const noexcept
+  {
+    return std::ranges::binary_search(m_declared_integer_cols_,
+                                      index.value_of());
   }
 
   /// True while the last `fix_integers_and_resolve` BAILED (see
@@ -2456,6 +2974,9 @@ public:
     // the CPLEX/MindOpt/Gurobi backend to allocate a
     // `numcols`-sized scratch vector `m_collb_`.  Under `off` mode
     // the cache stays empty and reads route to the live backend.
+    if (m_write_capture_ != nullptr && !m_capture_col_low_.empty()) {
+      return m_capture_col_low_;
+    }
     if (const auto sp = m_cache_.col_low(); !sp.empty()) {
       return sp;
     }
@@ -2476,6 +2997,9 @@ public:
   [[nodiscard]] auto get_col_upp_raw() const -> std::span<const double>
   {
     // Mirrors `get_col_low_raw`'s LI-cache-first pattern.
+    if (m_write_capture_ != nullptr && !m_capture_col_upp_.empty()) {
+      return m_capture_col_upp_;
+    }
     if (const auto sp = m_cache_.col_upp(); !sp.empty()) {
       return sp;
     }
@@ -2502,6 +3026,13 @@ public:
   // NOLINTNEXTLINE(bugprone-exception-escape)
   [[nodiscard]] ScaledView get_col_low() const noexcept
   {
+    if (m_write_capture_ != nullptr && !m_capture_col_low_.empty()) {
+      return {m_capture_col_low_.data(),
+              static_cast<Index>(m_capture_col_low_.size()),
+              m_scaling_.col_scales->data(),
+              m_scaling_.col_scales->size(),
+              ScaledView::Op::multiply};
+    }
     // `backend()` before the count: it may reconstruct a released
     // backend, after which the count is current.
     const double* const data = backend().col_lower();
@@ -2523,6 +3054,13 @@ public:
   // NOLINTNEXTLINE(bugprone-exception-escape)
   [[nodiscard]] ScaledView get_col_upp() const noexcept
   {
+    if (m_write_capture_ != nullptr && !m_capture_col_upp_.empty()) {
+      return {m_capture_col_upp_.data(),
+              static_cast<Index>(m_capture_col_upp_.size()),
+              m_scaling_.col_scales->data(),
+              m_scaling_.col_scales->size(),
+              ScaledView::Op::multiply};
+    }
     // `backend()` before the count: it may reconstruct a released
     // backend, after which the count is current.
     const double* const data = backend().col_upper();
@@ -2751,6 +3289,13 @@ public:
    */
   void set_col_scale(ColIndex index, double scale)
   {
+    if (m_share_cell_scales_ && m_scaling_.col_scales
+        && static_cast<size_t>(index) < m_scaling_.col_scales->size()
+        && std::bit_cast<std::uint64_t>((*m_scaling_.col_scales)[index])
+            == std::bit_cast<std::uint64_t>(scale))
+    {
+      return;  // already stored: no copy-on-write detach of shared scales
+    }
     auto& cs = detach_for_write(m_scaling_.col_scales);
     const auto sz = static_cast<size_t>(index) + 1;
     if (sz > cs.size()) {
@@ -2816,6 +3361,13 @@ public:
    */
   void set_row_scale(RowIndex index, double scale)
   {
+    if (m_share_cell_scales_ && m_scaling_.row_scales
+        && static_cast<size_t>(index) < m_scaling_.row_scales->size()
+        && std::bit_cast<std::uint64_t>((*m_scaling_.row_scales)[index])
+            == std::bit_cast<std::uint64_t>(scale))
+    {
+      return;  // already stored: no copy-on-write detach of shared scales
+    }
     auto& rs = detach_for_write(m_scaling_.row_scales);
     const auto sz = static_cast<size_t>(index) + 1;
     if (sz > rs.size()) {
@@ -2887,6 +3439,23 @@ public:
     m_scaling_.pin_logic_rows = pin;
   }
 
+  /// `LpMatrixOptions::drop_tiny_cut_coeffs` recorded for this LP (set by
+  /// `load_flat`): while true, `add_row` / `add_rows` drop a cut row's
+  /// non-pivot coefficient whose LP magnitude is below
+  /// `validation_options().effective_coeff_warn_min()`, relaxing the row
+  /// by `|a| · max(|lb|, |ub|)` of the column so it stays valid.
+  [[nodiscard]] constexpr bool drop_tiny_cut_coeffs() const noexcept
+  {
+    return m_scaling_.drop_tiny_cut_coeffs;
+  }
+
+  /// Override `drop_tiny_cut_coeffs` (unit tests that build an LP
+  /// directly).
+  void set_drop_tiny_cut_coeffs(bool drop) noexcept
+  {
+    m_scaling_.drop_tiny_cut_coeffs = drop;
+  }
+
   /**
    * @brief Gets the global objective scaling factor.
    *
@@ -2911,6 +3480,26 @@ public:
       const noexcept
   {
     return m_last_solver_options_;
+  }
+
+  /// `SolverBackend::param_stats` of the live backend (zeros when the
+  /// backend is released).  Diagnostics / tests: how often a solve
+  /// actually wrote solver parameters.
+  [[nodiscard]] SolverBackend::ParamStats solver_param_stats() const noexcept
+  {
+    return (m_backend_ != nullptr && !m_backend_released_)
+        ? m_backend_->param_stats()
+        : SolverBackend::ParamStats {};
+  }
+
+  /// `SolverBackend::native_int_param` of the live backend (nullopt when
+  /// released).  Diagnostics / tests: read back a solver parameter.
+  [[nodiscard]] std::optional<int> solver_int_param(std::string_view name) const
+  {
+    if (m_backend_ == nullptr || m_backend_released_) {
+      return std::nullopt;
+    }
+    return m_backend_->native_int_param(name);
   }
 
   /// VariableScaleMap moved from FlatLinearProblem during load_flat().
@@ -3199,7 +3788,8 @@ public:
   }
   /// @}
 
-  /// @name LP coefficient statistics (populated during load_flat from
+  /// @name LP coefficient statistics (populated by load_flat — or, for a
+  ///       deferred low-memory cell, by defer_initial_load — from the
   ///       FlatLinearProblem::stats_* fields, which are computed in
   ///       LinearProblem::flatten when LpMatrixOptions::compute_stats is true).
   /// @{
@@ -3401,6 +3991,13 @@ private:
   /// pin when the MIP is relaxed for dual recovery).
   std::vector<int> m_sos2_member_cols_;
 
+  /// Columns declared integer at build time (sorted, unique) — see
+  /// ``declared_integer_cols()``.  Reset and refilled by ``load_flat``,
+  /// extended by ``set_integer``, copied by ``clone``; never shrunk by
+  /// relaxation.  Holds `Index` (= ColIndex::value_of(), the flat LP's
+  /// `colint` type), so neither side needs a cast.
+  std::vector<Index> m_declared_integer_cols_;
+
   /// Fast-start commitment columns (sorted), captured at ``load_flat``
   /// from ``FlatLinearProblem::fast_start_cols`` — see `fast_start_cols()`.
   std::vector<int> m_fast_start_cols_;
@@ -3482,6 +4079,13 @@ private:
   /// behaviour).  Set from `LpMatrixOptions::share_label_meta`.
   bool m_share_label_meta_ {true};
 
+  /// See `set_share_cell_scales` (`sddp_options.share_cell_scales`).
+  bool m_share_cell_scales_ {false};
+
+  /// Membership in `MaterializedCellGauge`: held from a snapshot
+  /// reconstruct to the next `release_backend()`.
+  MaterializedCellToken m_materialized_ {};
+
   /// Set by `clone_from_flat(with_replay=true)` after the initial replay
   /// completes.  A throwaway clone is owned by a single chunk task (SDDP
   /// aperture pass) and destroyed at end-of-task; its replay buffer is
@@ -3491,6 +4095,42 @@ private:
   /// circuiting the per-mutation recording saves ~10⁵ vector pushes per
   /// chunk task on production-size SDDP cases.
   bool m_is_throwaway_clone_ {false};
+
+  /// Set when the structural matrix may no longer match the snapshot
+  /// plus the replay record (see `matrix_cache_authoritative`).
+  bool m_matrix_cache_stale_ {false};
+
+  /// Active `WriteCaptureScope` sink, or null.
+  LpWriteCapture* m_write_capture_ {nullptr};
+  /// Column bounds served by the raw getters during a capture (empty =
+  /// read the LP as usual).
+  std::span<const double> m_capture_col_low_ {};
+  std::span<const double> m_capture_col_upp_ {};
+
+  /// Set by a write the replay record does not mirror and `model_view`
+  /// cannot either (a bulk cost overwrite); reset when a snapshot is
+  /// installed.
+  const char* m_model_unmirrored_ {nullptr};  ///< what was not mirrored
+  /// Writes the replay record does not keep (costs; one-sided or ranged
+  /// row bounds), mirrored for `model_view` only.  Raw LP units.  A
+  /// backend rebuild reverts them on the solver too (nothing replays
+  /// them), so `reconstruct_backend` clears these maps.
+  std::map<ColIndex, double> m_model_obj_overrides_ {};
+  std::map<RowIndex, std::pair<std::optional<double>, std::optional<double>>>
+      m_model_row_bounds_ {};
+
+  /// Cache-miss counters (see `backend_coeff_reads`).
+  mutable std::size_t m_backend_coeff_reads_ {0};
+  mutable std::size_t m_backend_row_reads_ {0};
+
+  /// The snapshot's flat LP, decompressed into @p scratch when only the
+  /// compressed buffer is held; null when there is none.
+  [[nodiscard]] const FlatLinearProblem* model_flat(
+      FlatLinearProblem& scratch) const;
+
+  /// Throws `std::logic_error` when a `WriteCaptureScope` is active:
+  /// @p what cannot be captured.
+  void throw_if_capturing(std::string_view what) const;
 
   /// Snapshot + codec holder (Phase 2b of the LinearInterface split —
   /// see ``include/gtopt/lp_snapshot_holder.hpp``).  Owns the flat LP
@@ -3599,6 +4239,9 @@ private:
   /// interfaces on the main thread at end of run.
   SolverStats m_solver_stats_ {};
 
+  /// Optimal top-level solves of this LP only (see `own_optimal_solves`).
+  std::size_t m_own_optimal_solves_ {0};
+
   /// Per-LP build-time validation thresholds.  Defaults installed at
   /// construction (see `LpValidationOptions`); replaced at `load_flat`
   /// time by the matching field in `LpMatrixOptions::validation` once
@@ -3612,6 +4255,18 @@ private:
   /// available for end-of-build summarisation via
   /// `LpValidationStats::log_summary`.
   LpValidationStats m_validation_stats_ {};
+
+  /// Log (once per column) a bound write that widens a column past the
+  /// box of a dropped cut term (`m_cut_drop_boxes_`).
+  void check_cut_drop_box(ColIndex c, char which, double value);
+
+  /// LP-raw box [lo, hi] over which a cut term of the column (key: raw
+  /// column index) was dropped and its cut relaxed by the cut
+  /// coefficient filter.  The relaxed cut is valid only while the
+  /// column's box stays inside it; `set_col_bounds_raw` logs a bound
+  /// that widens past it.  Not carried to clones or replays.
+  std::unordered_map<int, std::pair<double, double>> m_cut_drop_boxes_ {};
+  int m_cut_drop_widen_count_ {0};
 };
 
 /// RAII guard that decompresses a LinearInterface's flat LP on construction
@@ -3636,7 +4291,16 @@ public:
     m_li_.disable_compression();
   }
 
-  ~DecompressionGuard() noexcept { m_li_.enable_compression(); }
+  /// Re-compressing may allocate (and log); a failure leaves the
+  /// snapshot uncompressed, which is still correct, so it never
+  /// escapes the destructor.
+  ~DecompressionGuard() noexcept
+  {
+    try {
+      m_li_.enable_compression();
+    } catch (...) {  // NOLINT(bugprone-empty-catch)
+    }
+  }
 
   DecompressionGuard(const DecompressionGuard&) = delete;
   DecompressionGuard& operator=(const DecompressionGuard&) = delete;

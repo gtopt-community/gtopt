@@ -485,6 +485,10 @@ The GUI service has a single shared **access token** (no user accounts).
   total size they expand to (`GTOPT_GUI_MAX_ZIP_MEMBERS`,
   `GTOPT_GUI_MAX_UNCOMPRESSED_BYTES`), with the shared
   `gtopt_shared.safe_archive` checks; larger uploads get `413`.
+  Extraction is confined: `zipfile` strips absolute paths and `..`
+  components so a member cannot land outside the case directory, and a
+  member that expands past the byte budget mid-read (`UploadLimitError`)
+  is rejected instead of being read to the end.
 - **Logs.** The server log lives in `$XDG_STATE_HOME/gtopt/guiservice.log`
   (never a shared `/tmp` file); `GET /api/logs` serves recent lines with
   tokens and keys redacted.

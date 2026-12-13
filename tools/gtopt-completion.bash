@@ -48,8 +48,20 @@ _gtopt()
         --aperture-chunk-mode)
             COMPREPLY=( $(compgen -W "per_scene per_aperture chunked" -- "$cur") )
             return ;;
+        --log-async-policy)
+            COMPREPLY=( $(compgen -W "nonblocking block overrun_oldest sync" -- "$cur") )
+            return ;;
         --aperture-chunk-size)
             COMPREPLY=( $(compgen -W "auto 2 4 8 16" -- "$cur") )
+            return ;;
+        --aperture-failure-dump)
+            COMPREPLY=( $(compgen -W "none no_cut all" -- "$cur") )
+            return ;;
+        --aperture-rescue)
+            COMPREPLY=( $(compgen -W "none numerics" -- "$cur") )
+            return ;;
+        --infeasibility-dump-after)
+            COMPREPLY=( $(compgen -W "-1 0" -- "$cur") )
             return ;;
         --write-out)
             COMPREPLY=( $(compgen -W "all none solution sol dual reduced_cost rcost rc" -- "$cur") )
@@ -66,7 +78,8 @@ _gtopt()
         --sddp-convergence-tol|--sddp-elastic-penalty|--lp-coeff-ratio|\
         --memory-limit|--memory-quota|--cpu-factor|--cpu-quota|\
         --swap-limit|--swap-growth|\
-        --mip-gap|--time-limit|--log-flush-interval)
+        --mip-gap|--time-limit|--log-flush-interval|\
+        --aperture-failure-dump-max)
             return ;;
         --build-mode)
             COMPREPLY=( $(compgen -W "serial scene-parallel full-parallel direct-parallel" -- "$cur") )
@@ -85,12 +98,14 @@ _gtopt()
             --lp-only -c --lp-debug --lp-compression --lp-coeff-ratio
             --json-file -j
             --stats -S --trace-log -T --async-logger --no-async-logger
-            --log-flush-interval
+            --log-async-policy --log-flush-interval
             --algorithm -a --threads -t --time-limit
             --use-single-bus -b --use-kirchhoff -k
             --no-scale --no-mip --mip-gap
             --naming-dialect --list-dialects
             --sddp-num-apertures --aperture-chunk-mode --aperture-chunk-size
+            --aperture-failure-dump --aperture-failure-dump-max
+            --aperture-rescue --infeasibility-dump-after
             --recover
             --sddp-max-iterations --sddp-min-iterations
             --sddp-convergence-tol --sddp-elastic-penalty

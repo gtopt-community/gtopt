@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-"""Carbon value of stored water and energy from a pure-emission solve.
+"""Carbon value of stored water, energy and LNG from a pure-emission solve.
 
 Workflow::
 
@@ -8,14 +8,18 @@ Workflow::
 1. Solve ``case.json`` with ``--set model_options.objective_mode=emissions``
    into ``<out>/emissions_run`` (skipped with ``--emissions-output DIR``,
    an existing emissions-objective run).
-2. Read its ``Reservoir/water_value_dual`` and ``Battery/energy_dual``.
-3. Write ``<out>/Reservoir/emission_value_dual.parquet`` and
-   ``<out>/Battery/emission_value_dual.parquet``.
+2. Read its ``Reservoir/water_value_dual``, ``Battery/energy_dual``,
+   ``LngTerminal/energy_dual`` and ``GasNode/balance_dual``.
+3. Write ``<out>/<Class>/emission_value_dual.parquet`` for each class
+   present.
 
 Units.  In the emissions objective every objective coefficient is in
 tCO2-eq of the reference zone (``model_options.emission_slack_zone``,
 the only zone by default), so the duals are too:
-tCO2-eq per hm³ for reservoirs, tCO2-eq per MWh for batteries, with the
+tCO2-eq per hm³ for reservoirs, tCO2-eq per MWh for batteries,
+tCO2-eq per m³ of LNG for LNG tanks (the flare's CO2 and methane slip
+are counted in the emissions objective, reported only in the cost one),
+tCO2-eq per km³ of gas at gas nodes, with the
 same sign convention and the same probability / discount back-scaling
 as the cost-mode duals.  Multiply by the reference zone ``price`` for
 money.  ``--cost-output DIR`` adds the cost-mode dual of the same cell
@@ -25,6 +29,7 @@ as ``cost_value`` ($ per stored unit) for side-by-side reading.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import subprocess  # noqa: S404 - runs the gtopt solver binary
 from collections.abc import Sequence
@@ -32,16 +37,50 @@ from pathlib import Path
 
 import pandas as pd
 
+from gtopt_shared import output_reader
 from gtopt_shared.gtopt_binary import find_gtopt_binary
 from gtopt_shared.dataframe import write_parquet
-from gtopt_shared.results_reader import find_stream
 
 logger = logging.getLogger(__name__)
+
+
+def _input_directory_assignment(planning: Path) -> list[str]:
+    """``--set input_directory=...`` for a case whose JSON names one.
+
+    gtopt resolves the case's relative input files against
+    ``input_directory`` as given; when the tool is run from another
+    working directory the relative path dangles.  Forward the path
+    resolved against the planning JSON's own directory so the solve
+    reads the same inputs the case was built with.
+    """
+    try:
+        with planning.open(encoding="utf-8") as fh:
+            options = json.load(fh).get("options", {}) or {}
+        raw = options.get("input_directory")
+    except (OSError, ValueError) as exc:
+        logger.warning("%s: cannot read options.input_directory (%s)", planning, exc)
+        return []
+    if not raw:
+        return []
+    path = Path(str(raw))
+    if not path.is_absolute():
+        path = planning.parent / path
+    return ["--set", f"input_directory={path}"]
+
 
 #: storage class -> (input dual stream, unit of the emission value)
 STORAGE_STREAMS: dict[str, tuple[str, str]] = {
     "Reservoir": ("water_value_dual", "tCO2e/hm3"),
     "Battery": ("energy_dual", "tCO2e/MWh"),
+    # LNG tank: the emission value of one more m³ of LNG in the tank
+    # (e.g. +1.47 tCO2e/m3_LNG when it would be flared, the flare CO2 +
+    # GWP100 x CH4 slip; the plant's combustion when it would be burnt).
+    # Unit catalog spelling: per m³ of LNG (liquid).
+    "LngTerminal": ("energy_dual", "tCO2e/m3"),
+    # Gas-network node balance: the emission value of one more km³ of gas
+    # delivered at the node.
+    # gtopt's gas "km³" is a thousand m³: dam³ in the unit catalog.
+    "GasNode": ("balance_dual", "tCO2e/dam3"),
 }
 
 OUTPUT_FIELD = "emission_value_dual"
@@ -67,6 +106,7 @@ def run_emissions_solve(
     """Solve @p planning with the emissions objective into @p output_dir."""
     output_dir.mkdir(parents=True, exist_ok=True)
     cmd = [gtopt_bin, str(planning), "-d", str(output_dir)]
+    cmd += _input_directory_assignment(planning)
     for assignment in emissions_overrides(slack_zone):
         cmd += ["--set", assignment]
     cmd += list(extra_args)
@@ -75,16 +115,9 @@ def run_emissions_solve(
 
 
 def _read_stream(class_dir: Path, field: str) -> pd.DataFrame | None:
-    paths = find_stream(class_dir, field)
-    if not paths:
+    df = output_reader.read_stream_pandas(class_dir.parent, f"{class_dir.name}/{field}")
+    if df is None:
         return None
-    frames = []
-    for path in paths:
-        if ".parquet" in path.name:
-            frames.append(pd.read_parquet(path))
-        else:
-            frames.append(pd.read_csv(path))
-    df = pd.concat(frames, ignore_index=True)
     keys = [k for k in _KEYS if k in df.columns]
     if "value" not in df.columns:
         # Legacy wide layout: one ``uid:<N>`` column per element.
@@ -146,7 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="gtopt_emission_dual",
         description=(
-            "Carbon value of stored water and energy: solve a case with the "
+            "Carbon value of stored water, energy and LNG: solve a case with the "
             "emissions objective and write the storage duals in tCO2-eq."
         ),
     )

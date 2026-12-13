@@ -26,18 +26,17 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import gtopt_result_stream
+
 TOL = 1e-6
-SUFFIX = "_s0_p0.csv"  # scene 0, phase 0 of a monolithic solve
 _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
 
-def read_long(path: Path) -> dict[tuple[int, int], float]:
-    """``{(block, uid): value}`` of a long-layout gtopt output CSV."""
-    with path.open(newline="") as fh:
-        return {
-            (int(r["block"]), int(r["uid"])): float(r["value"])
-            for r in csv.DictReader(fh)
-        }
+def read_long(out: Path, stem: str) -> dict[tuple[int, int], float]:
+    """``{(block, uid): value}`` of result stream @p stem
+    (``"<Class>/<field>"``) of a monolithic solve, in any output layout
+    (``per_scene`` / ``per_phase``, CSV or Parquet); ``{}`` when absent."""
+    return gtopt_result_stream.block_uid_values(out, stem)
 
 
 def _sum_by_zone(
@@ -88,8 +87,9 @@ def check(case: dict, out: Path) -> list[str]:
             for p in system["reserve_provision_array"]
             if f"{key}max" in p
         }
-        path = out / "ReserveProvision" / f"{side}provision_sol{SUFFIX}"
-        provided = _sum_by_zone(read_long(path) if path.exists() else {}, zone_of)
+        provided = _sum_by_zone(
+            read_long(out, f"ReserveProvision/{side}provision_sol"), zone_of
+        )
         for zone in zones:
             for block, req in enumerate(zone[f"{key}req"][0], start=1):
                 got = provided.get((block, zone["uid"]), 0.0)
@@ -102,9 +102,10 @@ def check(case: dict, out: Path) -> list[str]:
     pf = inertia_factors(system)
     for zone in system.get("inertia_zone_array", []):
         req = float(zone["requirement"])
-        path = out / "InertiaProvision" / f"provision_sol{SUFFIX}"
         per_block: dict[int, float] = defaultdict(float)
-        for (block, uid), value in (read_long(path) if path.exists() else {}).items():
+        for (block, uid), value in read_long(
+            out, "InertiaProvision/provision_sol"
+        ).items():
             per_block[block] += pf.get(uid, 0.0) * value
         for block in range(1, len(case["simulation"]["block_array"]) + 1):
             if per_block[block] < req - TOL:

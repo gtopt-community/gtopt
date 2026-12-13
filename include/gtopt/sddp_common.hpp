@@ -26,6 +26,7 @@
 #include <gtopt/iteration.hpp>
 #include <gtopt/phase.hpp>
 #include <gtopt/scene.hpp>
+#include <gtopt/solver_status_document.hpp>
 
 namespace gtopt
 {
@@ -193,7 +194,7 @@ public:
   /// All three identifiers are stored as UIDs — the recorder never
   /// performs arithmetic on them and never assumes a particular
   /// numeric layout.  Internally, per-row activity is held in a
-  /// `std::map<PhaseUid, char>` keyed by `PhaseUid`; `to_json()` emits
+  /// `std::map<PhaseUid, char>` keyed by `PhaseUid`; `to_status()` emits
   /// the inner map in sorted-UID order, so the resulting `"cells"`
   /// string positions correspond to the natural PhaseUid ordering
   /// (typically 1-based contiguous, but the recorder no longer
@@ -204,13 +205,11 @@ public:
               PhaseUid phase_uid,
               GridCell state);
 
-  /// Return a snapshot of the grid as a JSON fragment (no trailing comma).
-  /// Format: "phase_grid": {"rows": [{"i":0,"s":0,"cells":"FF.FB..."}, ...]}
-  /// Cells are emitted in PhaseUid-sorted order, with '.' filling any
-  /// missing UID slot in `[first_uid, last_uid]` so the position of
-  /// each character corresponds to its PhaseUid offset from the
-  /// minimum UID seen for the row.
-  [[nodiscard]] std::string to_json() const;
+  /// A snapshot of the grid as the `"phase_grid"` block of the status
+  /// document: one row per (iteration, scene), its `cells` a UID-keyed
+  /// object (`{"<PhaseUid>": "<state letter>"}`) holding only the
+  /// recorded PhaseUids, in ascending PhaseUid order.
+  [[nodiscard]] StatusPhaseGrid to_status() const;
 
   /// True when at least one cell has been recorded.
   [[nodiscard]] bool empty() const;

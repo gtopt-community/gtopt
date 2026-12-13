@@ -15,6 +15,9 @@
  *
  *   −θ_a + θ_b + x_τ · f_p − x_τ · f_n  =  −φ
  *
+ * (a controllable PST moves φ to the LHS as the column α:
+ * `−θ_a + θ_b + x_τ·f + α = 0`, α ∈ [α_min, α_max]).
+ *
  * where `x_τ = τ · X / V²` is the off-nominal-tap-corrected susceptance
  * and `φ` is the line's phase-shift angle (radians).  In
  * `piecewise_direct` line-loss mode the `f_p` / `f_n` aggregator
@@ -93,9 +96,17 @@ struct LineKvlInputs
   std::string_view class_name;  ///< `Line::class_name.full_name()` ("Line")
   std::string_view theta_constraint_name;  ///< `LineLP::ThetaName` ("theta")
   std::optional<double> reactance;  ///< `sc.stage_reactance(stage, …)`
-  double voltage;  ///< per-stage V (default 1.0 if unset)
+  double voltage;  ///< per-stage V (default 1.0 if unset; classification)
+  /// Impedance base V² of `x_τ = τ·X/V²`: `voltage²`, or
+  /// `PlanningOptionsLP::line_pu_base_mva` [MVA] of a per-unit line
+  /// (`LineLP::impedance_v2`)
+  double impedance_v2;
   double tap_ratio;  ///< per-stage τ (default 1.0)
   double phase_shift_deg;  ///< per-stage φ in degrees (default 0.0)
+  /// Controllable PST: per-block angle columns α [deg] stamped with
+  /// `+π/180` in place of the fixed φ (`phase_shift_deg` is then 0).
+  /// nullptr / empty → fixed-angle line.
+  const BIndexHolder<ColIndex>* phase_shift_cols {nullptr};
 };
 
 /// Emit one KVL equality row per block for a single line.  Returns

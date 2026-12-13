@@ -33,6 +33,7 @@ struct json_data_contract<ReservoirDischargeLimit>
       json_variant_null<"waterway", OptSingleId, jvtl_SingleId>,
       json_variant_null<"turbine", OptSingleId, jvtl_SingleId>,
       json_variant<"reservoir", SingleId>,
+      json_string_null<"applies_to", OptName>,
       json_array_null<"segments",
                       std::vector<ReservoirDischargeLimitSegment>,
                       ReservoirDischargeLimitSegment>>;
@@ -45,6 +46,7 @@ struct json_data_contract<ReservoirDischargeLimit>
                                  ddl.waterway,
                                  ddl.turbine,
                                  ddl.reservoir,
+                                 ddl.applies_to,
                                  ddl.segments);
   }
 };

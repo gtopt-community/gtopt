@@ -1,0 +1,14 @@
+# Params are coefficients: param x variable in every order and shape.
+param a = 2;
+param k_dry[month] = [0.2, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2];
+set S within stage := 1 2;
+param f{S} default 1 := 1 0.5  2 1.5;
+
+constraint min_flow: waterway('W').flow >= a + k_dry * flow('F').flow;
+constraint min_flow_m: waterway('W').flow >= a + k_dry[month] * flow('F').flow;
+constraint rev: waterway('W').flow * k_dry <= 100;
+constraint pp: a * f * k_dry * generator('G1').generation <= 100;
+constraint par: (k_dry + 1) * generator('G1').generation <= 100;
+constraint dist: a * (generator('G1').generation - generator('G2').generation) <= 10;
+constraint dur: k_dry * block.duration * waterway('W').flow <= 100;
+constraint wrap: a * sum(generator(all).generation) + f * abs(line('L1').flow) <= 900;

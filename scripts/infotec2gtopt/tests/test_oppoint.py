@@ -127,9 +127,28 @@ def test_build_without_dispatch(setup: tuple[Path, Path], tmp_path: Path) -> Non
     (res / "Generator" / "generation_sol.csv").write_text(
         "scenario,stage,block,uid,value\n1,1,1,1,0.0\n"
     )
+    (res / "Demand").mkdir()
+    (res / "Demand" / "load_sol.csv").write_text("scenario,stage,block,uid,value\n")
     rep = op.build(net_dir, case, res, tmp_path / "op", op.OpOptions(slack="nobody"))
     assert rep["rows"] == {"units": 0, "injections": 0}
     assert rep["slack_unit"] is None
+
+
+def test_build_without_solution_streams_is_an_error(
+    setup: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """A wrong results dir used to give an all-zero dispatch (#887)."""
+    net_dir, case = setup
+    res = tmp_path / "wrong"
+    res.mkdir()
+    with pytest.raises(FileNotFoundError, match=r"Generator/generation_sol"):
+        op.build(net_dir, case, res, tmp_path / "op", op.OpOptions())
+    (res / "Generator").mkdir()
+    (res / "Generator" / "generation_sol.csv").write_text(
+        "scenario,stage,block,uid,value\n"
+    )
+    with pytest.raises(FileNotFoundError, match=r"Demand/load_sol"):
+        op.build(net_dir, case, res, tmp_path / "op", op.OpOptions())
 
 
 def test_acflow_every_block(setup: tuple[Path, Path], tmp_path: Path) -> None:

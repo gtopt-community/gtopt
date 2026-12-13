@@ -1,0 +1,5 @@
+# Canonical author identities (git log/shortlog/blame honour this file).
+# The you@example.com commits were made with an unconfigured git identity.
+Marcelo Matus <marcelomatusacuna@gmail.com> <you@example.com>
+Marcelo Matus <marcelomatusacuna@gmail.com> Your Name <you@example.com>
+Marcelo Matus <marcelomatusacuna@gmail.com> Marcelo Matus <you@example.com>

@@ -19,9 +19,11 @@
 
 #pragma once
 
+#include <map>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -32,6 +34,31 @@
 
 namespace gtopt
 {
+
+/// `commitment_cross_stage`: one commitment period a stage leaves to the
+/// next stage of the same phase (one LP).
+struct CommitmentCrossPeriod
+{
+  ColIndex ucol;
+  ColIndex vcol;
+  ColIndex wcol;
+  double hours {0.0};  ///< real period length [h]
+  StageUid stage_uid;  ///< stage of the period (row labels)
+  BlockUid buid;  ///< its representative block (row labels)
+};
+/// What a (scenario, stage) of a commitment leaves to the next stage of
+/// the phase: written by the stage's `add_to_lp`, read by the next one's.
+struct CommitmentCrossTail
+{
+  /// The commitment built nothing at the stage because its target had
+  /// no dispatch column (pmax = 0 over the stage): the unit ends OFF.
+  bool off {false};
+  /// Trailing periods (this stage and linked earlier ones) whose min
+  /// up / down window can still reach the next stage, in time order.
+  std::vector<CommitmentCrossPeriod> history;
+  std::optional<ColIndex> last_gcol;  ///< dispatch of the last block
+  ColIndex last_ucol;  ///< status of the last block
+};
 
 class CommitmentLP : public ObjectLP<Commitment>
 {
@@ -54,6 +81,10 @@ public:
   static constexpr std::string_view SegmentName {"segment"};
   static constexpr std::string_view MinUpTimeName {"min_up_time"};
   static constexpr std::string_view MinDownTimeName {"min_down_time"};
+  /// Min up / down windows continued across a stage boundary
+  /// (`commitment_cross_stage`), labelled by the start period.
+  static constexpr std::string_view MinUpCrossName {"min_up_time_cross"};
+  static constexpr std::string_view MinDownCrossName {"min_down_time_cross"};
   static constexpr std::string_view HotStartName {"hot_start"};
   static constexpr std::string_view WarmStartName {"warm_start"};
   static constexpr std::string_view ColdStartName {"cold_start"};
@@ -223,6 +254,38 @@ private:
     double pmin;
     double pmax;
   };
+  /// Upper bound of the gated column @p gcol (generation, or served load
+  /// for a Demand target) at @p buid: the big-M of the C2 ``gen_upper``
+  /// row, the ramp / startup-ramp defaults, the operation wear span and
+  /// the power-based rows.  Fails the LP build (``fail_lp``, field
+  /// ``pmax``) naming @p target when the bound is the unbounded sentinel
+  /// or non-finite, instead of stamping it into a matrix coefficient.
+  /// Upper bound of the gated column, or nullopt when it is the
+  /// unbounded sentinel (DblMax / solver infinity).
+  [[nodiscard]] static std::optional<double> gated_pmax_if_finite(
+      const LinearProblem& lp, ColIndex gcol);
+  /// True when a field of this commitment uses Pmax (ramps, wear, start
+  /// / no-load costs): an unbounded gated column is then an error.
+  [[nodiscard]] bool gate_needs_finite_pmax() const noexcept;
+  /// Finite Pmax of the gated column, or nullopt when it is unbounded
+  /// and nothing uses the gate (vacuous `p <= inf*u`: the gen_upper row
+  /// is omitted).  Unbounded but used (@p block_needs_pmax: power-based
+  /// rows or a conditional pmin > 0; or gate_needs_finite_pmax()):
+  /// fails the build via finite_gated_pmax.
+  [[nodiscard]] std::optional<double> gate_pmax_or_vacuous(
+      const LinearProblem& lp,
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      ColIndex gcol,
+      BlockUid buid,
+      std::string_view target,
+      bool block_needs_pmax) const;
+  [[nodiscard]] double finite_gated_pmax(const LinearProblem& lp,
+                                         const ScenarioLP& scenario,
+                                         const StageLP& stage,
+                                         ColIndex gcol,
+                                         BlockUid buid,
+                                         std::string_view target) const;
   /// `startup_wear_cost` at @p rep_buid, validated (>= 0); recorded in
   /// @p coefs when non-zero.
   [[nodiscard]] double resolve_start_wear(const ScenarioLP& scenario,
@@ -318,6 +381,27 @@ private:
   /// per scope window (hour / day / week / horizon).  Indexed by the
   /// window-ending block uid so the dual on each row is recoverable.
   STBIndexHolder<RowIndex> max_starts_rows_;
+
+  /// `commitment_cross_stage`: what each (scenario, stage) leaves to the
+  /// next stage of the same phase (one LP).
+  std::map<std::tuple<ScenarioUid, StageUid>, CommitmentCrossTail> cross_tails_;
+  /// The tail of the previous stage when it is in the same phase (this
+  /// LP) and chronological; nullptr otherwise.
+  void add_min_up_down_rows(const ScenarioLP& scenario,
+                            const StageLP& stage,
+                            LinearProblem& lp,
+                            std::span<const size_t> period_starts,
+                            std::span<const double> period_real,
+                            const BIndexHolder<ColIndex>& ucols,
+                            const BIndexHolder<ColIndex>& vcols,
+                            const BIndexHolder<ColIndex>& wcols,
+                            bool cyclic,
+                            double min_up_hours,
+                            double min_down_hours);
+  [[nodiscard]] const CommitmentCrossTail* cross_stage_prev(
+      const SystemContext& sc,
+      const ScenarioLP& scenario,
+      const StageLP& stage) const;
 
   /// Declared `long_transition` mode of a cyclic unit whose time
   /// constraints @p long_list exceed the typical period (empty when none

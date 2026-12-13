@@ -1,6 +1,7 @@
 /**
  * @file      carrier_storage_lp.cpp
- * @brief     CarrierStorageLP — thermal / hydrogen / ammonia storage
+ * @brief     CarrierStorageLP — thermal / hydrogen / ammonia / commodity
+ *            storage
  * @date      Tue Nov 24 2026
  * @author    marcelo
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
@@ -11,9 +12,12 @@
  * charge / discharge columns and the carrier-node coupling.
  */
 
+#include <gtopt/active_ref.hpp>
 #include <gtopt/ammonia_node_lp.hpp>
 #include <gtopt/ammonia_storage_lp.hpp>
 #include <gtopt/carrier_storage_lp.hpp>
+#include <gtopt/commodity_node_lp.hpp>
+#include <gtopt/commodity_storage_lp.hpp>
 #include <gtopt/hydrogen_node_lp.hpp>
 #include <gtopt/hydrogen_storage_lp.hpp>
 #include <gtopt/linear_problem.hpp>
@@ -74,7 +78,9 @@ bool CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::add_to_lp(
   // Registered BEFORE the activity check, like Battery / Bus / Generator:
   // a filtered `sum(...(all : type=...))` must see an inactive storage and
   // count its term as an inactive drop, not silently filter it out.
-  if (const auto& t = data.type) {
+  if (const auto& t = data.type;
+      t && sc.need_ampl_element_metadata(ampl_name, uid))
+  {
     AmplElementMetadata metadata;
     metadata.emplace_back(TypeKey, *t);
     sc.register_ampl_element_metadata(ampl_name, uid, std::move(metadata));
@@ -105,16 +111,39 @@ bool CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::add_to_lp(
   map_reserve(finps, blocks.size());
   map_reserve(fouts, blocks.size());
 
+  // An active storage on a node that is out of service in this stage
+  // has no balance row to charge from or discharge into: its flows are
+  // pinned at 0 (the stored energy is carried over unchanged), as
+  // BatteryLP does for a single-flow battery on an inactive bus.
+  // Without the pin `finp` charged carrier from nothing (free carrier
+  // that a later stage could discharge into the then active node).
+  const auto& node_ref = data.*NodeRef;
+  const NodeLP* node_lp = nullptr;
+  if (node_ref.has_value()) {
+    const ObjectSingleId<NodeLP> node_sid {node_ref.value()};
+    node_lp = active_ref(sc, node_sid, stage);
+    if (node_lp == nullptr) {
+      warn_ref_once(cname.full_name(),
+                    uid,
+                    "storage flow (node out of service: flows pinned at 0)",
+                    sc.element(node_sid).uid());
+    }
+  }
+  const bool flows_closed = node_ref.has_value() && node_lp == nullptr;
+  const double flow_uppb = flows_closed ? 0.0 : LinearProblem::DblMax;
+
   double fs = 1.0;
   for (auto&& block : blocks) {
     const auto buid = block.uid();
     finps[buid] = lp.add_col(SparseCol {
+        .uppb = flow_uppb,
         .class_name = Element::class_name.full_name(),
         .variable_name = FinpName,
         .variable_uid = uid,
         .context = make_block_context(scenario.uid(), stage.uid(), block.uid()),
     });
     fouts[buid] = lp.add_col(SparseCol {
+        .uppb = flow_uppb,
         .class_name = Element::class_name.full_name(),
         .variable_name = FoutName,
         .variable_uid = uid,
@@ -130,6 +159,7 @@ bool CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::add_to_lp(
       .variable_uid = uid,
       .energy_scale = es,
       .flow_scale = fs,
+      .energy_equivalent_factor = data.energy_equivalent_factor.value_or(1.0),
       .integration =
           sc.options().storage_integration(std::nullopt, /*reservoir=*/false),
   };
@@ -163,19 +193,15 @@ bool CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::add_to_lp(
   // Sign convention (mirrors BusLP):
   //   * finp (charging) pulls the carrier from the node     → −1
   //   * fout (discharging) injects the carrier to the node  → +1
-  if (const auto& node_ref = data.*NodeRef; node_ref.has_value()) {
-    using NodeSId = ObjectSingleId<NodeLP>;
-    const auto& node_lp = sc.element<NodeLP>(NodeSId {node_ref.value()});
-    if (node_lp.is_active(stage)) {
-      const auto& brows = node_lp.balance_rows_at(scenario, stage);
-      const auto& finps_at = finp_cols.at(st_key);
-      const auto& fouts_at = fout_cols.at(st_key);
-      for (auto&& block : blocks) {
-        const auto buid = block.uid();
-        auto& brow = lp.row_at(brows.at(buid));
-        brow[finps_at.at(buid)] = -1.0;
-        brow[fouts_at.at(buid)] = +1.0;
-      }
+  if (node_lp != nullptr) {
+    const auto& brows = node_lp->balance_rows_at(scenario, stage);
+    const auto& finps_at = finp_cols.at(st_key);
+    const auto& fouts_at = fout_cols.at(st_key);
+    for (auto&& block : blocks) {
+      const auto buid = block.uid();
+      auto& brow = lp.row_at(brows.at(buid));
+      brow[finps_at.at(buid)] = -1.0;
+      brow[fouts_at.at(buid)] = +1.0;
     }
   }
 
@@ -218,6 +244,10 @@ template class CarrierStorageLP<AmmoniaStorage,
                                 AmmoniaNodeLP,
                                 &AmmoniaStorage::ammonia_node,
                                 storage_state_defaults::ammonia_storage>;
+template class CarrierStorageLP<CommodityStorage,
+                                CommodityNodeLP,
+                                &CommodityStorage::commodity_node,
+                                storage_state_defaults::commodity_storage>;
 
 // NOLINTEND(readability-redundant-parentheses)
 

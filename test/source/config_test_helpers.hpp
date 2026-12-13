@@ -27,11 +27,10 @@
 #include <string_view>
 #include <system_error>
 
-#include <daw/json/daw_json_link.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/platform/process.hpp>
+
+#include "json_parse_helpers.hpp"
 
 namespace gtopt::test::config
 {
@@ -207,7 +206,7 @@ inline void write_text(const fs::path& file, std::string_view text)
 [[nodiscard]] inline Planning read_planning(const fs::path& file)
 {
   const auto text = slurp(file);
-  return daw::json::from_json<Planning>(text, StrictParsePolicy);
+  return gtopt::test_json::planning_from_json_strict(text);
 }
 
 }  // namespace gtopt::test::config

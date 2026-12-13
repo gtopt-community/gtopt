@@ -57,7 +57,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "duration",
             _J_NUM,
             True,
-            "Block duration in hours (e.g. 1.0 for hourly)",
+            "Block duration in hours (e.g. 1.0 for hourly) [h]",
             1.0,
         ),
         (
@@ -65,7 +65,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Node time inside the stage period (real hours) for "
-            "ramp_formula=central2. Default: block midpoint.",
+            "ramp_formula=central2. Default: block midpoint [h].",
             None,
         ),
         (
@@ -94,7 +94,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "discount_factor",
             _J_NUM,
             False,
-            "Discount factor applied to this stage's costs (default: 1.0)",
+            "Discount factor applied to this stage's costs (default: 1.0) [p.u.]",
             1.0,
         ),
         (
@@ -115,6 +115,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "dependent_hydrology",
+            _J_BOOL,
+            False,
+            "Dependent-hydrology (snowmelt) stage, PLP FDesh = T: the SDDP "
+            "backward apertures of this stage re-draw only the flows marked "
+            "independent_hydrology; every other flow keeps the scene's own "
+            "inflow. False / unset = every flow follows the aperture.",
+            None,
+        ),
+        (
             "cycle_group",
             _J_INT,
             False,
@@ -129,7 +139,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Repetitions of this stage inside its cycle_group (e.g. days per "
             "typical week). Default: stage duration / period_hours (stage "
-            "duration / 24 without period_hours).",
+            "duration / 24 without period_hours) [count].",
             None,
         ),
         (
@@ -138,7 +148,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Real length (h) of the chronological period sampled by the stage "
             "(168 typical week). Block durations become weights; real step = "
-            "duration x period_hours / stage duration.",
+            "duration x period_hours / stage duration [h].",
             None,
         ),
         (
@@ -163,8 +173,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "start_hour",
             _J_NUM,
             False,
-            "Clock time of the stage start [h after midnight, taken modulo "
-            "24], e.g. 12 for a typical week from Wednesday 12:00. Only read "
+            "Clock time of the stage start [h] after midnight, taken modulo "
+            "24, e.g. 12 for a typical week from Wednesday 12:00. Only read "
             "by the daily commitment grid (commitment_breaks). Default 0.",
             None,
         ),
@@ -187,7 +197,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "probability_factor",
             _J_NUM,
             False,
-            "Probability weight of this scenario (default: 1.0)",
+            "Probability weight of this scenario (default: 1.0) [p.u.]",
             1.0,
         ),
         (
@@ -204,7 +214,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Optional ranking index for an exogenous social-risk tail "
             "(model_options.risk_rank_by = index), e.g. a hydrology index "
-            "wet -> dry; risk_tail picks the side.",
+            "wet -> dry; risk_tail picks the side [index].",
             None,
         ),
     ],
@@ -228,6 +238,18 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "aperture_probabilities",
+            _J_ARR,
+            False,
+            (
+                "JSON array of per-phase aperture weights [p.u.], parallel to "
+                "apertures (same length). Replaces probability_factor x "
+                "multiplicity for this phase; normalised over the selected "
+                "entries (num_apertures renormalises). Empty = default weights."
+            ),
+            None,
+        ),
+        (
             "continuous",
             _J_BOOL,
             False,
@@ -241,8 +263,26 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             (
-                "Optional per-phase override of the SDDP backward-pass **aperture system**: a path"
-                " to a Planning JSON whose `.system` (and its `.options.model_options`) replace…"
+                "Optional per-phase override of the SDDP backward-pass **aperture "
+                "system**: a path to a Planning JSON whose `.system` (and its "
+                "`.options.model_options`) replaces the regular system when solving "
+                "this phase's apertures. Highest priority (Phase -> CascadeLevel -> "
+                "sddp_options -> regular system); the reduced system must keep the "
+                "same inter-phase state elements (matched by uid)."
+            ),
+            None,
+        ),
+        (
+            "hydro_dependent",
+            _J_BOOL,
+            False,
+            (
+                "Snowmelt (hydro-dependent) phase, PLP FDesh = T on the phase's "
+                "LAST stage: flags that stage as Stage.dependent_hydrology. Under "
+                "sddp_options.dependent_hydrology_mode = persistent (multicut) the "
+                "scene's phase LP prices only its own future-cost column (identity "
+                "transition); its backward apertures re-draw only "
+                "independent_hydrology flows. Default: false."
             ),
             None,
         ),
@@ -264,6 +304,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             True,
             "Number of scenarios in this scene",
             1,
+        ),
+        (
+            "exchange_group",
+            _J_INT,
+            False,
+            "SDDP cut-sharing group (one_phi / exchangeable): scenes with the "
+            "same value share the same future from phase 1 on; unset on every "
+            "scene = computed from the input",
+            None,
         ),
     ],
     # ------------------------------------------------------------------
@@ -311,6 +360,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "LinDistFlow shunt reactive injection at 1 p.u. [MVAr] "
             "(capacitive > 0; injects shunt_q·|V|²)",
+            None,
+        ),
+        (
+            "shunt_p",
+            _J_NUM,
+            False,
+            "AC shunt active injection at 1 p.u. [MW] (the power flow "
+            "consumes shunt_p·|V|²; a constant-conductance load; ignored "
+            "by the DC LP)",
             None,
         ),
         (
@@ -380,6 +438,39 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Phase-shift angle φ [degrees] for PSTs (default 0); "
             "shifts Kirchhoff RHS by -σ_θ·φ_rad (per-stage schedule supported)",
+            None,
+        ),
+        (
+            "phase_shift_mode",
+            _J_STR,
+            False,
+            "PST angle mode: 'fixed' (default, phase_shift_deg) or "
+            "'controllable' (per-block LP angle within "
+            "[phase_shift_min_deg, phase_shift_max_deg]; DC KVL only)",
+            None,
+        ),
+        (
+            "phase_shift_min_deg",
+            _J_SCHED,
+            False,
+            "Controllable PST: lower bound of the angle α [degrees] "
+            "(per-stage schedule supported; required in controllable mode)",
+            None,
+        ),
+        (
+            "phase_shift_max_deg",
+            _J_SCHED,
+            False,
+            "Controllable PST: upper bound of the angle α [degrees] "
+            "(per-stage schedule supported; required in controllable mode)",
+            None,
+        ),
+        (
+            "phase_shift_cost",
+            _J_SCHED,
+            False,
+            "Controllable PST: optional tie-breaker cost on |α| "
+            "[$/(deg·h)]; unset or 0 = no cost",
             None,
         ),
         (
@@ -531,7 +622,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "loss_allocation_mode",
             _J_STR,
             False,
-            'How losses are allocated: "receiver" (default), "sender", or "split" (50/50)',
+            'How losses are allocated: "receiver", "sender", or "split" (50/50); '
+            "unset inherits model_options.loss_allocation_mode, else split for "
+            "tangent_signed_flow and receiver otherwise",
             None,
         ),
         ("tmax_ba", _J_SCHED, False, "Max power flow B→A [MW]", 500.0),
@@ -620,7 +713,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "units_out",
             _J_SCHED,
             False,
-            "PLEXOS Units Out: > 0 applies the outage ratings in that block.",
+            "PLEXOS Units Out: > 0 applies the outage ratings in that block [count].",
             None,
         ),
         (
@@ -723,7 +816,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "max_overload_ratio",
             _J_NUM,
             False,
-            "Overload headroom as a fraction of the normal threshold (default 1.5).",
+            "Overload headroom as a fraction of the normal threshold (default 1.5) [p.u.].",
             None,
         ),
         (
@@ -748,7 +841,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "expmod",
             _J_SCHED,
             False,
-            "Maximum number of expansion modules (null = no expansion)",
+            "Maximum number of expansion modules (null = no expansion) [count]",
             None,
         ),
         (
@@ -821,7 +914,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             (
                 "Per-(stage, block) in-service flag mirroring PLEXOS ``Line.Units`` (the "
                 "``Lin_Units.csv`` DataFile): ``1`` = line in service, ``0`` = line out "
-                "(maintenance / f…"
+                "(maintenance / forced outage): open circuit, no flow, loss or KVL row "
+                "[0/1]"
             ),
             None,
         ),
@@ -832,7 +926,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             (
                 "Per-(scenario, stage, block) in-service flag: ``0`` opens the line "
                 "in that scenario and block only (true open circuit); investment "
-                "stays shared across scenarios"
+                "stays shared across scenarios [0/1]"
             ),
             None,
         ),
@@ -852,7 +946,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             (
                 "Small positive cost per MWh of dissipated loss, breaks LP-relax "
-                "bidirectional-flow degeneracy."
+                "bidirectional-flow degeneracy [$/MWh]."
             ),
             None,
         ),
@@ -862,7 +956,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             (
                 "Pin cost per MWh on the tangent_signed_flow |f| proxy "
-                "(default 0.001; 0 disables; 1e-6 = legacy)."
+                "(default 0.001; 0 disables; 1e-6 = legacy) [$/MWh]."
             ),
             None,
         ),
@@ -872,7 +966,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             (
                 "Price per MWh of loss carried by the overflow tier past "
-                "loss_envelope (default: demand_fail_cost; 0 disables)."
+                "loss_envelope (default: demand_fail_cost; 0 disables) [$/MWh]."
             ),
             None,
         ),
@@ -1059,7 +1153,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_SCHED,
             False,
             "Maintenance outage fraction of the unit in [0, 1] per (stage, "
-            "block): output bounds scale by 1 - f (default: no outage)",
+            "block): output bounds scale by 1 - f (default: no outage) [p.u.]",
             None,
         ),
         ("qmin", _J_NUM, False, "LinDistFlow minimum reactive output [MVAr]", None),
@@ -1069,7 +1163,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "LinDistFlow fixed signed power factor (Q = sign·tan(acos|pf|)·P; "
-            "negative = absorbing); ignored when qmin/qmax are set",
+            "negative = absorbing); ignored when qmin/qmax are set [p.u.]",
             None,
         ),
         (
@@ -1100,6 +1194,23 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "AC: maximum terminal voltage [p.u.] (ac_check report)",
+            None,
+        ),
+        (
+            "inertia_constant",
+            _J_NUM,
+            False,
+            "Stability: machine inertia constant H [s] on the rated_power "
+            "base; an InertiaProvision of this unit inherits it when its own "
+            "field is unset",
+            None,
+        ),
+        (
+            "rated_power",
+            _J_NUM,
+            False,
+            "Stability: rated apparent power S [MVA], the machine base of "
+            "inertia_constant; inherited by an InertiaProvision like H",
             None,
         ),
         (
@@ -1138,7 +1249,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "expmod",
             _J_SCHED,
             False,
-            "Maximum number of expansion modules",
+            "Maximum number of expansion modules [count]",
             None,
         ),
         (
@@ -1206,10 +1317,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "fuel_per_block",
             _J_SCHED,
             False,
-            "Optional per-(stage, block) override of `fuel`.",
+            "Optional per-(stage, block) override of `fuel` [fuel uid].",
             None,
         ),
-        ("uini", _J_NUM, False, "Initial number of units online at t = 0.", None),
+        (
+            "uini",
+            _J_NUM,
+            False,
+            "Initial number of units online at t = 0 [count].",
+            None,
+        ),
         (
             "initial_generation",
             _J_NUM,
@@ -1465,7 +1582,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "initial_status",
             _J_NUM,
             False,
-            "Initial on/off status (1.0 = online, 0.0 = offline).",
+            "Initial on/off status (1.0 = online, 0.0 = offline) [0/1].",
             None,
         ),
         (
@@ -1524,7 +1641,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_SCHED,
             False,
             "Per-(stage, block) forced commitment status: 1.0 = committed, "
-            "0.0 = not committed. Pins the u variable.",
+            "0.0 = not committed. Pins the u variable [0/1].",
             None,
         ),
         (
@@ -1658,7 +1775,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             ),
             None,
         ),
-        ("min_starts", _J_NUM, False, "Min starts", None),
+        ("min_starts", _J_NUM, False, "Min starts [count]", None),
         (
             "starts_scope",
             _J_INT_OR_STR,
@@ -1820,14 +1937,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "emin",
             _J_SCHED,
             False,
-            "Minimum energy that must be served per stage [MWh]",
+            "Minimum energy per stage (or per day with emin_period) [MWh]; "
+            "formulation set by emin_mode",
             None,
         ),
         (
             "ecost",
             _J_SCHED,
             False,
-            "Energy storage cost for demand-side storage [$/MWh]",
+            "Price of the emin shortfall [$/MWh] (served; unset = hard) or "
+            "reward of the lman load (lman; unset = fcost)",
             None,
         ),
         ("capacity", _J_SCHED, False, "Initial installed demand capacity [MW]", None),
@@ -1838,7 +1957,13 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Demand capacity per expansion module [MW/module]",
             None,
         ),
-        ("expmod", _J_SCHED, False, "Maximum number of expansion modules", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
         (
             "integer_expmod",
             _J_BOOL,
@@ -1879,11 +2004,19 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "lifetime",
+            _J_NUM,
+            False,
+            "Lifetime of the capacity built [years]: a build leaves capainst "
+            "and its annuity at that age (opt-in; default: never retires)",
+            None,
+        ),
+        (
             "power_factor",
             _J_NUM,
             False,
             "LinDistFlow signed power factor of the served load "
-            "(negative = leading); default unity",
+            "(negative = leading); default unity [p.u.]",
             None,
         ),
         (
@@ -1895,6 +2028,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "zip",
+            "JSON object",
+            False,
+            "ZIP voltage-dependency of the load {pz, pi, pp, qz, qi, qp} "
+            "[p.u. each]: P = (pz|V|² + pi|V| + pp)P0, Q likewise; all-zero "
+            "(or unset) = fixed PQ load; stability hand-off data, the LP "
+            "keeps the demand as fixed P",
+            None,
+        ),
+        (
             "sink_price",
             _J_SCHED,
             False,
@@ -1903,11 +2046,20 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "emin_mode",
+            _J_STR,
+            False,
+            "emin formulation: 'served' (floor on the served load, shortfall "
+            "at ecost, hard without ecost) or 'lman' (legacy PLP extra load); "
+            "unset = model_options.demand_emin_mode",
+            None,
+        ),
+        (
             "emin_period",
             _J_STR,
             False,
-            "Period of emin on the SERVED load: 'stage' or 'day' (MWh/day, "
-            "24 h windows); unset = legacy stage lman",
+            "Window of the served-load emin: 'stage' or 'day' (MWh/day, "
+            "24 h windows); unset = stage",
             None,
         ),
         (
@@ -2119,7 +2271,13 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Capacity per expansion module [MWh/module]",
             None,
         ),
-        ("expmod", _J_SCHED, False, "Maximum number of expansion modules", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
         (
             "integer_expmod",
             _J_BOOL,
@@ -2214,7 +2372,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "max_cycles_day",
             _J_NUM,
             False,
-            "Daily energy-throughput limit — PLEXOS ``Battery.Max Cycles Day``.",
+            "Daily energy-throughput limit — PLEXOS ``Battery.Max Cycles Day`` [cycles/day].",
             None,
         ),
         (
@@ -2249,7 +2407,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ),
         ("power_capacity", _J_SCHED, False, "Installed power capacity [MW]", None),
         ("power_expcap", _J_SCHED, False, "Power per expansion module [MW]", None),
-        ("power_expmod", _J_SCHED, False, "Max number of power modules", None),
+        ("power_expmod", _J_SCHED, False, "Max number of power modules [count]", None),
         ("power_capmax", _J_SCHED, False, "Absolute maximum power [MW]", None),
         (
             "power_annual_capcost",
@@ -2310,6 +2468,23 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "flow, two SoC rows); unset = model_options.battery_flow_mode",
             None,
         ),
+        (
+            "cycle_window",
+            _J_NUM,
+            False,
+            "Cyclic window [h] inside a closing stage: the level returns to the "
+            "stage start level at every window boundary (e.g. 24 = daily)",
+            None,
+        ),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh per stored unit]: prices "
+            "the SDDP state slack and sets the carrier scale. Unset: "
+            "the output efficiency (1 when none).",
+            None,
+        ),
     ],
     "capacitor_array": [
         ("uid", _J_INT, True, "Unique capacitor identifier", 1),
@@ -2365,7 +2540,13 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ),
         ("capacity", _J_SCHED, False, "Installed bank size [MVAr]", None),
         ("expcap", _J_SCHED, False, "Bank size per expansion module [MVAr]", None),
-        ("expmod", _J_SCHED, False, "Maximum number of expansion modules", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
         ("capmax", _J_SCHED, False, "Maximum bank size [MVAr]", None),
         (
             "annual_capcost",
@@ -2374,7 +2555,13 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Annualized investment cost [$/MVAr-year]",
             None,
         ),
-        ("annual_derating", _J_SCHED, False, "Annual derating factor", None),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual derating factor [p.u./year]",
+            None,
+        ),
         (
             "integer_expmod",
             _J_BOOL,
@@ -2439,7 +2626,13 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Capacity per expansion module [MW/module]",
             None,
         ),
-        ("expmod", _J_SCHED, False, "Maximum number of expansion modules", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
         (
             "integer_expmod",
             _J_BOOL,
@@ -2573,12 +2766,69 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Contract purchase price of the deliveries [$/m³]",
             None,
         ),
+        (
+            "delivery_mode",
+            _J_STR,
+            False,
+            "When delivery lands: uniform (rate over the stage, default) or"
+            " arrival (whole cargo at the stage start)",
+            None,
+        ),
+        (
+            "room_bound",
+            _J_BOOL,
+            False,
+            "Hard room for an arriving cargo, V_start + cargo <= emax"
+            " (arrival mode; default 1)",
+            None,
+        ),
+        (
+            "diversion_cost",
+            _J_SCHED,
+            False,
+            "Avoidable cost of rerouting (diverting / cancelling) the"
+            " stage delivery, never its purchase price [$/m³] (default"
+            " 3.21 under surplus_mode reroute: 0.15 $/MMBtu)",
+            None,
+        ),
+        (
+            "diversion_value",
+            _J_SCHED,
+            False,
+            "Resale net-back of a released cargo [$/m³]",
+            None,
+        ),
+        (
+            "diversion_max",
+            _J_NUM,
+            False,
+            "Largest releasable share of the stage delivery (default 1) [p.u.]",
+            None,
+        ),
+        (
+            "diversion_integer",
+            _J_BOOL,
+            False,
+            "All-or-nothing cargo release (binary, MIP) when 1; continuous"
+            " when 0 (default 0)",
+            None,
+        ),
+        (
+            "surplus_mode",
+            _J_STR,
+            False,
+            "Outlet of the gas the plants cannot use before a ship: hard"
+            " (take-or-pay, else infeasible), reroute (diversion_cost) or"
+            " flare (spillway_cost O&M); unset = from the diversion_* /"
+            " spillway_* data, none = hard",
+            None,
+        ),
         ("spot_cargo_volume", _J_NUM, False, "Volume of one spot cargo [m³]", None),
         (
             "spot_cargo_max",
             _J_SCHED,
             False,
-            "Spot cargo arrival slots per stage (0 = none)",
+            "Spot cargo arrival slots per stage (0 = none) [cargoes/stage]",
             None,
         ),
         ("spot_cost", _J_SCHED, False, "Spot LNG purchase price [$/m³]", None),
@@ -2593,20 +2843,60 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "spot_annual_max",
             _J_NUM,
             False,
-            "Maximum spot cargoes per planning year (8760 h)",
+            "Maximum spot cargoes per planning year (8760 h) [cargoes/year]",
             None,
         ),
-        ("spillway_cost", _J_NUM, False, "Venting penalty cost [$/m³]", 100),
-        ("spillway_capacity", _J_NUM, False, "Max venting rate [m³/h]", None),
+        (
+            "spillway_cost",
+            _J_NUM,
+            False,
+            "Flare O&M cost [$/m³ LNG] (default 1.1) of the flare outlet"
+            " (surplus_mode flare); the gas itself is paid on delivery",
+            None,
+        ),
+        (
+            "spillway_capacity",
+            _J_NUM,
+            False,
+            "Max flaring rate [m³/h] of the flare outlet (default 1000;"
+            " 0 = no flare column)",
+            None,
+        ),
+        (
+            "flare_co2_factor",
+            _J_NUM,
+            False,
+            "Flare CO2 [tCO2/m³ LNG flared] (default 1.224); IPCC 56.1 "
+            "t/TJ at 96.5 % combustion; reported only (flare_co2_sol), "
+            "never priced",
+            None,
+        ),
+        (
+            "flare_ch4_factor",
+            _J_NUM,
+            False,
+            "Flare methane slip [tCH4/m³ LNG flared] (default 0.0083); "
+            "2 % unburnt at 98 % destruction; reported only "
+            "(flare_ch4_sol), never priced",
+            None,
+        ),
         ("use_state_variable", _J_BOOL, False, "SDDP state (1=yes, 0=no)", 1),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh/m³]: prices the SDDP state "
+            "slack (demand_fail_cost × factor) and sets the carrier "
+            "scale. Unset: mean 1/heat_rate of the consuming units.",
+            None,
+        ),
         (
             "mean_production_factor",
             _J_NUM,
             False,
-            "Power conversion factor [MWh/m³] for scost",
+            "Deprecated alias of energy_equivalent_factor [MWh/m³]",
             None,
         ),
-        ("scost", _J_SCHED, False, "State penalty cost [$/m³]", None),
         ("soft_emin", _J_SCHED, False, "Soft minimum tank level [m³]", None),
         ("soft_emin_cost", _J_SCHED, False, "Soft minimum penalty [$/m³]", None),
         (
@@ -2622,6 +2912,30 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             'JSON array of {generator, heat_rate} links (e.g. [{"generator": 10, "heat_rate": '
             "0.18}])",
+            None,
+        ),
+        (
+            "gas_node",
+            _J_ID,
+            False,
+            "GasNode fed by the regasified send-out (unset = no gas network)",
+            None,
+        ),
+        (
+            "regas_factor",
+            _J_NUM,
+            False,
+            "Gas per m³ of LNG regasified [km³/m³] (default 0.6)",
+            None,
+        ),
+        (
+            "combustion_co2_factor",
+            _J_NUM,
+            False,
+            "CO2 of burning one m³ of the tank LNG in a linked plant "
+            "[tCO2/m³ LNG] (default 1.268 = 56.1 tCO2/TJ x 22.6 GJ/m³); a "
+            "linked plant without emission data of its own emits link "
+            "heat_rate x this factor (no fuel price needed)",
             None,
         ),
     ],
@@ -2645,6 +2959,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ),
         ("p_init", _J_NUM, False, "Initial pressure for line pack [bar]", None),
         ("elevation", _J_NUM, False, "Elevation above datum [m] (default 0)", None),
+        (
+            "combustion_co2_factor",
+            _J_NUM,
+            False,
+            "CO2 of burning one km³ of this node's gas [tCO2/km³] (LHV; "
+            "default 2.113 = 56.1 tCO2/TJ x 37.67 GJ/km³); a GasTurbine "
+            "generator without emission data of its own emits heat_rate x "
+            "this factor (no fuel price needed)",
+            None,
+        ),
     ],
     "gas_supply_array": [
         ("uid", _J_INT, True, "Unique gas-supply identifier", 1),
@@ -2694,15 +3018,21 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ),
         ("length", _J_NUM, False, "Length [km]", 50),
         ("diameter", _J_NUM, False, "Inner diameter [mm]", 406),
-        ("efficiency", _J_NUM, False, "Pipeline efficiency (default 0.92)", None),
-        ("gravity", _J_NUM, False, "Gas specific gravity (default 0.6)", None),
+        (
+            "efficiency",
+            _J_NUM,
+            False,
+            "Pipeline efficiency (default 0.92) [p.u.]",
+            None,
+        ),
+        ("gravity", _J_NUM, False, "Gas specific gravity (default 0.6) [p.u.]", None),
         ("temperature", _J_NUM, False, "Flow temperature [K]", None),
-        ("z", _J_NUM, False, "Compressibility factor (default 0.9)", None),
+        ("z", _J_NUM, False, "Compressibility factor (default 0.9) [p.u.]", None),
         (
             "elevation_exponent",
             _J_NUM,
             False,
-            "Elevation exponent s (default from node elevations)",
+            "Elevation exponent s (default from node elevations) [p.u.]",
             None,
         ),
         ("fmax", _J_SCHED, True, "Flow capacity [km³/h]", 300),
@@ -2754,7 +3084,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("gas_node_in", _J_ID, True, "Suction gas node", "quillota"),
         ("gas_node_out", _J_ID, True, "Discharge gas node", "quillota_d"),
         ("fmax", _J_SCHED, False, "Throughput capacity [km³/h]", 400),
-        ("max_ratio", _J_NUM, False, "Maximum pressure ratio", 1.35),
+        ("max_ratio", _J_NUM, False, "Maximum pressure ratio [p.u.]", 1.35),
         (
             "fuel_model",
             _J_STR,
@@ -2762,11 +3092,11 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "none / fixed_fraction / saldarriaga",
             "saldarriaga",
         ),
-        ("fuel_fraction", _J_NUM, False, "Fixed fuel fraction of flow", None),
-        ("gamma", _J_NUM, False, "Saldarriaga γ (default adiabatic)", None),
-        ("alpha", _J_NUM, False, "(κ−1)/κ (default 0.2308)", None),
-        ("efficiency", _J_NUM, False, "Isentropic efficiency (0.80)", None),
-        ("driver_efficiency", _J_NUM, False, "Driver efficiency (0.33)", None),
+        ("fuel_fraction", _J_NUM, False, "Fixed fuel fraction of flow [p.u.]", None),
+        ("gamma", _J_NUM, False, "Saldarriaga γ (default adiabatic) [p.u.]", None),
+        ("alpha", _J_NUM, False, "(κ−1)/κ (default 0.2308) [p.u.]", None),
+        ("efficiency", _J_NUM, False, "Isentropic efficiency (0.80) [p.u.]", None),
+        ("driver_efficiency", _J_NUM, False, "Driver efficiency (0.33) [p.u.]", None),
         ("op_flow", _J_NUM, False, "Taylor operating flow [km³/h]", None),
         ("op_ratio", _J_ARR, False, "JSON array of operating compression ratios", None),
         ("op_suction_pressure", _J_NUM, False, "Operating suction [bar]", None),
@@ -2780,7 +3110,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ),
         ("drive", _J_STR, False, "gas (default) or electric", None),
         ("bus", _J_ID, False, "Electric bus of an electric drive", None),
-        ("motor_efficiency", _J_NUM, False, "Motor efficiency (0.95)", None),
+        ("motor_efficiency", _J_NUM, False, "Motor efficiency (0.95) [p.u.]", None),
         ("power_max", _J_NUM, False, "Motor rating [MW]", None),
     ],
     "gas_turbine_array": [
@@ -2798,7 +3128,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "derate_min_output",
             _J_NUM,
             False,
-            "Output share at min_pressure (default p_min/p_nom)",
+            "Output share at min_pressure (default p_min/p_nom) [p.u.]",
             None,
         ),
     ],
@@ -2874,7 +3204,13 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         ("expcap", _J_SCHED, False, "Capacity per expansion module [MWh_th]", None),
-        ("expmod", _J_SCHED, False, "Maximum number of expansion modules.", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count].",
+            None,
+        ),
         ("capmax", _J_SCHED, False, "Absolute maximum capacity [MWh_th]", None),
         (
             "annual_capcost",
@@ -2895,6 +3231,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_BOOL,
             False,
             "Integer-constrain the expmod variable.",
+            None,
+        ),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh per stored unit]: prices "
+            "the SDDP state slack and sets the carrier scale. Unset: "
+            "the output efficiency (1 when none).",
             None,
         ),
     ],
@@ -2942,16 +3287,49 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("capacity", _J_SCHED, False, "Installed storage size [MWh_LHV]", None),
         ("use_state_variable", _J_BOOL, False, "SDDP state (1=yes, 0=no)", 1),
         ("daily_cycle", _J_BOOL, False, "PLP-style daily-cycle scaling", None),
-        ("expcap", _J_SCHED, False, "Capacity per expansion module.", None),
-        ("expmod", _J_SCHED, False, "Maximum number of expansion modules.", None),
-        ("capmax", _J_SCHED, False, "Absolute maximum capacity.", None),
-        ("annual_capcost", _J_SCHED, False, "Annualised investment cost", None),
-        ("annual_derating", _J_SCHED, False, "Annual derating factor.", None),
+        (
+            "expcap",
+            _J_SCHED,
+            False,
+            "Capacity per expansion module [MWh_LHV/module].",
+            None,
+        ),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count].",
+            None,
+        ),
+        ("capmax", _J_SCHED, False, "Absolute maximum capacity [MWh_LHV].", None),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualised investment cost [$/MWh_LHV-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual derating factor [p.u./year].",
+            None,
+        ),
         (
             "integer_expmod",
             _J_BOOL,
             False,
             "Integer-constrain the expmod variable.",
+            None,
+        ),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh per stored unit]: prices "
+            "the SDDP state slack and sets the carrier scale. Unset: "
+            "the output efficiency (1 when none).",
             None,
         ),
     ],
@@ -2998,6 +3376,130 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ),
         ("price", _J_SCHED, False, "Value of the offtake [$/MWh_LHV]", None),
     ],
+    # ------------------------------------------------------------------
+    # System — generic commodities (OSeMOSYS-style fuels and services)
+    # ------------------------------------------------------------------
+    "commodity_node_array": [
+        ("uid", _J_INT, True, "Unique commodity-node identifier", 1),
+        ("name", _J_STR, True, "Commodity name (fuel or service)", "DSL"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "type",
+            _J_STR,
+            False,
+            'Optional tag ("fuel", "service", "water"); metadata only',
+            None,
+        ),
+    ],
+    "commodity_storage_array": [
+        ("uid", _J_INT, True, "Unique commodity-storage identifier", 1),
+        ("name", _J_STR, True, "Commodity storage name", "dam"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "type",
+            _J_STR,
+            False,
+            'Optional tag ("tank", "reservoir", "stockpile")',
+            None,
+        ),
+        ("commodity_node", _J_ID, False, "FK into commodity_node_array", None),
+        ("input_efficiency", _J_SCHED, False, "Charge efficiency [p.u.]", None),
+        ("output_efficiency", _J_SCHED, False, "Discharge efficiency [p.u.]", None),
+        (
+            "annual_standing_loss",
+            _J_SCHED,
+            False,
+            "Self-discharge [p.u./year]",
+            None,
+        ),
+        ("emin", _J_SCHED, False, "Minimum stored energy [energy]", 0),
+        ("emax", _J_SCHED, False, "Maximum stored energy [energy]", 1000),
+        ("ecost", _J_SCHED, False, "Holding cost [$/energy]", None),
+        ("eini", _J_NUM, False, "Initial stored energy [energy]", 0),
+        ("efin", _J_NUM, False, "Minimum terminal stored energy [energy]", None),
+        ("efin_cost", _J_NUM, False, "Soft-cap shortfall penalty [$/energy]", None),
+        ("soft_emin", _J_SCHED, False, "Soft minimum level [energy]", None),
+        ("soft_emin_cost", _J_SCHED, False, "Soft-emin penalty [$/energy]", None),
+        ("capacity", _J_SCHED, False, "Installed storage size [energy]", None),
+        ("use_state_variable", _J_BOOL, False, "SDDP state (1=yes, 0=no)", 1),
+        ("daily_cycle", _J_BOOL, False, "PLP-style daily-cycle scaling", None),
+        (
+            "expcap",
+            _J_SCHED,
+            False,
+            "Capacity per expansion module [energy/module].",
+            None,
+        ),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count].",
+            None,
+        ),
+        ("capmax", _J_SCHED, False, "Absolute maximum capacity [energy].", None),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualised investment cost [$/energy-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual derating factor [p.u./year].",
+            None,
+        ),
+        (
+            "integer_expmod",
+            _J_BOOL,
+            False,
+            "Integer-constrain the expmod variable.",
+            None,
+        ),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh per stored unit]: prices "
+            "the SDDP state slack and sets the carrier scale. Unset: "
+            "the output efficiency (1 when none).",
+            None,
+        ),
+    ],
+    "commodity_demand_array": [
+        ("uid", _J_INT, True, "Unique commodity-demand identifier", 1),
+        ("name", _J_STR, True, "Commodity demand name", "rh_demand"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, 'Optional tag ("service", "export")', None),
+        ("commodity_node", _J_ID, False, "FK into commodity_node_array", None),
+        ("lmax", _J_SCHED, False, "Maximum offtake rate [power]", None),
+        ("lmin", _J_SCHED, False, "Minimum offtake rate [power]", None),
+        (
+            "min_energy",
+            _J_SCHED,
+            False,
+            "Minimum energy delivered per stage [energy]",
+            None,
+        ),
+        (
+            "max_energy",
+            _J_SCHED,
+            False,
+            "Maximum energy delivered per stage [energy]",
+            None,
+        ),
+        (
+            "min_energy_cost",
+            _J_SCHED,
+            False,
+            "Shortfall penalty below min_energy [$/energy]; unset = hard",
+            None,
+        ),
+        ("price", _J_SCHED, False, "Value of the offtake [$/energy]", None),
+    ],
     "ammonia_storage_array": [
         ("uid", _J_INT, True, "Unique ammonia-storage identifier", 1),
         (
@@ -3042,9 +3544,21 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("capacity", _J_SCHED, False, "Installed storage size [MWh_LHV]", None),
         ("use_state_variable", _J_BOOL, False, "SDDP state (1=yes, 0=no)", 1),
         ("daily_cycle", _J_BOOL, False, "PLP-style daily-cycle scaling", None),
-        ("expcap", _J_SCHED, False, "Capacity per expansion module.", None),
-        ("expmod", _J_SCHED, False, "Maximum number of expansion modules.", None),
-        ("capmax", _J_SCHED, False, "Absolute maximum capacity.", None),
+        (
+            "expcap",
+            _J_SCHED,
+            False,
+            "Capacity per expansion module [MWh_LHV/module].",
+            None,
+        ),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count].",
+            None,
+        ),
+        ("capmax", _J_SCHED, False, "Absolute maximum capacity [MWh_LHV].", None),
         (
             "annual_capcost",
             _J_SCHED,
@@ -3052,12 +3566,27 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Annualised investment cost [$/MWh_LHV-year]",
             None,
         ),
-        ("annual_derating", _J_SCHED, False, "Annual derating factor.", None),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual derating factor [p.u./year].",
+            None,
+        ),
         (
             "integer_expmod",
             _J_BOOL,
             False,
             "Integer-constrain the expmod variable.",
+            None,
+        ),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh per stored unit]: prices "
+            "the SDDP state slack and sets the carrier scale. Unset: "
+            "the output efficiency (1 when none).",
             None,
         ),
     ],
@@ -3105,16 +3634,40 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_SCHED,
             False,
             "Conversion efficiency η (output per input). PEM ≈ 0.7; fuel "
-            "cell ≈ 0.5; Haber-Bosch ≈ 0.7; CSP power block ≈ 0.4",
+            "cell ≈ 0.5; Haber-Bosch ≈ 0.7; CSP power block ≈ 0.4 [p.u.]",
             0.7,
         ),
         ("ocost", _J_SCHED, False, "Operating cost per unit input [$/unit]", None),
-        ("capacity", _J_SCHED, False, "Installed input capacity (per-block MW)", None),
-        ("expcap", _J_SCHED, False, "Capacity per expansion module", None),
-        ("expmod", _J_SCHED, False, "Maximum number of expansion modules", None),
-        ("capmax", _J_SCHED, False, "Absolute maximum capacity", None),
-        ("annual_capcost", _J_SCHED, False, "Annualised investment cost", None),
-        ("annual_derating", _J_SCHED, False, "Annual derating factor", None),
+        (
+            "capacity",
+            _J_SCHED,
+            False,
+            "Installed input capacity (per-block MW) [MW]",
+            None,
+        ),
+        ("expcap", _J_SCHED, False, "Capacity per expansion module [MW/module]", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
+        ("capmax", _J_SCHED, False, "Absolute maximum capacity [MW]", None),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualised investment cost [$/MW-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual derating factor [p.u./year]",
+            None,
+        ),
         ("integer_expmod", _J_BOOL, False, "Integer-constrain expmod (1=yes)", None),
         (
             "overnight_capcost",
@@ -3218,19 +3771,55 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "[Phase 4 hook] Per-block purchase cap [tCO₂]",
             None,
         ),
-        ("capacity", _J_SCHED, False, "Installed pool size [tCO₂]", None),
+        (
+            "capacity",
+            _J_SCHED,
+            False,
+            "Unsupported, an error when set: Installed pool size [tCO₂]",
+            None,
+        ),
         ("use_state_variable", _J_BOOL, False, "SDDP state (1=yes, 0=no)", 1),
         ("daily_cycle", _J_BOOL, False, "PLP-style daily-cycle scaling", None),
-        ("expcap", _J_SCHED, False, "Per-expansion-module capacity.", None),
-        ("expmod", _J_SCHED, False, "Maximum expansion modules.", None),
-        ("capmax", _J_SCHED, False, "Absolute maximum capacity.", None),
-        ("annual_capcost", _J_SCHED, False, "Annualised investment cost.", None),
-        ("annual_derating", _J_SCHED, False, "Annual derating factor.", None),
+        (
+            "expcap",
+            _J_SCHED,
+            False,
+            "Unsupported, an error when set: Per-expansion-module capacity [tCO₂/module].",
+            None,
+        ),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Unsupported, an error when set: Maximum expansion modules [count].",
+            None,
+        ),
+        (
+            "capmax",
+            _J_SCHED,
+            False,
+            "Unsupported, an error when set: Absolute maximum capacity [tCO₂].",
+            None,
+        ),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Unsupported, an error when set: Annualised investment cost [$/tCO₂-year].",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Unsupported, an error when set: Annual derating factor [p.u./year].",
+            None,
+        ),
         (
             "integer_expmod",
             _J_BOOL,
             False,
-            "Integer-constrain expansion modules.",
+            "Unsupported, an error when set: Integer-constrain expansion modules.",
             None,
         ),
     ],
@@ -3313,7 +3902,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "D = factor x sum of demand lmax (default 1.05, conservative; "
-            "CEN ratio 1.025-1.05)",
+            "CEN ratio 1.025-1.05) [p.u.]",
             None,
         ),
         (
@@ -3463,7 +4052,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_SCHED,
             False,
             "Minimum short-circuit ratio: adds scr_min * installed IBR "
-            "capacity to the fault-level requirement",
+            "capacity to the fault-level requirement [p.u.]",
             None,
         ),
         (
@@ -3680,14 +4269,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_SCHED,
             False,
             "SSCC: activation factor γ in [0, 1] — MWh deployed per MW·h of "
-            "up reserve held (default 0)",
+            "up reserve held (default 0) [MWh/MWh]",
             None,
         ),
         (
             "dr_activation_factor",
             _J_SCHED,
             False,
-            "SSCC: activation factor γ in [0, 1] of down reserve",
+            "SSCC: activation factor γ in [0, 1] of down reserve [MWh/MWh]",
             None,
         ),
         (
@@ -3739,7 +4328,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "reactive_factor",
             _J_SCHED,
             False,
-            "Effectiveness w in the reactive rows (default 1; 0 disables)",
+            "Effectiveness w in the reactive rows (default 1; 0 disables) [p.u.]",
             None,
         ),
         (
@@ -3761,7 +4350,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_SCHED,
             False,
             "Fault-level contribution per MVA online (default 1/xdpp; "
-            "battery 1.5; 0 disables)",
+            "battery 1.5; 0 disables) [p.u.]",
             None,
         ),
         (
@@ -4032,7 +4621,13 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("type", _J_STR, False, "Optional element type/category tag", None),
         ("description", _J_STR, False, "Optional free-text description", None),
         ("drain_capacity", _J_NUM, False, "Upper bound [m³/s]", None),
-        ("drain_cost", _J_NUM, False, "Per-(m³/s)·h cost on the drain column", None),
+        (
+            "drain_cost",
+            _J_NUM,
+            False,
+            "Per-(m³/s)·h cost on the drain column [$/(m³/s)/h]",
+            None,
+        ),
     ],
     "waterway_array": [
         ("uid", _J_INT, True, "Unique waterway identifier", 1),
@@ -4082,6 +4677,46 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("type", _J_STR, False, "Optional element type/category tag", None),
         ("description", _J_STR, False, "Optional free-text description", None),
         ("fmin_fcost", _J_SCHED, False, "Optional penalty cost [$/(m³/s)/h]", None),
+        (
+            "travel_time",
+            _J_NUM,
+            False,
+            "Water travel time junction_a → junction_b [h] (unset/0 = instantaneous)",
+            None,
+        ),
+        (
+            "travel_mode",
+            _J_STR,
+            False,
+            "Routing model: none, lag (pure delay) or buffer (linear reservoirs); "
+            "unset = lag when travel_time > 0",
+            None,
+        ),
+        (
+            "travel_buffers",
+            _J_INT,
+            False,
+            "Number of linear-reservoir buffers of travel_mode = buffer (1..8, default 1)",
+            None,
+        ),
+        (
+            "initial_transit_flow",
+            _J_NUM,
+            False,
+            "Steady flow released before the horizon start [m³/s] "
+            "(water in transit at t = 0; unset = empty channel)",
+            None,
+        ),
+        (
+            "fmin_rule",
+            "JSON object",
+            False,
+            "Hydrology-dependent minimum flow: bound_rule with axis='inflow' "
+            "mapping the same-stage inflow of 'flows' to fmin (replaces fmin; "
+            "combine='max' raises it instead; segment 'months' limit it to "
+            "some calendar months).",
+            None,
+        ),
     ],
     "flow_array": [
         ("uid", _J_INT, True, "Unique flow identifier", 1),
@@ -4130,6 +4765,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Opt-in AR(1) inflow model (see InflowModel).",
             None,
         ),
+        (
+            "independent_hydrology",
+            _J_BOOL,
+            False,
+            "Independent (rain-fed) hydrology, PLP Hid_Indep = T: the SDDP "
+            "backward apertures re-draw this inflow also in stages flagged "
+            "dependent_hydrology. No effect in other stages.",
+            None,
+        ),
     ],
     "reservoir_array": [
         ("uid", _J_INT, True, "Unique reservoir identifier", 1),
@@ -4165,6 +4809,36 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Penalty cost per unit of spillway flow [$/(m³/s)/h] "
             "— LP pays spillway_cost · q · duration per block "
             "(same convention as Waterway.fcost)",
+            None,
+        ),
+        (
+            "spill_mode",
+            _J_STR,
+            False,
+            "Use of the spill (drain) column: free (any storage level, up to "
+            "spillway_capacity), overflow (uncontrolled overflow spillway: "
+            "storage capped at spill_crest, spill bounded by the LP hull of "
+            "'no spill below the crest', no cost) or overflow_mip (exact, one "
+            "binary per block).  Unset: model_options.reservoir_spill_mode "
+            "(default free).",
+            None,
+        ),
+        (
+            "spill_crest",
+            _J_NUM,
+            False,
+            "Storage level where the overflow spillway starts [hm³] "
+            "(overflow modes only; default emax; PLP VolReb).",
+            None,
+        ),
+        (
+            "spill_om_cost",
+            _J_NUM,
+            False,
+            "Spill O&M cost of the reservoir's own spill [$/hm³] (gates, "
+            "tunnel); added to its drain, junction drain and _ver arcs. "
+            "Unset: model_options.spill_om_cost (1), capped at "
+            "0.01 $/MWh of energy equivalent; 0 disables",
             None,
         ),
         ("capacity", _J_SCHED, False, "Reservoir storage capacity [hm³]", None),
@@ -4209,21 +4883,43 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
-            "mean_production_factor",
-            _J_NUM,
+            "emin_ramp",
+            _J_STR,
             False,
-            "Expected turbine production factor [MWh/hm³]. Converts the "
-            "global state_violation_cost ($/MWh) into reservoir-specific "
-            "units ($/hm³). Defaults to 5.0 MWh/hm³.",
+            "emin ramp: none (default) or from_eini — with strict_storage_emin "
+            "the hard floor is min(emin, deliverable level from eini)",
             None,
         ),
         (
-            "scost",
-            _J_SCHED,
+            "emin_ramp_mode",
+            _J_STR,
             False,
-            "State cost: elastic penalty for SDDP state-variable violations "
-            "[$/hm³] per-(stage, block). When unset, computed from "
-            "state_fail_cost × mean_production_factor.",
+            "Ramp growth: rate (eini + emin_ramp_rate·hours) or inflow "
+            "(scenario-minimum junction inflow − fmin − seepage)",
+            None,
+        ),
+        (
+            "emin_ramp_rate",
+            _J_NUM,
+            False,
+            "Ramp rate of mode rate [hm³/h], > 0",
+            None,
+        ),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh/hm³]: converts demand_fail_cost "
+            "($/MWh) into the SDDP state-slack price [$/hm³] and sets the "
+            "volume scale. Unset: sum of the plant production factors down the "
+            "hydro chain (max branch at bifurcations).",
+            None,
+        ),
+        (
+            "mean_production_factor",
+            _J_NUM,
+            False,
+            "Deprecated alias of energy_equivalent_factor [MWh/hm³]",
             None,
         ),
         (
@@ -4317,11 +5013,51 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Explicit post-equilibration factor c of the energy-balance row "
             "(LP dual = y / c; physical duals unchanged; experimental, "
-            "unset/1 = off).",
+            "unset/1 = off) [p.u.].",
             None,
         ),
         ("type", _J_STR, False, "Optional element type/category tag", None),
         ("description", _J_STR, False, "Optional free-text description", None),
+        (
+            "spill_travel_time",
+            _J_NUM,
+            False,
+            "Water travel time of the spill to spill_junction [h] "
+            "(unset/0 = instantaneous)",
+            None,
+        ),
+        (
+            "spill_travel_mode",
+            _J_STR,
+            False,
+            "Routing model: none, lag (pure delay) or buffer (linear reservoirs); "
+            "unset = lag when spill_travel_time > 0",
+            None,
+        ),
+        (
+            "spill_travel_buffers",
+            _J_INT,
+            False,
+            "Number of linear-reservoir buffers of spill_travel_mode = buffer "
+            "(1..8, default 1)",
+            None,
+        ),
+        (
+            "spill_initial_transit_flow",
+            _J_NUM,
+            False,
+            "Steady flow released before the horizon start [m³/s] "
+            "(water in transit at t = 0; unset = empty channel)",
+            None,
+        ),
+        (
+            "cycle_window",
+            _J_NUM,
+            False,
+            "Cyclic window [h] inside a closing stage: the level returns to the "
+            "stage start level at every window boundary (e.g. 24 = daily)",
+            None,
+        ),
     ],
     "reservoir_seepage_array": [
         ("uid", _J_INT, True, "Unique seepage identifier", 1),
@@ -4406,6 +5142,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             True,
             "Reservoir uid or name providing the volume reference",
             "res1",
+        ),
+        (
+            "applies_to",
+            _J_STR,
+            False,
+            "What the cap limits: turbine (default; the per-block flow of "
+            "waterway / turbine) or net_drawdown (stage-average net storage "
+            "drawdown = turbine + spill net of inflows, PLP genpdralco qe; "
+            "no waterway / turbine reference needed).",
+            None,
         ),
         (
             "segments",
@@ -4504,6 +5250,71 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ),
         ("type", _J_STR, False, "Optional element type/category tag", None),
         ("description", _J_STR, False, "Optional free-text description", None),
+        (
+            "travel_time",
+            _J_NUM,
+            False,
+            "Water travel time of the turbined water to junction_b (built-in mode) [h] "
+            "(unset/0 = instantaneous)",
+            None,
+        ),
+        (
+            "travel_mode",
+            _J_STR,
+            False,
+            "Routing model: none, lag (pure delay) or buffer (linear reservoirs); "
+            "unset = lag when travel_time > 0",
+            None,
+        ),
+        (
+            "travel_buffers",
+            _J_INT,
+            False,
+            "Number of linear-reservoir buffers of travel_mode = buffer "
+            "(1..8, default 1)",
+            None,
+        ),
+        (
+            "initial_transit_flow",
+            _J_NUM,
+            False,
+            "Steady flow released before the horizon start [m³/s] "
+            "(water in transit at t = 0; unset = empty channel)",
+            None,
+        ),
+        (
+            "regulation_volume",
+            _J_NUM,
+            False,
+            "Regulation pond volume at the plant intake [hm³] (data; used with "
+            "model_options.regulation_ponds = cyclic)",
+            None,
+        ),
+        ("regulation_vmin", _J_NUM, False, "Minimum pond volume [hm³] (default 0)", 0),
+        (
+            "regulation_cycle",
+            _J_STR,
+            False,
+            "Pond cycle: daily (default), weekly or stage",
+            "daily",
+        ),
+        (
+            "regulation_energy",
+            _J_NUM,
+            False,
+            "Pond energy [MWh] (unset: volume × efficiency × production_factor "
+            "/ 0.0036)",
+            None,
+        ),
+        ("regulation_source", _J_STR, False, "Source of the pond data (notes)", None),
+        (
+            "regulation_hours",
+            _J_NUM,
+            False,
+            "Pond size in hours of the turbine flow capacity [h] (volume = "
+            "hours × capacity × 0.0036; with regulation_volume both must agree)",
+            None,
+        ),
     ],
     "reservoir_production_factor_array": [
         ("uid", _J_INT, True, "Unique reservoir-efficiency identifier", 1),
@@ -4666,7 +5477,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_SCHED,
             False,
             "Legacy alias for `target`; normalized to `target` by the AMPL "
-            "naming-registry before LP build.",
+            "naming-registry before LP build [m³/s].",
             None,
         ),
         (
@@ -4712,7 +5523,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "JSON object",
             False,
             "Volume-dependent piecewise-linear bound rule for dynamic fmax "
-            "(reservoir-volume-driven cushion zones).",
+            "(reservoir-volume-driven cushion zones; 'reservoirs' sums the "
+            "volumes of several reservoirs).",
             None,
         ),
         (
@@ -4727,7 +5539,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "bypass_cost",
             _J_NUM,
             False,
-            "Per-unit cost on the bypass column ($/m³/s·h).",
+            "Per-unit cost on the bypass column [$/(m³/s)/h].",
             None,
         ),
         (
@@ -4742,6 +5554,48 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_BOOL,
             False,
             "Consumptive flag for the SERVED flow (``flow_b`` / ``qeh``).",
+            None,
+        ),
+        (
+            "travel_time",
+            _J_NUM,
+            False,
+            "Water travel time of the water credited to junction_b (return + bypass) [h] "
+            "(unset/0 = instantaneous)",
+            None,
+        ),
+        (
+            "travel_mode",
+            _J_STR,
+            False,
+            "Routing model: none, lag (pure delay) or buffer (linear reservoirs); "
+            "unset = lag when travel_time > 0",
+            None,
+        ),
+        (
+            "travel_buffers",
+            _J_INT,
+            False,
+            "Number of linear-reservoir buffers of travel_mode = buffer "
+            "(1..8, default 1)",
+            None,
+        ),
+        (
+            "initial_transit_flow",
+            _J_NUM,
+            False,
+            "Steady flow released before the horizon start [m³/s] "
+            "(water in transit at t = 0; unset = empty channel)",
+            None,
+        ),
+        (
+            "fmin_rule",
+            "JSON object",
+            False,
+            "Hydrology-dependent hard minimum: bound_rule with axis='inflow' "
+            "mapping the same-stage inflow of 'flows' to fmin (replaces fmin; "
+            "combine='max' raises it instead; segment 'months' limit it to "
+            "some calendar months).",
             None,
         ),
     ],
@@ -4797,8 +5651,19 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "ecost",
             _J_SCHED,
             False,
-            "Shadow cost of accumulated rights [$/hm³] per-(stage, block).",
+            "Cost of the accumulated rights volume [$/hm³] per-(stage, block); "
+            "charged as set by ``ecost_mode``.",
             None,
+        ),
+        (
+            "ecost_mode",
+            _J_STR,
+            False,
+            "How ``ecost`` enters the objective: ``per_stage`` (default) once "
+            "per stage on the stage-end volume (PLP ``FVol · EconInvernCosto``, "
+            "genpdmaule.f:529); ``per_block`` (legacy) on every block's volume, "
+            "N times per N-block stage.",
+            "per_stage",
         ),
         (
             "eini",
@@ -4914,7 +5779,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "JSON object",
             False,
             "Volume-dependent piecewise-linear rule for dynamic extraction "
-            "adjustment and at-reset eini provisioning.",
+            "adjustment and at-reset eini provisioning ('reservoirs' sums "
+            "the volumes of several reservoirs).",
             None,
         ),
         (
@@ -4922,9 +5788,11 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_BOOL,
             False,
             (
-                "Reset at EVERY stage that starts a new calendar month (PLP: ``TipoEtaDE != "
-                "INTRAETA``, genpdmaule.f:937 — the monthly electric counter IVMGEMF re-provisions"
-                " ea…"
+                "Reset at EVERY stage that starts a new calendar month (PLP: "
+                "``TipoEtaDE != INTRAETA``, genpdmaule.f:937 — the monthly electric "
+                "counter IVMGEMF re-provisions each month). Requires stage months; "
+                "the first stage keeps its ``eini``. May be combined with "
+                "``reset_month``; do not combine with a ``bound_rule`` provision."
             ),
             None,
         ),
@@ -4947,9 +5815,11 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_ID,
             False,
             (
-                "Credit reference for the reset provisioning (PLP compensation recompute at "
-                "INICIOANO, genpdmaule.f:942-957): provision = min(emax, own_incoming + "
-                "credit_incomi…"
+                "Credit reference for the reset provisioning (PLP compensation "
+                "recompute at INICIOANO, genpdmaule.f:942-957): provision = min(emax,"
+                " own_incoming + credit_incoming), where credit_incoming is the "
+                "referenced right's remaining volume. The referenced VolumeRight must"
+                " appear EARLIER in volume_right_array."
             ),
             None,
         ),
@@ -4988,7 +5858,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Per-unit slack cost. When set and > 0, the constraint is "
-            "relaxed via auto-created slack columns.",
+            "relaxed via auto-created slack columns [$/row unit].",
             None,
         ),
         (
@@ -5013,7 +5883,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "rhs",
             _J_SCHED,
             False,
-            "Per-(stage, block) override of the constraint's RHS.",
+            "Per-(stage, block) override of the constraint's RHS [row unit].",
             None,
         ),
         ("directive", "JSON object", False, "Typed constraint-family directive.", None),
@@ -5041,7 +5911,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "active_stages",
             _J_SCHED,
             False,
-            "Per-stage activation schedule [1, 0, ...]: 0 = no row in that stage",
+            "Per-stage activation schedule [1, 0, ...]: 0 = no row in that stage [0/1]",
             None,
         ),
     ],
@@ -5061,7 +5931,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Scalar parameter value (mutually exclusive with `monthly`); for a "
-            "stage-indexed parameter, the default for stages without an entry.",
+            "stage-indexed parameter, the default for stages without an entry [user unit].",
             None,
         ),
         (
@@ -5107,23 +5977,25 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "lower_bound",
             _J_NUM,
             False,
-            "Lower bound on the LP column. Unset = free below (≥ -LP_INFINITY); "
-            "set to 0 to enforce a non-negative variable.",
+            "Lower bound on the LP column. Unset = 0 (non-negative), or free "
+            "below when obj_constant is set; set a negative value or "
+            "-LP_INFINITY for a free column [user unit].",
             None,
         ),
         (
             "upper_bound",
             _J_NUM,
             False,
-            "Upper bound on the LP column. Unset = free above (≤ LP_INFINITY).",
+            "Upper bound on the LP column. Unset = free above (≤ LP_INFINITY) [user unit].",
             None,
         ),
         (
             "cost",
             _J_NUM,
             False,
-            "Per-MW objective contribution [$/MWh]. Scaled by block duration "
-            "via CostHelper::block_ecost so the units match `Generator.gcost`.",
+            "Objective coefficient per unit of the column [$/unit]; how it is "
+            "weighted follows cost_type (raw = face value, the default; power "
+            "= duration-weighted like Generator.gcost; energy = prob x discount).",
             None,
         ),
         ("type", _J_STR, False, "Optional element type/category tag", None),
@@ -5133,9 +6005,10 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             (
-                'Cost interpretation for the objective: ``"raw"`` (default, face value, no '
-                'prob/discount/duration), ``"power"`` (duration-weighted) or ``"energy"`` (prob × '
-                "disc…"
+                'Cost interpretation for the objective: ``"raw"`` (default, face value, '
+                'no prob/discount/duration), ``"power"`` (value is a rate, '
+                'duration-weighted) or ``"energy"`` (value is a total: prob × discount, '
+                "not duration-weighted)."
             ),
             None,
         ),
@@ -5173,8 +6046,11 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_BOOL,
             False,
             (
-                "Per-block storage-state flag — makes this `block`-scoped variable behave like a "
-                "reservoir volume: the per-block columns are storage volumes, a cross-phase INCO…"
+                "Per-block storage-state flag — makes this `block`-scoped variable "
+                "behave like a reservoir volume: a cross-phase incoming column "
+                "(`value_in`) is pinned by the SDDP forward pass and the last block's"
+                " column is the cross-phase state (use with `prev(...)` in a user "
+                "constraint). Requires `link: true`; exclusive with `state`."
             ),
             None,
         ),
@@ -5184,7 +6060,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             (
                 "Initial value (`eini`-equivalent) for a `block_state` variable: the incoming "
-                "column on the first stage of the first phase is fixed to this."
+                "column on the first stage of the first phase is fixed to this [user unit]."
             ),
             None,
         ),
@@ -5192,7 +6068,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "obj_constant",
             _J_NUM,
             False,
-            "Optional objective constant for a mean-shifted (rebased) variable.",
+            "Optional objective constant for a mean-shifted (rebased) variable [$].",
             None,
         ),
         (
@@ -5229,8 +6105,11 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             (
-                "Boundary-cut file that linearises the FCF: rows `iteration,scene,rhs,<state...>` "
-                "with `rhs` the FCF intercept and each reservoir coefficient `-water_value` ($/…"
+                "Boundary-cut file that linearises the FCF: rows "
+                "`iteration,scene,rhs,<state...>` with `rhs` the FCF intercept and "
+                "each reservoir coefficient `-water_value` ($/CMD) on its "
+                "terminal-volume state. A relative path resolves against "
+                "`options.input_directory`."
             ),
             None,
         ),
@@ -5240,7 +6119,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             (
                 "Numerical scale applied to the α / `varphi_s` columns (the LP conditioning factor"
-                " on the cost-to-go variable)."
+                " on the cost-to-go variable) [p.u.]."
             ),
             None,
         ),
@@ -5259,8 +6138,11 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_BOOL,
             False,
             (
-                "When a SINGLE boundary cut is loaded for a scene, install it as the equality `α +"
-                " Σ wvᵣ·efinᵣ = FCF` with α freed (`set_col_low_raw(-inf)`) — the continuous PL…"
+                "When a SINGLE boundary cut is loaded for a scene, install it as the "
+                "equality `α + Σ wvᵣ·efinᵣ = FCF` with α freed, so terminal storage "
+                "is priced at wvᵣ on both sides (default true). `false` keeps the `≥`"
+                " Benders form; with many cuts the `≥` max-envelope form is always "
+                "used."
             ),
             None,
         ),
@@ -5269,9 +6151,11 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             (
-                "Cross-scene cut sharing: `per_scene` (each scene keeps its own cut), `shared` "
-                "(broadcast every cut onto every scene's terminal α), or `multicut` (N dedicated "
-                "`…"
+                "Cross-scene cut sharing: `per_scene` (each scene keeps its own cut),"
+                " `shared` (broadcast every cut onto every scene's terminal α), or "
+                "`multicut` (N dedicated `varphi_s`, one per source scene, priced "
+                "1/N). Unset: derived from `mode` (`combined` -> `shared`, else "
+                "`per_scene`)."
             ),
             None,
         ),
@@ -5280,8 +6164,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             (
-                "Boundary-cut load mode: `noload`, `separated` (per-scene, default), `combined` "
-                "(broadcast all cuts to all scenes) or `phi_expectation` (PLP-literal NVarPhi pla…"
+                "Boundary-cut load mode: `noload`, `separated` (per-scene, default), "
+                "`combined` (broadcast all cuts to all scenes) or `phi_expectation` "
+                "(PLP-literal NVarPhi plane-hydrology φ_j columns)."
             ),
             None,
         ),
@@ -5300,9 +6185,10 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             (
-                "How a cut row naming a state variable that is not in the model is handled: "
-                "`skip_coeff` (default — drop that coefficient, keep the cut) or `skip_cut` (drop "
-                "the…"
+                "How a cut row naming a state variable that is not in the model is "
+                "handled: `skip_coeff` (default — drop that coefficient, keep the "
+                "cut) or `skip_cut` (drop the whole cut when the missing coefficient "
+                "is non-zero)."
             ),
             None,
         ),
@@ -5311,9 +6197,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             (
-                "Valuation basis of the cut RHS / coefficients: `end_of_horizon` (default, no "
-                "discounting) or `present_value` (apply the last stage's effective discount "
-                "factor…"
+                "Valuation basis of the cut RHS / coefficients: `end_of_horizon` "
+                "(default, no discounting) or `present_value` (apply the last stage's"
+                " effective discount factor on load)."
             ),
             None,
         ),
@@ -5344,7 +6230,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Manual factor on every cut rhs/coefficient (replaces the "
-            "automatic PV factor).",
+            "automatic PV factor) [p.u.].",
             None,
         ),
         (
@@ -5365,14 +6251,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "cut_source_discount_rate",
             _J_NUM,
             False,
-            "Annual discount rate of the source run (overrides the manifest).",
+            "Annual discount rate of the source run (overrides the manifest) [p.u./year].",
             None,
         ),
         (
             "cut_pv_offset_hours",
             _J_NUM,
             False,
-            "Hours from the source start to the target start.",
+            "Hours from the source start to the target start [h].",
             None,
         ),
         (
@@ -5380,6 +6266,23 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             "Unmatched cut state policy: `drop` (default) or `fail`.",
+            None,
+        ),
+        (
+            "cut_target_discount",
+            _J_STR,
+            False,
+            "Target present-value factor of the splice: `stage` (default: "
+            "annual factor x the stage discount_factor override) or `annual`.",
+            None,
+        ),
+        (
+            "load_feasibility_cuts",
+            _J_BOOL,
+            False,
+            "Install the feasibility rows of cuts_file (CSV `type` = "
+            "feasibility, or SDDP fcuts) as constraints on the state "
+            "variables with no α term (default false: skipped).",
             None,
         ),
     ],
@@ -5394,7 +6297,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "initial_status",
             _J_NUM,
             False,
-            "Initial closed/open state at ``t = 0``.",
+            "Initial closed/open state at ``t = 0`` [0/1].",
             None,
         ),
         (
@@ -5413,7 +6316,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             (
                 "Per-(stage, block) forced commitment status — pins ``u_l`` to a specific value at"
-                " every (stage, block) where it is set."
+                " every (stage, block) where it is set [0/1]."
             ),
             None,
         ),
@@ -5422,21 +6325,21 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "kvl_big_m",
             _J_NUM,
             False,
-            "Per-line override of the KVL disjunction big-M parameter.",
+            "Per-line override of the KVL disjunction big-M parameter [MW].",
             None,
         ),
         (
             "startup_cost",
             _J_NUM,
             False,
-            "Per-event line-CLOSING (startup) cost ($).",
+            "Per-event line-CLOSING (startup) cost [$].",
             None,
         ),
         (
             "shutdown_cost",
             _J_NUM,
             False,
-            "Per-event line-OPENING (shutdown) cost ($).",
+            "Per-event line-OPENING (shutdown) cost [$].",
             None,
         ),
         ("min_up_time", _J_NUM, False, "Minimum up time [hours]", None),
@@ -5466,15 +6369,21 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "hot_start_cost",
             _J_NUM,
             False,
-            "$/start when offline ≤ hot_start_time",
+            "Start cost when offline ≤ hot_start_time [$/start]",
             None,
         ),
-        ("warm_start_cost", _J_NUM, False, "$/start when offline in (hot, cold]", None),
+        (
+            "warm_start_cost",
+            _J_NUM,
+            False,
+            "Start cost when offline in (hot, cold] [$/start]",
+            None,
+        ),
         (
             "cold_start_cost",
             _J_NUM,
             False,
-            "$/start when offline > cold_start_time",
+            "Start cost when offline > cold_start_time [$/start]",
             None,
         ),
         ("hot_start_time", _J_NUM, False, "Hot/warm boundary [hours]", None),
@@ -5483,7 +6392,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "initial_hours",
             _J_NUM,
             False,
-            "Hours offline before the stage starts (pre-stage state).",
+            "Hours offline before the stage starts (pre-stage state) [h].",
             None,
         ),
         (
@@ -5537,6 +6446,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Soft-row price [$/MWh] (default: contingency_penalty; unset = hard)",
             None,
         ),
+        (
+            "monitored",
+            _J_ARR,
+            False,
+            "Lines (uid or name) this contingency monitors (default: every "
+            "Line.monitored line)",
+            None,
+        ),
     ],
     "plant_array": [
         ("uid", _J_INT, True, "Unique identifier", 1),
@@ -5553,7 +6470,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "pmax",
             _J_NUM,
             False,
-            "Total dispatchable capacity envelope of the physical plant.",
+            "Total dispatchable capacity envelope of the physical plant [MW].",
             None,
         ),
         (
@@ -5640,7 +6557,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "scale",
             _J_NUM,
             True,
-            "Scale factor: physical_value = LP_value * scale (default: 1.0)",
+            "Scale factor: physical_value = LP_value * scale (default: 1.0) [p.u.]",
             1000.0,
         ),
         (
@@ -5680,21 +6597,21 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "optimal_eps",
             _J_NUM,
             False,
-            "Optimality tolerance (nullopt = use solver default)",
+            "Optimality tolerance (nullopt = use solver default) [p.u.]",
             None,
         ),
         (
             "feasible_eps",
             _J_NUM,
             False,
-            "Feasibility tolerance (nullopt = use solver default)",
+            "Feasibility tolerance (nullopt = use solver default) [p.u.]",
             None,
         ),
         (
             "barrier_eps",
             _J_NUM,
             False,
-            "Barrier convergence tolerance (nullopt = use solver default)",
+            "Barrier convergence tolerance (nullopt = use solver default) [p.u.]",
             None,
         ),
         (
@@ -5709,8 +6626,85 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Per-solve time limit in seconds (0 = no limit); passed to the LP backend "
-            "(CLP setMaximumSeconds, HiGHS time_limit)",
+            "(CLP setMaximumSeconds, HiGHS time_limit) [s]",
             None,
         ),
     ],
 }
+
+# ---------------------------------------------------------------------------
+# Optional geographic metadata (include/gtopt/geo_point.hpp).  WGS84
+# decimal degrees (EPSG:4326); pure metadata, never read by the LP.
+# ---------------------------------------------------------------------------
+
+#: Arrays whose elements carry optional ``lat`` / ``lon`` (drawn at their
+#: bus when unset).
+GEO_POINT_ARRAYS: tuple[str, ...] = (
+    "bus_array",
+    "generator_array",
+    "demand_array",
+    "battery_array",
+    "capacitor_array",
+    "reservoir_array",
+    "junction_array",
+    "turbine_array",
+)
+
+#: Arrays whose elements carry optional ``waypoints`` (points and towers).
+GEO_ROUTE_ARRAYS: tuple[str, ...] = ("line_array",)
+
+_GEO_POINT_ROWS: list[tuple[str, str, bool, str, Any]] = [
+    (
+        "lat",
+        _J_NUM,
+        False,
+        "Latitude [deg], WGS84 decimal degrees, -90..90 (north positive).  "
+        "Map metadata only: not read by the LP; unset = placed at its "
+        "connection point (bus, generator or junction).",
+        None,
+    ),
+    (
+        "lon",
+        _J_NUM,
+        False,
+        "Longitude [deg], WGS84 decimal degrees, -180..180 (east positive).  "
+        "Map metadata only: not read by the LP; unset = placed at its "
+        "connection point (bus, generator or junction).",
+        None,
+    ),
+]
+
+for _geo_array in GEO_POINT_ARRAYS[1:]:
+    FIELD_META[_geo_array].extend(_GEO_POINT_ROWS)
+
+# A bus has no connection point to fall back to.
+FIELD_META["bus_array"].extend(
+    (
+        name,
+        kind,
+        req,
+        desc.split("; unset", maxsplit=1)[0] + "; unset = not on the map.",
+        ex,
+    )
+    for name, kind, req, desc, ex in _GEO_POINT_ROWS
+)
+
+FIELD_META["line_array"].append(
+    (
+        "waypoints",
+        _J_ARR,
+        False,
+        "Route (trace) of the line: JSON array of the interior vertices from "
+        "bus_a to bus_b in tower sequence (the endpoints are the bus "
+        "positions), each {lat, lon} [deg, WGS84 / EPSG:4326] plus optional "
+        'kind ("point", the default, or "tower"), name (tower number / ref), '
+        "elevation (ground, m a.s.l.), structure_type (type code, e.g. "
+        '"22AD+3"), attachment (conductor attachment height above ground, '
+        "m, >= 0) and structure_height (total structure height above "
+        "ground, m, >= 0); unset = straight segment between the bus "
+        'positions.  Example: [{"lat": -34.5, "lon": -71.0}, {"lat": -34.6, '
+        '"lon": -71.1, "kind": "tower", "name": "T-12", "attachment": 21.5}].  '
+        "Map metadata only: not read by the LP.",
+        None,
+    )
+)

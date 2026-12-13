@@ -173,7 +173,8 @@ TEST_CASE("BusLP construction and basic properties")
     };
 
     SimulationLP simulation(simu, options);
-    SystemLP system({}, simulation);  // NOLINT
+    const System empty_system {};
+    SystemLP system(empty_system, simulation);  // NOLINT
     const SystemContext sc(simulation, system);
     const InputContext ic(sc);
 
@@ -212,7 +213,8 @@ TEST_CASE("BusLP needs_kirchhoff method")
     };
 
     SimulationLP simulation(simu, options);
-    SystemLP system({}, simulation);  // NOLINT
+    const System empty_system {};
+    SystemLP system(empty_system, simulation);  // NOLINT
     const SystemContext sc(simulation, system);
     const InputContext ic(sc);
 
@@ -234,7 +236,8 @@ TEST_CASE("BusLP needs_kirchhoff method")
     };
 
     SimulationLP simulation(simu, options);
-    SystemLP system({}, simulation);  // NOLINT
+    const System empty_system {};
+    SystemLP system(empty_system, simulation);  // NOLINT
     const SystemContext sc(simulation, system);
     const InputContext ic(sc);
 
@@ -262,7 +265,9 @@ TEST_CASE("BusLP needs_kirchhoff method")
 
     SimulationLP simulation(simu, options);
 
-    SystemLP system({}, simulation);  // NOLINT
+    const System empty_system {};
+
+    SystemLP system(empty_system, simulation);  // NOLINT
     const SystemContext sc(simulation, system);
     const InputContext ic(sc);
 
@@ -289,7 +294,9 @@ TEST_CASE("BusLP needs_kirchhoff method")
 
     SimulationLP simulation(simu, options);
 
-    SystemLP system({}, simulation);  // NOLINT
+    const System empty_system {};
+
+    SystemLP system(empty_system, simulation);  // NOLINT
     const SystemContext sc(simulation, system);
     const InputContext ic(sc);
 
@@ -317,7 +324,9 @@ TEST_CASE("BusLP needs_kirchhoff method")
 
     SimulationLP simulation(simu, options);
 
-    SystemLP system({}, simulation);  // NOLINT
+    const System empty_system {};
+
+    SystemLP system(empty_system, simulation);  // NOLINT
     const SystemContext sc(simulation, system);
     const InputContext ic(sc);
 
@@ -344,7 +353,9 @@ TEST_CASE("BusLP add_to_lp method")
 
   SimulationLP simulation(simu, options);
 
-  SystemLP system({}, simulation);  // NOLINT
+  const System empty_system {};
+
+  SystemLP system(empty_system, simulation);  // NOLINT
   const SystemContext sc(simulation, system);
   const InputContext ic(sc);
 

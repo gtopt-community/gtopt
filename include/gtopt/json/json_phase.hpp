@@ -31,7 +31,11 @@ struct json_data_contract<Phase>
       json_number<"count_stage", Size>,
       json_bool_null<"continuous", OptBool>,
       json_array_null<"apertures", Array<Uid>, json_number_no_name<Uid>>,
-      json_string_null<"aperture_system_file", OptName>>;
+      json_array_null<"aperture_probabilities",
+                      Array<Real>,
+                      json_number_no_name<Real>>,
+      json_string_null<"aperture_system_file", OptName>,
+      json_bool_null<"hydro_dependent", OptBool>>;
 
   [[nodiscard]] constexpr static auto to_json_data(Phase const& phase)
   {
@@ -42,7 +46,9 @@ struct json_data_contract<Phase>
                                  phase.count_stage,
                                  phase.continuous,
                                  phase.apertures,
-                                 phase.aperture_system_file);
+                                 phase.aperture_probabilities,
+                                 phase.aperture_system_file,
+                                 phase.hydro_dependent);
   }
 };
 }  // namespace daw::json

@@ -15,12 +15,16 @@ The workbook contains:
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import re
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+
+from gtopt_shared.json_contracts import array_types
+from gtopt_shared.options_meta import OPTIONS_FIELDS, PREFIXED_OPTION_SECTIONS
 
 _logger = logging.getLogger(__name__)
 
@@ -94,35 +98,13 @@ def _build_uid_to_name_maps(planning: dict[str, Any]) -> dict[str, dict[str, str
     return result
 
 
-# Ordered sheet list for simulation arrays
-_SIM_SHEETS = [
-    "block_array",
-    "stage_array",
-    "scenario_array",
-    "phase_array",
-    "scene_array",
-]
-
-# Ordered sheet list for system arrays
-_SYS_SHEETS = [
-    "bus_array",
-    "generator_array",
-    "capacity_profile_array",
-    "demand_array",
-    "line_array",
-    "battery_array",
-    "converter_array",
-    "reserve_zone_array",
-    "reserve_provision_array",
-    "junction_array",
-    "waterway_array",
-    "flow_array",
-    "reservoir_array",
-    "turbine_array",
-]
+# Sheet order: the contract order of the ``Simulation`` / ``System``
+# arrays (every array gtopt accepts; empty ones are skipped when written).
+_SIM_SHEETS = list(array_types("Simulation"))
+_SYS_SHEETS = list(array_types("System"))
 
 # .introduction content (title, heading, body, table entries)
-_INTRO_LINES: list[tuple[str, ...]] = [
+_INTRO_HEAD: list[tuple[str, ...]] = [
     ("gtopt Planning Workbook (from plp2gtopt)", "TITLE"),
     ("", ""),
     (
@@ -146,30 +128,9 @@ _INTRO_LINES: list[tuple[str, ...]] = [
         "TABLE",
     ),
     ("options", "", "gtopt solver and I/O options (one row per option key)", "TABLE"),
-    ("block_array", "Simulation", "Operating time blocks", "TABLE"),
-    ("stage_array", "Simulation", "Planning stages (groups of blocks)", "TABLE"),
-    ("scenario_array", "Simulation", "Probability-weighted scenarios", "TABLE"),
-    ("phase_array", "Simulation", "SDDP phases (groups of stages)", "TABLE"),
-    ("scene_array", "Simulation", "SDDP scenes (groups of scenarios)", "TABLE"),
-    ("bus_array", "System", "Electrical buses (nodes)", "TABLE"),
-    ("generator_array", "System", "Generators (thermal, hydro, renewable)", "TABLE"),
-    (
-        "capacity_profile_array",
-        "System",
-        "Kind-tagged capacity-factor profiles (owner_kind = generator | demand)",
-        "TABLE",
-    ),
-    ("demand_array", "System", "Electricity consumers (loads)", "TABLE"),
-    ("line_array", "System", "Transmission lines", "TABLE"),
-    ("battery_array", "System", "Energy storage devices", "TABLE"),
-    ("converter_array", "System", "Battery charge/discharge converters", "TABLE"),
-    ("reserve_zone_array", "System", "Spinning-reserve zones", "TABLE"),
-    ("reserve_provision_array", "System", "Generator reserve contributions", "TABLE"),
-    ("junction_array", "System", "Hydraulic junctions", "TABLE"),
-    ("waterway_array", "System", "Water channels between junctions", "TABLE"),
-    ("flow_array", "System", "Exogenous water inflows/outflows", "TABLE"),
-    ("reservoir_array", "System", "Water reservoirs (lakes, dams)", "TABLE"),
-    ("turbine_array", "System", "Hydro turbines", "TABLE"),
+]
+
+_INTRO_TAIL: list[tuple[str, ...]] = [
     ("", ""),
     ("Time-series Sheets (@-sheets)", "HEADING"),
     ("", ""),
@@ -232,8 +193,6 @@ def _records_to_df(records: list[dict[str, Any]], sheet_name: str) -> pd.DataFra
                 continue
             # Serialize complex values (lists, dicts) as JSON strings
             if isinstance(val, (list, dict)):
-                import json
-
                 val = json.dumps(val, separators=(",", ":"))
             row[key] = val
         rows.append(row)
@@ -244,37 +203,60 @@ def _records_to_df(records: list[dict[str, Any]], sheet_name: str) -> pd.DataFra
 def _flatten_options(planning_options: dict[str, Any]) -> list[tuple[str, Any]]:
     """Flatten the planning options dict to (key, value) pairs for the options sheet.
 
-    Nested dicts (like ``sddp_options``) are flattened with their sub-keys.
-    Deeply nested dicts (e.g. ``cascade_options.levels[i].model_options``)
-    are JSON-stringified so Excel can render them in one cell.
+    The pairs follow igtopt's flat options-sheet convention, so the
+    workbook round-trips: keys of ``model_options`` / ``sddp_options`` /
+    ``lp_matrix_options`` / ``gas_options`` are written bare, keys of the
+    prefix-routed sub-objects get their sheet prefix
+    (``options_meta.PREFIXED_OPTION_SECTIONS``: ``solver_options.time_limit``
+    -> ``solver_time_limit``, ``cascade_options.level_array`` ->
+    ``cascade_level_array``).  Deeper dicts / lists are JSON-stringified so
+    Excel can render them in one cell.
     """
-    import json as _json  # noqa: PLC0415
-
+    prefix_of = {sec: pfx for pfx, sec in PREFIXED_OPTION_SECTIONS.items()}
     pairs: list[tuple[str, Any]] = []
     for key, val in planning_options.items():
         if isinstance(val, dict):
+            prefix = prefix_of.get(key, "")
             for sub_key, sub_val in val.items():
                 if sub_val is None:
                     continue
                 if isinstance(sub_val, (dict, list)):
-                    pairs.append((sub_key, _json.dumps(sub_val)))
-                else:
-                    pairs.append((sub_key, sub_val))
+                    sub_val = json.dumps(sub_val)
+                pairs.append((prefix + sub_key, sub_val))
         elif isinstance(val, list):
-            pairs.append((key, _json.dumps(val)))
+            pairs.append((key, json.dumps(val)))
         elif val is not None:
             pairs.append((key, val))
     return pairs
 
 
-def _add_intro_sheet(ws: Any, styles: dict[str, Any]) -> None:
-    """Write the .introduction sheet content."""
+def _sheet_descriptions() -> dict[str, str]:
+    """igtopt's one-line description of each array sheet (empty if absent)."""
+    try:
+        from igtopt.template_builder import SHEET_DESCRIPTIONS  # pylint: disable=import-outside-toplevel
+
+        return dict(SHEET_DESCRIPTIONS)
+    except ImportError:
+        return {}
+
+
+def _intro_lines(sheets: list[tuple[str, str]]) -> list[tuple[str, ...]]:
+    """``.introduction`` rows: a Sheet-Guide row per written ``(sheet, section)``."""
+    desc = _sheet_descriptions()
+    rows = [(name, section, desc.get(name, ""), "TABLE") for name, section in sheets]
+    return [*_INTRO_HEAD, *rows, *_INTRO_TAIL]
+
+
+def _add_intro_sheet(
+    ws: Any, styles: dict[str, Any], sheets: list[tuple[str, str]] | None = None
+) -> None:
+    """Write the .introduction sheet content (one guide row per data sheet)."""
     ws.column_dimensions["A"].width = 30
     ws.column_dimensions["B"].width = 14
     ws.column_dimensions["C"].width = 58
 
     row = 1
-    for entry in _INTRO_LINES:
+    for entry in _intro_lines(sheets or []):
         kind = entry[-1]
         if kind == "TITLE":
             cell = _put(ws, row, 1, entry[0])
@@ -430,10 +412,13 @@ def _add_options_sheet(
         c.font = styles["HEADER_FONT"]
         c.fill = styles["HEADER_FILL"]
 
+    desc = {key: text for key, text, _default in OPTIONS_FIELDS}
     pairs = _flatten_options(planning_options)
     for row_idx, (key, val) in enumerate(pairs, start=2):
         _put(ws, row_idx, 1, key)
         _put(ws, row_idx, 2, val)
+        if key in desc:
+            _put(ws, row_idx, 3, desc[key])
 
     ws.freeze_panes = "A2"
 
@@ -569,7 +554,11 @@ def build_plp_excel(
     # 1. .introduction sheet (created as the default sheet)
     ws_intro = wb.active
     ws_intro.title = ".introduction"
-    _add_intro_sheet(ws_intro, styles)
+    sim = planning.get("simulation", {})
+    sys_data = planning.get("system", {})
+    written = [(n, "Simulation") for n in _SIM_SHEETS if sim.get(n)]
+    written += [(n, "System") for n in _SYS_SHEETS if sys_data.get(n)]
+    _add_intro_sheet(ws_intro, styles, written)
 
     # 2. .plpinfo sheet
     ws_info = wb.create_sheet(".plpinfo")
@@ -580,7 +569,6 @@ def build_plp_excel(
     _add_options_sheet(ws_opts, planning.get("options", {}), styles)
 
     # 4. Simulation array sheets
-    sim = planning.get("simulation", {})
     for sheet_name in _SIM_SHEETS:
         records = sim.get(sheet_name)
         if not records:
@@ -589,7 +577,6 @@ def build_plp_excel(
         _add_data_sheet(ws, sheet_name, records, styles, get_column_letter)
 
     # 5. System array sheets (skip non-array metadata like "name", "version")
-    sys_data = planning.get("system", {})
     for sheet_name in _SYS_SHEETS:
         records = sys_data.get(sheet_name)
         if not records:

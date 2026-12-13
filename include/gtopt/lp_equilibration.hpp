@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -112,6 +113,11 @@ namespace gtopt
 /// `LpMatrixOptions::ruiz_max_iterations` / `ruiz_tolerance` so the
 /// iterative cost can be tuned (notably in SDDP/cascade, where the whole
 /// system LP is rebuilt — and re-equilibrated — at every level).
+///
+/// `nchunks > 1` runs every loop over that many fixed contiguous column /
+/// row ranges in parallel (`lp_matrix_options.lp_build_threads`); the
+/// result is bit-identical to `nchunks = 1` (per-element arithmetic
+/// unchanged, only order-free max reductions cross chunks).
 [[nodiscard]] std::vector<double> apply_ruiz_scaling(
     std::span<const std::int32_t> matbeg,
     std::span<const std::int32_t> matind,
@@ -127,6 +133,7 @@ namespace gtopt
     FastSqrtMethod sqrt_method,
     int max_iterations,
     double tolerance,
-    std::span<const std::int32_t> rowpin = {});
+    std::span<const std::int32_t> rowpin = {},
+    std::size_t nchunks = 1);
 
 }  // namespace gtopt

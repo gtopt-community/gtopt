@@ -38,10 +38,13 @@
 
 #include <daw/json/daw_json_link.h>
 #include <gtopt/enum_option.hpp>
+#include <gtopt/json/json_cascade_progress.hpp>
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/json/json_strict.hpp>
 #include <gtopt/json/json_user_constraint.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/utf8.hpp>
+#include <gtopt/utf8_names.hpp>
 
 namespace gtopt
 {
@@ -70,7 +73,7 @@ struct Shape
   Kind kind {Kind::any};
   std::int64_t imin {0};  ///< integer range
   std::uint64_t imax {0};
-  std::string_view type_label {};  ///< e.g. "32-bit integer"
+  std::string_view type_label {};  ///< e.g. "a 32-bit integer"
   const Shape* elem {nullptr};
   std::vector<std::pair<std::string_view, const Shape*>> members {};
   std::vector<const Shape*> alts {};
@@ -103,10 +106,10 @@ template<typename T>
 [[nodiscard]] constexpr std::string_view integer_label()
 {
   if constexpr (std::is_signed_v<T>) {
-    return sizeof(T) <= 4 ? "32-bit integer" : "64-bit integer";
+    return sizeof(T) <= 4 ? "a 32-bit integer" : "a 64-bit integer";
   } else {
-    return sizeof(T) <= 4 ? "unsigned 32-bit integer"
-                          : "unsigned 64-bit integer";
+    return sizeof(T) <= 4 ? "an unsigned 32-bit integer"
+                          : "an unsigned 64-bit integer";
   }
 }
 
@@ -148,12 +151,7 @@ public:
       using I = std::conditional_t<std::is_enum_v<B>,
                                    std::underlying_type<B>,
                                    std::type_identity<B>>::type;
-      auto& s = m_store_.emplace_back();
-      s.kind = Shape::Kind::integer;
-      s.imin = static_cast<std::int64_t>(std::numeric_limits<I>::min());
-      s.imax = static_cast<std::uint64_t>(std::numeric_limits<I>::max());
-      s.type_label = integer_label<I>();
-      return &s;
+      return &integer_leaf<I>();
     } else if constexpr (kind == JsonParseTypes::Bool) {
       return &leaf(Shape::Kind::boolean);
     } else if constexpr (kind == JsonParseTypes::StringRaw
@@ -163,6 +161,18 @@ public:
       return &leaf(Shape::Kind::string);
     } else if constexpr (kind == JsonParseTypes::Custom) {
       using B = daw::json::json_details::json_base_type_t<M>;
+      if constexpr (M::custom_json_type
+                        == daw::json::options::JsonCustomTypes::Literal
+                    && std::is_integral_v<B>)
+      {
+        // An unquoted integer-or-boolean literal (`IntBool` array
+        // elements of `active`: `[1, 0, true, false]`).
+        auto& v = m_store_.emplace_back();
+        v.kind = Shape::Kind::variant;
+        v.alts.push_back(&integer_leaf<B>());
+        v.alts.push_back(&leaf(Shape::Kind::boolean));
+        return &v;
+      }
       auto& s = m_store_.emplace_back();
       s.kind = Shape::Kind::string;
       if constexpr (NamedEnum<B>) {
@@ -191,6 +201,21 @@ private:
   {
     auto& s = m_store_.emplace_back();
     s.kind = kind;
+    return s;
+  }
+
+  /// An integer leaf with the range of @p I.  The casts are
+  /// value-preserving: min of a signed I (or 0) fits int64, and max of
+  /// any I up to 64 bits fits uint64 (sign-changing only for a signed I,
+  /// whose max is positive).
+  template<typename I>
+  Shape& integer_leaf()
+  {
+    auto& s = m_store_.emplace_back();
+    s.kind = Shape::Kind::integer;
+    s.imin = static_cast<std::int64_t>(std::numeric_limits<I>::min());
+    s.imax = static_cast<std::uint64_t>(std::numeric_limits<I>::max());
+    s.type_label = integer_label<I>();
     return s;
   }
 
@@ -243,12 +268,15 @@ struct RootShapes
       , user_constraints(
             builder.member_shape<
                 daw::json::json_link_no_name<std::vector<UserConstraint>>>())
+      , cascade_progress(
+            builder.class_shape<cascade_progress_detail::ProgressFile>())
   {
   }
 
   ShapeBuilder builder;
   const Shape* planning;
   const Shape* user_constraints;
+  const Shape* cascade_progress;
 };
 
 [[nodiscard]] const RootShapes& root_shapes()
@@ -259,17 +287,32 @@ struct RootShapes
 
 [[nodiscard]] const Shape* root_shape(JsonStrictRoot root)
 {
+  if (root == JsonStrictRoot::syntax) {
+    return nullptr;  // no shape: syntax and number range only
+  }
   const auto& roots = root_shapes();
-  return root == JsonStrictRoot::planning ? roots.planning
-                                          : roots.user_constraints;
+  switch (root) {
+    case JsonStrictRoot::planning:
+      return roots.planning;
+    case JsonStrictRoot::user_constraints:
+      return roots.user_constraints;
+    case JsonStrictRoot::cascade_progress:
+      return roots.cascade_progress;
+    case JsonStrictRoot::syntax:
+      break;
+  }
+  return nullptr;
 }
 
-/// A validation failure at a byte offset.
+/// A validation failure at a byte offset.  @p integer marks an integer
+/// member whose literal is not an in-range integer (the one failure that
+/// `--json-lenient` still reports: daw would wrap or mis-read it).
 struct Failure : std::exception
 {
-  Failure(std::size_t at, std::string text)
+  Failure(std::size_t at, std::string text, bool is_integer = false)
       : offset(at)
       , message(std::move(text))
+      , integer(is_integer)
   {
   }
   [[nodiscard]] const char* what() const noexcept override
@@ -279,6 +322,7 @@ struct Failure : std::exception
 
   std::size_t offset;
   std::string message;
+  bool integer;
 };
 
 /// Number tokens longer than this (sign, digits, point) can exceed the
@@ -335,12 +379,27 @@ constexpr std::size_t k_max_plain_number_length = 300;
 }
 
 /// One pass over the document against a `Shape` tree.
+///
+/// Integers-only mode (`integers_only`, used under `--json-lenient`):
+/// only integer members are checked.  A value of another JSON type, a
+/// duplicate name, an unknown enum name, a malformed escape or a
+/// malformed non-integer token is skipped (daw decides, as lenient
+/// asks); a malformed structure ends the walk, and the caller then
+/// accepts the document.  An integer member that is not a plain
+/// in-range integer literal is a failure in both modes: daw would wrap
+/// it (`4294967297` -> 1) or, from cached bounds, mis-read it (`1e2` ->
+/// 632, `1.5` -> 85).
 class Validator
 {
 public:
-  Validator(std::string_view text, bool comments) noexcept
+  Validator(std::string_view text,
+            bool comments,
+            bool integers_only,
+            bool duplicates = true) noexcept
       : m_text_(text)
       , m_comments_(comments)
+      , m_integers_only_(integers_only)
+      , m_duplicates_(duplicates)
   {
   }
 
@@ -381,6 +440,11 @@ private:
   [[noreturn]] static void fail(std::size_t offset, std::string message)
   {
     throw Failure {offset, std::move(message)};
+  }
+
+  [[noreturn]] static void fail_integer(std::size_t offset, std::string message)
+  {
+    throw Failure {offset, std::move(message), /*is_integer=*/true};
   }
 
   [[nodiscard]] bool at_end() const noexcept
@@ -497,14 +561,20 @@ private:
     if (s != nullptr && s->kind == Shape::Kind::variant) {
       const auto it = std::ranges::find_if(
           s->alts, [c](const Shape* a) { return fits(*a, c); });
-      if (it == s->alts.end()) {
+      if (it != s->alts.end()) {
+        value(*it);
+        return;
+      }
+      if (!m_integers_only_ || has_integer(*s)) {
         mismatch(*s, c);
       }
-      value(*it);
-      return;
+      s = nullptr;  // integers-only: no alternative fits, scan it unchecked
     }
     if (s != nullptr && s->kind != Shape::Kind::any && !fits(*s, c)) {
-      mismatch(*s, c);
+      if (!m_integers_only_ || has_integer(*s)) {
+        mismatch(*s, c);
+      }
+      s = nullptr;  // integers-only: wrong JSON type, left to daw
     }
     const Shape* elem = s == nullptr ? nullptr : s->elem;
     switch (c) {
@@ -517,7 +587,9 @@ private:
       case '"': {
         const auto start = m_pos_;
         const auto raw = string();
-        if (s != nullptr && s->valid_name != nullptr && !s->valid_name(raw)) {
+        if (!m_integers_only_ && s != nullptr && s->valid_name != nullptr
+            && !s->valid_name(raw))
+        {
           fail(start,
                std::format("unknown value \"{}\" (expected one of: {})",
                            raw,
@@ -540,7 +612,20 @@ private:
     }
   }
 
-  void mismatch(const Shape& s, char c)
+  /// An integer, or a variant with an integer alternative.  A value of
+  /// the wrong JSON type there is an integer failure: daw reads a cached
+  /// quoted `"4294967297"` as 1 and `"12abc"` as 17451 (audit D-04, D-16).
+  [[nodiscard]] static bool has_integer(const Shape& s) noexcept
+  {
+    return s.kind == Shape::Kind::integer
+        || (s.kind == Shape::Kind::variant
+            && std::ranges::any_of(
+                s.alts,
+                [](const Shape* a)
+                { return a->kind == Shape::Kind::integer; }));
+  }
+
+  [[noreturn]] void mismatch(const Shape& s, char c)
   {
     const auto start = m_pos_;
     std::string expected {expected_name(s)};
@@ -551,11 +636,11 @@ private:
         expected += expected_name(*alt);
       }
     }
-    fail(start,
-         std::format("expected {}, got {} ({})",
-                     expected,
-                     json_type_name(c),
-                     excerpt(start)));
+    auto message = std::format("expected {}, got {} ({})",
+                               expected,
+                               json_type_name(c),
+                               excerpt(start));
+    throw Failure {start, std::move(message), /*is_integer=*/has_integer(s)};
   }
 
   /// The offending value as written (at most 40 chars).
@@ -593,8 +678,12 @@ private:
       }
       ++end;
     }
+    // The 40-byte cap must not cut a multibyte character in half (the
+    // message would not be valid UTF-8): back off to its first byte.
+    const bool capped = end - start >= 40;
+    end = std::max(start, utf8_floor(m_text_, end));
     auto out = std::string {m_text_.substr(start, end - start)};
-    if (end - start >= 40) {
+    if (capped) {
       out += "...";
     }
     return out;
@@ -603,6 +692,13 @@ private:
   void literal(std::string_view word)
   {
     const auto start = m_pos_;
+    if (m_integers_only_) {
+      // Lenient: `truex` / `nul` are daw's to judge; skip the word.
+      while (!at_end() && !at_delimiter() && peek() != ':') {
+        ++m_pos_;
+      }
+      return;
+    }
     if (m_text_.substr(m_pos_, word.size()) != word) {
       fail(start, std::format("invalid literal '{}'", excerpt(start)));
     }
@@ -615,8 +711,23 @@ private:
   void number(const Shape* s)
   {
     const auto start = m_pos_;
+    const bool integer_member = s != nullptr && s->kind == Shape::Kind::integer;
+    if (m_integers_only_ && !integer_member) {
+      // Lenient: a number token of a non-integer member is not checked
+      // here (the lexical double-range pass covers it); skip it.
+      while (!at_end() && !at_delimiter()) {
+        ++m_pos_;
+      }
+      return;
+    }
     const auto bad = [&]
-    { fail(start, std::format("invalid number '{}'", excerpt(start))); };
+    {
+      const auto message = std::format("invalid number '{}'", excerpt(start));
+      if (integer_member) {
+        fail_integer(start, message);
+      }
+      fail(start, message);
+    };
     bool negative = false;
     if (peek() == '-') {
       negative = true;
@@ -669,7 +780,7 @@ private:
     if (!at_delimiter()) {
       bad();
     }
-    if (s == nullptr || s->kind != Shape::Kind::integer) {
+    if (!integer_member) {
       // An exponent, or more digits than any finite double has, may leave
       // the double range; daw turns such values into +-inf (audit D-07).
       if (may_leave_double_range(has_exponent, m_pos_ - start)
@@ -680,22 +791,26 @@ private:
       return;
     }
     if (!integral) {
-      fail(start, std::format("expected an integer, got '{}'", excerpt(start)));
+      fail_integer(
+          start, std::format("expected an integer, got '{}'", excerpt(start)));
     }
-    const bool in_range = !overflow
-        && (negative
-                ? (magnitude == 0
-                   || (s->imin < 0
-                       && magnitude
-                           <= static_cast<std::uint64_t>(-(s->imin + 1)) + 1))
-                : magnitude <= s->imax);
+    // A sign is out of range of an unsigned member, `-0` included: daw
+    // refuses it there with a less helpful message.
+    bool in_range = false;
+    if (!overflow) {
+      if (!negative) {
+        in_range = magnitude <= s->imax;
+      } else if (s->imin < 0) {
+        in_range = magnitude <= static_cast<std::uint64_t>(-(s->imin + 1)) + 1;
+      }
+    }
     if (!in_range) {
-      fail(start,
-           std::format("value {} is out of range for a {} [{}, {}]",
-                       excerpt(start),
-                       s->type_label,
-                       s->imin,
-                       s->imax));
+      fail_integer(start,
+                   std::format("value {} is out of range for {} [{}, {}]",
+                               excerpt(start),
+                               s->type_label,
+                               s->imin,
+                               s->imax));
     }
   }
 
@@ -713,13 +828,17 @@ private:
       if (c == '"') {
         break;
       }
-      if (static_cast<unsigned char>(c) < 0x20) {
+      if (static_cast<unsigned char>(c) < 0x20 && !m_integers_only_) {
         fail(m_pos_,
              std::format("control character 0x{:02x} in a string (write it "
                          "as an escape)",
                          static_cast<unsigned>(static_cast<unsigned char>(c))));
       }
       if (c == '\\') {
+        if (m_integers_only_) {
+          m_pos_ += 2;  // lenient: escapes are daw's to judge
+          continue;
+        }
         escape();
         continue;
       }
@@ -813,20 +932,24 @@ private:
       }
       const auto key_pos = m_pos_;
       const auto key = string();
-      const bool dup = seen.size() < 16
-          ? std::ranges::find(seen, key) != seen.end()
-          : seen_set.contains(key);
-      if (dup) {
-        m_path_.push_back({.key = key});
-        fail(key_pos, std::format("duplicate member \"{}\"", key));
-      }
-      if (seen.size() < 16) {
-        seen.push_back(key);
-        if (seen.size() == 16) {
-          seen_set.insert(seen.begin(), seen.end());
+      // Lenient: duplicates are daw's (last wins); `validate_json_syntax`:
+      // the reader reports them with its own message.
+      if (!m_integers_only_ && m_duplicates_) {
+        const bool dup = seen.size() < 16
+            ? std::ranges::find(seen, key) != seen.end()
+            : seen_set.contains(key);
+        if (dup) {
+          m_path_.push_back({.key = key});
+          fail(key_pos, std::format("duplicate member \"{}\"", key));
         }
-      } else {
-        seen_set.insert(key);
+        if (seen.size() < 16) {
+          seen.push_back(key);
+          if (seen.size() == 16) {
+            seen_set.insert(seen.begin(), seen.end());
+          }
+        } else {
+          seen_set.insert(key);
+        }
       }
       skip_ws();
       if (peek() != ':') {
@@ -897,6 +1020,8 @@ private:
 
   std::string_view m_text_;
   bool m_comments_;
+  bool m_integers_only_;
+  bool m_duplicates_;
   std::size_t m_pos_ {0};
   std::vector<Segment> m_path_ {};
 };
@@ -973,14 +1098,33 @@ bool json_lenient() noexcept
       || s == "YES" || s == "ON";
 }
 
-std::optional<std::string> validate_json_strict(std::string_view text,
-                                                JsonStrictRoot root,
-                                                bool redact)
+namespace
 {
-  Validator validator {text, root == JsonStrictRoot::planning};
+
+/// The walk behind `validate_json_strict` (@p integers_only false) and
+/// `validate_json_integers` (true: only integer failures are reported).
+[[nodiscard]] std::optional<std::string> run_validator(std::string_view text,
+                                                       JsonStrictRoot root,
+                                                       bool redact,
+                                                       bool integers_only,
+                                                       bool duplicates = true)
+{
+  const Shape* shape = root_shape(root);
+  if (integers_only && shape == nullptr) {
+    return std::nullopt;  // no contract, no integer members
+  }
+  Validator validator {
+      text,
+      root == JsonStrictRoot::planning,
+      integers_only,
+      duplicates,
+  };
   try {
-    validator.run(root_shape(root));
+    validator.run(shape);
   } catch (const Failure& f) {
+    if (integers_only && !f.integer) {
+      return std::nullopt;  // lenient: anything else is daw's to judge
+    }
     const auto [line, col] = line_col(text, f.offset);
     if (redact) {
       // Under a path sandbox the file may belong to another tenant:
@@ -995,6 +1139,63 @@ std::optional<std::string> validate_json_strict(std::string_view text,
                        f.message);
   }
   return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<std::string> validate_json_utf8(std::string_view text,
+                                              bool redact)
+{
+  const auto bad = find_invalid_utf8(text);
+  if (!bad) {
+    return std::nullopt;
+  }
+  const auto [line, col] = line_col(text, *bad);
+  const auto byte =
+      static_cast<unsigned>(static_cast<unsigned char>(text[*bad]));
+  if (redact) {
+    return std::format("at line {}, column {} (byte offset {}): invalid UTF-8",
+                       line,
+                       col,
+                       *bad);
+  }
+  return std::format(
+      "at line {}, column {} (byte offset {}): invalid UTF-8 byte 0x{:02x} "
+      "(the file must be UTF-8 text; write other characters as \\u "
+      "escapes)",
+      line,
+      col,
+      *bad,
+      byte);
+}
+
+std::optional<std::string> validate_json_strict(std::string_view text,
+                                                JsonStrictRoot root,
+                                                bool redact)
+{
+  if (auto err = validate_json_utf8(text, redact)) {
+    return err;
+  }
+  return run_validator(text, root, redact, /*integers_only=*/false);
+}
+
+std::optional<std::string> validate_json_integers(std::string_view text,
+                                                  JsonStrictRoot root,
+                                                  bool redact)
+{
+  return run_validator(text, root, redact, /*integers_only=*/true);
+}
+
+std::optional<std::string> validate_json_syntax(std::string_view text)
+{
+  if (auto err = validate_json_utf8(text, path_sandbox_active())) {
+    return err;
+  }
+  return run_validator(text,
+                       JsonStrictRoot::syntax,
+                       path_sandbox_active(),
+                       /*integers_only=*/false,
+                       /*duplicates=*/false);
 }
 
 std::optional<std::string> validate_json_numbers(std::string_view text,
@@ -1026,14 +1227,24 @@ std::optional<std::string> validate_json_input(std::string_view text,
                                                JsonStrictRoot root,
                                                bool redact)
 {
+  // Before both modes: daw's writer over-reads raw invalid UTF-8 kept in
+  // a parsed string (validate_json_utf8), so --json-lenient keeps it.
+  if (auto err = validate_json_utf8(text, redact)) {
+    return std::format("{} [UTF-8 check; it stays on under --json-lenient]",
+                       *err);
+  }
   if (json_lenient()) {
     if (auto err = validate_json_numbers(text, redact)) {
       return std::format(
           "{} [number range check; it stays on under --json-lenient]", *err);
     }
+    if (auto err = validate_json_integers(text, root, redact)) {
+      return std::format(
+          "{} [integer range check; it stays on under --json-lenient]", *err);
+    }
     return std::nullopt;
   }
-  if (auto err = validate_json_strict(text, root, redact)) {
+  if (auto err = run_validator(text, root, redact, /*integers_only=*/false)) {
     return std::format(
         "{} [strict JSON check; --json-lenient or {}=1 restores the old, "
         "lenient parse]",

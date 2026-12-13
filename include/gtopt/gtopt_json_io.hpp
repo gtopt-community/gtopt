@@ -12,15 +12,36 @@
 
 #pragma once
 
+#include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include <gtopt/planning.hpp>
+#include <gtopt/resource_limits.hpp>
 
 namespace gtopt
 {
+
+/// The text of the JSON input file @p path, already resolved (see
+/// `resolve_json_file`).  A `.json.gz` / `.json.zst` file is decompressed
+/// in memory through the path sandbox (`read_text_file`), so the parser
+/// sees exactly the text of the plain file; a plain file is read as it
+/// always was.  Error: a message naming @p path.
+///
+/// @p max_bytes caps the (decompressed) content; the default is the finite
+/// `ResourceLimits::default_max_input_file_size` (8 GiB — a decompression
+/// bomb is rejected even when the operator set no
+/// `options.resource_limits.max_input_file_size`); pass
+/// `ResourceLimits::input_file_cap()` / `planning_input_file_cap()` to
+/// honour the operator override, or `std::nullopt` for "no cap" (an
+/// explicit `max_input_file_size <= 0`).
+[[nodiscard]] std::expected<std::string, std::string> read_json_input_text(
+    const std::filesystem::path& path,
+    std::optional<std::uint64_t> max_bytes =
+        ResourceLimits::default_max_input_file_size);
 
 /// Parse a single JSON string into a Planning object.
 ///
@@ -38,10 +59,30 @@ namespace gtopt
 /// and an alias's source dialect differs from this value, a
 /// once-per-alias `spdlog::warn` is emitted.  Empty preserves the
 /// pre-feature silent behaviour.
+/// How several planning files are merged (`--merge-rule`).
+enum class PlanningMergeRule : std::uint8_t
+{
+  /// Each file parsed and `Planning::merge`d: arrays appended, any
+  /// repeated uid / name of a class is an error at LP build.
+  legacy,
+  /// `gtopt::merge_by_uid` (merge_by_uid.hpp) over the JSON texts first,
+  /// then ONE parse: an identical repeat of an element is accepted, a
+  /// different one (or one name on two uids) is an error naming both
+  /// files.  On inputs legacy accepts, the same Planning.  Sealed files
+  /// are merged after the plain ones, as Planning objects.
+  by_uid,
+};
+
+/// "legacy" / "by-uid" (also "by_uid"); nullopt for anything else.
+[[nodiscard]] std::optional<PlanningMergeRule> parse_planning_merge_rule(
+    std::string_view name) noexcept;
+
 [[nodiscard]] std::expected<Planning, std::string> parse_planning_files(
     const std::vector<std::string>& planning_files,
     const std::optional<std::string>& input_directory = {},
-    std::string_view enforce_dialect = {});
+    std::string_view enforce_dialect = {},
+    PlanningMergeRule merge_rule = PlanningMergeRule::legacy,
+    const std::vector<std::string>& set_options = {});
 
 /// Directory options read from the `options` block of planning files.
 struct PlanningDirectoryPeek

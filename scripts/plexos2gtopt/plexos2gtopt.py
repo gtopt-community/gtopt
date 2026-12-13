@@ -15,14 +15,36 @@ import json
 import logging
 import os
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 from gtopt_shared.future_cost import set_future_cost_fields
+from gtopt_shared.gtopt_binary import find_gtopt_binary
+from gtopt_shared.pst_table import apply_pst_to_lines, build_pst_table
 from gtopt_shared.sanity_report import run_sanity_report
 
 from ._comparison import compare_plexos_bundle
+from .element_names import check_element_options
 from ._defaults import resolve_default_emissions_file
-from ._contingency import apply_contingency_options, security_families_off
+from .uc_families import uc_family
+from ._provision_cost import (
+    Awards,
+    ProvisionCostReport,
+    apply_provision_cost,
+    load_theta_file,
+    read_cen_awards,
+    awards_from_solution,
+)
+from ._contingency import (
+    SECURITY_FAMILY,
+    apply_contingency_options,
+    apply_contingency_rating,
+    drop_lodf_rating_rows,
+    replaces_rows_one_by_one,
+    restrict_to_pcp_pairs,
+    sd_lodf_pairs,
+    security_families_off,
+)
 from ._drop_reserves import ReserveDropReport, drop_reserves
 from ._empty_uc import EmptyUcDrop, drop_empty_user_constraints
 from ._loss_method import log_loss_model, loss_model_record, plexos_loss_model
@@ -32,6 +54,12 @@ from ._native_reserve import NativeReserveOptions, apply_native_reserve
 from ._provision_off import apply_provision_off_caps
 from ._reserve_ucs import apply_reserve_uc_policy, native_footprint
 from ._provision_split import CapLookup, split_provisions_by_family
+from ._infeasible_schedule import check_infeasible_schedules
+from ._ctf_offline import (
+    ReplacementLookup,
+    add_offline_ctf_provisions,
+    drop_uncommitted_offline,
+)
 from ._renewable_floor import free_renewable_floors
 from ._reserve_structure import RESERVE_CLASSIFICATION_MODES
 from .gtopt_writer import (
@@ -219,6 +247,17 @@ def _family_cap_lookup(bundle: PlexosBundle) -> CapLookup | None:
     return _lookup
 
 
+def _replacement_lookup(bundle: PlexosBundle) -> ReplacementLookup | None:
+    """Per-generator ``CFdata/CTF/CTFOFF_<gen>_MR`` series (PLEXOS Max
+    Replacement), or ``None`` when the bundle ships no ``CFdata/``."""
+    from .parsers import cf_maxresp_series  # pylint: disable=import-outside-toplevel
+
+    root = getattr(bundle, "root", None)
+    if root is None or not (Path(root) / "CFdata").is_dir():
+        return None
+    return lambda gen: tuple(cf_maxresp_series(bundle, gen, "CTF", "CTFOFF", "MR"))
+
+
 def _materialise_plexos_model(bundle: Any, options: dict[str, Any]) -> None:
     """Swap ``bundle`` to a materialised copy of ``options['plexos_model']``.
 
@@ -254,6 +293,8 @@ def _materialise_plexos_model(bundle: Any, options: dict[str, Any]) -> None:
     tmp, report = materialise_bundle_dir(bundle.xml_path, mopts)
     bundle._extra_cleanup.append(tmp)  # pylint: disable=protected-access
     bundle.root = Path(tmp.name)
+    # The materialised CSVs are dated from ``start``: read them from there.
+    bundle.horizon_start = start.date()
     bundle.materialised_model = mopts.model
     bundle.model_object_data_files = report.object_data_files
     options["_plexos_model_report"] = report.as_dict()
@@ -285,6 +326,18 @@ def _resolve_output_paths(
     return output_dir, output_file, planning_name
 
 
+def _res_accdb_cache_root(options: dict[str, Any]) -> Path | None:
+    """Where the RES ``.accdb`` is extracted.
+    ``<output_dir>/plexos_cache/res_accdb`` when the caller passed an
+    explicit ``output_dir``; otherwise ``None`` = the default per-bundle
+    cache ``~/tmp/gtopt/plexos_layout``.  Never ``/tmp``.
+    """
+    output_dir = options.get("output_dir")
+    if output_dir is None:
+        return None
+    return Path(output_dir) / "plexos_cache" / "res_accdb"
+
+
 def _resolve_solution_accdb(input_path: Path, options: dict[str, Any]) -> Path | None:
     """Locate the PLEXOS solution ``.accdb`` without reading its layout.
 
@@ -311,7 +364,9 @@ def _resolve_solution_accdb(input_path: Path, options: dict[str, Any]) -> Path |
         "hourly blocks)",
         res_zip.name,
     )
-    return extract_accdb_from_res_zip(res_zip)
+    return extract_accdb_from_res_zip(
+        res_zip, cache_root=_res_accdb_cache_root(options)
+    )
 
 
 def _prepare_solution_consumers(
@@ -425,7 +480,7 @@ def _certify_boundary_cut(
     if options.get("cut_validate"):
         validate = (
             Path(options["cut_validate"]),
-            os.environ.get("GTOPT_BIN", "gtopt"),
+            find_gtopt_binary() or "gtopt",
         )
     set_future_cost_fields(planning, {"cut_splice": "off"})
     out = certify_plexos_boundary_cuts(
@@ -481,6 +536,38 @@ def _with_empty_uc_count(case: PlexosCase, n_dropped: int) -> PlexosCase:
     stats = case.uc_stats or UserConstraintStats()
     return dataclasses.replace(
         case, uc_stats=dataclasses.replace(stats, empty_uc_dropped=n_dropped)
+    )
+
+
+def _reserve_awards(options: Mapping[str, Any], input_path: Path) -> Awards | None:
+    """Awards for ``--reserve-offers synthetic-awarded`` (None: no offers)."""
+    if str(options.get("reserve_offers") or "none") == "none":
+        return None
+    if str(options.get("reserve_award_source") or "res") == "cen":
+        return read_cen_awards(str(options.get("reserve_award_file") or ""))
+    accdb = options.get("plexos_solution_accdb")
+    sol = open_solution(accdb=Path(accdb) if accdb else None, input_bundle=input_path)
+    if sol is None:
+        raise ValueError(
+            "--reserve-offers synthetic-awarded --reserve-award-source res needs "
+            "the PLEXOS RES solution (--plexos-solution-accdb, or RES<date>.zip "
+            "next to the input)"
+        )
+    return awards_from_solution(sol, source="res")
+
+
+def _apply_reserve_provision_cost(
+    planning: dict[str, Any], options: Mapping[str, Any], input_path: Path
+) -> ProvisionCostReport:
+    """``--reserve-provision-cost`` / ``--reserve-offers`` on ``planning``."""
+    theta_file = options.get("reserve_theta_file")
+    return apply_provision_cost(
+        planning,
+        mode=str(options.get("reserve_provision_cost") or "physical"),
+        theta=load_theta_file(theta_file) if theta_file else None,
+        ceiling_margin=float(options.get("reserve_ceiling_margin") or 0.0),
+        awards=_reserve_awards(options, input_path),
+        granularity=str(options.get("reserve_offer_granularity") or "product"),
     )
 
 
@@ -570,7 +657,10 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                         "the solution).",
                         res_zip.name,
                     )
-                    resolved_accdb = extract_accdb_from_res_zip(res_zip)
+                    resolved_accdb = extract_accdb_from_res_zip(
+                        res_zip,
+                        cache_root=_res_accdb_cache_root(options),
+                    )
                     if resolved_accdb is not None:
                         from .plexos_block_layout import load_block_layout_from_accdb
 
@@ -788,7 +878,11 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         if options.get("bess_reserve", "native") == "native":
             from ._bess_reserve import apply_native_bess_reserve
 
-            case = apply_native_bess_reserve(case, bundle)
+            case = apply_native_bess_reserve(
+                case,
+                bundle,
+                energy_usage=str(options.get("bess_energy_usage") or "file"),
+            )
         # --reserve-model native (no-op for 'uc'): CPF regressions ->
         # ReserveZone requirement planes.
         case = apply_native_reserve(
@@ -802,6 +896,12 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         # One provision per reserve family with shared headroom (PLEXOS:
         # one provision per Reserve); per-family CFdata caps.
         case = split_provisions_by_family(case, caps=_family_cap_lookup(bundle))
+        # Offline (cold) CTF up reserve from PLEXOS Max Replacement.
+        case = add_offline_ctf_provisions(
+            case,
+            _replacement_lookup(bundle),
+            str(options.get("ctf_offline") or "native"),
+        )
         # Rows that only force provisions to 0 (``r <= 0``) become
         # ``urmax`` / ``drmax`` = 0 on those provisions (inactive stubs).
         case = apply_provision_off_caps(
@@ -848,6 +948,11 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             case, enabled=bool(options.get("plexos_drop_empty_uc", True))
         )
         case = _with_empty_uc_count(case, len(empty_uc_drops))
+        planning_case, _ = check_infeasible_schedules(
+            planning_case,
+            str(options.get("infeasible_schedule") or "drop"),
+            voll=float(getattr(case.bundle, "demand_fail_cost", 0.0) or 0.0),
+        )
         set_profile_pad_mode(str(options.get("plexos_profile_pad") or "fill"))
         planning = build_planning(
             planning_case,
@@ -860,6 +965,7 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             default_storage_loss=bool(options.get("default_storage_loss", False)),
             loss_cost_eps=options.get("loss_cost_eps"),
             loss_secant_segments=options.get("loss_secant_segments"),
+            spill_om_cost=options.get("spill_om_cost"),
             line_losses_mode=options.get("line_losses_mode"),
             line_losses_pwl=options.get("line_losses_pwl"),
             write_out=options.get("write_out"),
@@ -899,15 +1005,35 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         # replaces the SD_* security rows (dropped with the UC families).
         contingency_report = apply_contingency_options(
             planning,
-            mode=str(options.get("contingency_mode") or "off"),
+            mode=str(options.get("contingency_mode") or "report"),
             sd_limits=options.get("plexos_sd_limits"),
             contingency_file=options.get("contingency_file"),
+        )
+        contingency_report["rating"] = apply_contingency_rating(
+            planning,
+            rating=str(options.get("contingency_rating") or "pcp"),
+            ste_table=options.get("ste_table"),
+            ste_season=str(options.get("ste_season") or "min"),
         )
         apply_uc_cycle(
             planning,
             cycle=str(options.get("uc_cycle") or "none"),
             long_transition=options.get("long_transition"),
         )
+        # --controllable-pst / --pst: PSTs as controllable-angle lines
+        # (default off: the PLEXOS lines unchanged).
+        pst_table = build_pst_table(
+            str(options.get("controllable_pst") or "off"), options.get("pst")
+        )
+        if pst_table:
+            applied = apply_pst_to_lines(
+                planning["system"].get("line_array", []),
+                pst_table,
+                origin="--controllable-pst/--pst",
+            )
+            logger.info(
+                "controllable PST: %d line(s) %s", len(applied), ", ".join(applied)
+            )
         # CLI override goes into model_options (gtopt's nested layout).
         if options.get("use_single_bus"):
             model_opts = planning["options"].setdefault("model_options", {})
@@ -972,6 +1098,16 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         mono = planning.setdefault("options", {}).setdefault("monolithic_options", {})
         mono.setdefault("mip_start", {})["enabled"] = True
 
+        # --eco-flow-mode / --eco-flow-source: ecological floors (no-op by
+        # default: ``plexos`` keeps the arcs and rows as PLEXOS has them).
+        # Before the UC move so the MW ``<PLANT>eco`` rows are edited too.
+        if (options.get("eco_flow_mode") or "plexos") != "plexos" or options.get(
+            "eco_flow_source"
+        ):
+            from ._eco_flow import apply_eco_flow_mode  # noqa: PLC0415
+
+            apply_eco_flow_mode(planning, options)
+
         # Move user constraints into modular per-family ``.pampl`` files
         # (loaded via ``system.user_constraint_files``).  Constraints with
         # a per-block ``rhs`` profile stay inline in the JSON.
@@ -1019,7 +1155,38 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             # --plexos-sd-limits replace: the endogenous N-1 replaces the
             # SD_* rows (after the reserve policy, which reads the user's
             # explicit selection only).
-            off_fams |= security_families_off(contingency_report["sd_limits"])
+
+            def _is_security_uc(uc: Mapping[str, Any]) -> bool:
+                name = str(uc.get("name", ""))
+                return (
+                    uc_family(name, (uc_fams or {}).get(name) or None)
+                    == SECURITY_FAMILY
+                )
+
+            off_fams |= security_families_off(
+                contingency_report["sd_limits"], contingency_report["mode"]
+            )
+            if (
+                contingency_report["mode"] == "preventive"
+                and contingency_report["sd_limits"] != "keep"
+            ):
+                contingency_report["pcp_restriction"] = restrict_to_pcp_pairs(
+                    planning,
+                    sd_lodf_pairs(
+                        uc_arr,
+                        sys_d.get("line_array", []) or [],
+                        is_security=_is_security_uc,
+                    ),
+                    contingency_file=options.get("contingency_file"),
+                )
+            if replaces_rows_one_by_one(
+                contingency_report["mode"], contingency_report["sd_limits"]
+            ):
+                uc_arr, contingency_report["security_rows"] = drop_lodf_rating_rows(
+                    uc_arr,
+                    sys_d.get("line_array", []) or [],
+                    is_security=_is_security_uc,
+                )
             uc_kept = (
                 []
                 if uc_mode == "off"
@@ -1182,6 +1349,27 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                     ),
                 )
 
+        # Hydro network tables shared with plp2gtopt (travel times, ponds;
+        # data only) and the opt-in ``--hydro-network plp-corrected``
+        # projection.  Before the extraction-flow estimate so it sees the
+        # projected junctions / turbines.
+        from ._hydro_network import apply_plexos_hydro_network  # noqa: PLC0415
+
+        apply_plexos_hydro_network(
+            planning,
+            options,
+            nameplates=case.generator_nameplates or None,
+        )
+
+        # --irrigation-source: Laja / Maule agreements from the PLP case of
+        # the same date (off by default).  After the hydro-network pass so
+        # the offtakes hang on the final junctions; before the extraction
+        # estimate so the offtake feeds are counted.
+        if options.get("irrigation_source"):
+            from ._irrigation import apply_irrigation_source  # noqa: PLC0415
+
+            apply_irrigation_source(planning, options, output_dir)
+
         # Topology-driven reservoir extraction-flow estimate (shared with
         # plp2gtopt): replace the generic C++ ReservoirLP -9000/6000 m³/s
         # extraction defaults with tight, per-reservoir bounds derived from
@@ -1225,6 +1413,12 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             # ``test_reservoir_extraction_bounds_symmetric``.
             widen_extraction_bounds_symmetric(planning, factor=2.0)
 
+        drop_uncommitted_offline(planning)
+        provision_cost_report = _apply_reserve_provision_cost(
+            planning, options, input_path
+        )
+        # Per-element options naming nothing: WARNING / --strict-names error.
+        check_element_options(planning, options)
         write_planning(planning, output_file)
 
         # Conversion-provenance sidecar (F5): documents each gtopt
@@ -1264,9 +1458,10 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         if reserve_drop is not None:
             provenance["reserves"] = reserve_drop.as_dict()
         if contingency_report["mode"] != "off" or (
-            contingency_report["sd_limits"] == "replace"
+            contingency_report["sd_limits"] != "keep"
         ):
             provenance["contingency"] = contingency_report
+        provenance["reserve_provision_cost"] = provision_cost_report.as_dict()
         provenance["plexos_loss_model"] = loss_model_record(
             loss_model,
             options.get("line_losses_mode"),

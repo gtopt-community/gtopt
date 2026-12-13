@@ -117,6 +117,11 @@ struct IntegrityOptions
   OptReal hot_start_cut_source_discount_rate {};
   /// Hours from the source start to this case's start (default 0).
   OptReal hot_start_cut_pv_offset_hours {};
+  /// Target present-value factor of the hot-start splice: `stage`
+  /// (default: the annual factor times the target's stage
+  /// `discount_factor` override at each phase end) or `annual` (annual
+  /// factor only, the behaviour before).
+  OptName hot_start_cut_target_discount {};
   /// Security-check profile (`auto`, `full`, `light`;
   /// security_checks.hpp): `full` runs every integrity check including the
   /// costly full-file SHA-256 of the solver plugins and libraries, `light`
@@ -220,6 +225,8 @@ struct IntegrityOptions
               other.hot_start_cut_source_discount_rate);
     merge_opt(hot_start_cut_pv_offset_hours,
               other.hot_start_cut_pv_offset_hours);
+    merge_opt(hot_start_cut_target_discount,
+              other.hot_start_cut_target_discount);
     merge_opt(security_checks, other.security_checks);
     merge_opt(input_verify, other.input_verify);
     merge_opt(case_trust_dir, other.case_trust_dir);
@@ -240,7 +247,7 @@ struct IntegrityOptions
 
   /// Members serialised by `json_data_contract<IntegrityOptions>`
   /// (static_assert in json_integrity_options.hpp).
-  static constexpr std::size_t json_field_count = 30;
+  static constexpr std::size_t json_field_count = 31;
 
   /// `cut_page_checksum`, default on.
   [[nodiscard]] constexpr bool effective_cut_page_checksum() const noexcept

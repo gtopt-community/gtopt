@@ -114,3 +114,17 @@ TEST_CASE("ModelOptions JSON - Empty object")
   CHECK_FALSE(opts.demand_fail_cost.has_value());
   CHECK_FALSE(opts.has_any());
 }
+
+TEST_CASE("ModelOptions JSON - f_base parses and round-trips")
+{
+  const auto opts = daw::json::from_json<ModelOptions>(R"({"f_base": 60.0})");
+  REQUIRE(opts.f_base.has_value());
+  CHECK(*opts.f_base == doctest::Approx(60.0));
+
+  const auto roundtrip =
+      daw::json::from_json<ModelOptions>(daw::json::to_json(opts));
+  REQUIRE(roundtrip.f_base.has_value());
+  CHECK(*roundtrip.f_base == doctest::Approx(60.0));
+
+  CHECK_FALSE(daw::json::from_json<ModelOptions>(R"({})").f_base.has_value());
+}

@@ -36,6 +36,7 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
 
 using namespace gtopt;
@@ -172,17 +173,16 @@ TEST_CASE("accept_optimal_infeas JSON round-trip")  // NOLINT
       daw::json::from_json<SolverOptions>(daw::json::to_json(unset));
   CHECK_FALSE(unset_back.accept_optimal_infeas.has_value());
 
-  const auto planning = daw::json::from_json<Planning>(
+  const auto planning = gtopt::test_json::planning_from_json_strict(
       std::string_view {R"({"options":{"solver_options":)"
-                        R"({"accept_optimal_infeas":true}}})"},
-      StrictParsePolicy);
+                        R"({"accept_optimal_infeas":true}}})"});
   CHECK(planning.options.solver_options.accept_optimal_infeas_enabled());
 }
 
 TEST_CASE("--set accept_optimal_infeas lands, also per pass")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      std::string_view {aoi_test_json}, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {aoi_test_json});
   const auto& so = planning.options.solver_options;
   CHECK_FALSE(so.accept_optimal_infeas.has_value());
 

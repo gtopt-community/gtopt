@@ -27,6 +27,7 @@
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/security_checks.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -179,7 +180,7 @@ TEST_CASE("gtopt_cli_main - informational commands")  // NOLINT
     set_security_checks_cli(std::nullopt);
 
     r = run_cli({"--security-checks", "paranoid", "--version"});
-    CHECK(r.code == 1);
+    CHECK(r.code == 2);
     CHECK(contains(r.out + r.err, "--security-checks must be"));
   }
 
@@ -220,7 +221,7 @@ TEST_CASE("gtopt_cli_main - informational commands")  // NOLINT
   {
     const auto r = run_cli({"--plugin-check", "strict", "--version"});
     SolverRegistry::set_plugin_check_mode(std::nullopt);
-    CHECK(r.code == 1);
+    CHECK(r.code == 2);
     CHECK(contains(r.err, "--plugin-check must be 'warning' or 'error'"));
   }
 
@@ -376,7 +377,7 @@ TEST_CASE("gtopt_cli_main - parse errors")  // NOLINT
   SUBCASE("unknown option")
   {
     const auto r = run_cli({"--no-such-flag"});
-    CHECK(r.code == 1);
+    CHECK(r.code == 2);
     CHECK(r.out.starts_with("ERROR: "));
     // The option table is echoed after the error.
     CHECK(contains(r.out, "--lp-only"));
@@ -385,7 +386,7 @@ TEST_CASE("gtopt_cli_main - parse errors")  // NOLINT
   SUBCASE("value expected for a typed option")
   {
     const auto r = run_cli({"--threads", "not_an_int"});
-    CHECK(r.code == 1);
+    CHECK(r.code == 2);
     CHECK(r.out.starts_with(
         "ERROR: invalid value 'not_an_int' for option '--threads'"));
   }
@@ -393,7 +394,7 @@ TEST_CASE("gtopt_cli_main - parse errors")  // NOLINT
   SUBCASE("out-of-range typed value")
   {
     const auto r = run_cli({"--threads", "99999999999999999999"});
-    CHECK(r.code == 1);
+    CHECK(r.code == 2);
     CHECK(
         r.out.starts_with("ERROR: value '99999999999999999999' out of "
                           "range for option '--threads'"));
@@ -484,6 +485,9 @@ TEST_CASE("gtopt_cli_main - run exit codes")  // NOLINT
 
 TEST_CASE("gtopt_cli_main - --sandbox-root confines the run")  // NOLINT
 {
+  if constexpr (gtopt::platform::is_windows) {
+    return;  // the path sandbox is POSIX-only (test_path_sandbox too)
+  }
   struct SandboxGuard
   {
     SandboxGuard() = default;
@@ -553,13 +557,13 @@ TEST_CASE("gtopt_cli_main - --sandbox-root confines the run")  // NOLINT
         "--sandbox-root",
         (base / "missing").string(),
     });
-    CHECK(r.code == 1);
+    CHECK(r.code == 2);
     CHECK(contains(r.err, "path sandbox"));
   }
 
   SUBCASE("--sandbox-no-symlinks needs a root")
   {
     const auto r = run_cli({json.string(), "--quiet", "--sandbox-no-symlinks"});
-    CHECK(r.code == 1);
+    CHECK(r.code == 2);
   }
 }

@@ -5,7 +5,7 @@
 Outputs (next to this script):
 
 * ``sced_3b_solar.json`` -- the hourly day-ahead UC case (upstream);
-* ``snapshots_1min.csv``    -- a synthetic, seeded 1-min measurement stream
+* ``snapshots_1min.csv.zst`` -- a synthetic, seeded 1-min measurement stream
   for 06:00-09:00 (demand, solar availability, ACE), the input of the
   ``gtopt_sced`` snapshot stream.
 
@@ -20,6 +20,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+from gtopt_shared.committed_csv import store_for_commit
 
 HERE = Path(__file__).resolve().parent
 
@@ -305,6 +306,8 @@ def main() -> None:
         writer = csv.DictWriter(fh, fieldnames=["minute", "kind", "name", "value"])
         writer.writeheader()
         writer.writerows(replay())
+    # Committed CSVs >= 4 KiB are stored as .csv.zst (docs/input-data.md).
+    store_for_commit(HERE / "snapshots_1min.csv")
 
 
 if __name__ == "__main__":

@@ -23,7 +23,16 @@ including dependency installation, build configuration, and verification steps.
 ## One-line installer
 
 `install.sh` (repository root) installs gtopt on Ubuntu 24.04+ and
-Debian 13+ (x86_64, arm64), the fast way when it can:
+Debian 13+ (x86_64, arm64) into **one self-contained directory**,
+`GTOPT_HOME`: `~/opt/gtopt` for a user, `/opt/gtopt` as root or with
+`--system` (`--prefix DIR` or an exported `$GTOPT_HOME` choose another).
+gtopt, the HiGHS / cuOpt it builds, the solver-tool links, the Python
+tools venv and launchers all go there, nothing into `~/.local` or
+`/usr/local`; then it adds one marked block to your shell's rc file that
+sources `$GTOPT_HOME/env` (`env.csh`, `env.fish`).  Layout, env scripts,
+shell setup, `--uninstall` and the migration from the old `~/.local`
+layout: [docs/install-layout.md](docs/install-layout.md).  It installs the
+fast way when it can:
 
 - **Prebuilt release** (about a minute): on Ubuntu LTS (24.04 or newer)
   x86_64, native or WSL, when only HiGHS and CBC/CLP are selected (the
@@ -42,10 +51,26 @@ runs the C++ unit tests after a source build (about an hour on 4 cores).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh | bash
-curl -fsSL .../install.sh | bash -s -- --prefix "$HOME/.local" --python
+curl -fsSL .../install.sh | bash -s -- --python          # + Python tools
+curl -fsSL .../install.sh | bash -s -- --system          # /opt/gtopt (sudo)
+curl -fsSL .../install.sh | bash -s -- --no-shell-setup  # rc left alone
+curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.4.0  # side install: rc left alone
+curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.4.0 --shell-setup rc  # ... and make it the default
 curl -fsSL .../install.sh | bash -s -- --help      # all options
 curl -fsSL .../install.sh | bash -s -- --dry-run   # show the plan only
 ```
+
+With `--python` the Python tools go into their own venv
+(`$GTOPT_HOME/share/gtopt/venv`) and get **isolated launchers** in
+`$GTOPT_HOME/bin`: each runs `<venv>/bin/python3 -I`, so `PYTHONPATH`, the
+user site-packages and the current directory can never shadow gtopt's
+packages, and the tools run this install's `gtopt`, never one found on
+`PATH`.  `GTOPT_ALLOW_EXTERNAL_PYTHON=1` opens one run and
+`--open-launchers` writes the old, open launchers; both warn.
+`install.sh --check` reports stray gtopt distributions in the user or
+system site-packages (a stale `pip --user` copy shadowed the tools once)
+and open launchers left by an older install (closed by default,
+[docs/security.md](docs/security.md#closed-by-default)).
 
 Re-running a source build updates the checkout (`~/.cache/gtopt/src`) and
 rebuilds incrementally.  When a commercial solver is found or an NVIDIA GPU
@@ -149,7 +174,7 @@ runs it and the full installer in clean containers.
 | clang-tidy | 23 | Pre-commit tidy; CI `clang-tidy.yml` runs 23 (`tools/run_tidy.sh` picks the newest installed) | apt.llvm.org `clang-23 clang-tidy-23` |
 | ctcache | pinned | clang-tidy result cache for `tools/run_tidy.sh` | `bash tools/install_ctcache.sh` |
 | Python tools | see `scripts/pyproject.toml` | ruff, ty (exact pin), actionlint, shellcheck, pre-commit | `uv tool install <name>` (fallback `pip install --user`) |
-| Python test/lint env | see `scripts/pyproject.toml` | pylint, mypy, pytest(-cov,-xdist) + scripts deps | `uv pip install -e "./scripts[dev]"` |
+| Python test/lint env | see `scripts/pyproject.toml` | pylint, mypy, pytest(-cov,-xdist) + scripts deps (pandas, pyarrow, numpy: also needed by the integration-test validators) | `uv pip install -e "./scripts[dev]"` |
 | Doxygen + TeX Live | — | API docs; white paper via `latexmk` (optional, alt. to tectonic) | `bash tools/setup_sandbox.sh --with-docs` |
 | Julia | 1.10+ | `tools/*.jl` golden generators (optional) | `bash tools/setup_sandbox.sh --with-julia` |
 | KLU / SuperLU / Eigen | SuiteSparse 7, SuperLU 5+, Eigen 3.3+ | Optional sparse LU backends of the AC power flow (`ac_check_linear_solver`); the builtin LU is always there and is the `auto` choice | `bash tools/setup_sandbox.sh --with-sparse-lu` (`libsuitesparse-dev libsuperlu-dev libeigen3-dev`) |
@@ -157,15 +182,17 @@ runs it and the full installer in clean containers.
 `bash tools/setup_sandbox.sh --check` lists what is missing on the current
 host (and the exact install commands) without installing anything.
 
-**LP Solver Backends**: GTOpt loads LP solver backends as dynamic plugins at
+**LP Solver Backends**: gtopt loads LP solver backends as dynamic plugins at
 runtime. The default is auto-detected by priority: CPLEX > HiGHS > MindOpt >
 CBC > CLP (Gurobi, SCIP and cuOpt are opt-in via `--solver`).
 Installing `coinor-libcbc-dev` provides CLP/CBC. HiGHS must be built from
 source on Ubuntu 24.04 (it is available via apt starting with Ubuntu 25.04).
-Use `--lp-solvers` to list available backends, or
-`--lp-solver highs` to select a specific one. Set `GTOPT_PLUGIN_DIR` to point to
-a custom
-plugin directory.
+Use `--solvers` to list available backends, or
+`--solver highs` to select a specific one. `GTOPT_PLUGIN_DIR` adds a
+plugin directory inside the install prefix or the build tree; one outside
+it is ignored with a warning unless `--allow-external-plugins` (or
+`GTOPT_ALLOW_EXTERNAL_PLUGINS=1`) is given (closed by default,
+[docs/security.md](docs/security.md#closed-by-default)).
 
 **Sparse LU backends** (AC power flow): `include/gtopt/sparse_lu.hpp` is a
 backend-independent layer (analyze → shareable `Symbolic`, per-thread
@@ -185,7 +212,7 @@ with `--configure` / `--build`, passes the three options.  An option set
 `ON` whose library is not found stops the configure with the package to
 install.  A build dir configured before the default became `OFF` keeps
 `ON` in its cache: pass `=OFF` (or use a fresh dir) to drop a backend.
-The plugins are found on the LP solver plugins' path (`$GTOPT_PLUGIN_DIR`, `<exe>/../lib/gtopt/plugins`, ...);
+The plugins are found on the LP solver plugins' path (`<exe>/../lib/gtopt/plugins`, the build tree, `$GTOPT_PLUGIN_DIR` inside the own tree; [solvers.md](docs/solvers.md#plugin-search-path));
 `gtopt --list-linear-solvers` shows what a binary can use.
 
 **xxHash dispatch**: `-DGTOPT_XXHASH_DISPATCH=ON` (default; x86-64 only,
@@ -486,6 +513,29 @@ re-runs the e2e cases with
 `GTOPT_SOLVER=highs` against them.  Bump all three places together and
 regenerate the `output_highs/` goldens with the new version.
 
+**Which HiGHS `install.sh` builds against.**  An explicit
+`HIGHS_ROOT_DIR` (or `HiGHS_ROOT`) environment variable wins; it must hold
+a HiGHS (`include/highs/HConfig.h`) and nothing is built.  Otherwise the
+HiGHS that `install.sh` installed (apt: `/usr`) or found / built in the
+install prefix is used.  `install.sh` passes it to every configure (the
+main build and `--with-tests`) as `-DHIGHS_ROOT_DIR`, `-DHiGHS_ROOT` (the
+CMake package root, searched first) and `-Dhighs_DIR`, puts it ahead of
+the prefix in `CMAKE_PREFIX_PATH`, and drops HiGHS paths cached by an
+earlier configure.  Before 1.4.0 a stray older HiGHS in
+the prefix (e.g. 1.13.1 in `~/.local/include/highs` and
+`~/.local/lib/cmake/highs`) silently beat `HIGHS_ROOT_DIR`, because CMake
+searches `CMAKE_PREFIX_PATH` before a `find_path` hint.  When the prefix
+holds a HiGHS of another version, `install.sh` warns and names both paths
+and versions; it never deletes anything there.  Remove such a leftover by
+hand when nothing else uses it.  An installed solver plugin searches
+`$ORIGIN`, then the directories of the solver library it was linked
+against, and `<prefix>/lib` last (`cmake_local/InstallRpath.cmake`), so
+a stray `libhighs.so.1` in the prefix is not loaded; plugins built before
+that fix searched `<prefix>/lib` first and loaded it (ctest
+`gtopt.plugin_runpath` checks the order).  The final report prints the
+`libhighs` the installed plugin resolves to (path and version) and warns
+when it is not the one the build used.
+
 ### macOS
 
 Install dependencies using Homebrew:
@@ -728,7 +778,7 @@ see docs/security.md).  Configure
 with an empty
 `-DGTOPT_HIGHS_PIN_VERSION=` to build an unpinned plugin.
 
-LP solver backends are selected at runtime via `--lp-solver`, not at build
+LP solver backends are selected at runtime via `--solver`, not at build
 time. All detected solver plugins (`libgtopt_solver_*.so`) are built
 automatically when their dependencies are found.
 
@@ -750,6 +800,7 @@ binary, the solver plugins and the tests, whatever the toolchain defaults:
 | `GTOPT_HARDENING` | `ON` | `-fstack-protector-strong`, `-fstack-clash-protection`, `-fcf-protection=full` (x86), `_FORTIFY_SOURCE=3` in optimised builds (`Release`, `RelWithDebInfo`, `MinSizeRel`; not under ASan/MSan), PIE, `-z relro -z now -z noexecstack` |
 | `GTOPT_GLIBCXX_ASSERTIONS` | `AUTO` | libstdc++ bounds checks (`_GLIBCXX_ASSERTIONS`): `AUTO` = every configuration except `Release`; `ON` / `OFF` force it |
 | `GTOPT_TEST_HOOKS` | `AUTO` | Compile the `GTOPT_TEST_*` environment hooks (`GTOPT_TEST_FORCE_SOS_BAIL`, `GTOPT_TEST_FORCE_PRICING_FAIL`, `GTOPT_TEST_FAIL_SOLVER_PROBE`, the test-only policy key `GTOPT_TEST_POLICY_PUBKEY_FILE`) that force failure branches for the test suite: `AUTO` = every configuration except `Release` and `MinSizeRel`; `ON` / `OFF` force it.  When compiled out the variables are inert (a set one is logged as ignored) and the tests that need them skip |
+| `GTOPT_LOG_ACTIVE_LEVEL` | `trace` | Lowest log level compiled in (`SPDLOG_ACTIVE_LEVEL`, set once on `gtopt_core`, see `include/gtopt/logging.hpp`): `trace` keeps every `SPDLOG_DEBUG` / `SPDLOG_TRACE` line, so `--log-level debug` / `-T` work; `info` (or higher) compiles them out, arguments included, for a lean Release build.  At any value the `SPDLOG_*` macros evaluate their arguments only when the line is emitted (`tools/check_lazy_logging.py`) |
 
 `Release` leaves the libstdc++ assertions off to keep the LP-assembly inner
 loops branch-free; CI and developer builds (`CIFast`, `Debug`) and
@@ -837,7 +888,11 @@ never redistributed
 ### Non-root user install (default)
 
 When configuring as a non-root user, `CMAKE_INSTALL_PREFIX` automatically
-defaults to `~/.local` (the XDG user prefix).  No `sudo` is needed:
+defaults to `~/.local` (the XDG user prefix) for a plain `cmake --install`.
+(`install.sh` instead installs into its own directory, `~/opt/gtopt`, with
+environment scripts and shell setup: [docs/install-layout.md](docs/install-layout.md);
+`cmake --install build --prefix ~/opt/gtopt` gives the same tree without
+the scripts.)  No `sudo` is needed:
 
 ```bash
 cmake --install build

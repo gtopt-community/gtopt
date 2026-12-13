@@ -38,6 +38,19 @@ def test_summarize_status() -> None:
     assert "history" not in row and row["label"] == "x"
 
 
+def test_summarize_status_lower_bound_raw() -> None:
+    """``lower_bound_raw`` (#947) is read; older status files give NaN."""
+    st = status([90.0, 99.95], [110.0, 100.0])
+    assert np.isnan(summarize_status(st, "old").lower_bound_raw)
+    st["history"][-1]["lower_bound_raw"] = -5.0
+    st["lower_bound_raw"] = -5.0
+    run = summarize_status(st, "new")
+    assert run.lower_bound_raw == pytest.approx(-5.0)
+    frame = history_frame([run])
+    assert "lower_bound_raw" in frame.columns
+    assert frame["lower_bound_raw"].iloc[-1] == pytest.approx(-5.0)
+
+
 def test_read_run_and_frames(tmp_path: Path) -> None:
     missing = read_run(tmp_path, "m")
     assert missing.status == "missing"
@@ -48,6 +61,11 @@ def test_read_run_and_frames(tmp_path: Path) -> None:
     hist = history_frame([run, missing])
     assert len(hist) == 2 and hist["run"].unique().tolist() == ["r"]
     assert comparison_frame([run])["iterations"].tolist() == [2]
+
+
+def test_read_run_unreadable_status(tmp_path: Path) -> None:
+    (tmp_path / "solver_status.json").write_text("{ half-written")
+    assert read_run(tmp_path, "u").status == "unreadable"
 
 
 @pytest.fixture

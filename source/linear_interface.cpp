@@ -20,22 +20,27 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <ranges>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_interface_labels_codec.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_equilibration.hpp>
 #include <gtopt/map_reserve.hpp>
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -75,6 +80,60 @@ namespace
 {
   const double lim = std::min(solver_infinity, LinearProblem::DblMax);
   return v > -lim && v < lim;
+}
+
+/// Valid relaxation that lets a cut row drop its LP-space term `a·x`.
+///
+/// For a row `lb ≤ Σ a_j x_j ≤ ub` with ONE finite side and a column
+/// `x ∈ [x_lo, x_up]` (both finite), the finite side moved out by the
+/// worst case of `a·x` over the box (`relax_row_for_dropped_term`) gives
+/// a row implied by the original: dropping the term never cuts off a
+/// point the original row admits.  `bound_factor` maps the
+/// LP-space slack to the space `lb` / `ub` are kept in (1 when they are
+/// already LP-raw).  Returns false, leaving `lb` / `ub` untouched, when
+/// the column has an infinite bound or a zero-width (fixed) box, or the
+/// row is free, ranged or an equality: the term is then kept.
+[[nodiscard]] bool relax_dropped_cut_term(double a_lp,
+                                          double col_lo,
+                                          double col_up,
+                                          double infy,
+                                          double bound_factor,
+                                          double& lb,
+                                          double& ub) noexcept
+{
+  const bool lb_finite = is_finite_bound(lb, infy);
+  const bool ub_finite = is_finite_bound(ub, infy);
+  if (lb_finite == ub_finite) {
+    return false;
+  }
+  if (!is_finite_bound(col_lo, infy) || !is_finite_bound(col_up, infy)) {
+    return false;
+  }
+  // A fixed column (zero-width box) is a transient pin — the alpha
+  // bootstrap [0, 0], a trial state — so a relaxation over it would not
+  // survive the release of the pin: keep the term.
+  if (!(col_up > col_lo)) {
+    return false;
+  }
+  // Worst case of a·x over the column box, in the space of lb / ub
+  // (`bound_factor` > 0), via the rule shared with the physical-space
+  // `filter_cut_coefficients` (tighter than |a| · max(|lo|, |up|)).
+  relax_row_for_dropped_term(
+      a_lp * bound_factor, col_lo, col_up, lb_finite, ub_finite, lb, ub);
+  return true;
+}
+
+/// Bit-for-bit equality of two scale vectors with the same element size
+/// (a `StrongIndexVector` against the flat LP's `std::vector`).
+template<class A, class B>
+[[nodiscard]] bool same_scale_bytes(const A& a, const B& b) noexcept
+{
+  using VA = A::value_type;
+  using VB = B::value_type;
+  static_assert(sizeof(VA) == sizeof(VB));
+  return a.size() == b.size()
+      && (a.empty()
+          || std::memcmp(a.data(), b.data(), a.size() * sizeof(VA)) == 0);
 }
 
 }  // namespace
@@ -189,13 +248,11 @@ void LinearInterface::release_backend() noexcept
   }
 
   // Plan §5 — permanent trace instrumentation for the
-  // release/reconstruct lifecycle.  `spdlog::trace` (function form
-  // — the SPDLOG_TRACE macro is compiled out by the PCH which bakes
-  // SPDLOG_ACTIVE_LEVEL=INFO; see feedback_spdlog_trace_macro).
-  // Cost is a single atomic level-load when trace is disabled, so
-  // this stays unconditional in INFO builds.
+  // release/reconstruct lifecycle.  Cost is a single atomic
+  // level-load when trace is disabled (SPDLOG_TRACE does not evaluate
+  // its arguments then, gtopt/logging.hpp), so this stays unconditional.
   try {
-    spdlog::trace(
+    SPDLOG_TRACE(
         "LI release [mode={}]: backend numrows={} numcols={} optimal={} "
         "active_cuts={} pending_coeffs={} pending_rhs={} "
         "pending_coeff_updates_post_revert=0",
@@ -213,11 +270,19 @@ void LinearInterface::release_backend() noexcept
   // primal/dual vectors are not cached; callers that need them must
   // read before release or trigger ensure_backend() to reload.
   try {
-    if (m_backend_ && is_optimal()) {
-      // Refresh cached structural counts (always valid post-load_flat,
-      // even without a resolve) and re-affirm cached optimality.
+    // Refresh the cached structural counts on EVERY release, optimal or
+    // not: `get_numrows()` / `get_numcols()` read them while the backend
+    // is released.  Refreshing only after an optimal solve left a cell
+    // that was reconstructed to add α columns / dynamic rows / cuts (and
+    // released unsolved) reporting the snapshot's counts — the cut
+    // loader then numbered the inherited cuts short of their real rows
+    // and the cascade forget deleted structural rows.
+    if (m_backend_) {
       m_cache_.set_numrows(get_numrows());
       m_cache_.set_numcols(get_numcols());
+    }
+    if (m_backend_ && is_optimal()) {
+      // Re-affirm cached optimality.
       m_cache_.set_is_optimal(/*v=*/true);
 
       // Solution-vector refresh is conditional: only re-read the live
@@ -322,6 +387,79 @@ void LinearInterface::release_backend() noexcept
   m_backend_released_ = true;
   m_backend_.reset();
   m_phase_ = LiPhase::BackendReleased;
+  m_materialized_.release();
+}
+
+void LinearInterface::park_solution_cache() noexcept
+{
+  // `off` keeps the live backend as the source of truth (the cache holds
+  // at most read scratch): nothing to park.  The deferred-load flag
+  // `m_backend_released_` alone is not enough, it stays set under `off`.
+  if (m_low_memory_mode_ == LowMemoryMode::off || !m_backend_released_
+      || m_cache_.storage() == ResidentStorage::memory)
+  {
+    return;
+  }
+  try {
+    m_cache_.park();
+  } catch (const std::exception& e) {
+    try {
+      SPDLOG_WARN("solution cache stays resident: {}", e.what());
+    } catch (...) {  // noexcept logging path
+    }
+  }
+}
+
+bool LinearInterface::intern_cell_scales() noexcept
+{
+  if (!m_share_cell_scales_ || m_low_memory_mode_ != LowMemoryMode::compress) {
+    return false;
+  }
+  const auto& registry = m_snapshot_holder_.dedup_registry();
+  const auto& key = m_snapshot_holder_.dedup_key();
+  if (registry == nullptr || key.empty()) {
+    return false;
+  }
+  try {
+    auto& sc = m_scaling_;
+    sc.col_scales = registry->intern(key, "col_scales", sc.col_scales);
+    sc.row_scales = registry->intern(key, "row_scales", sc.row_scales);
+    sc.col_cost_scale_types =
+        registry->intern(key, "col_cost_scale_types", sc.col_cost_scale_types);
+    sc.row_cost_scale_types =
+        registry->intern(key, "row_cost_scale_types", sc.row_cost_scale_types);
+  } catch (...) {
+    return false;  // best effort: the private copies stay valid
+  }
+  return true;
+}
+
+namespace
+{
+/// Bytes of the vector behind @p ptr when this holder is its only owner.
+template<class P>
+[[nodiscard]] std::size_t solely_owned_scale_bytes(const P& ptr) noexcept
+{
+  if (ptr == nullptr || ptr.use_count() != 1) {
+    return 0;
+  }
+  using V = std::remove_cvref_t<P>::element_type;
+  return ptr->size() * sizeof(typename V::value_type);
+}
+}  // namespace
+
+std::size_t LinearInterface::private_scale_bytes() const noexcept
+{
+  const auto& sc = m_scaling_;
+  return solely_owned_scale_bytes(sc.col_scales)
+      + solely_owned_scale_bytes(sc.row_scales)
+      + solely_owned_scale_bytes(sc.col_cost_scale_types)
+      + solely_owned_scale_bytes(sc.row_cost_scale_types);
+}
+
+std::size_t LinearInterface::private_row_scale_bytes() const noexcept
+{
+  return solely_owned_scale_bytes(m_scaling_.row_scales);
 }
 
 bool LinearInterface::col_bounds_clamp_is_noop() const noexcept
@@ -508,6 +646,12 @@ void LinearInterface::freeze_for_cuts(LowMemoryMode mode,
 void LinearInterface::save_snapshot(FlatLinearProblem flat_lp)
 {
   m_snapshot_holder_.snapshot_mut().flat_lp = std::move(flat_lp);
+  // The caller snapshots the LP it loaded: the matrix cache is the
+  // snapshot plus the overrides recorded from here on.
+  m_matrix_cache_stale_ = false;
+  m_model_unmirrored_ = nullptr;
+  m_model_obj_overrides_.clear();
+  m_model_row_bounds_.clear();
 }
 
 void LinearInterface::defer_initial_load(FlatLinearProblem flat_lp)
@@ -523,8 +667,18 @@ void LinearInterface::defer_initial_load(FlatLinearProblem flat_lp)
   // values without having to force a reconstruction.
   m_cache_.set_numrows(flat_lp.nrows);
   m_cache_.set_numcols(flat_lp.ncols);
+  // Same for the flatten() coefficient statistics: `lp_stats_*()` is read
+  // before any cell is touched (SDDP auto `scale_alpha`, the LP stats
+  // log), and `load_flat` would otherwise fill it only on the first
+  // reconstruct — a compress cell reported 0 where `off` reported the
+  // real |A| range.
+  copy_lp_stats_from(flat_lp);
 
   m_snapshot_holder_.snapshot_mut().flat_lp = std::move(flat_lp);
+  m_matrix_cache_stale_ = false;
+  m_model_unmirrored_ = nullptr;
+  m_model_obj_overrides_.clear();
+  m_model_row_bounds_.clear();
 
   if (m_low_memory_mode_ == LowMemoryMode::compress
       && !m_snapshot_holder_.is_compressed())
@@ -532,9 +686,30 @@ void LinearInterface::defer_initial_load(FlatLinearProblem flat_lp)
     enable_compression();
   }
 
-  // No backend was ever created, so there is nothing to free.
-  // Just flip the released flag so ensure_backend() reconstructs lazily.
+  // The structural LP never reached a backend, but the constructor
+  // already opened an EMPTY one (e.g. a full CPLEX environment + an empty
+  // problem per cell).  Under a low-memory mode drop it here: the cell is
+  // released, `ensure_backend()` → `reconstruct_backend()` → `load_flat()`
+  // creates a fresh backend on first touch exactly as after any
+  // `release_backend()`.  Keeping it held one idle backend per
+  // (scene, phase) cell from the build until the cell's first visit.
+  if (m_low_memory_mode_ != LowMemoryMode::off) {
+    m_backend_.reset();
+  }
   m_backend_released_ = true;
+}
+
+void LinearInterface::copy_lp_stats_from(const FlatLinearProblem& flat_lp)
+{
+  m_stats_.nnz = flat_lp.stats_nnz;
+  m_stats_.zeroed = flat_lp.stats_zeroed;
+  m_stats_.max_abs = flat_lp.stats_max_abs;
+  m_stats_.min_abs = flat_lp.stats_min_abs;
+  m_stats_.max_col = flat_lp.stats_max_col;
+  m_stats_.min_col = flat_lp.stats_min_col;
+  m_stats_.max_col_name = flat_lp.stats_max_col_name;
+  m_stats_.min_col_name = flat_lp.stats_min_col_name;
+  m_stats_.row_type_stats = flat_lp.row_type_stats;
 }
 
 void LinearInterface::reconstruct_backend()
@@ -546,7 +721,7 @@ void LinearInterface::reconstruct_backend()
   // Plan §5 trace — record the reconstruct event with replay counts
   // so a `--trace-log` capture can see whether dynamic cols / cuts /
   // coefficient updates are being replayed correctly across cycles.
-  spdlog::trace(
+  SPDLOG_TRACE(
       "LI reconstruct [mode={}]: replaying dynamic_cols={} dynamic_rows={} "
       "active_cuts={}",
       static_cast<int>(m_low_memory_mode_),
@@ -578,11 +753,24 @@ void LinearInterface::reconstruct_backend()
   // at cascade level transitions with low_memory_mode=compress).
   m_cache_.clear_col_bounds_cache();
 
-  // 1. Reload the base structural LP
-  load_flat(m_snapshot_holder_.snapshot().flat_lp);
+  // 1. Reload the base structural LP.  `share_cell_scales`: scale vectors
+  //    that already hold what this load + replay rebuild stay as they are
+  //    (possibly shared with the sibling cells) instead of becoming a
+  //    private copy again.
+  {
+    const auto& flat = m_snapshot_holder_.snapshot().flat_lp;
+    load_flat_impl(flat, scales_kept_by_reconstruct(flat));
+  }
 
   // 2. Replay persistent SDDP state onto the live backend.
   apply_post_load_replay(m_replay_);
+  // Cost and non-equality row-bound writes are not replayed: the rebuilt
+  // backend no longer has them, nor does the model view.
+  m_model_obj_overrides_.clear();
+  m_model_row_bounds_.clear();
+
+  // The cell is materialised until the next `release_backend()`.
+  m_materialized_.acquire();
 
   // 3. Free decompressed flat LP vectors — the data is now in the backend.
   //    The compressed buffer stays valid as persistent cache for next
@@ -701,6 +889,42 @@ void LinearInterface::apply_post_load_replay(const LpReplayBuffer& source)
   for (const auto& [r, v] : source.pending_rhs()) {
     m_backend_->set_row_bounds(r, v, v);
   }
+  // 7b. One-sided row bounds (`set_row_low_raw` / `set_row_upp_raw`):
+  //     the intercept of a piecewise `<=` row (reservoir discharge
+  //     limit) and profile rows.  Without it a reconstructed backend
+  //     pairs the replayed slope with the construction-time intercept.
+  for (const auto& [r, v] : source.pending_row_low()) {
+    m_backend_->set_row_lower(r, normalize_bound(v));
+  }
+  for (const auto& [r, v] : source.pending_row_upp()) {
+    m_backend_->set_row_upper(r, normalize_bound(v));
+  }
+
+  // 8. Objective coefficients written after the snapshot
+  //    (`set_obj_coeff*_raw`).  Raw LP units, like the backend setter.
+  if (const auto dense = source.pending_obj_dense(); !dense.empty()) {
+    m_backend_->set_obj_coeffs(dense.data(), static_cast<int>(dense.size()));
+  }
+  for (const auto& [c, v] : source.pending_obj()) {
+    m_backend_->set_obj_coeff(c, v);
+  }
+
+  // 9. Integrality changes after the snapshot: `relax_integers` first
+  //    (it supersedes every earlier per-column record), then the
+  //    per-column `set_integer` / `set_continuous` / `restore_integers`
+  //    records in column order.  The LI setters keep
+  //    `declared_integer_cols()` in step; the replay guard keeps them
+  //    from re-recording.
+  if (source.pending_relax_all()) {
+    std::ignore = m_backend_->relax_all_integers();
+  }
+  for (const auto& [c, is_int] : source.pending_integrality()) {
+    if (is_int) {
+      set_integer(c);
+    } else {
+      set_continuous(c);
+    }
+  }
 
   // No warm-start step: the barrier method (default solver algorithm)
   // gains nothing from a starting solution.  Pre-solve readers of
@@ -728,7 +952,8 @@ const SparseColLabel* LinearInterface::col_label_at(ColIndex idx) const noexcept
   const auto frozen = flatten_col_count();
   if (i < frozen) {
     if (m_labels_.col_labels_meta && i < m_labels_.col_labels_meta->size()) {
-      return &(*m_labels_.col_labels_meta)[i];
+      const auto& meta = *m_labels_.col_labels_meta;
+      return &meta[i];
     }
     return nullptr;  // structural col whose labels were dropped
   }
@@ -748,7 +973,8 @@ const SparseRowLabel* LinearInterface::row_label_at(RowIndex idx) const noexcept
   const auto frozen = flatten_row_count();
   if (i < frozen) {
     if (m_labels_.row_labels_meta && i < m_labels_.row_labels_meta->size()) {
-      return &(*m_labels_.row_labels_meta)[i];
+      const auto& meta = *m_labels_.row_labels_meta;
+      return &meta[i];
     }
     return nullptr;  // structural row whose labels were dropped
   }
@@ -817,9 +1043,98 @@ void LinearInterface::replay_active_cuts()
   add_rows(m_replay_.active_cuts_mut());
 }
 
-void LinearInterface::record_dynamic_row(SparseRow row)
+RowIndex LinearInterface::record_dynamic_row(SparseRow row)
 {
+  const auto ncuts = m_replay_.active_cuts().size();
+  auto at = RowIndex {get_numrows() - 1};
+  if (ncuts > 0) {
+    at = RowIndex {m_base_numrows_};  // the old first-cut position
+    move_last_row_before_cuts(ncuts);
+  }
   m_replay_.record_dynamic_row_if_tracked(std::move(row));
+  // The live structural/cut boundary follows: `delete_rows` of the cut
+  // range, `record_cut_deletion` offsets and the cascade's `clear_all_cuts`
+  // read `base_numrows()`, which the reconstruct sets past the replayed
+  // dynamic rows.
+  if (m_base_numrows_set_) {
+    m_base_numrows_ = get_numrows() - static_cast<Index>(ncuts);
+  }
+  return at;
+}
+
+void LinearInterface::move_last_row_before_cuts(std::size_t ncuts)
+{
+  const Index nrows = get_numrows();
+  const Index first = m_base_numrows_;
+  const auto last = nrows - 1;
+  // Live layout expected: [structural | cuts (ncuts) | new row].
+  if (!m_base_numrows_set_ || first + static_cast<Index>(ncuts) != last) {
+    throw std::logic_error(std::format(
+        "LinearInterface::record_dynamic_row: a structural row added after "
+        "{} cut(s) but the live layout is not [structural | cuts | new row] "
+        "(base rows {}, rows {}); record it right after its add_row",
+        ncuts,
+        m_base_numrows_set_ ? std::format("{}", m_base_numrows_)
+                            : std::string {"unset"},
+        nrows));
+  }
+  ensure_backend();
+
+  // Live raw bounds of the cut rows: the replay record keeps the cuts as
+  // added, later bound edits (one-sided / ranged writes) are restored
+  // from the live values below.
+  const auto lo_raw = get_row_low_raw();
+  const auto up_raw = get_row_upp_raw();
+  const auto cut_span = [first, ncuts](std::span<const double> v)
+  {
+    const auto sub = v.subspan(static_cast<std::size_t>(first), ncuts);
+    return std::vector<double>(sub.begin(), sub.end());
+  };
+  const auto cut_lo = cut_span(lo_raw);
+  const auto cut_up = cut_span(up_raw);
+
+  std::vector<int> cut_rows(ncuts);
+  std::ranges::iota(cut_rows, static_cast<int>(first));
+  {
+    // Neither the delete nor the re-add is a model edit: the replay
+    // record already holds the cuts, and the row-keyed records are
+    // rotated explicitly below.
+    const LpReplayBuffer::ReplayGuard guard(m_replay_);
+    delete_rows(cut_rows);  // the new row now sits at `first`
+    add_rows(m_replay_.active_cuts_mut());
+    for (std::size_t k = 0; k < ncuts; ++k) {
+      const int r = first + 1 + static_cast<Index>(k);
+      m_backend_->set_row_lower(r, cut_lo[k]);
+      m_backend_->set_row_upper(r, cut_up[k]);
+    }
+  }
+  m_replay_.rotate_row_before(first, last);
+  // Coefficient edits recorded on cut rows: the re-added rows carry the
+  // recorded (original) coefficients, so re-apply the edits.
+  for (const auto& [rc, v] : m_replay_.pending_coeffs()) {
+    if (rc.first.value_of() > first && m_backend_->supports_set_coeff()) {
+      m_backend_->set_coeff(static_cast<int>(rc.first.value_of()),
+                            static_cast<int>(rc.second.value_of()),
+                            v);
+    }
+  }
+  // `model_view` mirror of one-sided / ranged row-bound writes.
+  if (!m_model_row_bounds_.empty()) {
+    decltype(m_model_row_bounds_) rotated;
+    for (const auto& [r, b] : m_model_row_bounds_) {
+      const auto i = r.value_of();
+      Index ni = i;
+      if (i == last) {
+        ni = first;
+      } else if (i >= first && i < last) {
+        ni = i + 1;
+      }
+      rotated.emplace(RowIndex {ni}, b);
+    }
+    m_model_row_bounds_.swap(rotated);
+  }
+  invalidate_cached_optimal_on_mutation();
+  m_base_numrows_ = first + 1;
 }
 
 void LinearInterface::record_cut_row(SparseRow row)
@@ -891,7 +1206,8 @@ void LinearInterface::set_prob_name(const std::string& pname)
 
 std::string LinearInterface::get_prob_name() const
 {
-  return m_backend_->get_prob_name();
+  // A released (or never-loaded, deferred) cell has no backend.
+  return m_backend_ ? m_backend_->get_prob_name() : std::string {};
 }
 
 // ── Log file ──
@@ -907,7 +1223,9 @@ void LinearInterface::close_log_handler()
     return;
   }
 
-  m_backend_->close_log();
+  if (m_backend_) {
+    m_backend_->close_log();
+  }
 
   if (m_log_file_ptr_) {
     (void)std::fflush(m_log_file_ptr_.get());
@@ -923,7 +1241,8 @@ void LinearInterface::open_log_handler(const int log_level)
   if (!m_log_file_ptr_) {
     const auto file = std::format("{}.log", m_log_file_);
     sandbox_require_write(file, "solver log file");
-    m_log_file_ptr_ = log_file_ptr_t(std::fopen(file.c_str(), "ae"));
+    m_log_file_ptr_ = log_file_ptr_t(
+        std::fopen(file.c_str(), platform::fopen_append_cloexec));
 
     if (!m_log_file_ptr_) {
       throw std::runtime_error(std::format(
@@ -984,9 +1303,11 @@ LinearInterface LinearInterface::clone(CloneKind kind) const
   // empty member record would silently skip the pin and republish the
   // freed-λ arbitrage vertex this record exists to prevent.
   cloned.m_sos2_member_cols_ = m_sos2_member_cols_;
+  cloned.m_declared_integer_cols_ = m_declared_integer_cols_;
   cloned.m_fast_start_cols_ = m_fast_start_cols_;
   cloned.m_scaling_.equilibration_method = m_scaling_.equilibration_method;
   cloned.m_scaling_.pin_logic_rows = m_scaling_.pin_logic_rows;
+  cloned.m_scaling_.drop_tiny_cut_coeffs = m_scaling_.drop_tiny_cut_coeffs;
   cloned.m_base_numrows_ = m_base_numrows_;
   cloned.m_base_numrows_set_ = m_base_numrows_set_;
   cloned.m_log_tag_ = m_log_tag_;
@@ -1213,6 +1534,68 @@ void LinearInterface::note_flat_non_finite(const FlatLinearProblem& flat_lp)
 
 void LinearInterface::load_flat(const FlatLinearProblem& flat_lp)
 {
+  throw_if_capturing("load_flat");
+  load_flat_impl(flat_lp, ScaleKeep {});
+  // A held snapshot (if any) no longer describes the backend until the
+  // caller snapshots this LP (`save_snapshot`).  The reconstruct path
+  // calls `load_flat_impl` directly and keeps the cache.
+  m_matrix_cache_stale_ = true;
+}
+
+auto LinearInterface::scales_kept_by_reconstruct(
+    const FlatLinearProblem& flat_lp) const noexcept -> ScaleKeep
+{
+  ScaleKeep keep {};
+  if (!m_share_cell_scales_) {
+    return keep;
+  }
+  const auto& sc = m_scaling_;
+  keep.col_cost_scale_types = sc.col_cost_scale_types
+      && same_scale_bytes(*sc.col_cost_scale_types,
+                          flat_lp.col_cost_scale_types);
+  keep.row_cost_scale_types = sc.row_cost_scale_types
+      && same_scale_bytes(*sc.row_cost_scale_types,
+                          flat_lp.row_cost_scale_types);
+  // Rows: the replay re-adds dynamic rows and cuts with scales computed
+  // on insertion — keep only when there is none to re-add.
+  keep.row_scales = sc.row_scales && m_replay_.dynamic_rows().empty()
+      && m_replay_.active_cuts().empty()
+      && same_scale_bytes(*sc.row_scales, flat_lp.row_scales);
+  // Columns: `load_flat` installs the flat-LP scales, then the replay
+  // re-adds the dynamic columns (α, ...) at `ncols + i`, each non-unit
+  // scale through `set_col_scale` (which pads with 1.0).
+  if (sc.col_scales) {
+    const auto& cur = *sc.col_scales;
+    const auto& dyn = m_replay_.dynamic_cols();
+    const auto base = static_cast<std::size_t>(flat_lp.ncols);
+    const auto n0 = flat_lp.col_scales.size();
+    std::size_t expected_size = n0;
+    for (std::size_t i = 0; i < dyn.size(); ++i) {
+      if (dyn[i].scale != 1.0) {
+        expected_size = std::max(expected_size, base + i + 1);
+      }
+    }
+    bool same = n0 <= base && cur.size() == expected_size
+        && (n0 == 0
+            || std::memcmp(
+                   cur.data(), flat_lp.col_scales.data(), n0 * sizeof(double))
+                == 0);
+    for (std::size_t j = n0; same && j < expected_size; ++j) {
+      const auto i = j - std::min(j, base);  // dynamic index when j >= base
+      const double want = (j >= base && i < dyn.size() && dyn[i].scale != 1.0)
+          ? dyn[i].scale
+          : 1.0;
+      same = std::bit_cast<std::uint64_t>(cur.data()[j])
+          == std::bit_cast<std::uint64_t>(want);
+    }
+    keep.col_scales = same;
+  }
+  return keep;
+}
+
+void LinearInterface::load_flat_impl(const FlatLinearProblem& flat_lp,
+                                     ScaleKeep keep)
+{
   // Recreate backend if it was released (low-memory mode reconstruction).
   if (!m_backend_) {
     m_backend_ = SolverRegistry::instance().create(m_solver_name_);
@@ -1257,29 +1640,48 @@ void LinearInterface::load_flat(const FlatLinearProblem& flat_lp)
   // backend is created fresh (default no-op until this call).
   m_backend_->set_obj_offset(m_scaling_.obj_constant_raw);
 
+  // Install a scale vector from the flat LP.  `keep`: it already holds
+  // exactly that (+ the replay's re-adds), leave it — possibly shared with
+  // the sibling cells (`share_cell_scales`).  A shared vector being
+  // replaced gets a fresh one instead of a copy-on-write copy that the
+  // assign would overwrite at once.
+  const auto install = [this](auto& ptr, const auto& src, bool kept)
+  {
+    if (kept) {
+      return;
+    }
+    using T = std::remove_cvref_t<decltype(ptr)>::element_type;
+    if (m_share_cell_scales_ && ptr && ptr.use_count() > 1) {
+      auto fresh = std::make_shared<T>();
+      fresh->assign(src.begin(), src.end());
+      ptr = std::move(fresh);
+      return;
+    }
+    detach_for_write(ptr).assign(src.begin(), src.end());
+  };
+
   // Preserve per-column scale factors from LinearProblem.
-  detach_for_write(m_scaling_.col_scales)
-      .assign(flat_lp.col_scales.begin(), flat_lp.col_scales.end());
+  install(m_scaling_.col_scales, flat_lp.col_scales, keep.col_scales);
 
   // Preserve per-row equilibration scale factors (empty when disabled).
-  detach_for_write(m_scaling_.row_scales)
-      .assign(flat_lp.row_scales.begin(), flat_lp.row_scales.end());
+  install(m_scaling_.row_scales, flat_lp.row_scales, keep.row_scales);
 
   // Preserve per-column / per-row objective time-basis (Power / Energy /
   // Raw) so OutputContext can choose the inverse cost-factor family per
   // element when reading reduced costs / duals back to physical units.
-  detach_for_write(m_scaling_.col_cost_scale_types)
-      .assign(flat_lp.col_cost_scale_types.begin(),
-              flat_lp.col_cost_scale_types.end());
-  detach_for_write(m_scaling_.row_cost_scale_types)
-      .assign(flat_lp.row_cost_scale_types.begin(),
-              flat_lp.row_cost_scale_types.end());
+  install(m_scaling_.col_cost_scale_types,
+          flat_lp.col_cost_scale_types,
+          keep.col_cost_scale_types);
+  install(m_scaling_.row_cost_scale_types,
+          flat_lp.row_cost_scale_types,
+          keep.row_cost_scale_types);
 
   // Persist the equilibration method so the follow-up PR that migrates
   // Benders cut construction to physical accessors can apply the same
   // per-row scaling to post-build cut rows as the structural build did.
   m_scaling_.equilibration_method = flat_lp.equilibration_method;
   m_scaling_.pin_logic_rows = flat_lp.pin_logic_rows;
+  m_scaling_.drop_tiny_cut_coeffs = flat_lp.drop_tiny_cut_coeffs;
 
   // Preserve VariableScaleMap for dynamic column auto-scaling.
   // `detach_for_write` is a no-op here in practice (load_flat runs
@@ -1355,15 +1757,7 @@ void LinearInterface::load_flat(const FlatLinearProblem& flat_lp)
   m_labels_.row_labels_meta_count = 0;
 
   // Preserve coefficient statistics computed during flatten().
-  m_stats_.nnz = flat_lp.stats_nnz;
-  m_stats_.zeroed = flat_lp.stats_zeroed;
-  m_stats_.max_abs = flat_lp.stats_max_abs;
-  m_stats_.min_abs = flat_lp.stats_min_abs;
-  m_stats_.max_col = flat_lp.stats_max_col;
-  m_stats_.min_col = flat_lp.stats_min_col;
-  m_stats_.max_col_name = flat_lp.stats_max_col_name;
-  m_stats_.min_col_name = flat_lp.stats_min_col_name;
-  m_stats_.row_type_stats = flat_lp.row_type_stats;
+  copy_lp_stats_from(flat_lp);
 
   // A non-empty `colint` means the model genuinely requires a MIP solve
   // (LP-relaxed builds drop `is_integer` upstream, e.g. Commitment
@@ -1384,6 +1778,12 @@ void LinearInterface::load_flat(const FlatLinearProblem& flat_lp)
   for (const auto i : flat_lp.colint) {
     m_backend_->set_integer(i);
   }
+  // Declared-integrality record (see `declared_integer_cols()`): reset so
+  // a reconstruct-time reload does not accumulate duplicates.
+  m_declared_integer_cols_.assign(flat_lp.colint.begin(), flat_lp.colint.end());
+  std::ranges::sort(m_declared_integer_cols_);
+  const auto dup = std::ranges::unique(m_declared_integer_cols_);
+  m_declared_integer_cols_.erase(dup.begin(), dup.end());
 
   // SOS2 sets (issue #504 L-secant chord).  Forward each set to the
   // backend after the integer-column flips so that columns
@@ -1474,6 +1874,7 @@ ColIndex LinearInterface::add_col(const std::string& name,
                                   double collb,
                                   double colub)
 {
+  throw_if_capturing("add_col");
   // Ensure the backend is live before we touch it.  Under
   // `LowMemoryMode::compress`, `m_backend_` may have been released;
   // `ensure_backend()` lazily reconstructs it from the snapshot.  The
@@ -1523,6 +1924,7 @@ ColIndex LinearInterface::add_col(const std::string& name,
 
 ColIndex LinearInterface::add_col(const std::string& name)
 {
+  throw_if_capturing("add_col");
   return add_col(name, 0.0, m_backend_->infinity());
 }
 
@@ -1533,6 +1935,7 @@ ColIndex LinearInterface::add_free_col(const std::string& name)
 
 ColIndex LinearInterface::emit_col_to_backend(const SparseCol& col)
 {
+  throw_if_capturing("emit_col_to_backend");
   ensure_backend();
 
   const auto [lowb, uppb] = normalize_bounds(col.lowb, col.uppb);
@@ -1645,6 +2048,7 @@ void LinearInterface::track_col_label_meta(ColIndex col_idx,
 
 ColIndex LinearInterface::add_col(const SparseCol& col)
 {
+  throw_if_capturing("add_col");
   const auto col_idx = emit_col_to_backend(col);
 
   // Register scale if non-unity.
@@ -1863,6 +2267,7 @@ std::vector<RowIndex> LinearInterface::add_rows_disposable(
 ColIndex LinearInterface::emit_cols_to_backend(std::span<const SparseCol> cols,
                                                bool apply_col_scale)
 {
+  throw_if_capturing("emit_cols_to_backend");
   // Bulk equivalent of `emit_col_to_backend`: assembles CSC buffers
   // for the batch and dispatches a single `m_backend_->add_cols(...)`
   // call.  Shared by `add_cols(span)` (physical) and `add_cols_raw`
@@ -1988,6 +2393,7 @@ RowIndex LinearInterface::add_row(const std::string& name,
                                   const double rowlb,
                                   const double rowub)
 {
+  throw_if_capturing("add_row");
   const auto index = m_backend_->get_num_rows();
   const auto row_idx = RowIndex {index};
 
@@ -2065,6 +2471,7 @@ void LinearInterface::track_row_label_meta(RowIndex row_idx,
 
 RowIndex LinearInterface::add_row(const SparseRow& row, const double eps)
 {
+  throw_if_capturing("add_row");
   ensure_backend();
 
   // Validation hooks (Phase 2): note each cmap coefficient + finite
@@ -2129,162 +2536,35 @@ RowIndex LinearInterface::add_row(const SparseRow& row, const double eps)
     return add_row_raw(row, eps);
   }
 
-  // Physical-space cut insertion — operates directly on the flat
-  // (columns, elements) representation to avoid building an
-  // intermediate `SparseRow` and to keep the scale composition in one
-  // place instead of bouncing through `add_row_raw` (which would
-  // otherwise re-apply `SparseRow::scale` on top of our already-
-  // composed divisor).
-  auto [columns, elements] = row.to_flat<int>(eps);
-  double lb = row.lowb;
-  double ub = row.uppb;
-  const auto infy = m_backend_->infinity();
-
-  // 1. Physical → LP column scaling.  Columns beyond the stored
-  //    `m_scaling_.col_scales` extent default to scale 1.0 (matching
-  //    `get_col_scale`).
-  const auto& col_scales_ref = *m_scaling_.col_scales;
-  const auto n_col_scales = std::ssize(col_scales_ref);
-  for (std::size_t k = 0; k < elements.size(); ++k) {
-    const auto col = ColIndex {columns[k]};
-    if (col < n_col_scales) {
-      elements[k] *= col_scales_ref[col];
-    }
-  }
-
-  // 2. SparseRow::scale composition (divides row contents by row.scale,
-  //    same contract as `flatten()` applies to structural rows before
-  //    the bulk equilibration pass).  We start `composite_scale` here
-  //    and accumulate the scale_objective divisor in step 1b BEFORE the
-  //    per-row equilibration in step 3.  Including scale_obj in
-  //    `composite_scale` (rather than just scaling elements / bounds
-  //    in place without recording it) is what makes the round-trip
-  //    invariants hold: get_row_low()[cut] = raw_lb × composite_scale =
-  //    phys_lb (verbatim), and get_row_dual()[cut] = raw_dual ×
-  //    scale_obj / composite_scale = raw_dual × scale_obj / (scale_obj ×
-  //    row_scale_part) = raw_dual / row_scale_part = π_phys (correct
-  //    physical dual).
-  double composite_scale = row.scale;
-  if (row.scale != 1.0) {
-    const auto inv_rs = 1.0 / row.scale;
-    for (auto& v : elements) {
-      v *= inv_rs;
-    }
-    if (is_finite_bound(lb, infy)) {
-      lb *= inv_rs;
-    }
-    if (is_finite_bound(ub, infy)) {
-      ub *= inv_rs;
-    }
-  }
-
-  // 1b. Global objective scaling — folded into `composite_scale`.
+  // Physical-space post-flatten row: the same composition as the bulk
+  // `add_rows` (`compose_physical_row`), so the live row and its replay
+  // after a `low_memory` reconstruct are bit-identical.  The singular
+  // path chained the divisors (× 1/row.scale, × 1/scale_objective,
+  // × 1/norm) while the bulk path divides once by their product: the
+  // two differed by an ulp (e.g. a bound 1.5 on a scale-2 column under
+  // scale_objective 10: 0.7500000000000001 live vs 0.75 replayed).
   //
-  //  SDDP optimality / feasibility cuts are objective-related rows
-  //  (they bound α, which represents future cost in $-units).  The
-  //  OBJ itself is divided by `scale_objective` at `flatten()` time
-  //  (linear_problem.cpp:725-729); cut rows added later via this path
-  //  were previously left un-divided, leaving cuts and obj in
-  //  inconsistent scales by exactly `scale_objective` (the large hydrothermal
-  //  case LMAULE: 4.2e+5 → 4.2e+8 → 4.2e+11 across consecutive backward phases
-  //  at scale_obj=1000).
-  //
-  //  We divide elements + finite bounds by scale_objective AND record
-  //  the divisor in `composite_scale` (which is later passed to
-  //  `set_row_scale` so accessor views can recover the original
-  //  physical bound / dual):
-  //
-  //    raw_lb_stored          = phys_lb / (scale_obj × row_scale_part)
-  //    composite_scale_stored = scale_obj × row_scale_part
-  //    get_row_low[i]         = raw_lb × composite_scale = phys_lb ✓
-  //    get_row_dual[i]        = raw_dual × scale_obj / composite_scale
-  //                           = raw_dual / row_scale_part = π_phys ✓
-  //
-  //  The previous form of this fix divided in-place WITHOUT folding
-  //  into composite_scale; the resulting row stored `raw_lb = phys_lb /
-  //  scale_obj` but `row_scale = 1`, so `get_row_low` returned
-  //  `phys_lb / scale_obj` instead of `phys_lb` — a silent off-by-
-  //  scale_obj that broke the physical readback contract.
-  if (m_scale_objective_ != 1.0) {
-    const auto inv_so = 1.0 / m_scale_objective_;
-    for (auto& v : elements) {
-      v *= inv_so;
-    }
-    if (is_finite_bound(lb, infy)) {
-      lb *= inv_so;
-    }
-    if (is_finite_bound(ub, infy)) {
-      ub *= inv_so;
-    }
-    composite_scale *= m_scale_objective_;
-  }
-
-  // 3. Per-row equilibration, only when the LP was built with
-  //    equilibration on.  When the build chose `none` but col_scales
-  //    are non-trivial (semantic scales set in flatten()), column
-  //    scaling still runs at step 1; the row-max pass is skipped to
-  //    match the historical invariant for non-equilibrated LPs.
-  //
-  //  Two normalization choices:
-  //   - PIVOT-COLUMN normalization (when `row.pivot_col` is set):
-  //     divide by elements[pivot_col].  Used for SDDP optimality
-  //     cuts so that α's LP-space coefficient stays at 1.0 and
-  //     state-link coefs absorb the dynamic range (which is then
-  //     handled by the basis structure rather than being amplified
-  //     into κ when α enters the basis).  Without this, row-max
-  //     normalization would pick a state link as the divisor,
-  //     pushing α down to O(10⁻⁹) on large-case problems and
-  //     contributing κ ≈ 10⁹ per cut.
-  //   - ROW-MAX normalization (default): divide by max-abs.  Right
-  //     for structural rows where no single column carries the
-  //     row's defining magnitude.
-  // A `pin_scale` row (pure commitment logic) keeps row factor 1, as in
-  // the bulk pass (`LpMatrixOptions::pin_logic_rows`).
-  const bool pinned_row = row.pin_scale && m_scaling_.pin_logic_rows;
-  if (have_equilibration && !pinned_row) {
-    double norm = 0.0;
-    if (row.pivot_col != unknown_index) {
-      // Find pivot_col's coefficient in the (already-step-1-and-1b-
-      // composed) elements.  If not present (e.g. dropped by `eps`
-      // filter in `to_flat`), fall back to row-max.
-      for (std::size_t k = 0; k < elements.size(); ++k) {
-        if (ColIndex {columns[k]} == row.pivot_col) {
-          norm = std::abs(elements[k]);
-          break;
-        }
+  // `eps` filters the PHYSICAL coefficients, as before.
+  const SparseRow* src = &row;
+  SparseRow filtered;
+  if (eps > 0.0) {
+    filtered = row;
+    filtered.cmap.clear();
+    for (const auto& [col, val] : row.cmap) {
+      if (std::abs(val) >= eps) {
+        filtered.cmap.emplace(col, val);
       }
     }
-    if (norm == 0.0) {
-      double max_abs = 0.0;
-      for (const auto v : elements) {
-        max_abs = std::max(max_abs, std::abs(v));
-      }
-      norm = max_abs;
-    }
-    if (norm > 0.0 && norm != 1.0) {
-      const double inv = 1.0 / norm;
-      for (auto& v : elements) {
-        v *= inv;
-      }
-      if (is_finite_bound(lb, infy)) {
-        lb *= inv;
-      }
-      if (is_finite_bound(ub, infy)) {
-        ub *= inv;
-      }
-      composite_scale *= norm;
-    }
+    src = &filtered;
   }
-
-  // Lazy label: pass an empty name to the base `add_row`; the real
-  // label is synthesised on demand by `generate_labels_from_maps`
-  // and cached in `m_labels_.row_index_to_name` at `write_lp` time.
-  const auto row_idx =
-      add_row(std::string {}, columns.size(), columns, elements, lb, ub);
-  if (composite_scale != 1.0) {
-    set_row_scale(row_idx, composite_scale);
-  }
-  track_row_label_meta(row_idx, row);
+  std::span<const double> col_lo;
+  std::span<const double> col_up;
+  const auto composed =
+      compose_physical_row(*src, col_lo, col_up, /*note_drops=*/true);
+  // Lazy label: `add_row_raw` emits with an empty name; the real label
+  // is synthesised on demand by `generate_labels_from_maps` and cached
+  // in `m_labels_.row_index_to_name` at `write_lp` time.
+  const auto row_idx = add_row_raw(composed);
   // No auto-record for rows: the single-arg `add_row(SparseRow)` is
   // used both for structural rows (cascade elastic targets, but those
   // moved to bulk `add_rows` in 9fe35927) AND for cut rows (loaded
@@ -2335,6 +2615,7 @@ RowIndex LinearInterface::emit_row_to_backend(const SparseRow& row,
 
 RowIndex LinearInterface::add_row_raw(const SparseRow& row, const double eps)
 {
+  throw_if_capturing("add_row_raw");
   // Internal raw-insertion path — called by the public `add_row` after
   // it has (optionally) composed col_scales and row-max equilibration
   // for physical-space cuts, or directly when the caller flagged the
@@ -2350,9 +2631,126 @@ RowIndex LinearInterface::add_row_raw(const SparseRow& row, const double eps)
   return row_idx;
 }
 
+SparseRow LinearInterface::compose_physical_row(const SparseRow& row,
+                                                std::span<const double>& col_lo,
+                                                std::span<const double>& col_up,
+                                                const bool note_drops)
+{
+  const bool have_col_scales = !m_scaling_.col_scales->empty();
+  const bool have_equilibration =
+      m_scaling_.equilibration_method != LpEquilibrationMethod::none;
+  const bool drop_tiny = m_scaling_.drop_tiny_cut_coeffs;
+  const double tiny = m_validation_options_.effective_coeff_warn_min();
+  const double infy = m_backend_->infinity();
+  const auto& col_scales_ref = *m_scaling_.col_scales;
+  const auto n_col_scales = std::ssize(col_scales_ref);
+
+  SparseRow c {
+      .lowb = row.lowb,
+      .uppb = row.uppb,
+      .cmap = {},
+      .scale = row.scale,
+      .pivot_col = row.pivot_col,
+      .class_name = row.class_name,
+      .constraint_name = row.constraint_name,
+      .variable_uid = row.variable_uid,
+      .context = row.context,
+  };
+  c.reserve(row.cmap.size());
+
+  // 1. Apply per-column physical → LP scaling to cmap values while
+  //    cloning the input row's coefficient map.  Built from scratch
+  //    rather than copy + in-place mutate so the loop also works
+  //    against `std::flat_map`'s proxy iterator (which yields
+  //    temporaries that cannot bind to a non-const reference).
+  if (have_col_scales) {
+    for (const auto& kv : row.cmap) {
+      const auto col = kv.first;
+      double val = kv.second;
+      if (col < n_col_scales) {
+        val *= col_scales_ref[col];
+      }
+      c.cmap.emplace(col, val);
+    }
+  } else {
+    c.cmap = row.cmap;
+  }
+
+  // 2. Per-row equilibration norm — computed from post-col-scale,
+  //    post-row.scale, post-scale_obj values.  Pivot-column
+  //    normalisation when set (SDDP optimality cuts keep α at 1 and let
+  //    the state links absorb the range); row-max otherwise.  A
+  //    `pin_scale` row (pure commitment logic) keeps row factor 1, as
+  //    in the bulk pass (`LpMatrixOptions::pin_logic_rows`).
+  double composite_scale = row.scale * m_scale_objective_;
+  if (have_equilibration && !(row.pin_scale && m_scaling_.pin_logic_rows)) {
+    const double inv_rs_so = 1.0 / composite_scale;
+    double norm = 0.0;
+    if (row.pivot_col != unknown_index) {
+      if (const auto it = c.cmap.find(row.pivot_col); it != c.cmap.end()) {
+        norm = std::abs(it->second * inv_rs_so);
+      }
+    }
+    if (norm == 0.0) {
+      for (const auto& kv : c.cmap) {
+        norm = std::max(norm, std::abs(kv.second * inv_rs_so));
+      }
+    }
+    if (norm > 0.0 && norm != 1.0) {
+      composite_scale *= norm;
+    }
+  }
+
+  c.scale = composite_scale;
+
+  // 3. Cut rows (`pivot_col` set): drop a non-pivot coefficient whose
+  //    LP magnitude `v / composite_scale` is below the validator's tiny
+  //    threshold — dual noise the solver cannot resolve — relaxing the
+  //    finite side so the row stays valid (`relax_dropped_cut_term`).
+  //    `c.lowb` / `c.uppb` are divided by `composite_scale` in
+  //    `add_row_raw` / `add_rows_raw`, hence the slack factor.
+  if (drop_tiny && row.pivot_col != unknown_index) {
+    const double inv_cs = 1.0 / composite_scale;
+    for (auto it = c.cmap.begin(); it != c.cmap.end();) {
+      const auto col = static_cast<std::size_t>(it->first);
+      const double a_lp = it->second * inv_cs;
+      if (ColIndex {it->first} != row.pivot_col && std::abs(a_lp) < tiny) {
+        if (col_lo.empty()) {
+          col_lo = get_col_low_raw();
+          col_up = get_col_upp_raw();
+        }
+        if (col < col_lo.size()
+            && relax_dropped_cut_term(a_lp,
+                                      col_lo[col],
+                                      col_up[col],
+                                      infy,
+                                      composite_scale,
+                                      c.lowb,
+                                      c.uppb))
+        {
+          if (note_drops) {
+            note_cut_drop_box(ColIndex {it->first}, col_lo[col], col_up[col]);
+          }
+          SPDLOG_DEBUG(
+              "add_row(s): cut coefficient {:.3e} on col {} below {:.1e} in "
+              "LP space dropped (row relaxed to keep it valid)",
+              a_lp,
+              static_cast<int>(it->first),
+              tiny);
+          it = c.cmap.erase(it);
+          continue;
+        }
+      }
+      ++it;
+    }
+  }
+  return c;
+}
+
 void LinearInterface::add_rows(const std::span<const SparseRow> rows,
                                const double eps)
 {
+  throw_if_capturing("add_rows");
   ensure_backend();
   if (rows.empty()) {
     return;
@@ -2387,8 +2785,8 @@ void LinearInterface::add_rows(const std::span<const SparseRow> rows,
   // the cut-replay cost under `LowMemoryMode::compress` — see the
   // 2026-05 LB-overshoot investigation).
   //
-  // Composition contract (matches the singular `add_row(SparseRow)`
-  // compose_physical body at :1929-2071):
+  // Composition contract (`compose_physical_row`, shared with the
+  // singular `add_row(SparseRow)`):
   //
   //   composed.cmap[col]  = phys[col] × col_scale[col]
   //   composed.scale      = row.scale × scale_objective × equil_norm
@@ -2409,66 +2807,11 @@ void LinearInterface::add_rows(const std::span<const SparseRow> rows,
   std::vector<SparseRow> composed;
   composed.reserve(rows.size());
 
-  const auto& col_scales_ref = *m_scaling_.col_scales;
-  const auto n_col_scales = std::ssize(col_scales_ref);
-
+  std::span<const double> col_lo;  // fetched on the first tiny element
+  std::span<const double> col_up;
   for (const auto& row : rows) {
-    SparseRow c {
-        .lowb = row.lowb,
-        .uppb = row.uppb,
-        .cmap = {},
-        .scale = row.scale,
-        .pivot_col = row.pivot_col,
-        .class_name = row.class_name,
-        .constraint_name = row.constraint_name,
-        .variable_uid = row.variable_uid,
-        .context = row.context,
-    };
-    c.reserve(row.cmap.size());
-
-    // 1. Apply per-column physical → LP scaling to cmap values while
-    //    cloning the input row's coefficient map.  Built from scratch
-    //    rather than copy + in-place mutate so the loop also works
-    //    against `std::flat_map`'s proxy iterator (which yields
-    //    temporaries that cannot bind to a non-const reference).
-    if (have_col_scales) {
-      for (const auto& kv : row.cmap) {
-        const auto col = kv.first;
-        double val = kv.second;
-        if (col < n_col_scales) {
-          val *= col_scales_ref[col];
-        }
-        c.cmap.emplace(col, val);
-      }
-    } else {
-      c.cmap = row.cmap;
-    }
-
-    // 2. Per-row equilibration norm — computed from post-col-scale,
-    //    post-row.scale, post-scale_obj values to match the singular
-    //    path's step-3 normalisation (linear_interface.cpp:2038-2071).
-    //    Pivot-column normalisation when set; row-max otherwise.
-    double composite_scale = row.scale * m_scale_objective_;
-    if (have_equilibration && !(row.pin_scale && m_scaling_.pin_logic_rows)) {
-      const double inv_rs_so = 1.0 / composite_scale;
-      double norm = 0.0;
-      if (row.pivot_col != unknown_index) {
-        if (const auto it = c.cmap.find(row.pivot_col); it != c.cmap.end()) {
-          norm = std::abs(it->second * inv_rs_so);
-        }
-      }
-      if (norm == 0.0) {
-        for (const auto& kv : c.cmap) {
-          norm = std::max(norm, std::abs(kv.second * inv_rs_so));
-        }
-      }
-      if (norm > 0.0 && norm != 1.0) {
-        composite_scale *= norm;
-      }
-    }
-
-    c.scale = composite_scale;
-    composed.push_back(std::move(c));
+    composed.push_back(
+        compose_physical_row(row, col_lo, col_up, /*note_drops=*/false));
   }
 
   add_rows_raw(composed, eps);
@@ -2477,6 +2820,7 @@ void LinearInterface::add_rows(const std::span<const SparseRow> rows,
 void LinearInterface::add_rows_raw(const std::span<const SparseRow> rows,
                                    const double eps)
 {
+  throw_if_capturing("add_rows_raw");
   // Bulk LP-raw insertion path — companion to `add_row_raw`.  Skips
   // col_scale × elem, scale_objective divisor, and per-row row-max
   // equilibration; only `SparseRow::scale` is composed (mirroring how
@@ -2642,12 +2986,48 @@ void LinearInterface::add_rows_raw(const std::span<const SparseRow> rows,
 
 void LinearInterface::delete_rows(const std::span<const int> indices)
 {
+  throw_if_capturing("delete_rows");
   ensure_backend();
   if (indices.empty()) {
     return;
   }
+  // A structural row deleted: the snapshot no longer lines up.
+  if (m_snapshot_holder_.has_data()) {
+    const auto flat_rows = m_snapshot_holder_.snapshot().flat_lp.nrows;
+    if (std::ranges::any_of(indices,
+                            [flat_rows](int i) { return i < flat_rows; }))
+    {
+      m_matrix_cache_stale_ = true;
+    }
+  }
 
   m_backend_->delete_rows(static_cast<int>(indices.size()), indices.data());
+  invalidate_cached_optimal_on_mutation();
+  // Row-keyed replay records (coefficients, rhs, one-sided bounds) follow
+  // the backend's row renumbering.
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_) {
+    m_replay_.remap_rows_after_delete(indices);
+  }
+
+  // The per-row scales are positional too: erase the deleted rows'
+  // entries, or every later row reads the scale of the row that used to
+  // sit at its new index (wrong physical bounds, duals and cut I/O
+  // after a deletion in the middle, e.g. a partial cut rollback).  The
+  // vector is sparse (rows past its end have scale 1.0), so only
+  // indices inside it matter.  `indices` is ascending (the backend
+  // contract), so erase from the back.
+  if (m_scaling_.row_scales
+      && std::ranges::any_of(indices,
+                             [n = m_scaling_.row_scales->size()](int i)
+                             { return std::cmp_less(i, n); }))
+  {
+    auto& rs = detach_for_write(m_scaling_.row_scales);
+    for (const auto idx : indices | std::views::reverse) {
+      if (std::cmp_less(idx, rs.size())) {
+        rs.erase(rs.begin() + static_cast<ptrdiff_t>(idx));
+      }
+    }
+  }
 
   // Erase the deleted rows from both the formatted-name cache and
   // the label-metadata vector.  Iterate in reverse so positional
@@ -2720,6 +3100,12 @@ void LinearInterface::reset_from(const LinearInterface& source,
                                  const size_t base_rows)
 {
   const auto total_rows = static_cast<size_t>(m_backend_->get_num_rows());
+  if (m_snapshot_holder_.has_data()
+      && std::cmp_less(base_rows, m_snapshot_holder_.snapshot().flat_lp.nrows)
+      && total_rows > base_rows)
+  {
+    m_matrix_cache_stale_ = true;
+  }
   if (total_rows > base_rows) {
     const auto n_to_delete = total_rows - base_rows;
     std::vector<int> indices;
@@ -2766,6 +3152,10 @@ void LinearInterface::set_coeff_raw(const RowIndex row,
                                     const ColIndex column,
                                     const double value)
 {
+  if (m_write_capture_ != nullptr) {
+    m_write_capture_->coeffs[std::pair {row, column}] = value;
+    return;
+  }
   ensure_backend();
   if (m_validation_options_.effective_enable()) {
     m_validation_stats_.note_coeff(value, row, column, m_validation_options_);
@@ -2789,7 +3179,392 @@ void LinearInterface::set_coeff_raw(const RowIndex row,
 double LinearInterface::get_coeff_raw(const RowIndex row,
                                       const ColIndex column) const
 {
-  return m_backend_->get_coeff(row, column);
+  // Structural entry: gtopt's own model data (snapshot + recorded
+  // overrides) when it is authoritative and resident — no solver call.
+  if (matrix_cache_authoritative() && has_decompressed_snapshot()) {
+    const auto& flat = m_snapshot_holder_.snapshot().flat_lp;
+    const Index r = row;
+    const Index col = column;
+    if (r >= 0 && r < flat.nrows && col >= 0) {
+      const auto& pending = m_replay_.pending_coeffs();
+      if (const auto it = pending.find(std::pair {row, column});
+          it != pending.end())
+      {
+        return it->second;
+      }
+      if (col >= flat.ncols) {
+        return 0.0;  // dynamic columns carry no structural entry
+      }
+      const auto c = static_cast<std::size_t>(col);
+      const auto first = static_cast<std::size_t>(flat.matbeg[c]);
+      const auto last = static_cast<std::size_t>(flat.matbeg[c + 1]);
+      double v = 0.0;
+      for (std::size_t k = first; k < last; ++k) {
+        if (flat.matind[k] == r) {
+          v += flat.matval[k];
+        }
+      }
+      return v;
+    }
+  }
+  ++m_backend_coeff_reads_;
+  return backend().get_coeff(row, column);
+}
+
+namespace
+{
+
+using LiRowEntries = std::vector<std::vector<std::pair<int, double>>>;
+
+/// Rows `[lo, hi)` (all below `flat.nrows`) of @p flat with the recorded
+/// raw overrides @p pending on top; columns ascending, no zeros.
+void li_flat_rows(
+    const FlatLinearProblem& flat,
+    Index lo,
+    Index hi,
+    const std::map<std::pair<RowIndex, ColIndex>, double>& pending,
+    LiRowEntries& rows)
+{
+  for (Index c = 0; c < flat.ncols; ++c) {
+    const auto cu = static_cast<std::size_t>(c);
+    const auto kb = static_cast<std::size_t>(flat.matbeg[cu]);
+    const auto ke = static_cast<std::size_t>(flat.matbeg[cu + 1]);
+    for (std::size_t k = kb; k < ke; ++k) {
+      const Index r = flat.matind[k];
+      if (r >= lo && r < hi && flat.matval[k] != 0.0) {
+        rows[static_cast<std::size_t>(r - lo)].emplace_back(static_cast<int>(c),
+                                                            flat.matval[k]);
+      }
+    }
+  }
+  // Columns ascend by construction; merge duplicates if any.
+  for (Index r = lo; r < hi; ++r) {
+    auto& row = rows[static_cast<std::size_t>(r - lo)];
+    std::size_t w = 0;
+    for (std::size_t k = 0; k < row.size(); ++k) {
+      if (w > 0 && row[w - 1].first == row[k].first) {
+        row[w - 1].second += row[k].second;
+      } else {
+        row[w++] = row[k];
+      }
+    }
+    row.resize(w);
+  }
+  for (const auto& [rc, v] : pending) {
+    const Index r = rc.first;
+    const Index c = rc.second;
+    if (r < lo || r >= hi) {
+      continue;
+    }
+    auto& row = rows[static_cast<std::size_t>(r - lo)];
+    const auto it =
+        std::ranges::lower_bound(row, c, {}, &std::pair<int, double>::first);
+    if (it != row.end() && it->first == c) {
+      if (v == 0.0) {
+        row.erase(it);
+      } else {
+        it->second = v;
+      }
+    } else if (v != 0.0) {
+      row.insert(it, std::pair {c, v});
+    }
+  }
+}
+
+/// CSR of @p rows.
+void li_to_csr(const LiRowEntries& rows, LpRawRows& out)
+{
+  const auto n = rows.size();
+  out.beg.assign(n + 1, 0);
+  std::size_t nnz = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    out.beg[i] = nnz;
+    nnz += rows[i].size();
+  }
+  out.beg[n] = nnz;
+  out.ind.clear();
+  out.val.clear();
+  out.ind.reserve(nnz);
+  out.val.reserve(nnz);
+  for (const auto& row : rows) {
+    for (const auto& [c, v] : row) {
+      out.ind.push_back(c);
+      out.val.push_back(v);
+    }
+  }
+}
+
+}  // namespace
+
+const FlatLinearProblem* LinearInterface::model_flat(
+    FlatLinearProblem& scratch) const
+{
+  if (!m_snapshot_holder_.has_data()) {
+    return nullptr;
+  }
+  const auto& snap = m_snapshot_holder_.snapshot();
+  if (!snap.flat_lp.matbeg.empty()) {
+    return &snap.flat_lp;
+  }
+  if (!snap.is_compressed()) {
+    return nullptr;
+  }
+  // Compressed (low_memory = compress, after a reconstruct freed the
+  // vectors): decompress a private copy; the held snapshot is not
+  // touched, so concurrent readers of other cells are safe.
+  scratch = FlatLinearProblem {};
+  scratch.ncols = snap.flat_lp.ncols;
+  scratch.nrows = snap.flat_lp.nrows;
+  decompress_flat_lp(scratch, snap.compressed_lp);
+  return scratch.matbeg.empty() ? nullptr : &scratch;
+}
+
+LpRawRows LinearInterface::get_rows_raw(const Index first,
+                                        const Index last) const
+{
+  LpRawRows out;
+  const Index nrows = get_numrows();
+  const Index lo = std::clamp<Index>(first, 0, nrows);
+  const Index hi = std::clamp<Index>(last, lo, nrows);
+  if (hi == lo) {
+    return out;
+  }
+  const auto n = static_cast<std::size_t>(hi - lo);
+
+  // 1. Structural rows from the snapshot (+ recorded overrides).
+  Index cached_end = lo;
+  LiRowEntries rows(n);
+  if (matrix_cache_authoritative()) {
+    FlatLinearProblem scratch;
+    if (const auto* flat = model_flat(scratch); flat != nullptr) {
+      cached_end = std::clamp<Index>(flat->nrows, lo, hi);
+      li_flat_rows(*flat, lo, cached_end, m_replay_.pending_coeffs(), rows);
+      out.cached_rows = static_cast<std::size_t>(cached_end - lo);
+    }
+  }
+
+  // 2. Everything else from the solver, one sparse row per call.
+  if (cached_end < hi) {
+    const auto& be = backend();
+    std::vector<int> cols;
+    std::vector<double> vals;
+    for (Index r = cached_end; r < hi; ++r) {
+      be.get_row_coeffs(r, cols, vals);
+      ++m_backend_row_reads_;
+      auto& row = rows[static_cast<std::size_t>(r - lo)];
+      row.reserve(cols.size());
+      for (std::size_t k = 0; k < cols.size(); ++k) {
+        if (vals[k] != 0.0) {
+          row.emplace_back(cols[k], vals[k]);
+        }
+      }
+      std::ranges::sort(row);
+    }
+    out.solver_rows = static_cast<std::size_t>(hi - cached_end);
+  }
+  li_to_csr(rows, out);
+  return out;
+}
+
+std::expected<LpModelView, std::string> LinearInterface::model_view(
+    const std::size_t max_matrix_entries) const
+{
+  if (!m_snapshot_holder_.has_data()) {
+    return std::unexpected(std::string {"no flat-LP snapshot is held"});
+  }
+  if (m_matrix_cache_stale_) {
+    return std::unexpected(std::string {
+        "the snapshot is stale (rows deleted, LP reloaded or replay "
+        "cleared since it was taken)"});
+  }
+  if (m_is_throwaway_clone_ || m_replay_.replaying()) {
+    return std::unexpected(
+        std::string {"a throwaway clone or a replay in progress"});
+  }
+  if (m_model_unmirrored_ != nullptr) {
+    return std::unexpected(std::format("{} is not mirrored in the model data",
+                                       m_model_unmirrored_));
+  }
+  FlatLinearProblem scratch;
+  const auto* flat = model_flat(scratch);
+  if (flat == nullptr) {
+    return std::unexpected(
+        std::string {"the snapshot holds no matrix (nor a compressed one)"});
+  }
+  const auto dyn_cols = m_replay_.dynamic_cols();
+  const auto dyn_rows = m_replay_.dynamic_rows();
+  const auto cuts = m_replay_.active_cuts();
+  LpModelView v;
+  v.ncols = flat->ncols + static_cast<int>(dyn_cols.size());
+  v.nrows = flat->nrows + static_cast<int>(dyn_rows.size() + cuts.size());
+  v.flat_nrows = flat->nrows;
+  // Every structural write is recorded once a snapshot is held; a size
+  // mismatch with the live backend means some path bypassed the record,
+  // so do not guess.  A released (or never loaded) cell is not checked:
+  // its cached counts predate columns / rows recorded for the next
+  // rebuild (the SDDP alpha column is recorded that way).
+  const bool have_counts = m_backend_ != nullptr && !m_backend_released_;
+  if (have_counts
+      && (v.ncols != static_cast<int>(get_numcols())
+          || v.nrows != static_cast<int>(get_numrows())))
+  {
+    return std::unexpected(std::format(
+        "the model data give {} rows x {} cols but the LP has {} x {} "
+        "(snapshot {} x {}, {} dynamic rows, {} cuts, {} dynamic cols)",
+        v.nrows,
+        v.ncols,
+        get_numrows(),
+        get_numcols(),
+        flat->nrows,
+        flat->ncols,
+        dyn_rows.size(),
+        cuts.size(),
+        dyn_cols.size()));
+  }
+  const bool with_matrix = max_matrix_entries > 0
+      && static_cast<std::size_t>(v.ncols) * static_cast<std::size_t>(v.nrows)
+          <= max_matrix_entries;
+  v.has_matrix = with_matrix;
+  const auto nc = static_cast<std::size_t>(v.ncols);
+  const auto nr = static_cast<std::size_t>(v.nrows);
+
+  // Columns: snapshot, then the dynamic columns as `add_cols` emits them.
+  v.collb.assign(flat->collb.begin(), flat->collb.end());
+  v.colub.assign(flat->colub.begin(), flat->colub.end());
+  v.obj.assign(flat->objval.begin(), flat->objval.end());
+  v.collb.resize(nc);
+  v.colub.resize(nc);
+  v.obj.resize(nc);
+  const double inv_so = 1.0 / m_scale_objective_;
+  for (std::size_t i = 0; i < dyn_cols.size(); ++i) {
+    const auto& col = dyn_cols[i];
+    const auto j = static_cast<std::size_t>(flat->ncols) + i;
+    const auto [lb, ub] = normalize_bounds(col.lowb, col.uppb);
+    v.collb[j] = lb;
+    v.colub[j] = ub;
+    v.obj[j] = col.cost * col.scale * inv_so;
+  }
+  for (Index c = 0; c < flat->ncols; ++c) {
+    const auto j = static_cast<std::size_t>(c);
+    v.collb[j] = normalize_bound(v.collb[j]);
+    v.colub[j] = normalize_bound(v.colub[j]);
+  }
+
+  // Rows: snapshot (raw), then dynamic rows and cuts in physical units.
+  v.rowlb.assign(flat->rowlb.begin(), flat->rowlb.end());
+  v.rowub.assign(flat->rowub.begin(), flat->rowub.end());
+  v.rowlb.resize(nr);
+  v.rowub.resize(nr);
+  v.row_scale.assign(nr, 1.0);
+  for (Index r = 0; r < flat->nrows; ++r) {
+    const auto ri = static_cast<std::size_t>(r);
+    v.row_scale[ri] = get_row_scale(RowIndex {r});
+    v.rowlb[ri] = normalize_bound(v.rowlb[ri]);
+    v.rowub[ri] = normalize_bound(v.rowub[ri]);
+  }
+  LiRowEntries rows(with_matrix ? nr : 0);
+  if (with_matrix) {
+    li_flat_rows(*flat, 0, flat->nrows, m_replay_.pending_coeffs(), rows);
+  }
+  auto next = static_cast<std::size_t>(flat->nrows);
+  for (const auto& part : {dyn_rows, cuts}) {
+    for (const auto& row : part) {
+      v.rowlb[next] = normalize_bound(row.lowb);
+      v.rowub[next] = normalize_bound(row.uppb);
+      if (with_matrix) {
+        auto& out = rows[next];
+        for (const auto& [col, val] : row.cmap) {
+          if (val != 0.0) {
+            out.emplace_back(static_cast<int>(static_cast<Index>(col)),
+                             val * get_col_scale(col));
+          }
+        }
+        std::ranges::sort(out);
+      }
+      ++next;
+    }
+  }
+
+  // Recorded overrides, in replay order, then the unreplayed ones.
+  for (const auto& [col, b] : m_replay_.pending_col_bounds()) {
+    const auto j = static_cast<std::size_t>(static_cast<Index>(col));
+    if (j < nc) {
+      v.collb[j] = b.first;
+      v.colub[j] = b.second;
+    }
+  }
+  // Recorded row bounds are raw; rows past the snapshot are kept in
+  // physical units in the view, so undo their stored row scale.
+  const auto nflat_rows = static_cast<std::size_t>(flat->nrows);
+  const auto row_phys = [&](std::size_t i, double raw)
+  {
+    const double b = normalize_bound(raw);
+    return (i < nflat_rows || is_pos_inf(b) || is_neg_inf(b))
+        ? b
+        : b * get_row_scale(RowIndex {static_cast<Index>(i)});
+  };
+  for (const auto& [row, rhs] : m_replay_.pending_rhs()) {
+    const auto i = static_cast<std::size_t>(static_cast<Index>(row));
+    if (i < nr) {
+      v.rowlb[i] = row_phys(i, rhs);
+      v.rowub[i] = row_phys(i, rhs);
+    }
+  }
+  for (const auto& [col, c] : m_model_obj_overrides_) {
+    const auto j = static_cast<std::size_t>(static_cast<Index>(col));
+    if (j < nc) {
+      v.obj[j] = c;
+    }
+  }
+  for (const auto& [row, b] : m_model_row_bounds_) {
+    const auto i = static_cast<std::size_t>(static_cast<Index>(row));
+    if (i < nr) {
+      if (b.first) {
+        v.rowlb[i] = row_phys(i, *b.first);
+      }
+      if (b.second) {
+        v.rowub[i] = row_phys(i, *b.second);
+      }
+    }
+  }
+  if (with_matrix) {
+    // Coefficient writes on rows past the snapshot: raw -> the view's
+    // physical-row units (raw x the row's stored scale).
+    for (const auto& [rc, val] : m_replay_.pending_coeffs()) {
+      const auto i = static_cast<std::size_t>(static_cast<Index>(rc.first));
+      if (i < nflat_rows || i >= nr) {
+        continue;
+      }
+      const auto c = static_cast<int>(static_cast<Index>(rc.second));
+      const double pv = val * get_row_scale(rc.first);
+      auto& row = rows[i];
+      const auto it =
+          std::ranges::lower_bound(row, c, {}, &std::pair<int, double>::first);
+      if (it != row.end() && it->first == c) {
+        if (pv == 0.0) {
+          row.erase(it);
+        } else {
+          it->second = pv;
+        }
+      } else if (pv != 0.0) {
+        row.insert(it, std::pair {c, pv});
+      }
+    }
+    li_to_csr(rows, v.rows);
+    v.rows.cached_rows = nr;
+  }
+  return v;
+}
+
+void LinearInterface::throw_if_capturing(std::string_view what) const
+{
+  if (m_write_capture_ != nullptr) {
+    throw std::logic_error(
+        std::format("LinearInterface::{}: not allowed while a "
+                    "WriteCaptureScope is active (only bound, right-hand "
+                    "side and coefficient writes can be captured)",
+                    what));
+  }
 }
 
 // ── Physical coefficient accessors ──
@@ -2843,6 +3618,16 @@ double LinearInterface::get_coeff(const RowIndex row,
 
 bool LinearInterface::supports_set_coeff() const noexcept
 {
+  // A released cell has no backend: reconstruct it (callers query the
+  // capability right before writing coefficients anyway) instead of
+  // dereferencing null.
+  if (m_backend_ == nullptr) {
+    try {
+      return backend().supports_set_coeff();
+    } catch (...) {
+      return false;
+    }
+  }
   return m_backend_->supports_set_coeff();
 }
 
@@ -2851,11 +3636,19 @@ bool LinearInterface::supports_set_coeff() const noexcept
 void LinearInterface::set_obj_coeff_raw(const ColIndex index,
                                         const double value)
 {
+  throw_if_capturing("set_obj_coeff_raw");
   ensure_backend();
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_) {
+    m_model_obj_overrides_[index] = value;
+  }
   if (m_validation_options_.effective_enable()) {
     m_validation_stats_.note_obj(value, index, m_validation_options_);
   }
   m_backend_->set_obj_coeff(index, value);
+  invalidate_cached_optimal_on_mutation();
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_) {
+    m_replay_.set_pending_obj(index, value);
+  }
 }
 
 void LinearInterface::set_obj_coeff(const ColIndex index,
@@ -2874,7 +3667,11 @@ void LinearInterface::set_obj_coeff(const ColIndex index,
 
 void LinearInterface::set_obj_coeffs_raw(std::span<const double> values)
 {
+  throw_if_capturing("set_obj_coeffs_raw");
   ensure_backend();
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_) {
+    m_model_unmirrored_ = "a bulk objective write (set_obj_coeffs_raw)";
+  }
   assert(m_backend_ != nullptr);
   // Validation hooks (Phase 2): bulk obj writes feed `note_obj` per
   // value with a synthesised ColIndex location, mirroring the
@@ -2889,6 +3686,9 @@ void LinearInterface::set_obj_coeffs_raw(std::span<const double> values)
   }
   m_backend_->set_obj_coeffs(values.data(), static_cast<int>(values.size()));
   invalidate_cached_optimal_on_mutation();
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_) {
+    m_replay_.set_pending_obj_bulk(values);
+  }
 }
 
 // ── Raw column bound setters (LP/solver units) ──
@@ -3002,6 +3802,36 @@ void LinearInterface::set_col(const ColIndex index, const double physical_value)
 // otherwise yield a huge-but-finite value that no longer rounds to the
 // solver's infinity threshold, producing an incorrect tight bound.
 
+void LinearInterface::check_cut_drop_box(const ColIndex c,
+                                         const char which,
+                                         const double value)
+{
+  const auto it = m_cut_drop_boxes_.find(static_cast<int>(c));
+  if (it == m_cut_drop_boxes_.end()) {
+    return;
+  }
+  const auto [lo, hi] = it->second;
+  const double tol = 1e-9 * std::max(1.0, std::abs(value));
+  const bool widen_low = (which == 'L' || which == 'B') && value < lo - tol;
+  const bool widen_upp = (which == 'U' || which == 'B') && value > hi + tol;
+  if (!widen_low && !widen_upp) {
+    return;
+  }
+  ++m_cut_drop_widen_count_;
+  SPDLOG_WARN(
+      "cut coefficient filter: column {} had a cut term dropped with a "
+      "relaxation over the box [{:.6g}, {:.6g}] (LP units); its {} bound "
+      "now widens to {:.6g}, so that cut may cut off feasible points "
+      "(set sddp_options.cut_coeff_safe_drop=false / cut_coeff_rel_eps=0 "
+      "to disable the filter)",
+      static_cast<int>(c),
+      lo,
+      hi,
+      widen_low ? "lower" : "upper",
+      value);
+  m_cut_drop_boxes_.erase(it);
+}
+
 void LinearInterface::set_col_bounds_raw(
     const std::span<const ColIndex> indices,
     const std::span<const char> lu,
@@ -3019,6 +3849,20 @@ void LinearInterface::set_col_bounds_raw(
                     values.size()));
   }
 
+  if (m_write_capture_ != nullptr) {
+    // Captured, not applied: no backend access at all.
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+      const double v = normalize_bound(values[i]);
+      auto& b = m_write_capture_->col_bounds[indices[i]];
+      if (lu[i] == 'L' || lu[i] == 'B') {
+        b.first = v;
+      }
+      if (lu[i] == 'U' || lu[i] == 'B') {
+        b.second = v;
+      }
+    }
+    return;
+  }
   ensure_backend();
   assert(m_backend_ != nullptr);
 
@@ -3059,6 +3903,10 @@ void LinearInterface::set_col_bounds_raw(
     bk_idx.push_back(c);
     bk_lu.push_back(which);
     bk_vals.push_back(normalised);
+
+    if (!m_cut_drop_boxes_.empty()) {
+      check_cut_drop_box(c, which, normalised);
+    }
 
     if (record_replay) {
       const auto cu = static_cast<std::size_t>(c);
@@ -3112,8 +3960,11 @@ void LinearInterface::set_col_bounds(
   // the backend (or the cached fallback when the backend is released),
   // and we want one such call per bulk dispatch, not N.  Ensure the
   // backend is loaded first so we read the active solver's infinity,
-  // not the stale `m_cached_infinity_` from before reconstruct.
-  ensure_backend();
+  // not the stale `m_cached_infinity_` from before reconstruct.  A
+  // capture never touches the backend (`set_col_bounds_raw`).
+  if (m_write_capture_ == nullptr) {
+    ensure_backend();
+  }
   const double inf = infinity();
 
   const auto n = physical_values.size();
@@ -3142,6 +3993,10 @@ void LinearInterface::set_col_bounds(
 
 void LinearInterface::set_row_low_raw(const RowIndex index, const double value)
 {
+  if (m_write_capture_ != nullptr) {
+    m_write_capture_->row_bounds[index].first = normalize_bound(value);
+    return;
+  }
   ensure_backend();
   assert(m_backend_ != nullptr);
   if (m_validation_options_.effective_enable()) {
@@ -3152,10 +4007,18 @@ void LinearInterface::set_row_low_raw(const RowIndex index, const double value)
   }
   m_backend_->set_row_lower(index, normalize_bound(value));
   invalidate_cached_optimal_on_mutation();
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_) {
+    m_replay_.set_pending_row_low(index, value);
+    m_model_row_bounds_[index].first = normalize_bound(value);
+  }
 }
 
 void LinearInterface::set_row_upp_raw(const RowIndex index, const double value)
 {
+  if (m_write_capture_ != nullptr) {
+    m_write_capture_->row_bounds[index].second = normalize_bound(value);
+    return;
+  }
   ensure_backend();
   assert(m_backend_ != nullptr);
   if (m_validation_options_.effective_enable()) {
@@ -3166,6 +4029,10 @@ void LinearInterface::set_row_upp_raw(const RowIndex index, const double value)
   }
   m_backend_->set_row_upper(index, normalize_bound(value));
   invalidate_cached_optimal_on_mutation();
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_) {
+    m_replay_.set_pending_row_upp(index, value);
+    m_model_row_bounds_[index].second = normalize_bound(value);
+  }
 }
 
 void LinearInterface::set_row_bounds_raw(const RowIndex row,
@@ -3176,6 +4043,12 @@ void LinearInterface::set_row_bounds_raw(const RowIndex row,
   // entry contract: ensure the backend is live before delegating.
   // A mutation issued after ``release_backend()`` would null-deref
   // ``m_backend_`` (flagged by clang-analyzer-core.CallAndMessage).
+  if (m_write_capture_ != nullptr) {
+    auto& b = m_write_capture_->row_bounds[row];
+    b.first = normalize_bound(lowb);
+    b.second = normalize_bound(uppb);
+    return;
+  }
   ensure_backend();
   assert(m_backend_ != nullptr);
   if (m_validation_options_.effective_enable()) {
@@ -3189,16 +4062,17 @@ void LinearInterface::set_row_bounds_raw(const RowIndex row,
   }
   m_backend_->set_row_bounds(row, normalize_bound(lowb), normalize_bound(uppb));
   invalidate_cached_optimal_on_mutation();
-  // Companion replay record — equality rows record into the legacy
-  // ``pending_rhs`` channel so the Seepage / RDL-equality replay
-  // path under ``LowMemoryMode::compress`` keeps working without
-  // schema changes.  Non-equality bounds (``lowb != uppb``) are NOT
-  // currently replayed; callers that need to survive a backend
-  // reconstruct between sets should use the per-phase
-  // ``update_lp_for_phase`` path which re-issues the writes from
-  // its own state.  See ``set_coeff_raw`` for the wider rationale.
-  if (!m_replay_.replaying() && !m_is_throwaway_clone_ && lowb == uppb) {
-    m_replay_.set_pending_rhs(row, lowb);
+  // Companion replay record — equality rows record into the
+  // ``pending_rhs`` channel, ranged / one-sided writes (``lowb != uppb``)
+  // into the two one-sided channels (superseding an earlier equality
+  // write, as on the backend).  See ``set_coeff_raw`` for the rationale.
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_) {
+    if (lowb == uppb) {
+      m_replay_.set_pending_rhs(row, lowb);
+    } else {
+      m_replay_.set_pending_row_bounds(row, lowb, uppb);
+    }
+    m_model_row_bounds_[row] = {normalize_bound(lowb), normalize_bound(uppb)};
   }
 }
 
@@ -3273,6 +4147,11 @@ void LinearInterface::set_continuous(const ColIndex index)
 {
   ensure_backend();
   m_backend_->set_continuous(index);
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_
+      && m_snapshot_holder_.has_data())
+  {
+    m_replay_.set_pending_integrality(index, /*is_integer=*/false);
+  }
 }
 
 void LinearInterface::set_integer(const ColIndex index)
@@ -3288,7 +4167,7 @@ void LinearInterface::set_integer(const ColIndex index)
         warned,
         [this]
         {
-          spdlog::warn(
+          SPDLOG_WARN(
               "Solver '{}' is LP-only: integer columns are solved as "
               "continuous (the MIP is relaxed).  Pick a MIP-capable solver "
               "(--solver cbc/highs/cplex or the solver_name option) to keep "
@@ -3297,6 +4176,20 @@ void LinearInterface::set_integer(const ColIndex index)
         });
   }
   m_backend_->set_integer(index);
+  // Declared-integrality record: columns are usually appended (ascending
+  // index), so the insert point is almost always the end.
+  const auto col = index.value_of();
+  const auto it = std::ranges::lower_bound(m_declared_integer_cols_, col);
+  if (it == m_declared_integer_cols_.end() || *it != col) {
+    m_declared_integer_cols_.insert(it, col);
+  }
+  // Replay record (only once a snapshot exists: structural integrality
+  // before it is in the flat LP's `colint`).
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_
+      && m_snapshot_holder_.has_data())
+  {
+    m_replay_.set_pending_integrality(index, /*is_integer=*/true);
+  }
 }
 
 void LinearInterface::set_binary(const ColIndex index)
@@ -3308,12 +4201,12 @@ void LinearInterface::set_binary(const ColIndex index)
 
 bool LinearInterface::is_continuous(const ColIndex index) const
 {
-  return m_backend_->is_continuous(index);
+  return backend().is_continuous(index);
 }
 
 bool LinearInterface::is_integer(const ColIndex index) const
 {
-  return m_backend_->is_integer(index);
+  return backend().is_integer(index);
 }
 
 Index LinearInterface::relax_integers()
@@ -3331,13 +4224,29 @@ Index LinearInterface::relax_integers()
   // MindOpt default loop), so this is one backend call instead of
   // a per-column dispatch loop on the hot SDDP aperture path.
   ensure_backend();
-  return Index {m_backend_->relax_all_integers()};
+  const auto n = Index {m_backend_->relax_all_integers()};
+  invalidate_cached_optimal_on_mutation();
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_
+      && m_snapshot_holder_.has_data())
+  {
+    m_replay_.set_pending_relax_all();
+  }
+  return n;
 }
 
 Index LinearInterface::restore_integers(const std::span<const int> integer_cols)
 {
   ensure_backend();
-  return Index {m_backend_->restore_integers(integer_cols)};
+  const auto n = Index {m_backend_->restore_integers(integer_cols)};
+  invalidate_cached_optimal_on_mutation();
+  if (!m_replay_.replaying() && !m_is_throwaway_clone_
+      && m_snapshot_holder_.has_data())
+  {
+    for (const auto c : integer_cols) {
+      m_replay_.set_pending_integrality(ColIndex {c}, /*is_integer=*/true);
+    }
+  }
+  return n;
 }
 
 Index LinearInterface::unfix_mip()

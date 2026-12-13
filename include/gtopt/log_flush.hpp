@@ -19,6 +19,9 @@
  *  3. `flush_log_phase_boundary()` at the run's phase boundaries (LP
  *     build done, solve start / end, write-out start / end).
  *
+ * The flusher thread is never joined without a bound: a stop waits 2 s
+ * at most (a flush can hang on a stalled sink under `sync` / `block`).
+ *
  * The periodic flush runs on a gtopt-owned thread rather than
  * `spdlog::flush_every()`: spdlog's flusher holds the registry mutex
  * while it flushes every logger, and the solver-plugin validation child
@@ -31,6 +34,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <memory>
 
 namespace spdlog
@@ -78,20 +82,24 @@ void log_flush_retarget(const std::shared_ptr<spdlog::logger>& logger);
  * @brief Flush the default logger at a run-phase boundary.
  *
  * No-op while flushing is disabled (`--log-flush-interval 0`); otherwise
- * the same as `flush_default_logger_best_effort()`.
+ * `flush_default_logger_best_effort(log_phase_flush_timeout)`.
  */
 void flush_log_phase_boundary() noexcept;
 
 /**
- * @brief Best-effort flush of spdlog's default logger.
+ * @brief Best-effort flush of spdlog's default logger, waiting for it.
  *
- * Wraps `spdlog::default_logger()->flush()` in try/catch + noexcept so
- * it can be called immediately before `std::abort()`, `std::terminate()`,
- * or a fatal `return` without risking an exception inside a noexcept
- * frame or a terminate handler.  Silently swallows any failure — at the
- * call sites it's the last thing we do before tearing the process down.
- * Unconditional: not affected by `--log-flush-interval`.
+ * `flush_default_logger_and_wait(timeout)` (gtopt/log_async.hpp; the
+ * default is `log_exit_flush_timeout`, the phase boundaries use
+ * `log_phase_flush_timeout`): on an async logger it waits, bounded, until the
+ * worker has written and flushed every line logged before the call (a
+ * plain `flush()` only posts the request).  noexcept, so it can be
+ * called immediately before `std::abort()`, `std::terminate()`, or a
+ * fatal `return`.  Silently swallows any failure.  Unconditional: not
+ * affected by `--log-flush-interval`.
  */
-void flush_default_logger_best_effort() noexcept;
+void flush_default_logger_best_effort(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds {
+        5000}) noexcept;
 
 }  // namespace gtopt

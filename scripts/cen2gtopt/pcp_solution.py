@@ -91,6 +91,8 @@ from cen2gtopt.pcp_archive import (
     fetch_index,
 )
 from gtopt_shared import safe_archive
+from gtopt_shared.case_csv import add_compress_csv_argument
+from gtopt_shared.case_csv import configure as configure_compress_csv
 
 _LOG = logging.getLogger("cen2gtopt.pcp_solution")
 
@@ -666,6 +668,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ps.add_argument("--ref-bus", default="Polpaico220", help="Reference bus name")
     ps.add_argument("--tmpdir", help="Scratch directory for the .accdb")
+    add_compress_csv_argument(ps)
     ps.set_defaults(func=_cmd_summary)
 
     return p
@@ -673,6 +676,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    configure_compress_csv(args)
     if args.quiet:
         log_level = logging.WARNING
     elif args.verbose:

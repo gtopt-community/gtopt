@@ -29,11 +29,18 @@ The expectations live in a JSON file next to the case::
   variable in SDDP runs).
 * ``value`` / ``sum`` compare with ``|a - e| <= atol + rtol * |e|``.
 * ``min`` / ``max`` assert bounds (sign checks for water values).
+* ``ratio_to_uid``: the check compares ``value(uid) / value(ratio_to_uid)``
+  over the same stages instead of the value itself (price structure
+  between buses, e.g. ``Bus/balance_dual``); a zero denominator fails.
+* ``rtol`` / ``atol`` inside one check override the case-wide tolerances
+  for that check (e.g. exact binary builds next to a MIP-gap objective).
 * gtopt writes sparse outputs: a (stage, block, uid) row that is
   missing means the value is 0, and the checker treats it so.
 
 Output files are read in both layouts gtopt writes: one flat
-``<file>.csv`` or per-(scene, phase) shards ``<file>_s<N>_p<M>.csv``, in
+``<file>.csv``, per-scene shards ``<file>_s<N>.csv`` (``output_partition =
+per_scene``, the default; extra ``phase`` column) or per-(scene, phase)
+shards ``<file>_s<N>_p<M>.csv`` (``per_phase``), in
 long (``uid``/``value`` columns) or wide (``uid:N`` columns) form.
 
 Exit code: 0 when every check passes, 1 otherwise.
@@ -45,6 +52,7 @@ import argparse
 import csv
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -53,12 +61,22 @@ RTOL = 1e-6
 ATOL = 1e-6
 
 
+def _shards(base: Path) -> list[Path]:
+    """CSV shards of stream @p base: ``<name>_s<N>.csv`` (``per_scene``) and
+    ``<name>_s<N>_p<M>.csv`` (``per_phase``), never another stream that
+    merely shares the prefix."""
+    pattern = re.compile(re.escape(base.name) + r"_s\d+(_p\d+)?\.csv")
+    return sorted(
+        p for p in base.parent.glob(f"{base.name}_s*.csv") if pattern.fullmatch(p.name)
+    )
+
+
 def _read_rows(output_dir: Path, stem: str) -> list[dict[str, str]]:
-    """Return every row of ``<stem>.csv`` or its scene/phase shards."""
+    """Return every row of ``<stem>.csv`` or its scene / phase shards."""
     base = output_dir / stem
     paths = [base.with_suffix(".csv")] if base.with_suffix(".csv").exists() else []
     if not paths:
-        paths = sorted(base.parent.glob(f"{base.name}_s*_p*.csv"))
+        paths = _shards(base)
     rows: list[dict[str, str]] = []
     for path in paths:
         with path.open(newline="", encoding="utf-8") as fh:
@@ -101,10 +119,19 @@ def _check_one(
     rows = _read_rows(output_dir, check["file"])
     if not rows and not (output_dir / check["file"]).parent.is_dir():
         return f"{check['file']}: output not found"
+    rtol = float(check.get("rtol", rtol))
+    atol = float(check.get("atol", atol))
     by_stage = _values(rows, int(check["uid"]))
     stages = check.get("stages", [check.get("stage")])
     actual = sum(by_stage.get(int(s), 0.0) for s in stages)
     label = f"{check['file']} uid={check['uid']} stages={stages}"
+    if "ratio_to_uid" in check:
+        den_by_stage = _values(rows, int(check["ratio_to_uid"]))
+        den = sum(den_by_stage.get(int(s), 0.0) for s in stages)
+        label += f" / uid={check['ratio_to_uid']}"
+        if den == 0.0:
+            return f"{label}: zero denominator"
+        actual /= den
     expected = check.get("value", check.get("sum"))
     if expected is not None and not _close(actual, float(expected), rtol, atol):
         return f"{label}: got {actual:.10g}, expected {float(expected):.10g}"

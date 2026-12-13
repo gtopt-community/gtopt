@@ -484,3 +484,34 @@ def test_battery_close_with_charge_source(tmp_path: Path) -> None:
     df = pd.read_parquet(tmp_path / "Battery" / "annual_standing_loss.parquet")
     full = df[df.uid == 2].sort_values("stage").value.to_numpy()
     assert np.allclose(full, [0.0, 0.48])
+
+
+def test_commitment_by_generator_name_is_reconciled(tmp_path: Path) -> None:
+    """--base pcp keeps PCP name refs: uc_ERSA_BIOBIO (2026-05-25).
+
+    Must-run, scalar Commitment.pmin 20.5 = PCP pmax, but the later (PLP)
+    phases give the plant 19 MW: the minimum is clamped there, by name.
+    """
+    system = {
+        "generator_array": [
+            {"uid": 9, "name": "ERSA_BIOBIO", "pmax": "pmax", "type": "biomass"},
+        ],
+        "commitment_array": [
+            {
+                "uid": 3,
+                "name": "uc_ERSA_BIOBIO",
+                "generator": "ERSA_BIOBIO",
+                "pmin": 20.5,
+                "must_run": True,
+            },
+        ],
+    }
+    pmax = _hours(9, 20.5) + _hours(9, 19.0, range(3, 4))
+    _write(tmp_path / "Generator" / "pmax.parquet", pmax)
+    rep = reconcile_pmin(system, tmp_path, N, KEYS)
+    assert rep["commitment_pmin_clamped_rows"] == 24
+    assert rep["commitment_pmin_clamped"][0]["name"] == "uc_ERSA_BIOBIO"
+    cp = pd.read_parquet(tmp_path / "Commitment" / "pmin.parquet")
+    assert np.allclose(cp[cp.stage <= 2].value, 20.5)
+    assert np.allclose(cp[cp.stage == 3].value, 19.0)
+    assert system["commitment_array"][0]["pmin"] == "pmin"

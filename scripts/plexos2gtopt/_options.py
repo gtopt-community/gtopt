@@ -59,7 +59,7 @@ class ConversionOptions:
     vert_routing: str | None = None
     reservoir_spillway: str | None = None
     # Per-reservoir terminal water-value factor for boundary_cuts.csv,
-    # e.g. "COLBUN:0.9,RALCO:0.85" (see parse_water_value_factor).
+    # e.g. "COLBUN=0.9,RALCO=0.85" (see parse_water_value_factor).
     water_value_factor: str | None = None
     spill_fcost: float | None = None
     spill_fcost_scale: float | None = None
@@ -71,6 +71,7 @@ class ConversionOptions:
     # consistently so the JSON loads with no unresolved references.
     drop_batteries: bool | None = None
     hydro_min_mode: str | None = None
+    hydro_min_gate: str | None = None
     # ── line losses / capacity ──────────────────────────────────────────
     nseg_losses: int | None = None
     loss_error_pct: float | None = None
@@ -89,13 +90,22 @@ class ConversionOptions:
     lift_line_caps: str | None = None
     no_lift_lines: str | None = None
     el0_lines: str | None = None
+    # Soften the PLEXOS-hard EL=1 lines (>= Constraint Voltage Threshold)
+    # with the 3x overload band too (off: they stay hard, PLEXOS semantics).
+    el1_soft_caps: bool | None = None
+    # Gas_MaxOpDay windows: "gas-day" (PLEXOS 06:00 -> 06:00) / "calendar".
+    gas_maxopday_window: str | None = None
+    gas_maxopday_last_day: str | None = None
     # ── PLEXOS-solution curve-fit modes ─────────────────────────────────
     use_plexos_commit: bool | None = None
     use_plexos_gen_cap: bool | None = None
     use_plexos_efin: bool | None = None
-    # Apply Gen_AuxUse.csv generation auxiliary use as Generator.lossfactor.
-    # Default off (PLEXOS applies zero aux); opt in to model self-consumption.
-    apply_generation_aux_use: bool | None = None
+    # Generator auxiliary use (PLEXOS Aux Fixed / Base / Incr): auto | on |
+    # off (auto = follow the Region Load Metering Point), an explicit
+    # Name,Value MW file, and the rating basis gross | net (``_aux_use``).
+    generation_aux_use: str | None = None
+    generation_aux_use_file: str | None = None
+    generation_aux_rating: str | None = None
 
     # ── Constructors ────────────────────────────────────────────────────
     @classmethod
@@ -169,14 +179,15 @@ _ENV_BRIDGE: tuple[tuple[str, str, Any], ...] = (
     ("use_plexos_commit", "GTOPT_USE_PLEXOS_COMMIT", _str_bool_one_only),
     ("use_plexos_gen_cap", "GTOPT_USE_PLEXOS_GEN_CAP", _str_bool_one_only),
     ("use_plexos_efin", "GTOPT_USE_PLEXOS_EFIN", _str_bool_one_only),
-    (
-        "apply_generation_aux_use",
-        "GTOPT_APPLY_GENERATION_AUX_USE",
-        _str_bool_one_only,
-    ),
+    ("generation_aux_use", "GTOPT_GENERATION_AUX_USE", str),
+    ("generation_aux_use_file", "GTOPT_GENERATION_AUX_USE_FILE", str),
+    ("generation_aux_rating", "GTOPT_GENERATION_AUX_RATING", str),
     ("lift_line_caps", "GTOPT_LIFT_LINE_CAPS", str),
     ("no_lift_lines", "GTOPT_NO_LIFT_LINES", str),
     ("el0_lines", "GTOPT_EL0_LINES", str),
+    ("el1_soft_caps", "GTOPT_EL1_SOFT_CAPS", _str_bool_zero_one),
+    ("gas_maxopday_window", "GTOPT_GAS_MAXOPDAY_WINDOW", str),
+    ("gas_maxopday_last_day", "GTOPT_GAS_MAXOPDAY_LAST_DAY", str),
     ("reservoir_spillway", "GTOPT_RESERVOIR_SPILL", str),
     ("water_value_factor", "GTOPT_WATER_VALUE_FACTOR", str),
     ("spill_fcost", "GTOPT_SPILL_FCOST", lambda v: f"{float(v)}"),
@@ -186,6 +197,7 @@ _ENV_BRIDGE: tuple[tuple[str, str, Any], ...] = (
     ("loss_extend_overload", "GTOPT_LOSS_EXTEND_OVERLOAD", _str_bool_one_only),
     ("loss_pwl_layout", "GTOPT_LOSS_PWL_LAYOUT", str),
     ("hydro_min_mode", "GTOPT_HYDRO_MIN_MODE", str),
+    ("hydro_min_gate", "GTOPT_HYDRO_MIN_GATE", str),
     ("loss_tangent_lines", "GTOPT_LOSS_TANGENT_LINES", str),
     ("nseg_tangent", "GTOPT_NSEG_TANGENT", lambda v: str(int(v))),
     ("nseg_uniform", "GTOPT_NSEG_UNIFORM", lambda v: str(int(v))),

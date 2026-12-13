@@ -26,13 +26,13 @@
 #include <utility>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -167,7 +167,7 @@ class Solved
 {
 public:
   Solved(const Fixture& f, const std::vector<MonthType>& months)
-      : m_sys_(daw::json::from_json<System>(system_json(f)))
+      : m_sys_(gtopt::test_json::system_from_json(system_json(f)))
       , m_sim_(make_months(months))
       , m_opts_(make_options())
       , m_sim_lp_(m_sim_, m_opts_)
@@ -248,15 +248,17 @@ private:
 
 [[nodiscard]] std::string savings_account(std::string_view emax,
                                           std::string_view saving_rate,
-                                          Real eini = 0.0)
+                                          Real eini = 0.0,
+                                          std::string_view extra = {})
 {
   return std::format(
       R"({{"uid":1,"name":"maule_vol_ahorro","purpose":"irrigation",
    "eini":{},"emax":{},"fmax":5000,"saving_rate":{},
-   "use_state_variable":true,"reset_month":"may","reset_value":0.0}})",
+   "use_state_variable":true,"reset_month":"may","reset_value":0.0{}}})",
       eini,
       emax,
-      saving_rate);
+      saving_rate,
+      extra);
 }
 
 constexpr std::string_view kStageSum = "sum{b in stage} dur[b] * ";
@@ -368,7 +370,7 @@ TEST_CASE("Maule savings - season cap and Res. 105 curve")  // NOLINT
                                "60, for(stage in {1})");
   // 10 m3/s · 0.98 · 0.36 = 3.528 hm3 > emax 3: infeasible unless the
   // spill deduction drains it; with no spill the LP must be infeasible.
-  const auto sys = daw::json::from_json<System>(system_json(f));
+  const auto sys = gtopt::test_json::system_from_json(system_json(f));
   const auto sim = make_months({september});
   PlanningOptions popts;
   popts.model_options.scale_objective = 1.0;
@@ -679,7 +681,7 @@ TEST_CASE(  // NOLINT
   };
   const auto solve = [](const std::string& json)
   {
-    auto sys = daw::json::from_json<System>(json);
+    auto sys = gtopt::test_json::system_from_json(json);
     const auto sim = make_months({january, february, march});
     PlanningOptions popts;
     popts.model_options.scale_objective = 1.0;
@@ -747,6 +749,7 @@ struct ReleaseResult
 {
   std::vector<double> flow;  ///< per block [m3/s]
   double colbun_efin {0.0};
+  double obj {0.0};  ///< physical objective [$]
 };
 
 /// Physical savings release out of COLBUN (junction uid 2): a
@@ -754,7 +757,8 @@ struct ReleaseResult
 /// demand and thermal cost the LP would like to shape it to.
 [[nodiscard]] ReleaseResult solve_release(Real rate,
                                           Real colbun_eini,
-                                          Real thermal_scale)
+                                          Real thermal_scale,
+                                          std::string_view savings_extra = {})
 {
   Fixture f;
   f.colbun_eini = colbun_eini;
@@ -765,7 +769,7 @@ struct ReleaseResult
    "direction":-1,"junction_a":2,"flow_mode":"stage_uniform",
    "target":{0},"fmax":{0},"fcost":1e7}})",
       rate);
-  f.volume_rights = savings_account("250", "0", 100.0);
+  f.volume_rights = savings_account("250", "0", 100.0, savings_extra);
   f.constraints = {
       "volume_right('maule_vol_ahorro').extraction = "
       "flow_right('maule_ahorro_devolucion').flow",
@@ -782,7 +786,7 @@ struct ReleaseResult
                            50 * thermal_scale,
                            5 * thermal_scale,
                            500 * thermal_scale));
-  const auto sys = daw::json::from_json<System>(json);
+  const auto sys = gtopt::test_json::system_from_json(json);
   const auto sim = make_january_blocks();
   PlanningOptions popts;
   popts.model_options.scale_objective = 1.0;
@@ -797,6 +801,7 @@ struct ReleaseResult
   REQUIRE(result.value_or(-1) == 0);
   const auto& sc = sys_lp.system_context();
   ReleaseResult out;
+  out.obj = lp.get_obj_value();
   for (int b = 1; b <= 4; ++b) {
     const auto col = sc.find_ampl_col("flow_right",
                                       Uid {3},
@@ -847,6 +852,40 @@ TEST_CASE(
       }
     }
   }
+}
+
+TEST_CASE(  // NOLINT
+    "Maule savings - ecost charged once per stage on the end balance")
+{
+  // The savings account (eini 100 hm3) releases V_m = 1.8 hm3 over four
+  // 25 h blocks at 5 m3/s: balance 99.55, 99.1, 98.65, 98.2 hm3.  PLP
+  // charges EconInvernCosto once per stage on the stage-final volume
+  // (genpdmaule.f:529): ecost 100 $/hm3 x 98.2 hm3 = 9820 $.  The legacy
+  // per_block mode charges every block: 100 x 395.5 = 39550 $.
+  constexpr Real vm = 1.8;
+  constexpr Real qm = vm / kLam;
+  constexpr Real ecost = 100.0;
+  const auto none = solve_release(qm, 50.0, 1.0);
+  const auto stage = solve_release(qm, 50.0, 1.0, R"(,"ecost":100)");
+  const auto block =
+      solve_release(qm, 50.0, 1.0, R"(,"ecost":100,"ecost_mode":"per_block")");
+
+  // The release is soft-fixed: ecost does not move it.
+  for (std::size_t b = 0; b < none.flow.size(); ++b) {
+    CHECK(stage.flow[b] == doctest::Approx(none.flow[b]));
+    CHECK(block.flow[b] == doctest::Approx(none.flow[b]));
+  }
+  double balance = 100.0;
+  double sum_balance = 0.0;
+  for (const auto q : none.flow) {
+    balance -= q * 25.0 * 0.0036;
+    sum_balance += balance;
+  }
+  REQUIRE(balance == doctest::Approx(98.2));
+  CHECK(stage.obj - none.obj == doctest::Approx(ecost * balance));
+  CHECK(stage.obj - none.obj == doctest::Approx(9820.0));
+  CHECK(block.obj - none.obj == doctest::Approx(ecost * sum_balance));
+  CHECK(block.obj - none.obj == doctest::Approx(39550.0));
 }
 
 TEST_CASE("Maule savings - infeasible physical release is reported")  // NOLINT

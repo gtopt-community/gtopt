@@ -2,6 +2,7 @@
 
 #include <daw/json/daw_json_link.h>
 #include <gtopt/json/json_field_sched.hpp>
+#include <gtopt/json/json_geo_point.hpp>
 #include <gtopt/json/json_line_dlr.hpp>
 #include <gtopt/json/json_single_id.hpp>
 #include <gtopt/line.hpp>
@@ -80,6 +81,16 @@ struct json_data_contract<Line>
                         jvtl_TRealFieldSched>,
       json_variant_null<"tap_ratio", OptTRealFieldSched, jvtl_TRealFieldSched>,
       json_variant_null<"phase_shift_deg",
+                        OptTRealFieldSched,
+                        jvtl_TRealFieldSched>,
+      json_string_null<"phase_shift_mode", OptName>,
+      json_variant_null<"phase_shift_min_deg",
+                        OptTRealFieldSched,
+                        jvtl_TRealFieldSched>,
+      json_variant_null<"phase_shift_max_deg",
+                        OptTRealFieldSched,
+                        jvtl_TRealFieldSched>,
+      json_variant_null<"phase_shift_cost",
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>,
       json_number_null<"loss_secant_segments", OptInt>,
@@ -175,7 +186,8 @@ struct json_data_contract<Line>
       json_number_null<"angle_max_deg", OptReal>,
       json_variant_null<"ldf_rating_factor",
                         OptTBRealFieldSched,
-                        jvtl_TBRealFieldSched>>;
+                        jvtl_TBRealFieldSched>,
+      json_array_null<"waypoints", Array<GeoPoint>, GeoPoint>>;
 
   constexpr static auto to_json_data(Line const& line)
   {
@@ -221,6 +233,10 @@ struct json_data_contract<Line>
                                  line.fixed_om_cost,
                                  line.tap_ratio,
                                  line.phase_shift_deg,
+                                 line.phase_shift_mode,
+                                 line.phase_shift_min_deg,
+                                 line.phase_shift_max_deg,
+                                 line.phase_shift_cost,
                                  line.loss_secant_segments,
                                  line.loss_use_sos2,
                                  line.line_thermal_limit_mode,
@@ -266,7 +282,8 @@ struct json_data_contract<Line>
                                  line.shunt_q,
                                  line.smax,
                                  line.angle_max_deg,
-                                 line.ldf_rating_factor);
+                                 line.ldf_rating_factor,
+                                 line.waypoints);
   }
 };
 }  // namespace daw::json

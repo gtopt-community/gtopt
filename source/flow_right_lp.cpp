@@ -33,17 +33,26 @@
  * `flow_right().junction_a` is set.
  */
 
+#include <algorithm>
+#include <format>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
 #include <gtopt/active_ref.hpp>
 #include <gtopt/cost_helper.hpp>
+#include <gtopt/flow_lp.hpp>
 #include <gtopt/flow_right_lp.hpp>
 #include <gtopt/junction_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/reservoir_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/water_travel.hpp>
 
 namespace gtopt
 {
@@ -351,9 +360,22 @@ FlowRightLP::FlowRightLP(const FlowRight& pflow, const InputContext& ic)
           ic, Element::class_name, id(), std::move(flow_right().uvalue))
     , m_flow_mode_(resolve_flow_mode(flow_right()))
 {
+  // Guard rail: an invalid travel-time setting must never be silently
+  // read as "no delay" (validate_planning reports the same message).
+  if (const auto err = water_travel_error(flow_right()); !err.empty()) {
+    throw std::invalid_argument(err);
+  }
 }
 
-bool FlowRightLP::add_to_lp(const SystemContext& sc,
+WaterTravelMode FlowRightLP::travel_mode(const SystemContext& sc) const
+{
+  return resolve_water_travel_mode(sc,
+                                   flow_right().water_travel(),
+                                   flow_right().junction_a.has_value()
+                                       && flow_right().junction_b.has_value());
+}
+
+bool FlowRightLP::add_to_lp(SystemContext& sc,
                             const ScenarioLP& scenario,
                             const StageLP& stage,
                             LinearProblem& lp)
@@ -392,9 +414,7 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
           if (!axis_uses_reservoir(opt_rule->axis)) {
             return 0.0;
           }
-          const auto rsv_sid = ReservoirLPSId(opt_rule->reservoir);
-          const auto& rsv = sc.element<ReservoirLP>(rsv_sid);
-          return build_time_reservoir_volume(sc, scenario, stage, rsv);
+          return build_time_rule_volume(sc, scenario, stage, *opt_rule);
         });
     initial_rule_bound = evaluate_bound_rule(*opt_rule, axis_value);
   }
@@ -485,10 +505,40 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
   Real fcost_e = 0.0;
   Real uvalue_e = 0.0;
 
+  // Inflow-driven `fmin_rule`: evaluated from THIS scenario's same-stage
+  // inflow (build time).  The per-cell inflow expression (the pinned
+  // Flow columns — FlowLP builds before FlowRightLP in the cell) is kept
+  // so SDDP apertures / sampled realizations re-evaluate it from their
+  // own inflow (`update_inflow_rule`, `update_lp`).
+  std::optional<BIndexHolder<double>> rule_fmin;
+  if (const auto& fr = flow_right().fmin_rule; fr.has_value()) {
+    if (!m_fmin_rule_src_.has_value()) {
+      m_fmin_rule_src_.emplace(sc, *fr, std::format("FlowRight {}", uid()));
+    }
+    rule_fmin = m_fmin_rule_src_->values_from_schedule(sc, scenario, stage);
+    m_inflow_terms_[std::tuple {scenario.uid(), stage.uid()}] =
+        m_fmin_rule_src_->terms(sc.elements<FlowLP>(), scenario, stage);
+    m_global_fc_ = global_fc_opt;
+    m_global_uv_ = global_uv_opt;
+  }
+
   for (auto&& block : blocks) {
     const auto buid = block.uid();
 
-    const auto raw_fmin_block = fmin_sched.at(stage.uid(), buid);
+    const auto raw_fmin_block = [&] -> std::optional<Real>
+    {
+      const auto own = fmin_sched.at(stage.uid(), buid);
+      if (rule_fmin.has_value()) {
+        // Rule value combined with the own fmin (`combine`); none (rule
+        // inactive in the stage's month): the own fmin.
+        const auto it = rule_fmin->find(buid);
+        if (it != rule_fmin->end()) {
+          return combine_rule_floor(
+              m_fmin_rule_src_->rule().combine, it->second, own);
+        }
+      }
+      return own;
+    }();
     const auto raw_fmax_block = fmax_sched.at(stage.uid(), buid);
     const auto raw_target_block = target_sched.at(stage.uid(), buid);
 
@@ -612,18 +662,31 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
   if (opt_rule.has_value()) {
     BoundState bs {.current_bound = initial_rule_bound};
     bool has_state = true;
+    // A `reservoirs` sum: the first reservoir's cache lives in the
+    // (trivially copyable) state, the further ones in a side holder;
+    // every one must be active in the cell.
+    std::vector<ReservoirRefCache> extra_caches;
     if (axis_uses_reservoir(opt_rule->axis)) {
-      const auto rsv_sid = ReservoirLPSId(opt_rule->reservoir);
-      const auto& rsv = sc.element<ReservoirLP>(rsv_sid);
-      if (auto cache = find_reservoir_ref_cache(rsv, scenario, stage)) {
-        bs.reservoir_cache = *cache;
-      } else {
-        warn_ref_once(cname, uid(), "bound-rule update", rsv.uid());
-        has_state = false;
+      const auto sids = rule_reservoirs(*opt_rule);
+      for (std::size_t i = 0; i < sids.size() && has_state; ++i) {
+        const auto& rsv = sc.element<ReservoirLP>(ReservoirLPSId(sids[i]));
+        if (auto cache = find_reservoir_ref_cache(rsv, scenario, stage)) {
+          if (i == 0) {
+            bs.reservoir_cache = *cache;
+          } else {
+            extra_caches.push_back(*cache);
+          }
+        } else {
+          warn_ref_once(cname, uid(), "bound-rule update", rsv.uid());
+          has_state = false;
+        }
       }
     }
     if (has_state) {
       m_bound_states_[st_key] = bs;
+      if (!extra_caches.empty()) {
+        m_bound_extra_caches_[st_key] = std::move(extra_caches);
+      }
     }
   }
 
@@ -670,6 +733,7 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
     // constant-rate right exactly like a per-block one.
     if (mode == FlowMode::stage_uniform) {
       BIndexHolder<ColIndex> uniform_cols;
+      map_reserve(uniform_cols, blocks.size());
       for (auto&& block : blocks) {
         uniform_cols[block.uid()] = fa.flow_col;
       }
@@ -722,6 +786,27 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
   // the per-block `flow_b` is subtracted; in `stage_uniform` the same
   // `qeh` column is subtracted from every block's balance row (the
   // right's flow is uniform across the stage).
+  // Water travel time of the water credited to `junction_b` (return +
+  // bypass): the credits are collected as route sources and the
+  // arrival credits `junction_b` (WaterTravelRoute, end of add_to_lp).
+  const auto routing = travel_mode(sc);
+  WaterTravelRoute::SourceCols route_sources;
+  const BIndexHolder<RowIndex>* route_rows = nullptr;
+  const auto credit_b =
+      [&](const BIndexHolder<RowIndex>& rows, BlockUid buid, ColIndex col)
+  {
+    const auto rit = rows.find(buid);
+    if (rit == rows.end()) {
+      return;
+    }
+    if (routing == WaterTravelMode::none) {
+      lp.row_at(rit->second)[col] = +1.0;
+    } else {
+      route_sources[buid].push_back(col);
+      route_rows = &rows;
+    }
+  };
+
   if (const auto& j_ref = flow_right().junction_a; j_ref.has_value()) {
     const JunctionLPSId j_sid(*j_ref);
     const auto& j_lp = sc.element(j_sid);
@@ -781,10 +866,7 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
         if (return_flow && ret_ref.has_value()) {
           const auto& ret_brows = ret_rows();
           for (auto&& block : blocks) {
-            const auto rit = ret_brows.find(block.uid());
-            if (rit != ret_brows.end()) {
-              lp.row_at(rit->second)[qeh_it->second] = +1.0;
-            }
+            credit_b(ret_brows, block.uid(), qeh_it->second);
           }
         }
       }
@@ -802,10 +884,9 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
         const auto& ret_brows = ret_rows();
         for (auto&& block : blocks) {
           const auto buid = block.uid();
-          const auto rit = ret_brows.find(buid);
           const auto fcol_it = my_fcols.find(buid);
-          if (rit != ret_brows.end() && fcol_it != my_fcols.end()) {
-            lp.row_at(rit->second)[fcol_it->second] = +1.0;
+          if (fcol_it != my_fcols.end()) {
+            credit_b(ret_brows, buid, fcol_it->second);
           }
         }
       }
@@ -870,12 +951,36 @@ bool FlowRightLP::add_to_lp(const SystemContext& sc,
       if (const auto src_it = src_brows.find(buid); src_it != src_brows.end()) {
         lp.row_at(src_it->second)[bypass_col] = -1.0;
       }
-      if (const auto dst_it = dst_brows.find(buid); dst_it != dst_brows.end()) {
-        lp.row_at(dst_it->second)[bypass_col] = +1.0;
-      }
+      credit_b(dst_brows, buid, bypass_col);
     }
     sc.add_ampl_variable(ampl_name, uid(), BypassName, scenario, stage, bcols);
     bypass_cols[st_key] = std::move(bcols);
+  }
+
+  if (const auto& jb = flow_right().junction_b; routing != WaterTravelMode::none
+      && route_rows != nullptr && jb.has_value())
+  {
+    const auto b_sid = JunctionLPSId {*jb};
+    m_route_.add_to_lp(
+        sc,
+        scenario,
+        stage,
+        lp,
+        {
+            .class_name = Element::class_name,
+            .uid = uid(),
+            .names = &water_travel_names,
+            .buffer_classes = &flow_right_buffer_classes,
+            .mode = routing,
+            .travel_time = flow_right().travel_time.value_or(0.0),
+            .buffers = flow_right().travel_buffers.value_or(1),
+            .initial_transit_flow = flow_right().initial_transit_flow,
+        },
+        route_sources,
+        *route_rows,
+        1.0,
+        [this, &sc, b_sid](const StageLP& s)
+        { return is_active(s) && sc.element(b_sid).is_active(s); });
   }
 
   return true;
@@ -1034,6 +1139,7 @@ bool FlowRightLP::add_to_output(OutputContext& out) const
   if (!flow_kink_rows.empty()) {
     out.add_row_dual(cname, FlowKinkName, id(), flow_kink_rows);
   }
+  m_route_.add_to_output(out, cname, id(), water_travel_names);
 
   // ── One-sided-substitution reconstruction (per-block) ────────────
   // Mirrors `DemandLP::add_to_output`'s fail_sol reconstruction: the
@@ -1135,64 +1241,140 @@ int FlowRightLP::update_lp(SystemLP& sys,
                            const StageLP& stage)
 {
   const auto& opt_rule = flow_right().bound_rule;
-  if (!opt_rule.has_value()) {
+  const bool has_fmin_rule = m_fmin_rule_src_.has_value();
+  if (!opt_rule.has_value() && !has_fmin_rule) {
     return 0;
   }
 
   auto& li = sys.linear_interface();
   const auto& options = sys.options();
-
-  // No cached state ⇒ the cell was not built (right inactive) or its rule
-  // reservoir was inactive (see add_to_lp): keep the build-time bound.
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
-  const auto state_it = m_bound_states_.find(st_key);
-  if (state_it == m_bound_states_.end()) {
-    return 0;
+
+  // Inflow-driven fmin of the cell, re-read from the CURRENT pinned
+  // inflow (the forward pass may hold a sampled realization): a re-clamp
+  // from the static `fmin` schedule would silently drop the rule.
+  std::optional<BIndexHolder<double>> rule_fmin;
+  if (has_fmin_rule) {
+    const auto terms_it = m_inflow_terms_.find(st_key);
+    if (terms_it == m_inflow_terms_.end()) {
+      return 0;  // cell not built
+    }
+    rule_fmin = m_fmin_rule_src_->values_from_lp(terms_it->second, li, stage);
   }
-  auto& state = state_it->second;
 
-  // Re-resolve the fcost / uvalue activity flags the same way
-  // add_to_lp does (only used to drive resolve_bounds's defaults —
-  // the kink slacks themselves are NOT touched on a bound_rule
-  // re-clamp).  Both fields are now per-(stage, block); the schedule
-  // is "active" when any cell is set OR the global fallback is
-  // present AND non-zero.
-  // Same scoping of the global fallbacks as add_to_lp: the spill cost
-  // only on target > 0 blocks, the use value only on a right that
-  // withdraws water (`junction_a`) or has a target > 0.
-  const auto global_fc = options.hydro_spill_cost();
-  const bool global_fc_nonzero =
-      global_fc.has_value() && global_fc.value() != 0.0;
-
-  const auto global_uv = options.hydro_use_value();
-  const bool global_uv_nonzero =
-      global_uv.has_value() && global_uv.value() != 0.0;
-  const bool withdraws = flow_right().junction_a.has_value();
-
-  const auto axis_value = resolve_bound_rule_axis_value(
-      *opt_rule,
-      stage.month(),
-      [&] -> Real
-      {
-        // Stage-start volume, as PLP's FijaMaule zone test
-        // (`VolMauleUtil = VarMaulePrev(IVMUTIL)`, genpdmaule.f:757).
-        // The (vini + vfin) / 2 average read the stage's own previous
-        // vfin — or the case eini when the LP was not optimal — and
-        // opened gates the stage-start state does not reach.
-        return physical_eini_from_cache(
-            sys, scenario, stage, state.reservoir_cache);
-      });
-
-  const auto new_bound = evaluate_bound_rule(*opt_rule, axis_value);
+  Real rule_cap = LinearProblem::DblMax;
+  double axis_value = 0.0;
+  BoundState* state = nullptr;
+  if (opt_rule.has_value()) {
+    // No cached state ⇒ the cell was not built (right inactive) or its
+    // rule reservoir was inactive (see add_to_lp): keep the build-time
+    // bound.
+    const auto state_it = m_bound_states_.find(st_key);
+    if (state_it == m_bound_states_.end()) {
+      if (!rule_fmin.has_value()) {
+        return 0;
+      }
+    } else {
+      state = &state_it->second;
+      axis_value = resolve_bound_rule_axis_value(
+          *opt_rule,
+          stage.month(),
+          [&] -> Real
+          {
+            // Stage-start volume, as PLP's FijaMaule zone test
+            // (`VolMauleUtil = VarMaulePrev(IVMUTIL)`, genpdmaule.f:757).
+            // The (vini + vfin) / 2 average read the stage's own previous
+            // vfin — or the case eini when the LP was not optimal — and
+            // opened gates the stage-start state does not reach.
+            return physical_eini_sum_from_caches(sys,
+                                                 scenario,
+                                                 stage,
+                                                 state->reservoir_cache,
+                                                 extra_bound_caches(st_key));
+          });
+      rule_cap = evaluate_bound_rule(*opt_rule, axis_value);
+    }
+  }
 
   // No in-memory short-circuit: under `LowMemoryMode::compress` /
   // `snapshot` the LP bounds revert to construction time on every
   // reload while `state.current_bound` survives (see
   // reservoir_discharge_limit_lp.cpp::update_lp).
+  const int total = reapply_bounds(li,
+                                   options.hydro_spill_cost(),
+                                   options.hydro_use_value(),
+                                   scenario,
+                                   stage,
+                                   rule_cap,
+                                   rule_fmin ? &*rule_fmin : nullptr);
+
+  SPDLOG_TRACE(
+      "FlowRightLP uid={}: updated flow bounds "
+      "(axis_value={:.1f}, bound={:.1f})",
+      uid(),
+      axis_value,
+      rule_cap);
+
+  if (state != nullptr) {
+    state->current_bound = rule_cap;
+  }
+  return total;
+}
+
+InflowRuleUpdate FlowRightLP::update_inflow_rule(
+    LinearInterface& li,
+    std::span<const FlowLP> /*flows*/,
+    const ScenarioLP& scenario,
+    const StageLP& stage) const
+{
+  InflowRuleUpdate out;
+  if (!m_fmin_rule_src_.has_value()) {
+    return out;
+  }
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  const auto terms_it = m_inflow_terms_.find(st_key);
+  if (terms_it == m_inflow_terms_.end()) {
+    return out;  // cell not built
+  }
+  const auto values =
+      m_fmin_rule_src_->values_from_lp(terms_it->second, li, stage);
+  // Keep the cell's volume `bound_rule` cap (last `update_lp`).
+  Real rule_cap = LinearProblem::DblMax;
+  if (const auto it = m_bound_states_.find(st_key); it != m_bound_states_.end())
+  {
+    rule_cap = it->second.current_bound;
+  }
+  out.bound_writes = reapply_bounds(
+      li, m_global_fc_, m_global_uv_, scenario, stage, rule_cap, &values);
+  return out;
+}
+
+int FlowRightLP::reapply_bounds(LinearInterface& li,
+                                std::optional<double> global_fc,
+                                std::optional<double> global_uv,
+                                const ScenarioLP& scenario,
+                                const StageLP& stage,
+                                Real rule_cap,
+                                const BIndexHolder<double>* fmin_override) const
+{
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+
+  // Re-resolve the fcost / uvalue activity flags the same way
+  // add_to_lp does (only used to drive resolve_bounds's defaults —
+  // the kink slacks themselves are NOT touched on a re-clamp).  Same
+  // scoping of the global fallbacks as add_to_lp: the spill cost only
+  // on target > 0 blocks, the use value only on a right that withdraws
+  // water (`junction_a`) or has a target > 0.
+  const bool global_fc_nonzero = global_fc.has_value() && *global_fc != 0.0;
+  const bool global_uv_nonzero = global_uv.has_value() && *global_uv != 0.0;
+  const bool withdraws = flow_right().junction_a.has_value();
+
   int total = 0;
   const auto mode = m_flow_mode_;
   const bool re_clamp_blocks = (mode != FlowMode::stage_uniform);
   const bool re_clamp_qeh = (mode != FlowMode::per_block);
+
+  const auto fcols_it = flow_cols.find(st_key);
 
   // Accumulate stage-aggregate (fmin_e, fmax_e) used by stage_average
   // and stage_uniform; the per-block clamp also runs for both
@@ -1206,16 +1388,27 @@ int FlowRightLP::update_lp(SystemLP& sys,
     const auto raw_target = target_sched.at(stage.uid(), buid);
     const bool global_uv_applies =
         global_uv_nonzero && (withdraws || has_positive_target(raw_target));
-    const Real global_uv_lifted = global_uv_applies ? *global_uv * 3600.0 : 0.0;
+    const Real global_uv_lifted =
+        global_uv_applies ? global_uv.value_or(0.0) * 3600.0 : 0.0;
     const Real block_uvalue =
         uvalue_sched.optval(stage.uid(), buid).value_or(global_uv_lifted);
     const bool uvalue_active = uvalue_sched.has_value() || global_uv_applies;
     const bool fcost_active = fcost.has_value()
         || (global_fc_nonzero && has_positive_target(raw_target));
-    const auto rb = resolve_bounds(fmin_sched.at(stage.uid(), buid),
+    std::optional<Real> raw_fmin = fmin_sched.at(stage.uid(), buid);
+    if (fmin_override != nullptr && m_fmin_rule_src_.has_value()) {
+      // Same combination as add_to_lp; no value (rule inactive in the
+      // stage's month): the own fmin.
+      if (const auto it = fmin_override->find(buid); it != fmin_override->end())
+      {
+        raw_fmin = combine_rule_floor(
+            m_fmin_rule_src_->rule().combine, it->second, raw_fmin);
+      }
+    }
+    const auto rb = resolve_bounds(raw_fmin,
                                    raw_target,
                                    fmax_sched.at(stage.uid(), buid),
-                                   new_bound,
+                                   rule_cap,
                                    fcost_active,
                                    uvalue_active,
                                    !fcost_active && block_uvalue < 0.0);
@@ -1230,8 +1423,8 @@ int FlowRightLP::update_lp(SystemLP& sys,
         fmax_e += dur_ratio * rb.fmax;
       }
     }
-    if (re_clamp_blocks) {
-      const auto& my_fcols = flow_cols.at(st_key);
+    if (re_clamp_blocks && fcols_it != flow_cols.end()) {
+      const auto& my_fcols = fcols_it->second;
       const auto fcol_it = my_fcols.find(buid);
       if (fcol_it != my_fcols.end()) {
         // Preserve the one-sided kink substitution: the folded slack
@@ -1283,15 +1476,6 @@ int FlowRightLP::update_lp(SystemLP& sys,
       ++total;
     }
   }
-
-  spdlog::trace(
-      "FlowRightLP uid={}: updated flow bounds "
-      "(axis_value={:.1f}, bound={:.1f})",
-      uid(),
-      axis_value,
-      new_bound);
-
-  state.current_bound = new_bound;
   return total;
 }
 

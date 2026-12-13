@@ -28,12 +28,13 @@ snapshot is also a JSON object (:meth:`Snapshot.to_json`).
 from __future__ import annotations
 
 import csv
-import gzip
 import math
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+
+from gtopt_shared.committed_csv import open_csv_text
 
 KINDS = ("demand", "gen_avail", "gen_mw", "status", "offer", "ace")
 
@@ -96,8 +97,9 @@ class SnapshotStream:
         """Read and index the whole file."""
         self.path = Path(path)
         self._by_minute: dict[float, Snapshot] = {}
-        opener = gzip.open if self.path.suffix == ".gz" else open
-        with opener(self.path, "rt", encoding="utf-8", newline="") as fh:
+        # Plain, .gz or .zst (a committed stream >= 4 KiB is .csv.zst; a
+        # named x.csv that is not there resolves to x.csv.zst).
+        with open_csv_text(self.path) as fh:
             reader = csv.DictReader(fh)
             missing = {"minute", "kind", "name", "value"} - set(reader.fieldnames or [])
             if missing:

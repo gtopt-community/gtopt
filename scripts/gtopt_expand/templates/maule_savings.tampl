@@ -57,11 +57,17 @@ constraint maule_ahorro_tope_deficit_{{ loop.index }} "Deficit consigna cap {{ g
   {{ QA }}{% if g.saving %} + flow_right('maule_ahorro_deposito').flow{% endif %} <= {{ g.cap }} + {{ g.slope }} * volume_right('maule_vol_lmaule_1sep').energy, {{ g.domain }};
 {%- endfor %}
 {%- endif %}
-{%- if sv.level and sv.level.domain %}
+{%- if sv.level and (sv.level.domain or sv.level.rows) %}
 
 # --- §6 Colbun >= 422.3 m.s.n.m. on 1 Oct, net of the savings ---
-constraint maule_ahorro_cota_colbun_1oct "Colbun volume without the savings >= V(422.3 m) at the end of September" penalty {{ sv.level.penalty }} scope stage:
+{%- if sv.level.domain %}
+constraint maule_ahorro_cota_colbun_1oct "Colbun volume without the savings >= V(422.3 m) at the end of September"{% if sv.level.penalty is not none %} penalty {{ sv.level.penalty }}{% endif %} scope stage:
   reservoir('{{ ms.res_colbun }}').efin - {{ SV }}.efin >= {{ sv.level.volume }}, {{ sv.level.domain }};
+{%- endif %}
+{%- for r in sv.level.rows %}
+constraint {{ r.name }} "{% if r.relaxed %}Colbun volume without the savings >= its hydrological upper bound (V(422.3 m) unreachable){% else %}Colbun volume without the savings >= V(422.3 m) at the end of September{% endif %}" scope stage:
+  reservoir('{{ ms.res_colbun }}').efin - {{ SV }}.efin >= {{ r.rhs }}, {{ r.domain }};
+{%- endfor %}
 {%- endif %}
 {%- set ph = sv.pehuenche %}
 {%- if ph %}
@@ -99,7 +105,7 @@ constraint maule_doh_enel_gen_ordinaria_cargo "DOH-Enel: ordinary generation fro
   volume_right('maule_doh_enel_gen_ordinaria').extraction = {% for r in doh.charged %}{% if not loop.first %} + {% endif %}flow_right('{{ r }}').flow{% endfor %}, {{ doh.gen_domain }};
 {%- endif %}
 {%- for m in doh.mixed %}
-constraint maule_doh_enel_uso_mixto_s{{ m.stage }} "DOH-Enel mixed-use volume from La Invernada ({{ m.label }}): turbined release >= {{ m.volume }} hm3" penalty {{ doh.penalty }} scope stage:
+constraint maule_doh_enel_uso_mixto_s{{ m.stage }} "DOH-Enel mixed-use volume from La Invernada ({{ m.label }}): turbined release >= {{ m.volume }} hm3"{% if doh.penalty is not none %} penalty {{ doh.penalty }}{% endif %} scope stage:
   sum{b in stage} dur[b] * 0.0036 * {{ doh.mixed_flow }} >= {{ m.volume }}, for(stage in { {{- m.stage -}} });
 {%- endfor %}
 {%- endif %}

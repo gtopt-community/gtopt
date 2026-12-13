@@ -21,16 +21,25 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/as_label.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/log_flush.hpp>
+#include <gtopt/output_write_status.hpp>
 #include <gtopt/planning.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
+
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -381,6 +390,9 @@ TEST_CASE("gtopt_main - lp_file option writes LP file successfully")
   });
   REQUIRE(result.has_value());
   CHECK(*result == 0);
+  for (const auto* ext : {".lp", ".lp.zst", ".lp.gz"}) {
+    std::filesystem::remove(lp_out + ext);
+  }
 }
 
 TEST_CASE("gtopt_main - lp_file with invalid path silently fails (no throw)")
@@ -399,17 +411,54 @@ TEST_CASE("gtopt_main - lp_file with invalid path silently fails (no throw)")
   });
   REQUIRE(result.has_value());
   CHECK(*result == 0);
+  for (const auto* ext : {".lp", ".lp.zst", ".lp.gz"}) {
+    std::filesystem::remove(lp_path + ext);
+  }
+}
+
+TEST_CASE("gtopt_main - lp_file the file layer cannot write")  // NOLINT
+{
+  // A requested model file is an output: a file-system failure ends the
+  // run with the output-failure exit code (7), never a crash, and leaves
+  // no raw or partial model file behind.
+  namespace fs = std::filesystem;
+  const auto stem = write_tmp_json("gtopt_main_lp_file_ro", minimal_json);
+  const auto dir = fs::temp_directory_path() / "gtopt_main_lp_ro";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec);
+  const bool enforced = [&]
+  {
+    std::ofstream probe(dir / "probe");
+    return !probe.good();
+  }();
+  if (enforced) {
+    reset_output_write_failures();
+    auto result = gtopt_main(MainOptions {
+        .planning_files = {stem.string()},
+        .lp_file = (dir / "model").string(),
+        .lp_only = true,
+    });
+    REQUIRE(result.has_value());
+    CHECK(*result == exit_code::output_failure);
+    CHECK(output_write_failure_count() >= 1);
+    CHECK(fs::is_empty(dir));
+    reset_output_write_failures();
+  }
+  fs::permissions(dir, fs::perms::owner_all);
+  fs::remove_all(dir);
 }
 
 TEST_CASE("gtopt_main - lp_file in MPS format")  // NOLINT
 {
   const auto stem = write_tmp_json("gtopt_main_lp_file_mps", minimal_json);
-  const auto dir = std::filesystem::temp_directory_path() / "gtopt_main_mps";
+  const auto dir = gtopt::test::unique_test_path("gtopt_main_mps");
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
 
   SUBCASE("a .mps extension selects MPS")
   {
+    // Model files are zstd-compressed by default (lp_compression).
     auto result = gtopt_main(MainOptions {
         .planning_files = {stem.string()},
         .lp_file = (dir / "model.mps").string(),
@@ -417,7 +466,7 @@ TEST_CASE("gtopt_main - lp_file in MPS format")  // NOLINT
     });
     REQUIRE(result.has_value());
     CHECK(*result == 0);
-    CHECK(std::filesystem::exists(dir / "model.mps"));
+    CHECK(std::filesystem::exists(dir / "model.mps.zst"));
     CHECK_FALSE(std::filesystem::exists(dir / "model.lp"));
   }
   SUBCASE("lp_format = mps on a bare stem")
@@ -430,7 +479,7 @@ TEST_CASE("gtopt_main - lp_file in MPS format")  // NOLINT
     });
     REQUIRE(result.has_value());
     CHECK(*result == 0);
-    CHECK(std::filesystem::exists(dir / "model.mps"));
+    CHECK(std::filesystem::exists(dir / "model.mps.zst"));
   }
   SUBCASE("lp_format = lp keeps the .lp default")
   {
@@ -448,7 +497,7 @@ TEST_CASE("gtopt_main - lp_file in MPS format")  // NOLINT
       CHECK_FALSE(std::filesystem::exists(dir / "model.lp"));
     } else {
       CHECK(*result == 0);
-      CHECK(std::filesystem::exists(dir / "model.lp"));
+      CHECK(std::filesystem::exists(dir / "model.lp.zst"));
     }
   }
   SUBCASE("an unknown lp_format is rejected")
@@ -477,30 +526,39 @@ TEST_CASE("gtopt_main - lp_file in MPS format")  // NOLINT
     CHECK(std::filesystem::exists(dir / "model.mps.gz"));
     CHECK_FALSE(std::filesystem::exists(dir / "model.mps"));
   }
-  SUBCASE("an unwritable lp_file without lp_only still solves")
+  SUBCASE("an unwritable lp_file without lp_only still solves, exit 7")
   {
+    // The solve runs; the missing model file (an output) ends the run
+    // with the output-failure exit code, like any result file.
     for (const auto* name : {"model.lp", "model.mps"}) {
       CAPTURE(name);
+      reset_output_write_failures();
       std::expected<int, std::string> result;
       CHECK_NOTHROW(result = gtopt_main(MainOptions {
                         .planning_files = {stem.string()},
                         .lp_file = (dir / "no_such_dir" / name).string(),
                     }));
       REQUIRE(result.has_value());
-      CHECK(*result == 0);
+      CHECK(*result == exit_code::output_failure);
+      reset_output_write_failures();
     }
   }
-  SUBCASE("an unwritable lp_file with lp_only fails with status 1")
+  SUBCASE("an lp_file in a missing directory with lp_only: output failure")
   {
+    // A requested model file is an output: a directory that does not
+    // exist is a file-system failure (exit 7), and it is never created.
     for (const auto* name : {"model.lp", "model.mps"}) {
       CAPTURE(name);
+      reset_output_write_failures();
       auto result = gtopt_main(MainOptions {
           .planning_files = {stem.string()},
           .lp_file = (dir / "no_such_dir" / name).string(),
           .lp_only = true,
       });
       REQUIRE(result.has_value());
-      CHECK(*result == 1);
+      CHECK(*result == exit_code::output_failure);
+      CHECK_FALSE(std::filesystem::exists(dir / "no_such_dir"));
+      reset_output_write_failures();
     }
   }
   std::filesystem::remove_all(dir);
@@ -773,7 +831,7 @@ TEST_CASE("gtopt_main - unreadable file returns read error")
   // The "directory as file" trick works regardless of user privileges (even
   // as root, opening a directory for reading as a text file fails).
   const auto dir_json =
-      std::filesystem::temp_directory_path() / "gtopt_main_dir_as_file.json";
+      gtopt::test::unique_test_path("gtopt_main_dir_as_file.json");
   std::filesystem::remove_all(dir_json);
   std::filesystem::create_directories(dir_json);  // create a DIRECTORY
 
@@ -992,7 +1050,7 @@ TEST_CASE("gtopt_main - lp_debug writes LP files to log directory")  // NOLINT
   // log directory before solving.
   const auto stem = write_tmp_json("gtopt_main_lp_debug", minimal_json);
   const auto log_dir =
-      std::filesystem::temp_directory_path() / "gtopt_main_lp_debug_logs";
+      gtopt::test::unique_test_path("gtopt_main_lp_debug_logs");
   std::filesystem::remove_all(log_dir);
 
   auto result = gtopt_main(MainOptions {
@@ -1023,6 +1081,11 @@ TEST_CASE("gtopt_main - lp_debug writes LP files to log directory")  // NOLINT
 TEST_CASE(  // NOLINT
     "gtopt_main - lp_debug log_directory with shell metacharacters")
 {
+  if constexpr (gtopt::platform::is_windows) {
+    // The payload embeds an absolute path with a drive letter: ':' cannot
+    // be in a Windows directory name.
+    return;
+  }
   // The LP debug file path (derived from log_directory) must never reach a
   // shell: the directory name below must be treated as plain text, and the
   // compressed debug LP must still be written inside it.
@@ -1467,7 +1530,7 @@ TEST_CASE(
   // We verify a .gz file appears and no bare .lp remains.
   const auto stem = write_tmp_json("gtopt_main_lp_debug_gz", minimal_json);
   const auto log_dir =
-      std::filesystem::temp_directory_path() / "gtopt_main_lp_debug_gz_logs";
+      gtopt::test::unique_test_path("gtopt_main_lp_debug_gz_logs");
   std::filesystem::remove_all(log_dir);
 
   auto result = gtopt_main(MainOptions {
@@ -1500,13 +1563,57 @@ TEST_CASE(
   std::filesystem::remove_all(log_dir);
 }
 
+TEST_CASE(
+    "gtopt_main - restores the process-wide LP codec and fsync "
+    "policy")  // NOLINT
+{
+  // lp_compression / output_fsync are process-wide file-layer settings:
+  // a run sets them from its options and must put the caller's values
+  // back, or the next run / write_lp in the process inherits gzip.
+  const auto saved_codec = fio::lp_file_codec();
+  const auto saved_fsync = fio::fsync_policy();
+  fio::set_lp_file_codec(fio::FileCodec::none);
+  fio::set_fsync_policy(OutputFsync::all);
+
+  const auto stem = write_tmp_json("gtopt_main_codec_restore", minimal_json);
+  const auto dir = gtopt::test::unique_test_dir("gtopt_main_codec_restore");
+  for (const bool lp_only : {true, false}) {
+    CAPTURE(lp_only);
+    auto result = gtopt_main(MainOptions {
+        .planning_files = {stem.string()},
+        .use_single_bus = true,
+        .lp_file = (dir / "model").string(),
+        .lp_only = lp_only,
+        .lp_compression = "gzip",
+    });
+    REQUIRE(result.has_value());
+    CHECK(*result == 0);
+    CHECK(std::filesystem::exists(dir / "model.lp.gz"));
+    CHECK(fio::lp_file_codec() == fio::FileCodec::none);
+    CHECK(fio::fsync_policy() == OutputFsync::all);
+    std::filesystem::remove(dir / "model.lp.gz");
+  }
+  // An input error after the settings were applied restores them too.
+  {
+    auto result = gtopt_main(MainOptions {
+        .planning_files = {(dir / "missing_case").string()},
+        .lp_compression = "gzip",
+    });
+    CHECK_FALSE(result.has_value());
+    CHECK(fio::lp_file_codec() == fio::FileCodec::none);
+  }
+
+  fio::set_lp_file_codec(saved_codec);
+  fio::set_fsync_policy(saved_fsync);
+  std::filesystem::remove_all(dir);
+}
+
 TEST_CASE(  // NOLINT
     "gtopt_main - user_constraint_file loads JSON constraints")
 {
   // Create a JSON constraint file referencing generator g1.
   // This covers lines 455-495 in gtopt_main.cpp (user_constraint_file loading).
-  const auto uc_path =
-      std::filesystem::temp_directory_path() / "gtopt_main_uc_test.json";
+  const auto uc_path = gtopt::test::unique_test_path("gtopt_main_uc_test.json");
   {
     std::ofstream uc_file(uc_path);
     uc_file << R"([
@@ -1568,9 +1675,9 @@ TEST_CASE(  // NOLINT
   // independently via the plural `user_constraint_files` field.  Each file
   // contributes its own constraints and uids do not collide.
   const auto uc_path_1 =
-      std::filesystem::temp_directory_path() / "gtopt_main_uc_plural_1.json";
+      gtopt::test::unique_test_path("gtopt_main_uc_plural_1.json");
   const auto uc_path_2 =
-      std::filesystem::temp_directory_path() / "gtopt_main_uc_plural_2.json";
+      gtopt::test::unique_test_path("gtopt_main_uc_plural_2.json");
   {
     std::ofstream f1(uc_path_1);
     f1 << R"([
@@ -1616,8 +1723,8 @@ TEST_CASE(  // NOLINT
       ]
     }}
   }})",
-                                         uc_path_1.string(),
-                                         uc_path_2.string());
+                                         uc_path_1.generic_string(),
+                                         uc_path_2.generic_string());
 
   const auto stem =
       write_tmp_json("gtopt_main_uc_files", std::string_view(planning_json));
@@ -1674,7 +1781,7 @@ TEST_CASE(  // NOLINT
   // Create a planning file in a subdirectory and reference it via
   // input_directory, covering lines 109-118 in gtopt_main.cpp.
   const auto input_dir =
-      std::filesystem::temp_directory_path() / "gtopt_main_input_dir_test";
+      gtopt::test::unique_test_path("gtopt_main_input_dir_test");
   std::filesystem::create_directories(input_dir);
 
   // Write the planning JSON into input_dir
@@ -1709,7 +1816,7 @@ TEST_CASE(  // NOLINT
   // ── Subcase 1: no trace_log → no trace file ──────────────────────
   {
     const auto log_dir =
-        std::filesystem::temp_directory_path() / "gtopt_main_trace_gated_off";
+        gtopt::test::unique_test_path("gtopt_main_trace_gated_off");
     std::filesystem::remove_all(log_dir);
     auto result = gtopt_main(MainOptions {
         .planning_files = {stem.string()},
@@ -1734,8 +1841,15 @@ TEST_CASE(  // NOLINT
   // ── Subcase 2: trace_log = "" → auto-numbered trace_<N>.log ──────
   {
     const auto log_dir =
-        std::filesystem::temp_directory_path() / "gtopt_main_trace_gated_auto";
+        gtopt::test::unique_test_path("gtopt_main_trace_gated_auto");
     std::filesystem::remove_all(log_dir);
+    // gtopt_main attaches the trace sink to the current default logger.
+    // Give it a throwaway one: otherwise the sink lands on the test
+    // runner's static logger and keeps trace_1.log open (and written)
+    // for the rest of the process.
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>(
+        "gtopt_main_trace_scratch",
+        std::make_shared<spdlog::sinks::stderr_color_sink_mt>()));
     auto result = gtopt_main(MainOptions {
         .planning_files = {stem.string()},
         .lp_only = true,
@@ -1754,6 +1868,19 @@ TEST_CASE(  // NOLINT
       }
     }
     CHECK(found_trace);
+    // gtopt_main's sync logger ("gtopt_sync", built from the scratch
+    // logger's sinks) holds trace_<N>.log open, and its periodic log
+    // flusher still points at it; Windows cannot delete an open file.
+    // Stop the flusher, put a console logger back, and drop "gtopt_sync"
+    // from spdlog's registry too: set_default_logger() registers every
+    // default logger by name and never unregisters the previous one, so
+    // replacing the default alone keeps the file open.
+    configure_log_flush(0.0);
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>(
+        "gtopt_main_trace_console",
+        std::make_shared<spdlog::sinks::stderr_color_sink_mt>()));
+    spdlog::drop("gtopt_sync");
+    spdlog::drop("gtopt_main_trace_scratch");
     std::filesystem::remove_all(log_dir);
   }
 }
@@ -2101,7 +2228,7 @@ TEST_CASE(  // NOLINT
 
   const auto stem = write_tmp_json("gtopt_main_sddp_log", sddp_log_json);
   const auto log_dir =
-      std::filesystem::temp_directory_path() / "gtopt_main_sddp_log_logs";
+      gtopt::test::unique_test_path("gtopt_main_sddp_log_logs");
   std::filesystem::remove_all(log_dir);
 
   auto result = gtopt_main(MainOptions {
@@ -2143,7 +2270,7 @@ TEST_CASE(
   // relative input_directory against the JSON file's parent so that the
   // data files are found correctly.
   namespace fs = std::filesystem;
-  const auto base_dir = fs::temp_directory_path() / "gtopt_main_subdir_test";
+  const auto base_dir = gtopt::test::unique_test_path("gtopt_main_subdir_test");
   const auto sub_dir = base_dir / "case_sub";
   fs::create_directories(sub_dir);
 

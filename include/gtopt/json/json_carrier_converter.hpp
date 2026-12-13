@@ -21,6 +21,7 @@
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_single_id.hpp>
+#include <gtopt/json/json_write.hpp>
 
 namespace daw::json
 {
@@ -127,27 +128,27 @@ struct json_data_contract<CarrierConverter>
 
   static auto to_json_data(CarrierConverter const& c)
   {
-    return std::make_tuple(c.uid,
-                           c.name,
-                           c.active,
-                           c.type,
-                           std::string(gtopt::enum_name(c.from_carrier)),
-                           std::string(gtopt::enum_name(c.to_carrier)),
-                           c.from_node,
-                           c.to_node,
-                           c.efficiency,
-                           c.ocost,
-                           c.capacity,
-                           c.expcap,
-                           c.expmod,
-                           c.capmax,
-                           c.annual_capcost,
-                           c.annual_derating,
-                           c.integer_expmod,
-                           c.overnight_capcost,
-                           c.economic_life,
-                           c.wacc,
-                           c.fixed_om_cost);
+    return gtopt::json_tuple(c.uid,
+                             c.name,
+                             c.active,
+                             c.type,
+                             std::string(gtopt::enum_name(c.from_carrier)),
+                             std::string(gtopt::enum_name(c.to_carrier)),
+                             c.from_node,
+                             c.to_node,
+                             c.efficiency,
+                             c.ocost,
+                             c.capacity,
+                             c.expcap,
+                             c.expmod,
+                             c.capmax,
+                             c.annual_capcost,
+                             c.annual_derating,
+                             c.integer_expmod,
+                             c.overnight_capcost,
+                             c.economic_life,
+                             c.wacc,
+                             c.fixed_om_cost);
   }
 };
 }  // namespace daw::json

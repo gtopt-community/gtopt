@@ -30,6 +30,7 @@ Skipped when:
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 import os
@@ -41,6 +42,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from gtopt_shared import output_reader  # scripts/ on sys.path: tools/conftest.py
 
 # pyarrow is optional: the parquet readers return None without it.
 papq: ModuleType | None
@@ -193,19 +195,31 @@ def _read_obj_value(run_dir: Path) -> float | None:
     return None
 
 
-def _read_obj_value_csv(csv: Path) -> float | None:
+def _read_obj_value_csv(path: Path) -> float | None:
     """Return ``obj_value`` from a ``solution.csv`` (``None`` when absent)."""
-    lines = csv.read_text().splitlines()
-    if len(lines) < 2:
+    with path.open(newline="", encoding="utf-8") as fh:
+        row = next(csv.DictReader(fh), None)
+    if row is None or not row.get("obj_value"):
         return None
-    header = lines[0].split(",")
-    if "obj_value" not in header:
-        return None
-    idx = header.index("obj_value")
     try:
-        return float(lines[1].split(",")[idx])
-    except (ValueError, IndexError):
+        return float(row["obj_value"])
+    except ValueError:
         return None
+
+
+def _sum_stream(run_dir: Path, stem: str) -> float | None:
+    """Σ of every value cell of result stream @p stem, in any output
+    layout (``per_scene`` / ``per_phase`` Parquet or CSV shards, a single
+    file; long ``value`` or legacy wide ``uid:<N>`` columns) via
+    :mod:`gtopt_shared.output_reader`.  ``None`` when absent."""
+    df = output_reader.read_stream_pandas(run_dir / "output", stem)
+    if df is None:
+        return None
+    if "value" in df.columns:
+        cols = ["value"]
+    else:
+        cols = [c for c in df.columns if str(c).startswith("uid:")]
+    return float(df[cols].fillna(0.0).to_numpy().sum()) if cols else None
 
 
 def _read_total_load(run_dir: Path) -> float | None:
@@ -216,120 +230,14 @@ def _read_total_load(run_dir: Path) -> float | None:
     unit-invariant gen/load **ratio** so the converter's optional
     per-unit rescale doesn't show up as a spurious gtopt-vs-Sienna gap.
     """
-    pq = run_dir / "output" / "Demand" / "load_sol.parquet"
-    if pq.is_file():
-        if papq is None:
-            return None
-        tbl = papq.read_table(pq).to_pydict()
-        if "value" in tbl:
-            return float(sum(v for v in tbl["value"] if v is not None))
-        return None
-    return _read_partitioned_value_sum(pq)
-
-
-def _read_partitioned_value_sum(dataset_dir: Path) -> float | None:
-    """Sum every ``value`` cell across a Hive-partitioned parquet dataset.
-
-    gtopt emits per-class outputs as ``<Class>/<field>.parquet`` *directories*
-    laid out as ``scene=<S>/phase=<P>/part.parquet`` — a Hive-style
-    partitioned dataset.  ``pyarrow.parquet.read_table()`` operating on a
-    directory handles the partition columns, but here we just need Σ value
-    across every part file, so a simple glob + sum is enough and avoids
-    pulling in ``pyarrow.dataset``.
-    """
-    if not dataset_dir.is_dir() or papq is None:
-        return None
-    total = 0.0
-    found_any = False
-    for part in sorted(dataset_dir.rglob("*.parquet")):
-        if not part.is_file():
-            continue
-        tbl = papq.read_table(part).to_pydict()
-        # Long form: a ``value`` column.
-        if "value" in tbl:
-            for v in tbl["value"]:
-                if v is None:
-                    continue
-                total += float(v)
-            found_any = True
-            continue
-        # Wide form: every numeric column other than dim columns.
-        skip = {"scenario", "stage", "block", "scene", "phase", "uid"}
-        for name, col in tbl.items():
-            if name in skip:
-                continue
-            for v in col:
-                if v is None:
-                    continue
-                try:
-                    total += float(v)
-                    found_any = True
-                except (TypeError, ValueError):
-                    continue
-    return total if found_any else None
-
-
-def _sum_csv_dispatch(csv: Path) -> float | None:
-    """Σ generation over a legacy CSV (long ``value`` or wide uid columns)."""
-    lines = csv.read_text().splitlines()
-    if len(lines) < 2:
-        return None
-    header = lines[0].split(",")
-    if "value" in header:
-        keep_idx = [header.index("value")]
-    else:
-        skip = {"scenario", "stage", "block"}
-        keep_idx = [i for i, h in enumerate(header) if h not in skip]
-    total = 0.0
-    for row in lines[1:]:
-        parts = row.split(",")
-        for i in keep_idx:
-            if i >= len(parts) or not parts[i]:
-                continue
-            try:
-                total += float(parts[i])
-            except ValueError:
-                continue
-    return total
+    return _sum_stream(run_dir, "Demand/load_sol")
 
 
 def _read_total_dispatch(run_dir: Path) -> float | None:
-    """Sum every generation cell across the LP output.
-
-    Handles both legacy CSV (``Generator/generation_sol_s0_p0.csv``)
-    and the default Parquet shape (``Generator/generation_sol.parquet``).
-    Returns the scalar Σ MW so the cross-check can verify gtopt and
-    Sienna agree on the total energy served.  ``None`` when no output
-    file is found.
-    """
-    csv = run_dir / "output" / "Generator" / "generation_sol_s0_p0.csv"
-    if csv.is_file():
-        return _sum_csv_dispatch(csv)
-    pq = run_dir / "output" / "Generator" / "generation_sol.parquet"
-    if pq.is_file():
-        if papq is None:
-            return None
-        tbl = papq.read_table(pq).to_pydict()
-        # Long form: a ``value`` column.
-        if "value" in tbl:
-            return float(sum(v for v in tbl["value"] if v is not None))
-        # Wide form: every numeric column other than dim columns.
-        skip = {"scenario", "stage", "block", "scene", "phase"}
-        total = 0.0
-        for name, col in tbl.items():
-            if name in skip:
-                continue
-            for v in col:
-                if v is None:
-                    continue
-                try:
-                    total += float(v)
-                except (TypeError, ValueError):
-                    continue
-        return total
-    # Hive-partitioned dataset (gtopt's modern default):
-    # ``Generator/generation_sol.parquet/scene=*/phase=*/part.parquet``.
-    return _read_partitioned_value_sum(pq)
+    """Sum every generation cell across the LP output (Σ MW), so the
+    cross-check can verify gtopt and Sienna agree on the total energy
+    served.  ``None`` when no output is found."""
+    return _sum_stream(run_dir, "Generator/generation_sol")
 
 
 # ---------------------------------------------------------------------------

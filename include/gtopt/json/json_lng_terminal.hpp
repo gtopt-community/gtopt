@@ -12,6 +12,7 @@
 #include <daw/json/daw_json_link.h>
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_single_id.hpp>
+#include <gtopt/json/json_trailing_alias.hpp>
 #include <gtopt/lng_terminal.hpp>
 
 namespace daw::json
@@ -34,6 +35,13 @@ struct json_data_contract<LngGeneratorLink>
 template<>
 struct json_data_contract<LngTerminal>
 {
+  static constexpr std::string_view canonical_key = "energy_equivalent_factor";
+  static constexpr std::string_view alias_key = "mean_production_factor";
+  /// Folds the trailing deprecated `mean_production_factor` key into
+  /// `energy_equivalent_factor` (member 35 of the list below).
+  using constructor_t = gtopt::
+      TrailingAliasConstructor<LngTerminal, 35, canonical_key, alias_key>;
+  static constexpr gtopt::OptReal no_alias {};
   using type = json_member_list<
       json_number<"uid", Uid>,
       json_string<"name", Name>,
@@ -57,6 +65,17 @@ struct json_data_contract<LngTerminal>
       json_variant_null<"delivery_cost",
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>,
+      json_string_null<"delivery_mode", OptName>,
+      json_bool_null<"room_bound", OptBool>,
+      json_variant_null<"diversion_cost",
+                        OptTRealFieldSched,
+                        jvtl_TRealFieldSched>,
+      json_variant_null<"diversion_value",
+                        OptTRealFieldSched,
+                        jvtl_TRealFieldSched>,
+      json_number_null<"diversion_max", OptReal>,
+      json_bool_null<"diversion_integer", OptBool>,
+      json_string_null<"surplus_mode", OptName>,
       json_number_null<"spot_cargo_volume", OptReal>,
       json_variant_null<"spot_cargo_max",
                         OptTRealFieldSched,
@@ -66,9 +85,10 @@ struct json_data_contract<LngTerminal>
       json_number_null<"spot_annual_max", OptReal>,
       json_number_null<"spillway_cost", OptReal>,
       json_number_null<"spillway_capacity", OptReal>,
+      json_number_null<"flare_co2_factor", OptReal>,
+      json_number_null<"flare_ch4_factor", OptReal>,
       json_bool_null<"use_state_variable", OptBool>,
-      json_number_null<"mean_production_factor", OptReal>,
-      json_variant_null<"scost", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
+      json_number_null<"energy_equivalent_factor", OptReal>,
       json_variant_null<"soft_emin",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
@@ -76,7 +96,13 @@ struct json_data_contract<LngTerminal>
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
       json_number_null<"flow_conversion_rate", OptReal>,
-      json_array_null<"generators", Array<LngGeneratorLink>, LngGeneratorLink>>;
+      json_array_null<"generators", Array<LngGeneratorLink>, LngGeneratorLink>,
+      json_variant_null<"gas_node", OptSingleId, jvtl_SingleId>,
+      json_number_null<"regas_factor", OptReal>,
+      json_number_null<"combustion_co2_factor", OptReal>,
+      // Deprecated alias of `energy_equivalent_factor` (folded by the
+      // constructor; never emitted).
+      json_number_null<"mean_production_factor", OptReal>>;
 
   constexpr static auto to_json_data(LngTerminal const& t)
   {
@@ -98,6 +124,13 @@ struct json_data_contract<LngTerminal>
                                  t.reserve_gas_usage,
                                  t.delivery,
                                  t.delivery_cost,
+                                 t.delivery_mode,
+                                 t.room_bound,
+                                 t.diversion_cost,
+                                 t.diversion_value,
+                                 t.diversion_max,
+                                 t.diversion_integer,
+                                 t.surplus_mode,
                                  t.spot_cargo_volume,
                                  t.spot_cargo_max,
                                  t.spot_cost,
@@ -105,13 +138,18 @@ struct json_data_contract<LngTerminal>
                                  t.spot_annual_max,
                                  t.spillway_cost,
                                  t.spillway_capacity,
+                                 t.flare_co2_factor,
+                                 t.flare_ch4_factor,
                                  t.use_state_variable,
-                                 t.mean_production_factor,
-                                 t.scost,
+                                 t.energy_equivalent_factor,
                                  t.soft_emin,
                                  t.soft_emin_cost,
                                  t.flow_conversion_rate,
-                                 t.generators);
+                                 t.generators,
+                                 t.gas_node,
+                                 t.regas_factor,
+                                 t.combustion_co2_factor,
+                                 no_alias);
   }
 };
 

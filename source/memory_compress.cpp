@@ -7,10 +7,6 @@
  *            see LICENSING.md
  */
 
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -28,9 +24,9 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/logging.hpp>
 #include <gtopt/low_memory_snapshot.hpp>
 #include <gtopt/memory_compress.hpp>
-#include <spdlog/spdlog.h>
 
 // zstd and zlib are always available (REQUIRED in CMakeLists.txt)
 #include <zlib.h>
@@ -1244,7 +1240,7 @@ void log_compression_stats() noexcept
   try {
     const auto samples = get_compression_stats();
     if (const auto ck = get_checksum_stats(); ck.n_hash + ck.n_verify > 0) {
-      spdlog::info(
+      SPDLOG_INFO(
           "memory checksum[xxh3 {}]: {} ops hashed {} in {:.3f}s ({:.0f} "
           "MB/s); {} ops verified {} in {:.3f}s ({:.0f} MB/s); {} mismatches",
           memory_checksum_impl(),
@@ -1276,7 +1272,7 @@ void log_compression_stats() noexcept
       // One line per codec.  Trade-off readout: ratio + compress speed
       // (`comp_mbs`) for sustained-write workloads, decompress speed
       // (`decomp_mbs`) for sustained-read workloads (SDDP reconstruct).
-      spdlog::info(
+      SPDLOG_INFO(
           "compression[{}]: {} ops compressed {} -> {} (ratio {:.2f}x) "
           "in {:.2f}s ({:.0f} MB/s); {} ops decompressed {} -> {} in "
           "{:.2f}s ({:.0f} MB/s)",

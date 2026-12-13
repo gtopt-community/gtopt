@@ -35,6 +35,9 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "test_csv_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -139,7 +142,7 @@ TEST_CASE(  // NOLINT
   auto [system, simulation] = make_lossy_line_system();
 
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_line_loss_sol_extras_on";
+      gtopt::test::unique_test_path("gtopt_line_loss_sol_extras_on");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -232,7 +235,7 @@ TEST_CASE(  // NOLINT
   auto [system, simulation] = make_lossy_line_system();
 
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_line_loss_sol_solonly";
+      gtopt::test::unique_test_path("gtopt_line_loss_sol_solonly");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -283,6 +286,64 @@ TEST_CASE(  // NOLINT
     }
   }
   CHECK(saw_loss_sol);
+
+  std::filesystem::remove_all(tmpdir);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// The extras streams carry what their comments say: the Line's
+// sign-excluded reduced cost is written as ``flowe_cost`` (never
+// ``flown_cost``), and ``Generator/vom_cost_sol`` is the per-MWh VOM
+// coefficient (gcost), not gcost × dispatch.
+// ─────────────────────────────────────────────────────────────────────
+TEST_CASE(  // NOLINT
+    "LineLP / GeneratorLP - extras names and per-MWh vom_cost")
+{
+  auto [system, simulation] = make_lossy_line_system();
+
+  const auto tmpdir =
+      std::filesystem::temp_directory_path() / "gtopt_line_flowe_vom_extras";
+  std::filesystem::remove_all(tmpdir);
+  std::filesystem::create_directories(tmpdir);
+
+  PlanningOptions opts;
+  opts.output_directory = tmpdir.string();
+  opts.output_format = DataFormat::csv;
+  opts.output_compression = CompressionCodec::uncompressed;
+  opts.model_options.use_single_bus = false;
+  opts.model_options.use_kirchhoff = false;
+  opts.model_options.demand_fail_cost = 1000.0;
+  opts.write_out =
+      OutputSelection {OutputFlags::solution | OutputFlags::extras};
+
+  const PlanningOptionsLP options(opts);
+  SimulationLP simulation_lp(simulation, options);
+  SystemLP system_lp(system, simulation_lp);
+
+  auto result = system_lp.linear_interface().resolve();
+  REQUIRE(result.has_value());
+  REQUIRE(result.value() == 0);
+
+  system_lp.write_out();
+
+  const auto line_dir = tmpdir / "Line";
+  REQUIRE(std::filesystem::exists(line_dir));
+  bool saw_flowe_cost = false;
+  for (const auto& entry : std::filesystem::directory_iterator(line_dir)) {
+    const auto name = entry.path().filename().string();
+    saw_flowe_cost = saw_flowe_cost || name.starts_with("flowe_cost");
+    CHECK_FALSE(name.starts_with("flown_cost"));
+  }
+  CHECK(saw_flowe_cost);
+
+  // g1 serves the 100 MW load plus losses at gcost 10 $/MWh: the VOM
+  // stream is the 10 $/MWh coefficient, not 10 × dispatch.
+  const auto gen = gtopt::test_helpers::read_uid_values_long(
+      tmpdir / "Generator" / "generation_sol", 1);
+  REQUIRE(gen.front() > 100.0);
+  const auto vom = gtopt::test_helpers::read_uid_values_long(
+      tmpdir / "Generator" / "vom_cost_sol", 1);
+  CHECK(vom.front() == doctest::Approx(10.0));
 
   std::filesystem::remove_all(tmpdir);
 }

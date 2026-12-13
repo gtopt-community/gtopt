@@ -237,6 +237,7 @@ export const EXTRA_ARGS_ALLOWED: Readonly<Record<string, boolean>> = {
   "--cpu-quota": true,
   "--build-mode": true,
   "--pricing-mode": true,
+  "--price-convention": true,
   "--constraint-mode": true,
   "--sddp-max-iterations": true,
   "--sddp-min-iterations": true,

@@ -1,5 +1,9 @@
 # sddp2gtopt — PSR SDDP to GTOpt Converter
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 Converts a **PSR SDDP** (*Stochastic Dual Dynamic Programming*, by PSR
 Inc.) case directory into a GTOpt JSON planning, mirroring the role
 [`plp2gtopt`](plp2gtopt.md) plays for PLP cases.
@@ -95,11 +99,29 @@ gtopt --lp-only -s gtopt_demo/gtopt_demo.json
 | `-i, --input-dir DIR`         | —       | Same as positional, takes precedence              |
 | `-o, --output-dir DIR`        | inferred| Output dir, next to the input (`sddp_X` → `gtopt_X`, else `gtopt_<X>`); the JSON is `<dir>/<dir-name>.json` |
 | `--hydro-cost $/MWh`          | `0`     | Uniform hydro water-value stand-in (no-storage .dat)|
+| `--compress-csv {auto,never,always}` | `auto` | CSV input tables >= 4 KiB as `<name>.csv.zst` ([Compressed CSV files](../input-data.md#compressed-csv-files)) |
 | `--import-limit MW`           | —       | `.dat` path: cap aggregate interconnection import (GUA↔MEX ≈ 200); see [Interconnection imports](#interconnection-imports) |
 | `--blocks-per-stage K`        | `0`     | `0` = single-stage monolithic; divisor of horizon → daily stages → sddp/cascade |
 | `--num-scenarios N`           | all     | Block studies: keep the first N historical series |
 | `--method {sddp,monolithic,cascade}` | `sddp` | Block studies: planning method written to the JSON |
+| `--additional-years auto\|N` | `auto` | Block studies: buffer years appended to the horizon (`auto` = `NUMERO DE ANOS ADICIONAL`); each repeats the last study year's data, stages named `<label>-buffer`.  The inflow series run on into the next historical years, as PSR's forward series do; the PSR replay (no wrap) stops with an error when the `hinflw` record has no such year |
+| `--water-values-from XLSX` | — | Block studies: XM long-term SDDP workbook (sheet `VALOR MARGINAL AGUA`, optional `Evo Embalses`) → one boundary cut on the reservoir end volumes (`boundary_cuts.csv`, `future_cost_array`); see [XM water values](#xm-water-values-as-a-boundary-cut---water-values-from) |
+| `--water-values-month YYYY-MM` | horizon end | Month of `--water-values-from` used (default: the month the converted horizon ends, buffer years included) |
+| `--water-values-units {usd_mwh,kusd_hm3}` | `usd_mwh` | Reading of the XM values: energy-equivalent USD/MWh (× cumulative production factor × 10⁶/3600 MWh/hm³ per MW/(m³/s)), or the literal `kUSD/hm3` label (× 1000) |
 | `--deficit-segments {first,all,split}` | `first` | Block studies: `first` = one demand per bus priced at the first deficit segment; `all` = native `model_options.demand_fail_segments` curve; `split` = one `<demand>_deficit<k>` demand per segment (see [Deficit cost curve](#deficit-cost-curve---deficit-segments)) |
+| `--coupler-mode {tie,raw}` | `tie` | Block studies: bus couplers / bus sections with a placeholder reactance (`\|X\|/V²` below gtopt's tie floor, or below 1/50 of their kV-class median with `X/R < 3`) are written as gtopt's explicit zero-impedance tie (`reactance: 0`, lossless; ratings, uids and buses kept); `raw` keeps the source reactance |
+| `--legacy-auto-penalty`       | off     | Block studies: old handling of PSR automatic penalties (`Penal: -1`): `vminme` rows dropped, `mntome` rows hard.  Default: priced at the PSR automatic penalty (see [Automatic penalties](#automatic-penalties-penal--1)) |
+| `--irrigation-mode {hard,soft}` | `hard` | Block studies: irrigation (`riegme`) and minimum total outflow (`mntome`) as binding rules after a deliverability screen against the water that can reach the plant (`hard`), or priced (`soft`: the `.dat` penalty, else 1.1 × deficit cost × downstream production factors), for comparison.  Independent of `--qmin` |
+| `--qmin {soft,hard,off}` | `soft` | Minimum turbined flow (`chidro` `QMin`, PSR `min_turbine`), capped at the turbine capacity and the available power over the production factor.  `soft` (PSR semantics, SDDP Manual sec. 3.3.3): priced floor (`fmin_fcost` = the `.dat` penalty, else 1.1 × deficit cost × accumulated production factor) whatever `--irrigation-mode` is, kept out of the hard deliverability screen; `hard`: binding floor after the cascade-aware deliverability screen; `off`: not modelled (see [Minimum turbined flow](#minimum-turbined-flow---qmin)) |
+| `--max-outflow` / `--no-max-outflow` | on | Block studies: model `mxtome` (maximum total outflow) as a soft cap on turbined + spilled flow (see [Maximum total outflow](#maximum-total-outflow-mxtome)) |
+| `--spillway` / `--no-spillway` | on | Block studies: every reservoir gets an uncapped overflow `Waterway` `vt_<plant>`, separate from the controlled release, so `mntome`/`mxtome` bind only turbined + gated spill.  `--no-spillway` = PSR eq. 4.5, every spill inside the total outflow (see [Spillways](#spillways---spillway)) |
+| `--spillway-capacity {source,default,none}` | `source` | Block studies: spillway `vt_` capacity: published value of the dam (`data/*_spillway_capacity.csv`) else the default; the default for all; or uncapped |
+| `--spillway-default-capacity M3S` | `6000` | Block studies: spillway capacity of a reservoir with no published value (flagged in the log) |
+| `--spill-pond-below HM3` | `5` | Block studies: below this usable storage `VMax − VMin` a plant is a run-of-river intake pond: its spill stays the river (`s_` to `VAA`), no spillway |
+| `--spill-destination {sink,downstream}` | `sink` | Block studies: where reservoir spill goes: `sink` leaves the system (never turbined, withdrawn or counted towards a minimum flow downstream); `downstream` reaches the `VAA` plant, for comparison |
+| `--spill-cost {none,psr}` | `none` | Block studies: price of spilled water (spillways, PSR spill waterways, junction drains): `none` = free; `psr` = the `sddp.dat` spill penalty on every spill path, for comparison |
+| `--spill-om-cost USD_PER_HM3` | `0.1` | `model_options.spill_om_cost` (both front-ends): reservoir-gate spill O&M tie-break, added on top of any `--spill-cost psr` price; `0` writes `0` (off). See [usage](../usage.md#reservoir-spill-om-cost) |
+| `--legacy-profile coes` | none | Block studies: replicate the COES PSR SDDP conventions: `--no-spillway` and `--spill-cost psr` (explicit flags win).  Default: the clean gtopt network (spillways to the sink, free spill) |
 | `--info`                      | off     | Print case summary and exit                       |
 | `--validate`                  | off     | Run schema sanity checks and exit                 |
 | `--sanity-report PATH` | not set | Write the post-conversion data-quality report as JSON (the summary is always logged): per-kV `|X|/V²` / `R/V²` distribution and lines below the tie threshold, kV-class impedance outliers, X/R, non-standard / mistyped bus kV, zero-rated units (and those still committed), profiles outside [0, 1], reservoirs without `emin` under an agreement reserve level, water-right rewards above the demand fail cost.  Same report on an existing case: `python -m gtopt_shared.sanity_report case.json` |
@@ -108,6 +130,33 @@ gtopt --lp-only -s gtopt_demo/gtopt_demo.json
 | `--operator {auto,none,aemo,amm,cen,coes,eor,xm}` | `auto` | Operator whose conventions apply (detected from the input); logged, does not change the output yet |
 | `--source-version X`          | detected| SDDP layout generation (`16`, `17`); see [Supported source versions](#supported-source-versions) |
 | `-V, --version`               | —       | Print version and exit                            |
+
+### XM water values as a boundary cut (`--water-values-from`)
+
+PSR input bundles carry no future-cost function, so a block study converted
+without buffer years leaves the end storage free and the LP empties the
+reservoirs.  XM publishes its long-term SDDP runs as Excel workbooks
+(`LP_*.xlsm`); `--water-values-from` reads one month of them (default: the
+month the horizon ends) and writes a single cut
+
+```
+α ≥ Σ_r wv_r · (V̂_r − V_r)        (installed as an equality, α free)
+```
+
+on the end volumes `V_r` [hm³] of the reservoirs XM lists:
+
+- `wv_r` [USD/hm³] = XM water value [USD/MWh] × cumulative production
+  factor of the reservoir at the last stage (its turbine plus every plant
+  downstream on the turbined-water path) [MW/(m³/s)] × 10⁶/3600.  The sheet
+  is labelled `kUSD/hm3`, but its values are of the same order for high- and
+  low-head reservoirs and track XM's marginal cost, so they are read as
+  energy-equivalent USD/MWh (US$ constant at the start of the simulation);
+  `--water-values-units kusd_hm3` takes the label literally.
+- `V̂_r` = XM's mean end volume of the month (`Evo Embalses`, fraction of the
+  useful volume, mapped onto `vmin`/`emax` of the case), else `eini`.
+
+Reservoirs XM does not list stay out of the cut (logged).  The workbook is
+read with openpyxl `data_only` (macros never run).
 
 ## Importing PSR SDDP results (`--results`)
 
@@ -146,8 +195,11 @@ charge and duals are not in these files.  `gtopt2sddp --results` writes the
 same files from a gtopt run.
 
 The imported directory is written exactly as a `gtopt` run of the converted
-case would write it: one hive partition per (scene, phase)
-(`<Class>/<field>.parquet/scene=<S>/phase=<P>/part.parquet`), the long
+case would write it, in the case's `output_partition` layout: one file
+per (stream, scene) with one row group per phase and a `phase` column
+(`<Class>/<field>.parquet/scene=<S>/part.parquet`, `per_scene`, the
+default) or one hive partition per (scene, phase)
+(`<Class>/<field>.parquet/scene=<S>/phase=<P>/part.parquet`, `per_phase`), the long
 schema `scenario, stage, block, uid` (`int32`) `value` (`float32`, rounded
 to `output_round_decimals`), gtopt's uids, Parquet `zstd` (or the case's
 `output_compression`), exact zeros of `_sol` streams dropped and `_dual`
@@ -295,7 +347,7 @@ then assembles the GTOpt JSON.
 | `Tipo_Etapa`          | sets per-stage hour budget (see below)        |
 | `NumeroEtapas`        | length of `simulation.stage_array`            |
 | `NumeroBlocosDemanda` | blocks per stage                              |
-| `DeficitCost[0]`      | `options.demand_fail_cost`                    |
+| `min(DeficitCost)`    | `options.demand_fail_cost`                    |
 | `TaxaDesconto`        | `options.annual_discount_rate`                |
 | `CurrencyReference`   | preserved on `SystemSpec.currency`            |
 
@@ -450,6 +502,9 @@ Worked example from `case0` (Tipo_Etapa = 2 → 730 h, 1 block):
 | `block_array`    | `NumeroBlocosDemanda` blocks per stage  |
 | `scenario_array` | always **1** in v0 (probability = 1)    |
 
+Cases with several scenes (the `.dat` front-end with SDDP / cascade)
+get `Scene.exchange_group` from `gtopt_shared.scene_exchange`
+, as in `plp2gtopt`.
 Multi-scenario stochasticity (forward/backward Monte-Carlo from
 `Series_Forward` / `Series_Backward` and the AR-P inflow model in
 `hparam.dat`) is the v4 deliverable.  Until then the converted
@@ -588,6 +643,8 @@ hydros to generators:
   (spill to sea, PSR `SerVer = 0`) only when `VAA` is blank; otherwise
   an uncapped spill **Waterway** carries the surplus to the `VAA`
   plant's junction, so spilled water stays in the cascade;
+- a spillway **Waterway** `vt_<plant>` on every reservoir (see
+  [Spillways](#spillways---spillway));
 - a **Reservoir** on that junction for every storage plant — `emin`/`emax`
   = `VMin`/`VMax` [hm³], and the **initial volume** interpolated from the
   initial *elevation* `VInic` (metres) over the reservoir's embedded
@@ -700,21 +757,27 @@ sddp2gtopt -i coes_2026/ -o coes_small/ --num-scenarios 8 --method monolithic
 
 | PSR file | gtopt element / field |
 |----------|-----------------------|
-| `sddp.dat` | stage type/start/count, blocks, number of series, hydro start year, network and losses flags, discount rate (`simulation.annual_discount_rate`), deficit cost (`demand_fail_cost`), spill penalty |
+| `sddp.dat` | stage type/start/count, blocks, number of series, hydro start year, network and losses flags, discount rate (`simulation.annual_discount_rate`), deficit cost (`demand_fail_cost`), spill penalty (only with `--spill-cost psr`) |
 | `duvame<nb>.dat` / `durfix<nb>.dat` | block durations per (year, month) / fixed % split |
 | `deme<nb><sfx>.dat` + `dbf<nb><sfx>.dat` | `Demand` per bus, MW: class energy (GWh) per block × normalised bus weights (latest `dbf` date ≤ stage) |
 | `dbus.dat` (fixed or CSV) + `busconnection.dat` + `volt.dat` | `Bus` (kV); generator → bus via `tg`/`Plnt` or `PlantType`/`PlantCode` |
 | `dcirc.dat` / `mcirc.dat` (v2 fixed, legacy, or CSV) | `Line`: R/X % on the 100 MVA base → per-unit (`x_pu = X/100`, no kV involved); rating → `tmax`; dated changes and entry → `active` |
-| `ctermi<sfx>.dat` / `mtermi<sfx>.dat` | thermal `Generator`: `pmax` = GerMax × availability × (1−Teif)(1−Ih); `gcost` = CEsp1 × fuel + CVaria; `pmin` = GerMin only when MR = 1 |
+| `ctermi<sfx>.dat` / `mtermi<sfx>.dat` | thermal `Generator`: `pmax` = GerMax × derating (below); `gcost` = CEsp1 × fuel + CVaria; `pmin` = GerMin only when MR = 1; multi-fuel siblings (`NAdF` + codes, User Manual §7.1.3) take the principal's GerMin, ICP/IH, MR and maintenance, and share its units through one `user_constraint` `fuel_<principal>_<stage>` per run of stages: Σ_k (P / pmax_k) g_k ≤ P (P = largest pmax of the stage) |
 | `ccombu<sfx>.dat`, `combme<sfx>.dat` | fuel cost; the monthly series overrides the constant |
-| `pmtrme`/`pmhime<sfx>.dat` | maintenance: file- or table-level units/info flags (reduction or absolute, units/%/MW) |
+| `pmtrme`/`pmhime<sfx>.dat` + `USA CRON. MANTENIMIENTO` | derating (User Manual §5.1.3 k–l, §5.3, §7.1.1 d–e): in a period the maintenance schedule covers (flag 1) `pmax` = capacity × schedule availability × (1 − ICP) (thermal ICP = Teif); any other period (blank: operators export a rolling 12-month / 52-week window), or flag 0, capacity × (1 − IH). ICP and IH are never applied together; a year without schedule data never borrows another year's. File- or table-level units/info flags (reduction or absolute, units/%/MW) |
 | `rrme<nb><sfx>.dat` | reserve derating of `pmax` (%) |
 | `gmme`/`rgme<nb><sfx>.dat` | `<` caps `pmax`; `>`/`=` become a soft `pmin` (`pmin_fcost` = deficit cost) |
-| `chidro<sfx>.dat` / `mhidro<sfx>.dat` | hydro `Generator` + `Turbine` (FPMed, QMax), `Reservoir` when VMax > VMin (state variable, `eini` from `VInic`: p.u., or elevation via the Cota/Vol table when `tini` = 1), downstream turbined (`TAA`) and spilled (`VAA`) `Waterway`s |
-| `vminme`/`vmxome<sfx>.dat` | soft `Reservoir` minimum (`soft_emin` + penalty) / `emax` |
-| `mntome`, `riegme<sfx>.dat` | soft minimum outflow / irrigation withdrawal `Waterway`s (`fmin_fcost`) |
+| `chidro<sfx>.dat` / `mhidro<sfx>.dat` | hydro `Generator` (`gcost` = variable O&M `Cos.O&M`, $/MWh, per stage with the mods) + `Turbine` (FPMed, QMax), `Reservoir` when VMax > VMin (state variable, `eini` from `VInic`: p.u., or elevation via the Cota/Vol table when `tini` = 1), downstream turbined (`TAA`) and spilled (`VAA`) `Waterway`s; filtration (`Filt1..5` × `Vol1..5`, to the `.faa` plant): `filt_<plant>` `Waterway` + `ReservoirSeepage` (constant curve: slope 0; else one segment per pair of points) |
+| `vminme`/`vmxome<sfx>.dat` | soft `Reservoir` minimum (`soft_emin` + penalty; `Penal: -1` = PSR automatic penalty) / `emax` |
+| `vespme<sfx>.dat` (weekly `vespse<sfx>.dat`) | flood-control ceiling (volumen de espera): hard `emax = min(VMax, vmxo, vesp)` per stage where `vesp > VMin`; `Penal` ignored (see [Reservoir curves](#reservoir-curves-vesp-vale-car)) |
+| `valeme<sfx>.dat` (weekly `valese<sfx>.dat`, any case) | alert volume: second soft floor on the end-of-stage volume (stage-scope `user_constraint` `vale_<plant>_<stage>`); dropped where not above the operating minimum |
+| `carime<sfx>.dat` (weekly `carise<sfx>.dat`) + `AVRS` of `sddp.dat` | risk-aversion curve (CAR): one soft stage-scope `user_constraint` `car_<system>_<stage>` on the stored energy |
+| `mntome`, `riegme<sfx>.dat` | soft minimum outflow / irrigation withdrawal `Waterway`s (`fmin_fcost`; `mntome` `Penal: -1` = PSR automatic penalty) |
+| `chidro<sfx>.dat` `QMin` | minimum turbined flow: `qmin_<plant>` `Waterway` feeding the turbine's own junction, soft by default (`fmin_fcost`), see [Minimum turbined flow](#minimum-turbined-flow---qmin) |
+| `mxtome<sfx>.dat` | soft maximum total outflow (turbined + spilled): outlet `Waterway` `out_<plant>` with `fmax` = cap plus a parallel `xs_<plant>` priced at `fcost` = `Penal` |
+| `chidro<sfx>.dat` (reservoirs, `VMax − VMin` ≥ `--spill-pond-below`) | spill to the sink: PSR `VAA` dropped; spillway `Waterway` `vt_<plant>` from the reservoir junction with no `junction_b`, `fmax` = spillway capacity (`--spillway-capacity`); free (`--spill-cost psr`: `fcost` = `sddp.dat` spill penalty); `--spill-destination downstream` keeps the `VAA`.  Ponds and run-of-river plants keep the river spill `s_<plant>` to `VAA` |
 | `mxtbme<sfx>.dat` | turbine flow cap |
-| `hinflw.dat` | `Flow` inflows: scenario *s* = historical year `ANO COND. INIC. HIDRO` + *s* − 1, same calendar month; station = plant `PV`.  Stations of plants that never operate in the horizon flow to the next in-service plant downstream |
+| `hinflw.dat` | `Flow` inflows: scenario *s* = historical year `ANO COND. INIC. HIDRO` + *s* − 1, same calendar month, advancing with the study year (buffer years included); a year past the record is an error.  Station = plant `PV`.  Stations of plants that never operate in the horizon flow to the next in-service plant downstream |
 | `cgnd<sfx>.dat`, `gndsite<sfx>.dat`, `mgnd<sfx>.dat` | renewable `Generator` (PotIns × FatOpe) |
 | `blrenw<nb><sfx>.dat`, `blrenw<nb>[<sfx>]0.dat` (CSV or binary), `gndme<nb><sfx>.dat` | `GeneratorProfile` (scenario × stage × block) |
 | `cbattery`/`mbattery<sfx>.dat` | `Battery` |
@@ -729,6 +792,165 @@ Existence flags (`Tipo`/`Type`/`Existing` = 1) mark *future* elements.  A
 future element enters service at the date of its first modification record.
 A future element with no modification record never operates.
 
+### Minimum turbined flow (`--qmin`)
+
+`QMin` of `chidro` is a floor on the TURBINED flow (the total outflow
+minimum is `mntome`).  PSR SDDP relaxes it with a slack priced "high"
+(SDDP Manual de Metodologia sec. 3.3.3), so the default `--qmin soft`
+writes it as a priced floor: the `.dat` penalty when given, else the
+priority-irrigation default 1.1 × deficit cost × the production factors of
+the plant and of the plants downstream of it.  This is independent of
+`--irrigation-mode`: under the default `--irrigation-mode hard` only the
+irrigation and minimum outflow enter the hard rows and their
+deliverability screen; a soft `QMin` counts as 0 there.
+
+`--qmin hard` imposes the floor as a binding rule after the deliverability
+screen (cascade-aware: upstream plants first, their screened floors
+netted out of the closure inflow, the shared storage credited once), with
+every cut listed in the conversion notes.  `--qmin off` drops it.  The
+`.dat` dispatch front-end follows the same modes (soft: priced
+`fmin_fcost`, no screen; hard: screened floor).
+
+### Automatic penalties (`Penal: -1`)
+
+In the PSR monthly constraint files a penalty of `-1` (or no `Penal:`
+value) means *automatic*, not "no constraint": PSR echoes it as
+`Automatico` in `sddp.out`.  The SDDP Methodology Manual (section
+"Volúmenes mínimos operativos" and the constraint table "Clasificación de
+las restricciones") prices a violated minimum operative storage at
+
+    1.1 × deficit cost [$/MWh] × Σ production coefficients [MWh/hm³]
+
+of the plant and of every plant downstream, so the floor gives way only
+when it is physically impossible to meet.  (Source: PSR, *SDDP Manual de
+Metodología*, sections 4.3 and 11, as reproduced in ASEP Panamá, Plan
+Indicativo de Generación 2019-2033, Tomo II, [Anexo 9][asep-sddp].)
+
+[asep-sddp]: https://asep.gob.pa/wp-content/uploads/electricidad/consultas_publicas/2019/cp_012-2019/tomoII-plan_indicativo_generacion_2019-2033/tomoII-anexo_9-metodologia_modelos_Optgen_SDDP.pdf  sddp2gtopt applies that
+formula to automatic rows of `vminme` (`soft_emin_cost`, $/hm³),
+`mntome` (`fmin_fcost`) and `mxtome` (`xs_` `fcost`, both $/(m³/s·h) =
+`1.1 × deficit × Σ FPMed`).  The deficit cost is the first segment of
+`Costo Deficit` (the case's `demand_fail_cost`); Σ FPMed follows the
+turbined path (`TAA`), skipping plants out of service in the horizon.  A
+plant with no generation downstream takes the largest Σ of the system.
+Each automatic row is logged:
+
+```text
+INFO hydro Eulalia14 Em: vmin penalty automatic (PSR -1) = 1.1 x 6000 $/MWh x 26.14 MW/(m3/s) = 172518 $/(m3/s.h)
+```
+
+`--legacy-auto-penalty` restores the old conversion: automatic `vminme`
+rows were dropped and automatic `mntome` rows became hard floors.
+Explicit penalties are unchanged in both modes.  `riegme` keeps its own
+fallback (deficit cost × 0.0036 when the penalty is 0 or negative).
+
+### Reservoir curves (`vesp`, `vale`, CAR)
+
+Sources: PSR, *SDDP Manual de Usuario* §5.6, §5.7, §11.7, §16.9; *SDDP
+Manual de Metodología* §4.11 (ASEP Panamá, [Anexo 9][asep-sddp]).
+
+- **Volumen de espera** (`vesp`): the maximum storage of each stage,
+  set to avoid floods downstream.  PSR uses the minimum of `VMax` and
+  the table, "equivalent to a physically smaller reservoir": the ceiling
+  is hard (`Reservoir.emax`, per stage) and its `Penal` is ignored.  A
+  soft minimum above the ceiling is capped at it.
+- **Volumen de alerta** (`vale`): a soft floor above the minimum
+  operative volume (`vminme`, the reservoir's `soft_emin`).  Automatic
+  penalty (`Penal: -1`): 1.1 × the most expensive thermal [USD/MWh] ×
+  Σ FPMed of the plant and the plants downstream / 0.0036 [MWh/hm³], in
+  USD/hm³, so the alert gives way only to avoid rationing; an explicit
+  penalty is k$/hm³.  Reservoirs keep one `soft_emin`, so the alert is a
+  stage-scope `user_constraint` `reservoir('r_X').efin >= v` with that
+  `penalty`.  Stages where the alert is not above `max(VMin, vminme)`
+  get no row; a plant redundant in every stage is logged (INFO) and
+  skipped.
+- **Curva de aversión al riesgo** (CAR, `cari`, used when `AVRS` ≠ 0):
+  per stage, the minimum stored energy in % of the system's maximum
+  storable energy (eq. 4.18), on the end-of-stage volumes:
+
+  ```text
+  Σ_j ρ_j·efin_j + δ ≥ Σ_j ρ_j·VMin_j + car_t · Σ_j ρ_j·(emax_jt − VMin_j)   [MWh]
+  ```
+
+  `ρ_j` = Σ FPMed of reservoir *j* and the plants downstream / 0.0036
+  [MWh/hm³]; `emax_jt` the stage ceiling.  `δ` costs 1.1 × the most
+  expensive thermal [USD/MWh] (`Penal: -1`, PSR reference penalty) or
+  the explicit `Penal` [USD/MWh].  One stage-scope `user_constraint` per
+  stage with `car_t > 0`; buffer years repeat the last study year.
+
+### Maximum total outflow (`mxtome`)
+
+`mxtome` limits the total outflow of a plant, turbined plus spilled (PSR
+"defluencia total máxima"), softly at its `Penal` [k$/hm³].  The plant
+gets an outlet junction `jo_<plant>`: every release (turbine and spill)
+leaves the plant junction through it.  The outlet `Waterway`
+`out_<plant>` carries the cap as `fmax` (and the `mntome` floor, if
+any), and a parallel `xs_<plant>` with `fcost` = `Penal` × 1000 ×
+0.0036 $/(m³/s·h) takes the flow above the cap.  Irrigation withdrawals
+(`riegme`) are not outflow and stay on the plant junction.  Months
+without a cap are left open (99999 m³/s).  A `Penal` of 0 leaves the
+row out (logged as `simplified:`), `-1` is automatic (above).
+`--no-max-outflow` skips the file, as before.
+
+### Spillways (`--spillway`)
+
+PSR bounds the total outflow `u + s` (turbined + spilled) with the
+`mntome` / `mxtome` limits (SDDP Methodology Manual, sec. 4.5, eq. 4.5:
+`Δmin ≤ u + s + δ1 − δ2 ≤ Δmax`, both violations priced; reproduced in
+ASEP Panama, *Plan Indicativo de Generación 2019-2033*, Tomo II,
+Anexo 9).  PSR has no separate spillway: every drop that leaves a plant
+counts towards its cap, so a soft cap whose wet-season inflow is several
+times the cap is "violated" in every operation (only the penalty level
+makes that cheap or dear).
+
+By default reservoir spill never enters the basin.  A *reservoir* is a
+plant with usable storage `VMax − VMin` ≥ `--spill-pond-below` (default
+5 hm³); smaller storages are run-of-river intake ponds, whose spill is the river
+bypassing the intake and keeps PSR's routing (`s_<plant>` to the `VAA`
+plant: river continuity for downstream intakes and minimum flows).
+
+- destination `sink` (default): the reservoir's PSR spill target is
+  dropped.  Its spill leaves through a spillway `vt_<plant>` from the
+  reservoir junction `j_<plant>` with no `junction_b` (the sink); with
+  an outlet (`mntome` / `mxtome`) the spillway sits *before* the outlet
+  `j → jo`, so the total-outflow caps bind only the controlled release,
+  never the overflow (the gated spill behind the outlet drains at `jo`).
+  Spilled water can never be turbined, withdrawn or counted towards a
+  minimum flow downstream, so the optimiser has no incentive to route a
+  release around a cap through the spill.  Downstream minimum flows and
+  irrigation must be met by the turbined release;
+- destination `downstream`: PSR routing (`s_<plant>` to the `VAA`
+  plant), plus with an outlet a `vt_<plant>` to the `VAA` plant (the
+  sink when `VAA` is blank), for comparison;
+- spillway capacity (`fmax` of `vt_`, `--spillway-capacity`): PSR has
+  no spillway-capacity field, so `source` (default) takes the published
+  capacity of the dam from `scripts/sddp2gtopt/data/*_spillway_capacity.csv`
+  (one row per PSR plant, with the source URL; Peru: Poechos 5500 m³/s
+  gated spillway split 40/60 between Poechos1/Poechos2 by volume,
+  Gallito Ciego 1630 m³/s) and otherwise `--spillway-default-capacity`
+  (6000 m³/s, Chile's legal reference: no Peruvian equivalent found;
+  every defaulted reservoir is listed in a warning).  `default` caps
+  every spillway at the default, `none` leaves it uncapped.  A reservoir
+  without an outlet whose own monthly inflow exceeds turbine plus
+  spillway capacity is reported per hydrology with its worst month
+  (flood infeasible when full).  The river spill `s_` of ponds and
+  run-of-river plants stays uncapped;
+- spill paths are free:
+  spilled water is never priced by default (`--spill-cost none`, also
+  for the river spill `s_<plant>` of ponds and the junction drains);
+  `--spill-cost psr` prices every spill path at the `sddp.dat` spill
+  penalty, for comparison.  What keeps spill from being a voluntary
+  outlet is structural (the sink), not a price.
+
+The LP may use the spillway at any storage level (PSR's
+non-controllable-spill MIP, `VNC`, "spill only when full", is not
+modelled); wasting water costs its water value, so it only spills when
+the water is worth nothing or a cap would cost more.  An overflow-only
+spillway (spill only above the crest) needs a reservoir-level spill
+mode in gtopt.
+`--no-spillway` restores the PSR network (every spill to the `VAA`
+plant, inside the total outflow).
+
 ### Deficit cost curve (`--deficit-segments`)
 
 `sddp.dat` lists the deficit cost as up to four `% / cost` pairs under
@@ -738,8 +960,8 @@ study-wide (same for every bus and stage); segments with `% = 0` are
 ignored.  gtopt has one `fcost` per demand, so:
 
 - `--deficit-segments first` (default): one demand per bus, priced by
-  `model_options.demand_fail_cost` = first segment cost.  Output is
-  byte-identical to earlier versions.
+  `model_options.demand_fail_cost` = the cheapest segment cost (the
+  VOLL; the first one in every PSR case seen so far).
 - `--deficit-segments all`: one demand per bus (as `first`) plus the
   native stepwise curve `model_options.demand_fail_segments` =
   `[{"fraction": pct_1/100, "cost": c_1}, …, {"cost": c_K}]` (last
@@ -748,12 +970,14 @@ ignored.  gtopt has one `fcost` per demand, so:
   (total) plus `Demand/fail_seg<k>_sol` per segment.
 - `--deficit-segments split`: each demand becomes one sibling per segment,
   `d_<bus>_deficit<k>`, with `lmax` = `pct_k / 100` × original and
-  `fcost` = segment cost.  The last segment is open-ended: it takes
-  whatever the others leave, so the siblings always add up to the full
-  demand (a warning is logged when the `%` do not sum to 100).  Segment 1
+  `fcost` = segment cost (none on the cheapest).  The last segment is
+  open-ended: it takes whatever the others leave, so the siblings always
+  add up to the full demand (a warning is logged when the `%` do not
+  sum to 100).  Segment 1
   keeps the original uid; segment `k` gets `uid + (k-1)·10^d`, with
   `10^d` above every demand uid.  `demand_fail_cost` and the soft-`pmin`
-  penalty stay at the first segment cost.  Curtailment per segment is the
+  penalty stay at the cheapest segment cost, whose siblings carry no
+  `fcost` of their own.  Curtailment per segment is the
   `Demand/fail_sol` of each sibling; served load at a bus is the sum over
   `_deficit<k>`.
 
@@ -783,17 +1007,16 @@ $ sddp2gtopt -i gu_case/ -o gu_tiers/ --deficit-segments split
   block representation is used.
 - Unit commitment, ramps, min up/down (`opectr`), start-up costs: not
   modelled.
-- Hydro production-factor × volume curves, evaporation, filtration and
+- Hydro production-factor × volume curves, evaporation and
   non-controllable spill: not modelled; FPMed is used.
-- Maximum total outflow (`mxtome`), joint reserves (`rsme`/`resger`), gas
+- Joint reserves (`rsme`/`resger`), gas
   network, sum-of-circuit limits
   (`csumcirc`), emission costs: not modelled.
 - Random generator/circuit outages: not modelled; only the deterministic
-  Teif/Ih derating is applied.
+  maintenance × (1 − ICP) / (1 − IH) derating is applied.
 - Multi-segment deficit cost curves: the first segment's cost is used,
   unless `--deficit-segments all|split` (below).
 - `volini.dat` (binary, often stale) is ignored; `VInic` is used instead.
-- Additional years (`NUMERO DE ANOS ADICIONAL`) are not added.
 
 ## Roadmap and deferred mappings
 

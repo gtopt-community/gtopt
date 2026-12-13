@@ -31,6 +31,15 @@ from typing import Any, Optional
 from .base_parser import BaseParser
 
 
+#: PLP ``FactTiempoH`` (``pxp.fpp:366``): dam³ carried by 1 m³/s over one
+#: hour (3600 m³ = 3.6 dam³).  ``leemat.f:118-119`` multiplies ``CCauFal``
+#: and ``CVert`` (read in $/dam³) by it, so their LP coefficients on the
+#: per-block flow columns are ``value × 3.6 × BloDur`` (``genpdago.f:101``,
+#: ``genpdver.f:159``; ``plpeta.dat`` time unit ``'H'``).  A PLP $/dam³
+#: price times this factor is the gtopt per-flow price $/(m³/s·h).
+PLP_DAM3_PER_FLOW_HOUR: float = 3.6
+
+
 class PlpmatParser(BaseParser):
     """Parse ``plpmat.dat`` — mathematical solver parameters.
 
@@ -39,8 +48,10 @@ class PlpmatParser(BaseParser):
     - ``max_iterations`` — ``PDMaxIte``, the PD (primal-dual) iteration limit
     - ``pd_error`` — ``PDError``, convergence tolerance
     - ``default_cuts`` — ``NPlanosPorDefecto``, default number of cuts/planes
-    - ``flow_fail_cost`` — ``CCauFal``, hydro flow failure cost ($/MWh)
-    - ``vert_cost`` — ``CVert``, default vertimiento (per-block spill) cost.
+    - ``flow_fail_cost`` — ``CCauFal``, flow-failure (fictitious inflow
+      ``qaf``) cost, raw file value in **$/dam³** (× 3.6 → $/(m³/s·h)).
+    - ``vert_cost`` — ``CVert``, default vertimiento (per-block spill ``qv``)
+      cost, raw file value in **$/dam³** (× 3.6 → $/(m³/s·h)).
       Used as the fallback spillway_cost for reservoirs that do NOT appear
       in plpvrebemb.dat (those that do appear use their per-embalse
       ``Costo de Rebalse`` instead).

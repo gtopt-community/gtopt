@@ -29,7 +29,7 @@ CTest: `line_loss_accuracy_case118`, `line_loss_accuracy_case300`
   shunt conductances as constant-power load (see
   `cases/ac_lmp_ieee300/make_case.py`).  Rated variant: every branch has
   `tmax = 2·|f| + 10` MW, `|f|` from the DC power flow at the MATPOWER
-  dispatch, so a few lines bind.  `<case>_rated.json.gz` is that gtopt
+  dispatch, so a few lines bind.  `<case>_rated.json` is that gtopt
   case (minified JSON).
 - `<case>_acopf_lmp.csv`: AC-OPF bus LMPs [$/MWh] of the same network
   and ratings (PowerModels polar AC-OPF, Ipopt `tol = 1e-9`), computed

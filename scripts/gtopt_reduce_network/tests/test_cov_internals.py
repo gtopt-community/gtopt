@@ -54,6 +54,7 @@ from gtopt_reduce_network._reduce import (
 from gtopt_reduce_network._simplify import _write_lossfactor
 from gtopt_reduce_network._topology import LineGraph, build_line_graph
 from gtopt_reduce_network._user_constraints import filter_line_user_constraints
+from gtopt_shared.dataframe import to_wide_layout
 
 # ---------------------------------------------------------------------------
 # builders
@@ -566,6 +567,10 @@ def test_reduce_case_dc_lines_tags_and_drop(tmp_path: Path):
     pd.DataFrame(
         {"stage": [1, 1], "block": [1, 2], "uid": [1, 1], "value": [50.0, 60.0]}
     ).to_parquet(line_dir / "tmax_ab.parquet")
+    # A scheduled voltage makes the AC equivalents carry a reactance stem.
+    pd.DataFrame({"stage": [1], "uid:1": [220.0]}).to_parquet(
+        line_dir / "voltage.parquet"
+    )
     case = _case(_reduce_case_dict())
     cfg = ReduceConfig(
         target_buses=3,
@@ -577,7 +582,10 @@ def test_reduce_case_dc_lines_tags_and_drop(tmp_path: Path):
     res = reduce_case(case, cfg)
     lines = res.case.array("line_array")
     assert any(ln.get("type") == "dc" for ln in lines)
-    assert all(ln.get("tmax_ab") != "tmax_ab_r" for ln in lines if ln.get("type"))
+    # DC equivalents take the capacity schedule too, never an impedance.
+    dc = [ln for ln in lines if ln.get("type") == "dc"]
+    assert all(ln.get("tmax_ab") == "tmax_ab_r" for ln in dc)
+    assert all("reactance" not in ln for ln in dc)
     assert any(ln.get("tmax_ab") == "tmax_ab_r" for ln in lines)
     assert (line_dir / "tmax_ab_r.parquet").exists()
     protected = [ln for ln in lines if ln.get("name") == "l6"]
@@ -668,11 +676,13 @@ def test_aggregate_schedules_all_fields_with_empty_corridor(tmp_path: Path):
         reduced_tag="t",
         aggregated_lines=[_eq(90, [1, 2]), _eq(91, [])],
         original_line_array=[{"uid": 1, "tmax_ab": 7.0}, {"uid": 2, "tmax_ab": 8.0}],
+        corridor_capacity="sum",  # the gating mechanics, not the rule
     )
     # voltage is an input only: equivalents carry the scalar V = 10.
-    assert set(out) == {"active", "reactance", "resistance", "tmax_ab"}
+    assert set(out) == {"active", "reactance", "resistance", "tmax_ab", "tmax_ba"}
     assert not (line_dir / "voltage_t.parquet").exists()
-    tmax = pd.read_parquet(line_dir / "tmax_ab_t.parquet")
+    tmax = to_wide_layout(pd.read_parquet(line_dir / "tmax_ab_t.parquet"))
+    assert tmax is not None
     assert tmax["uid:90"].tolist() == [13.0, 8.0]  # line 1 off in stage 2
     assert tmax["uid:91"].tolist() == [0.0, 0.0]
 

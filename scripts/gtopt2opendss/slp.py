@@ -38,6 +38,7 @@ iterations (``c_k = damping c_ac + (1 - damping) c_k-1``).
 from __future__ import annotations
 
 import copy
+import csv
 import json
 import logging
 import math
@@ -204,10 +205,9 @@ def gtopt_solver(
 
 def read_objective(out: Path) -> float:
     """``obj_value`` of a gtopt ``solution.csv``."""
-    lines = (out / "solution.csv").read_text(encoding="utf-8").splitlines()
-    hdr = [h.strip().strip('"') for h in lines[0].split(",")]
-    row = lines[1].split(",")
-    return float(row[hdr.index("obj_value")])
+    with (out / "solution.csv").open(newline="", encoding="utf-8") as fh:
+        row = next(csv.DictReader(fh))
+    return float(row["obj_value"])
 
 
 # ── plan fixing ──────────────────────────────────────────────────────

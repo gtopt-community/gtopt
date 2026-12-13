@@ -11,7 +11,9 @@
    "loss_segments": 8,
    "use_line_losses": true,
    "ac_check": "report",
-   "ac_check_blocks": "all"
+   "ac_check_blocks": "all",
+   "ac_check_pv_dispatched": true,
+   "ac_check_q_limits_retry": true
   },
   "input_directory": "aysen_sea_dc",
   "input_format": "parquet"
@@ -154,161 +156,207 @@
     "vmin_pu": 0.9,
     "vmax_pu": 1.1,
     "reference_theta": 0.0,
-    "reference_voltage": 1.03
+    "reference_voltage": 1.03,
+    "lat": -45.6304,
+    "lon": -72.1017
    },
    {
     "uid": 2,
     "name": "Divisadero",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.5724,
+    "lon": -72.0689
    },
    {
     "uid": 3,
     "name": "LagoAtravesado",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.7561,
+    "lon": -72.2888
    },
    {
     "uid": 4,
     "name": "Baguales",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.5418,
+    "lon": -72.094
    },
    {
     "uid": 5,
     "name": "Baguales33",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.542,
+    "lon": -72.0945
    },
    {
     "uid": 6,
     "name": "Aysen33",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.3752,
+    "lon": -72.709
    },
    {
     "uid": 7,
     "name": "Aysen",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.375,
+    "lon": -72.7095
    },
    {
     "uid": 8,
     "name": "AltoBaguales",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.5257,
+    "lon": -72.103
    },
    {
     "uid": 9,
     "name": "Aysen33_SanVictor_t1",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.3921525,
+    "lon": -72.5732418
    },
    {
     "uid": 10,
     "name": "SanVictor",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.4178,
+    "lon": -72.44092
    },
    {
     "uid": 11,
     "name": "SanVictor_Baguales33_t1",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.4641179,
+    "lon": -72.3321057
    },
    {
     "uid": 12,
     "name": "SanVictor_Baguales33_t2",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.4962656,
+    "lon": -72.2094674
    },
    {
     "uid": 13,
     "name": "Chacabuco",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.4338,
+    "lon": -72.7501
    },
    {
     "uid": 14,
     "name": "Baguales33_VillaOrtega_t1",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.457,
+    "lon": -72.0436
    },
    {
     "uid": 15,
     "name": "VillaOrtega",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.372,
+    "lon": -71.9927
    },
    {
     "uid": 16,
     "name": "VillaOrtega_Manihuales_t1",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.2991,
+    "lon": -72.0426667
    },
    {
     "uid": 17,
     "name": "VillaOrtega_Manihuales_t2",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.2262,
+    "lon": -72.0926333
    },
    {
     "uid": 18,
     "name": "Manihuales",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.1533,
+    "lon": -72.1426
    },
    {
     "uid": 19,
     "name": "VillaOrtega_Nireguao_t1",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.3387,
+    "lon": -71.8968667
    },
    {
     "uid": 20,
     "name": "VillaOrtega_Nireguao_t2",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.3054,
+    "lon": -71.8010333
    },
    {
     "uid": 21,
     "name": "Nireguao",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.2721,
+    "lon": -71.7052
    },
    {
     "uid": 22,
     "name": "Nireguao_ElGato_t1",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.21115,
+    "lon": -71.78835
    },
    {
     "uid": 23,
     "name": "ElGato",
     "voltage": 23.0,
     "vmin_pu": 0.9,
-    "vmax_pu": 1.1
+    "vmax_pu": 1.1,
+    "lat": -45.1502,
+    "lon": -71.8715
    }
   ],
   "generator_array": [
@@ -332,7 +380,8 @@
     "capacity": 6.6,
     "gcost": 0.0,
     "qmin": -3.3,
-    "qmax": 3.3
+    "qmax": 3.3,
+    "vset": 1.03
    },
    {
     "uid": 3,
@@ -343,7 +392,8 @@
     "capacity": 2.8,
     "gcost": 268.25,
     "qmin": -1.4,
-    "qmax": 1.4
+    "qmax": 1.4,
+    "vset": 1.03
    },
    {
     "uid": 4,
@@ -354,12 +404,15 @@
     "capacity": 9.68,
     "gcost": 261.36,
     "qmin": -4.84,
-    "qmax": 4.84
+    "qmax": 4.84,
+    "vset": 1.03
    },
    {
     "uid": 5,
     "name": "el_blanco_solar",
     "bus": "Tehuelche",
+    "lat": -45.7849,
+    "lon": -71.9362,
     "pmin": 0.0,
     "pmax": 2.96,
     "capacity": 2.96,
@@ -376,7 +429,8 @@
     "capacity": 10.5,
     "gcost": 0.0,
     "qmin": -5.25,
-    "qmax": 5.25
+    "qmax": 5.25,
+    "vset": 1.03
    },
    {
     "uid": 7,
@@ -387,12 +441,15 @@
     "capacity": 1.625,
     "gcost": 317.95,
     "qmin": -0.8125,
-    "qmax": 0.8125
+    "qmax": 0.8125,
+    "vset": 1.03
    },
    {
     "uid": 8,
     "name": "monreal_hydro",
     "bus": "Tehuelche",
+    "lat": -45.86999,
+    "lon": -72.06126,
     "pmin": 0.0,
     "pmax": 3.0,
     "capacity": 3.0,
@@ -404,6 +461,8 @@
     "uid": 9,
     "name": "puerto_ibanez_diesel",
     "bus": "Tehuelche",
+    "lat": -46.2789,
+    "lon": -71.9563,
     "pmin": 0.0,
     "pmax": 0.364,
     "capacity": 0.364,
@@ -420,7 +479,8 @@
     "capacity": 3.0,
     "gcost": 0.0,
     "qmin": -1.5,
-    "qmax": 1.5
+    "qmax": 1.5,
+    "vset": 1.03
    },
    {
     "uid": 11,
@@ -431,7 +491,8 @@
     "capacity": 11.275,
     "gcost": 264.31,
     "qmin": -5.6375,
-    "qmax": 5.6375
+    "qmax": 5.6375,
+    "vset": 1.03
    },
    {
     "uid": 12,
@@ -442,7 +503,8 @@
     "capacity": 6.4,
     "gcost": 264.31,
     "qmin": -3.2,
-    "qmax": 3.2
+    "qmax": 3.2,
+    "vset": 1.03
    }
   ],
   "demand_array": [

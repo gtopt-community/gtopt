@@ -250,3 +250,49 @@ def test_entry_points_failure_is_ignored(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(reg_mod.importlib.metadata, "entry_points", _boom)
     assert reg_mod._entry_point_packages() == {}
+
+
+class _FakeEp:  # pylint: disable=too-few-public-methods
+    name = "zz"
+    value = "extra_op:main"
+
+
+@pytest.mark.parametrize("value", [None, "", "0"])
+def test_external_operators_closed_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    value: str | None,
+) -> None:
+    """Entry-point operators are ignored, with a warning."""
+    monkeypatch.setattr(
+        reg_mod.importlib.metadata, "entry_points", lambda **_: [_FakeEp()]
+    )
+    if value is None:
+        monkeypatch.delenv(reg_mod.ALLOW_EXTERNAL_OPERATORS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(reg_mod.ALLOW_EXTERNAL_OPERATORS_ENV, value)
+    with caplog.at_level("WARNING", logger=reg_mod.__name__):
+        assert reg_mod._entry_point_packages() == {}
+    assert "ignoring operators registered outside gtopt" in caplog.text
+    assert "zz (extra_op)" in caplog.text
+
+
+def test_external_operators_opt_in_warns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(
+        reg_mod.importlib.metadata, "entry_points", lambda **_: [_FakeEp()]
+    )
+    monkeypatch.setenv(reg_mod.ALLOW_EXTERNAL_OPERATORS_ENV, "1")
+    with caplog.at_level("WARNING", logger=reg_mod.__name__):
+        assert reg_mod._entry_point_packages() == {"zz": "extra_op"}
+    assert "loading operators registered outside gtopt" in caplog.text
+
+
+def test_no_entry_points_is_silent(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(reg_mod.importlib.metadata, "entry_points", lambda **_: [])
+    with caplog.at_level("WARNING", logger=reg_mod.__name__):
+        assert reg_mod._entry_point_packages() == {}
+    assert not caplog.text

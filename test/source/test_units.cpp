@@ -12,11 +12,12 @@
 
 #include <algorithm>
 #include <charconv>
+#include <clocale>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -39,6 +40,7 @@
 #include <gtopt/validate_planning.hpp>
 
 #include "test_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -266,6 +268,42 @@ TEST_CASE("units catalog - inconsistent catalogs are rejected")  // NOLINT
   {
     CHECK_THROWS_AS(UnitCatalog {"{"}, std::runtime_error);
   }
+}
+
+TEST_CASE(
+    "units - case-typo hint of a non-ASCII symbol is locale-independent")  // NOLINT
+{
+  // ascii_lower folds A-Z only; std::tolower under a single-byte locale
+  // (es_CL.ISO-8859-1) rewrote the UTF-8 lead byte 0xC2 of "°", so "°c"
+  // lost its "did you mean" hint.  Checked in the C locale and, when the
+  // host has one, under an ISO-8859-1 locale.
+  const auto check_hints = []
+  {
+    const auto deg = UnitCatalog::instance().parse("\u00b0c");  // °c
+    REQUIRE_FALSE(deg.has_value());
+    CHECK(deg.error().code == UnitErrorCode::case_mismatch);
+    CHECK(deg.error().message.contains("'\u00b0c'"));
+    CHECK(deg.error().message.contains("did you mean 'degC'"));
+    const auto ohm = UnitCatalog::instance().parse("OHM");
+    REQUIRE_FALSE(ohm.has_value());
+    CHECK(ohm.error().message.contains("did you mean 'ohm'"));
+    CHECK(UnitCatalog::instance().is_valid("\u03a9"));  // Ω
+  };
+  check_hints();
+  const std::string saved = std::setlocale(LC_CTYPE, nullptr);
+  for (const auto* loc : {"es_CL.ISO-8859-1",
+                          "es_ES.ISO-8859-1",
+                          "en_US.ISO-8859-1",
+                          "es_CL.iso88591",
+                          "en_US.iso88591"})
+  {
+    if (std::setlocale(LC_CTYPE, loc) != nullptr) {
+      CAPTURE(loc);
+      check_hints();
+      break;
+    }
+  }
+  (void)std::setlocale(LC_CTYPE, saved.c_str());
 }
 
 TEST_CASE("units - strict mode rejects ambiguous and unknown units")  // NOLINT
@@ -535,16 +573,17 @@ TEST_CASE("units - test loader honours GTOPT_UNITS_CATALOG_FILE")  // NOLINT
   CHECK(units::load_units_catalog_for_tests().entries().size()
         == UnitCatalog::instance().entries().size());
 
-  const auto dir = std::filesystem::temp_directory_path();
+  // A private dir: a fixed name in temp_directory_path() collided
+  // between concurrent test processes.
+  const auto dir = gtopt::test::unique_test_dir("units_catalog_override");
   const auto file = dir / "gtopt_units_catalog_override_test.json";
   {
-    std::FILE* f = std::fopen(file.string().c_str(), "w");  // NOLINT
-    REQUIRE(f != nullptr);
-    const std::string_view body =
-        R"({"version": 1, "base_dimensions": [{"name": "length", "symbol": "m"}],
+    std::ofstream out(file, std::ios::binary);
+    REQUIRE(out.good());
+    out << R"({"version": 1, "base_dimensions": [{"name": "length", "symbol": "m"}],
             "units": [{"symbol": "m", "dimension": {"length": 1}, "factor": 1, "description": "", "aliases": []}]})";
-    CHECK(std::fwrite(body.data(), 1, body.size(), f) == body.size());
-    std::fclose(f);  // NOLINT
+    out.close();
+    CHECK_FALSE(out.fail());
   }
   platform::set_env("GTOPT_UNITS_CATALOG_FILE", file.string());
   CHECK(units::load_units_catalog_for_tests().entries().size() == 1);
@@ -556,7 +595,7 @@ TEST_CASE("units - test loader honours GTOPT_UNITS_CATALOG_FILE")  // NOLINT
   CHECK_THROWS_AS(std::ignore = units::load_units_catalog_for_tests(),
                   std::runtime_error);
   platform::unset_env("GTOPT_UNITS_CATALOG_FILE");
-  std::filesystem::remove(file);
+  std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("units - C++/Python parity golden (bit-exact)")  // NOLINT

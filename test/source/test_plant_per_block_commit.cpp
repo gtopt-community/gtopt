@@ -32,15 +32,14 @@
 #include <string_view>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/commitment_lp.hpp>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/plant_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -126,8 +125,8 @@ struct Solved
 [[nodiscard]] Solved solve_case(std::string_view uc_extra,
                                 std::string_view plant_json)
 {
-  auto planning = daw::json::from_json<Planning>(
-      make_case(uc_extra, plant_json), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      make_case(uc_extra, plant_json));
   PlanningLP planning_lp(std::move(planning));
   auto result = planning_lp.resolve();
   REQUIRE(result.has_value());

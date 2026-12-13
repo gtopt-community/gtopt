@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include <arrow/api.h>
 #include <doctest/doctest.h>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/linear_interface.hpp>
@@ -20,6 +21,8 @@
 #include <gtopt/utils.hpp>
 #include <zlib.h>
 #include <zstd.h>
+
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -66,7 +69,7 @@ TEST_CASE("OutputContext - write output after solve (parquet)")
   auto [system, simulation] = make_basic_system();
 
   // Use a temp directory for output
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_test_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -96,8 +99,7 @@ TEST_CASE("OutputContext - write output as CSV")
 {
   auto [system, simulation] = make_basic_system();
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_csv_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_csv_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -166,8 +168,7 @@ TEST_CASE("OutputContext - write output with reserve components")
       .scenario_array = {{.uid = Uid {0}}},
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_reserve_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_reserve_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -282,8 +283,7 @@ TEST_CASE("OutputContext - write output with hydro and seepage")
       .scenario_array = {{.uid = Uid {0}}},
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_hydro_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_hydro_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -362,8 +362,7 @@ TEST_CASE("OutputContext - write output with demand and generator profiles")
       .scenario_array = {{.uid = Uid {0}}},
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_profile_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_profile_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -512,7 +511,7 @@ TEST_CASE(
   // documents the snappy fallback the codec table relies on.
   auto [system, simulation] = make_csv_system();
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_csv_snappy_fallback";
+      gtopt::test::unique_test_path("gtopt_csv_snappy_fallback");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -552,8 +551,7 @@ TEST_CASE("OutputContext - CSV explicit zstd compression")  // NOLINT
   // Users who want compressed CSV opt in explicitly.  Verifies the
   // CSV writer's `zstd` branch still produces `.csv.zst` files.
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_csv_explicit_zst";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_csv_explicit_zst");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -586,8 +584,7 @@ TEST_CASE(
     "OutputContext - CSV no compression (explicit uncompressed)")  // NOLINT
 {
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_csv_nocomp";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_csv_nocomp");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -626,7 +623,7 @@ TEST_CASE(
 TEST_CASE("OutputContext - CSV gzip compression produces .csv.gz")  // NOLINT
 {
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_csv_gzip";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_csv_gzip");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -672,8 +669,7 @@ TEST_CASE(  // NOLINT
     "read_csv_output_table")
 {
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_csv_gzip_readback";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_csv_gzip_readback");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -718,7 +714,7 @@ TEST_CASE(  // NOLINT
     "OutputContext - CSV zstd compression produces .csv.zst")
 {
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_csv_zstd";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_csv_zstd");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -766,7 +762,7 @@ TEST_CASE(  // NOLINT
     "OutputContext - Parquet known supported codec (gzip) writes valid file")
 {
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_pq_gzip";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_pq_gzip");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -800,8 +796,7 @@ TEST_CASE(  // NOLINT
     "OutputContext - Parquet unknown codec string falls back and writes file")
 {
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_pq_unknown";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_pq_unknown");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -836,7 +831,7 @@ TEST_CASE(  // NOLINT
     "OutputContext - Parquet unsupported codec (lzo) falls back to zstd")
 {
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir = std::filesystem::temp_directory_path() / "gtopt_pq_lzo";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_pq_lzo");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -910,8 +905,7 @@ TEST_CASE(  // NOLINT
   // → create_tables skips them (covers lines 133, 347-350)
   // → write() completes without throwing.
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_readonly_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_readonly_out");
   std::filesystem::create_directories(tmpdir);
   std::filesystem::permissions(
       tmpdir,
@@ -947,8 +941,7 @@ TEST_CASE(  // NOLINT
   // status → write_table returns error → thread lambda logs SPDLOG_CRITICAL
   // (covers lines 256 and 385).
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_csv_readonly_sub";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_csv_readonly_sub");
   std::filesystem::create_directories(tmpdir);
   make_readonly_subdirs(tmpdir);
 
@@ -974,8 +967,7 @@ TEST_CASE(  // NOLINT
   // Same pattern as CSV test, but with parquet format.
   // covers parquet_write_table Open failure (lines 228-231) and 385.
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_pq_readonly_sub";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_pq_readonly_sub");
   std::filesystem::create_directories(tmpdir);
   make_readonly_subdirs(tmpdir);
 
@@ -999,8 +991,7 @@ TEST_CASE(  // NOLINT
     "OutputContext - CSV gzip to unwritable dir logs error (no throw)")
 {
   auto [system, simulation] = make_csv_system();
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_readonly_gz";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_readonly_gz");
   std::filesystem::create_directories(tmpdir);
   make_readonly_subdirs(tmpdir);
 
@@ -1125,8 +1116,7 @@ TEST_CASE(  // NOLINT
           },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_scaled_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_scaled_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -1234,8 +1224,7 @@ TEST_CASE(  // NOLINT
           },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_multi_gen";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_multi_gen");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -1322,8 +1311,7 @@ TEST_CASE(  // NOLINT
           },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_empty";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_empty");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;
@@ -1376,7 +1364,7 @@ TEST_CASE(  // NOLINT
   auto [system, simulation] = make_basic_system();
 
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_compress_writeout";
+      gtopt::test::unique_test_path("gtopt_test_compress_writeout");
   const auto off_dir = tmpdir / "off";
   const auto compress_dir = tmpdir / "compress";
   std::filesystem::create_directories(off_dir);

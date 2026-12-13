@@ -1,0 +1,11 @@
+# Archivo de Caudales Ecologicos
+# Numero Centrales con caudal ecologicos
+1
+# Nombre de central con caudal ecologico
+'Reservoir1'
+    # Numero caudales aguas arriba, numero de etapas con restriccion
+    1   1
+    # Nombres caudales naturales aguas arriba
+    'Reservoir1'
+    # Etapa, Caudal minimo [m3/s]
+    1   40.0

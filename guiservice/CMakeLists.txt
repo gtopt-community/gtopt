@@ -154,6 +154,9 @@ install(
   PATTERN "*.css"  # static/css/style.css
   PATTERN "*.js"   # static/js/app.js
   PATTERN "*.html" # templates/index.html
+  PATTERN "*.json" # data/element_catalog.json (generated from the contract)
+  PATTERN "*.png"  # static/vendor/leaflet/images
+  PATTERN "LICENSE*" # vendored library licences
   PATTERN "CMakeLists.txt" EXCLUDE
   PATTERN "__pycache__" EXCLUDE
   PATTERN "tests" EXCLUDE

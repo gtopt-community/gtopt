@@ -167,6 +167,12 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main([str(case), "-o", str(tmp_path / "o2"), "--sfx", "abc"]) == 1
 
 
+# The training forward crosses over too, so training and the (vertex)
+# simulation walk the same point: the round trip keeps the cost exactly
+# (b59c11bd5d; off by default since).
+_VERTEX_TRAINING = ("sddp_options.forward_crossover_with_simulation=true",)
+
+
 @pytest.mark.integration
 def test_roundtrip_same_cost(tmp_path: Path) -> None:
     gtopt = gtopt_binary()
@@ -174,9 +180,45 @@ def test_roundtrip_same_cost(tmp_path: Path) -> None:
         pytest.skip("gtopt binary not found (set GTOPT_BIN)")
     _export(tiny_planning(), tmp_path, start_month=4)
     _read_back(tmp_path / "psr", tmp_path / "back")
-    cost_a = solve_cost(gtopt, tmp_path / "src" / "c.json", tmp_path / "sa")
-    cost_b = solve_cost(gtopt, tmp_path / "back" / "back.json", tmp_path / "sb")
+    cost_a = solve_cost(
+        gtopt, tmp_path / "src" / "c.json", tmp_path / "sa", sets=_VERTEX_TRAINING
+    )
+    cost_b = solve_cost(
+        gtopt,
+        tmp_path / "back" / "back.json",
+        tmp_path / "sb",
+        sets=_VERTEX_TRAINING,
+    )
     assert cost_b == pytest.approx(cost_a, rel=1e-7)
+
+
+# gtopt's default ``sddp_options.convergence_tol`` (share/gtopt/gtopt-defaults.conf).
+_CONVERGENCE_TOL = 0.01
+
+
+@pytest.mark.integration
+def test_roundtrip_default_forward_interior(tmp_path: Path) -> None:
+    """Default: training forward barrier without crossover, simulation at
+    the vertex on the training trajectory (``simulation_state_mode =
+    training``).  Phase 1 of the read-back case spills, so its end state is
+    degenerate; the simulation keeps the training states and its upper
+    bound equals the converged lower bound (a free vertex
+    simulation landed +27 % above it)."""
+    gtopt = gtopt_binary()
+    if gtopt is None:
+        pytest.skip("gtopt binary not found (set GTOPT_BIN)")
+    _export(tiny_planning(), tmp_path, start_month=4)
+    _read_back(tmp_path / "psr", tmp_path / "back")
+    cost_a = solve_cost(
+        gtopt, tmp_path / "src" / "c.json", tmp_path / "sa", sets=_VERTEX_TRAINING
+    )
+    sim_ub = solve_cost(gtopt, tmp_path / "back" / "back.json", tmp_path / "sb")
+    status = json.loads((tmp_path / "sb" / "solver_status.json").read_text())
+    assert status["converged"]
+    assert not status.get("simulation_ub_mismatch", False)
+    lower_bound = float(status["lower_bound"])
+    assert lower_bound == pytest.approx(cost_a, rel=1e-6)
+    assert sim_ub == pytest.approx(lower_bound, rel=_CONVERGENCE_TOL)
 
 
 def test_cascade_warnings(tmp_path: Path) -> None:

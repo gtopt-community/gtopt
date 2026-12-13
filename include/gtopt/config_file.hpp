@@ -40,7 +40,7 @@
 #include <string_view>
 #include <vector>
 
-#include <spdlog/spdlog.h>
+#include <gtopt/logging.hpp>
 
 namespace gtopt
 {
@@ -192,7 +192,7 @@ parse_ini_text_strict(std::string_view text, std::string_view where);
     // An explicit override that points nowhere is almost always a typo;
     // say so instead of silently falling back to ~/.
     if (*env != '\0') {
-      spdlog::warn(
+      SPDLOG_WARN(
           "$GTOPT_CONFIG='{}' does not exist; falling back to "
           "~/.gtopt.conf",
           env);

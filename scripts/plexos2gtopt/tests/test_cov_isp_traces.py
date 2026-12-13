@@ -119,3 +119,42 @@ def test_calendar(tmp_path: Path) -> None:
     cal2 = TimesliceCalendar()
     cal2.add_state_csv(p)
     assert cal2.known("Cold")
+
+
+def test_compressed_traces_zst(tmp_path: Path) -> None:
+    """Committed ``.csv.zst`` traces answer for the ``.csv`` Data File names
+    : locator, interval / yearly readers and the timeslice
+    state file, a UTF-8 byte-order mark included."""
+    from gtopt_shared.committed_csv import zstd_compress  # noqa: PLC0415
+
+    hydro = tmp_path / "Traces" / "hydro"
+    hydro.mkdir(parents=True)
+    bom = "﻿"
+    (hydro / "daily.csv.zst").write_bytes(
+        zstd_compress(f"{bom}Year,Month,Day,Value\n2024,1,1,7\n".encode())
+    )
+    (hydro / "MaxEnergy.csv.zst").write_bytes(
+        zstd_compress(f"{bom}Year,G1\n2025,3\n".encode())
+    )
+    (hydro / "ts.csv.zst").write_bytes(
+        zstd_compress(
+            f"{bom}DATETIME,NAME,TIMESLICE\n01/06/2024 00:00,Hot,-1\n".encode()
+        )
+    )
+    loc = TraceLocator([tmp_path])
+    daily = loc.resolve("Traces\\hydro\\daily.csv")
+    assert daily == hydro / "daily.csv.zst"
+    out = read_interval_trace(daily, date(2024, 1, 1), 1)
+    assert out.tolist() == [7.0] * 24
+    yearly = loc.resolve("Traces\\hydro\\MaxEnergy.csv")
+    assert yearly is not None
+    assert read_yearly_column(yearly, 2025, "G1") == 3.0
+    cal = TimesliceCalendar()
+    ts = loc.resolve("Traces\\hydro\\ts.csv")
+    assert ts is not None
+    cal.add_state_csv(ts)
+    assert cal.is_active("Hot", date(2024, 6, 2))
+    # A plain twin keeps precedence over the compressed one.
+    (hydro / "daily.csv").write_text("Year,Month,Day,Value\n2024,1,1,2\n")
+    assert loc.resolve("Traces\\hydro\\daily.csv") == hydro / "daily.csv"
+    assert loc.resolve("Traces\\hydro\\absent.csv") is None

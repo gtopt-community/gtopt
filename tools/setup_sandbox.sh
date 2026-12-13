@@ -38,6 +38,8 @@
 #             LAPACK/BLAS, jemalloc, zlib/zstd/lz4/snappy, libsodium, lcov,
 #             Graphviz (dot/neato: gtopt_diagram tests), cairo
 #             (cairosvg), mdbtools (cen2gtopt / plexos2gtopt .accdb),
+#             poppler-utils (pdftotext/pdfimages: leap2gtopt fetch-freedonia,
+#             cen2gtopt heat rates, opendss2gtopt ATD),
 #             uv, Python scripts[dev,lint] (ruff, pylint, mypy, ty,
 #             pytest-cov, pytest-xdist, actionlint, shellcheck,
 #             pre-commit), ctcache (tools/install_ctcache.sh)
@@ -186,7 +188,7 @@ fi
 
 # ── Dependency lists (single source for install AND --check) ─────────────────
 # Mirrors .github/actions/install-apt-deps plus what the Python test
-# suite needs at runtime (graphviz, cairo, mdbtools).
+# suite needs at runtime (graphviz, cairo, mdbtools, poppler-utils).
 APT_BASE=(
   ccache lld ninja-build git
   coinor-libcbc-dev
@@ -197,6 +199,7 @@ APT_BASE=(
   lcov
   graphviz libcairo2-dev
   mdbtools
+  poppler-utils
   ca-certificates lsb-release wget curl
 )
 # White paper (docs/white_paper/main.tex \usepackage set) + Doxygen.
@@ -272,7 +275,7 @@ if $CHECK_ONLY; then
            "clang-tidy-${CLANG_TIDY_NEXT}"; do
     need_cmd required "$t" "apt.llvm.org llvm-toolchain-${CODENAME}-${t##*-} (bash tools/setup_sandbox.sh)"
   done
-  for t in cmake dot mdb-export python3; do
+  for t in cmake dot mdb-export pdftotext pdfimages python3; do
     need_cmd required "$t" "see the APT list above"
   done
   need_cmd required uv "curl -LsSf https://astral.sh/uv/install.sh | sh"
@@ -294,6 +297,17 @@ if $CHECK_ONLY; then
   for t in pylint mypy pytest; do
     need_cmd required "$t" 'uv pip install -e "./scripts[dev]" (needs the scripts deps in the same env)'
   done
+  # Integration-test validators (e2e_*_validate*, numstab_*) import these;
+  # integration_test/cmake/SelectTestPython.cmake picks the first Python
+  # that has them (GTOPT_TEST_PYTHON, venv, then PATH).
+  test_py="${GTOPT_TEST_PYTHON:-${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python}}"
+  test_py="${test_py:-python3}"
+  if "$test_py" -c "import pandas, pyarrow, numpy" &>/dev/null; then
+    ok "test Python deps: pandas, pyarrow, numpy ($test_py)"
+  else
+    missing_other+=("pandas/pyarrow/numpy for $test_py: uv pip install -e \"./scripts[dev]\" (or set GTOPT_TEST_PYTHON)")
+    req_missing=1
+  fi
   ctc="${CTCACHE_HOME:-$HOME/.local/opt/ctcache}"
   if [[ -x "$ctc/clang-tidy" || -x "$HOME/opt/ctcache/clang-tidy" ]]; then
     ok "ctcache"
@@ -315,6 +329,21 @@ if $CHECK_ONLY; then
   for t in highs cbc clp cplex gurobi_cl scip; do
     command -v "$t" &>/dev/null && ok "$t" || echo "  - $t not on PATH"
   done
+  # A gtopt distribution in the user / system site-packages can shadow
+  # this checkout's packages; an editable install of this
+  # checkout is fine.  Same scan as `install.sh --check`.
+  echo "== Stray gtopt Python distributions (user / system site-packages)"
+  stray=$(GTOPT_INSTALL_NO_MAIN=1 bash -c \
+    'source "$0"; stray_gtopt_dists "$1"' "$REPO_ROOT/install.sh" "$REPO_ROOT")
+  stray_found=0
+  if [[ -n "$stray" ]]; then
+    stray_found=1
+    while IFS=$'\t' read -r label dir; do
+      warn "stray: $label in $dir  -> python3 -m pip uninstall [--user] ${label%% *}"
+    done <<<"$stray"
+  else
+    ok "no stray gtopt distributions"
+  fi
   echo ""
   if ((${#missing_apt[@]})); then
     echo "Install missing required APT packages with:"
@@ -323,6 +352,9 @@ if $CHECK_ONLY; then
   for m in "${missing_other[@]}"; do echo "  * $m"; done
   if ((req_missing)); then
     echo "RESULT: required dependencies missing"; exit 1
+  fi
+  if ((stray_found)); then
+    echo "RESULT: stray gtopt Python distributions (remove them: they shadow this checkout)"; exit 1
   fi
   echo "RESULT: all required dependencies present"; exit 0
 fi

@@ -1,0 +1,7 @@
+# hostile: entries that make the SOLVER open files (must be filtered)
+log_file = /tmp/fuzz_owned.log
+solution_file = /tmp/fuzz.sol
+write_model_file = /tmp/fuzz.lp
+write_basis_file = /tmp/fuzz.bas
+read_basis_file = /etc/hostname
+read_solution_file = /etc/hostname

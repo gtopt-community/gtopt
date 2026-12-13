@@ -37,6 +37,7 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 
+from ._numfmt import fmt_exact
 from .entities import PlexosCase, ReserveProvisionSpec, UserConstraintSpec
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,13 @@ def _rewrite(
         return uc
     tokens = set(_ROW_FAMILY_RE.findall(uc.name))
     row_family = tokens.pop() if len(tokens) == 1 else None
+    kinds: dict[tuple[str, str], dict[str, float]] = {}
+    for ref, acc, fam, coeff in uc.provision_kind_coeffs:
+        kinds.setdefault((ref, acc), {})[fam] = coeff
+
+    def _signed(coeff: float, name: str, attr: str) -> str:
+        sign = "-" if coeff < 0 else "+"
+        return f'{sign} {fmt_exact(abs(coeff))} * reserve_provision("{name}").{attr}'
 
     def _sub(m: re.Match[str]) -> str:
         fams = splits.get(m.group("ref"))
@@ -115,6 +123,21 @@ def _rewrite(
         num = m.group("num")
         coef = num if num is not None else "1"
         attr = m.group("attr")
+        per_kind = kinds.get((m.group("ref"), attr))
+        if per_kind:
+            # PLEXOS kind coefficients differ: each family column takes its
+            # own kind's coefficient (a family without a kind keeps the
+            # aggregate term's coefficient).
+            base = float(f"{'-' if sign == '-' else ''}{coef}")
+            chosen = (
+                {row_family: fams[row_family]}
+                if row_family is not None and row_family in fams
+                else fams
+            )
+            return " ".join(
+                _signed(per_kind.get(fam, base), p.name, attr)
+                for fam, p in chosen.items()
+            )
         if row_family is not None:
             target = fams.get(row_family)
             if target is None:  # the unit is not in that family: term is 0
@@ -127,7 +150,7 @@ def _rewrite(
         ]
         return f"{sign} " + f" {cont} ".join(terms)
 
-    expression = _REF_RE.sub(_sub, uc.expression).strip()
+    expression = re.sub(r"^\+\s*", "", _REF_RE.sub(_sub, uc.expression).strip())
     if expression == uc.expression:
         return uc
     return replace(uc, expression=expression)

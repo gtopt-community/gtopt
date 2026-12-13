@@ -253,6 +253,28 @@ TEST_CASE("flat_map - map_reserve on empty map")
   CHECK(map[3] == "three");
 }
 
+TEST_CASE("flat_map - map_reserve_all reserves every map")
+{
+  flat_map<int, std::string> a;
+  flat_map<int, double> b;
+  std::unordered_map<int, int> c;
+  std::map<int, int> d;
+
+  map_reserve_all(16, a, b, c, d);
+  CHECK(a.empty());
+  CHECK(b.empty());
+  CHECK(c.empty());
+  CHECK(d.empty());
+  CHECK(c.bucket_count() >= 16);
+
+  b[2] = 2.0;
+  map_reserve_all(0, a, b);  // n == 0: no-op, contents kept
+  CHECK(b.size() == 1);
+  CHECK(b[2] == doctest::Approx(2.0));
+
+  map_reserve_all(std::size_t {4});  // no maps: compiles, does nothing
+}
+
 TEST_CASE("flat_map - map_reserve on non-empty map")
 {
   flat_map<int, std::string> map;

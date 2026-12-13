@@ -132,3 +132,34 @@ def test_plp_legacy_keeps_cap(caplog: pytest.LogCaptureFixture) -> None:
         _run(_writer(plp_legacy=True), system)
     assert _filt(system)["drain"] is False
     assert any("plp-legacy keeps the cap" in r.message for r in caplog.records)
+
+
+def test_overflow_spill_routes_excess_to_spill_junction(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """--seepage-overflow spill: the excess rejoins the river, no sink."""
+    system = _system()
+    system["junction_array"].append({"uid": 4, "name": "ISLA", "drain": False})
+    system["reservoir_array"][0]["spill_junction"] = "ISLA"
+    writer = _writer(seepage_overflow="spill")
+    with caplog.at_level(logging.WARNING):
+        _run(writer, system)
+    assert _filt(system)["drain"] is False
+    over = [w for w in system["waterway_array"] if w["junction_a"] == "FILT"]
+    route = next(w for w in over if w["junction_b"] == "ISLA")
+    assert route["fmin"] == 0.0
+    assert "fcost" not in route
+    assert route["fmax"] == pytest.approx(0.2065027 * 151.8 - 0.9739411 - 20.1)
+    assert route["uid"] == 3  # 1 + max existing waterway uid
+    assert not writer._seepage_drain_names  # pylint: disable=protected-access
+    assert any("free overflow waterway to 'ISLA'" in r.message for r in caplog.records)
+
+
+def test_overflow_spill_without_spill_junction_keeps_drain(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    system = _system()
+    with caplog.at_level(logging.WARNING):
+        _run(_writer(seepage_overflow="spill"), system)
+    assert _filt(system)["drain"] is True
+    assert any("has no spill junction" in r.message for r in caplog.records)

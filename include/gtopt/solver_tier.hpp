@@ -22,9 +22,9 @@
 
 #include <gtopt/error.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/sddp_pool.hpp>
 #include <gtopt/solver_options.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {

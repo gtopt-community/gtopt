@@ -70,12 +70,20 @@ public:
   }
 
   [[nodiscard]]
-  constexpr auto bus_sid() const noexcept
+  constexpr auto bus_sid() const noexcept -> const ObjectSingleId<BusLP>&
   {
-    return ObjectSingleId<BusLP> {demand().bus};
+    return m_bus_sid_;
   }
 
   [[nodiscard]]
+  /// Active in @p stage AND every part the element needs to build is
+  /// active (its bus / junction / node ends).  `add_to_lp` builds
+  /// nothing when this is false, and the UserConstraint resolver's
+  /// activity probe reads it, so a term on such an element is an
+  /// implicit 0 (active audit; ).
+  [[nodiscard]] bool is_built(const SystemContext& sc,
+                              const StageLP& stage) const;
+
   bool add_to_lp(SystemContext& sc,
                  const ScenarioLP& scenario,
                  const StageLP& stage,
@@ -209,18 +217,29 @@ public:
   }
 
 private:
+  // The bus reference, built once: `ObjectSingleId<BusLP> {demand().bus}`
+  // per call copied the `SingleId` (a `Name` string for name-referenced
+  // buses) on every `sc.element<BusLP>(bus_sid())` of the build.
+  // (`object()`, not `demand()`: a deduced-return member cannot be used
+  // in a default member initializer of its own class.)
+  ObjectSingleId<BusLP> m_bus_sid_ {object().bus};
+
   /// True when a Converter or Pump writes rows on this demand's load
   /// column (cached on first use).  Such loads never use Option C.
   [[nodiscard]] bool is_coupled_load(const SystemContext& sc);
 
-  /// `Demand.emin_period` parsed (fails the build on an unknown value).
+  /// Window of the served-load `emin` rows: `none` under
+  /// `emin_mode = "lman"`, else `Demand.emin_period` (unset = `stage`).
+  /// Fails the build on an unknown `emin_mode` / `emin_period`, or an
+  /// `emin_period` under `lman`.
   enum class EminPeriod : std::uint8_t
   {
     none,
     stage,
     day,
   };
-  [[nodiscard]] EminPeriod emin_period_mode(const ScenarioLP& scenario,
+  [[nodiscard]] EminPeriod emin_period_mode(const SystemContext& sc,
+                                            const ScenarioLP& scenario,
                                             const StageLP& stage) const;
 
   /// Served-load columns of one block for the `emin_period` rows.

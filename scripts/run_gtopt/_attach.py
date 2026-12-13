@@ -2,7 +2,8 @@
 """Discovery and attach helpers for run_gtopt.
 
 The C++ solver writes a small registry entry under
-``$XDG_CACHE_HOME/gtopt/runs/<pid>`` (or ``~/.cache/gtopt/runs/<pid>``)
+``$XDG_CACHE_HOME/gtopt/runs/<pid>@<host>`` (or ``~/.cache/gtopt/runs/...``;
+older builds: a bare ``<pid>``)
 on the first ``write_solver_status()`` call.  Each entry is a one-line
 file containing the absolute path of the solver's output directory.
 
@@ -32,7 +33,9 @@ from gtopt_shared.status import (
     RunInfo,
     enrich_run_info,
     load_status,
+    parse_registry_entry,
     registry_dir,
+    registry_host,
 )
 
 if TYPE_CHECKING:
@@ -84,20 +87,21 @@ def list_runs(prune_stale: bool = True) -> list[RunInfo]:
         return []
 
     runs: list[RunInfo] = []
+    here = registry_host()
     for entry in sorted(rdir.iterdir(), key=lambda p: p.name):
-        if not entry.is_file():
+        parsed = parse_registry_entry(entry.name)
+        if parsed is None or not entry.is_file():
             continue
-        try:
-            pid = int(entry.name)
-        except ValueError:
+        pid, host = parsed
+        out_dir = _read_entry(entry)
+        if out_dir is None:
             continue
-        try:
-            line = entry.read_text(encoding="utf-8").strip()
-        except OSError:
+        if host and host != here:
+            # Another host sharing this home (NFS): its pid cannot be
+            # probed from here, so it is listed as is and never pruned.
+            info = RunInfo(pid=pid, output_dir=out_dir, alive=True, host=host)
+            runs.append(enrich_run_info(info))
             continue
-        if not line:
-            continue
-        out_dir = Path(line)
         alive = _pid_alive(pid)
         if not alive and prune_stale:
             try:
@@ -105,19 +109,37 @@ def list_runs(prune_stale: bool = True) -> list[RunInfo]:
             except OSError:
                 pass
             continue
-        runs.append(enrich_run_info(RunInfo(pid=pid, output_dir=out_dir, alive=alive)))
+        runs.append(
+            enrich_run_info(
+                RunInfo(pid=pid, output_dir=out_dir, alive=alive, host=host)
+            )
+        )
     return runs
 
 
-def find_run_by_pid(pid: int) -> RunInfo | None:
-    entry = registry_dir() / str(pid)
-    if not entry.is_file():
-        return None
+def _read_entry(entry: Path) -> Path | None:
+    """The output directory recorded in a registry *entry* (one line)."""
     try:
-        out_dir = Path(entry.read_text(encoding="utf-8").strip())
-    except OSError:
+        line = entry.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
         return None
-    return enrich_run_info(RunInfo(pid=pid, output_dir=out_dir, alive=_pid_alive(pid)))
+    return Path(line) if line else None
+
+
+def find_run_by_pid(pid: int) -> RunInfo | None:
+    """The run of *pid* on this host (``<pid>@<host>`` or a legacy entry)."""
+    host = registry_host()
+    for name in (f"{pid}@{host}", str(pid)):
+        entry = registry_dir() / name
+        if not entry.is_file():
+            continue
+        out_dir = _read_entry(entry)
+        if out_dir is None:
+            return None
+        return enrich_run_info(
+            RunInfo(pid=pid, output_dir=out_dir, alive=_pid_alive(pid))
+        )
+    return None
 
 
 def resolve_target(target: str) -> RunInfo | None:
@@ -252,6 +274,7 @@ def print_run_list(runs: list[RunInfo]) -> None:
             f"{r.pid:>7}{flag} {r.status or '-':<12} {r.method or '-':<12} "
             f"{iter_str:>10}  {gap_str:>7}  {elapsed_str:>8}  "
             f"{r.case_name or '-'}  /  {r.output_dir}"
+            + (f"  [host {r.host}]" if r.host and r.host != registry_host() else "")
         )
     if any(not r.alive for r in runs):
         print("  (* = stale entry; process no longer alive)")

@@ -35,6 +35,8 @@ from gtopt_check_output._reader import (
     streaming_sol_weighted_sum_per_uid,
 )
 from gtopt_shared.solution_csv import parse_solution_csv, resolve_objective
+from gtopt_shared.json_input import load_json
+from gtopt_shared.lp_files import glob_model_files
 
 LP_KEYS = ("rows", "cols", "nnz")
 
@@ -140,7 +142,8 @@ def run_gtopt(
 ) -> int:
     """Run gtopt with ``out_dir`` as cwd and core dumps enabled.
 
-    With ``lp_only`` the ``.lp`` files are deleted afterwards; only the
+    With ``lp_only`` the LP files (``model*.lp.zst`` by default, or
+    ``.lp.gz`` / plain ``.lp``) are deleted afterwards; only the
     ``model*.scales.json`` sidecars (rows/cols/nnz) are kept.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -156,7 +159,7 @@ def run_gtopt(
             check=False,
         ).returncode
     if lp_only:
-        for lp in out_dir.glob("model*.lp"):
+        for lp in glob_model_files(out_dir, "model*"):
             lp.unlink()
     return rc
 
@@ -170,7 +173,7 @@ def lp_dims(out_dir: Path) -> dict[str, Any] | None:
     files = sorted(out_dir.glob("model*.scales.json"))
     if not files:
         return None
-    docs = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    docs = [load_json(f) for f in files]
     return {
         "lps": len(docs),
         "rows": sum(d["num_rows"] for d in docs),
@@ -217,7 +220,7 @@ def block_durations(case_json: Path) -> dict[int, float]:
     ``simulation.block_array`` (empty when absent or unreadable: the
     unserved energy is then summed with a 1 h weight per block)."""
     try:
-        doc = json.loads(case_json.read_text(encoding="utf-8"))
+        doc = load_json(case_json)
     except (OSError, ValueError):
         return {}
     blocks = (doc.get("simulation") or {}).get("block_array") or []

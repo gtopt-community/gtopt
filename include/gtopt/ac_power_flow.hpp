@@ -15,7 +15,7 @@
  * branch voltage — exactly the LinDistFlow row
  * `w_i/t² − w_j = 2(r P + x Q)/V² − |z|²·|I|²`.  Loads are constant PQ
  * (`s_load`, consumed), shunts constant admittance (`b_shunt` = MVAr
- * injected at 1 p.u.).
+ * injected at 1 p.u., `g_shunt` = MW consumed at 1 p.u.).
  *
  * Reusable core (no gtopt LP dependency): a `Network` (buses as
  * indices, branches, loads, shunts, optional PV setpoints) in, bus
@@ -61,6 +61,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -88,12 +89,102 @@ struct Branch
   double shift {0.0};
 };
 
+/// The MATPOWER π model of one branch, the one stamp shared by the
+/// power flow, the AC-OPF and gtopt-stability's network DAE:
+///
+///   [I_f]   [ (y_s + j b/2)/τ²   −y_s/conj(t) ] [V_f]
+///   [I_t] = [ −y_s/t              y_s + j b/2  ] [V_t]
+///
+/// with t = τ·e^{jθ} (tap τ and shift θ at `from`), y_s = 1/(r + jx)
+/// and the total charging b split half per end, on the series side of
+/// the tap.  The series and charging parts are also given apart (the
+/// power flow folds the charging into the end-bus shunts).
+struct BranchBlocks
+{
+  Complex ys {};  ///< series admittance 1/z [p.u.]
+  Complex t {1.0, 0.0};  ///< complex off-nominal ratio τ·e^{jθ}
+  Complex yff_series {};  ///< y_s/|t|²
+  Complex yft {};  ///< −y_s/conj(t)
+  Complex ytf {};  ///< −y_s/t
+  double b_from {0.0};  ///< charging at `from` (b/2)/τ² [p.u.]
+  double b_to {0.0};  ///< charging at `to` b/2 [p.u.]
+  Complex yff {};  ///< (y_s + j b/2)/τ²
+  Complex ytt {};  ///< y_s + j b/2
+};
+
+/// What a closed zero-impedance branch (|z| < `k_min_branch_z`, or a
+/// line the LP treats as a zero-impedance tie: `tiny_reactance_mode =
+/// tie`, `PlanningOptionsLP::classify_line_reactance`) becomes — the ONE policy
+/// enum of the power flow, the AC-OPF, `network_from_system` and
+/// gtopt-stability.  The callers keep their own defaults: the power flow floors
+/// |z| at 1e-9
+/// (`floor`), the AC-OPF stamps no series admittance (`open`).
+/// `merge` collapses each group of buses joined by such branches into
+/// one bus (`network_from_system`; physically, a closed coupler is one
+/// bus); a branch still stamped under `merge` is floored.
+enum class ZeroImpedanceMode : std::uint8_t
+{
+  floor = 0,  ///< |z| floored at k_min_branch_z (a near short)
+  open = 1,  ///< y_s = 0 (an open series element)
+  merge = 2,  ///< the end buses are one bus
+};
+
+[[nodiscard]] constexpr std::string_view zero_impedance_mode_name(
+    ZeroImpedanceMode m) noexcept
+{
+  switch (m) {
+    case ZeroImpedanceMode::open:
+      return "open";
+    case ZeroImpedanceMode::merge:
+      return "merge";
+    case ZeroImpedanceMode::floor:
+      break;
+  }
+  return "floor";
+}
+
+/// The mode named @p name (`floor`, `open`, `merge`); nullopt otherwise.
+[[nodiscard]] constexpr std::optional<ZeroImpedanceMode>
+parse_zero_impedance_mode(std::string_view name) noexcept
+{
+  for (const auto m : {ZeroImpedanceMode::floor,
+                       ZeroImpedanceMode::open,
+                       ZeroImpedanceMode::merge})
+  {
+    if (zero_impedance_mode_name(m) == name) {
+      return m;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Smallest |z| [p.u.] of a branch under `ZeroImpedanceMode::floor`.
+inline constexpr double k_min_branch_z = 1e-9;
+
+/// The series impedance `br` is stamped with under @p zero: r + jx
+/// itself, or, for |z| < k_min_branch_z, j·k_min_branch_z under `floor`
+/// / `merge`; `open` stamps r + jx as is, and r = x = 0 as no series
+/// admittance (the AC-OPF's historical rule).  Every tool that stamps a branch
+/// (the power flow, gtopt-stability's DAE) takes its impedance from here.
+[[nodiscard]] Complex stamped_impedance(const Branch& br,
+                                        ZeroImpedanceMode zero) noexcept;
+
+/// The π stamp of `br` (see `BranchBlocks`).  A non-positive tap is
+/// taken as 1 (`validate` refuses one for the power flow).
+[[nodiscard]] BranchBlocks branch_blocks(
+    const Branch& br,
+    ZeroImpedanceMode zero = ZeroImpedanceMode::floor) noexcept;
+
 struct Network
 {
   int slack {0};  ///< bus index of the slack (|V| fixed, angle 0)
   double v_slack {1.0};  ///< slack |V| [p.u.]
   std::vector<Complex> s_load;  ///< consumed P + jQ per bus [p.u.]
   std::vector<double> b_shunt;  ///< shunt Q at 1 p.u. per bus [p.u.]
+  /// Shunt conductance per bus [p.u.]: the P consumed at 1 p.u.
+  /// (constant admittance, `g_shunt·|V|²`).  Empty = none; else one
+  /// entry per bus.
+  std::vector<double> g_shunt {};
   std::vector<Branch> branches;
   /// PV setpoints: empty, or one entry per bus — finite = PV bus with
   /// that |V| [p.u.], NaN = PQ bus.  A PV network is solved by Newton.
@@ -150,7 +241,7 @@ struct NewtonWorkspace
   explicit NewtonWorkspace(sparse_lu::Backend b = sparse_lu::Backend::builtin,
                            sparse_lu::Options o = {})
       : backend(b)
-      , lu_options(o)
+      , lu_options(std::move(o))
   {
   }
   sparse_lu::Backend backend;
@@ -185,6 +276,59 @@ struct NewtonWorkspace
   /// LU time of the numerics already dropped (`lu_options.profile`)
   double factor_seconds {0.0};
   double solve_seconds {0.0};
+  /// Jacobian structures seen before, kept with their analysis and LU
+  /// storage (Q-limit switching alternates the PV set from solve to
+  /// solve): a structure found here is swapped back in instead of being
+  /// re-ordered and re-analysed.  At most `k_saved_structures`, oldest
+  /// dropped first.
+  struct SavedStructure
+  {
+    std::vector<int> key {};
+    std::vector<int> ct {}, cv {};
+    int cl {-1};
+    std::size_t nu {0};
+    IndexVector<Index> slot {};
+    sparse_lu::SymbolicPtr symbolic {};
+    std::optional<sparse_lu::Numeric> numeric {};
+    sparse_lu::Pattern fallback_pattern {};
+    std::vector<double> values {};
+    std::string lu_error {};
+    std::size_t jac_nnz {0};
+  };
+  static constexpr std::size_t k_saved_structures = 4;
+  std::vector<SavedStructure> saved {};
+  long structure_hits {0};  ///< structures restored from `saved`
+  /// `Options::fixed_jacobian` solves: accepted / fell back to Newton.
+  long fixed_jacobian_accepted {0};
+  long fixed_jacobian_rejected {0};
+
+  /// Reused buffers of the Newton solve (internal to the solver): the
+  /// bus admittance matrix — its CSR structure (`y_*`, cached while the
+  /// reached buses and the branch end points stay) and values — and
+  /// the iterate, mismatch and per-entry sin/cos of the angle
+  /// differences.  After the first solve of a structure a re-solve
+  /// allocates nothing here.
+  struct Buffers
+  {
+    // structure: valid while `y_order` / `y_ends` / `y_n` match
+    bool y_valid {false};
+    int y_n {0};
+    std::vector<int> y_order {};  ///< the reached buses (Newton order)
+    std::vector<int> y_ends {};  ///< from, to of every branch
+    std::vector<int> pos {};  ///< bus → index in `y_order` (−1)
+    std::vector<int> y_ptr {};  ///< CSR row starts (off-diagonals)
+    std::vector<int> y_col {};  ///< CSR columns, ascending per row
+    std::vector<int> y_mirror {};  ///< the entry (k, i) of entry (i, k)
+    std::vector<int> y_slot {};  ///< per branch: entries (a, b), (b, a)
+    // values
+    std::vector<Complex> y_diag {};
+    std::vector<Complex> y_val {};
+    std::vector<int> key {};  ///< the Jacobian structure key (scratch)
+    std::vector<double> kf {}, vm {}, th {}, f {}, cs {}, sn {};
+    std::vector<double> vm0 {}, th0 {};  ///< fixed-Jacobian restart point
+    std::vector<Complex> vv {}, s {};
+  };
+  Buffers buf {};
 };
 
 /// Newton start when there is no usable warm start.
@@ -192,6 +336,13 @@ enum class ColdStart : std::uint8_t
 {
   flat = 0,  ///< |V| = 1 (through the taps; PV at v_set), θ = 0
   dc = 1,  ///< the flat magnitudes with the DC power-flow angles
+  /// The flat magnitudes with the branch phase shifts summed along the
+  /// spanning tree from the slack (θ_to = θ_from − shift, MATPOWER):
+  /// vector-group shifts (Yd 30°, 150°) put whole subnetworks at a
+  /// fixed angle offset a flat start does not see; this start is the
+  /// no-load point of such a network (gtopt-stability: the CEN SEN
+  /// diverges from flat and converges in 6 iterations from here).
+  shifted = 2,
 };
 
 /// Default of `Options::max_dense_unknowns`: a 2000-unknown dense LU is
@@ -210,6 +361,12 @@ struct Options
   /// slack island first (one sparse LU): on large meshed networks with
   /// wide angle spreads (e.g. ACTIVSg10k) the flat start diverges.
   ColdStart cold_start {ColdStart::flat};
+  /// Magnitudes of the cold start [p.u.]: empty, or one entry per bus;
+  /// a finite entry above 0.3 replaces the flat |V| of that PQ bus,
+  /// keeping the cold start's angle (e.g. the LP's LinDistFlow √w of
+  /// `ac_check_cold_start = ldf`).  The slack and the PV buses keep
+  /// their set points; unused with a usable `v_start`.
+  std::span<const double> vm_start {};
   /// Enforce `Network::q_min` / `q_max`: after a converged solve, every
   /// PV bus whose reactive generation is outside its range becomes a
   /// PQ bus with Q_g at the violated limit (all violators at once, as
@@ -217,6 +374,15 @@ struct Options
   /// and the flow is re-solved from the current point, until no PV bus
   /// violates (a switched bus never returns to PV).
   bool q_limits {false};
+  /// With `q_limits`: when the Newton with every PV bus at its set
+  /// point fails, switch from its best iterate (every PV bus whose
+  /// reactive generation there is outside its range is held at that
+  /// limit as a PQ bus) and re-solve from the cold start, round after
+  /// round.  A PV bus at the receiving end of a resistive line cannot
+  /// hold its |V| and import its P whatever Q it injects, so that flow
+  /// has no solution until the bus is released; MATPOWER / pandapower
+  /// switch only after convergence (`false`, the default here).
+  bool q_limits_retry {false};
   /// Max PV → PQ switching rounds of `q_limits`.
   int max_q_switches {50};
   /// Newton linear algebra: the reusable per-thread cache (nullptr: a
@@ -227,6 +393,23 @@ struct Options
   /// when the sparse LU fails: it is O(n³) time and n² doubles, so a
   /// larger system fails with the sparse LU's error instead (< 0: no cap).
   int max_dense_unknowns {k_max_dense_unknowns};
+  /// TRIAL (default off): a re-solve on a `NewtonWorkspace` that holds
+  /// the factored Jacobian of the same structure first iterates with
+  /// that FIXED Jacobian (no refactor: a chord / "dishonest" Newton),
+  /// for small injection changes.  Accepted only when its mismatch falls
+  /// below min(`tolerance`, `fixed_jacobian_tolerance`) within
+  /// `max_fixed_jacobian_iterations`; otherwise the solve restarts from
+  /// the same start point with the full Newton method.
+  bool fixed_jacobian {false};
+  /// Newton mismatch in polar form, P_i = |V_i| Σ_k |V_k| (G_ik cos θ_ik
+  /// + B_ik sin θ_ik) (Q alike), from the same per-branch cos / sin the
+  /// Jacobian of that iteration uses: one sin/cos pair per branch and
+  /// iteration instead of one per bus (V = |V|e^{jθ}) plus one per
+  /// branch.  Default off: the rectangular mismatch V·conj(Y V) stays
+  /// the reference, bit for bit; on, results agree to round-off.
+  bool polar_mismatch {false};
+  double fixed_jacobian_tolerance {1e-12};
+  int max_fixed_jacobian_iterations {10};
 };
 
 struct Result
@@ -270,8 +453,9 @@ struct Result
 };
 
 /// Structural check of `net`: every branch end point (`from`, `to`) is
-/// a bus index in [0, num_buses()).  Returns the first problem found,
-/// nullopt when the network is consistent.  `solve`,
+/// a bus index in [0, num_buses()), every tap is positive and finite,
+/// and `g_shunt` is empty or has one entry per bus.  Returns the first problem
+/// found, nullopt when the network is consistent.  `solve`,
 /// `voltage_sensitivities` and `Solver` run it and refuse (a
 /// non-converged `Result` carrying the message) instead of indexing out
 /// of range.
@@ -312,6 +496,47 @@ struct VoltageSensitivity
     const Result& res,
     std::span<const int> buses,
     double prune = 1e-6);
+
+/// A reusable power-flow solver: `solve` caches everything that only
+/// depends on the structure — the spanning tree (reused while the
+/// buses, slack, branch end points and taps stay), the bus admittance
+/// structure, the Newton unknown order, the Jacobian pattern, the
+/// sparse LU symbolic analysis and numeric storage — plus the solver's
+/// network copy and the result.  After the first solve of a structure
+/// (the warm-up), a re-solve with new loads / injections / voltage
+/// setpoints / impedance values makes NO heap allocation on the Newton
+/// path and the sweep path (`ColdStart::dc` without a `v_start` and the
+/// failure messages still allocate).  Results are bit-identical to
+/// `acpf::solve` (the one-shot API runs the same code on fresh
+/// buffers).  One thread at a time; one workspace per thread.
+class Workspace
+{
+public:
+  explicit Workspace(
+      sparse_lu::Backend linear_solver = sparse_lu::Backend::builtin);
+  ~Workspace();
+  Workspace(const Workspace&) = delete;
+  Workspace& operator=(const Workspace&) = delete;
+  Workspace(Workspace&&) noexcept;
+  Workspace& operator=(Workspace&&) noexcept;
+
+  /// Solve `net`.  The result lives in the workspace: valid until the
+  /// next `solve` (copy it to keep it).  `opts.workspace`, when set, is
+  /// used for the Newton linear algebra instead of the own one.
+  [[nodiscard]] const Result& solve(const Network& net,
+                                    const Options& opts = {});
+
+  /// The own Newton cache (counters: analyses, factors, ...).
+  [[nodiscard]] NewtonWorkspace& newton() noexcept;
+  [[nodiscard]] const NewtonWorkspace& newton() const noexcept;
+
+  /// Drop every cached structure (the next solve is a warm-up).
+  void clear();
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> m_impl_;
+};
 
 /// A power-flow solver bound to one topology: the spanning tree / loop
 /// set (and the Newton bus ordering) is built once from `structure` and

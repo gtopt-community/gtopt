@@ -8,6 +8,7 @@ from typing import Any, Dict, List, TypedDict, Optional, cast
 from .base_writer import BaseWriter
 from .stage_parser import StageParser
 from .block_parser import BlockParser
+from .snowmelt import keeps_plp_snowmelt
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +30,8 @@ _MONTH_NAMES = [
 ]
 
 
-class Stage(TypedDict):
-    """Represents a stage in the system."""
+class _StageRequired(TypedDict):
+    """Required fields of a stage (always present)."""
 
     uid: int
     first_block: int
@@ -38,6 +39,12 @@ class Stage(TypedDict):
     active: int
     discount_factor: float
     month: Optional[str]
+
+
+class Stage(_StageRequired, total=False):
+    """Represents a stage in the system."""
+
+    dependent_hydrology: bool
 
 
 class StageWriter(BaseWriter):
@@ -82,6 +89,11 @@ class StageWriter(BaseWriter):
                 "discount_factor": stage["discount_factor"],
                 "month": month_name,
             }
+            # ``--legacy-profile cen`` (snowmelt_apertures = keep): PLP
+            # FDesh = T stages, whose backward apertures re-draw only the
+            # Hid_Indep inflows (plp2gtopt.snowmelt).
+            if keeps_plp_snowmelt(self.options) and stage.get("dependent_hydrology"):
+                jstage["dependent_hydrology"] = True
             total_time += stage["duration"]
 
             json_stages.append(jstage)

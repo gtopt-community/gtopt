@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.json_input import load_json
+
 from .canonical import CutRow, CutTable, StateKey, canonical_number, parse_state_header
 from .units import UnitError, state_unit, unit_conversion
 
@@ -45,6 +47,10 @@ class TargetPhase:
     start_hours: float
     end_hours: float
     num_stages: int = 1
+    # stage ``discount_factor`` override the cost after the phase end
+    # carries (first stage after the phase, or the phase's last stage at
+    # the horizon end); 1 = none
+    discount_override_end: float = 1.0
 
 
 @dataclass
@@ -56,6 +62,10 @@ class SpliceTarget:
     scenes: list[tuple[int, float]] = field(default_factory=list)
     elements: list[TargetElement] = field(default_factory=list)
     phases: list[TargetPhase] = field(default_factory=list)
+    # the last stage's ``discount_factor`` override (what the boundary
+    # future cost carries in the target LP)
+    boundary_discount_override: float = 1.0
+    stage_discount_overrides: bool = False
 
 
 @dataclass
@@ -70,6 +80,9 @@ class SpliceOverrides:  # pylint: disable=too-many-instance-attributes
     pv_offset_hours: float | None = None
     target_currency: str = ""
     fail_on_missing_state: bool = False
+    # ``cut_target_discount``: True = ``stage`` (default; annual factor x the
+    # target's stage override), False = ``annual`` (pre)
+    target_stage_discount: bool = True
 
 
 @dataclass
@@ -188,8 +201,7 @@ def parse_pair_list(text: str) -> list[tuple[str, str]]:
 
 
 def _load_json(path: Path) -> dict[str, Any]:
-    with open(path, encoding="utf-8") as fh:
-        doc = json.load(fh)
+    doc = load_json(path)
     if not isinstance(doc, dict):
         raise SpliceError(f"{path}: not a JSON object")
     return doc
@@ -221,6 +233,8 @@ def target_from_planning(*paths: str | Path) -> SpliceTarget:
         timeinit = sum(durations[:first], 0.0)
         duration = sum(durations[first : first + count], 0.0)
         t.horizon_hours = timeinit + duration
+        t.boundary_discount_override = _stage_override(last)
+    t.stage_discount_overrides = any(_stage_override(s) != 1.0 for s in stages)
     t.phases = _target_phases(sim, durations)
     rate = sim.get("annual_discount_rate")
     if rate is None:
@@ -255,6 +269,11 @@ def _is_active(e: dict[str, Any]) -> bool:
     return e.get("active", 1) not in (0, False)
 
 
+def _stage_override(stage: dict[str, Any]) -> float:
+    df = stage.get("discount_factor")
+    return 1.0 if df is None else float(df)
+
+
 def _target_phases(sim: dict[str, Any], durations: list[float]) -> list[TargetPhase]:
     """Phases with their start / end hours (default: one phase uid 0)."""
     stages = sim.get("stage_array", [])
@@ -266,23 +285,30 @@ def _target_phases(sim: dict[str, Any], durations: list[float]) -> list[TargetPh
         spans.append((t0, t0 + sum(durations[first : first + count], 0.0)))
     phase_array = sim.get("phase_array") or [{"uid": 0}]
     out: list[TargetPhase] = []
+    first_idx: list[int] = []
     for i, ph in enumerate(phase_array):
         if not _is_active(ph):
             continue
         first = int(ph.get("first_stage", 0))
         count = ph.get("count_stage")
         last = len(spans) if count is None else min(len(spans), first + int(count))
-        sel = [spans[k] for k in range(first, last) if _is_active(stages[k])]
-        if not sel:
+        idx = [k for k in range(first, last) if _is_active(stages[k])]
+        if not idx:
             continue
+        first_idx.append(idx[0])
         out.append(
             TargetPhase(
                 uid=int(ph.get("uid", i)),
-                start_hours=sel[0][0],
-                end_hours=sel[-1][1],
-                num_stages=len(sel),
+                start_hours=spans[idx[0]][0],
+                end_hours=spans[idx[-1]][1],
+                num_stages=len(idx),
+                discount_override_end=_stage_override(stages[idx[-1]]),
             )
         )
+    # the cost after a phase carries the override of the first stage of
+    # the next phase (gtopt's phase table, cut_audit_lp.cpp)
+    for k in range(len(out) - 1):
+        out[k].discount_override_end = _stage_override(stages[first_idx[k + 1]])
     return out
 
 
@@ -416,7 +442,9 @@ def plan_splice(
                 else target.annual_discount_rate
             )
             df_src = _source_df(manifest, ov, r_src, src_phase, t_cuts, plan)
-            df_tgt = discount_factor_at(r_tgt, t_target)
+            df_tgt = _target_df(
+                ov, r_tgt, t_target, target.boundary_discount_override, plan
+            )
             plan.time_factor = df_tgt / df_src
             if plan.time_factor != 1.0:
                 plan.log.append(
@@ -599,6 +627,36 @@ def _plan_hot_start_phases(
             plan.log.append(f"phase {p} -> {dst} (phase map)")
 
 
+def _target_df(
+    ov: SpliceOverrides,
+    r_tgt: float,
+    hours: float,
+    override_end: float,
+    plan: SplicePlan,
+) -> float:
+    """Target present-value factor at @hours (same rule as gtopt).
+
+    The annual factor at the target rate times the target's stage
+    ``discount_factor`` override (the factor the target LP applies to the
+    cost after that time), so a same-case splice is the identity.
+    ``target_stage_discount = False`` (``cut_target_discount = annual``)
+    drops the override (the behaviour before).
+    """
+    annual = discount_factor_at(r_tgt, hours)
+    if (
+        not ov.target_stage_discount
+        or override_end == 1.0
+        or not math.isfinite(override_end)
+        or override_end <= 0.0
+    ):
+        return annual
+    plan.log.append(
+        f"target discount factor at {hours:.1f} h includes the stage "
+        f"discount_factor override {override_end:.9g} (cut_target_discount = stage)"
+    )
+    return annual * override_end
+
+
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def _source_df(
     manifest: dict[str, Any] | None,
@@ -665,6 +723,7 @@ def _hot_start_time_factors(
     )
     src_end = {int(p["uid"]): float(p["end_hours"]) for p in phases_info}
     tgt_end = {p.uid: p.end_hours for p in target.phases}
+    tgt_override = {p.uid: p.discount_override_end for p in target.phases}
     for p in file_phases:
         if p in plan.drop_phases:
             continue
@@ -684,7 +743,7 @@ def _hot_start_time_factors(
             if p in src_end
             else discount_factor_at(r_src, e_s)
         )
-        f = discount_factor_at(r_tgt, e_t) / df_s
+        f = _target_df(ov, r_tgt, e_t, tgt_override.get(dst, 1.0), plan) / df_s
         plan.phase_time_factor[p] = f
         if f != 1.0:
             plan.log.append(f"phase {p}: present-value shift x{f:.9g}")

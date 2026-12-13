@@ -26,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/json_canonical.hpp>
+
 namespace gtopt::attestation
 {
 
@@ -57,8 +59,12 @@ inline constexpr std::string_view sums_file_name = "SHA256SUMS";
 [[nodiscard]] bool sums_safe_path(std::string_view path) noexcept;
 
 /// ECMAScript `Number.prototype.toString` of @p v (RFC 8785 sec. 3.2.2.3).
-/// Non-finite values are not JSON and yield an empty string.
-[[nodiscard]] std::string es_number(double v);
+/// Non-finite values are not JSON and yield an empty string
+/// (`jcs::es_number`, json_canonical.hpp).
+[[nodiscard]] inline std::string es_number(double v)
+{
+  return jcs::es_number(v);
+}
 
 /// RFC 8785 JSON Canonicalization Scheme of the JSON text @p json:
 /// object members sorted by UTF-16 code units, no insignificant
@@ -94,7 +100,8 @@ inline constexpr std::array<std::string_view, 7> model_options_excluded {
   return jcs_canonicalize_without(options_json, model_options_excluded);
 }
 
-/// Write @p text to @p path atomically (`<path>.tmp` + rename).
+/// Write @p text to @p path atomically: `gtopt::write_file_atomic()`
+/// (atomic_file.hpp) with an existing parent directory required.
 [[nodiscard]] std::expected<void, std::string> write_file_atomic(
     const std::filesystem::path& path, std::string_view text);
 

@@ -33,7 +33,10 @@ struct json_data_contract<Contingency>
                       gtopt::Array<SingleId>,
                       json_variant_no_name<SingleId, jvtl_SingleId>>,
       json_string_null<"rating", OptName>,
-      json_number_null<"penalty", OptReal>>;
+      json_number_null<"penalty", OptReal>,
+      json_array_null<"monitored",
+                      std::optional<gtopt::Array<SingleId>>,
+                      json_variant_no_name<SingleId, jvtl_SingleId>>>;
 
   constexpr static auto to_json_data(Contingency const& obj)
   {
@@ -45,7 +48,8 @@ struct json_data_contract<Contingency>
                                  obj.lines,
                                  obj.generators,
                                  obj.rating,
-                                 obj.penalty);
+                                 obj.penalty,
+                                 obj.monitored);
   }
 };
 

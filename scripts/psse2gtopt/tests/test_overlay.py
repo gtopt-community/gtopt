@@ -103,7 +103,8 @@ def test_overlay_applied(files: dict[str, Path]) -> None:
     lines = {ln["name"]: ln for ln in planning["system"]["line_array"]}
     assert lines["l1_2_1"]["tmax_ab"] == pytest.approx(80.0)
     # Blank overlay value -> unlimited, overriding the RAW rating of 500.
-    assert lines["l1_2_2"]["tmax_ab"] == pytest.approx(99999.0)
+    assert "tmax_ab" not in lines["l1_2_2"]  # absent = unlimited (#970)
+    assert "tmax_ba" not in lines["l1_2_2"]
 
 
 def test_cli_overlay_flags(files: dict[str, Path], tmp_path: Path) -> None:

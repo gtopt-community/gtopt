@@ -35,8 +35,10 @@ default GTOpt writes to `output/`, which here holds the reference
 results.  `--write-out all` writes every result (costs and duals
 included), as the tests do; without it GTOpt writes the main ones.
 The objective value is in `results/solution.csv` (`obj_value`), and the
-per-element results in `results/<Element>/<field>_s0_p0.csv` (scene 0,
-phase 0), which correspond to `output/<Element>/<field>.csv`.
+per-element results in `results/<Element>/<field>_s0.csv` (scene 0,
+every phase; `_s0_p0.csv` per phase under
+`--set output_partition=per_phase`), which correspond to
+`output/<Element>/<field>.csv`.
 
 ## Checking against the reference
 
@@ -51,14 +53,15 @@ ctest --test-dir build -R '^e2e_ieee_14b_'
 
 This runs `e2e_ieee_14b_solve`, `e2e_ieee_14b_validate_solution` and one
 `e2e_ieee_14b_compare_<Element>_<file>` test per reference CSV in
-`output/` (tolerance 1e-6).  To compare a manual run by hand:
+`output/` (tolerance 1e-6; goldens >= 4 KiB are stored as `.csv.zst`, see
+[docs/input-data.md](../../docs/input-data.md#compressed-csv-files)).  To compare a manual run by hand:
 
 ```bash
 python3 tools/gtopt_compare_csv.py \
   cases/ieee_14b/results/solution.csv cases/ieee_14b/output/solution.csv
 python3 tools/gtopt_compare_csv.py \
-  cases/ieee_14b/results/Bus/balance_dual_s0_p0.csv \
-  cases/ieee_14b/output/Bus/balance_dual.csv
+  cases/ieee_14b/results/Bus/balance_dual_s0.csv \
+  cases/ieee_14b/output/Bus/balance_dual.csv.zst
 ```
 
 The LP has more than one optimal solution, so the directories

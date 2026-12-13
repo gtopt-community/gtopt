@@ -106,6 +106,54 @@ inline constexpr auto line_thermal_limit_mode_entries =
   return std::span {line_thermal_limit_mode_entries};
 }
 
+// ─── UnlimitedLineLosses ─────────────────────────────────────────────
+
+/**
+ * @brief Loss model of an UNLIMITED line: no flow cap (``tmax`` /
+ *        capacity unset) or a placeholder cap (at or above
+ *        `line_losses::tmax_placeholder`, e.g. PLP's 9999 / 99999).
+ *
+ * "If you don't care about the limit, why care about the losses": a
+ * loss model needs a physical flow range, and an unlimited line has
+ * none.  Lines with an explicit ``Line.loss_envelope`` (a declared
+ * range) and expandable lines (their range is the installed capacity)
+ * are never unlimited.
+ *
+ * - `none` (0, default): the line is built LOSSLESS, whatever its loss
+ *   mode, as ONE free signed flow column (no fp/fn pair, so no
+ *   circulating flow), exactly like `line_losses_mode = none`.
+ * - `tangent_signed_flow` (1): the losses are kept with the
+ *   `tangent_signed_flow` model (single signed flow column: phantom
+ *   flow impossible) over the physical range of the system
+ *   (`line_losses::physical_loss_range`), plus the unbounded overflow
+ *   tier priced at `loss_overflow_cost`.  The loss model proven
+ *   without a cap by `test_unlimited_capacity_matrix.cpp`.
+ * - `keep` (2): the historical behaviour (before 2026-12): the line's
+ * own loss mode over the physical range. Not every
+ *   mode is phantom-loss-free there (see the matrix test).
+ *
+ * Resolution: ``model_options.unlimited_line_losses``, else `none`.
+ */
+enum class UnlimitedLineLosses : uint8_t
+{
+  none = 0,  ///< unlimited lines are lossless (default)
+  tangent_signed_flow = 1,  ///< losses via tangent_signed_flow
+  keep = 2,  ///< the line's own loss mode (historical)
+};
+
+inline constexpr auto unlimited_line_losses_entries =
+    std::to_array<EnumEntry<UnlimitedLineLosses>>({
+        {.name = "none", .value = UnlimitedLineLosses::none},
+        {.name = "tangent_signed_flow",
+         .value = UnlimitedLineLosses::tangent_signed_flow},
+        {.name = "keep", .value = UnlimitedLineLosses::keep},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(UnlimitedLineLosses /*tag*/) noexcept
+{
+  return std::span {unlimited_line_losses_entries};
+}
+
 // ─── LineLossPwl ──────────────────────────────────────────────
 
 /**
@@ -957,6 +1005,38 @@ inline constexpr auto ldf_loop_rows_entries =
   return std::span {ldf_loop_rows_entries};
 }
 
+// ─── LdfQflowBound ───────────────────────────────────────────────────
+
+/**
+ * @brief Bounds of the LinDistFlow reactive-flow column `Line.qflow`
+ *        (`model_options.ldf_qflow_bound`).
+ *
+ * - `free` (default): the column is free (−∞, +∞); today's LP.
+ * - `rating`: bounded by the extent of the line's MVA polygon,
+ *   `|Q| ≤ S·f(n)` (S = the polygon radius, `f(n)` =
+ *   `ldf_polygon_q_factor(n)`, the exact extent of its vertices: 1 when
+ *   4 divides n).  The bound is implied by the
+ *   polygon rows, so it never cuts a feasible point; it only removes a
+ *   free column (free columns slow down the barrier).  A line without
+ *   a finite positive rating, or without the polygon, stays free.
+ */
+enum class LdfQflowBound : uint8_t
+{
+  free = 0,  ///< free column (default)
+  rating = 1,  ///< |Q| bounded by the MVA polygon extent
+};
+
+inline constexpr auto ldf_qflow_bound_entries =
+    std::to_array<EnumEntry<LdfQflowBound>>({
+        {.name = "free", .value = LdfQflowBound::free},
+        {.name = "rating", .value = LdfQflowBound::rating},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfQflowBound /*tag*/) noexcept
+{
+  return std::span {ldf_qflow_bound_entries};
+}
+
 // ─── LdfMeshForm ─────────────────────────────────────────────────────
 
 /**
@@ -1047,6 +1127,37 @@ inline constexpr auto ldf_disjunction_entries =
   return std::span {ldf_disjunction_entries};
 }
 
+// ─── LdfTieFloor ────────────────────────────────────────────────────
+
+/**
+ * @brief Floor of the LinDistFlow zero-impedance tie test
+ *        (`model_options.ldf_tie_floor`).
+ *
+ * A LinDistFlow line ties when |R|/V² and |X|/V² are both below the
+ * floor (`PlanningOptionsLP::ldf_tie`).
+ *
+ * - `absolute` (default): `dc_line_reactance_threshold`.
+ * - `level`: per line voltage level, `max(dc_line_reactance_threshold,
+ *   tiny_reactance_rel_threshold × median |Z|/V²)` of the LinDistFlow
+ *   lines of that level, as the Kirchhoff `tie_floor_levels`.
+ */
+enum class LdfTieFloor : uint8_t
+{
+  absolute = 0,  ///< the scalar dc_line_reactance_threshold (default)
+  level = 1,  ///< relative floor per voltage level
+};
+
+inline constexpr auto ldf_tie_floor_entries =
+    std::to_array<EnumEntry<LdfTieFloor>>({
+        {.name = "absolute", .value = LdfTieFloor::absolute},
+        {.name = "level", .value = LdfTieFloor::level},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfTieFloor /*tag*/) noexcept
+{
+  return std::span {ldf_tie_floor_entries};
+}
+
 // ─── LdfBigM ────────────────────────────────────────────────────────
 
 /// Big-M of the LinDistFlow replacement drop rows
@@ -1065,6 +1176,35 @@ inline constexpr auto ldf_big_m_entries = std::to_array<EnumEntry<LdfBigM>>({
 [[nodiscard]] constexpr auto enum_entries(LdfBigM /*tag*/) noexcept
 {
   return std::span {ldf_big_m_entries};
+}
+
+// ─── LdfIsolatedBusMode ─────────────────────────────────────────────
+
+/// LinDistFlow buses with no electrical path to a voltage source
+/// (`model_options.ldf_isolated_bus_mode`).  A source is a bus with
+/// `reference_voltage` / `reference_theta`, a bus with a generator, or a
+/// DC-zone bus of the mixed model.
+enum class LdfIsolatedBusMode : uint8_t
+{
+  /// The bus keeps its P balance (its load is unserved through
+  /// `demand_fail`, as in the DC model) but gets no `w = |V|²` column,
+  /// no voltage bounds and no reactive balance; its lines get no
+  /// voltage-drop rows (Matpower / PowerModels isolated bus, default).
+  drop = 0,
+  /// Legacy: full LinDistFlow rows; `vmin_pu` / `vmax_pu` with a shunt
+  /// or a reactive load make the LP infeasible.
+  keep = 1,
+};
+
+inline constexpr auto ldf_isolated_bus_mode_entries =
+    std::to_array<EnumEntry<LdfIsolatedBusMode>>({
+        {.name = "drop", .value = LdfIsolatedBusMode::drop},
+        {.name = "keep", .value = LdfIsolatedBusMode::keep},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfIsolatedBusMode /*tag*/) noexcept
+{
+  return std::span {ldf_isolated_bus_mode_entries};
 }
 
 // ─── LdfRadialityForm ───────────────────────────────────────────────
@@ -1087,6 +1227,78 @@ inline constexpr auto ldf_radiality_form_entries =
 [[nodiscard]] constexpr auto enum_entries(LdfRadialityForm /*tag*/) noexcept
 {
   return std::span {ldf_radiality_form_entries};
+}
+
+// ─── LineImpedanceUnits ──────────────────────────────────────────────
+
+/**
+ * @brief Declared unit convention of `Line.resistance` / `reactance`
+ * (`model_options.line_impedance_units`).
+ *
+ * Unset keeps the historical rule: a line with `voltage` > 0 carries
+ * Ω on that kV, a line without one per-unit values, and the
+ * "mixed unit systems" diagnostic flags lines with V ≤ 2 kV next to
+ * lines with V ≥ 10 kV.
+ *
+ * - `ohm_kv`: every AC line (one with a `reactance`) must have a
+ *   `voltage` > 0 kV; R / X are in Ω.  Low-voltage lines (e.g. 0.38 kV)
+ *   are genuine, so the per-unit heuristic is skipped.
+ * - `pu`: R / X are per unit on the system base
+ *   (`ac_check_base_mva`); no line may carry a `voltage` (it would
+ *   rescale X by 1/V²).
+ *
+ * Both are the same physics, converted to Ω/S/kV by the network
+ * fingerprint and the coherence validators.  Merged planning files
+ * that declare different conventions are an error.
+ */
+enum class LineImpedanceUnits : uint8_t
+{
+  ohm_kv = 0,  ///< R/X [Ω] on `Line.voltage` [kV] (voltage required)
+  pu = 1,  ///< R/X [p.u.] on the system base (no `voltage`)
+};
+
+inline constexpr auto line_impedance_units_entries =
+    std::to_array<EnumEntry<LineImpedanceUnits>>({
+        {.name = "ohm_kv", .value = LineImpedanceUnits::ohm_kv},
+        {.name = "pu", .value = LineImpedanceUnits::pu},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LineImpedanceUnits /*tag*/) noexcept
+{
+  return std::span {line_impedance_units_entries};
+}
+
+// ─── TinyReactanceRelScope ──────────────────────────────────────────
+
+/**
+ * @brief Population of the median behind the relative tie floor
+ *        (`model_options.tiny_reactance_rel_scope`).
+ *
+ * - `voltage_level` (default): one median of `|X/V²|` per line voltage
+ *   level; a line is compared with the lines of its own level.  The
+ *   per-unit impedance of a class scales with its voltage (an LV cable
+ *   or a distribution transformer sits decades above an MV section),
+ *   so a pooled median is driven by the most numerous class and ties
+ *   real sections of the others.
+ * - `global` (legacy): one median over every line.
+ */
+enum class TinyReactanceRelScope : uint8_t
+{
+  voltage_level = 0,
+  global = 1,
+};
+
+inline constexpr auto tiny_reactance_rel_scope_entries =
+    std::to_array<EnumEntry<TinyReactanceRelScope>>({
+        {.name = "voltage_level",
+         .value = TinyReactanceRelScope::voltage_level},
+        {.name = "global", .value = TinyReactanceRelScope::global},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    TinyReactanceRelScope /*tag*/) noexcept
+{
+  return std::span {tiny_reactance_rel_scope_entries};
 }
 
 // ─── TinyReactanceMode ───────────────────────────────────────────────
@@ -1131,6 +1343,49 @@ inline constexpr auto tiny_reactance_mode_entries =
 [[nodiscard]] constexpr auto enum_entries(TinyReactanceMode /*tag*/) noexcept
 {
   return std::span {tiny_reactance_mode_entries};
+}
+
+// ─── TieCycleMode ────────────────────────────────────────────────────
+
+/**
+ * @brief Cycles of zero-impedance ties.
+ *
+ * A tie (Kirchhoff `LineKvlKind::tie` or LinDistFlow `LineLP::ldf_tie`;
+ * the one test `acpf::is_lp_tie`, also the AC check merge) has a free,
+ * costless flow column in both bus balances.  Two parallel ties, or any
+ * loop of ties, then admit a free circulating flow: the LP is
+ * degenerate in that direction and the solver's vertex reports
+ * arbitrary opposite flows up to the ties' ratings (objective and
+ * duals unchanged).
+ *
+ * - `split` (0, default): per stage, every fundamental cycle of the
+ *   tie subgraph (lossless fixed ties: no expansion, no switching, not
+ *   a dead end) gets one row per block `Σ_{e ∈ C} ε_e · f_e / w_e = 0`
+ *   (`w_e` the tie's flow bound at the block; equal weights when one
+ *   is unbounded), and the same row on the LinDistFlow reactive flows.
+ *   The tie flows are then those of a network with impedances
+ *   `∝ 1 / w_e`: parallel ties share a transfer in proportion to their
+ *   ratings (equal ratings: equal shares) and keep their summed
+ *   capacity; no circulation is left.  Angles, balances and duals are
+ *   unchanged.
+ * - `keep` (1): legacy LP (no row); one build-time warning lists the
+ *   tie cycles.
+ */
+enum class TieCycleMode : uint8_t
+{
+  split = 0,  ///< one split row per tie cycle per block (default)
+  keep = 1,  ///< legacy: degenerate, warn only
+};
+
+inline constexpr auto tie_cycle_mode_entries =
+    std::to_array<EnumEntry<TieCycleMode>>({
+        {.name = "split", .value = TieCycleMode::split},
+        {.name = "keep", .value = TieCycleMode::keep},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(TieCycleMode /*tag*/) noexcept
+{
+  return std::span {tie_cycle_mode_entries};
 }
 
 /**
@@ -1205,6 +1460,36 @@ enum class LineKvlKind : uint8_t
     return mode == TinyReactanceMode::tie ? LineKvlKind::tie : LineKvlKind::dc;
   }
   return LineKvlKind::ac;
+}
+
+// ─── PhaseShiftMode ──────────────────────────────────────────────────
+
+/**
+ * @brief How a line's phase-shift angle enters the DC KVL row
+ *        (`Line.phase_shift_mode`).
+ *
+ * - `fixed` (default): the angle is the input `phase_shift_deg`, a
+ *   constant (or per-stage) RHS of the KVL row.  The LP is unchanged.
+ * - `controllable`: a phase-shifting transformer (PST) whose angle `α`
+ *   is a per-block LP column bounded by
+ *   `[phase_shift_min_deg, phase_shift_max_deg]`; it replaces the fixed
+ *   `phase_shift_deg` in the KVL row (node_angle and cycle_basis).
+ */
+enum class PhaseShiftMode : uint8_t
+{
+  fixed = 0,  ///< constant angle `phase_shift_deg` (default)
+  controllable = 1,  ///< per-block angle column within a range
+};
+
+inline constexpr auto phase_shift_mode_entries =
+    std::to_array<EnumEntry<PhaseShiftMode>>({
+        {.name = "fixed", .value = PhaseShiftMode::fixed},
+        {.name = "controllable", .value = PhaseShiftMode::controllable},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(PhaseShiftMode /*tag*/) noexcept
+{
+  return std::span {phase_shift_mode_entries};
 }
 
 }  // namespace gtopt

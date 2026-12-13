@@ -15,6 +15,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("OutputFlags - enum values and bitwise ops")  // NOLINT
@@ -221,8 +223,7 @@ TEST_CASE("OutputContext - write_out=none skips all output fields")  // NOLINT
 {
   auto [system, simulation] = make_single_gen_system();
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_output_flags_none";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_output_flags_none");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -251,7 +252,7 @@ TEST_CASE(
   auto [system, simulation] = make_single_gen_system();
 
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_output_flags_sol_only";
+      gtopt::test::unique_test_path("gtopt_output_flags_sol_only");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 

@@ -11,11 +11,11 @@
 #include <optional>
 
 #include <gtopt/capacity_object_lp.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/sddp_capacity_cuts.hpp>
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -120,9 +120,7 @@ auto extract_capacity_cuts(const SimulationLP& sim,
     out.push_back(std::move(cut));
   }
 
-  // Function-form spdlog: the SPDLOG_DEBUG macro is compiled out under
-  // the INFO-baked PCH; this summary must stay runtime-recoverable.
-  spdlog::debug(
+  SPDLOG_DEBUG(
       "extract_capacity_cuts: {} capacity-space cut(s) extracted for "
       "phase index {} from {} stored cut(s)",
       out.size(),

@@ -67,6 +67,12 @@ enum class SeepageIssue : uint8_t
   non_monotone,  ///< break-point ≤ previous (value = V_k, limit = V_{k-1})
   uncovered,  ///< first break-point above emin (value = V_0, limit = emin)
   discontinuous,  ///< jump at a break-point (value = jump, limit = V_k)
+  /// `max_of_lines` on a non-convex curve (a slope decrease at segment
+  /// k): the upper envelope of the lines forces more seepage than the
+  /// curve.  value = envelope at the first break-point V_0 (the minimum
+  /// seepage the rows force, m³/s), limit = V_0 (hm³), `excess` = the
+  /// largest envelope − curve gap (m³/s) at `excess_volume` (hm³).
+  non_convex,
 };
 
 /// One finding of the seepage-line check.
@@ -79,6 +85,8 @@ struct SeepageFinding
   Real limit {0.0};
   Real slope {0.0};  ///< Slope of the line / segment concerned.
   Real constant {0.0};  ///< Constant (y-intercept) of the line / segment.
+  Real excess {0.0};  ///< `non_convex`: largest envelope − curve [m³/s].
+  Real excess_volume {0.0};  ///< `non_convex`: volume of `excess` [hm³].
 
   static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
@@ -112,10 +120,27 @@ void check_seepage_line(std::vector<SeepageFinding>& out,
                         bool check_slope = true);
 
 /// Structural checks of a piecewise curve (no volume bounds needed):
-/// `non_monotone` break-points, `discontinuous` line at a break-point
-/// (|jump| > tolerance, in m³/s) and `negative_slope` segments.
+/// `non_monotone` break-points and `negative_slope` segments, plus, by
+/// the formulation @p mode the curve is used with:
+/// - `segment_at_start`: `discontinuous` line at a break-point
+///   (|jump| > tolerance, in m³/s), since the segment selected at the
+///   start-of-stage volume is the line the row uses;
+/// - `max_of_lines`: no jump check (the rows use every line, never one
+///   segment alone), but one `non_convex` finding when a slope decreases
+///   and the upper envelope of the lines exceeds the curve by more than
+///   the tolerance: there the rows force seepage the curve does not
+///   have (e.g. a positive flow at an empty reservoir), which acts as a
+///   hidden volume floor in dry stages.
 [[nodiscard]] std::vector<SeepageFinding> check_seepage_segments_structure(
-    std::span<const ReservoirSeepageSegment> segments, Real tolerance);
+    std::span<const ReservoirSeepageSegment> segments,
+    Real tolerance,
+    SeepageMode mode = SeepageMode::segment_at_start);
+
+/// Upper envelope `max_k (c_k + s_k · V)` of the segment lines [m³/s] at
+/// volume @p v [hm³] (the curve `max_of_lines` evaluates); 0 when there
+/// are no segments.
+[[nodiscard]] Real seepage_lines_envelope(
+    std::span<const ReservoirSeepageSegment> segments, Real v) noexcept;
 
 /// Band checks of every segment that can be selected for a start-of-stage
 /// volume in [emin, emax] (segment k is selected for V in

@@ -13,6 +13,7 @@ parallelism, so normal CI is unaffected.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -28,6 +29,34 @@ if str(_SCRIPTS) not in sys.path:
 os.environ["PYTHONPATH"] = os.pathsep.join(
     p for p in (str(_SCRIPTS), os.environ.get("PYTHONPATH", "")) if p
 )
+
+
+def _hermetic_problems() -> None:
+    """Stop when a gtopt package or distribution is foreign (#798).
+
+    Same guard as scripts/conftest.py, loaded by path from this checkout.
+    """
+    path = _SCRIPTS / "gtopt_shared" / "testing" / "hermetic.py"
+    if not path.is_file():  # bare checkout without the scripts packages
+        return
+    spec = importlib.util.spec_from_file_location("_gtopt_test_hermetic", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load the hermetic-test guard {path}")
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    problems = guard.problems(_SCRIPTS)
+    if not problems:
+        return
+    if not guard.allowed():
+        pytest.exit(guard.report(_SCRIPTS, problems), returncode=4)
+    print(
+        f"WARNING: {guard.ALLOW_ENV} is set; running anyway.\n"
+        + guard.report(_SCRIPTS, problems),
+        file=sys.stderr,
+    )
+
+
+_hermetic_problems()
 
 try:  # absent only in a bare checkout without scripts/
     from gtopt_shared.testing.built_gtopt import install_built_gtopt

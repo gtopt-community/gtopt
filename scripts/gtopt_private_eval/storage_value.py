@@ -62,6 +62,9 @@ if TYPE_CHECKING:
 VALUATIONS = ("cash", "shadow")
 #: storage types (``storage_valuation`` mapping keys)
 STORAGE_TYPES = ("lng_terminal", "reservoir", "battery")
+# gtopt LngTerminal.default_flare_cost [$/m³ LNG]: the flare cost of a
+# tank without ``spillway_cost`` (0.05 $/MMBtu × 21.4 MMBtu/m³).
+LNG_DEFAULT_FLARE_COST = 1.1
 #: output stream of each storage type's balance dual
 DUAL_STREAM = {
     "lng_terminal": "LngTerminal/energy_dual",
@@ -387,7 +390,10 @@ class StorageModel:
             if kind == "reservoir":
                 vent += self._spill(elem, p)
             acc.vent += vent * wst
-            acc.vent_cost += _num(elem.get("spillway_cost"), 0.0) * vent * wst
+            # An LNG tank flares at its default O&M cost when
+            # ``spillway_cost`` is unset (LngTerminal.default_flare_cost).
+            unset_cost = LNG_DEFAULT_FLARE_COST if kind == "lng_terminal" else 0.0
+            acc.vent_cost += _num(elem.get("spillway_cost"), unset_cost) * vent * wst
             acc.inflow += inflow * wst
             acc.inflow_value += v * (inflow - vent) * wst
             e = self._sol(f"{cls}/energy_sol", p, uid)

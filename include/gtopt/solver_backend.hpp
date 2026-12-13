@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <format>
 #include <memory>
@@ -27,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtopt/basis.hpp>
@@ -45,8 +47,14 @@ namespace gtopt
  * (new virtual methods, reordered methods, changed signatures, etc.).
  * SolverRegistry checks the plugin's reported ABI version at load time
  * and rejects incompatible plugins with a clear error instead of crashing.
+ *
+ * 24: `gtopt_solver_build_info` / `gtopt_solver_version_pin` grew a
+ *     bounded-write `int out_size` parameter (the host's POD size) so a
+ *     plugin with newer headers can never overflow the host's buffer
+ *     (audit 2026-12, P1).  The symbol signatures changed, so plugins
+ *     exporting the old 2-argument forms must not load.
  */
-inline constexpr int k_solver_abi_version = 20;
+inline constexpr int k_solver_abi_version = 24;
 
 /// TEST-ONLY hook: true when the environment variable
 /// `GTOPT_TEST_FORCE_SOS_BAIL=1` is set.  Forces the dual-recovery pass
@@ -423,6 +431,26 @@ public:
   // ---- coefficient access ----
 
   [[nodiscard]] virtual double get_coeff(int row, int col) const = 0;
+
+  /// Nonzeros of one row: @p cols / @p vals are overwritten with the
+  /// column indices and values (any order).  One native call where the
+  /// solver has one (CPLEX `CPXgetrows`, HiGHS `getRows`, OSI row-major
+  /// matrix); the default walks `get_coeff` over every column, which is
+  /// O(ncols) solver calls — plugins SHOULD override.
+  virtual void get_row_coeffs(int row,
+                              std::vector<int>& cols,
+                              std::vector<double>& vals) const
+  {
+    cols.clear();
+    vals.clear();
+    const int ncols = get_num_cols();
+    for (int c = 0; c < ncols; ++c) {
+      if (const double v = get_coeff(row, c); v != 0.0) {
+        cols.push_back(c);
+        vals.push_back(v);
+      }
+    }
+  }
   virtual void set_coeff(int row, int col, double value) = 0;
   [[nodiscard]] virtual bool supports_set_coeff() const noexcept = 0;
 
@@ -1021,6 +1049,25 @@ public:
 
   virtual void apply_options(const SolverOptions& opts) = 0;
 
+  /** @brief Counters of `apply_options` calls on this backend.
+   *
+   *  `applies` = bundles actually written to the solver, `skips` =
+   *  identical bundles not re-applied, `resets` = full parameter resets
+   *  (CPLEX `CPXsetdefaults` + `.prm` re-apply), `apply_seconds` = wall
+   *  time spent writing parameters.  Lets tests and diagnostics check that
+   *  a chain of warm re-solves switches the parameter profile once, not
+   *  once per solve.  Backends without the bookkeeping return zeros.
+   */
+  struct ParamStats
+  {
+    std::uint64_t applies {0};
+    std::uint64_t skips {0};
+    std::uint64_t resets {0};
+    double apply_seconds {0.0};
+  };
+
+  [[nodiscard]] virtual ParamStats param_stats() const noexcept { return {}; }
+
   /** @brief Return backend-optimal default options (benchmarked).
    *
    *  Called by LinearInterface before merging user-supplied options.
@@ -1041,6 +1088,48 @@ public:
 
   /** @brief Query the current solver log verbosity level (0 = off). */
   [[nodiscard]] virtual int get_log_level() const = 0;
+
+  /// Typed value of a backend-native parameter (`get_native_option`).
+  using NativeOptionValue =
+      std::variant<bool, std::int64_t, double, std::string>;
+
+  /** @brief Live value of a backend-native parameter.
+   *
+   *  @p name is the backend's own parameter name (CPLEX `CPXPARAM_Threads`
+   *  or `CPX_PARAM_THREADS`, HiGHS `threads`, Gurobi `Threads`, MindOpt
+   *  `NumThreads`, CBC/CLP and SCIP their own names).  Reads the solver's
+   *  own state, not gtopt's cache, so tests and diagnostics can check that
+   *  an option really reached the solver and survived a model reload or a
+   *  clone.  The alternative held matches the native type: bool, integer
+   *  (int and long parameters), double or string.  nullopt when the
+   *  backend does not implement the query (default) or has no such
+   *  parameter.  ABI 22. */
+  [[nodiscard]] virtual std::optional<NativeOptionValue> get_native_option(
+      std::string_view /*name*/) const
+  {
+    return std::nullopt;
+  }
+
+  /** @brief Current value of a native integer solver parameter.
+   *
+   *  Thin wrapper over `get_native_option`: the value when the parameter
+   *  is an integer that fits an `int`, else nullopt (unknown name, other
+   *  type, no query).  For tests and diagnostics: it reads what the last
+   *  `apply_options` (+ param files) left on the solver.
+   */
+  [[nodiscard]] std::optional<int> native_int_param(std::string_view name) const
+  {
+    const auto value = get_native_option(name);
+    if (!value.has_value()) {
+      return std::nullopt;
+    }
+    if (const auto* i = std::get_if<std::int64_t>(&*value);
+        i != nullptr && std::in_range<int>(*i))
+    {
+      return static_cast<int>(*i);
+    }
+    return std::nullopt;
+  }
 
   /** @brief Absolute MIP gap the native solver currently holds, in the
    *  solver's RAW (scale_objective-divided) objective units.
@@ -1267,5 +1356,62 @@ using solver_plugin_infinity_fn = double (*)(const char* solver_name);
 /// the descriptor grow without bumping `k_solver_abi_version`.
 using solver_plugin_resource_desc_fn = int (*)(const char* solver_name,
                                                SolverResourceDescriptor* out);
+
+/// Plugin solve-interrupt hook: the host passes the address of its
+/// process-wide interrupt words (`int[2]`) once, right after loading the
+/// plugin.  `word[1]` is positive while an interruptible solve runs;
+/// `word[0]` is 0 while solves may run and becomes non-zero when the
+/// user asked gtopt to stop (SIGTERM / SIGINT / SIGHUP during a
+/// monolithic solve): a backend then makes the running LP / MIP return
+/// as soon as it can, keeping the incumbent (CPLEX `CPXsetterminate`,
+/// HiGHS interrupt callbacks, Gurobi `GRBterminate`, CLP / CBC event
+/// handlers).  Read it with `plugin_interrupt_requested()`.
+///
+/// Optional (same convention as `gtopt_solver_infinity`): a plugin that
+/// does not export `gtopt_solver_set_interrupt_flag` is never
+/// interrupted; its solve finishes and the stop takes effect after it.
+/// Adding the symbol does not change the `SolverBackend` vtable, so it
+/// needs no `k_solver_abi_version` bump.
+using solver_plugin_set_interrupt_fn = void (*)(int* word);
+
+/// Plugin-side slot holding the host's interrupt word (one per plugin
+/// DSO; set by the plugin's `gtopt_solver_set_interrupt_flag`).
+[[nodiscard]] inline std::atomic<int*>& plugin_interrupt_slot() noexcept
+{
+  static std::atomic<int*> slot {nullptr};
+  return slot;
+}
+
+/// True when the host asked the running solve to stop.
+[[nodiscard]] inline bool plugin_interrupt_requested() noexcept
+{
+  int* word = plugin_interrupt_slot().load(std::memory_order_acquire);
+  return word != nullptr
+      && std::atomic_ref<int>(*word).load(std::memory_order_relaxed) != 0;
+}
+
+/// True while the host runs an interruptible solve (a monolithic solve):
+/// backends whose interrupt check costs something (callbacks) install it
+/// only then.  `word[1]` of the host's interrupt words.
+[[nodiscard]] inline bool plugin_interrupt_armed() noexcept
+{
+  int* word = plugin_interrupt_slot().load(std::memory_order_acquire);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+  return word != nullptr
+      && std::atomic_ref<int>(word[1]).load(std::memory_order_relaxed) > 0;
+}
+
+/// Plugin shutdown function type (optional export `gtopt_plugin_shutdown`):
+/// releases solver-global worker threads of the CALLING thread while the
+/// process is still running.  `SolverRegistry::shutdown_plugins()` calls
+/// it before the executable returns from main.
+///
+/// Why: on Windows, ExitProcess terminates every other thread first and
+/// only then runs the DLLs' detach-time destructors.  A solver library
+/// whose static / thread-local destructor joins its worker threads
+/// (HiGHS' task executor) then waits for threads that no longer exist,
+/// and the process never exits.  Plugins without solver-global threads
+/// do not export it; the symbol is optional, no ABI bump.
+using solver_plugin_shutdown_fn = void (*)();
 
 }  // namespace gtopt

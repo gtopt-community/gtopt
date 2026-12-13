@@ -71,7 +71,7 @@ Templates: `scripts/gtopt_expand/templates/maule.tampl|tson`.
 | Art. 6 | volume floor (hard) | `maule_agreement` 9.1 |
 | Art. 8 release | `invernada_nivel` (IQRNIN) | `invernada_boundary` |
 | Art. 8 economías | — (IQMEI not modelled) | MISSING |
-| Art. 9 castigo | — | MISSING |
+| Art. 9 castigo | — (not an LP row; §10.6 M4) | n/a |
 
 ## 4. Delta against PLP (code: PLP CEN65 Fortran)
 
@@ -98,6 +98,9 @@ Templates: `scripts/gtopt_expand/templates/maule.tampl|tson`.
 1. Invernada economías (art. 8) missing; when added they must be
    usable only in the upper portion (2021 ruling).
 2. Art. 9 spill castigo applies to the economías; PLP applies it to
-   the compensation instead.
+   the compensation instead.  Neither form is modelled: the text's
+   `max(e − spill, 0)` is not an LP row and PLP's lagged debit is a
+   known difference of the `plp` model, not planned
+   ([irrigation-agreements.md §10.6](../../irrigation-agreements.md#106-agreement-text-vs-plp-difference-table-and-options)).
 3. Art. 5d winter supplementary quota missing (PLP too).
 4. No clause-level test of the art. 2 monthly curve.

@@ -9,16 +9,20 @@
  * `SolverRegistry` can verify it is loading the plugin it expects, linked
  * to the solver library it was compiled against:
  *
- *  - `int gtopt_solver_build_info(const char* solver, SolverBuildInfo* out)`
- *    — the solver version from the headers the plugin was COMPILED with,
- *    the version reported by the library actually loaded at RUNTIME, and
- *    an address inside that library (the registry resolves it with
- *    `dladdr` / `dl_iterate_phdr` into a path and an ELF build-id).
+ *  - `int gtopt_solver_build_info(const char* solver, SolverBuildInfo* out,
+ *    int out_size)` — the solver version from the headers the plugin was
+ *    COMPILED with, the version reported by the library actually loaded at
+ *    RUNTIME, and an address inside that library (the registry resolves it
+ *    with `dladdr` / `dl_iterate_phdr` into a path and an ELF build-id).
+ *    The host passes its OWN `sizeof(SolverBuildInfo)` as @p out_size and
+ *    the plugin writes at most that many bytes (see
+ *    `versioned_pod_write`): a plugin built against NEWER gtopt headers —
+ *    whose POD grew — can then never overflow the host's smaller buffer.
  *  - `const char* gtopt_plugin_build_tag()` — the gtopt build the plugin
  *    belongs to (`<git describe>+<build-tree id>`), compared with the
  *    host's own tag.
- *  - `int gtopt_solver_version_pin(const char* solver, SolverVersionPin*)`
- *    — the solver release this gtopt is PINNED to (CMake
+ *  - `int gtopt_solver_version_pin(const char* solver, SolverVersionPin*,
+ *    int out_size)` — the solver release this gtopt is PINNED to (CMake
  *    `GTOPT_<SOLVER>_PIN_VERSION`, e.g. HiGHS 1.16.0: the goldens are
  *    generated with it) and whether the plugin was built with
  *    `-DGTOPT_<SOLVER>_ALLOW_UNPINNED=ON`.  The registry refuses a solver
@@ -37,12 +41,30 @@
  *    refused (see `check_solver_library_identity`).
  *
  * All are optional: plugins that predate them still load (with a
- * warning), so adding them does not bump `k_solver_abi_version`.  The POD
- * carries its own `struct_version` so it can grow the same way
- * `SolverResourceDescriptor` does.
+ * warning), so adding them does not by itself bump
+ * `k_solver_abi_version`.  The POD carries its own `struct_version` so it
+ * can grow the same way `SolverResourceDescriptor` does; the bounded
+ * write is what makes that growth safe across a plugin/host header skew
+ * (the 2026-12 audit P1: a plugin writing `sizeof(its struct)` into the
+ * host's buffer overflowed it before any check could run).
+ *
+ * Both versioned entry points return:
+ *  - `0` — @p solver unknown, or @p out null;
+ *  - `-1` — @p out_size cannot hold even the leading `struct_version`, so
+ *    no version can be reported (a host that small predates the whole
+ *    entry point: treat as an ABI refusal);
+ *  - `> 0` — the `struct_version` written (bytes written:
+ *    `min(out_size, sizeof(the plugin's POD))`; the version field is
+ *    leading, so the host always sees it).  The host accepts only
+ *    `1 .. k_*_version` and refuses anything newer.
  */
 
 #pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <type_traits>
 
 namespace gtopt
 {
@@ -67,11 +89,6 @@ struct SolverBuildInfo
   const void* library_anchor {nullptr};
 };
 
-/// `gtopt_solver_build_info`: fills @p out and returns the
-/// `struct_version` it wrote, or 0 when @p solver_name is unknown.
-using solver_plugin_build_info_fn = int (*)(const char* solver_name,
-                                            SolverBuildInfo* out);
-
 /// Current layout version of @ref SolverVersionPin.
 inline constexpr int k_solver_version_pin_version = 1;
 
@@ -88,10 +105,65 @@ struct SolverVersionPin
   int allow_unpinned {0};
 };
 
-/// `gtopt_solver_version_pin`: fills @p out and returns the
-/// `struct_version` it wrote, or 0 when @p solver_name is unknown.
+/// Bounded plugin→host POD write: copies `min(out_size, sizeof(Pod))`
+/// bytes of @p value into @p out and returns the `struct_version` it
+/// carries.  `0` when @p out is null or @p out_size is not positive; `-1`
+/// when the buffer cannot even hold the leading `struct_version` (nothing
+/// is written in that case).  The version field is leading by contract,
+/// so on success the host can always read it, validate it against the
+/// versions it knows, and only then touch the remaining fields — which
+/// are exactly the prefix both sides agree on when the plugin's POD is
+/// the larger one.
+template<typename Pod>
+  requires std::is_trivially_copyable_v<Pod>
+[[nodiscard]] inline int versioned_pod_write(const Pod& value,
+                                             void* out,
+                                             int out_size) noexcept
+{
+  if (out == nullptr || out_size <= 0) {
+    return 0;
+  }
+  constexpr std::size_t k_version_prefix =
+      offsetof(Pod, struct_version) + sizeof(int);
+  if (static_cast<std::size_t>(out_size) < k_version_prefix) {
+    return -1;  // cannot even report a version: refuse, write nothing
+  }
+  const std::size_t n =
+      std::min(static_cast<std::size_t>(out_size), sizeof(Pod));
+  std::memcpy(out, &value, n);
+  return value.struct_version;
+}
+
+/// Is @p version — as returned by a bounded versioned-POD entry point —
+/// a layout this gtopt knows how to read?  Only `1 .. @p latest` are
+/// known; `0` (unknown solver / null out), negative values (buffer too
+/// small for even the version field) and anything above @p latest (a
+/// plugin built against newer gtopt headers) must all be refused.
+[[nodiscard]] inline constexpr bool versioned_layout_known(int version,
+                                                           int latest) noexcept
+{
+  return version >= 1 && version <= latest;
+}
+
+/// `gtopt_solver_build_info`: writes at most @p out_size bytes of the
+/// identity POD into @p out and returns the `struct_version` written, `0`
+/// when @p solver_name is unknown or @p out is null, `-1` when @p out_size
+/// cannot hold even the leading `struct_version` (see
+/// `versioned_pod_write`).  @p out_size is the HOST's
+/// `sizeof(SolverBuildInfo)`, never the plugin's.
+using solver_plugin_build_info_fn = int (*)(const char* solver_name,
+                                            SolverBuildInfo* out,
+                                            int out_size);
+
+/// `gtopt_solver_version_pin`: writes at most @p out_size bytes of the pin
+/// POD into @p out and returns the `struct_version` written, `0` when
+/// @p solver_name is unknown or @p out is null, `-1` when @p out_size
+/// cannot hold even the leading `struct_version` (see
+/// `versioned_pod_write`).  @p out_size is the HOST's
+/// `sizeof(SolverVersionPin)`, never the plugin's.
 using solver_plugin_version_pin_fn = int (*)(const char* solver_name,
-                                             SolverVersionPin* out);
+                                             SolverVersionPin* out,
+                                             int out_size);
 
 /// Current layout version of @ref SolverLinkedLibrary.
 inline constexpr int k_solver_linked_library_version = 1;

@@ -495,6 +495,32 @@ def test_discover_gtopt_lp(tmp_path: Path) -> None:
     assert discover_gtopt_lp(tmp_path) == tmp_path / "DATOS.lp"
 
 
+def test_discover_gtopt_lp_compressed(tmp_path: Path) -> None:
+    """gtopt writes ``<stem>.lp.zst`` by default; ``.lp.gz`` also found."""
+    (tmp_path / "DATOS.json").write_text("{}")
+    (tmp_path / "DATOS.lp.zst").write_bytes(b"x")
+    assert discover_gtopt_lp(tmp_path) == tmp_path / "DATOS.lp.zst"
+    gz_dir = tmp_path / "gz"
+    gz_dir.mkdir()
+    (gz_dir / "DATOS.lp.gz").write_bytes(b"x")
+    assert discover_gtopt_lp(gz_dir) == gz_dir / "DATOS.lp.gz"
+
+
+def test_parse_lp_native_constraints_zst(tmp_path: Path) -> None:
+    """Same series from ``DATOS.lp.zst`` as from the plain ``DATOS.lp``."""
+    import zstandard  # noqa: PLC0415
+
+    plain = tmp_path / "DATOS.lp"
+    plain.write_text(_LP_SNIPPET)
+    zst = tmp_path / "DATOS.lp.zst"
+    zst.write_bytes(zstandard.ZstdCompressor().compress(_LP_SNIPPET.encode()))
+    plan = tmp_path / "DATOS.json"
+    _write_json(plan, [{"uid": 5, "name": "CTF_LW"}])
+    assert parse_lp_native_constraints(zst, plan) == parse_lp_native_constraints(
+        plain, plan
+    )
+
+
 def _native_cache(
     tmp_path: Path,
     *,

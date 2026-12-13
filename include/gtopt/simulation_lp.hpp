@@ -25,13 +25,15 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include <gtopt/ampl_variable.hpp>
+#include <gtopt/ascii_name_cache.hpp>
 #include <gtopt/block_lp.hpp>
+#include <gtopt/hash_map.hpp>
 #include <gtopt/integer_variable.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/map_reserve.hpp>
 #include <gtopt/phase_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
@@ -43,14 +45,15 @@
 #include <gtopt/stage_lp.hpp>
 #include <gtopt/state_variable.hpp>
 #include <gtopt/strong_index_vector.hpp>
+#include <gtopt/utf8_names.hpp>
 #include <spdlog/details/log_msg.h>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
 
 class PlanningLP;
 struct ArrowIndexCache;  // gtopt/arrow_index_cache.hpp (pimpl; see members)
+struct UcExpressionCache;  // user_constraint_lp.cpp (pimpl; see members)
 /**
  * @class SimulationLP
  * @brief Linear programming representation of a power system simulation
@@ -93,6 +96,15 @@ public:
   /// at compile time (they dangle as soon as the full expression ends).
   SimulationLP(Simulation&& simulation,
                const PlanningOptionsLP& options,
+               std::shared_ptr<ArrowIndexCache> shared_index_cache = {},
+               std::optional<SceneMerge> scene_merge = {}) = delete;
+  /// The options are kept by reference too.
+  SimulationLP(const Simulation& simulation,
+               PlanningOptionsLP&& options,
+               std::shared_ptr<ArrowIndexCache> shared_index_cache = {},
+               std::optional<SceneMerge> scene_merge = {}) = delete;
+  SimulationLP(Simulation&& simulation,
+               PlanningOptionsLP&& options,
                std::shared_ptr<ArrowIndexCache> shared_index_cache = {},
                std::optional<SceneMerge> scene_merge = {}) = delete;
 
@@ -347,9 +359,10 @@ public:
   [[nodiscard]]
   constexpr auto add_state_variable(Key&& key,
                                     ColIndex col,
-                                    double scost,
                                     double var_scale,
-                                    LpContext context) -> const StateVariable&
+                                    LpContext context,
+                                    double energy_equivalent_factor = 0.0)
+      -> const StateVariable&
   {
     auto&& map = variable_map(
         key.lp_key.kind)[key.lp_key.scene_index][key.lp_key.phase_index];
@@ -357,9 +370,9 @@ public:
     const auto [it, inserted] = map.try_emplace(std::forward<Key>(key),
                                                 key.lp_key,
                                                 col,
-                                                scost,
                                                 var_scale,
-                                                std::move(context));
+                                                std::move(context),
+                                                energy_equivalent_factor);
 
     if (!inserted) {
       // Idempotent re-registration is allowed: throw-away flatten passes
@@ -724,9 +737,7 @@ public:
             .scenario_uid = scenario_uid,
             .stage_uid = stage_uid,
         },
-        AmplVariable {
-            .block_cols = block_cols,
-        });
+        AmplVariable::from_block_cols(block_cols));
   }
 
   /// Register a per-block variable map together with per-block additive
@@ -757,11 +768,13 @@ public:
             .scenario_uid = scenario_uid,
             .stage_uid = stage_uid,
         },
-        AmplVariable {
-            .block_cols = block_cols,
-            .extras = std::make_unique<AmplVariable::Extras>(
-                AmplVariable::Extras {.block_offsets = block_offsets}),
-        });
+        [&]
+        {
+          auto var = AmplVariable::from_block_cols(block_cols);
+          var.extras = std::make_unique<AmplVariable::Extras>(
+              AmplVariable::Extras {.block_offsets = block_offsets});
+          return var;
+        }());
   }
 
   /// Register a stage-level scalar column (e.g., eini, efin, capainst).
@@ -1161,6 +1174,14 @@ public:
     return m_ampl_element_names_;
   }
 
+  /// The lazy ASCII-name cache of the extended LP labels (issue #508).
+  /// `LabelMaker` holds its address under `lp_label_style = extended`;
+  /// it stays empty unless such a label is rendered.
+  [[nodiscard]] const AsciiNameCache& ascii_name_cache() const noexcept
+  {
+    return m_ascii_name_cache_;
+  }
+
   /// Collect up to @p max_names registered element names for @p class_name,
   /// sorted by ascending edit-distance to @p target so the closest
   /// candidate appears first.  Diagnostic-only: used to build a
@@ -1172,52 +1193,27 @@ public:
       std::string_view target,
       std::size_t max_names = 5) const
   {
-    // Crude Levenshtein distance — adequate for short element names; the
-    // computation only runs once, immediately before throwing.
-    const auto edit_distance = [](std::string_view a,
-                                  std::string_view b) -> std::size_t
-    {
-      std::vector<std::size_t> prev(b.size() + 1);
-      std::vector<std::size_t> cur(b.size() + 1);
-      for (std::size_t j = 0; j <= b.size(); ++j) {
-        prev[j] = j;
-      }
-      for (std::size_t i = 1; i <= a.size(); ++i) {
-        cur[0] = i;
-        for (std::size_t j = 1; j <= b.size(); ++j) {
-          const std::size_t cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
-          cur[j] = std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost});
-        }
-        std::swap(prev, cur);
-      }
-      return prev[b.size()];
-    };
-
-    std::vector<std::pair<std::size_t, std::string_view>> scored;
+    // Code-point edit distance, accent- and case-folded for ranking only
+    // (gtopt/utf8_names.hpp): "Colbun" or "colbún" ranks "Colbún" first, and a
+    // multibyte character counts once.  Exact-name lookup is unaffected.
+    std::vector<std::string_view> names;
     for (const auto& [key, uid] : m_ampl_element_names_) {
       if (key.first == class_name) {
-        scored.emplace_back(edit_distance(target, key.second), key.second);
+        names.emplace_back(key.second);
       }
     }
-    std::ranges::sort(scored,
-                      [](const auto& lhs, const auto& rhs)
-                      { return lhs.first < rhs.first; });
-    std::vector<std::string_view> out;
-    for (const auto& [dist, name] : scored) {
-      if (out.size() >= max_names) {
-        break;
-      }
-      out.push_back(name);
-    }
-    return out;
+    return closest_names(target, names, max_names);
   }
 
   /// Collect up to @p max_attrs distinct attribute names registered as LP
   /// variables for the (class_name, element_uid) pair, across every
-  /// (scene, phase, scenario, stage).  Diagnostic-only: used to build a
-  /// "valid attributes are ..." hint when a user constraint references a
-  /// known element with an unknown attribute.  Scans the per-cell
-  /// variable registry — only called on the strict-mode error path.
+  /// (scene, phase, scenario, stage), in ascending name order.
+  /// Diagnostic-only: used to build a "valid attributes are ..." hint when
+  /// a user constraint references a known element with an unknown
+  /// attribute.  Scans the per-cell variable registry — only called on the
+  /// strict-mode error path.  The registry is a hash map, so the names are
+  /// collected in full and sorted before the cut: the hint must not depend
+  /// on the hash iteration order.
   [[nodiscard]] std::vector<std::string_view> ampl_attribute_candidates(
       std::string_view class_name,
       Uid element_uid,
@@ -1227,16 +1223,17 @@ public:
     for (const auto& by_phase : m_ampl_lp_cells_) {
       for (const auto& cell : by_phase) {
         for (const auto& [key, _] : cell.variables) {
-          if (key.class_name == class_name && key.element_uid == element_uid
-              && std::ranges::find(out, key.attribute) == out.end())
-          {
+          if (key.class_name == class_name && key.element_uid == element_uid) {
             out.push_back(key.attribute);
-            if (out.size() >= max_attrs) {
-              return out;
-            }
           }
         }
       }
+    }
+    std::ranges::sort(out);
+    const auto [first, last] = std::ranges::unique(out);
+    out.erase(first, last);
+    if (out.size() > max_attrs) {
+      out.resize(max_attrs);
     }
     return out;
   }
@@ -1452,6 +1449,119 @@ public:
     return m_ampl_params_;
   }
 
+  // ── Static LP-variable attribute catalogue ───────────────────────────
+  //
+  // `(class, attribute)` pairs a user constraint may reference as an LP
+  // VARIABLE (as opposed to a parameter), declared once per class in
+  // `ampl_dispatch_registry.cpp::register_ampl_variable_attributes`.
+  // Independent of which elements happen to build a column: a known
+  // element whose column was never built (zero capacity on every block,
+  // `lp_reduction`, the only element of its class) still resolves the
+  // attribute as an implicit 0, while an attribute outside the catalogue
+  // stays an "unknown attribute" error.  Keys view constexpr literals.
+
+  /// Declare one LP-variable attribute of a class.  Called once per
+  /// attribute from the AMPL call_once block.
+  void register_ampl_variable_attribute(std::string_view class_name,
+                                        std::string_view attribute)
+  {
+    const AmplParamKey key {.class_name = class_name, .attribute = attribute};
+    const auto it = std::ranges::lower_bound(m_ampl_var_attrs_, key);
+    if (it == m_ampl_var_attrs_.end() || *it != key) {
+      m_ampl_var_attrs_.insert(it, key);
+    }
+  }
+
+  /// Is (class, attribute) a catalogued LP-variable attribute?
+  [[nodiscard]] bool is_ampl_variable_attribute(
+      std::string_view class_name, std::string_view attribute) const noexcept
+  {
+    return std::ranges::binary_search(
+        m_ampl_var_attrs_,
+        AmplParamKey {.class_name = class_name, .attribute = attribute});
+  }
+
+  /// The whole catalogue, sorted by (class, attribute): diagnostics,
+  /// "valid attributes are" hints and the docs-sync tests.
+  [[nodiscard]] const std::vector<AmplParamKey>& ampl_variable_attributes()
+      const noexcept
+  {
+    return m_ampl_var_attrs_;
+  }
+
+  /// Every attribute of @p class_name a user constraint may reference:
+  /// the catalogued LP variables plus the registered parameters, sorted
+  /// and unique (the "valid attributes are" hint of an unknown attribute).
+  [[nodiscard]] std::vector<std::string_view> ampl_class_attribute_names(
+      std::string_view class_name) const
+  {
+    std::vector<std::string_view> out;
+    for (const auto& key : m_ampl_var_attrs_) {
+      if (key.class_name == class_name) {
+        out.push_back(key.attribute);
+      }
+    }
+    for (const auto& [key, fn] : m_ampl_params_) {
+      if (key.class_name == class_name) {
+        out.push_back(key.attribute);
+      }
+    }
+    std::ranges::sort(out);
+    const auto [first, last] = std::ranges::unique(out);
+    out.erase(first, last);
+    return out;
+  }
+
+  /// Every (class, attribute) an `add_ampl_variable` registered so far,
+  /// as sorted `"class.attribute"` strings — the dynamic counterpart of
+  /// `ampl_variable_attributes()`, read by the catalogue-sync tests.
+  [[nodiscard]] std::vector<std::string> ampl_registered_class_attributes()
+      const
+  {
+    std::vector<std::string> out;
+    {
+      const std::shared_lock lock(m_ampl_index_mtx_);
+      out.reserve(m_ampl_class_attrs_.size());
+      for (const auto& key : m_ampl_class_attrs_) {
+        auto s = key;
+        std::ranges::replace(s, '\x1f', '.');
+        out.push_back(std::move(s));
+      }
+    }
+    std::ranges::sort(out);
+    return out;
+  }
+
+  /// Register the filter-key schema of a class (see `AmplFilterKeyMap`).
+  /// Called once per class from `register_ampl_iterator_dispatchers`.
+  void register_ampl_filter_keys(std::string_view class_name,
+                                 std::span<const std::string_view> keys)
+  {
+    m_ampl_filter_keys_.insert_or_assign(class_name, keys);
+  }
+
+  /// The declared filter keys of a class; empty when none are declared.
+  [[nodiscard]] std::span<const std::string_view> find_ampl_filter_keys(
+      std::string_view class_name) const noexcept
+  {
+    const auto it = m_ampl_filter_keys_.find(class_name);
+    return (it != m_ampl_filter_keys_.end())
+        ? it->second
+        : std::span<const std::string_view> {};
+  }
+
+  /// Every class with a declared filter-key schema (tests, docs sync).
+  [[nodiscard]] const AmplFilterKeyMap& ampl_filter_keys() const noexcept
+  {
+    return m_ampl_filter_keys_;
+  }
+
+  /// Every class with a registered iterator (`sum(class(all)...)`).
+  [[nodiscard]] const AmplIterMap& ampl_iters() const noexcept
+  {
+    return m_ampl_iters_;
+  }
+
   /// Register the class-level activity probe (see `AmplActiveFn`).
   /// Called once per class from `system_lp.cpp`'s AMPL call_once block.
   void register_ampl_active(std::string_view class_name, AmplActiveFn fn)
@@ -1543,16 +1653,42 @@ public:
   // Keys are `string_view`s into constexpr identifiers (e.g. "type",
   // "bus", "zone", "cap") and values are either strings or numbers.
   // Safe to call multiple times per element; the second call overwrites.
+  //
+  // Gated like `add_ampl_variable`: a no-op when `need_ampl_variables()`
+  // is false (no user constraint / user model / PAMPL consumer), so the
+  // per-cell map stays empty.  Elements call
+  // `has_ampl_element_metadata` first and skip building the bundle when
+  // the cell already holds it (the bundle is a static attribute of the
+  // element, identical for every (scenario, stage) of the cell).
   void register_ampl_element_metadata(SceneIndex scene_index,
                                       PhaseIndex phase_index,
                                       std::string_view class_name,
                                       Uid element_uid,
                                       AmplElementMetadata metadata)
   {
-    m_ampl_lp_cells_[scene_index][phase_index].metadata[AmplMetadataKey {
-        .class_name = class_name,
-        .element_uid = element_uid,
-    }] = std::move(metadata);
+    if (!m_need_ampl_variables_) {
+      return;
+    }
+    m_ampl_lp_cells_[scene_index][phase_index].metadata.insert_or_assign(
+        AmplMetadataKey {
+            .class_name = class_name,
+            .element_uid = element_uid,
+        },
+        std::move(metadata));
+  }
+
+  /// Whether the `(scene, phase)` cell already holds a metadata bundle
+  /// for `(class_name, element_uid)`.
+  [[nodiscard]] bool has_ampl_element_metadata(SceneIndex scene_index,
+                                               PhaseIndex phase_index,
+                                               std::string_view class_name,
+                                               Uid element_uid) const noexcept
+  {
+    return m_ampl_lp_cells_[scene_index][phase_index].metadata.contains(
+        AmplMetadataKey {
+            .class_name = class_name,
+            .element_uid = element_uid,
+        });
   }
 
   /// Look up an element's metadata bundle.  Returns nullptr when the
@@ -1648,8 +1784,9 @@ private:
       return std::hash<std::string_view> {}(sv);
     }
   };
-  using AmplIndexSet =
-      std::unordered_set<std::string, AmplIndexHash, std::equal_to<>>;
+  /// Open addressing: probed once per AMPL registration (element ×
+  /// attribute × cell) and per user-constraint term check; never iterated.
+  using AmplIndexSet = hash_set<std::string, AmplIndexHash, std::equal_to<>>;
   mutable std::shared_mutex m_ampl_index_mtx_;
   AmplIndexSet m_ampl_element_attrs_;
   AmplIndexSet m_ampl_class_attrs_;
@@ -1699,6 +1836,10 @@ private:
   // Scratch buffer for `register_ampl_element`, drained + shrunk by
   // `finalize_ampl_element_names()`.  Empty (zero capacity) after registration.
   std::vector<std::pair<AmplElementNameKey, Uid>> m_ampl_element_names_pending_;
+  // Lazy (class, uid) -> ASCII-fied name cache of the extended LP labels
+  // (issue #508): bound to the registry above, built on the first
+  // `lookup` only (a label render under `lp_label_style = extended`).
+  AsciiNameCache m_ascii_name_cache_ {m_ampl_element_names_};
   AmplCompoundMap m_ampl_compounds_;
   AmplScalarMap m_ampl_scalars_;
 
@@ -1719,7 +1860,11 @@ private:
   // block; read-only thereafter, no synchronization needed.
   AmplParamMap m_ampl_params_;
   AmplIterMap m_ampl_iters_;
+  AmplFilterKeyMap m_ampl_filter_keys_;
   flat_map<std::string_view, AmplActiveFn> m_ampl_active_;
+  /// Sorted LP-variable attribute catalogue (see
+  /// `register_ampl_variable_attribute`).
+  std::vector<AmplParamKey> m_ampl_var_attrs_;
 
   mutable std::mutex m_dropped_terms_mtx_;
   mutable std::map<std::string, std::map<std::string, std::size_t>>
@@ -1737,8 +1882,13 @@ private:
   // m_array_index_mtx_ because the per-(scene, phase) SystemLP builds run
   // concurrently (one task per cell); the cache is also lazily created under
   // that lock.  See InputContext::get_array_index / make_array_index.
-  mutable std::mutex m_array_index_mtx_;
+  mutable std::shared_mutex m_array_index_mtx_;
   mutable std::shared_ptr<ArrowIndexCache> m_arrow_index_cache_;
+
+  // Parsed user-constraint expressions shared by every (scene, phase)
+  // cell (see `uc_expression_cache()`).  Created once on first use.
+  mutable std::once_flag m_uc_expr_cache_flag_;
+  mutable std::shared_ptr<UcExpressionCache> m_uc_expr_cache_;
 
 public:
   /// Exposed so that `SystemLP`'s constructor can wrap the one-shot
@@ -1770,11 +1920,29 @@ public:
   /// on first use.  Defined out-of-line (ArrowIndexCache is forward-declared).
   [[nodiscard]] std::shared_ptr<ArrowIndexCache> arrow_index_cache_ptr() const;
 
+  /// Cache of parsed user-constraint expressions, keyed by (constraint
+  /// name, expression text).  Every (scene, phase) cell constructs its own
+  /// `UserConstraintLP`s from the same `UserConstraint`s, so without it each
+  /// expression was parsed once per cell; the cache parses it once and the
+  /// cells share the immutable AST (`std::shared_ptr<const
+  /// ConstraintExpr>`).  Thread-safe (internal mutex; the parse itself runs
+  /// outside the lock).  A failed parse is not cached: every cell rethrows
+  /// its diagnostic as before.  Defined in user_constraint_lp.cpp.
+  [[nodiscard]] UcExpressionCache& uc_expression_cache() const;
+
   /// Mutex guarding arrow_index_cache() against the concurrent
   /// per-(scene, phase) SystemLP builds.
-  [[nodiscard]] std::mutex& array_index_mutex() const noexcept
+  [[nodiscard]] std::shared_mutex& array_index_mutex() const noexcept
   {
     return m_array_index_mtx_;
+  }
+
+  /// The shared arrow input-index cache when it already exists, else
+  /// `nullptr` — never creates it.  For the read-only fast path of
+  /// make_array_index; callers hold array_index_mutex() at least shared.
+  [[nodiscard]] const ArrowIndexCache* arrow_index_cache_peek() const noexcept
+  {
+    return m_arrow_index_cache_.get();
   }
 };
 

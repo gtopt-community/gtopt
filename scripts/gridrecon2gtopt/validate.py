@@ -10,19 +10,20 @@ per feeder.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
+from gtopt_shared import output_reader
+from gtopt_shared.json_input import json_files_in, load_json, logical_json_path
 
-def _long(path: Path) -> pd.DataFrame:
-    return (
-        pd.read_csv(path)
-        if path.exists()
-        else pd.DataFrame(columns=["block", "uid", "value"])
-    )
+
+def _long(results: Path, stem: str) -> pd.DataFrame:
+    """Long rows of stream ``<Class>/<field>`` of @p results (every
+    ``output_partition`` / format layout), empty when it is absent."""
+    df = output_reader.read_stream_pandas(results, stem)
+    return df if df is not None else pd.DataFrame(columns=["block", "uid", "value"])
 
 
 def _by_block(df: pd.DataFrame) -> dict[int, float]:
@@ -54,11 +55,11 @@ def energy_summary(  # pylint: disable=too-many-locals
     }
     gname = {g["uid"]: g["name"] for g in sysd["generator_array"]}
     bname = {b["uid"]: b["name"] for b in sysd["bus_array"]}
-    load = _weighted(_long(results / "Demand/load_sol_s0_p0.csv"), hours)
-    fail = _weighted(_long(results / "Demand/fail_sol_s0_p0.csv"), hours)
-    gen = _weighted(_long(results / "Generator/generation_sol_s0_p0.csv"), hours)
-    loss = _weighted(_long(results / "Line/loss_sol_s0_p0.csv"), hours)
-    lac = _weighted(_long(results / "Line/lossac_sol_s0_p0.csv"), hours)
+    load = _weighted(_long(results, "Demand/load_sol"), hours)
+    fail = _weighted(_long(results, "Demand/fail_sol"), hours)
+    gen = _weighted(_long(results, "Generator/generation_sol"), hours)
+    loss = _weighted(_long(results, "Line/loss_sol"), hours)
+    lac = _weighted(_long(results, "Line/lossac_sol"), hours)
     gen["name"] = gen["uid"].map(gname)
     gen["tech"] = gen["name"].str.rsplit("_", n=1).str[-1]
     per_unit = gen.groupby("name")["mwh"].sum()
@@ -79,11 +80,11 @@ def energy_summary(  # pylint: disable=too-many-locals
             float(gen.groupby("block")["value"].sum().max()) if len(gen) else 0.0
         ),
     }
-    v = _long(results / "Bus/vac_sol_s0_p0.csv")
+    v = _long(results, "Bus/vac_sol")
     if len(v):
         out["v_ac_min"] = float(v["value"].min())
         out["v_ac_max"] = float(v["value"].max())
-    lmp = _long(results / "Bus/balance_dual_s0_p0.csv")
+    lmp = _long(results, "Bus/balance_dual")
     if len(lmp) and substations:
         lmp["name"] = lmp["uid"].map(bname)
         lmp["h"] = lmp["block"].map(hours)
@@ -100,10 +101,17 @@ def energy_summary(  # pylint: disable=too-many-locals
     return out
 
 
+def find_case_json(case_dir: Path) -> Path:
+    """The planning JSON of *case_dir* (``x.json`` or ``x.json.zst``)."""
+    return next(
+        p for p in json_files_in(case_dir) if not p.name.startswith("calibration.json")
+    )
+
+
 def validate(case_dir: Path, results: Path) -> dict[str, Any]:
     """Per-block / per-feeder summary (JSON-serialisable)."""
-    case_json = next(p for p in case_dir.glob("*.json") if p.name != "calibration.json")
-    planning = json.loads(case_json.read_text(encoding="utf-8"))
+    case_json = find_case_json(case_dir)
+    planning = load_json(case_json)
     sysd = planning["system"]
     bus_uid = {b["uid"]: b for b in sysd["bus_array"]}
     vmin = {b["uid"]: b.get("vmin_pu", 0.0) for b in sysd["bus_array"]}
@@ -112,18 +120,18 @@ def validate(case_dir: Path, results: Path) -> dict[str, Any]:
     for ln in sysd["line_array"]:
         fd = ln["name"].split("_")[0].lstrip("f")
         bus_feeder.setdefault(ln["bus_b"], fd)
-    load = _by_block(_long(results / "Demand/load_sol_s0_p0.csv"))
-    fail = _by_block(_long(results / "Demand/fail_sol_s0_p0.csv"))
-    gen = _by_block(_long(results / "Generator/generation_sol_s0_p0.csv"))
-    loss = _by_block(_long(results / "Line/loss_sol_s0_p0.csv"))
-    lac = _long(results / "Line/lossac_sol_s0_p0.csv")
+    load = _by_block(_long(results, "Demand/load_sol"))
+    fail = _by_block(_long(results, "Demand/fail_sol"))
+    gen = _by_block(_long(results, "Generator/generation_sol"))
+    loss = _by_block(_long(results, "Line/loss_sol"))
+    lac = _long(results, "Line/lossac_sol")
     lossac = _by_block(lac)
     line_group = {
         ln["uid"]: ("backbone" if ln["name"].startswith("bb_") else "feeders")
         for ln in sysd["line_array"]
     }
     lac["group"] = lac["uid"].map(line_group)
-    v = _long(results / "Bus/vac_sol_s0_p0.csv")
+    v = _long(results, "Bus/vac_sol")
     v["name"] = v["uid"].map(lambda u: bus_uid[u]["name"])
     v["feeder"] = v["name"].map(bus_feeder).fillna("source")
     v["low"] = v["value"] < v["uid"].map(vmin) - 1e-6
@@ -134,7 +142,10 @@ def validate(case_dir: Path, results: Path) -> dict[str, Any]:
         for b in planning["simulation"]["block_array"]
     }
     names = [bname.get(b, str(b)) for b in blocks]
-    out: dict[str, Any] = {"case": case_json.name, "blocks": {}}
+    out: dict[str, Any] = {
+        "case": logical_json_path(case_json).name,
+        "blocks": {},
+    }
     for i, b in enumerate(blocks):
         served = load.get(b, 0.0)
         vb = v[v["block"] == b]

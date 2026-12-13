@@ -18,10 +18,10 @@
 #include <vector>
 
 #include <gtopt/enum_option.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/scene_merge.hpp>
 #include <gtopt/user_constraint_enums.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -195,7 +195,7 @@ std::optional<SceneMerge> plan_nonanticipative_scene_merge(
         s.uid,
         s.name.has_value() ? std::format(" '{}'", *s.name) : std::string {});
   }
-  spdlog::info(
+  SPDLOG_INFO(
       "nonanticipative decision variable(s) {}: scenes [{}] merged into one "
       "LP scene (uid {}, {} scenarios) — one shared value across them",
       vars,

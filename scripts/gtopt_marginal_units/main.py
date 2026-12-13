@@ -56,6 +56,14 @@ from gtopt_marginal_units.constants import (
     Status,
     Tolerances,
 )
+from gtopt_marginal_units.lng import (
+    Boundary,
+    CellKey,
+    UnitCost,
+    outlet_tank_value,
+    tank_fed_rates,
+    tank_links_from_planning,
+)
 from gtopt_marginal_units.errors import (
     AttributionError,
     InputValidationError,
@@ -249,6 +257,43 @@ def _build_parser() -> argparse.ArgumentParser:
             "Generator/generation_cost (--write-out sol,dual,rc)."
         ),
     )
+    p.add_argument(
+        "--lng-emission-value",
+        type=Path,
+        default=None,
+        help=(
+            "Plants fed from an LNG tank take the consequential rate "
+            "e_own + hr/(1-alpha)(e_regas - lambda) instead of their own "
+            "combustion rate (gtopt_marginal_units.lng).  Default: lambda "
+            "of the cost run's tank value (the outlet it matches: flare "
+            "CO2e, reroute, purchase, displaced unit).  With this option: "
+            "lambda = -LngTerminal emission value of an emissions-objective "
+            "run (a gtopt_emission_dual --out dir or the emissions-run "
+            "output dir) [tCO2e/m3_LNG]."
+        ),
+    )
+    p.add_argument(
+        "--lng-reroute-boundary",
+        choices=[b.value for b in Boundary],
+        default=Boundary.NATIONAL.value,
+        help=(
+            "Inventory boundary of a rerouted LNG cargo: national "
+            "(default, gtopt's accounting: it leaves the system) or "
+            "global (it is burnt abroad at the combustion factor)."
+        ),
+    )
+    p.add_argument(
+        "--lng-regas-own-use",
+        type=float,
+        default=0.0,
+        help="Regasifier own-use share alpha of the LNG drawn [0, 1).",
+    )
+    p.add_argument(
+        "--lng-regas-rate",
+        type=float,
+        default=0.0,
+        help="Regasification emissions [tCO2e per m3_LNG drawn].",
+    )
     p.add_argument("--report", type=Path, help="Path to write a Markdown report.")
     p.add_argument(
         "--report-top-marginal",
@@ -416,6 +461,9 @@ def _run(args: argparse.Namespace) -> int:
         dfc_arg = demand_fail_cost_by_bus(
             _lp(args.planning), float(args.demand_fail_cost)
         )
+        lng_rates = _lng_rates_by_cell(args, _lp(args.planning), topology)
+    else:
+        lng_rates = {}
 
     # 4. Per-cell driver (single-bus collapse if asked).
     summary = _process_cells(
@@ -431,6 +479,7 @@ def _run(args: argparse.Namespace) -> int:
         clamp_negative_lmp=bool(args.clamp_negative_lmp),
         neg_lmp_emissions=str(args.neg_lmp_emissions),
         lme_method=str(args.lme_method),
+        lng_rates_by_cell=lng_rates,
     )
 
     # 5. Optional Markdown report.
@@ -465,6 +514,103 @@ def _run(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _lng_rates_of_cell(
+    lng_rates_by_cell: Optional[dict[CellKey, dict[int, float]]],
+    cell_key: tuple,
+) -> Optional[dict[int, float]]:
+    """Tank-fed overrides of one cell (``None`` when there are none)."""
+    if not lng_rates_by_cell:
+        return None
+    try:
+        key = (int(cell_key[0]), int(cell_key[1]), int(cell_key[2]))
+    except (TypeError, ValueError):
+        return None
+    return lng_rates_by_cell.get(key)
+
+
+def _read_lng_values(path: Path, field: str) -> Optional[pd.DataFrame]:
+    """``LngTerminal`` value table of an output / emission_dual dir."""
+    from gtopt_emission_dual.main import read_storage_duals  # noqa: PLC0415
+
+    direct = path / "LngTerminal" / "emission_value_dual.parquet"
+    if field == "emission_value_dual" and direct.exists():
+        return pd.read_parquet(direct)
+    return read_storage_duals(path).get("LngTerminal")
+
+
+def _lng_rates_by_cell(
+    args: argparse.Namespace, planning: dict, topology: Topology
+) -> dict[CellKey, dict[int, float]]:
+    """Consequential rates of the LNG tank-fed units, per cell."""
+    links = tank_links_from_planning(planning)
+    if not links:
+        return {}
+    own = {
+        int(g.uid): float(g.emission_rate)
+        for g in topology.generators
+        if g.emission_rate is not None
+    }
+    if args.lng_emission_value is not None:
+        table = _read_lng_values(args.lng_emission_value, "emission_value_dual")
+        source = "emissions-run value"
+    else:
+        table = _read_lng_values(args.output, "energy_dual")
+        source = "cost-run outlet"
+    if table is None or table.empty:
+        _LOG.warning(
+            "LNG tank-fed units keep their own emission rate: no LngTerminal "
+            "value table (%s) found",
+            source,
+        )
+        return {}
+    units = [
+        UnitCost(
+            uid=int(g.uid),
+            cost=float(g.declared_MC or 0.0),
+            rate=float(g.emission_rate or 0.0),
+        )
+        for g in topology.generators
+    ]
+    boundary = Boundary(args.lng_reroute_boundary)
+    link_of_term = {lk.terminal_uid: lk for lk in links}
+    lam_by_cell: dict[CellKey, dict[int, float]] = {}
+    unmatched = 0
+    for row in table.itertuples(index=False):
+        cell = (int(row.scenario), int(row.stage), int(row.block))
+        term = int(row.uid)
+        value = float(row.value)
+        if args.lng_emission_value is not None:
+            lam: Optional[float] = -value
+        else:
+            link = link_of_term.get(term)
+            if link is None:
+                continue
+            lam = outlet_tank_value(
+                link,
+                value,
+                units,
+                own.get(link.gen_uid, link.heat_rate * link.combustion),
+                boundary=boundary,
+            )
+        if lam is None:
+            unmatched += 1
+            continue
+        lam_by_cell.setdefault(cell, {})[term] = lam
+    if unmatched:
+        _LOG.warning(
+            "LNG: %d (cell, terminal) tank value(s) match no outlet; those "
+            "tank-fed units keep their own emission rate",
+            unmatched,
+        )
+    return tank_fed_rates(
+        links,
+        lam_by_cell,
+        own,
+        own_use=float(args.lng_regas_own_use),
+        regas_rate=float(args.lng_regas_rate),
+    )
 
 
 def _resolve_input_kind(args: argparse.Namespace) -> str:
@@ -508,8 +654,13 @@ def _process_cells(
     clamp_negative_lmp: bool = False,
     neg_lmp_emissions: str = NEG_LMP_EMISSIONS_DEFAULT,
     lme_method: str = LME_METHOD_DEFAULT,
+    lng_rates_by_cell: Optional[dict[CellKey, dict[int, float]]] = None,
 ):
     """Execute the per-cell loop and write the dataset.
+
+    ``lng_rates_by_cell[(scenario, stage, block)]`` overrides the
+    emission rate of LNG tank-fed units in that cell (their
+    consequential rate, :mod:`gtopt_marginal_units.lng`).
 
     Returns the WriteSummary from ``write_dataset``.
     """
@@ -797,6 +948,7 @@ def _process_cells(
                 gen_rc_by_uid=gen_rc_by_uid if gen_rc_by_cell else None,
                 line_flow_by_uid=flow_by_cell.get(cell_key, {}),
             ),
+            emission_rate_by_uid=_lng_rates_of_cell(lng_rates_by_cell, cell_key),
         )
         price_recipe.extend(p_rows)
         emission_recipe.extend(e_rows)

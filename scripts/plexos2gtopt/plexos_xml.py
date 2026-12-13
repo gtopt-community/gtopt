@@ -639,6 +639,18 @@ class PlexosDb:
         return 0 if any(t in active for t in tags) else 2
 
     @staticmethod
+    def window_end(date_to: datetime | None) -> datetime | None:
+        """Exclusive end of a PLEXOS date window ending at ``date_to``.
+
+        A ``date_to`` at midnight covers that whole day, so the window
+        ends at the next midnight; a ``date_to`` with a time of day ends
+        it at that instant.  ``None`` (open-ended) stays ``None``.
+        """
+        if date_to is None or date_to.time() != time(0, 0):
+            return date_to
+        return date_to + timedelta(days=1)
+
+    @staticmethod
     def row_in_window(row: PlexosDataRow, when: datetime) -> bool:
         """True when ``when`` lies inside the row's ``[date_from, date_to]``.
 
@@ -1060,8 +1072,82 @@ def _parse_texts(root: ET.Element) -> dict[int, str]:
     return out
 
 
+#: Hydro storage volume units PLEXOS may report (``t_unit.value``), in
+#: m³.  plexos2gtopt models water volumes in **CMD** (cumec-day =
+#: 86 400 m³, the PLEXOS "Volume" hydro model of the CEN PCP bundles),
+#: so a database in another volume unit (the "Level" model's
+#: ``1000 m³``, e.g. the CEN long-term planning DB) is rescaled to CMD
+#: at load.  Energy-model storages (GWh) are not water volumes and are
+#: left alone.
+_VOLUME_UNIT_M3: dict[str, float] = {
+    "cmd": 86_400.0,
+    "m³": 1.0,
+    "m3": 1.0,
+    "1000 m³": 1_000.0,
+    "1000 m3": 1_000.0,
+    "km³": 1.0e9,
+    "hm³": 1.0e6,
+    "hm3": 1.0e6,
+    "mm³": 1.0e6,
+}
+
+_CMD_M3 = 86_400.0
+
+
+def _volume_unit_factors(root: ET.Element) -> dict[int, float]:
+    """``{property_id: factor}`` taking a Storage volume property to CMD.
+
+    Covers properties measured in a volume unit (``Max Volume``,
+    ``Initial Volume``, ...: value x factor) and in currency per volume
+    unit (``Water Value`` ``$/1000 m³``: value / volume factor).  Units
+    already in CMD get no entry.
+    """
+    storage_cls = {
+        _findtext_int(e, "class_id")
+        for e in root.findall(f"{NS}t_class")
+        if (e.findtext(f"{NS}name") or "") == "Storage"
+    }
+    storage_coll = {
+        _findtext_int(e, "collection_id")
+        for e in root.findall(f"{NS}t_collection")
+        if _findtext_int(e, "child_class_id") in storage_cls
+    }
+    labels: dict[int, str] = {}
+    for elem in root.findall(f"{NS}t_unit"):
+        uid = _findtext_int(elem, "unit_id")
+        label = (elem.findtext(f"{NS}value") or "").strip().lower()
+        if uid is not None and label:
+            labels[uid] = label
+    out: dict[int, float] = {}
+    for elem in root.findall(f"{NS}t_property"):
+        pid = _findtext_int(elem, "property_id")
+        uid = _findtext_int(elem, "unit_id")
+        if (
+            pid is None
+            or uid is None
+            or uid not in labels
+            or _findtext_int(elem, "collection_id") not in storage_coll
+        ):
+            continue
+        label = labels[uid]
+        per = label.startswith("$/")
+        m3 = _VOLUME_UNIT_M3.get(label[2:] if per else label)
+        if m3 is None or m3 == _CMD_M3:
+            continue
+        factor = m3 / _CMD_M3
+        out[pid] = 1.0 / factor if per else factor
+    return out
+
+
 def _parse_data(root: ET.Element) -> list[PlexosDataRow]:
     bands = _parse_band_map(root)
+    to_cmd = _volume_unit_factors(root)
+    if to_cmd:
+        logger.info(
+            "PLEXOS hydro volumes are not in CMD: %d volume / water-value "
+            "properties rescaled to CMD (cumec-day = 86400 m3) at load",
+            len(to_cmd),
+        )
     dfrom = _parse_date_map(root, "t_date_from")
     dto = _parse_date_map(root, "t_date_to")
     timeslice = _parse_timeslice_map(root)
@@ -1074,6 +1160,8 @@ def _parse_data(root: ET.Element) -> list[PlexosDataRow]:
         period = _findtext_int(elem, "period_id")
         if did is None or mid is None or pid is None or val is None:
             continue
+        if pid in to_cmd and abs(val) < 1.0e20:  # keep +-1e30 sentinels
+            val *= to_cmd[pid]
         out.append(
             PlexosDataRow(
                 data_id=did,

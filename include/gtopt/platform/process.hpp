@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <gtopt/platform/platform.hpp>
 
@@ -109,6 +110,16 @@ struct OpenFileLimitRaise
 /// (`open_file_limits`); the stdio stream limit is raised to it with
 /// `_setmaxstdio`.  nullopt when the limit cannot be read.
 std::optional<OpenFileLimitRaise> raise_open_file_limit() noexcept;
+
+/// Replace the running process by a fresh run of the same executable
+/// (`execv("/proc/self/exe", argv)`), keeping the pid and the current
+/// environment.  @p argv is the full argument vector, `argv[0]` included.
+/// Used once, at the very start of `main`, by opt-in switches that have
+/// to act before the process starts (`--malloc-thp`: jemalloc reads
+/// `$MALLOC_CONF` at its first allocation).  Does not return on success;
+/// returns false when the platform has no such call (Windows, macOS) or
+/// the exec failed -- the caller then just carries on in this process.
+bool reexec_self(const std::vector<std::string>& argv) noexcept;
 
 /// A path that opens the image of the running executable for reading:
 /// `/proc/self/exe` on Linux (the running image even when the file on

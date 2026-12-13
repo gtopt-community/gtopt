@@ -98,7 +98,7 @@ parser auto-discovers Line / Reserve / Constraint by walking
 | `Gen_IniHoursUp/Down.csv` | initial commitment status | `Commitment.initial_hours` / `initial_status` |
 | `Gen_IniUnits.csv` | initial number of units online | `Generator.uini` |
 | `Gen_Commit.csv` | commitment override | `Commitment.must_run` |
-| `Gen_AuxUse.csv` | auxiliary consumption | folded into capacity |
+| `Gen_AuxUse.csv` | station service [MW]; unbound on CEN PCP (no Data File references it) | informational; `--generation-aux-use-file` only (`_aux_use.py`) |
 | `Fuel_Price.csv` | monthly fuel prices ($/MMBtu) | `Fuel.price` |
 | `Fuel_MaxOfftakeWeek.csv` | take-or-pay limits | `Fuel.max_offtake` |
 | `Hydro_WaterFlows.csv` | natural inflow per reservoir (m³/s) | `Reservoir.inflow` |
@@ -358,3 +358,13 @@ Output dir inference:
 - **CFdata/CPF ramps**: 1000+ small CSVs (one per unit × direction)
   with sub-hourly ramp envelopes. v0 collapses to scalar
   `ramp_up`/`ramp_down` per unit; full envelope is P4.
+- **Generator auxiliary use (deferred idea, not planned)**: gtopt has no
+  station-service field, so an applied PLEXOS `Aux Fixed` / `Aux Base`
+  / `Aux Incr` is approximated by `Generator.lossfactor` (warned; see
+  `_aux_use.py` and docs/scripts/plexos2gtopt.md).  An exact mapping
+  would need dedicated fields, kept separate from `lossfactor`:
+  `Generator.aux_fixed` (MW, constant station load), `aux_base` (MW ×
+  committed units u) and `aux_incr` (% of generation: gross dispatched
+  and costed, net injected).  Owner decision 2026-12-10: no extra model
+  for now; the CEN PCP carries no applied aux (Aux Base rows all 0,
+  metering point Generator Terminal, `Gen_AuxUse.csv` unbound).

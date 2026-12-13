@@ -10,21 +10,18 @@
         {"class": "Battery", "variable": "finp", "context_type": "BlockContext"},
         {"class": "Battery", "variable": "fout", "context_type": "BlockContext"},
         {"class": "Bus", "variable": "theta", "context_type": "BlockContext"},
-        {"class": "Commitment", "variable": "status", "context_type": "BlockContext"},
         {"class": "Demand", "variable": "load", "context_type": "BlockContext"},
         {"class": "Generator", "variable": "generation", "context_type": "BlockContext"},
         {"class": "Line", "variable": "flowp", "context_type": "BlockContext"}
       ],
       "untracked_count": 0,
-      "hash": "59017a427397d6253b86d6d0b29e46476e05368de57c2b7175fc788ca1447736"
+      "hash": "a72ed9f40a95d7b73e8c7f736ce0c2761f937b7cc789c8a46088e8daebadb87b"
     },
     "rows": {
       "template": [
         {"class": "Battery", "constraint": "energy_balance", "context_type": "BlockContext"},
         {"class": "Battery", "constraint": "storage_close", "context_type": "StageContext"},
         {"class": "Bus", "constraint": "balance", "context_type": "BlockContext"},
-        {"class": "Commitment", "constraint": "gen_lower", "context_type": "BlockContext"},
-        {"class": "Commitment", "constraint": "gen_upper", "context_type": "BlockContext"},
         {"class": "Converter", "constraint": "demand", "context_type": "BlockContext"},
         {"class": "Converter", "constraint": "generation", "context_type": "BlockContext"},
         {"class": "Converter", "constraint": "power_envelope", "context_type": "BlockContext"},
@@ -32,17 +29,16 @@
         {"class": "Line", "constraint": "theta", "context_type": "BlockContext"}
       ],
       "untracked_count": 0,
-      "hash": "35fdfccece5a68bbc64d9ebee73df49318cd68ee0dfe9b5776c0719c36424d05"
+      "hash": "8038af7f96b660c8e1ec6bd9fa43e7ab716accd986a8c7e10287e95f2f23c3d9"
     },
-    "hash": "95073421b63d1a5701ab9ba217477ce836808fdc38b03525b50a0f1f89347964"
+    "hash": "b83bcf5bb44289d66894579b48db16a2b349385435dfc9c590c62ed58d4f4a01"
   },
   "stats": {
-    "total_cols": 481,
-    "total_rows": 385,
+    "total_cols": 457,
+    "total_rows": 337,
     "cols_by_class": {
       "Battery": 73,
       "Bus": 96,
-      "Commitment": 24,
       "Demand": 72,
       "Generator": 96,
       "Line": 120
@@ -50,7 +46,6 @@
     "rows_by_class": {
       "Battery": 25,
       "Bus": 96,
-      "Commitment": 48,
       "Converter": 72,
       "GeneratorProfile": 24,
       "Line": 120

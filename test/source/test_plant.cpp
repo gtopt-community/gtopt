@@ -27,6 +27,8 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/plant.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("Plant — default-constructed")
@@ -273,7 +275,7 @@ TEST_CASE("Plant — Σ-capacity row caps simultaneous variant dispatch")
   // LP solves, the objective matches, and a `plant_cap_*` row was
   // recorded against this scenario / stage.
   auto planning =
-      daw::json::from_json<Planning>(plant_fixture_json, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(plant_fixture_json);
   PlanningLP planning_lp(std::move(planning));
   auto result = planning_lp.resolve();
   REQUIRE(result.has_value());
@@ -312,7 +314,7 @@ TEST_CASE("Plant — without the cap row, both variants dispatch to peak")
   // The LP dispatches G1 to its pmax (60) and uses G2 to cover the
   // rest (70).  Objective = 60·10 + 70·20 = 2000.
   auto planning =
-      daw::json::from_json<Planning>(no_plant_fixture_json, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(no_plant_fixture_json);
   PlanningLP planning_lp(std::move(planning));
   auto result = planning_lp.resolve();
   REQUIRE(result.has_value());

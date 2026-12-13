@@ -154,3 +154,15 @@ def test_render_solution_compare_omits_fcf_without_coeffs() -> None:
     assert "FCF'" not in out
     assert "Operational + FCF'" not in out
     assert "TOTAL Operational $" in out
+
+
+def test_read_boundary_cut_coeffs_committed_zst(tmp_path: Path) -> None:
+    """A committed ``boundary_cuts.csv.zst`` answers."""
+    from gtopt_shared.committed_csv import (  # pylint: disable=import-outside-toplevel
+        zstd_compress,
+    )
+
+    (tmp_path / "boundary_cuts.csv.zst").write_bytes(
+        zstd_compress(b"scene,rhs,ELTORO\n0,1.0,-7.5\n")
+    )
+    assert _read_boundary_cut_coeffs(tmp_path) == {"ELTORO": 7.5}

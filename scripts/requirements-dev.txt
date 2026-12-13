@@ -23,4 +23,6 @@ mdit-py-plugins>=0.4
 pvlib>=0.11
 windpowerlib>=0.2.2
 pint>=0.24
+rasterio>=1.4
+pyproj>=3.6
 mcp>=2.3,<3; python_version >= '3.10'

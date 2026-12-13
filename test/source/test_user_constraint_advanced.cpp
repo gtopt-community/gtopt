@@ -21,6 +21,8 @@
 #include <gtopt/system_lp.hpp>
 
 #include "log_capture.hpp"
+#include "output_stream_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -2136,8 +2138,7 @@ TEST_CASE("User constraint - soft slack columns appear in CSV output")
 {
   using namespace gtopt;
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_uc_soft_slack_test";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_uc_soft_slack_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -2158,8 +2159,10 @@ TEST_CASE("User constraint - soft slack columns appear in CSV output")
 
   // The visible-slack contract requires the slack primal value AND
   // its realized cost to land in the standard output stream.
-  const auto sol_file = tmpdir / "UserConstraint" / "slack_sol_s0_p0.csv";
-  const auto cost_file = tmpdir / "UserConstraint" / "slack_cost_s0_p0.csv";
+  const auto sol_file =
+      gtopt::test::osp_csv_shard_file(tmpdir / "UserConstraint" / "slack_sol");
+  const auto cost_file =
+      gtopt::test::osp_csv_shard_file(tmpdir / "UserConstraint" / "slack_cost");
   CHECK(std::filesystem::exists(sol_file));
   CHECK(std::filesystem::exists(cost_file));
 

@@ -107,6 +107,12 @@ public:
     return m_scene_.active.value_or(true);
   }
 
+  /// The input Scene this LP scene was built from.
+  [[nodiscard]] constexpr const Scene& scene() const noexcept
+  {
+    return m_scene_;
+  }
+
   /**
    * @brief Get the unique identifier of the scene
    * @return The scene's unique identifier

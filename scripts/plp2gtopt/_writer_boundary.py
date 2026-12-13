@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.element_options import expand_values, on_unknown_policy
 from gtopt_shared.future_cost import set_future_cost_fields
+from gtopt_shared.gtopt_binary import find_gtopt_binary
 
 from .planos_parser import PLANOS_GRAD_SCALE
 from .planos_writer import write_boundary_cuts_csv
@@ -98,8 +99,8 @@ class BoundaryMixin:
         }
         validate = None
         if options.get("cut_validate"):
-            gtopt_bin = options.get("cut_validate_gtopt") or os.environ.get(
-                "GTOPT_BIN", "gtopt"
+            gtopt_bin = options.get("cut_validate_gtopt") or (
+                find_gtopt_binary() or "gtopt"
             )
             validate = (Path(options["cut_validate"]), str(gtopt_bin))
         out = certify_plp_boundary_cuts(
@@ -326,7 +327,12 @@ class BoundaryMixin:
             "combined",
             "phi_expectation",
         ):
-            self._apply_cuts_govern_terminal()
+            self._apply_cuts_govern_terminal(
+                keep_soft_efin=(
+                    str(options.get("rules_mode") or "hard_first") == "hard_first"
+                    and str(options.get("soft_efin") or "on") == "on"
+                )
+            )
         self._apply_terminal_volume_policy(
             options,
             cuts_loaded=bc_mode in ("combined", "phi_expectation"),
@@ -340,7 +346,7 @@ class BoundaryMixin:
         # ``cuts_output_file`` options).  Only the PLP-compatible
         # boundary cuts (last-phase α floor) are still exported above.
 
-    def _apply_cuts_govern_terminal(self) -> None:
+    def _apply_cuts_govern_terminal(self, *, keep_soft_efin: bool = False) -> None:
         """Strip ``efin``/``efin_cost`` from cut-covered reservoirs.
 
         The loaded boundary cuts (combined mode) already price the
@@ -350,6 +356,11 @@ class BoundaryMixin:
         mechanism — PLP's CFUE behaviour (volfinem.f gates its hard
         ``vol_end >= EmbVFin`` bound to the NON-CFUE reservoirs).
         Reservoirs absent from the cuts keep their ``efin`` bound.
+
+        *keep_soft_efin* (``--soft-efin on`` under hard_first): a
+        non-CFUE reservoir keeps its priced ``efin_cost`` instead of
+        PLP's hard ``vol_end >= EmbVFin`` (the target is soft, not a
+        rule); CFUE reservoirs are cut-governed either way.
         """
         cut_names = set(self._build_cut_water_values())
         if not cut_names:
@@ -361,10 +372,13 @@ class BoundaryMixin:
         if centrals is not None:
             for c in getattr(centrals, "centrals", []):
                 cfue[str(c.get("name", ""))] = bool(c.get("cfue", True))
-        govern = pinned = 0
+        govern = pinned = kept = 0
         for r in self.planning["system"].get("reservoir_array", []):
             name = str(r.get("name", ""))
             if name not in cut_names:
+                continue
+            if not cfue.get(name, True) and keep_soft_efin:
+                kept += int(r.get("efin_cost") is not None)
                 continue
             had_cost = r.pop("efin_cost", None) is not None
             if cfue.get(name, True):
@@ -386,6 +400,12 @@ class BoundaryMixin:
                 "dropped) — PLP VolFinEmb behaviour.",
                 govern,
                 pinned,
+            )
+        if kept:
+            _logger.info(
+                "cuts_govern_terminal: %d non-CFUE reservoir(s) keep a soft "
+                "efin (--soft-efin on) instead of PLP's hard VolFinEmb.",
+                kept,
             )
 
     def _apply_terminal_volume_policy(
@@ -728,8 +748,13 @@ class BoundaryMixin:
 
         # --- Reservoir energy scales ---
         if has_reservoir:
-            explicit_reservoir: dict[str, Any] = options.get(
-                "reservoir_energy_scale", {}
+            reservoirs = self.planning["system"].get("reservoir_array", [])
+            explicit_reservoir: dict[str, Any] = expand_values(
+                options.get("reservoir_energy_scale") or {},
+                [r["name"] for r in reservoirs],
+                option="--reservoir-energy-scale",
+                kind="reservoir",
+                on_unknown=on_unknown_policy(options),
             )
             auto_reservoir = options.get("auto_reservoir_energy_scale", False)
 
@@ -749,7 +774,6 @@ class BoundaryMixin:
                             "energy_scale"
                         ]
 
-            reservoirs = self.planning["system"].get("reservoir_array", [])
             for rsv in reservoirs:
                 name = rsv["name"]
                 uid = rsv["uid"]
@@ -794,10 +818,15 @@ class BoundaryMixin:
 
         # --- Battery energy scales ---
         if has_battery:
-            explicit_energy: dict[str, Any] = options.get("battery_energy_scale", {})
-            auto_energy = options.get("auto_battery_energy_scale", False)
-
             batteries = self.planning["system"].get("battery_array", [])
+            explicit_energy: dict[str, Any] = expand_values(
+                options.get("battery_energy_scale") or {},
+                [b["name"] for b in batteries],
+                option="--battery-energy-scale",
+                kind="battery",
+                on_unknown=on_unknown_policy(options),
+            )
+            auto_energy = options.get("auto_battery_energy_scale", False)
             for bat in batteries:
                 name = bat["name"]
                 uid = bat["uid"]

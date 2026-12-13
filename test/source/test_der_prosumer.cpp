@@ -19,20 +19,19 @@
 #include <string>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/battery_lp.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/generator_lp.hpp>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -121,7 +120,7 @@ struct Solved
 std::unique_ptr<Solved> solve_json(const std::string& json)
 {
   auto s = std::make_unique<Solved>();
-  s->planning = daw::json::from_json<Planning>(json, StrictParsePolicy);
+  s->planning = gtopt::test_json::planning_from_json_strict(json);
   // batteries need their charge / discharge links (as PlanningLP does)
   s->planning.system.expand_batteries();
   s->options = std::make_unique<PlanningOptionsLP>(s->planning.options);

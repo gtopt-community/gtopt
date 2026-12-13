@@ -33,7 +33,6 @@ Usage::
     pp.rundcopp(net)
 """
 
-import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,8 +40,21 @@ from typing import Any, Literal
 
 import pandapower as pp
 
+from gtopt_shared.field_sched import (
+    TABLE_EXTENSIONS_CSV,
+    TABLE_EXTENSIONS_PARQUET,
+    read_table_file,
+)
+from gtopt_shared.json_input import load_json
+
 _BASE_MVA = 100.0
-_TMAX_UNLIMITED = 9999.0
+# kV of a bus with no Bus.voltage and no physical-unit line (per-unit case)
+_DEFAULT_KV = 110.0
+# pandapower's own "unrated" current (``from_ppc`` writes RATE_A = 0 as
+# ``max_i_ka = 99999``): a gtopt line with no ``tmax`` (absent = unlimited)
+# gets it, so a round trip through pp2gtopt stays unrated.
+# Any finite gtopt tmax, however large, is converted as a real rating.
+_PP_UNRATED_KA = 99999.0
 # Relative voltage-level difference threshold above which a line connecting
 # two buses is auto-promoted to a pandapower transformer.  5% catches all
 # real-world inter-voltage-level connections (e.g. 100 kV vs 110 kV = 9.1%)
@@ -76,8 +88,7 @@ def load_gtopt_case(path: str | Path) -> dict[str, Any]:
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"gtopt case not found: {p}")
-    with open(p, encoding="utf-8") as fh:
-        case = json.load(fh)
+    case = load_json(p)
     case["_case_dir"] = str(p.parent.resolve())
     return case
 
@@ -305,7 +316,6 @@ def _read_file_sched_value(
     preferred_format: str,
 ) -> float | None:
     """Read a single value from a FieldSched Parquet/CSV file."""
-    import pandas as pd  # pylint: disable=import-outside-toplevel
 
     # Build table path (mirrors C++ build_table_path)
     if "@" in field_name:
@@ -316,9 +326,9 @@ def _read_file_sched_value(
 
     # Try to load with format fallback
     extensions = (
-        [".parquet", ".parquet.gz", ".csv", ".csv.gz"]
+        TABLE_EXTENSIONS_PARQUET
         if preferred_format == "parquet"
-        else [".csv", ".csv.gz", ".parquet", ".parquet.gz"]
+        else TABLE_EXTENSIONS_CSV
     )
 
     df = None
@@ -327,10 +337,7 @@ def _read_file_sched_value(
         if not fpath.exists():
             continue
         try:
-            if ".parquet" in ext:
-                df = pd.read_parquet(fpath)
-            else:
-                df = pd.read_csv(fpath)
+            df = read_table_file(fpath)
             break
         except Exception:  # noqa: BLE001, S112  # pylint: disable=broad-exception-caught
             continue
@@ -394,6 +401,137 @@ def _pu_to_ohm(x_pu: float, base_kv: float, base_mva: float = 100.0) -> float:
     """Convert per-unit reactance to Ohm."""
     z_base = base_kv**2 / base_mva
     return x_pu * z_base
+
+
+def _num(value: Any) -> float | None:
+    """A scalar JSON number as float (schedules / file refs -> None)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _incident_line_kv(
+    system: dict[str, Any], bus_ref_map: dict[Any, int]
+) -> dict[int, float]:
+    """pp bus index -> kV of its physical-unit lines (largest; #969).
+
+    A transformer modelled as a line carries its impedance on one side's
+    kV, so a bus takes the kV only from non-transformer lines.
+    """
+    out: dict[int, float] = {}
+    for line in system.get("line_array", []):
+        kv = _num(line.get("voltage"))
+        if kv is None or kv <= 0.0 or line.get("type") == "transformer":
+            continue
+        for end in ("bus_a", "bus_b"):
+            idx = _resolve_bus_ref(line.get(end), bus_ref_map)
+            if idx is not None:
+                out[idx] = max(out.get(idx, 0.0), kv)
+    return out
+
+
+def _gen_ac_fields(gen: dict[str, Any]) -> dict[str, float]:
+    """pandapower ``vm_pu`` / ``min_q_mvar`` / ``max_q_mvar`` of a unit."""
+    out: dict[str, float] = {}
+    for src, dst in (("vset", "vm_pu"), ("qmin", "min_q_mvar"), ("qmax", "max_q_mvar")):
+        value = _num(gen.get(src))
+        if value is not None:
+            out[dst] = value
+    return out
+
+
+@dataclass(frozen=True)
+class PhysicalBranch:  # pylint: disable=too-many-instance-attributes
+    """A gtopt line in physical units (``Line.voltage`` set), see #969."""
+
+    name: str
+    kv: float  # the kV the ohm values are given on
+    x_ohm: float
+    r_ohm: float = 0.0
+    shunt_q: float = 0.0  # total charging [MVAr at kv]
+    tap: float = 1.0  # off-nominal ratio at bus_a
+    shift_deg: float = 0.0
+    tmax: float = math.inf  # MW, inf = unrated
+    transformer: bool = False
+
+
+def _add_physical_branch(
+    net: pp.pandapowerNet,
+    idx_a: int,
+    idx_b: int,
+    br: PhysicalBranch,
+    base_mva: float,
+) -> None:
+    """Add a physical-unit gtopt line to *net* as a pandapower line / trafo.
+
+    The per-unit impedance on the system base, ``z = (R + jX) / (kv^2 /
+    base)``, and the charging ``b = shunt_q / base`` are kept exactly:
+    a line is written at its from-bus kV (ohm and nF per km of a 1 km
+    line); a transformer (``type`` transformer, a tap / shift, or buses of
+    different kV) gets ``vk`` / ``vkr`` on ``sn_mva = base`` and its tap
+    on the HV side.  gtopt holds the tap at ``bus_a`` with the impedance
+    on the ``bus_b`` side (MATPOWER); with ``bus_a`` on the LV side that
+    is a tap ``1/t`` on the HV side and an impedance ``z * t^2``.
+    """
+    z_base = br.kv * br.kv / base_mva
+    r_pu, x_pu = br.r_ohm / z_base, br.x_ohm / z_base
+    b_pu = br.shunt_q / base_mva
+    kv_a = float(net.bus.at[idx_a, "vn_kv"])
+    kv_b = float(net.bus.at[idx_b, "vn_kv"])
+    kv_max = max(kv_a, kv_b)
+    different_kv = kv_max > 0 and abs(kv_a - kv_b) / kv_max > _VOLTAGE_THRESHOLD
+    tap = br.tap if br.tap > 0.0 else 1.0
+    if not (br.transformer or different_kv or tap != 1.0 or br.shift_deg != 0.0):
+        zb_from = kv_a * kv_a / base_mva
+        omega = 2.0 * math.pi * float(net.f_hz)
+        rated = 0.0 < br.tmax < math.inf and kv_a > 0.0
+        pp.create_line_from_parameters(
+            net,
+            from_bus=idx_a,
+            to_bus=idx_b,
+            length_km=1.0,
+            r_ohm_per_km=r_pu * zb_from,
+            x_ohm_per_km=x_pu * zb_from,
+            c_nf_per_km=b_pu / (omega * zb_from) * 1e9,
+            max_i_ka=br.tmax / (kv_a * math.sqrt(3)) if rated else _PP_UNRATED_KA,
+            name=br.name,
+        )
+        return
+    if kv_a >= kv_b:
+        hv_bus, lv_bus, hv_kv, lv_kv = idx_a, idx_b, kv_a, kv_b
+        tap_hv, scale = tap, 1.0
+    else:
+        hv_bus, lv_bus, hv_kv, lv_kv = idx_b, idx_a, kv_b, kv_a
+        tap_hv, scale = 1.0 / tap, tap * tap
+    r_pu, x_pu = r_pu * scale, x_pu * scale
+    vk = math.hypot(r_pu, x_pu) * 100.0
+    sn_mva = br.tmax if 0.0 < br.tmax < math.inf else base_mva
+    pp.create_transformer_from_parameters(
+        net,
+        hv_bus=hv_bus,
+        lv_bus=lv_bus,
+        sn_mva=base_mva,
+        vn_hv_kv=hv_kv,
+        vn_lv_kv=lv_kv,
+        vkr_percent=r_pu * 100.0,
+        vk_percent=max(vk, 0.01),
+        pfe_kw=0.0,
+        i0_percent=0.0,
+        shift_degree=br.shift_deg,
+        tap_side="hv",
+        tap_changer_type="Ratio",
+        tap_neutral=0,
+        tap_min=-1,
+        tap_max=1,
+        tap_pos=int(math.copysign(1, tap_hv - 1.0)) if tap_hv != 1.0 else 0,
+        tap_step_percent=abs(tap_hv - 1.0) * 100.0,
+        max_loading_percent=100.0 * sn_mva / base_mva,
+        name=br.name,
+    )
+    if b_pu:
+        # transformer charging (MATPOWER BR_B): half at each terminal
+        for bus in (idx_a, idx_b):
+            pp.create_shunt(net, bus=bus, q_mvar=-br.shunt_q / 2.0, p_mw=0.0)
 
 
 def _resolve_bus_ref(
@@ -500,15 +638,28 @@ def convert(
     )
 
     # ── Buses ─────────────────────────────────────────────────────────────
+    kv_by_bus = _incident_line_kv(system, bus_ref_map)
     for i, bus in enumerate(system.get("bus_array", [])):
         bus_uid = bus.get("uid")
-        vn_kv = float(bus.get("voltage", 110.0))
+        # Bus.voltage, else the kV of its physical-unit lines (#969), else
+        # the historical 110 kV placeholder (per-unit cases).
+        vn_kv = float(bus.get("voltage") or kv_by_bus.get(i, _DEFAULT_KV))
+        limits = {
+            key: float(bus[src])
+            for key, src in (("min_vm_pu", "vmin_pu"), ("max_vm_pu", "vmax_pu"))
+            if isinstance(bus.get(src), (int, float))
+        }
         pp.create_bus(
             net,
             vn_kv=vn_kv,
             name=bus.get("name", f"b{bus_uid}"),
             index=i,
+            **limits,
         )
+        shunt_q = bus.get("shunt_q")
+        if isinstance(shunt_q, (int, float)) and shunt_q:
+            # gtopt shunt_q > 0 injects (capacitor); pandapower q > 0 absorbs
+            pp.create_shunt(net, bus=i, q_mvar=-float(shunt_q), p_mw=0.0)
 
     # ── Generators ────────────────────────────────────────────────────────
     gen_profiles = _build_gen_profile_map(system, sched_idx)
@@ -569,6 +720,7 @@ def convert(
             if is_slack:
                 fallback_bus_idx = None  # consume the fallback slot
 
+        ac_fields = _gen_ac_fields(gen)
         if is_slack:
             # ext_grid: the reference generator
             pp.create_ext_grid(
@@ -577,6 +729,7 @@ def convert(
                 max_p_mw=effective_pmax,
                 min_p_mw=pmin,
                 name=gen.get("name", f"g{gen_uid}"),
+                **ac_fields,
             )
             # Add cost for ext_grid
             pp.create_poly_cost(
@@ -597,6 +750,7 @@ def convert(
                 name=gen.get("name", f"g{gen_uid}"),
                 controllable=True,
                 slack=False,
+                **ac_fields,
             )
             pp.create_poly_cost(
                 net,
@@ -644,11 +798,14 @@ def convert(
         profile_factor = demand_profiles.get(dem_uid, 1.0)
         effective_load = lmax * profile_factor
 
-        if effective_load > 0.0:
+        qload = _rfs(dem.get("qload"), "TB", "Demand", dem_uid, dem_name)
+        q_mvar = (qload or 0.0) * profile_factor
+        if effective_load > 0.0 or q_mvar:
             pp.create_load(
                 net,
                 bus=bus_idx,
-                p_mw=effective_load,
+                p_mw=max(effective_load, 0.0),
+                q_mvar=q_mvar,
                 name=dem.get("name", f"d{dem_uid}"),
             )
 
@@ -661,6 +818,43 @@ def convert(
         idx_a = _resolve_bus_ref(bus_a_ref, bus_ref_map)
         idx_b = _resolve_bus_ref(bus_b_ref, bus_ref_map)
         if idx_a is None or idx_b is None:
+            continue
+
+        def _lf(
+            key: str,
+            dims: SchedDims = "T",
+            entry: dict[str, Any] = line,
+            uid: Any = line_uid,
+            name: str = line_name,
+        ) -> float | None:
+            return _rfs(entry.get(key), dims, "Line", uid, name)
+
+        line_kv = _lf("voltage")
+        if line_kv is not None and line_kv > 0.0:
+            # Physical units (#969): R / X [ohm] and charging shunt_q
+            # [MVAr] on the line's own kV, rated by tmax, with the real
+            # tap / phase shift (not folded into X).
+            tmax_phys = min(
+                v if v is not None else math.inf
+                for v in (_lf("tmax_ab", "TB"), _lf("tmax_ba", "TB"))
+            )
+            _add_physical_branch(
+                net,
+                idx_a,
+                idx_b,
+                PhysicalBranch(
+                    name=line_name or f"l{bus_a_ref}_{bus_b_ref}",
+                    kv=line_kv,
+                    x_ohm=_lf("reactance") or 0.0,
+                    r_ohm=_lf("resistance") or 0.0,
+                    shunt_q=_lf("shunt_q") or 0.0,
+                    tap=_lf("tap_ratio") or 1.0,
+                    shift_deg=_lf("phase_shift_deg") or 0.0,
+                    tmax=tmax_phys,
+                    transformer=line.get("type") == "transformer",
+                ),
+                base_mva,
+            )
             continue
 
         x_pu_val = _rfs(
@@ -714,7 +908,7 @@ def convert(
             line_uid,
             line_name,
         )
-        tmax_ab = tmax_ab_val if tmax_ab_val is not None else _TMAX_UNLIMITED
+        tmax_ab = tmax_ab_val if tmax_ab_val is not None else math.inf
 
         tmax_ba_val = _rfs(
             line.get("tmax_ba"),
@@ -723,7 +917,7 @@ def convert(
             line_uid,
             line_name,
         )
-        tmax_ba = tmax_ba_val if tmax_ba_val is not None else _TMAX_UNLIMITED
+        tmax_ba = tmax_ba_val if tmax_ba_val is not None else math.inf
 
         tmax = min(tmax_ab, tmax_ba)
 
@@ -772,10 +966,10 @@ def convert(
             x_ohm = _pu_to_ohm(x_pu_eff, from_kv, base_mva)
 
             # pandapower needs max_i_ka for thermal limit (must be > 0)
-            if 0.0 < tmax < _TMAX_UNLIMITED and from_kv > 0.0:
+            if 0.0 < tmax < math.inf and from_kv > 0.0:
                 max_i_ka = tmax / (from_kv * math.sqrt(3))
             else:
-                max_i_ka = _TMAX_UNLIMITED
+                max_i_ka = _PP_UNRATED_KA
 
             pp.create_line_from_parameters(
                 net,

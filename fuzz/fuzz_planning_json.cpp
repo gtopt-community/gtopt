@@ -2,7 +2,7 @@
 /**
  * @file      fuzz_planning_json.cpp
  * @brief     libFuzzer target: the planning JSON parser (daw_json_link +
- *            key canonicalisation)
+ *            key canonicalisation) and the writer on what it accepts
  */
 
 #include <cstddef>
@@ -23,7 +23,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
                                       std::size_t size)
 {
   try {
-    (void)gtopt::parse_planning_json(gtopt::fuzz::as_text(data, size));
+    const auto planning =
+        gtopt::parse_planning_json(gtopt::fuzz::as_text(data, size));
+    // Round trip through daw's writer too: it decodes every string with
+    // an unchecked UTF-8 iterator, so raw invalid UTF-8 that the parse
+ // accepted would over-read here (validate_json_utf8).
+    (void)gtopt::planning_to_json_string(planning);
   } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
     // Rejecting bad input with an exception is the expected outcome.
   }

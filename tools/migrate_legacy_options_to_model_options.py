@@ -128,7 +128,6 @@ MODEL_OPTIONS_DECL_ORDER: tuple[str, ...] = (
     "reserve_shortage_cost",
     "hydro_spill_cost",
     "hydro_use_value",
-    "state_violation_cost",
     "demand_fail_rhs_shift",
     "emission_cost",
     "emission_cap",

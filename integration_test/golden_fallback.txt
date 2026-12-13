@@ -23,6 +23,10 @@ exp_bat_4b_24 clp *   # no per-element CLP goldens (stale wide format)
 ieee_14b      clp *   # no per-element CLP goldens (stale wide format)
 ieee30b       clp *   # no per-element CLP goldens (stale wide format)
 ieee_57b      clp *   # no per-element CLP goldens (stale wide format)
+#: output_clp/ of bat_4b_24_eps holds stale wide-format
+# <field>_s0_p0.csv files, like the cases above; regenerate the CLP
+# goldens with a built gtopt (GTOPT_SOLVER=clp) and drop this line.
+bat_4b_24_eps clp *   # stale CLP golden, needs regeneration with a binary
 
 # Battery/energy_* (the SoC rows) were never written for the per-solver
 # dirs; regenerate them with the solver and drop these lines.

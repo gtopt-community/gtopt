@@ -21,10 +21,12 @@ from gtopt_shared.parallel import (
     workers_arg,
 )
 from gtopt_shared.status import STATUS_FILE, read_status
+from gtopt_shared.json_input import load_json, logical_json_path, resolve_json_path
 from gtopt_shared.gtopt_binary import (
     find_gtopt_binary,
     find_plexos2gtopt,
     find_plp2gtopt,
+    not_found_hint,
 )
 
 from ._attach import (
@@ -33,6 +35,7 @@ from ._attach import (
     resolve_target,
     run_attach_loop,
 )
+from ._stop import stop_run
 from ._checks import (
     available_checks,
     final_summary_lines,
@@ -48,6 +51,7 @@ from ._detect import (
 )
 from ._environment import detect_compression_codec, detect_cpu_count
 from ._export import EXPORT_PROVENANCE, export_provenance
+from ._levelwatch import LevelWatcher
 from ._outcome import NOT_CONVERGED, STOPPED, classify
 from ._paths import remove_stale_run_files, resolve_output_dir
 from ._runner import (
@@ -56,8 +60,42 @@ from ._runner import (
     run_plexos2gtopt,
     run_plp2gtopt,
 )
-from ._sanitize import certified_overrides, is_certified_case, sanitize_json
-from ._signing import RunSigner, verify_run
+from ._postproc import (
+    CMG_LEVELS,
+    MARKET_PRESETS,
+    PRICING_MODES,
+    MarketPreset,
+    gtopt_market_args,
+    market_table,
+    parse_postproc,
+    print_report,
+    resolve_market,
+    run_final_postproc,
+)
+from ._sanitize import (
+    certified_overrides,
+    is_certified_case,
+    sanitize_json,
+    sanitized_path_for,
+)
+from ._signing import (
+    ResealError,
+    RunSigner,
+    reseal_run,
+    verify_run,
+    withdraw_certificate,
+)
+from ._stage import (
+    CUT_SHARING,
+    MIP_SOLVER_OPTIONS,
+    STAGE_REPORT,
+    STAGES,
+    StageError,
+    StageOptions,
+    StageRun,
+    finish_stage,
+    prepare_stage,
+)
 from ._tui import UI_MODES, is_interactive, set_ui_mode
 
 __version__ = get_version()
@@ -105,24 +143,34 @@ Watching a run:
                              charts of the same status file (matplotlib;
                              --no-gui prints one line per poll)
 
-Interrupting a run:
-  1st Ctrl-C   graceful stop: SDDP/cascade finish the current iteration
-               and save cuts (a monolithic solve cannot stop early)
-  2nd Ctrl-C   terminate gtopt (SIGTERM)
-  3rd Ctrl-C   kill gtopt (SIGKILL); also sent 10 s after an unanswered
-               SIGTERM.  In the dashboard, 's' = graceful stop and 'q' =
-               terminate (asks y/N once the run is older than a minute).
+Interrupting a run (each Ctrl-C, SIGTERM or SIGHUP to run_gtopt is
+forwarded to gtopt as one SIGTERM; nothing is timed out before the 3rd):
+  1st Ctrl-C   graceful stop: SDDP finishes/abandons the pass, saves cuts
+               and writes the outputs; a MIP writes its incumbent
+  2nd Ctrl-C   fast stop: skip optional outputs (simulation pass, solution
+               files); cuts and status are still saved
+  3rd Ctrl-C   immediate exit; SIGKILL follows 10 s later if gtopt is
+               still running, or at once on a 4th Ctrl-C
+  Ctrl-Z       suspend gtopt (and the dashboard); fg / bg resumes both
+  SIGUSR1      (to run_gtopt) forwarded: gtopt saves a checkpoint (cuts +
+               status) and keeps running; SIGUSR2: one status log line
+  In the dashboard, 's' = graceful stop at the next SDDP iteration (stop
+  request file) and 'q' = one stop request like Ctrl-C (asks y/N once the
+  run is older than a minute).
 
 Exit status:
-  0        gtopt succeeded (also after a graceful stop; the final banner
-           says whether the run converged)
+  0        gtopt succeeded (also after an 's' stop-request-file stop; the
+           final banner says whether the run converged)
   1        gtopt: non-optimal solution or CLI error
   2        gtopt: input error; run_gtopt: usage error, missing gtopt /
            converter binary, failed pre-flight checks or JSON sanitizing
   3        gtopt: internal error (unexpected exception, solver crash)
   N        a converter's (plp2gtopt / plexos2gtopt) non-zero exit code
-  4        only with --fail-on-not-converged: gtopt exited 0 but the SDDP
-           run did not converge (iteration limit or graceful stop)
+  4        gtopt stopped on request, outputs complete (not a crash); also
+           with --fail-on-not-converged: gtopt exited 0 but the SDDP run
+           did not converge (iteration limit or graceful stop)
+  5        gtopt stopped on request, outputs incomplete (fast stop)
+  6        gtopt exited immediately on request (3rd stop request)
   127      the gtopt binary could not be started
   128+N    gtopt was killed by signal N (134 SIGABRT, 137 SIGKILL / out
            of memory, 139 SIGSEGV, 143 SIGTERM); a Ctrl-C before gtopt
@@ -277,6 +325,24 @@ def make_parser() -> argparse.ArgumentParser:
             "below 1), else every core gtopt detects"
         ),
     )
+    parser.add_argument(
+        "--output-checks",
+        choices=OUTPUT_CHECK_MODES,
+        default=DEFAULT_OUTPUT_CHECKS,
+        help=(
+            "output checks at EVERY cascade level and on the final output: "
+            "cheap (default: negative LMPs with their attribution, "
+            "unserved demand, loss / bidirectional-flow symptoms, battery "
+            "simultaneity, hydro generation and spill at a negative price, "
+            "seepage, LB/UB/gap per level; a cascade also gets --set "
+            "cascade_options.write_level_outputs=true unless the case or "
+            "the gtopt args set it), full (adds the negative-price "
+            "pockets, forced injections and the loss above the physical "
+            "curve; also --write-out sol,dual,rc,extras:Line unless "
+            "write_out is set) or off.  Reports: <out>/checks/<level>.json "
+            "and <out>/checks/summary.json"
+        ),
+    )
     all_checks = available_checks()
     all_names = sorted(set(all_checks["pre"]) | set(all_checks["post"]))
     parser.add_argument(
@@ -334,6 +400,31 @@ def make_parser() -> argparse.ArgumentParser:
             "The TUI runs in "
             "observer mode: 'q' detaches without killing the solver, 's' "
             "still requests a graceful stop."
+        ),
+    )
+    parser.add_argument(
+        "--stop",
+        default=None,
+        metavar="PID|PATH",
+        help=(
+            "stop a running gtopt gracefully and wait for it to end: write "
+            "<output>/sddp_stop_request.json (atomic, mode 0600, the only "
+            "form gtopt trusts by default) and poll solver_status.json "
+            "until it reports a terminal status.  PID from --list, or the "
+            "case / output directory.  SDDP / cascade stop after the "
+            "current iteration with their cuts saved; monolithic keeps the "
+            "incumbent.  Use this instead of kill."
+        ),
+    )
+    parser.add_argument(
+        "--stop-wait",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            "with --stop: wait at most SECONDS for the terminal status "
+            "(exit 3 when it does not come); 0 = write the request and "
+            "return.  Default: wait until the run ends."
         ),
     )
     parser.add_argument(
@@ -462,6 +553,66 @@ def make_parser() -> argparse.ArgumentParser:
             "with GTOPT_SECURITY_CHECKS=full"
         ),
     )
+    # ── Market price convention + final-output analyses (_postproc) ──
+    parser.add_argument(
+        "--market",
+        "--price-convention",
+        dest="market",
+        default=None,
+        metavar="NAME",
+        help=(
+            "market price convention preset: "
+            + ", ".join(MARKET_PRESETS)
+            + " (aliases chile, peru, bolivia).  Passes gtopt "
+            "--price-convention NAME (pjm / nyiso: fast-start pricing; the "
+            "others: fixed) and sets how the CMg is reported (cl: with the "
+            "marginal unit, so --postproc adds 'marginal').  Explicit "
+            "--pricing-mode / --cmg-level / --postproc win.  See "
+            "--list-markets and docs/market-price-conventions.md"
+        ),
+    )
+    parser.add_argument(
+        "--pricing-mode",
+        choices=PRICING_MODES,
+        default=None,
+        help=(
+            "post-MIP pricing method, forwarded as gtopt --pricing-mode "
+            "(overrides the --market preset)"
+        ),
+    )
+    parser.add_argument(
+        "--cmg-level",
+        choices=CMG_LEVELS,
+        default=None,
+        help=(
+            "time aggregation of the reported CMg: block (default) or "
+            "stage (hour-weighted mean of the blocks)"
+        ),
+    )
+    parser.add_argument(
+        "--postproc",
+        default=None,
+        metavar="LIST",
+        help=(
+            "analyses of the final output into <out>/postproc/: comma list "
+            "of cmg, emissions (cheap, default), marginal (marginal units "
+            "per bus and block + marginal emissions; opt-in, default with "
+            "--market cl), all, none"
+        ),
+    )
+    parser.add_argument(
+        "--no-postproc",
+        dest="postproc",
+        action="store_const",
+        const="none",
+        help="same as --postproc none",
+    )
+    parser.add_argument(
+        "--list-markets",
+        action="store_true",
+        default=False,
+        help="list the market presets and exit",
+    )
     parser.add_argument(
         "--no-tui",
         "--plain",
@@ -470,7 +621,100 @@ def make_parser() -> argparse.ArgumentParser:
         const="plain",
         help="same as --ui plain",
     )
+    _add_stage_arguments(parser)
     return parser
+
+
+def _add_stage_arguments(parser: argparse.ArgumentParser) -> None:
+    """``--stage`` and its flags (staged SDDP -> MIP runs, ``_stage.py``)."""
+    g = parser.add_argument_group(
+        "staged SDDP -> MIP runs",
+        "Split a sddp / cascade case whose first phase is a MIP into an LP "
+        "SDDP stage and a first-phase MIP stage that loads the saved cuts "
+        "as its boundary.  See docs/scripts-guide.md (run_gtopt, --stage).",
+    )
+    g.add_argument(
+        "--stage",
+        choices=STAGES,
+        default="all",
+        help=(
+            "'all' = the case as written, SDDP and MIP in one run (default); "
+            "'sddp' = only the LP levels, writes the cuts and "
+            "stage_manifest.json / stage_report.md to results_sddp/; "
+            "'mip' = only the first phase as a monolithic MIP with the "
+            "sddp stage's cuts as boundary, output in results_mip/"
+        ),
+    )
+    g.add_argument(
+        "--cuts-from",
+        metavar="DIR",
+        type=Path,
+        default=None,
+        help=(
+            "--stage mip: output directory of the sddp stage (default: "
+            "results_sddp next to the planning JSON)"
+        ),
+    )
+    g.add_argument(
+        "--level",
+        metavar="NAME",
+        default=None,
+        help="--stage mip: use the cuts of this cascade level (default: the last)",
+    )
+    g.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "--stage mip: use the cuts even when the guard fails (cut file "
+            "changed, cuts of another case, no stage manifest)"
+        ),
+    )
+    g.add_argument(
+        "--allow-resumed-cuts",
+        action="store_true",
+        help=(
+            "--stage mip: accept cuts of a hot-started / resumed sddp stage "
+            "run with sddp_options.hot_start_cuts_persist = false (its cut "
+            "file misses the loaded cuts)"
+        ),
+    )
+    g.add_argument(
+        "--deterministic",
+        action="store_true",
+        help=(
+            "deterministic parallel solves "
+            "(solver_options.deterministic_parallel = true; CPLEX)"
+        ),
+    )
+    g.add_argument(
+        "--mip-keep-efin",
+        action="store_true",
+        help=(
+            "--stage mip: keep the elements' efin / efin_cost (default: "
+            "dropped, they target the end of the full horizon)"
+        ),
+    )
+    g.add_argument(
+        "--mip-solver-options",
+        choices=MIP_SOLVER_OPTIONS,
+        default="sddp",
+        help=(
+            "--stage mip: 'sddp' = the coupled run's SDDP forward-pass "
+            "solver options (forward_solver_options, LP algorithm barrier "
+            "when unset), so the prices of a degenerate week match the "
+            "coupled run; 'case' = the case's solver_options as a "
+            "monolithic run reads them (default: %(default)s)"
+        ),
+    )
+    g.add_argument(
+        "--mip-cut-sharing",
+        choices=CUT_SHARING,
+        default="per_scene",
+        help=(
+            "--stage mip: FutureCost.sharing of the boundary cuts "
+            "(default: %(default)s, each scene its own cuts as in the SDDP)"
+        ),
+    )
 
 
 #: Checks that only run with --enable-check (check_json is slow: it
@@ -608,22 +852,48 @@ def _signed_run(
     args: argparse.Namespace,
     output_dir: Path | None,
     launch: Callable[[list[str]], int],
+    after_run: Callable[[int], bool] | None = None,
 ) -> int:
     """Run gtopt (``launch(extra_args)``), signed when asked.
 
-    ``--sign-run`` / ``--sign-key``: the certificate is turned on and signed,
-    the per-run key removed after the run, and the certificate verified;
-    a failed verification of a successful run exits 1.
+    ``after_run(rc)`` runs every run_gtopt step that writes into the
+    output directory (post-flight checks, ``--postproc``); it returns
+    False when such a step failed and left the output incomplete.
+
+    ``--sign-run`` / ``--sign-key``: the certificate is turned on and
+    signed; ``after_run`` runs while the key still exists, then the
+    certificate is re-sealed over every file written after gtopt sealed
+    it (:func:`reseal_run`), the per-run key removed and the certificate
+    verified; a failed verification of a successful run exits 1.  An
+    incomplete output never keeps a certificate: it is withdrawn
+    (``*.incomplete``) and the run exits 1.
     """
     signer = RunSigner(
         sign_run=bool(getattr(args, "sign_run", False)),
         sign_key=getattr(args, "sign_key", None),
     )
     if not signer.active:
-        return launch([])
+        rc = launch([])
+        if after_run is not None:
+            after_run(rc)
+        return rc
     try:
         with signer:
             rc = launch(signer.gtopt_args())
+            complete = after_run(rc) if after_run is not None else True
+            if output_dir is not None:
+                if not complete:
+                    withdraw_certificate(
+                        output_dir, "a run_gtopt post-processing step failed"
+                    )
+                    return 1
+                key = signer.key_path
+                if key is not None:
+                    try:
+                        reseal_run(output_dir, key)
+                    except ResealError as exc:
+                        withdraw_certificate(output_dir, str(exc))
+                        return 1
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -666,6 +936,92 @@ def output_check_set(args: argparse.Namespace, enabled: set[str]) -> set[str]:
     else:
         post.add("check_output")
     return post
+
+
+#: Output-check tiers (same names as gtopt_check_output's).
+OUTPUT_CHECK_MODES = ("cheap", "full", "off")
+DEFAULT_OUTPUT_CHECKS = "cheap"
+#: gtopt args that make a cascade write every level into its own dir.
+LEVEL_OUTPUT_ARGS = ["--set", "cascade_options.write_level_outputs=true"]
+#: gtopt args of the ``full`` tier: the per-line loss stream as well.
+FULL_WRITE_OUT_ARGS = ["--write-out", "sol,dual,rc,extras:Line"]
+
+
+def _is_cascade(options: dict, gtopt_extra: list[str]) -> bool:
+    """The run is a cascade (case ``options.method`` or the gtopt args)."""
+    method = str(options.get("method") or "")
+    for i, arg in enumerate(gtopt_extra):
+        if arg in ("--method", "-m") and i + 1 < len(gtopt_extra):
+            method = gtopt_extra[i + 1]
+        elif arg.startswith("--method="):
+            method = arg.split("=", 1)[1]
+        elif arg.startswith("method="):
+            method = arg.split("=", 1)[1]
+    return method == "cascade"
+
+
+def output_check_extra_args(
+    mode: str, gtopt_extra: list[str], planning: dict | None
+) -> list[str]:
+    """gtopt args the output checks of tier *mode* need, never overriding
+    what the case or the user set: a cascade writes every level
+    (``cascade_options.write_level_outputs``), and ``full`` also writes
+    ``Line/loss_sol`` (``extras:Line``)."""
+    if mode == "off":
+        return []
+    options = (planning or {}).get("options", {}) or {}
+    joined = " ".join(gtopt_extra)
+    extra: list[str] = []
+    cascade = options.get("cascade_options", {}) or {}
+    if (
+        _is_cascade(options, gtopt_extra)
+        and "write_level_outputs" not in cascade
+        and "write_level_outputs" not in joined
+    ):
+        extra += LEVEL_OUTPUT_ARGS
+    if (
+        mode == "full"
+        and options.get("write_out") is None
+        and "--write-out" not in joined
+        and "write_out" not in joined
+    ):
+        extra += FULL_WRITE_OUT_ARGS
+    return extra
+
+
+def _planning_or_empty(path: Path) -> dict:
+    """The planning JSON at *path* (``{}`` when it is not a readable
+    plaintext JSON file, e.g. a directory or a sealed case)."""
+    if not path.is_file():
+        return {}
+    try:
+        data = load_json(path)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def make_level_watcher(
+    args: argparse.Namespace,
+    output_dir: Path,
+    candidates: list[Path],
+    post_enabled: set[str],
+    gtopt_extra: list[str],
+) -> LevelWatcher | None:
+    """The :class:`LevelWatcher` of the run (``None`` when the output
+    checks are off or check_output is disabled).  *candidates* list the
+    case JSON first: a ``planning.json`` in the output directory during
+    the run may be a previous run's."""
+    mode = getattr(args, "output_checks", DEFAULT_OUTPUT_CHECKS)
+    if mode == "off" or "check_output" not in post_enabled:
+        return None
+    return LevelWatcher(
+        output_dir,
+        candidates,
+        mode=mode,
+        key_file=decrypt_key_file_of(gtopt_extra),
+        workers=check_workers(args, gtopt_extra),
+    )
 
 
 def decrypt_key_file_of(gtopt_extra: list[str]) -> str | None:
@@ -755,6 +1111,8 @@ def run_post_checks(
     enabled: set[str],
     decrypt_key_file: str | None = None,
     workers: int = 1,
+    output_checks: str = DEFAULT_OUTPUT_CHECKS,
+    watcher: LevelWatcher | None = None,
 ) -> None:
     """Run the post-flight checks and print the final-validation block.
 
@@ -769,6 +1127,8 @@ def run_post_checks(
         enabled=enabled,
         decrypt_key_file=decrypt_key_file,
         workers=workers,
+        output_checks=output_checks,
+        level_results=watcher.results() if watcher is not None else None,
     )
     lines = final_summary_lines(results or [])
     if lines:
@@ -809,13 +1169,13 @@ def _sanitize_preview(
     import tempfile  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory() as tmp:
-        preview = Path(tmp) / json_file.name
+        preview = Path(tmp) / logical_json_path(json_file).name
         out = sanitize_json(
             json_file, compression=compression, threads=threads, export_path=preview
         )
         if out is None or out == json_file:
             return None, []
-        before = json.loads(json_file.read_text(encoding="utf-8")).get("options", {})
+        before = load_json(json_file).get("options", {})
         after = json.loads(preview.read_text(encoding="utf-8")).get("options", {})
 
     changes: list[str] = []
@@ -829,7 +1189,7 @@ def _sanitize_preview(
                 changes.append(f"{prefix}{key}: {o!r} -> {n!r}")
 
     _diff("options.", before, after)
-    return json_file.with_stem(json_file.stem + "_sanitized"), changes
+    return sanitized_path_for(json_file), changes
 
 
 def _print_dry_run(
@@ -857,6 +1217,93 @@ def _print_dry_run(
             target = sanitized
     argv = [gtopt_bin, str(target), *gtopt_extra]
     print(f"[dry-run] {shlex.join(argv)}")
+
+
+def final_postproc(
+    args: argparse.Namespace,
+    results_dir: Path,
+    planning_json: Path,
+    rc: int,
+) -> bool:
+    """The analyses of the final output (``--postproc``); skipped when
+    gtopt failed (no final output to analyse).  Returns False when an
+    analysis failed (its ``postproc/`` output is incomplete)."""
+    preset: MarketPreset = args.market_preset
+    analyses: set[str] = args.postproc_set
+    if not analyses:
+        return True
+    if rc != 0:
+        log.info("final analyses skipped: gtopt exited %d", rc)
+        return True
+    report = run_final_postproc(
+        results_dir,
+        planning_json,
+        analyses=analyses,
+        preset=preset,
+        pricing_mode=args.pricing_mode,
+        cmg_level=args.cmg_level,
+    )
+    print_report(report, results_dir)
+    return report is None or report.complete
+
+
+def _stage_solver(args: argparse.Namespace, gtopt_extra: list[str]) -> str | None:
+    """The solver named on the command line or in GTOPT_SOLVER, if any."""
+    named = _last_value(gtopt_extra, ("--solver",))
+    return named or args.solver or os.environ.get("GTOPT_SOLVER") or None
+
+
+def _prepare_stage_run(
+    args: argparse.Namespace, json_file: Path, gtopt_extra: list[str]
+) -> StageRun | None:
+    """Prepare ``--stage sddp|mip`` (None for ``all``); exit 2 on errors."""
+    if args.stage == "all":
+        for flag, value in (
+            ("--cuts-from", args.cuts_from),
+            ("--level", args.level),
+        ):
+            if value is not None:
+                log.warning("%s is ignored without --stage mip", flag)
+        return None
+    if not json_file.is_file():
+        print(f"error: --stage {args.stage}: {json_file} not found", file=sys.stderr)
+        sys.exit(2)
+    if is_certified_case(json_file):
+        print(
+            f"error: --stage {args.stage} rewrites the planning JSON; a "
+            "certified case runs only with --stage all",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    if args.stage == "sddp" and (args.cuts_from or args.level):
+        log.warning("--cuts-from / --level are ignored with --stage sddp")
+    so = StageOptions(
+        stage=args.stage,
+        cuts_from=args.cuts_from,
+        level=args.level,
+        force=args.force,
+        allow_resumed_cuts=args.allow_resumed_cuts,
+        deterministic=args.deterministic,
+        mip_keep_efin=args.mip_keep_efin,
+        mip_cut_sharing=args.mip_cut_sharing,
+        mip_solver_options=args.mip_solver_options,
+        solver=_stage_solver(args, gtopt_extra),
+    )
+    try:
+        run = prepare_stage(json_file, so, gtopt_extra)
+    except StageError as exc:
+        print(f"error: --stage {args.stage}: {exc}", file=sys.stderr)
+        sys.exit(2)
+    for note in run.notes:
+        log.warning("stage %s: %s", run.stage, note)
+    log.info("stage %s: planning JSON %s", run.stage, run.staged_json)
+    return run
+
+
+def _finish_stage_run(run: StageRun, results: Path, rc: int) -> None:
+    """Write the stage manifest and report (``--stage sddp|mip``)."""
+    finish_stage(run, results, rc)
+    log.info("stage %s: %s", run.stage, results / STAGE_REPORT)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -894,6 +1341,26 @@ def main(argv: list[str] | None = None) -> None:
             "--set",
             f"solver_options.kappa_mode={args.kappa_mode}",
         ]
+    if args.deterministic and args.stage == "all":
+        # --stage sddp / mip write it into the staged planning JSON
+        gtopt_extra = [
+            *gtopt_extra,
+            "--set",
+            "solver_options.deterministic_parallel=true",
+        ]
+
+    if args.list_markets:
+        print(market_table())
+        return
+    try:
+        args.market_preset = resolve_market(args.market)
+        args.postproc_set = parse_postproc(args.postproc, args.market_preset)
+    except ValueError as exc:
+        parser.error(str(exc))
+    gtopt_extra = [
+        *gtopt_extra,
+        *gtopt_market_args(args.market_preset, args.pricing_mode, gtopt_extra),
+    ]
 
     # ── Display: colour and dashboard selection ──
     # Rich (and every Console created by the checks / report) honours
@@ -924,6 +1391,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.list_runs:
         print_run_list(list_runs())
         return
+
+    # ── Graceful stop of a running gtopt (no subprocess) ──
+    if args.stop is not None:
+        sys.exit(stop_run(args.stop, wait=args.stop_wait))
 
     # ── Attach to a running gtopt (no subprocess) ──
     # Observer mode: the same Rich TUI, but no gtopt is launched.
@@ -1003,7 +1474,7 @@ def main(argv: list[str] | None = None) -> None:
         plp2gtopt_bin = find_plp2gtopt()
         if not plp2gtopt_bin:
             print(
-                "error: plp2gtopt not found on PATH. "
+                "error: " + not_found_hint("plp2gtopt") + ". "
                 "Install with: pip install -e ./scripts",
                 file=sys.stderr,
             )
@@ -1035,7 +1506,7 @@ def main(argv: list[str] | None = None) -> None:
         plexos2gtopt_bin = find_plexos2gtopt()
         if not plexos2gtopt_bin:
             print(
-                "error: plexos2gtopt not found on PATH. "
+                "error: " + not_found_hint("plexos2gtopt") + ". "
                 "Install with: pip install -e ./scripts",
                 file=sys.stderr,
             )
@@ -1062,13 +1533,18 @@ def main(argv: list[str] | None = None) -> None:
         if not gtopt_bin:
             print(
                 "error: gtopt binary not found.\n"
-                "  Set GTOPT_BIN=/path/to/gtopt, or ensure 'gtopt' is on PATH.\n"
+                "  Set GTOPT_BIN=/path/to/gtopt (a gtopt on PATH is not used\n"
+                "  unless GTOPT_ALLOW_PATH_TOOLS=1).\n"
                 "  Build from source: bash tools/setup_sandbox.sh --build\n"
                 "  Or download: python tools/get_gtopt_binary.py",
                 file=sys.stderr,
             )
             sys.exit(2)
         _verify_binary(args, gtopt_bin)
+        direct_stage = _prepare_stage_run(args, case_path, gtopt_extra)
+        if direct_stage is not None:
+            case_path = direct_stage.staged_json
+            gtopt_extra = [*direct_stage.gtopt_args, *gtopt_extra]
         if args.dry_run:
             all_args = [str(case_path)] + gtopt_extra
             print(f"[dry-run] {gtopt_bin} {' '.join(all_args)}")
@@ -1076,6 +1552,37 @@ def main(argv: list[str] | None = None) -> None:
         direct_output_dir = resolve_output_dir(case_path, gtopt_extra)
         direct_started_at = time.time()
         direct_bin: str = gtopt_bin
+        direct_extra = gtopt_extra + output_check_extra_args(
+            args.output_checks, gtopt_extra, _planning_or_empty(case_path)
+        )
+        direct_watcher = make_level_watcher(
+            args,
+            direct_output_dir,
+            [case_path, direct_output_dir / "planning.json"],
+            post_enabled,
+            gtopt_extra,
+        )
+
+        def direct_after_run(rc: int) -> bool:
+            # Everything run_gtopt writes into the output directory runs
+            # before the certificate is re-sealed and verified.
+            if direct_stage is not None:
+                _finish_stage_run(direct_stage, direct_output_dir, rc)
+            direct_planning = direct_output_dir / "planning.json"
+            if not direct_planning.is_file():
+                direct_planning = case_path
+            run_post_checks(
+                direct_output_dir,
+                direct_planning,
+                rc,
+                post_enabled,
+                decrypt_key_file=decrypt_key_file_of(gtopt_extra),
+                workers=check_workers(args, gtopt_extra),
+                output_checks=args.output_checks,
+                watcher=direct_watcher,
+            )
+            return final_postproc(args, direct_output_dir, direct_planning, rc)
+
         rc = _signed_run(
             args,
             direct_output_dir,
@@ -1084,20 +1591,11 @@ def main(argv: list[str] | None = None) -> None:
                 case_path,
                 threads,
                 compression,
-                gtopt_extra + extra,
+                direct_extra + extra,
                 output_dir=direct_output_dir,
+                watcher=direct_watcher,
             ),
-        )
-        direct_planning = direct_output_dir / "planning.json"
-        if not direct_planning.is_file():
-            direct_planning = case_path
-        run_post_checks(
-            direct_output_dir,
-            direct_planning,
-            rc,
-            post_enabled,
-            decrypt_key_file=decrypt_key_file_of(gtopt_extra),
-            workers=check_workers(args, gtopt_extra),
+            direct_after_run,
         )
         if args.fail_on_not_converged:
             rc = convergence_exit_code(rc, direct_output_dir, direct_started_at)
@@ -1105,6 +1603,14 @@ def main(argv: list[str] | None = None) -> None:
 
     # ── Locate the planning JSON ──
     json_file = gtopt_dir / (json_name or f"{gtopt_dir.name}.json")
+    # A case stored as <name>.json.gz / .json.zst (the plain file wins).
+    json_file = resolve_json_path(json_file)
+
+    # ── Staged run: write the stage's planning JSON next to the case ──
+    stage_run = _prepare_stage_run(args, json_file, gtopt_extra)
+    if stage_run is not None:
+        json_file = stage_run.staged_json
+        gtopt_extra = [*stage_run.gtopt_args, *gtopt_extra]
 
     # ── Pre-flight checks ──
     if (
@@ -1169,11 +1675,19 @@ def main(argv: list[str] | None = None) -> None:
     gtopt_target: Path = (
         sanitized_path if is_sanitized and sanitized_path else gtopt_dir
     )
+    if stage_run is not None and not is_sanitized:
+        gtopt_target = json_file
 
     if args.dry_run:
         _print_dry_run(
             gtopt_bin, json_file, gtopt_dir, compression, threads, gtopt_extra
         )
+        if args.postproc_set:
+            print(
+                "[dry-run] final analyses: "
+                + ",".join(sorted(args.postproc_set))
+                + f" (market {args.market_preset.name}) -> <output>/postproc"
+            )
         return
 
     # ── Where gtopt will write (same precedence as gtopt itself) ──
@@ -1181,7 +1695,8 @@ def main(argv: list[str] | None = None) -> None:
     # sibling of ``json_file``) is passed; a directory gets the
     # ``results`` default, a planning JSON the ``output`` one.
     output_dir = resolve_output_dir(
-        json_file if is_sanitized else gtopt_dir, gtopt_extra
+        json_file if is_sanitized or stage_run is not None else gtopt_dir,
+        gtopt_extra,
     )
     log.debug("output directory: %s", output_dir)
 
@@ -1195,13 +1710,58 @@ def main(argv: list[str] | None = None) -> None:
         "%s",
         run_summary(
             gtopt_bin,
-            json_file.stem if json_file.is_file() else gtopt_dir.name,
+            logical_json_path(json_file).stem
+            if json_file.is_file()
+            else gtopt_dir.name,
             threads,
             output_dir,
             gtopt_extra,
         ),
     )
     run_started_at = time.time()
+    check_extra = output_check_extra_args(
+        args.output_checks, gtopt_extra, _planning_or_empty(json_file)
+    )
+    watcher = make_level_watcher(
+        args,
+        output_dir,
+        [json_file, output_dir / "planning.json"],
+        post_enabled,
+        gtopt_extra,
+    )
+
+    def after_run(rc: int) -> bool:
+        # Everything run_gtopt writes into the output directory runs
+        # before the certificate is re-sealed and verified (_signed_run).
+        if stage_run is not None:
+            _finish_stage_run(stage_run, output_dir, rc)
+        # ── Post-run report ──
+        results_dir = output_dir
+        planning_json_for_report = results_dir / "planning.json"
+        if not planning_json_for_report.is_file():
+            planning_json_for_report = json_file
+        report_solution(
+            results_dir, gtopt_dir, planning_json_for_report, since=run_started_at
+        )
+
+        # ── Post-flight checks (error LPs, output analysis) ──
+        # check_output runs after EVERY run (monolithic, SDDP, cascade; also
+        # a failed one that wrote output), even with --no-check.
+        planning_json = results_dir / "planning.json"
+        if not planning_json.is_file():
+            planning_json = json_file
+        run_post_checks(
+            results_dir,
+            planning_json,
+            rc,
+            post_enabled,
+            decrypt_key_file=decrypt_key_file_of(gtopt_extra),
+            workers=check_workers(args, gtopt_extra),
+            output_checks=args.output_checks,
+            watcher=watcher,
+        )
+        return final_postproc(args, results_dir, planning_json, rc)
+
     rc = _signed_run(
         args,
         output_dir,
@@ -1210,10 +1770,14 @@ def main(argv: list[str] | None = None) -> None:
             gtopt_target,
             threads,
             compression,
-            certified_sets + gtopt_extra + extra,
+            certified_sets + gtopt_extra + check_extra + extra,
             output_dir=output_dir,
-            case_name=json_file.stem if json_file.is_file() else gtopt_dir.name,
+            case_name=logical_json_path(json_file).stem
+            if json_file.is_file()
+            else gtopt_dir.name,
+            watcher=watcher,
         ),
+        after_run,
     )
 
     # ── Clean up sanitized JSON (unless exported) ──
@@ -1222,30 +1786,6 @@ def main(argv: list[str] | None = None) -> None:
             sanitized_path.unlink()
         except OSError:
             pass
-
-    # ── Post-run report ──
-    results_dir = output_dir
-    planning_json_for_report = results_dir / "planning.json"
-    if not planning_json_for_report.is_file():
-        planning_json_for_report = json_file
-    report_solution(
-        results_dir, gtopt_dir, planning_json_for_report, since=run_started_at
-    )
-
-    # ── Post-flight checks (error LPs, output analysis) ──
-    # check_output runs after EVERY run (monolithic, SDDP, cascade; also
-    # a failed one that wrote output), even with --no-check.
-    planning_json = results_dir / "planning.json"
-    if not planning_json.is_file():
-        planning_json = json_file
-    run_post_checks(
-        results_dir,
-        planning_json,
-        rc,
-        post_enabled,
-        decrypt_key_file=decrypt_key_file_of(gtopt_extra),
-        workers=check_workers(args, gtopt_extra),
-    )
 
     if args.fail_on_not_converged:
         rc = convergence_exit_code(rc, output_dir, run_started_at)

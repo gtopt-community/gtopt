@@ -239,6 +239,10 @@ if(PROFILING_CASE_JSON)
   set(_case_json_files "${PROFILING_CASE_JSON}")
 else()
   file(GLOB _case_json_files "${PROFILING_CASE}/*.json")
+  if(NOT _case_json_files)
+    # Committed JSON >= 1 MiB is stored as .json.zst (docs/input-data.md).
+    file(GLOB _case_json_files "${PROFILING_CASE}/*.json.zst")
+  endif()
 endif()
 if(NOT _case_json_files)
   message(WARNING "No .json files found in PROFILING_CASE=${PROFILING_CASE}")
@@ -249,7 +253,13 @@ else()
 endif()
 
 # ---- Optionally inject build_lp into a working copy ----------------
-if(PROFILING_BUILD_LP AND _case_json_src)
+if(PROFILING_BUILD_LP AND _case_json_src MATCHES "\\.zst$")
+  # The lp_only injection edits the JSON text; gtopt reads the .json.zst
+  # itself, so profile it as is.
+  message(WARNING "PROFILING_BUILD_LP ignored for the compressed "
+                  "${_case_json_src}: profiling the case as is")
+  set(_work_json "${_case_json_src}")
+elseif(PROFILING_BUILD_LP AND _case_json_src)
   set(_work_json "${CMAKE_BINARY_DIR}/profile_case.json")
   # Use cmake's JSON support (cmake >= 3.19) to inject build_lp
   file(READ "${_case_json_src}" _json_content)

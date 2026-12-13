@@ -302,11 +302,11 @@ class GeneratorSpec:
     type_tag: str = "renewable"
     pmin: float = 0.0
     pmax: float = 0.0
-    # PLEXOS ``Auxiliary Use`` (``Gen_AuxUse.csv``): fraction of gross
-    # generation consumed by station service (e.g. 0.068 = 6.8%).  The
-    # writer derates net capacity by ``(1 − aux_use)`` so gtopt's
-    # injected MW matches PLEXOS's net-of-auxiliary output.  0 ⇒ none.
-    aux_use: float = 0.0
+    # Generator auxiliary use (PLEXOS Aux Fixed / Base / Incr) applied as
+    # an APPROXIMATE ``Generator.lossfactor`` -- set only by
+    # ``_aux_use.plan_generation_aux`` when ``--generation-aux-use``
+    # applies it; 0 (the default, CEN PCP) emits no ``lossfactor``.
+    aux_lossfactor: float = 0.0
     heat_rate: float = 0.0
     # Per-hour heat rate when it genuinely varies over the horizon
     # (``Gen_HeatRate.csv`` of a materialised PLEXOS model, e.g. the
@@ -737,6 +737,10 @@ class WaterwaySpec:
     # bypass / overflow waterways like ``B_Maule`` where PLEXOS lets
     # surplus water flow naturally above the published Min Flow).
     pin_fmax_from_profile: bool = True
+    #: PLEXOS Waterway ``Traversal Time`` [h] -> gtopt
+    #: ``Waterway.travel_time`` (pure lag).  0 (the PLEXOS default, and
+    #: what the CEN PCP bundles set) emits nothing: instantaneous arrival.
+    travel_time: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1156,6 +1160,14 @@ class UserConstraintSpec:
     # ``--plexos-reserve-classification structural``; never written to the
     # JSON.
     family: str = ""
+    # Per-kind coefficients of a generator's reserve provision when PLEXOS
+    # gives the kinds different values on one row (RALCOramp_max_e2: Raise
+    # 0.05, Regulation Raise 0.3, Replacement 0.1): ``(provision name,
+    # accessor, family, signed coefficient)``.  The expression carries the
+    # first kind's coefficient on the aggregate column; the per-family
+    # provision split (:mod:`._provision_split`) applies these instead.
+    # Never written to the JSON.
+    provision_kind_coeffs: tuple[tuple[str, str, str, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1449,8 +1461,8 @@ class ReserveProvisionSpec:
     # ``<bat>_CF_LOAD_COMP`` / ``_CF_GEN_COMP`` coefficient of the reserve):
     # ``ReserveProvision.ur_energy_usage`` / ``dr_energy_usage``; overrides
     # ``Battery.reserve_energy_usage_*``.  ``None`` = unset.
-    ur_energy_usage: float | None = None
-    dr_energy_usage: float | None = None
+    ur_energy_usage: float | tuple[float, ...] | None = None
+    dr_energy_usage: float | tuple[float, ...] | None = None
     # Extended SSCC provision flags (``None`` = unset, gtopt default).
     shared_headroom: bool | None = None
     offline: bool | None = None

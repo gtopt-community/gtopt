@@ -1,0 +1,214 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1,
+      "demand_fail_cost": 1000,
+      "spill_om_cost": 0,
+      "regulation_ponds": "cyclic"
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1.0
+      },
+      {
+        "uid": 2,
+        "duration": 1.0
+      },
+      {
+        "uid": 3,
+        "duration": 1.0
+      },
+      {
+        "uid": 4,
+        "duration": 1.0
+      },
+      {
+        "uid": 5,
+        "duration": 1.0
+      },
+      {
+        "uid": 6,
+        "duration": 1.0
+      },
+      {
+        "uid": 7,
+        "duration": 1.0
+      },
+      {
+        "uid": 8,
+        "duration": 1.0
+      },
+      {
+        "uid": 9,
+        "duration": 1.0
+      },
+      {
+        "uid": 10,
+        "duration": 1.0
+      },
+      {
+        "uid": 11,
+        "duration": 1.0
+      },
+      {
+        "uid": 12,
+        "duration": 1.0
+      },
+      {
+        "uid": 13,
+        "duration": 1.0
+      },
+      {
+        "uid": 14,
+        "duration": 1.0
+      },
+      {
+        "uid": 15,
+        "duration": 1.0
+      },
+      {
+        "uid": 16,
+        "duration": 1.0
+      },
+      {
+        "uid": 17,
+        "duration": 1.0
+      },
+      {
+        "uid": 18,
+        "duration": 1.0
+      },
+      {
+        "uid": 19,
+        "duration": 1.0
+      },
+      {
+        "uid": 20,
+        "duration": 1.0
+      },
+      {
+        "uid": 21,
+        "duration": 1.0
+      },
+      {
+        "uid": 22,
+        "duration": 1.0
+      },
+      {
+        "uid": 23,
+        "duration": 1.0
+      },
+      {
+        "uid": 24,
+        "duration": 1.0
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 24
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "pond_cyclic",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "load",
+        "bus": 1,
+        "lmax": [
+          [
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            30.0,
+            60.0,
+            60.0,
+            60.0,
+            60.0,
+            30.0,
+            30.0,
+            30.0
+          ]
+        ]
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "ror_gen",
+        "bus": 1,
+        "gcost": 0.0,
+        "capacity": 100.0
+      },
+      {
+        "uid": 2,
+        "name": "thermal",
+        "bus": 1,
+        "gcost": 100.0,
+        "capacity": 100.0
+      }
+    ],
+    "junction_array": [
+      {
+        "uid": 1,
+        "name": "intake",
+        "drain": true
+      }
+    ],
+    "flow_array": [
+      {
+        "uid": 1,
+        "name": "river",
+        "junction": 1,
+        "discharge": 20.0
+      }
+    ],
+    "turbine_array": [
+      {
+        "uid": 1,
+        "name": "ror",
+        "junction_a": 1,
+        "generator": 1,
+        "production_factor": 2.0,
+        "regulation_volume": 0.1,
+        "regulation_cycle": "daily",
+        "regulation_source": "synthetic test pond"
+      }
+    ]
+  }
+}

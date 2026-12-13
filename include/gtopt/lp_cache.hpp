@@ -52,15 +52,38 @@
 
 #pragma once
 
+#include <array>
+#include <atomic>
+#include <cassert>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/lp_matrix_enums.hpp>
+#include <gtopt/memory_compress.hpp>
 
 namespace gtopt
 {
+
+class SpillStore;
+
+/// Where a released cell's solution vectors wait
+/// (`lp_matrix_options.solution_cache_storage`).  `memory` = as they are
+/// (the previous behaviour); `compressed` / `disk` = packed by
+/// `LpCache::park()` with @p codec + XXH3 (@p checksum), on disk through
+/// @p store (`compressed` when it is null), restored by the first read.
+struct SolutionCacheStorage
+{
+  ResidentStorage storage {ResidentStorage::memory};
+  CompressionCodec codec {CompressionCodec::zstd};
+  bool checksum {true};
+  SpillStore* store {nullptr};
+  std::string key {};  ///< blob key prefix (unique per cell)
+};
 
 /**
  * @brief Post-solve cache for LinearInterface.
@@ -108,16 +131,24 @@ public:
   {
     return m_backend_solution_fresh_;
   }
-  [[nodiscard]] auto col_sol() const noexcept -> std::span<const double>
+  /// The solution vectors.  On a parked cache (`solution_cache_storage
+  /// = compressed | disk`) the first read restores all five vectors
+  /// from the packed copy (thread-safe; the checksum is verified:
+  /// `MemoryChecksumError`); they stay resident until the next `park()`.
+  /// The returned span is valid until the next `park()` or write.
+  [[nodiscard]] auto col_sol() const -> std::span<const double>
   {
+    restore_if_parked();
     return m_col_sol_;
   }
-  [[nodiscard]] auto col_cost() const noexcept -> std::span<const double>
+  [[nodiscard]] auto col_cost() const -> std::span<const double>
   {
+    restore_if_parked();
     return m_col_cost_;
   }
-  [[nodiscard]] auto row_dual() const noexcept -> std::span<const double>
+  [[nodiscard]] auto row_dual() const -> std::span<const double>
   {
+    restore_if_parked();
     return m_row_dual_;
   }
   /// Cached column-bound vectors snapshotted post-solve via
@@ -129,14 +160,78 @@ public:
   /// `numcols`-sized scratch on its own (`m_collb_` / `m_colub_`).
   /// Empty under `LowMemoryMode::off` (live backend serves bounds
   /// directly).
-  [[nodiscard]] auto col_low() const noexcept -> std::span<const double>
+  [[nodiscard]] auto col_low() const -> std::span<const double>
   {
+    restore_if_parked();
     return m_col_low_;
   }
-  [[nodiscard]] auto col_upp() const noexcept -> std::span<const double>
+  [[nodiscard]] auto col_upp() const -> std::span<const double>
   {
+    restore_if_parked();
     return m_col_upp_;
   }
+
+  /// Logical vector sizes, parked or not (no restore).
+  [[nodiscard]] auto col_sol_size() const noexcept -> std::size_t
+  {
+    return vector_size(0);
+  }
+  [[nodiscard]] auto col_cost_size() const noexcept -> std::size_t
+  {
+    return vector_size(1);
+  }
+  [[nodiscard]] auto row_dual_size() const noexcept -> std::size_t
+  {
+    return vector_size(2);
+  }
+  [[nodiscard]] auto col_low_size() const noexcept -> std::size_t
+  {
+    return vector_size(3);
+  }
+  [[nodiscard]] auto col_upp_size() const noexcept -> std::size_t
+  {
+    return vector_size(4);
+  }
+
+  // ── Parking (`solution_cache_storage`) ──────────────────────────────────
+
+  /// Configure the parking of this cache.  `memory` (default) makes
+  /// `park()` a no-op: the previous behaviour.
+  void set_storage(SolutionCacheStorage storage);
+  [[nodiscard]] auto storage() const noexcept -> ResidentStorage
+  {
+    return m_storage_.storage;
+  }
+
+  /// Pack the five vectors (`compressed`: in RAM; `disk`: a SpillStore
+  /// blob) and free them.  A cache restored by a read and not written
+  /// since is re-parked by freeing it (its packed copy is kept).  No-op
+  /// for `memory`, an empty cache or an already parked one.  Call only
+  /// from the thread owning the cell, with no span of it in use.
+  /// @throws on a compression / spill error (the vectors stay).
+  void park();
+
+  /// Whether the vectors are packed away (a read restores them).
+  [[nodiscard]] auto parked() const noexcept -> bool
+  {
+    return m_parked_.load(std::memory_order_acquire);
+  }
+
+  /// Bytes of the packed copy held in RAM / on disk (0 when none).
+  [[nodiscard]] auto packed_ram_bytes() const noexcept -> std::size_t;
+  [[nodiscard]] auto packed_disk_bytes() const noexcept -> std::size_t;
+
+  /// Process-wide count of restores (stats / tests).
+  [[nodiscard]] static auto restore_count() noexcept -> std::size_t;
+
+  /// Process-wide count of raw-vector accesses made while the cache was
+  /// parked: always 0 (every access restores first).  A non-zero value
+  /// is a bug: debug builds also assert.
+  [[nodiscard]] static auto parked_raw_reads() noexcept -> std::size_t;
+
+  /// Test hook: read the raw col_sol vector WITHOUT restoring (bumps
+  /// `parked_raw_reads()` when parked).  Never used in production.
+  [[nodiscard]] auto test_raw_col_sol_size() const noexcept -> std::size_t;
 
   // ── Scalar write helpers ────────────────────────────────────────────────
 
@@ -167,26 +262,31 @@ public:
   /// `SolverBackend::fill_col_sol(span)` in compress mode.
   [[nodiscard]] auto col_sol_buffer(std::size_t n) -> std::span<double>
   {
+    prepare_write();
     m_col_sol_.resize(n);
     return {m_col_sol_.data(), m_col_sol_.size()};
   }
   [[nodiscard]] auto col_cost_buffer(std::size_t n) -> std::span<double>
   {
+    prepare_write();
     m_col_cost_.resize(n);
     return {m_col_cost_.data(), m_col_cost_.size()};
   }
   [[nodiscard]] auto row_dual_buffer(std::size_t n) -> std::span<double>
   {
+    prepare_write();
     m_row_dual_.resize(n);
     return {m_row_dual_.data(), m_row_dual_.size()};
   }
   [[nodiscard]] auto col_low_buffer(std::size_t n) -> std::span<double>
   {
+    prepare_write();
     m_col_low_.resize(n);
     return {m_col_low_.data(), m_col_low_.size()};
   }
   [[nodiscard]] auto col_upp_buffer(std::size_t n) -> std::span<double>
   {
+    prepare_write();
     m_col_upp_.resize(n);
     return {m_col_upp_.data(), m_col_upp_.size()};
   }
@@ -210,6 +310,9 @@ public:
   /// writing.
   void drop_solution_caches() noexcept
   {
+    if (drop_parked(kColSolBit | kColCostBit)) {
+      return;
+    }
     m_col_sol_.clear();
     m_col_sol_.shrink_to_fit();
     m_col_cost_.clear();
@@ -224,6 +327,7 @@ public:
   /// eviction policy lives in exactly one place.
   void clear_all_solution_vectors() noexcept
   {
+    discard_packed();
     m_col_sol_.clear();
     m_col_sol_.shrink_to_fit();
     m_col_cost_.clear();
@@ -254,6 +358,9 @@ public:
   /// consumer reads them after reconstruction without a fresh solve.
   void clear_col_bounds_cache() noexcept
   {
+    if (drop_parked(kColLowBit | kColUppBit)) {
+      return;
+    }
     m_col_low_.clear();
     m_col_low_.shrink_to_fit();
     m_col_upp_.clear();
@@ -268,6 +375,9 @@ public:
   /// two column-bound vectors snapshotted post-solve.
   [[nodiscard]] auto size_bytes() const noexcept -> std::size_t
   {
+    if (parked()) {
+      return 0;  // resident vectors freed; see packed_ram_bytes()
+    }
     return (m_col_sol_.size() + m_col_cost_.size() + m_row_dual_.size()
             + m_col_low_.size() + m_col_upp_.size())
         * sizeof(double);
@@ -284,20 +394,65 @@ public:
     }
     const auto ncols_sz = static_cast<std::size_t>(m_numcols_);
     const auto nrows_sz = static_cast<std::size_t>(m_numrows_);
+    const auto sol_n = col_sol_size();
+    const auto cost_n = col_cost_size();
+    const auto dual_n = row_dual_size();
     // col_sol / col_cost are populated together; row_dual is
     // populated independently (compress mode only writes all 3
     // simultaneously, but `drop_solution_caches()` clears 2/3 while
     // leaving `is_optimal` set).  Treat empty vectors as "valid
     // (already consumed)" rather than a violation.
-    const bool col_sol_ok = m_col_sol_.empty() || m_col_sol_.size() == ncols_sz;
-    const bool col_cost_ok =
-        m_col_cost_.empty() || m_col_cost_.size() == ncols_sz;
-    const bool row_dual_ok =
-        m_row_dual_.empty() || m_row_dual_.size() == nrows_sz;
+    const bool col_sol_ok = sol_n == 0 || sol_n == ncols_sz;
+    const bool col_cost_ok = cost_n == 0 || cost_n == ncols_sz;
+    const bool row_dual_ok = dual_n == 0 || dual_n == nrows_sz;
     return col_sol_ok && col_cost_ok && row_dual_ok;
   }
 
+  LpCache();
+  ~LpCache();
+  LpCache(const LpCache&) = delete;
+  LpCache& operator=(const LpCache&) = delete;
+  LpCache(LpCache&& other) noexcept;
+  LpCache& operator=(LpCache&& other) noexcept;
+
 private:
+  struct Packed;  ///< packed copy + restore mutex (lp_cache.cpp)
+
+  /// Restore the vectors when parked (no-op otherwise).
+  void restore_if_parked() const
+  {
+    if (parked()) {
+      restore();
+    }
+    assert(!parked());  // never hand out a freed (parked) vector
+  }
+  void restore() const;
+  /// Before a write: restore when parked, then drop the packed copy (it
+  /// no longer matches).
+  void prepare_write();
+  /// Drop the packed copy and the parked state (the vectors are being
+  /// cleared anyway).
+  void discard_packed() noexcept;
+  [[nodiscard]] auto vector_size(std::size_t i) const noexcept -> std::size_t;
+
+  static constexpr unsigned kColSolBit = 1U;
+  static constexpr unsigned kColCostBit = 2U;
+  static constexpr unsigned kRowDualBit = 4U;
+  static constexpr unsigned kColLowBit = 8U;
+  static constexpr unsigned kColUppBit = 16U;
+  /// On a parked cache: record that the vectors of @p mask are dropped
+  /// (applied by the next restore, no restore now).  Returns false when
+  /// the cache is not parked (the caller clears the live vectors).
+  bool drop_parked(unsigned mask) noexcept;
+
+  SolutionCacheStorage m_storage_ {};
+  std::unique_ptr<Packed> m_packed_ {};
+  /// True while the vectors are freed and only the packed copy exists.
+  mutable std::atomic<bool> m_parked_ {false};
+  /// Sizes of the five vectors when parked (col_sol, col_cost, row_dual,
+  /// col_low, col_upp).
+  std::array<std::size_t, 5> m_parked_sizes_ {};
+
   double m_obj_value_ {};
   std::optional<double> m_kappa_ {};
   Index m_numrows_ {};
@@ -307,16 +462,16 @@ private:
   /// `is_proven_optimal()` reflect a fresh solve.  See
   /// `mark_solution_fresh(...)` for the lifecycle contract.
   bool m_backend_solution_fresh_ {false};
-  std::vector<double> m_col_sol_ {};
-  std::vector<double> m_col_cost_ {};
-  std::vector<double> m_row_dual_ {};
+  mutable std::vector<double> m_col_sol_ {};  ///< restored by const reads
+  mutable std::vector<double> m_col_cost_ {};  ///< restored by const reads
+  mutable std::vector<double> m_row_dual_ {};  ///< restored by const reads
   /// Cached construction-time column bounds — see `col_low()` /
   /// `col_upp()` getters for the contract.  Populated via
   /// `col_low_buffer` / `col_upp_buffer` from
   /// `LinearInterface::populate_solution_cache_post_solve` under
   /// non-`off` modes.
-  std::vector<double> m_col_low_ {};
-  std::vector<double> m_col_upp_ {};
+  mutable std::vector<double> m_col_low_ {};  ///< restored by const reads
+  mutable std::vector<double> m_col_upp_ {};  ///< restored by const reads
 };
 
 }  // namespace gtopt

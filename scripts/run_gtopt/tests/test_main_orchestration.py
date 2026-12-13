@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from run_gtopt import _stage as stage_mod
 from run_gtopt import main as main_mod
 from run_gtopt._detect import CaseType
 
@@ -65,6 +66,7 @@ def _rec(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     monkeypatch.setattr(
         main_mod, "run_postflight_checks", rec.fake("run_postflight_checks")
     )
+    monkeypatch.setattr(main_mod, "run_final_postproc", rec.fake("run_final_postproc"))
     return rec
 
 
@@ -180,6 +182,9 @@ def test_tty_info_level_quiets_root_handlers(
 
     handler = logging.NullHandler()
     handler.setLevel(logging.DEBUG)
+    # is_interactive() also honours TERM=dumb (Emacs/CI ptys); pin a real
+    # terminal type so the fake tty alone decides interactivity.
+    monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setattr(logging.root, "handlers", [handler])
     monkeypatch.setattr(main_mod.sys, "stdout", _Tty())
     main_mod.main(["--list-checks"])
@@ -1013,3 +1018,261 @@ def test_sealed_run_check_output_end_to_end(
         assert "no --decrypt-key-file" in printed
         assert (out / "check_output_summary.json").is_file()
     assert key.read_text() not in printed
+
+
+# ---------------------------------------------------------------------------
+# --market / --postproc (final analyses)
+# ---------------------------------------------------------------------------
+
+
+def test_market_preset_reaches_gtopt_and_final_analyses(
+    rec: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    case = _gtopt_case(tmp_path)
+    sanitized = tmp_path / "sanitized.json"
+    sanitized.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(main_mod, "sanitize_json", rec.fake("sanitize", sanitized))
+    code = _exit_code([str(case), "--market", "chile", "--cmg-level", "stage"])
+    assert code == 0
+    args, _ = rec.get("run_gtopt")
+    assert args[4] == ["--price-convention", "cl"]
+    pargs, pkw = rec.get("run_final_postproc")
+    assert pargs[0] == case / "output"
+    assert pkw["analyses"] == {"cmg", "emissions", "marginal"}
+    assert pkw["preset"].name == "cl"
+    assert pkw["cmg_level"] == "stage"
+    assert pkw["pricing_mode"] is None
+
+
+def test_pricing_mode_flag_and_explicit_postproc(
+    rec: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    case = _gtopt_case(tmp_path)
+    sanitized = tmp_path / "sanitized.json"
+    sanitized.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(main_mod, "sanitize_json", rec.fake("sanitize", sanitized))
+    code = _exit_code(
+        [str(case), "--market", "pjm", "--pricing-mode", "relaxed",
+         "--postproc", "emissions"]
+    )  # fmt: skip
+    assert code == 0
+    args, _ = rec.get("run_gtopt")
+    assert args[4] == [
+        "--price-convention", "pjm", "--pricing-mode", "relaxed",
+    ]  # fmt: skip
+    _, pkw = rec.get("run_final_postproc")
+    assert pkw["analyses"] == {"emissions"}
+    assert pkw["pricing_mode"] == "relaxed"
+
+
+def test_no_postproc_and_failed_run_skip_analyses(
+    rec: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    case = _gtopt_case(tmp_path)
+    sanitized = tmp_path / "sanitized.json"
+    sanitized.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(main_mod, "sanitize_json", rec.fake("sanitize", sanitized))
+    assert _exit_code([str(case), "--no-postproc"]) == 0
+    assert "run_final_postproc" not in rec.names()
+    monkeypatch.setattr(main_mod, "run_gtopt", rec.fake("run_gtopt", 3))
+    assert _exit_code([str(case)]) == 3
+    assert "run_final_postproc" not in rec.names()
+
+
+def test_passthrough_runs_final_analyses(
+    rec: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    target = tmp_path / "plain.json"
+    target.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(main_mod, "detect_case_type", lambda _p: CaseType.PASSTHROUGH)
+    assert _exit_code([str(target), "--market", "default"]) == 0
+    args, _ = rec.get("run_gtopt")
+    assert "--price-convention" not in args[4]
+    pargs, pkw = rec.get("run_final_postproc")
+    assert pargs[1] == target  # no planning.json in the output: the case
+    assert pkw["analyses"] == {"cmg", "emissions"}
+
+
+def test_unknown_or_unsupported_market_is_a_usage_error(
+    rec: _Recorder, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _exit_code(["x", "--market", "aemo"]) == 2
+    assert "not supported" in capsys.readouterr().err
+    assert _exit_code(["x", "--postproc", "bogus"]) == 2
+    assert "unknown --postproc" in capsys.readouterr().err
+    assert "run_gtopt" not in rec.names()
+
+
+def test_list_markets(rec: _Recorder, capsys: pytest.CaptureFixture[str]) -> None:
+    main_mod.main(["--list-markets"])
+    out = capsys.readouterr().out
+    assert "pjm" in out and "fast_start" in out and "not supported: aemo" in out
+    assert "run_gtopt" not in rec.names()
+
+
+def test_dry_run_prints_final_analyses(
+    rec: _Recorder, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    case = _gtopt_case(tmp_path)
+    main_mod.main([str(case), "--dry-run", "--market", "nyiso"])
+    out = capsys.readouterr().out
+    assert "--price-convention nyiso" in out
+    assert "[dry-run] final analyses: cmg,emissions (market nyiso)" in out
+    assert "run_gtopt" not in rec.names()
+
+
+# ---------------------------------------------------------------------------
+# --stage all|sddp|mip
+# ---------------------------------------------------------------------------
+
+
+def _cascade_case(tmp_path: Path, name: str = "stcase") -> Path:
+    case = tmp_path / name
+    case.mkdir()
+    data = {
+        "options": {
+            "method": "cascade",
+            "input_directory": ".",
+            "cascade_options": {
+                "level_array": [
+                    {"name": "L0", "model_options": {"continuous_phases": "all"}},
+                    {"name": "L1", "model_options": {"continuous_phases": "1:"}},
+                ]
+            },
+        },
+        "simulation": {
+            "block_array": [{"uid": 1, "duration": 1}],
+            "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1}],
+            "phase_array": [{"uid": 1, "first_stage": 0, "count_stage": 1}],
+        },
+        "system": {"reservoir_array": [{"uid": 1, "name": "rsv"}]},
+    }
+    (case / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
+    return case
+
+
+def test_stage_sddp_case_dir_runs_staged_json(rec: _Recorder, tmp_path: Path) -> None:
+    case = _cascade_case(tmp_path)
+    code = _exit_code(
+        [str(case), "--stage", "sddp", "--", "--solver", "highs", "--hot-start"]
+    )
+    assert code == 0
+    staged = case / "stcase.stage_sddp.json"
+    data = json.loads(staged.read_text(encoding="utf-8"))
+    assert [lv["name"] for lv in data["options"]["cascade_options"]["level_array"]] == [
+        "L0"
+    ]
+    args, _ = rec.get("run_gtopt")
+    # the sanitized copy of the staged JSON (absolute directories)
+    assert Path(args[1]).name == "stcase.stage_sddp_sanitized.json"
+    man = json.loads(
+        (case / "results_sddp" / "stage_manifest.json").read_text(encoding="utf-8")
+    )
+    assert man["stage"] == "sddp"
+    assert man["sddp"]["levels"] == ["L0"]
+    assert man["resumed"] == ["gtopt --hot-start"]
+    assert (case / "results_sddp" / "stage_report.md").is_file()
+
+
+def test_stage_sddp_unsanitized_staged_json_is_the_target(
+    rec: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    case = _cascade_case(tmp_path)
+    monkeypatch.setattr(main_mod, "sanitize_json", lambda path, **_kw: path)
+    assert _exit_code([str(case), "--stage", "sddp", "--cuts-from", "x"]) == 0
+    args, _ = rec.get("run_gtopt")
+    assert args[1] == case / "stcase.stage_sddp.json"
+
+
+def test_stage_json_passthrough_runs_and_dry_run(
+    rec: _Recorder, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = _cascade_case(tmp_path)
+    plan = case / "stcase.json"
+    assert _exit_code([str(plan), "--stage", "sddp"]) == 0
+    args, _ = rec.get("run_gtopt")
+    assert args[1] == case / "stcase.stage_sddp.json"
+    assert (case / "results_sddp" / "stage_manifest.json").is_file()
+    main_mod.main([str(plan), "--stage", "sddp", "--dry-run"])
+    assert "stcase.stage_sddp.json" in capsys.readouterr().out
+
+
+def test_stage_mip_sets_sddp_algorithm_before_user_args(
+    rec: _Recorder, tmp_path: Path
+) -> None:
+    case = _cascade_case(tmp_path)
+    res = case / "results_sddp"
+    (res / "cuts").mkdir(parents=True)
+    cut = res / "cuts" / "sddp_cuts.csv"
+    cut.write_text(
+        "phase,iteration,scene,rhs,Reservoir:rsv\n1,1,1,10.0,-1.0\n",
+        encoding="utf-8",
+    )
+    stage_mod.write_stage_manifest(
+        res,
+        {
+            "stage": "sddp",
+            "case_sha256": stage_mod.sha256_file(case / "stcase.json"),
+            "cuts": [
+                {"path": "cuts/sddp_cuts.csv", "sha256": stage_mod.sha256_file(cut)}
+            ],
+        },
+    )
+    assert _exit_code([str(case), "--stage", "mip", "--", "--set", "x=1"]) == 0
+    args, _ = rec.get("run_gtopt")
+    assert args[4] == ["--set", "solver_options.algorithm=barrier", "--set", "x=1"]
+    assert (case / "results_mip" / "stage_manifest.json").is_file()
+    plan = case / "stcase.json"
+    rec.calls.clear()
+    assert _exit_code([str(plan), "--stage", "mip"]) == 0
+    args, _ = rec.get("run_gtopt")
+    assert args[4][:2] == ["--set", "solver_options.algorithm=barrier"]
+
+
+def test_stage_mip_without_cuts_exits_2(
+    rec: _Recorder, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = _cascade_case(tmp_path)
+    assert _exit_code([str(case), "--stage", "mip"]) == 2
+    assert "--stage mip" in capsys.readouterr().err
+    assert "run_gtopt" not in rec.names()
+
+
+def test_stage_missing_json_and_certified_exit_2(
+    rec: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert _exit_code([str(tmp_path / "none.json"), "--stage", "sddp"]) == 2
+    case = _cascade_case(tmp_path)
+    monkeypatch.setattr(main_mod, "is_certified_case", lambda _p: True)
+    assert _exit_code([str(case), "--stage", "sddp"]) == 2
+    assert "run_gtopt" not in rec.names()
+
+
+def test_stage_all_deterministic_and_ignored_flags(
+    rec: _Recorder, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    case = _cascade_case(tmp_path)
+    with caplog.at_level(logging.WARNING):
+        code = _exit_code(
+            [str(case), "--deterministic", "--cuts-from", "d", "--level", "L0"]
+        )
+    assert code == 0
+    args, _ = rec.get("run_gtopt")
+    extra = list(args[4])
+    i = extra.index("solver_options.deterministic_parallel=true")
+    assert extra[i - 1] == "--set"
+    assert "--cuts-from is ignored" in caplog.text
+    assert "--level is ignored" in caplog.text
+    assert not (case / "stcase.stage_sddp.json").exists()
+
+
+def test_stage_solver_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    args = main_mod.make_parser().parse_args([])
+    monkeypatch.delenv("GTOPT_SOLVER", raising=False)
+    assert main_mod._stage_solver(args, []) is None  # pylint: disable=protected-access
+    monkeypatch.setenv("GTOPT_SOLVER", "cplex")
+    assert main_mod._stage_solver(args, []) == "cplex"  # pylint: disable=protected-access
+    assert (
+        main_mod._stage_solver(args, ["--solver", "highs"])  # pylint: disable=protected-access
+        == "highs"
+    )

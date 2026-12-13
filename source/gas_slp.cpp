@@ -13,8 +13,8 @@
 
 #include <gtopt/gas_pipe_lp.hpp>
 #include <gtopt/gas_slp.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {

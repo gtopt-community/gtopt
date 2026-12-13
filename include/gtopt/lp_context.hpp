@@ -21,6 +21,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <stdexcept>
 #include <tuple>
@@ -218,9 +219,34 @@ using LpContext = std::variant<std::monostate,
 namespace detail
 {
 
-constexpr size_t hash_combine(size_t seed, size_t h) noexcept
+/// 64-bit avalanche mixer (the `hash_mix` of Boost >= 1.81).
+[[nodiscard]] constexpr std::uint64_t hash_mix(std::uint64_t x) noexcept
 {
-  return seed ^ (h + size_t {0x9e3779b9} + (seed << 6U) + (seed >> 2U));
+  constexpr std::uint64_t m = 0xe9846af9b1a615dULL;
+  x ^= x >> 32U;
+  x *= m;
+  x ^= x >> 32U;
+  x *= m;
+  x ^= x >> 28U;
+  return x;
+}
+
+/// Combine `h` into `seed` with a full avalanche (Boost >= 1.81
+/// `hash_combine`).  The previous shift-xor form
+/// (`seed ^ (h + 0x9e3779b9 + (seed << 6) + (seed >> 2))`) collided
+/// massively on the small integer uids of LP labels: the (uid, block)
+/// labels of one class mapped to ~2 % distinct hashes, so the eager LP
+/// label dedup maps degenerated into long chains — O(n²) LP build in the
+/// number of blocks (ieee_118b at 8760 blocks: 54 % of the build in
+/// `unordered_map::try_emplace`).  In-memory hashing only: no hash value
+/// is persisted.
+[[nodiscard]] constexpr size_t hash_combine(size_t seed, size_t h) noexcept
+{
+  static_assert(sizeof(size_t) == sizeof(std::uint64_t),
+                "hash_combine assumes a 64-bit size_t");
+  return static_cast<size_t>(hash_mix(static_cast<std::uint64_t>(seed)
+                                      + 0x9e3779b97f4a7c15ULL
+                                      + static_cast<std::uint64_t>(h)));
 }
 
 template<typename Tuple, size_t... Is>

@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from gtopt_shared.safe_archive import ArchiveLimitError
+from gtopt_shared.input_limits import DecompressedSizeError
 
 from plexos2gtopt._plp_patch import (
     PlpEmbalsesEntry,
@@ -137,12 +137,12 @@ def test_load_embalses_csv_xz(embalses_csv_xz: Path) -> None:
     assert pil.fact_rendim == pytest.approx(0.905)
 
 
-def test_load_embalses_csv_xz_respects_extract_budget(
+def test_load_embalses_csv_xz_respects_input_size_cap(
     embalses_csv_xz: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A decompressed size above ``$GTOPT_MAX_EXTRACT_BYTES`` is refused."""
-    monkeypatch.setenv("GTOPT_MAX_EXTRACT_BYTES", "16")
-    with pytest.raises(ArchiveLimitError):
+    """A decompressed size above ``$GTOPT_MAX_INPUT_FILE_SIZE`` is refused."""
+    monkeypatch.setenv("GTOPT_MAX_INPUT_FILE_SIZE", "16")
+    with pytest.raises(DecompressedSizeError):
         load_embalses_csv(embalses_csv_xz)
 
 
@@ -448,3 +448,27 @@ def test_boundary_cuts_emits_patched_reservoir(
     # PILMAIQUEN coefficient = -576.479.
     pil_idx = rows[0].index("PILMAIQUEN")
     assert float(rows[1][pil_idx]) == pytest.approx(-576.479)
+
+
+@pytest.mark.parametrize("ext", [".zst", ".gz"])
+def test_find_and_load_committed_embalses(tmp_path: Path, ext: str) -> None:
+    """A committed ``embalses.csv.zst`` / ``.csv.gz`` is found and parsed
+    ; ``.xz`` keeps precedence over them."""
+    import gzip  # pylint: disable=import-outside-toplevel
+
+    from gtopt_shared.committed_csv import (  # pylint: disable=import-outside-toplevel
+        zstd_compress,
+    )
+
+    raw = _EMB_CSV_TEXT.encode("utf-8")
+    p = tmp_path / f"embalses.csv{ext}"
+    p.write_bytes(zstd_compress(raw) if ext == ".zst" else gzip.compress(raw))
+    plain = tmp_path / "embalses.csv"
+    assert find_compressed_path(plain) == p
+    assert auto_detect_embalses(tmp_path / "PLEXOS.zip") == p
+    rows = load_embalses_csv(p)
+    assert any(r.name == "PILMAIQUEN" for r in rows)
+    xz = tmp_path / "embalses.csv.xz"
+    with lzma.open(xz, "wt", encoding="utf-8") as fh:
+        fh.write(_EMB_CSV_TEXT)
+    assert find_compressed_path(plain) == xz

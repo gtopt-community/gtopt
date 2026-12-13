@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import re
 import zipfile
 from datetime import date
 from pathlib import Path
@@ -12,7 +14,7 @@ from typing import Any, Self
 import pytest
 
 from gtopt_daily import fetch as F
-from gtopt_daily.main import main
+from gtopt_daily.main import build_parser, main
 from gtopt_daily.tests.synth import write_base, write_pcp
 
 PAGE_2026 = """
@@ -214,6 +216,11 @@ def test_cli_build_and_errors(
     text = capsys.readouterr().out
     assert "phase  0 uc_day" in text and "map generator" in text
     assert (out / "daily_20260105.json").exists()
+    levels = json.loads((out / "daily_20260105.json").read_text())["options"][
+        "cascade_options"
+    ]["level_array"]
+    assert [lv["sddp_options"]["max_iterations"] for lv in levels[:-1]] == [4] * 4
+    assert "max_iterations" not in levels[-1]["sddp_options"]
     rc = main(
         [
             "build",
@@ -243,6 +250,10 @@ def test_cli_build_and_errors(
     )
     assert rc == 0
     assert "note:" in capsys.readouterr().out
+    levels = json.loads((out / "daily_20260105.json").read_text())["options"][
+        "cascade_options"
+    ]["level_array"]
+    assert all("max_iterations" not in lv.get("sddp_options", {}) for lv in levels)
     with pytest.raises(SystemExit):
         main(["build", "--date", "nope", "--plp-case", "x", "-o", "y"])
 
@@ -284,3 +295,24 @@ def test_cli_build_social_costs(tmp_path: Path) -> None:
     assert rep["social_costs"]["carbon_price_schedule"] == "psc-cl"
     # green-tax without a commune map is a usage error.
     assert main([*argv, "--force", "--local-pollutants", "green-tax"]) == 2
+
+
+def test_build_carbon_schedule_help_names_only_build_flags():
+    """`build --carbon-price-schedule` help names flags `build` has."""
+    parser = build_parser()
+    sub = next(
+        a
+        for a in parser._actions  # pylint: disable=protected-access
+        if isinstance(a, argparse._SubParsersAction)  # pylint: disable=protected-access
+    )
+    build = sub.choices["build"]
+    flags = {o for a in build._actions for o in a.option_strings}  # pylint: disable=protected-access
+    action = next(
+        a
+        for a in build._actions  # pylint: disable=protected-access
+        if "--carbon-price-schedule" in a.option_strings
+    )
+    help_text = action.help or ""
+    named = set(re.findall(r"--[a-z][a-z0-9-]*", help_text))
+    assert "--emission-price" in named
+    assert named <= flags, named - flags

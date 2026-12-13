@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import csv
-import json
 import logging
 from dataclasses import dataclass, field
 from functools import cache
@@ -17,8 +16,10 @@ from gtopt_check_output._reader import dataset_layout, open_dataset
 from gtopt_shared.field_sched import (
     build_table_path,
     find_table_file,
+    read_table_file,
     planning_input_root,
 )
+from gtopt_shared.json_input import load_json
 
 log = logging.getLogger(__name__)
 
@@ -86,8 +87,7 @@ def resolve_ref(ref: Any, items: list[dict[str, Any]]) -> int | None:
 
 def load_case(planning_path: Path, case_dir: Path | None = None) -> Case:
     """Load the planning JSON and derive the chronological period list."""
-    with open(planning_path, encoding="utf-8") as fh:
-        planning = json.load(fh)
+    planning = load_json(planning_path)
     base = case_dir if case_dir is not None else planning_path.parent
     case = Case(planning=planning, input_dir=planning_input_root(planning, base))
 
@@ -162,10 +162,7 @@ def load_series(results_dir: Path, stem: str) -> SeriesMap | None:
 
 @cache
 def _read_table(path: Path) -> pd.DataFrame:
-    if ".parquet" in path.name:
-        df = pd.read_parquet(path)
-    else:
-        df = pd.read_csv(path)
+    df = read_table_file(path)
     if "uid" not in df.columns or "value" not in df.columns:
         uid_cols = [c for c in df.columns if str(c).startswith("uid:")]
         index_cols = [c for c in df.columns if c in ("scenario", "stage", "block")]

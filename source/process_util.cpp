@@ -15,11 +15,11 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/logging.hpp>
 #include <gtopt/platform/file_security.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/process_util.hpp>
-#include <spdlog/spdlog.h>
 
 #if GTOPT_PLATFORM_POSIX
 #  include <unistd.h>  // access
@@ -183,14 +183,14 @@ void log_gtopt_environment()
 {
   for (const auto& [name, value] : gtopt_environment(spawn_environment())) {
     if (name.starts_with("GTOPT_TEST_")) {
-      spdlog::warn("environment: {}={} ({})",
-                   name,
-                   value,
-                   test_hooks_enabled()
-                       ? "test hook; not for production runs"
-                       : "ignored: test hooks are compiled out of this build");
+      SPDLOG_WARN("environment: {}={} ({})",
+                  name,
+                  value,
+                  test_hooks_enabled()
+                      ? "test hook; not for production runs"
+                      : "ignored: test hooks are compiled out of this build");
     } else {
-      spdlog::info("environment: {}={}", name, value);
+      SPDLOG_INFO("environment: {}={}", name, value);
     }
   }
 }

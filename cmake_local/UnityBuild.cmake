@@ -19,7 +19,12 @@ to keep all cores busy.  Files in different directories are never mixed
 in the same unity batch (via ``UNITY_GROUP``).
 
 Unity builds can be disabled globally by setting
-``-DGTOPT_UNITY_BUILD=OFF`` on the cmake command line.
+``-DGTOPT_UNITY_BUILD=OFF`` on the cmake command line.  The library
+(``source/*.cpp``) is OFF by default and ON in the nightly full builds;
+the test suite forces it ON.  In a unity batch every file of the batch
+shares one translation unit, so file-local helpers (anonymous namespace,
+``static``) in different ``source/*.cpp`` files need distinct names, or a
+named namespace inside the anonymous one (see ``lindistflow_ac.cpp``).
 
 clang-tidy database mode
 ^^^^^^^^^^^^^^^^^^^^^^^^

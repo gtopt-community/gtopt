@@ -158,16 +158,19 @@ constraint laja_ledger_anticipado "Ledger: anticipado counter fills with qga":
 # partitions).
 # ---------------------------------------------------------------------------
 {% set _riego_side = ["laja_der_riego", "laja_der_mixto", "laja_gasto_anticipado"] %}
+{#- laja_forced_flows = apply: PLP drops the retiro-max row in the
+    NumCaudalToro stages (genpdlajam.f:290). -#}
+{% set _cap_dom = (", for(stage in {" ~ (laja_cap_stages | join(', ')) ~ "})") if (laja_cap_stages is defined and laja_cap_stages) else "" %}
 {% if not (enable_attribution_cap | default(true)) %}
 {# Attribution cap disabled (enable_attribution_cap: false). #}
 {% elif use_qdefm_carrier | default(false) %}
 constraint laja_retiro_maximo "Attribution cap: stage-average riego-side charging <= net requirement (qdefm)" scope stage:
-  {% for n in _riego_side %}sum{b in stage} dur[b] * flow_right('{{ n }}').flow{{ " + " if not loop.last else "" }}{% endfor %}{% if use_qfilt_carrier | default(false) %} + sum{b in stage} dur[b] * flow_right('laja_qfilt').flow{% endif %} - sum{b in stage} dur[b] * flow_right('laja_qdefm').flow <= 0;
+  {% for n in _riego_side %}sum{b in stage} dur[b] * flow_right('{{ n }}').flow{{ " + " if not loop.last else "" }}{% endfor %}{% if use_qfilt_carrier | default(false) %} + sum{b in stage} dur[b] * flow_right('laja_qfilt').flow{% endif %} - sum{b in stage} dur[b] * flow_right('laja_qdefm').flow <= 0{{ _cap_dom }};
 {% else %}
 {% set _district_names = district_fr_names | default([]) %}
 {% if _district_names %}
 constraint laja_retiro_maximo "Attribution cap: stage-average riego-side charging <= delivered irrigation" scope stage:
-  {% for n in _riego_side %}sum{b in stage} dur[b] * flow_right('{{ n }}').flow{{ " + " if not loop.last else "" }}{% endfor %}{% for n in _district_names %} - sum{b in stage} dur[b] * flow_right('{{ n }}').flow{% endfor %} <= 0;
+  {% for n in _riego_side %}sum{b in stage} dur[b] * flow_right('{{ n }}').flow{{ " + " if not loop.last else "" }}{% endfor %}{% for n in _district_names %} - sum{b in stage} dur[b] * flow_right('{{ n }}').flow{% endfor %} <= 0{{ _cap_dom }};
 {% endif %}
 {% endif %}
 
@@ -349,33 +352,21 @@ param ini_anticipated = {{ ini_anticipated }};
 #   Alto Polcura (IVAPN): = Alto Polcura river inflow × duration
 #     → direct river contributions, always accumulated
 #
-# ┌─────────────────────────────────────────────────────────────────────┐
-# │ SIMPLIFICATION: Economy reset/cap rules NOT implemented            │
-# │                                                                    │
-# │ In PLP, the three economy types have conditional reset and         │
-# │ overflow rules that are NOT modeled in the current gtopt version:  │
-# │                                                                    │
-# │ 1. IVERF (reserve) — PLP resets to zero when the reservoir         │
-# │    exits the lower cushion zone (ColchonInferiorActivo=FALSE).     │
-# │    gtopt: modeled as simple accumulator (no conditional reset).    │
-# │    Impact: reserve economies may over-accumulate in normal         │
-# │    operation; in practice, reserve economies are only generated    │
-# │    during emergency (lower cushion), which is rare.                │
-# │                                                                    │
-# │ 2. IVESF (ENDESA) — PLP caps new provisions when the reservoir    │
-# │    overflows (IVRB > 0) via IVRBES spillage variable.             │
-# │    gtopt: no economy overflow cap.  In practice, the reservoir's   │
-# │    own drain handles physical spill; the rights ledger overflow    │
-# │    is a secondary accounting constraint.                           │
-# │                                                                    │
-# │ 3. IVAPF (Alto Polcura) — no reset in PLP either; OK as-is.       │
-# │                                                                    │
-# │ To implement these rules later, consider:                          │
-# │   - IVERF: a volume-conditional reset_rule (like bound_rule but    │
-# │     for zeroing state when reservoir > threshold)                  │
-# │   - IVESF: StorageLP drain_cost/drain_capacity (already supported │
-# │     by StorageLP infrastructure, just not exposed in VolumeRight)  │
-# └─────────────────────────────────────────────────────────────────────┘
+# Reset / cap rules (1958 mode only):
+#   1. IVERF (reserve) — the 1958 convenio cl. 6 and PLP (FijaLaja)
+#      cancel the reserve economies when the lake rises above the lower
+#      cushion.  Irrigation option laja_reserve_economy = cancel
+#      (default, both models): the laja_econ_reserva_cancelada row caps
+#      the ledger at 0 above the cushion through the stage-start gate
+#      laja_colchon_inferior; carry keeps the plain accumulator.
+#   2. IVESF (ENDESA) — cl. 7 charges the spill to the economies; PLP
+#      debits the spill numerically from the previous stage (IVRBES).
+#      NOT modelled (a lagged numeric debit needs C++ support).
+#   3. IVAPF (Alto Polcura) — no reset in PLP either; OK as-is.
+{% if econ_reserve_cancel | default(false) %}
+constraint laja_econ_reserva_cancelada "1958 cl. 6 / PLP IVERF: reserve economies cancelled above the lower cushion":
+  volume_right('laja_vol_econ_reserva').energy <= {{ vol_max }} * flow_right('laja_colchon_inferior').flow;
+{% endif %}
 param ini_econ_endesa = {{ ini_econ_endesa | default(0.0) }};
 param ini_econ_reserve = {{ ini_econ_reserve | default(0.0) }};
 param ini_econ_polcura = {{ ini_econ_polcura | default(0.0) }};

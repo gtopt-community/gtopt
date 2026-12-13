@@ -67,6 +67,8 @@ def test_allow_installed_opt_in_leaves_path(tmp_path: Path) -> None:
     env = {"PATH": str(installed.parent), bg.ALLOW_INSTALLED_ENV: "1"}
     assert bg.install_built_gtopt(env, repo=tmp_path / "repo") is None
     assert env["PATH"] == str(installed.parent)
+    # The closed-by-default tools find the install only through PATH.
+    assert env["GTOPT_ALLOW_PATH_TOOLS"] == "1"
 
 
 def test_no_gtopt_anywhere_changes_nothing(tmp_path: Path) -> None:

@@ -4,7 +4,9 @@
 #   add_case_lp_only_tests(<prefix> <cases_root> [LABELS <list>]
 #                          [TIMEOUT <seconds>])
 #
-# Globs `<cases_root>/*/*.json`, keeps the planning files (those that carry
+# Globs `<cases_root>/*/*.json` and `*.json.zst` (committed JSON >= 1 MiB
+# is stored zstd-compressed, docs/input-data.md; a plain file wins over its
+# `.json.zst` twin), keeps the planning files (those that carry
 # a `"system"` object next to `"simulation"` or `"options"`), and registers
 # one CTest per file:
 #
@@ -50,8 +52,19 @@ function(add_case_lp_only_tests prefix cases_root)
   endif()
 
   get_filename_component(_root "${cases_root}" ABSOLUTE)
-  file(GLOB _jsons CONFIGURE_DEPENDS "${_root}/*/*.json")
+  file(GLOB _plain_jsons CONFIGURE_DEPENDS "${_root}/*/*.json")
+  file(GLOB _zst_jsons CONFIGURE_DEPENDS "${_root}/*/*.json.zst")
+  set(_jsons ${_plain_jsons})
+  foreach(_zst IN LISTS _zst_jsons)
+    string(REGEX REPLACE "\\.zst$" "" _twin "${_zst}")
+    if(NOT _twin IN_LIST _plain_jsons)
+      list(APPEND _jsons "${_zst}")
+    endif()
+  endforeach()
   list(SORT _jsons)
+  # The content of a `.json.zst` is inspected through the zstd CLI; without
+  # it the file is still registered (no UC / N-1 detection).
+  find_program(GTOPT_ZSTD_EXECUTABLE zstd)
 
   set(_count 0)
   foreach(_json IN LISTS _jsons)
@@ -61,7 +74,21 @@ function(add_case_lp_only_tests prefix cases_root)
       continue()
     endif()
 
-    file(READ "${_json}" _content)
+    if(_name MATCHES "\\.zst$")
+      set(_content "\"system\" \"options\"")
+      if(GTOPT_ZSTD_EXECUTABLE)
+        execute_process(
+          COMMAND "${GTOPT_ZSTD_EXECUTABLE}" -dc "${_json}"
+          OUTPUT_VARIABLE _content
+          RESULT_VARIABLE _zstd_rc)
+        if(NOT _zstd_rc EQUAL 0)
+          message(WARNING "add_case_lp_only_tests: cannot decompress ${_json}")
+          continue()
+        endif()
+      endif()
+    else()
+      file(READ "${_json}" _content)
+    endif()
     string(FIND "${_content}" "\"system\"" _has_system)
     string(FIND "${_content}" "\"simulation\"" _has_simulation)
     string(FIND "${_content}" "\"options\"" _has_options)

@@ -238,10 +238,10 @@ TR2 = {
     "kv_hv": Spec((46,), (r"tension nominal at f f",)),
     "kv_lv": Spec((24,), (r"tension nominal bt f f",)),
     "s_nom": Spec((26,), (r"capacidad nominal at",)),
-    "s_max": Spec(
-        (553, 25),
-        (r"capacidad nominal con refrigeracion forzada", r"capacidad maxima con"),
-    ),
+    # forced cooling: 2.2 (first stage) and 2.4 (ONAF II / OFAF II ...);
+    # read apart, a "NO APLICA" 2.4 row must not hide the 2.2 value
+    "s_max": Spec((25,), (r"capacidad maxima con refrigeracion forzada",)),
+    "s_max2": Spec((553,), (r"capacidad nominal con refrigeracion forzada",)),
     "z": Spec((34,), (r"impedancia de secuencia positiva.*tap central",)),
     "z_base": Spec(
         (33,), (r"potencia utilizada para calcular.*positiva.*tap central",)
@@ -266,6 +266,13 @@ TR3 = {
     "s_h": Spec((1206,), (r"capacidad nominal at",)),
     "s_m": Spec((66,), (r"capacidad nominal mt",)),
     "s_l": Spec((1207,), (r"capacidad nominal bt",)),
+    # forced cooling: 3.2 (first stage) and 3.3 (next stages) per winding
+    "sf_h": Spec((1208,), (r"capacidad maxima con refrigeracion forzada at$",)),
+    "sf_m": Spec((1209,), (r"capacidad maxima con refrigeracion forzada mt$",)),
+    "sf_l": Spec((1210,), (r"capacidad maxima con refrigeracion forzada bt$",)),
+    "sf2_h": Spec((1217,), (r"refrigeracion forzada at siguientes etapas",)),
+    "sf2_m": Spec((1218,), (r"refrigeracion forzada mt siguientes etapas",)),
+    "sf2_l": Spec((1219,), (r"refrigeracion forzada bt siguientes etapas",)),
     "z_hm": Spec((52,), (r"impedancia secuencia positiva at mt tap central",)),
     "zb_hm": Spec((51,), (r"potencia utilizada.*positiva at mt tap central",)),
     "z_ml": Spec((75,), (r"impedancia secuencia positiva mt bt tap central",)),
@@ -973,7 +980,10 @@ class Builder:
             "transformer", "s_nom", f, TR2["s_nom"],
             fallback=Value(mva_from_name(name), "", "name"),
         ).value  # fmt: skip
-        s_max = f.value(TR2["s_max"]).value
+        s_max = max(
+            (v for k in ("s_max", "s_max2") if (v := f.value(TR2[k]).value)),
+            default=None,
+        )
         z_pct, base = self._z_2w(f, kv_hv, s_nom or s_max)
         if base is None:
             self.q.event("transformer_without_rating", name)
@@ -1113,6 +1123,20 @@ class Builder:
             return
         s = [f.value(TR3[k]).value for k in ("s_h", "s_m", "s_l")]
         s_c = s[0] or mva_from_name(name) or max((v for v in s if v), default=None)
+        # thermal rating of each winding: the largest of its nominal (ONAN)
+        # and forced-cooling capacities, as for 2-winding units (``s_c``
+        # stays the impedance base)
+        rate = [
+            max(
+                (
+                    v
+                    for k in (f"s_{w}", f"sf_{w}", f"sf2_{w}")
+                    if (v := f.value(TR3[k]).value)
+                ),
+                default=None,
+            )
+            for w in ("h", "m", "l")
+        ]
         if not s_c:
             self.q.event("transformer3w_without_rating", name)
             return
@@ -1131,15 +1155,15 @@ class Builder:
         zb = kv_h * kv_h / s_c
         clocks = vector_group_clocks(f.text(TR3["vector"]))
         legs: list[tuple[str, Bus, float, float | None, int]] = [
-            ("H", bus_h, kv_h, s[0] or s_c, -1),
-            ("M", bus_m, kv_m, s[1] or s_c, 0),
+            ("H", bus_h, kv_h, rate[0] or s_c, -1),
+            ("M", bus_m, kv_m, rate[1] or s_c, 0),
         ]
         if kv_l is not None:
             bus_l = self.buses.get(site, kv_l)
             if bus_l.uid not in (bus_h.uid, bus_m.uid):
-                legs.append(("L", bus_l, kv_l, s[2] or s_c, 1))
+                legs.append(("L", bus_l, kv_l, rate[2] or s_c, 1))
         zs = {"H": zh, "M": zm, "L": zl}
-        for leg, bus, kv_w, rate, which in legs:
+        for leg, bus, kv_w, leg_rate, which in legs:
             zr, zx = zs[leg]
             zmin = self.opts.min_leg_x_pct / 100.0
             if zx < zmin:
@@ -1155,7 +1179,7 @@ class Builder:
                 kv=bus_h.kv,
                 r_ohm=max(zr, 0.0) * zb,
                 x_ohm=zx * zb,
-                rate_mva=rate,
+                rate_mva=leg_rate,
                 tap_ratio=round(ratio, 6),
                 in_service=state,
                 commissioning=when,

@@ -21,7 +21,7 @@
 [manual]
 title = "gtopt User Manual"
 subtitle = "Generation and Transmission Expansion Planning"
-version = "1.3.0"
+version = "1.4.0"
 author = "Marcelo Matus and the gtopt contributors"
 repo_url = "https://github.com/gtopt-community/gtopt"
 repo_ref = "master"

@@ -33,7 +33,10 @@
 #  include <sys/prctl.h>
 #endif
 
+#include "config_test_helpers.hpp"
+#include "log_capture.hpp"
 #include "solver_test_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -261,6 +264,28 @@ TEST_CASE("SolverRegistry default_solver returns a valid name")  // NOLINT
   CHECK(reg.has_solver(name));
 }
 
+TEST_CASE(  // NOLINT
+    "SolverRegistry default_solver treats an empty GTOPT_SOLVER as unset")
+{
+  using namespace gtopt;
+
+  auto& reg = SolverRegistry::instance();
+  std::string unset_choice;
+  {
+    const test::config::ScopedEnv solver {"GTOPT_SOLVER", std::nullopt};
+    unset_choice = std::string {reg.default_solver()};
+  }
+  REQUIRE_FALSE(unset_choice.empty());
+
+  const test::config::ScopedEnv solver {"GTOPT_SOLVER", std::string {}};
+  const gtopt::test::LogCapture capture;
+  CHECK(reg.default_solver() == unset_choice);
+  // An empty name must not reach the "not available, falling back" path
+  // (which first loads and probes every plugin).
+  CHECK_FALSE(capture.contains("GTOPT_SOLVER=''"));
+  CHECK_FALSE(capture.contains("not available"));
+}
+
 TEST_CASE("SolverRegistry create produces a backend")  // NOLINT
 {
   using namespace gtopt;
@@ -400,8 +425,7 @@ TEST_CASE(  // NOLINT
 
   auto& reg = SolverRegistry::instance();
   // Create a temporary text file (not a shared library)
-  const auto tmp_path =
-      std::filesystem::temp_directory_path() / "fake_plugin.so";
+  const auto tmp_path = gtopt::test::unique_test_path("fake_plugin.so");
   {
     std::ofstream ofs(tmp_path);
     ofs << "not a shared library";
@@ -418,8 +442,7 @@ TEST_CASE(  // NOLINT
   using namespace gtopt;
 
   auto& reg = SolverRegistry::instance();
-  const auto tmp_dir =
-      std::filesystem::temp_directory_path() / "gtopt_empty_plugin_dir";
+  const auto tmp_dir = gtopt::test::unique_test_path("gtopt_empty_plugin_dir");
   std::filesystem::create_directories(tmp_dir);
   const auto dirs_before = reg.searched_directories().size();
   reg.discover_plugins(tmp_dir);
@@ -635,4 +658,134 @@ TEST_CASE(  // NOLINT
   CHECK(insecure_plugin_location(so).find("directory") != std::string::npos);
 
   fs::remove_all(root);
+}
+
+// ─── probe after the solver already ran in this process ─────────────────────
+//
+// Regression (alienware cores, gtoptTests SIGSEGV in the probe child):
+// HiGHS 1.16 keeps one task scheduler per OS thread.  A solve on this
+// thread built one (with worker threads); a later validation probe forked
+// from this thread inherited it without its workers, and the probe's own
+// run() (threads = 0, a different size) reset it: `resetThreadScheduler`
+// joined threads that do not exist in the child -> SIGSEGV in
+// `pthread_clockjoin_ex`, the solver was dropped.
+namespace
+{
+
+/// Solve min x s.t. x >= 1.5, 0 <= x <= 10, x integer (optimum 2) with
+/// @p threads solver threads and presolve off, on the calling thread;
+/// true when optimal.  A MIP without presolve always builds the calling
+/// thread's HiGHS scheduler (a presolved-away LP may return before it).
+[[nodiscard]] bool solve_tiny_mip(SolverBackend& backend, int threads)
+{
+  backend.apply_options(SolverOptions {
+      .threads = threads,
+      .presolve = false,
+  });
+  const std::array<int, 2> matbeg {
+      0,
+      1,
+  };
+  const std::array<int, 1> matind {
+      0,
+  };
+  const std::array<double, 1> matval {
+      1.0,
+  };
+  const std::array<double, 1> collb {
+      0.0,
+  };
+  const std::array<double, 1> colub {
+      10.0,
+  };
+  const std::array<double, 1> objv {
+      1.0,
+  };
+  const std::array<double, 1> rowlb {
+      1.5,
+  };
+  const std::array<double, 1> rowub {
+      backend.infinity(),
+  };
+  backend.load_problem(1,
+                       1,
+                       matbeg.data(),
+                       matind.data(),
+                       matval.data(),
+                       collb.data(),
+                       colub.data(),
+                       objv.data(),
+                       rowlb.data(),
+                       rowub.data());
+  backend.set_integer(0);
+  backend.initial_solve();
+  return backend.is_proven_optimal();
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "SolverRegistry probe of HiGHS passes after a HiGHS solve on this thread")
+{
+  auto& reg = SolverRegistry::instance();
+  std::unique_ptr<SolverBackend> backend;
+  try {
+    backend = reg.create("highs");
+  } catch (const std::exception&) {
+    MESSAGE("HiGHS plugin not available, skipping");
+    return;
+  }
+  REQUIRE(backend != nullptr);
+  // A scheduler of a size the probe's fresh backend (threads = 0) does
+  // not ask for, with enough workers that their stacks (8 MiB each)
+  // exceed glibc's 40 MiB stack cache: in the fork child glibc reclaims
+  // the workers' stacks into that cache, so the first join trims it and
+  // unmaps the next worker's descriptor -- the SIGSEGV of the cores.
+  constexpr int scheduler_threads = 12;
+  REQUIRE(solve_tiny_mip(*backend, scheduler_threads));
+
+  const auto verdict = reg.validate_solver("highs");
+  CHECK_MESSAGE(verdict.has_value(), verdict.error_or(""));
+
+  // The parent's scheduler is untouched: solving again still works.
+  CHECK(solve_tiny_mip(*backend, scheduler_threads));
+}
+
+TEST_CASE(  // NOLINT
+    "SolverRegistry load_all_plugins after a solve never re-probes and "
+    "keeps the solver")
+{
+  auto& reg = SolverRegistry::instance();
+  std::unique_ptr<SolverBackend> backend;
+  try {
+    backend = reg.create("highs");
+  } catch (const std::exception&) {
+    MESSAGE("HiGHS plugin not available, skipping");
+    return;
+  }
+  REQUIRE(backend != nullptr);
+  REQUIRE(solve_tiny_mip(*backend, 3));
+
+  // `create` validated HiGHS (on demand, when this case runs alone); the
+  // later `load_all_plugins` loads the other plugins and must not probe
+  // HiGHS again (the probe child inherited the scheduler above and
+  // crashed).
+  const auto probes_before = reg.validation_probe_count("highs");
+  CHECK(probes_before >= 1);
+  reg.load_all_plugins();
+  reg.load_all_plugins();
+  CHECK(reg.validation_probe_count("highs") == probes_before);
+  CHECK(reg.has_solver("highs"));
+
+  auto again = reg.create("highs");
+  REQUIRE(again != nullptr);
+  CHECK(solve_tiny_mip(*again, 3));
+}
+
+TEST_CASE("SolverRegistry validate_solver of an unloaded solver")  // NOLINT
+{
+  auto& reg = SolverRegistry::instance();
+  const auto verdict = reg.validate_solver("nonexistent_solver_xyz");
+  REQUIRE_FALSE(verdict.has_value());
+  CHECK(verdict.error().find("not loaded") != std::string::npos);
 }

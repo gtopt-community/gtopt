@@ -46,6 +46,35 @@ def _repo(tmp_path: Path, header: str = _HEADER) -> Path:
     return tmp_path
 
 
+def test_parse_foreign_sections(tmp_path):
+    header = tmp_path / "json_foreign_sections.hpp"
+    assert not jc.parse_foreign_sections(header)
+    header.write_text(
+        'ForeignSectionSpec {.key = "dynamics", .owner = "x"},\n'
+        'ForeignSectionSpec { .key = "stability" },\n'
+        'ForeignSectionSpec { .key = "dynamics" },\n',
+        encoding="utf-8",
+    )
+    assert jc.parse_foreign_sections(header) == ["dynamics", "stability"]
+
+
+def test_foreign_sections_are_skipped_only_at_the_root():
+    snap = jc.load_snapshot()
+    assert "dynamics" in snap["foreign_sections"]
+    ok = jc.find_schema_problems(
+        {"system": {"name": "s"}, "dynamics": {"genrou_array": []}, "stability": {}}
+    )
+    assert not ok
+    # a typo of the reserved name, or the name below the root, still fails
+    typo = jc.find_schema_problems({"dynamic": {}})
+    assert [i.key for i in typo] == ["dynamic"]
+    nested = jc.find_schema_problems({"system": {"name": "s", "dynamics": {}}})
+    assert [i.key for i in nested] == ["dynamics"]
+    # another root type: no foreign sections
+    other = jc.find_schema_problems({"dynamics": {}}, root_type="System")
+    assert [i.key for i in other] == ["dynamics"]
+
+
 def test_parse_headers_contracts_and_nesting(tmp_path):
     root = _repo(tmp_path)
     types = jc.parse_contract_headers(root / "include" / "gtopt" / "json")

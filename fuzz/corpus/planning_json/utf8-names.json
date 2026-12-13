@@ -1,0 +1,257 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "constraint_mode": "strict",
+  "model_options": {
+   "use_single_bus": true,
+   "scale_objective": 1,
+   "demand_fail_cost": 1000
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "nombres_utf8_Biobío",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "Alto Jahuel"
+   },
+   {
+    "uid": 2,
+    "name": "Charrúa"
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "Alto Jahuel → Charrúa",
+    "bus_a": "Alto Jahuel",
+    "bus_b": "Charrúa",
+    "tmax_ab": 1000,
+    "tmax_ba": 1000,
+    "reactance": 0.1
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "Colbún",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 10,
+    "capacity": 100
+   },
+   {
+    "uid": 2,
+    "name": "COLBÚN",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 11,
+    "capacity": 100
+   },
+   {
+    "uid": 3,
+    "name": "Ñuble",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 12,
+    "capacity": 100
+   },
+   {
+    "uid": 4,
+    "name": "Peñuelas",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 13,
+    "capacity": 100
+   },
+   {
+    "uid": 5,
+    "name": "Peñuelas ",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 14,
+    "capacity": 100
+   },
+   {
+    "uid": 6,
+    "name": "Maitencillo",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 15,
+    "capacity": 100
+   },
+   {
+    "uid": 7,
+    "name": "Charrúa",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 16,
+    "capacity": 100
+   },
+   {
+    "uid": 8,
+    "name": "Alto Jahuel",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 17,
+    "capacity": 100
+   },
+   {
+    "uid": 9,
+    "name": "Pehuenche",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 18,
+    "capacity": 100
+   },
+   {
+    "uid": 10,
+    "name": "Concepción",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 19,
+    "capacity": 100
+   },
+   {
+    "uid": 11,
+    "name": "Concepción",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 20,
+    "capacity": 100
+   },
+   {
+    "uid": 12,
+    "name": "Río Malleco",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 21,
+    "capacity": 100
+   },
+   {
+    "uid": 13,
+    "name": "Los Ángeles",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 22,
+    "capacity": 100
+   },
+   {
+    "uid": 14,
+    "name": "Antuco",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 23,
+    "capacity": 100
+   },
+   {
+    "uid": 15,
+    "name": "Pangue",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 24,
+    "capacity": 100
+   },
+   {
+    "uid": 16,
+    "name": "Cañete",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 25,
+    "capacity": 100
+   },
+   {
+    "uid": 17,
+    "name": "Güemes",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 26,
+    "capacity": 100
+   },
+   {
+    "uid": 18,
+    "name": "Época Índigo Óvalo Últímo",
+    "bus": "Alto Jahuel",
+    "pmin": 0,
+    "pmax": 100,
+    "gcost": 27,
+    "capacity": 100
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "Los Ángeles",
+    "bus": "Charrúa",
+    "lmax": [
+     [
+      50.0
+     ]
+    ]
+   }
+  ],
+  "user_constraint_array": [
+   {
+    "uid": 1,
+    "name": "Límite Colbún",
+    "description": "Convenio del Maule — Colbún / Ñuble",
+    "expression": "generator('Colbún').generation + generator(\"Ñuble\").generation <= 300"
+   },
+   {
+    "uid": 2,
+    "name": "límite Concepción",
+    "expression": "generator('Concepción').generation - generator('Concepción').generation <= 0"
+   },
+   {
+    "uid": 3,
+    "name": "espacio",
+    "expression": "generator('Peñuelas ').generation >= generator('Peñuelas').generation"
+   },
+   {
+    "uid": 4,
+    "name": "mayúsculas",
+    "expression": "sum(generator(all : name in {\"Colbún\", \"COLBÚN\"}).generation) <= 150",
+    "penalty": 5000,
+    "slack_name": "holgura_Ñuble"
+   }
+  ]
+ }
+}
