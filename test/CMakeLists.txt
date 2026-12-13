@@ -282,18 +282,6 @@ endif()
 # the list(PREPEND) above makes it the first file in the source list and
 # therefore the first #include in its unity batch, so the macro is defined
 # before <doctest/doctest.h> is first processed.
-#
-# GTOPT_TEST_UNITY_BATCH_SIZE = number of test .cpp files per unity batch.
-# The default (11) suits a local 20+-core host and a cold build: with
-# ~416 files in source/ and ~46 in source/json/ it gives 42 batches
-# (4 -> 116 batches).  Larger batches
-# re-parse the gtopt headers fewer times, so a cold build is cheapest,
-# but a change to one test file (or to a header it includes) recompiles
-# its whole batch.  CI on a 4-core runner with a warm ccache passes a
-# smaller value (see .github/workflows/ubuntu.yml) so a PR recompiles
-# only the batches it actually touches.  0 disables unity for the tests
-# (one object per test file).
-#
 # -DGTOPT_TIDY_NON_UNITY=ON overrides this (one TU per test file, for the
 # clang-tidy compile database; see cmake_local/UnityBuild.cmake).
 set(GTOPT_UNITY_BUILD ON)
@@ -565,15 +553,6 @@ add_test(
 )
 set_tests_properties(cmake.linker_platform PROPERTIES TIMEOUT 60)
 
-# ELF / Mach-O link spellings (cmake_local/LinkerPlatform.cmake): both
-# branches checked on any host, Linux values unchanged.  No build needed.
-add_test(
-  NAME cmake.linker_platform
-  COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
-          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_linker_platform.cmake"
-)
-set_tests_properties(cmake.linker_platform PROPERTIES TIMEOUT 60)
-
 # Build revision (cmake_local/GitRevision.cmake): only v* release tags name
 # it, never a newer backup/* tag.  Scratch git repo, no build needed.
 add_test(
@@ -627,8 +606,8 @@ endif()
 
 # check_install_rpath_scan.cmake: configure_install_rpath() follows the
 # transitive link graph (gtopt -> gtopt_core -> Parquet -> Arrow) to the
-# non-system library directories, and keeps the plugin order of
-#. Configures a mini project with fake libraries: hermetic,
+# non-system library directories, and keeps the plugin order.
+# Configures a mini project with fake libraries: hermetic,
 # whatever Arrow the host has.  The installed-ELF counterpart is
 # gtopt.install_runpath (standalone/CMakeLists.txt).
 if(NOT APPLE AND NOT WIN32)
@@ -664,7 +643,7 @@ endif()
 # ---- Plugin trust: --plugin-trust strict and --plugin-allowlist ----
 # check_plugin_runpath.cmake: the installed HiGHS plugin searches the
 # linked HiGHS directory before <prefix>/lib, so a stray libhighs.so.1 in
-# the prefix is never loaded. readelf + ldd only.
+# the prefix is never loaded.  readelf + ldd only.
 if(TARGET gtopt_solver_highs AND CMAKE_READELF AND NOT APPLE AND NOT WIN32
    AND NOT GTOPT_STATIC_BUILD)
   add_test(
