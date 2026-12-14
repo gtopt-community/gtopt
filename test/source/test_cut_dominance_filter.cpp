@@ -25,8 +25,12 @@
 #include <doctest/doctest.h>
 #include <gtopt/cut_dominance_filter.hpp>
 
+#include "require_value.hpp"
+
 namespace
 {
+
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 using gtopt::ColIndex;
 using gtopt::DominanceCutView;
@@ -57,8 +61,7 @@ using gtopt::StoredCut;
     -> DominanceCutView
 {
   auto view = gtopt::make_dominance_cut_view(cut, sink);
-  REQUIRE(view.has_value());
-  return *view;
+  return gtopt::test_support::require_value(view);
 }
 
 /// Box lookup over a tiny sorted-by-hand table: every listed coordinate
@@ -129,8 +132,8 @@ TEST_CASE("cut dominance - §3.1 box margin with mixed slopes")  // NOLINT
     const auto margin =
         gtopt::box_dominance_margin(view_of(k, sk), view_of(j, sj), bounds);
     REQUIRE(margin.has_value());
-    CHECK(*margin == doctest::Approx(15.0));
-    CHECK(*margin >= -1e-7);  // k dominates j on the box
+    CHECK(margin.value_or(kNaN) == doctest::Approx(15.0));
+    CHECK(margin.value_or(kNaN) >= -1e-7);  // k dominates j on the box
   }
 
   SUBCASE("no dominance: crossing cuts")
@@ -147,11 +150,11 @@ TEST_CASE("cut dominance - §3.1 box margin with mixed slopes")  // NOLINT
     const auto mkj =
         gtopt::box_dominance_margin(view_of(k, sk), view_of(j, sj), wide);
     REQUIRE(mkj.has_value());
-    CHECK(*mkj < -1e-7);
+    CHECK(mkj.value_or(kNaN) < -1e-7);
     const auto mjk =
         gtopt::box_dominance_margin(view_of(j, sj), view_of(k, sk), wide);
     REQUIRE(mjk.has_value());
-    CHECK(*mjk < -1e-7);
+    CHECK(mjk.value_or(kNaN) < -1e-7);
   }
 
   SUBCASE("one vertex breaks dominance")
@@ -166,7 +169,7 @@ TEST_CASE("cut dominance - §3.1 box margin with mixed slopes")  // NOLINT
     const auto margin =
         gtopt::box_dominance_margin(view_of(k, sk), view_of(j, sj), bounds10);
     REQUIRE(margin.has_value());
-    CHECK(*margin < -1e-7);
+    CHECK(margin.value_or(kNaN) < -1e-7);
   }
 
   SUBCASE("tolerance absorbs roundoff")
@@ -182,9 +185,9 @@ TEST_CASE("cut dominance - §3.1 box margin with mixed slopes")  // NOLINT
     // δ = −5e-8 ≥ −1e-7 → dominated within tolerance …
     const auto loose = gtopt::box_dominance_margin(vk, vj, no_box);
     REQUIRE(loose.has_value());
-    CHECK(*loose >= -1e-7);
+    CHECK(loose.value_or(kNaN) >= -1e-7);
     // … and strictly not with a zero tolerance.
-    CHECK(*loose < 0.0);
+    CHECK(loose.value_or(kNaN) < 0.0);
   }
 
   SUBCASE("different pivot is never comparable")

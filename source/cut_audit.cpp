@@ -630,13 +630,15 @@ std::string manifest_to_json(const CutManifest& m)
     const auto& p = m.phases[i];
     o += std::format(
         "{}\n      {{\"uid\": {}, \"start_hours\": {}, \"end_hours\": {}, "
-        "\"num_stages\": {}, \"discount_factor_end\": {}}}",
+        "\"num_stages\": {}, \"discount_factor_end\": {}, "
+        "\"discount_factor_last\": {}}}",
         i == 0 ? "" : ",",
         p.uid,
         num(p.start_hours),
         num(p.end_hours),
         p.num_stages,
-        num(p.discount_factor_end));
+        num(p.discount_factor_end),
+        num(p.discount_factor_last.value_or(p.discount_factor_end)));
   }
   o += m.phases.empty() ? "]\n" : "\n    ]\n";
   o += "  },\n";
@@ -848,6 +850,8 @@ std::expected<CutManifest, std::string> parse_manifest(std::string_view json)
                                         pi.num_stages = j_int(y);
                                       } else if (k == "discount_factor_end") {
                                         pi.discount_factor_end = j_num(y, 1.0);
+                                      } else if (k == "discount_factor_last") {
+                                        pi.discount_factor_last = j_num(y, 1.0);
                                       }
                                     });
                                 m.phases.push_back(pi);
@@ -1480,11 +1484,23 @@ namespace
 /// phase table: that recorded factor is used when a phase ends at
 /// @p hours (by uid when @p phase_uid is set).  Without one the annual
 /// rate is used with a warning.
+///
+/// The recorded factor must follow the same stage-override rule as the
+/// target factor it is compared with.  @p own_last selects
+/// `discount_factor_last` (override of the phase's own last stage: the
+/// rule of a target horizon end, i.e. a boundary or the target's last
+/// phase); otherwise `discount_factor_end` (override of the first stage
+/// after the phase: the rule of a non-last target phase).  A manifest
+/// written before 1.4.0 has no `discount_factor_last`: for the source's
+/// last phase `discount_factor_end` is the same factor by definition; for
+/// an earlier phase `discount_factor_end` is used with a warning (it may
+/// differ by the ratio of the two stage overrides; set `cut_scale` then).
 [[nodiscard]] double source_discount_factor(const CutManifest* manifest,
                                             const SpliceOverrides& ov,
                                             double r_src,
                                             std::optional<int> phase_uid,
                                             double hours,
+                                            bool own_last,
                                             SplicePlan& plan)
 {
   if (ov.source_discount_rate || manifest == nullptr
@@ -1492,19 +1508,42 @@ namespace
   {
     return discount_factor_at(r_src, hours);
   }
+  const auto usable = [](double df) { return df > 0.0 && std::isfinite(df); };
+  double last_end = -std::numeric_limits<double>::infinity();
+  for (const auto& p : manifest->phases) {
+    last_end = std::max(last_end, p.end_hours);
+  }
   for (const auto& p : manifest->phases) {
     const bool hit = phase_uid
         ? p.uid == *phase_uid
         : std::abs(p.end_hours - hours) <= k_time_match_tol_hours;
-    if (hit && p.discount_factor_end > 0.0
-        && std::isfinite(p.discount_factor_end))
-    {
+    if (!hit) {
+      continue;
+    }
+    double df = p.discount_factor_end;
+    std::string_view field = "discount_factor_end";
+    if (own_last) {
+      if (p.discount_factor_last && usable(*p.discount_factor_last)) {
+        df = *p.discount_factor_last;
+        field = "discount_factor_last";
+      } else if (p.end_hours < last_end && usable(df)) {
+        plan.warnings.push_back(std::format(
+            "the manifest records no discount_factor_last for source phase "
+            "{} (written before 1.4.0); its discount_factor_end {:.9g} is "
+            "used, which carries the override of the next phase's first "
+            "stage: check the present-value shift or set cut_scale",
+            p.uid,
+            df));
+      }
+    }
+    if (usable(df)) {
       plan.log.push_back(std::format(
           "source discount factor {:.9g} at {:.1f} h from the manifest "
-          "phase table (the source overrides stage discount factors)",
-          p.discount_factor_end,
-          p.end_hours));
-      return p.discount_factor_end;
+          "phase table ({}; the source overrides stage discount factors)",
+          df,
+          p.end_hours,
+          field));
+      return df;
     }
   }
   plan.warnings.emplace_back(
@@ -1512,6 +1551,52 @@ namespace
       "records no factor at the cut time; the present-value shift uses the "
       "annual rate only");
   return discount_factor_at(r_src, hours);
+}
+
+/// Whether the target is the source run truncated at a phase boundary:
+/// every target phase is a source phase with the same uid, end time and
+/// own-last-stage factor (`discount_factor_last`: same rate and the same
+/// stage overrides up to there), on the same clock (no PV offset).  Then
+/// the cuts already are in the target's money, and the source factor must
+/// follow the target's horizon-end rule (override of the phase's own last
+/// stage), so the splice is the identity.  Otherwise the source factor is
+/// the next-stage one (`discount_factor_end`), the factor the source
+/// applied to the first cost after the phase end (e.g. a PLP-style source,
+/// whose overrides are the discount at each stage start, into a
+/// rate-based target).  A source manifest written before 1.4.0 (no
+/// `discount_factor_last`) matches on the times alone.
+[[nodiscard]] bool target_truncates_source(const CutManifest* manifest,
+                                           const SpliceTarget& target,
+                                           const SpliceOverrides& ov,
+                                           double offset,
+                                           SplicePlan& plan)
+{
+  if (manifest == nullptr || !manifest->stage_discount_overrides
+      || ov.source_discount_rate || offset != 0.0 || target.phases.empty())
+  {
+    return false;
+  }
+  constexpr double rel_tol = 1e-9;
+  for (const auto& tp : target.phases) {
+    const auto sit = std::ranges::find_if(
+        manifest->phases, [&](const auto& sp) { return sp.uid == tp.uid; });
+    if (sit == manifest->phases.end()
+        || std::abs(sit->end_hours - tp.end_hours) > k_time_match_tol_hours)
+    {
+      return false;
+    }
+    if (sit->discount_factor_last && tp.discount_factor_last
+        && std::abs(*sit->discount_factor_last - *tp.discount_factor_last)
+            > rel_tol * std::abs(*tp.discount_factor_last))
+    {
+      return false;
+    }
+  }
+  plan.log.emplace_back(
+      "the target is the source run truncated at a phase boundary (same "
+      "phase times and discount factors): the source factor uses the "
+      "override of the phase's own last stage (discount_factor_last)");
+  return true;
 }
 
 /// Target present-value factor at @p hours: the annual factor at the
@@ -1555,9 +1640,17 @@ void plan_hot_start_discount(const CutManifest* manifest,
   const double r_tgt =
       ov.target_discount_rate.value_or(target.annual_discount_rate);
   std::map<int, double> tgt_end;
+  std::optional<int> tgt_last_uid;
+  double tgt_last_end = -std::numeric_limits<double>::infinity();
   for (const auto& p : target.phases) {
     tgt_end[p.uid] = p.end_hours;
+    if (p.end_hours >= tgt_last_end) {
+      tgt_last_end = p.end_hours;
+      tgt_last_uid = p.uid;
+    }
   }
+  const bool truncation =
+      target_truncates_source(manifest, target, ov, offset, plan);
   std::map<int, double> src_end;
   if (manifest != nullptr) {
     for (const auto& p : manifest->phases) {
@@ -1592,9 +1685,18 @@ void plan_hot_start_discount(const CutManifest* manifest,
           dst,
           e_t + offset));
     }
+    // The target's last phase carries the override of its own last stage
+    // (horizon-end rule); compare it with the source factor of the same
+    // rule, else with the next-stage rule of `discount_factor_end`.
     const double df_s = sit == src_end.end()
         ? discount_factor_at(r_src, e_s)
-        : source_discount_factor(manifest, ov, r_src, p, e_s, plan);
+        : source_discount_factor(manifest,
+                                 ov,
+                                 r_src,
+                                 p,
+                                 e_s,
+                                 truncation && dst == tgt_last_uid,
+                                 plan);
     const auto oit = target.phase_discount_override.find(dst);
     const double df_t = target_discount_factor(
         ov,
@@ -1772,8 +1874,13 @@ std::expected<SplicePlan, std::string> plan_splice(const CutTable& table,
     if (r_src) {
       const double r_tgt =
           ov.target_discount_rate.value_or(target.annual_discount_rate);
-      const double df_src =
-          source_discount_factor(manifest, ov, *r_src, src_phase, t_cuts, plan);
+      // A truncation of the source run: the boundary future cost carries
+      // the target's last-stage override (horizon-end rule), compare with
+      // the source factor of the same rule (`discount_factor_last`).
+      const bool own_last =
+          target_truncates_source(manifest, target, ov, offset, plan);
+      const double df_src = source_discount_factor(
+          manifest, ov, *r_src, src_phase, t_cuts, own_last, plan);
       const double df_tgt = target_discount_factor(
           ov, r_tgt, t_target, target.boundary_discount_override, plan);
       plan.time_factor = df_tgt / df_src;

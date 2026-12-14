@@ -629,9 +629,10 @@ constraint gen_cap:
           "param seasonal[month] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];\n"
           "param seasonal[month] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];");
       REQUIRE(result.params.size() == 1);
-      REQUIRE(result.params[0].monthly.has_value());
-      CHECK(result.params[0].monthly->front() == doctest::Approx(1.0));
-      CHECK(result.params[0].monthly->back() == doctest::Approx(12.0));
+      const auto& monthly =
+          test_support::require_value(result.params[0].monthly);
+      CHECK(monthly.front() == doctest::Approx(1.0));
+      CHECK(monthly.back() == doctest::Approx(12.0));
     }
   }
 

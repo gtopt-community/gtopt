@@ -430,6 +430,23 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    */
   OptName aperture_selection_mode {};
 
+  /** @brief Wetness-order safeguard for `num_apertures` sub-selection.
+   *
+   * `head` / `tail` / `stride` assume `Phase.apertures` is ordered
+   * wettest → driest; an arbitrary-order list makes `head` silently train
+   * on the driest hydrology (see `ApertureOrderCheck`).  At validation
+   * time, when sub-selection is active, the check compares the selected
+   * extreme against the per-phase inflow energy of every listed aperture
+   * and warns when they disagree.
+   *
+   * - `"warn"` (default): one warning per offending phase.
+   * - `"off"`: no check.
+   *
+   * The check never changes what `head`/`tail`/`stride` select — it only
+   * advertises the order assumption is broken.
+   */
+  OptName aperture_order_check {};
+
   /** @brief Order in which the backward pass solves the apertures of a
    *  (scene, phase), applied after `num_apertures` selected them.
    *
@@ -1823,7 +1840,7 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// and `SDDP_OPTION_KEYS` in `scripts/gtopt_shared/options_meta.py`
   /// (a schema-parity pytest enforces the Python side; a `static_assert`
   /// in `json_sddp_options.hpp` enforces the tuple against this count).
-  static constexpr std::size_t json_field_count = 157;
+  static constexpr std::size_t json_field_count = 158;
 
   void merge(SddpOptions&& opts)
   {
@@ -1882,6 +1899,7 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(apertures, std::move(opts.apertures));
     merge_opt(num_apertures, opts.num_apertures);
     merge_opt(aperture_selection_mode, std::move(opts.aperture_selection_mode));
+    merge_opt(aperture_order_check, std::move(opts.aperture_order_check));
     merge_opt(aperture_solve_order, std::move(opts.aperture_solve_order));
     merge_opt(dependent_hydrology_mode,
               std::move(opts.dependent_hydrology_mode));

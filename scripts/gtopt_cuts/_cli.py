@@ -290,6 +290,10 @@ def cmd_transform(args: argparse.Namespace) -> int:
                     target.annual_discount_rate, p.end_hours
                 )
                 * p.discount_override_end,
+                "discount_factor_last": discount_factor_at(
+                    target.annual_discount_rate, p.end_hours
+                )
+                * p.discount_override_last,
             }
             for p in target.phases
         ]

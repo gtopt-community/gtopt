@@ -6,8 +6,9 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- * `algorithm = barrier` maps to HiGHS `solver = ipm` (HiPO when the HiGHS
- * build ships it, IPX otherwise) and `crossover` to `run_crossover`.
+ * `algorithm = barrier` maps to HiGHS `solver = ipx` (`barrier_solver`
+ * auto / ipx, the default) or `hipo` (opt-in; IPX when the
+ * HiGHS build has none) and `crossover` to `run_crossover`.
  * The crossover switch must be applied in BOTH directions on every
  * apply_options(): the SDDP forward pass solves a cell with
  * `crossover = none` and the backward pass re-solves the same backend
@@ -251,8 +252,8 @@ TEST_CASE("HiGHS barrier thread counts give the same optimum")  // NOLINT
 
 TEST_CASE("HiGHS barrier_solver auto / ipx / hipo reach the optimum")  // NOLINT
 {
-  // Every value is a valid selection whatever the HiGHS build: `hipo`
-  // falls back to IPX (as `auto` does) when HiGHS has no HiPO.
+  // Every value is a valid selection whatever the HiGHS build: `auto` is
+  // IPX, `hipo` falls back to IPX when HiGHS has no HiPO.
   for (const auto bs :
        {
            BarrierSolver::automatic,

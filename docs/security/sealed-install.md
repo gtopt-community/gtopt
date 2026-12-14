@@ -253,7 +253,7 @@ dispatch only, never on PRs or pushes) publishes two assets:
 
 | Asset | Content |
 |-------|---------|
-| `gtopt-<tag>-linux-x86_64.tar.gz` | The plain build: `gtopt`, the HiGHS plugin, flat layout |
+| `gtopt-<tag>-linux-x86_64.tar.gz` | The plain build as an install tree (`bin/`, `lib/gtopt/plugins/` with the HiGHS plugin and HiGHS + HiPO libraries, `share/gtopt/`), `tools/package_release_tarball.sh` |
 | `gtopt-<tag>-linux-x86_64-sealed.tar.zst` | The sealed install tree: `bin/gtopt` linked with `GTOPT_SEALED=ON`, `lib/gtopt/plugins/` with every plugin the release build produced (today the HiGHS plugin and `libhighs.so.1`: the runner installs no other solver), `lib/libspdlog.so.*`, `share/gtopt/` with the defaults file, the SBOM `gtopt.cdx.json`, `install-manifest.json` and (when the release key is configured) `install-manifest.json.minisig` |
 
 The sealed asset is made by `tools/package_sealed_release.sh` from the

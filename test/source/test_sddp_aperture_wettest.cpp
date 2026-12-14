@@ -303,7 +303,7 @@ TEST_CASE(  // NOLINT
   const auto target = next_wetter_feasible_aperture_target(
       ranks, aperture_wetness_position(wetness, {}, Uid {5}));
   REQUIRE(target.has_value());
-  CHECK(feasible_in_solve_order.at(*target) == Uid {4});
+  CHECK((target && feasible_in_solve_order.at(*target) == Uid {4}));
   // The driest failure 3 (rank 4) takes the next wetter feasible rank 3
   // = 2; the wettest itself (rank 0) has no wetter target.
   CHECK(next_wetter_feasible_aperture_target(
@@ -411,9 +411,11 @@ TEST_CASE(  // NOLINT
 
   const std::array<std::size_t, 2> feasible_positions {0, 1};
   const auto target =
-      next_wetter_feasible_aperture_target(feasible_positions, /*failed=*/2);
+      next_wetter_feasible_aperture_target(feasible_positions,
+                                           /*failed_position=*/2);
   REQUIRE(target.has_value());
-  CHECK(*target == 1);  // the mid aperture: the nearest WETTER feasible one
+  CHECK(target.value_or(0)
+        == 1);  // the mid aperture: the nearest WETTER feasible one
 
   const auto cell = t::wtf_cell_cut({c_w, c_m}, {p_w, p_m + p_d});
 

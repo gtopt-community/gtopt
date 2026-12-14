@@ -152,7 +152,8 @@ UnitRegistry::UnitRegistry(const std::filesystem::path& json_path)
 {
   // An operator units override is a small JSON; the cap stops a
   // pathological ${GTOPT_UNITS_CATALOG_FILE} target before the slurp.
-  constexpr std::uintmax_t max_units_file_bytes = std::uintmax_t {8} << 20;
+  constexpr std::uintmax_t max_units_file_bytes =
+      std::uintmax_t {8} * 1024 * 1024;
   std::error_code ec;
   const auto size = std::filesystem::file_size(json_path, ec);
   if (!ec && size > max_units_file_bytes) {

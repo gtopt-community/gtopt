@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -150,6 +151,24 @@ TEST_CASE("parse_ini_file_strict - entries, lines and errors")  // NOLINT
     const auto bad = parse_ini_text_strict("[a]\nnot a pair\n", "mem.conf");
     REQUIRE_FALSE(bad.has_value());
     CHECK(bad.error().contains("mem.conf:2: expected 'key = value'"));
+  }
+
+  SUBCASE("size cap: 4 MiB accepted, one byte more refused")
+  {
+    // Sparse files: only the size matters, the cap is checked first.
+    constexpr std::uintmax_t cap = std::uintmax_t {4} * 1024 * 1024;
+    const auto at_cap = write_file(dir, "[a]\nx = 1\n", "at_cap.conf");
+    fs::resize_file(at_cap, cap);
+    const auto ok = parse_ini_file_strict(at_cap);
+    // At the cap the file is read (NUL padding is not a valid line, so
+    // the parse error, not the size refusal, is what comes back).
+    CHECK_FALSE((!ok.has_value() && ok.error().contains("-byte limit")));
+
+    const auto over = write_file(dir, "[a]\nx = 1\n", "over_cap.conf");
+    fs::resize_file(over, cap + 1);
+    const auto r = parse_ini_file_strict(over);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains(std::format("over the {}-byte limit", cap)));
   }
 
   SUBCASE("missing file")

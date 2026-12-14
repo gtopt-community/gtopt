@@ -27,6 +27,8 @@
 #include <format>
 #include <limits>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -378,6 +380,51 @@ constexpr std::size_t k_max_plain_number_length = 300;
   return (static_cast<unsigned char>(c) | 0x20U) - unsigned {'a'} + 10U;
 }
 
+/// Byte edit distance (keys are ASCII snake_case member names).
+[[nodiscard]] std::size_t member_edit_distance(std::string_view a,
+                                               std::string_view b)
+{
+  std::vector<std::size_t> row(b.size() + 1);
+  for (std::size_t j = 0; j <= b.size(); ++j) {
+    row[j] = j;
+  }
+  for (std::size_t i = 1; i <= a.size(); ++i) {
+    std::size_t diag = row[0];
+    row[0] = i;
+    for (std::size_t j = 1; j <= b.size(); ++j) {
+      const auto up = row[j];
+      row[j] = std::min({
+          row[j] + 1,
+          row[j - 1] + 1,
+          diag + (a[i - 1] == b[j - 1] ? 0U : 1U),
+      });
+      diag = up;
+    }
+  }
+  return row[b.size()];
+}
+
+/// Up to three of @p names closest to @p key, best first, only those
+/// within half the key length (a hint, not a guess).  Local to the core
+/// library (utf8_names.cpp is not part of gtopt_core).
+[[nodiscard]] std::vector<std::string_view> nearest_member_names(
+    std::string_view key, std::span<const std::string_view> names)
+{
+  std::vector<std::pair<std::size_t, std::string_view>> ranked;
+  const auto limit = std::max<std::size_t>(2, key.size() / 2);
+  for (const auto n : names) {
+    if (const auto d = member_edit_distance(key, n); d <= limit) {
+      ranked.emplace_back(d, n);
+    }
+  }
+  std::ranges::sort(ranked);
+  std::vector<std::string_view> out;
+  for (const auto& r : ranked | std::views::take(3)) {
+    out.push_back(r.second);
+  }
+  return out;
+}
+
 /// One pass over the document against a `Shape` tree.
 ///
 /// Integers-only mode (`integers_only`, used under `--json-lenient`):
@@ -411,6 +458,12 @@ public:
     if (m_pos_ != m_text_.size()) {
       fail(m_pos_, "unexpected data after the end of the document");
     }
+  }
+
+  /// The first member name the shape tree does not know, if any.
+  [[nodiscard]] std::optional<UnknownJsonMember> take_unknown() noexcept
+  {
+    return std::move(m_unknown_);
   }
 
   /// JSON path of the value being checked (`system.bus_array[3].uid`).
@@ -963,8 +1016,24 @@ private:
             s->members, key, {}, &decltype(s->members)::value_type::first);
         if (it != s->members.end() && it->first == key) {
           member = it->second;
+        } else if (!m_unknown_) {
+          // Unknown names are left to the daw parse, which reports them;
+          // the first one is kept for `find_unknown_json_member`.
+          std::vector<std::string_view> names;
+          names.reserve(s->members.size());
+          for (const auto& m : s->members) {
+            names.push_back(m.first);
+          }
+          const auto prefix = m_path_.empty() ? std::string {} : path() + ".";
+          UnknownJsonMember u {
+              .path = prefix + std::string {key},
+              .suggestions = {},
+          };
+          for (const auto near : nearest_member_names(key, names)) {
+            u.suggestions.push_back(prefix + std::string {near});
+          }
+          m_unknown_ = std::move(u);
         }
-        // Unknown names are left to the daw parse, which reports them.
       }
       m_path_.push_back({.key = key});
       value(member);
@@ -1024,6 +1093,7 @@ private:
   bool m_duplicates_;
   std::size_t m_pos_ {0};
   std::vector<Segment> m_path_ {};
+  std::optional<UnknownJsonMember> m_unknown_ {};
 };
 
 [[nodiscard]] std::pair<std::size_t, std::size_t> line_col(
@@ -1142,6 +1212,26 @@ namespace
 }
 
 }  // namespace
+
+std::optional<UnknownJsonMember> find_unknown_json_member(std::string_view text,
+                                                          JsonStrictRoot root)
+{
+  const Shape* shape = root_shape(root);
+  if (shape == nullptr) {
+    return std::nullopt;
+  }
+  Validator validator {
+      text,
+      root == JsonStrictRoot::planning,
+      /*integers_only=*/false,
+  };
+  try {
+    validator.run(shape);
+  } catch (const Failure&) {
+    // A bad value after the unknown name does not hide it.
+  }
+  return validator.take_unknown();
+}
 
 std::optional<std::string> validate_json_utf8(std::string_view text,
                                               bool redact)

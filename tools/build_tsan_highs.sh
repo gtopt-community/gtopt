@@ -66,6 +66,11 @@ fi
 git -C "$SRC" checkout -q "v${VERSION}"
 
 flags="-fsanitize=thread -O1 -g"
+# HiPO stays OFF here (gtopt 1.4.0 otherwise requires it): this HiGHS
+# exists to show races of HiGHS's own MIP workers, and HiPO's OpenBLAS
+# runs its own thread pool that would need TSan instrumentation too (else
+# false reports).  TSan barrier solves therefore run IPX; the gtopt
+# configure only warns (TSan builds are not Release).
 cmake -S "$SRC" -B "${SRC}/build-tsan" -G Ninja \
   -DCMAKE_BUILD_TYPE=None \
   -DCMAKE_C_COMPILER="$CC_BIN" -DCMAKE_CXX_COMPILER="$CXX_BIN" \

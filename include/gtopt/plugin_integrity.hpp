@@ -428,6 +428,19 @@ struct LoadedLibraryIdentity
     const std::vector<std::string>& runpath,
     const std::filesystem::path& origin);
 
+/// The `DT_NEEDED` libraries of a plugin that its RUNPATH resolves through
+/// an `$ORIGIN` entry, i.e. that live next to (or below) the plugin's real
+/// directory @p origin: what the dynamic loader would load, in @p needed
+/// order.  A plugin dlopen()ed from its verified descriptor
+/// (`/proc/<pid>/fd/<n>`) sees `$ORIGIN` expanded to `/proc/<pid>/fd`, so
+/// the plugin loader preloads these by full path first (the release
+/// tarball ships libhighs next to the HiGHS plugin).  A library the
+/// RUNPATH resolves elsewhere first (an absolute entry) is not returned.
+[[nodiscard]] std::vector<std::filesystem::path> origin_dependencies(
+    const std::vector<std::string>& needed,
+    const std::vector<std::string>& runpath,
+    const std::filesystem::path& origin);
+
 // ── Plugin trust (opt-in production mode) ──────────────────
 
 /// How far gtopt trusts the plugin search path and the plugin files.

@@ -61,6 +61,7 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "apertures",
         "num_apertures",
         "aperture_selection_mode",
+        "aperture_order_check",
         "aperture_solve_order",
         "dependent_hydrology_mode",
         "aperture_directory",
@@ -1178,6 +1179,34 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "max_stored_cuts",
         "[sddp] Max stored cuts per scene (0=unlimited; oldest dropped first)",
         _builtin("sddp_options", "max_stored_cuts"),
+    ),
+    (
+        "cut_filter_mode",
+        "[sddp] Dominated-cut filter: 'off' or 'dominance' (exact box-dominance "
+        "sweep of stored optimality cuts; the lower bound does not move)",
+        _builtin("sddp_options", "cut_filter_mode"),
+    ),
+    (
+        "cut_filter_interval",
+        "[sddp] Iterations between dominance-filter sweeps [count]",
+        _builtin("sddp_options", "cut_filter_interval"),
+    ),
+    (
+        "cut_filter_keep_recent_iters",
+        "[sddp] Never filter cuts younger than this many iterations [count]",
+        _builtin("sddp_options", "cut_filter_keep_recent_iters"),
+    ),
+    (
+        "cut_filter_min_cell_cuts",
+        "[sddp] Only (scene,phase) cells with more stored optimality cuts "
+        "than this are swept [count]",
+        _builtin("sddp_options", "cut_filter_min_cell_cuts"),
+    ),
+    (
+        "cut_filter_tol",
+        "[sddp] Dominance tolerance: delete a cut when its box margin "
+        ">= -tol against a kept cut (absorbs roundoff only)",
+        _builtin("sddp_options", "cut_filter_tol"),
     ),
     (
         "simulation_mode",
@@ -2743,7 +2772,9 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "prev_stage_link",
         "[model] What a user-constraint `<attr>_prev` term reads at the first block of a stage "
         "whose previous stage is in the same phase: `stage` = that stage's last block, "
-        "`none` = 0, `period` = on a periodic stage its own last block (the cycle wraps)",
+        "`none` = 0, `period` = on a periodic stage its own last block (the cycle wraps), "
+        "`phase` = also chain across phase boundaries to the previous phase's terminal "
+        "value (cross-phase state link; the horizon start still reads `initial_<attr>`)",
         None,
     ),
     (
@@ -3453,6 +3484,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "[sddp] Which `num_apertures` entries are taken: `head` (first N, the wettest with "
         "`plp2gtopt` ordering), `stride` (evenly spaced), `tail` (last N)",
         None,
+    ),
+    (
+        "aperture_order_check",
+        "[sddp] Wetness-order safeguard of `Phase.apertures` when `num_apertures` "
+        "sub-selects: `warn` (one warning per phase whose list is not ordered "
+        "wettest -> driest) or `off`; never changes the selection",
+        _builtin("sddp_options", "aperture_order_check"),
     ),
     (
         "aperture_solve_order",

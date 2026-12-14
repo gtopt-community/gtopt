@@ -387,6 +387,19 @@ auto LinearInterface::write_lp(const std::string& filename,
             "confidential market mode: model file '{}' not written", filename),
     });
   }
+  // A released or never-loaded backend (low_memory deferred load) has
+  // nothing to write: report it instead of dereferencing a null backend.
+  // Callers that may hold such a cell build it first (`ensure_backend` /
+  // `SystemLP::ensure_lp_built`, as `PlanningLP::write_lp` does).
+  if (m_backend_ == nullptr) {
+    return std::unexpected(Error {
+        .code = ErrorCode::SolverError,
+        .message = std::format(
+            "cannot write '{}': the LP backend is not loaded (released "
+            "under low_memory); build the cell before writing it",
+            filename),
+    });
+  }
 
   // Names may be missing entirely (flatten ran without
   // `LpMatrixOptions::{col,row}_with_names`) or populated only for a

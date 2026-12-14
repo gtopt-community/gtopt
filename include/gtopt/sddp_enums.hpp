@@ -1683,6 +1683,53 @@ inline constexpr auto simulation_ub_check_entries =
   return std::span {simulation_ub_check_entries};
 }
 
+// ─── ApertureOrderCheck ─────────────────────────────────────────────────────
+
+/**
+ * @brief Wetness-order coherence check of `Phase.apertures` for
+ *        `aperture_selection_mode` truncation.
+ *
+ * `num_apertures` sub-selection (`head` / `tail` / `stride`) assumes each
+ * phase's aperture list is written wettest → driest (that is the documented
+ * contract and what generators like plp2gtopt emit).  When the assumption
+ * fails — e.g. an arbitrary-order list — `head` silently solves the DRIEST
+ * opening as if it were the wettest, the warmup trains on wrong hydrology
+ * and the cascade inherits invalid cuts.
+ *
+ * At validation time, when sub-selection is active (0 < num_apertures <
+ * list length), the check scores each aperture of each phase by its
+ * per-phase inflow energy (sum of `Flow.discharge` over the phase's
+ * blocks, indexed by the aperture's `source_scenario`) and warns when the
+ * picked extreme (`head`: the first entry; `tail`: the last; `stride`
+ * with N ≥ 2: both ends) is not the corresponding wetness extreme.
+ *
+ * - `warn` (default): one warning per offending phase, naming the phase,
+ *   the selected aperture and its inflow-energy ratio vs the extreme.
+ * - `off`: no check.
+ *
+ * The check is a safeguard only: it never changes what `head`/`tail`/
+ * `stride` select (validated cases depend on the file order).  It only
+ * sees inflows given as inline per-scenario `[scenario][stage][block]`
+ * arrays; phases whose inflows are file-backed or not resolvable are
+ * skipped silently.
+ */
+enum class ApertureOrderCheck : uint8_t
+{
+  warn = 0,  ///< Warn per offending phase (DEFAULT)
+  off = 1,  ///< No check
+};
+
+inline constexpr auto aperture_order_check_entries =
+    std::to_array<EnumEntry<ApertureOrderCheck>>({
+        {.name = "warn", .value = ApertureOrderCheck::warn},
+        {.name = "off", .value = ApertureOrderCheck::off},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ApertureOrderCheck /*tag*/) noexcept
+{
+  return std::span {aperture_order_check_entries};
+}
+
 // ─── HotStartMode ──────────────────────────────────────────────────────────
 
 /**
@@ -2066,6 +2113,41 @@ inline constexpr auto cut_key_mismatch_mode_entries =
 [[nodiscard]] constexpr auto enum_entries(CutKeyMismatchMode /*tag*/) noexcept
 {
   return std::span {cut_key_mismatch_mode_entries};
+}
+
+// ─── InheritCutsLbFailedMode ───────────────────────────────────────────────
+
+/**
+ * @brief What a cascade level does when its inherited cuts fail the
+ *        inherited-bound check (LB above UB after the level's first
+ *        iteration; `CascadeTransition::inherit_cuts_lb_failed`).
+ *
+ * - `warn`:  log it and keep the cuts (default).  The level's gap is then
+ *            NOT a valid convergence certificate (it may be negative),
+ *            which the level summary says; convergence is not blocked.
+ * - `purge`: remove every cut of the level (the inherited ones and those
+ *            its first iteration built on them) and re-solve the level
+ *            with its own cuts only.
+ * - `error`: abort the cascade at the level.
+ */
+enum class InheritCutsLbFailedMode : uint8_t
+{
+  warn = 0,  ///< Log and keep the cuts (default)
+  purge = 1,  ///< Drop every cut and re-solve with own cuts only
+  error = 2,  ///< Abort the cascade
+};
+
+inline constexpr auto inherit_cuts_lb_failed_mode_entries =
+    std::to_array<EnumEntry<InheritCutsLbFailedMode>>({
+        {.name = "warn", .value = InheritCutsLbFailedMode::warn},
+        {.name = "purge", .value = InheritCutsLbFailedMode::purge},
+        {.name = "error", .value = InheritCutsLbFailedMode::error},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    InheritCutsLbFailedMode /*tag*/) noexcept
+{
+  return std::span {inherit_cuts_lb_failed_mode_entries};
 }
 
 // ─── ModelOptionsInherit ───────────────────────────────────────────────────

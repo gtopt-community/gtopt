@@ -136,9 +136,8 @@ def objective(
     """(status name, objective [USD]) of ``solution.csv``, summed over its
     (scene, phase) rows.  Raises :class:`MissingOutputError` if absent.
 
-    gtopt writes an infeasible monolithic solve as ``status_name =
-    unknown`` with ``infeasible_count >= 1``; that row reads as
-    ``infeasible``.
+    gtopt writes an infeasible cell as ``status_name = infeasible`` with
+    ``obj_value = nan``, so the total is NaN then.
     """
     path = outdir / "solution.csv"
     if not path.exists():
@@ -150,8 +149,6 @@ def objective(
     total, status = 0.0, "optimal"
     for row in rows:
         name = str(row.get("status_name", "optimal"))
-        if name == "unknown" and int(row.get("infeasible_count") or 0) > 0:
-            name = "infeasible"
         if name != "optimal":
             status = name
         obj = resolve_objective(row, fallback_scale=fallback)

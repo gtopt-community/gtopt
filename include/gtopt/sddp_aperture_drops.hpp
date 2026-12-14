@@ -41,6 +41,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -208,6 +209,19 @@ struct ApertureIterationCounts
     return gtopt::add_sat(infeasible, fcuts);
   }
 };
+
+/// Why a met convergence criterion was refused for aperture reasons:
+/// "<d> dropped, <f> aperture fcut(s)", plus ", the LB is over a rescaled
+/// distribution" when @p dropped > 0.  Feasibility cuts (`fcuts`) are
+/// not drops, so a pass with only fcuts used to print "0 aperture(s)
+/// infeasible".
+[[nodiscard]] std::string aperture_blocked_text(int dropped, int fcuts);
+
+/// "<n> aperture solve(s) dropped (<i> infeasible, <f> failed: time limit
+/// / numerical / non-optimal)": time-limit and other failures are not
+/// counted as infeasible.
+[[nodiscard]] std::string aperture_drop_kinds_text(
+    const ApertureIterationCounts& counts);
 
 /// (uid, drop count) entry of the summary's top lists.
 struct ApertureDropCount

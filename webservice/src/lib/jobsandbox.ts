@@ -4,12 +4,15 @@
  *  - `jobEnvironment()`   — the minimal environment a gtopt child gets
  *    (fixed PATH, HOME/TMPDIR inside the job directory,
  *    `GTOPT_CONFIG=/dev/null`, plus an allowlist of solver variables).
- *  - `jobForcedOptions()` — `--set` overrides every job runs with
- *    (output and log directories inside the job, no LP debug dumps).
+ *  - `jobForcedOptions()` — options every job runs with (output and log
+ *    directories inside the job, no LP debug dumps, and gtopt's own path
+ *    sandbox `--sandbox-root <job dir>`).
  *  - `checkCaseJson()`    — refuses uploaded case JSON whose path-like
  *    options are absolute or climb out of the job directory.
- *  - `checkCaseDir()`     — runs `checkCaseJson()` on every `.json` file
- *    of an extracted case.
+ *  - `checkCaseDir()`     — runs `checkCaseJson()` on every file of an
+ *    extracted case that gtopt would read as JSON (`.json`, `.json.gz`,
+ *    `.json.zst`); a file it cannot parse, or cannot inspect at all
+ *    (`.json.gtseal`), is refused.
  *  - `redactJobTokens()`  — shortens job tokens (UUIDs) in log lines.
  *  - `publicJobError()`   — the job error reported through the API
  *    (exit code only; the solver output stays in the per-job logs).
@@ -22,6 +25,7 @@
 
 import { promises as fs } from "fs";
 import path from "path";
+import zlib from "zlib";
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -89,8 +93,13 @@ export function jobEnvironment(
 // Forced options
 // ---------------------------------------------------------------------------
 
-/** `--set` arguments applied after the case options (they win). */
-export function jobForcedOptions(outputDir: string, logDir: string): string[] {
+/**
+ * Arguments applied after the case options (they win): output and log
+ * directories, no LP debug dumps, and `--sandbox-root <jobDir>` so gtopt
+ * itself refuses every file the case reads or writes outside the job
+ * directory (defence in depth behind {@link checkCaseDir}).
+ */
+export function jobForcedOptions(outputDir: string, logDir: string, sandboxRoot: string): string[] {
   return [
     "--set",
     `output_directory=${outputDir}`,
@@ -98,6 +107,8 @@ export function jobForcedOptions(outputDir: string, logDir: string): string[] {
     `log_directory=${logDir}`,
     "--set",
     "lp_debug=false",
+    "--sandbox-root",
+    sandboxRoot,
   ];
 }
 
@@ -150,27 +161,85 @@ export function checkCaseJson(doc: unknown, where = "$"): CaseCheck {
   return { ok: true };
 }
 
-async function* jsonFiles(dir: string): AsyncGenerator<string> {
+/**
+ * How gtopt reads a case file name as JSON (`resolve_json_file`,
+ * `gtopt_json_io_parse.cpp`): plain, gzip, zstd, or sealed (encrypted).
+ * Matched case-insensitively, so the check is never laxer than gtopt.
+ */
+type JsonKind = "plain" | "gzip" | "zstd" | "sealed";
+
+function jsonKind(name: string): JsonKind | null {
+  const n = name.toLowerCase();
+  if (n.endsWith(".json")) return "plain";
+  if (n.endsWith(".json.gz")) return "gzip";
+  if (n.endsWith(".json.zst")) return "zstd";
+  if (n.endsWith(".json.gtseal")) return "sealed";
+  return null;
+}
+
+async function* jsonFiles(dir: string): AsyncGenerator<[string, JsonKind]> {
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) yield* jsonFiles(full);
-    else if (entry.isFile() && entry.name.toLowerCase().endsWith(".json")) yield full;
+    if (entry.isDirectory()) {
+      yield* jsonFiles(full);
+      continue;
+    }
+    const kind = jsonKind(entry.name);
+    if (kind !== null && entry.isFile()) yield [full, kind];
   }
 }
 
-/** Run {@link checkCaseJson} on every `.json` file below `inputDir`. */
+/** The decompressed text of a case JSON file, or an error. */
+function decodeCaseJson(raw: Buffer, kind: JsonKind): { text: string } | { error: string } {
+  const maxOutputLength = MAX_CASE_JSON_BYTES;
+  try {
+    switch (kind) {
+      case "plain":
+        return { text: raw.toString("utf-8") };
+      case "gzip":
+        return { text: zlib.gunzipSync(raw, { maxOutputLength }).toString("utf-8") };
+      case "zstd": {
+        const zstd = (zlib as unknown as Record<string, unknown>).zstdDecompressSync as
+          | ((b: Buffer, o: { maxOutputLength: number }) => Buffer)
+          | undefined;
+        if (typeof zstd !== "function") {
+          return { error: "is zstd-compressed and this webservice cannot inspect it; upload it as .json or .json.gz" };
+        }
+        return { text: zstd(raw, { maxOutputLength }).toString("utf-8") };
+      }
+      case "sealed":
+        return { error: "is a sealed (encrypted) planning file, which the webservice cannot inspect" };
+    }
+  } catch {
+    return { error: `does not decompress (or decompresses to more than ${MAX_CASE_JSON_BYTES} bytes)` };
+  }
+}
+
+/**
+ * Run {@link checkCaseJson} on every file below `inputDir` that gtopt
+ * would read as JSON.  A file the check cannot parse is refused, never
+ * skipped: gtopt reads more than `JSON.parse` (compressed files, `#`
+ * comments), so a skipped file could carry paths out of the job.
+ */
 export async function checkCaseDir(inputDir: string): Promise<CaseCheck> {
-  for await (const file of jsonFiles(inputDir)) {
+  for await (const [file, kind] of jsonFiles(inputDir)) {
     const rel = path.relative(inputDir, file);
     const stat = await fs.stat(file);
     if (stat.size > MAX_CASE_JSON_BYTES) {
       return { ok: false, error: `${rel} is larger than ${MAX_CASE_JSON_BYTES} bytes` };
     }
+    const decoded = decodeCaseJson(await fs.readFile(file), kind);
+    if ("error" in decoded) {
+      return { ok: false, error: `${rel} ${decoded.error}` };
+    }
     let doc: unknown;
     try {
-      doc = JSON.parse(await fs.readFile(file, "utf-8"));
+      doc = JSON.parse(decoded.text);
     } catch {
-      continue; // not JSON gtopt would read either; gtopt reports it
+      return {
+        ok: false,
+        error: `${rel} is not plain JSON (no comments); the webservice cannot check its paths`,
+      };
     }
     const res = checkCaseJson(doc, rel);
     if (!res.ok) return res;
@@ -412,13 +481,14 @@ export function jobCommand(
   systemFileArg: string,
   outputDir: string,
   logDir: string,
+  sandboxRoot: string,
   env: Record<string, string | undefined> = process.env
 ): { ok: true; command: JobCommand } | { ok: false; error: string } {
   const extra = checkExtraArgs(splitExtraArgs(env[EXTRA_ARGS_ENV]), env);
   if (!extra.ok) return extra;
   const limits = jobLimits(env);
   if (!limits.ok) return limits;
-  const gtoptArgs = [systemFileArg, ...extra.args, ...jobForcedOptions(outputDir, logDir)];
+  const gtoptArgs = [systemFileArg, ...extra.args, ...jobForcedOptions(outputDir, logDir, sandboxRoot)];
   if (limits.prlimitArgs.length === 0) {
     return { ok: true, command: { program: gtoptBin, args: gtoptArgs } };
   }

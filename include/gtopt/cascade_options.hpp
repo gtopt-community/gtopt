@@ -76,6 +76,12 @@ struct CascadeTransition
   /// more than this (relative to |UB|) is reported as an ERROR naming the
   /// transition (default 1e-4; negative disables the check).
   OptReal inherit_cuts_lb_tol {};
+  /// What the level does when the inherited-bound check above fails:
+  /// `"warn"` (default) logs it and keeps the cuts (the gap is then not a
+  /// valid convergence certificate), `"purge"` drops every cut and
+  /// re-solves the level with its own cuts only, `"error"` aborts the
+  /// cascade.  See `InheritCutsLbFailedMode`.
+  OptName inherit_cuts_lb_failed {};
 
   void merge(const CascadeTransition& opts)
   {
@@ -87,6 +93,7 @@ struct CascadeTransition
     merge_opt(inherit_cuts_state_map_file, opts.inherit_cuts_state_map_file);
     merge_opt(inherit_cuts_max_loss, opts.inherit_cuts_max_loss);
     merge_opt(inherit_cuts_lb_tol, opts.inherit_cuts_lb_tol);
+    merge_opt(inherit_cuts_lb_failed, opts.inherit_cuts_lb_failed);
   }
 };
 

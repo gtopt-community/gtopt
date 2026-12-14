@@ -3,6 +3,8 @@
 #include <doctest/doctest.h>
 #include <gtopt/json/json_demand.hpp>
 
+#include "../require_value.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("Demand daw json test")
@@ -111,19 +113,19 @@ TEST_CASE("Demand zip parses, defaults to a fixed PQ load, round-trips")
   })";
 
   const auto dem = daw::json::from_json<gtopt::Demand>(json_data);
-  REQUIRE(dem.zip.has_value());
-  CHECK(dem.zip->pz == doctest::Approx(0.3));
-  CHECK(dem.zip->pi == doctest::Approx(0.2));
-  CHECK(dem.zip->pp == doctest::Approx(0.5));
-  CHECK(dem.zip->qz == doctest::Approx(0.1));
-  CHECK(dem.zip->qi == doctest::Approx(0.4));
-  CHECK(dem.zip->qp == doctest::Approx(0.5));
+  const auto& zip = gtopt::test_support::require_value(dem.zip);
+  CHECK(zip.pz == doctest::Approx(0.3));
+  CHECK(zip.pi == doctest::Approx(0.2));
+  CHECK(zip.pp == doctest::Approx(0.5));
+  CHECK(zip.qz == doctest::Approx(0.1));
+  CHECK(zip.qi == doctest::Approx(0.4));
+  CHECK(zip.qp == doctest::Approx(0.5));
 
   const auto roundtrip =
       daw::json::from_json<gtopt::Demand>(daw::json::to_json(dem));
-  REQUIRE(roundtrip.zip.has_value());
-  CHECK(roundtrip.zip->pz == doctest::Approx(0.3));
-  CHECK(roundtrip.zip->qp == doctest::Approx(0.5));
+  const auto& rt_zip = gtopt::test_support::require_value(roundtrip.zip);
+  CHECK(rt_zip.pz == doctest::Approx(0.3));
+  CHECK(rt_zip.qp == doctest::Approx(0.5));
 }
 
 TEST_CASE("Demand zip: empty object is all-zero (fixed PQ), absent is nullopt")
@@ -134,13 +136,13 @@ TEST_CASE("Demand zip: empty object is all-zero (fixed PQ), absent is nullopt")
     "bus": 1,
     "zip": {}
   })");
-  REQUIRE(empty_zip.zip.has_value());
-  CHECK(empty_zip.zip->pz == 0.0);
-  CHECK(empty_zip.zip->pi == 0.0);
-  CHECK(empty_zip.zip->pp == 0.0);
-  CHECK(empty_zip.zip->qz == 0.0);
-  CHECK(empty_zip.zip->qi == 0.0);
-  CHECK(empty_zip.zip->qp == 0.0);
+  const auto& ez = gtopt::test_support::require_value(empty_zip.zip);
+  CHECK(ez.pz == 0.0);
+  CHECK(ez.pi == 0.0);
+  CHECK(ez.pp == 0.0);
+  CHECK(ez.qz == 0.0);
+  CHECK(ez.qi == 0.0);
+  CHECK(ez.qp == 0.0);
 
   const auto no_zip = daw::json::from_json<gtopt::Demand>(R"({
     "uid": 7,

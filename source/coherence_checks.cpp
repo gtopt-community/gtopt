@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 /**
  * @file      coherence_checks.cpp
- * @brief Coherence validators V1–V5 
+ * @brief Coherence validators V1–V5
  * @date      2026-12-06
  * @author    marcelo
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
@@ -1153,6 +1153,18 @@ void coh_v5_handoff(ValidationResult& res, const CoherenceCase& c)
     }
   }
 }
+/// Where an effective inertia value came from, for the V3 message:
+/// "" when unset, "generator" when inherited from the Generator, else
+/// "inertia_provision".
+[[nodiscard]] constexpr std::string_view inertia_value_source(
+    bool present, bool inherited) noexcept
+{
+  if (!present) {
+    return "";
+  }
+  return inherited ? "generator" : "inertia_provision";
+}
+
 }  // namespace
 
 std::string machine_table_sha256(const CoherenceSide& side)
@@ -1416,12 +1428,10 @@ CoherenceSide gtopt_side(const SystemLP& system,
       const auto eff = effective_inertia(p, gl->generator());
       side.machines[m].mbase = eff.rated_power.value_or(k_nan);
       side.machines[m].h = eff.inertia_constant.value_or(k_nan);
-      side.machines[m].mbase_source = eff.rated_power
-          ? (eff.inherited_s ? "generator" : "inertia_provision")
-          : "";
-      side.machines[m].h_source = eff.inertia_constant
-          ? (eff.inherited_h ? "generator" : "inertia_provision")
-          : "";
+      side.machines[m].mbase_source =
+          inertia_value_source(eff.rated_power.has_value(), eff.inherited_s);
+      side.machines[m].h_source = inertia_value_source(
+          eff.inertia_constant.has_value(), eff.inherited_h);
     }
   }
   return side;

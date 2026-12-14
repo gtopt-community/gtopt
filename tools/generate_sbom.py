@@ -93,7 +93,16 @@ SEALED_RUNTIME: tuple[tuple[str, str, str], ...] = (
     ("brotli", "MIT", ""),
 )
 SEALED_SOLVER_LICENCES: dict[str, tuple[tuple[str, str], ...]] = {
-    "highs": (("highs", "MIT"),),
+    # HiGHS with HiPO (required since gtopt 1.4.0): libhighs_extras bundles
+    # METIS, AMD, QDLDL and RCM, and links the OpenBLAS it was built with.
+    "highs": (
+        ("highs", "MIT"),
+        ("highs-hipo-metis", "Apache-2.0"),
+        ("highs-hipo-amd", "BSD-3-Clause"),
+        ("highs-hipo-qdldl", "Apache-2.0"),
+        ("highs-hipo-rcm", "MIT"),
+        ("openblas", "BSD-3-Clause"),
+    ),
     "osi": (
         ("coin-or-clp", "EPL-2.0"),
         ("coin-or-cbc", "EPL-2.0"),
@@ -109,6 +118,30 @@ SEALED_SOLVER_LICENCES: dict[str, tuple[tuple[str, str], ...]] = {
     "gurobi": (("gurobi", "LicenseRef-Gurobi-proprietary"),),
     "mindopt": (("mindopt", "LicenseRef-MindOpt-proprietary"),),
 }
+
+
+# HiPO's bundled / linked components (HiGHS THIRD_PARTY_NOTICES.md; the
+# OpenBLAS tag HiGHS 1.16.1 builds, commit-pinned in build_sealed_deps.sh):
+# (name, version, SPDX licence, purl, vcs).
+HIGHS_HIPO_COMPONENTS: tuple[tuple[str, str, str, str, str], ...] = (
+    (
+        "OpenBLAS",
+        "0.3.30",
+        "BSD-3-Clause",
+        "pkg:github/openmathlib/openblas@v0.3.30",
+        "https://github.com/OpenMathLib/OpenBLAS",
+    ),
+    ("METIS", "", "Apache-2.0", "", "https://github.com/KarypisLab/METIS"),
+    (
+        "AMD (SuiteSparse)",
+        "",
+        "BSD-3-Clause",
+        "",
+        "https://github.com/DrTimothyAldenDavis/SuiteSparse",
+    ),
+    ("QDLDL", "", "Apache-2.0", "", "https://github.com/osqp/qdldl"),
+    ("RCM", "", "MIT", "", ""),
+)
 
 
 def _cache_on(value: str) -> bool:
@@ -442,6 +475,22 @@ def collect_components(
                     },
                 )
             )
+            # HiPO (required since gtopt 1.4.0): what HiGHS's
+            # libhighs_extras bundles, and the OpenBLAS it links; shipped
+            # next to libhighs (release.yml, the sealed package).
+            for name, ver, lic, purl, vcs in HIGHS_HIPO_COMPONENTS:
+                comp = _component(
+                    "library",
+                    name,
+                    ver,
+                    purl=purl,
+                    vcs=vcs,
+                    properties={
+                        "gtopt:note": f"HiGHS {m.group(1)} HiPO (libhighs_extras)",
+                    },
+                )
+                comp["licenses"] = [{"expression": lic}]
+                comps.append(comp)
 
     for rel in LOCK_FILES:
         path = repo / rel

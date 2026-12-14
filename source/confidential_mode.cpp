@@ -385,9 +385,10 @@ std::expected<void, std::string> ConfidentialMode::configure_outputs(
     extra.push_back(*pk);
   }
   if (io.encrypt_outputs.value_or(false) && !active()) {
-    return std::unexpected(std::string {
-        "integrity_options.encrypt_outputs needs confidential market mode "
-        "(a sealed input and its decrypt key)"});
+    return std::unexpected(
+        std::string {"Invalid options: integrity_options.encrypt_outputs needs "
+                     "confidential market mode "
+                     "(a sealed input and its decrypt key)"});
   }
   const std::scoped_lock lock(m_mutex_);
   if (extra.size() + 1 > seal::max_recipients) {

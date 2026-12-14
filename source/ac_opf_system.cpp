@@ -515,18 +515,20 @@ public:
     m_opts_.vmax = m_cfg_.vmax;
     m_opts_.redispatch_premium = m_cfg_.redispatch_premium;
     m_opts_.load_shed = m_cfg_.load_shed;
-    m_fail_cost_ = ac_opf_shed_cost(m_cfg_.load_shed, opts.demand_fail_cost());
+    // The system VOLL: the global demand_fail_cost, else the largest
+    // per-demand fcost (`PlanningOptionsLP::system_voll`).
+    m_fail_cost_ = ac_opf_shed_cost(m_cfg_.load_shed, opts.system_voll());
     if (m_cfg_.load_shed
-        && opts.demand_fail_cost() < PlanningOptionsLP::voll_fallback_price)
+        && opts.system_voll() < PlanningOptionsLP::voll_fallback_price)
     {
       static WarnOnceFlag warned_shed_floor;
-      warn_once(
-          warned_shed_floor,
-          "AC-OPF: ac_opf_load_shed with demand_fail_cost = {} USD/MWh; "
-          "load shedding is priced at the fallback price {} USD/MWh (VOLL "
-          "absent or below 1 USD/MWh)",
-          opts.demand_fail_cost(),
-          PlanningOptionsLP::voll_fallback_price);
+      warn_once(warned_shed_floor,
+                "AC-OPF: ac_opf_load_shed with system VOLL = {} USD/MWh "
+                "(demand_fail_cost and every Demand.fcost); load shedding is "
+                "priced at the fallback price {} USD/MWh (VOLL absent or below "
+                "1 USD/MWh)",
+                opts.system_voll(),
+                PlanningOptionsLP::voll_fallback_price);
     }
   }
 

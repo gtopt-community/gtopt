@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <optional>
 #include <string>
@@ -21,11 +22,13 @@
 #include <dlfcn.h>
 #include <doctest/doctest.h>
 #include <gtopt/install_manifest.hpp>
+#include <gtopt/platform/posix_io.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sealed_mode.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/solver_registry.hpp>
+#include <link.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -160,7 +163,18 @@ TEST_CASE("sealed loader: a listed, well-owned plugin loads")  // NOLINT
   auto file = sealed::open_verified(t->plugin, t->trusted, ::geteuid());
   REQUIRE(file.has_value());
   CHECK(file->sha256() == *t->trusted.digest_of(t->plugin));
-  CHECK(file->proc_path().starts_with("/proc/self/fd/"));
+  CHECK(file->proc_path()
+        == std::format("/proc/{}/fd/{}", ::getpid(), file->fd()));
+  CHECK(platform::proc_fd_path(7) == std::format("/proc/{}/fd/7", ::getpid()));
+
+  // The verified object's link-map name: /proc/<pid>/fd/<n>, which gdb
+  // resolves in the inferior (never /proc/self/fd: gdb's own fds).
+  struct link_map* lm = nullptr;
+  REQUIRE(::dlinfo(*handle, RTLD_DI_LINKMAP, static_cast<void*>(&lm)) == 0);
+  const std::string name = lm != nullptr && lm->l_name != nullptr
+      ? std::string {lm->l_name}
+      : std::string {};
+  CHECK(name.starts_with(std::format("/proc/{}/fd/", ::getpid())));
 }
 
 TEST_CASE("sealed loader: a wrong hash is refused")  // NOLINT
@@ -301,6 +315,46 @@ TEST_CASE("sealed loader: a plugin swapped after verification")  // NOLINT
     auto again = sealed::dlopen_verified(t->plugin, t->trusted, RTLD_NOW);
     REQUIRE_FALSE(again.has_value());
     CHECK(sealed_test_contains(again.error(), "differs"));
+  }
+}
+
+TEST_CASE("sealed loader: dlopen companions")  // NOLINT
+{
+  CHECK(sealed::dlopen_companions("libhighs.so.1")
+        == std::vector<std::string_view> {"libhighs_extras.so"});
+  CHECK(sealed::dlopen_companions("libhighs.so.1.16.1").size() == 1);
+  CHECK(sealed::dlopen_companions("libhighs_extras.so").empty());
+  CHECK(sealed::dlopen_companions("libgtopt_solver_highs.so").empty());
+  CHECK(sealed::dlopen_companions("libz.so.1").empty());
+
+  // A listed companion is verified and loaded with libhighs: a tampered
+  // one refuses the load; an unlisted one is skipped.
+  auto t = SealedTestInstall::make("sealed_companion", "libhighs.so.1");
+  if (!t) {
+    MESSAGE("zlib is linked statically: no shared library to copy");
+    return;
+  }
+  const auto extras = t->plugin.parent_path() / "libhighs_extras.so";
+  fs::copy_file(t->plugin, extras, fs::copy_options::overwrite_existing);
+  fs::permissions(extras, fs::perms(0644));
+
+  SUBCASE("unlisted companion: libhighs still loads")
+  {
+    auto h = sealed::dlopen_verified(t->plugin, t->trusted, RTLD_NOW);
+    CHECK_MESSAGE(h.has_value(), h.error_or(""));
+  }
+  SUBCASE("listed companion with a wrong hash: refused")
+  {
+    t->trusted.sha256.emplace(extras, std::string(64, '0'));
+    auto h = sealed::dlopen_verified(t->plugin, t->trusted, RTLD_NOW);
+    REQUIRE_FALSE(h.has_value());
+    CHECK(sealed_test_contains(h.error(), "companion libhighs_extras.so"));
+  }
+  SUBCASE("listed companion: verified and loaded")
+  {
+    t->trusted.sha256.emplace(extras, sha256_file_hex(extras).value_or(""));
+    auto h = sealed::dlopen_verified(t->plugin, t->trusted, RTLD_NOW);
+    CHECK_MESSAGE(h.has_value(), h.error_or(""));
   }
 }
 

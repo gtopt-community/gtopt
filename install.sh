@@ -674,10 +674,13 @@ find_cmake() {
   echo "$venv/bin/cmake"
 }
 
-# HiGHS: an explicit HIGHS_ROOT_DIR / HiGHS_ROOT when it holds a HiGHS,
-# else the apt package when it is at least the pinned release, otherwise
-# build the pinned release from source into the install prefix (Ubuntu
-# 26.04 / Debian 13 package 1.12, older than the pin).  Sets
+# HiGHS: an explicit HIGHS_ROOT_DIR / HiGHS_ROOT when it holds a HiGHS
+# with HiPO, else an installed distro libhighs-dev when it is at least the
+# pinned release AND has HiPO, otherwise build the pinned release from
+# source with HiPO into the install prefix (Ubuntu 26.04 / Debian 13
+# package 1.12: older than the pin, and no HiPO).  HiPO (HiGHS's parallel
+# interior point, gtopt's `barrier`) is required since 1.4.0: a HiGHS
+# without it runs every barrier solve on the serial IPX.  Sets
 # HIGHS_ROOT_WANT to the prefix of the HiGHS chosen (highs_cmake_args).
 # Keep tag= in sync with .github/actions/install-highs (CI pin, BUILDING.md).
 install_highs() {
@@ -692,33 +695,42 @@ install_highs() {
     if [[ -z $ver ]] && ((DRY == 0)); then
       die "HIGHS_ROOT_DIR / HiGHS_ROOT is $explicit, which holds no HiGHS (no include/highs/HConfig.h)"
     fi
+    if [[ -n $ver ]] && ! highs_has_hipo "$explicit"; then
+      die "HIGHS_ROOT_DIR / HiGHS_ROOT is $explicit: HiGHS $ver without HiPO" \
+        "(no '#define HIPO' in HConfig.h or no lib/libhighs_extras.so)." \
+        "gtopt requires HiPO; rebuild it with -DHIPO=ON -DBUILD_OPENBLAS=ON" \
+        "(BUILDING.md), or unset HIGHS_ROOT_DIR to build the pin here"
+    fi
     say "Using HiGHS ${ver:-(not there yet)} from $explicit (HIGHS_ROOT_DIR / HiGHS_ROOT)"
     HIGHS_ROOT_WANT=$explicit
     return
   fi
-  local apt_ver
+  # A distro libhighs-dev: only an installed one with HiPO is used (no
+  # distribution builds it with HiPO today, so this is the source build).
+  local apt_ver sys=${GTOPT_INSTALL_ROOT:-}/usr
   apt_ver=$(apt-cache policy libhighs-dev 2>/dev/null \
-    | awk '/Candidate:/ {print $2}')
+    | awk '/Installed:/ {print $2}')
   if [[ -n $apt_ver && $apt_ver != "(none)" ]] \
     && dpkg --compare-versions "$apt_ver" ge "${tag#v}"; then
-    say "Installing HiGHS $apt_ver (apt)"
-    # `highs` provides the binary that the libhighs-dev CMake config requires.
-    run $sudo apt-get install -y -q --no-install-recommends libhighs-dev highs
-    HIGHS_ROOT_WANT=/usr
-    return
+    if highs_has_hipo "$sys"; then
+      say "Using HiGHS $apt_ver (apt, with HiPO)"
+      HIGHS_ROOT_WANT=/usr
+      return
+    fi
+    say "Distro libhighs-dev $apt_ver has no HiPO (gtopt requires it); building HiGHS ${tag} with HiPO instead"
   fi
   HIGHS_ROOT_WANT=$prefix
-  local hdr have=""
-  if hdr=$(highs_header "$prefix"); then
+  local have=""
+  if highs_header "$prefix" >/dev/null; then
     have=$(highs_version "$prefix")
   fi
-  if [[ $have == "${tag#v}" ]] && grep -q '^#define HIPO' "$hdr"; then
+  if [[ $have == "${tag#v}" ]] && highs_has_hipo "$prefix"; then
     say "HiGHS $have (with HiPO) already installed in $prefix"
     return
   fi
   local tmp
   tmp=$(mktemp -d)
-  say "Building HiGHS $tag from source (no package at or above ${tag#v})"
+  say "Building HiGHS $tag with HiPO from source (no HiGHS >= ${tag#v} with HiPO found)"
   run git clone -q --depth 1 --branch "$tag" https://github.com/ERGO-Code/HiGHS.git "$tmp/HiGHS"
   if [[ -d $tmp/HiGHS/.git ]]; then
     local got
@@ -749,6 +761,20 @@ install_highs() {
 HIGHS_ROOT_WANT=""
 
 highs_explicit_root() { echo "${HIGHS_ROOT_DIR:-${HiGHS_ROOT:-}}"; }
+
+# highs_has_hipo ROOT: rc 0 when ROOT's HiGHS was built with HiPO: HConfig.h
+# says `#define HIPO` and the libhighs_extras.so HiGHS loads at run time
+# (from libhighs's directory) is there.  A HiGHS built without HiPO ships
+# a stub libhighs_extras.so but `#undef HIPO`.
+highs_has_hipo() {
+  local hdr d
+  hdr=$(highs_header "$1") || return 1
+  grep -q '^#define HIPO\b' "$hdr" || return 1
+  for d in "$1/lib" "$1/lib64" "$1/lib/x86_64-linux-gnu" "$1/lib/aarch64-linux-gnu"; do
+    [[ -e $d/libhighs_extras.so ]] && return 0
+  done
+  return 1
+}
 
 highs_header() {  # highs_header ROOT -> ROOT's HConfig.h (rc 1 if none)
   local h

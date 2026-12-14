@@ -54,6 +54,9 @@ NON_CONTRACT_ENTRIES: dict[tuple[str, str], str] = {
     ("sddp", "pool-memory-limit-mb"): "SddpOptions::pool_memory_limit_mb",
     # Default of pool_cpu_factor for the LP-build pool when it is unset.
     ("sddp", "build-pool-cpu-factor"): "SddpOptions::pool_cpu_factor",
+    # Default of max_iterations for cascade level 0 only, when neither the
+    # level nor the global cascade budget sets a cap.
+    ("sddp", "max-iterations-level0"): "SddpOptions::max_iterations",
 }
 
 #: Option fields of a migrated group with NO built-in default: unset has
@@ -230,6 +233,7 @@ NOT_YET_MIGRATED: dict[str, frozenset[str]] = {
         {
             "inherit_cuts_key_match",
             "inherit_cuts_key_mismatch",
+            "inherit_cuts_lb_failed",
             "inherit_cuts_lb_tol",
             "inherit_cuts_max_loss",
         }

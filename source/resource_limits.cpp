@@ -34,7 +34,8 @@ namespace
     return std::nullopt;
   }
   return std::format(
-      "{} = {} exceeds the limit {} (options.resource_limits.{}; unset it or "
+      "Invalid case for the configured limits: {} = {} exceeds the limit {} "
+      "(options.resource_limits.{}; unset it or "
       "raise it to accept this case)",
       what,
       n,
@@ -150,7 +151,7 @@ std::optional<std::string> check_planning_file_sizes(
   if (!value.has_value()) {
     return std::nullopt;
   }
-  const auto max_bytes = ResourceLimits {.max_input_file_size = *value}
+  const auto max_bytes = ResourceLimits {.max_input_file_size = value}
                              .effective_max_input_file_size();
   if (!max_bytes.has_value()) {
     return std::nullopt;  // explicit <= 0: unlimited
@@ -178,7 +179,7 @@ std::optional<std::uint64_t> planning_input_file_cap(
   if (!value.has_value()) {
     return ResourceLimits::default_max_input_file_size;
   }
-  return ResourceLimits {.max_input_file_size = *value}.input_file_cap();
+  return ResourceLimits {.max_input_file_size = value}.input_file_cap();
 }
 
 }  // namespace gtopt

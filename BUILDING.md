@@ -431,8 +431,9 @@ has different shared libraries: at best it fails to start
 resolves a different, unaudited library.  Build on each host.  The only
 binaries meant to move between machines are the **release artifacts**
 (`gtopt-<tag>-linux-x86_64.tar.gz`, `.github/workflows/release.yml`):
-they ship the non-system libraries next to the binary (`$ORIGIN`:
-spdlog, the pinned HiGHS) and need on the target only the distro
+they are an install tree (`bin/gtopt`, spdlog in `lib/` via
+`$ORIGIN/../lib`, the pinned HiGHS with HiPO next to its plugin in
+`lib/gtopt/plugins/`, `share/gtopt/`) and need on the target only the distro
 libraries plus Arrow/Parquet at the pinned major from the Apache APT
 repository (Route A).
 
@@ -450,62 +451,89 @@ Verify:
 pkg-config --modversion cbc
 ```
 
-#### HiGHS Solver (optional)
+#### HiGHS Solver (with HiPO, required since 1.4.0)
 
-HiGHS is a high-performance open-source LP/MIP solver. It is **not
-packaged** in Ubuntu 24.04 (Noble); apt packages (`libhighs-dev`,
-`libhighs1`) are available starting with Ubuntu 25.04 (Plucky).
+HiGHS is a high-performance open-source LP/MIP solver, and the default
+open solver of gtopt.  **gtopt 1.4.0 requires HiGHS built with HiPO**
+(below), so every build and every shipped package can run HiPO.  The
+default barrier is still IPX in every method; HiPO is the opt-in
+`barrier_solver: hipo` (it stalled the eflow SDDP
+forward pass).  Distribution packages (`libhighs-dev`,
+Ubuntu 25.04+ / Debian 13) are built without HiPO and are therefore not
+used; build the pinned release from source.
 
-On Ubuntu 25.04+:
+Easiest: `bash tools/build_highs_hipo.sh --prefix ~/opt/highs-1.16.1`
+(commit-verified clone, HiPO + OpenBLAS, g++-15 when installed;
+`tools/setup_sandbox.sh` and `install.sh` do the same).  By hand:
 
 ```bash
-sudo apt-get install -y libhighs-dev highs   # `highs` is needed by the package's CMake config
-```
-
-On Ubuntu 24.04, build from source:
-
-```bash
-git clone --depth 1 --branch v1.16.1 https://github.com/ERGO-Code/HiGHS.git /tmp/HiGHS
-cmake -S /tmp/HiGHS -B /tmp/HiGHS/build \
+git clone --depth 1 --branch v1.16.1 https://github.com/ERGO-Code/HiGHS.git ~/tmp/HiGHS
+cmake -S ~/tmp/HiGHS -B ~/tmp/HiGHS/build \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
   -DHIPO=ON -DBUILD_OPENBLAS=ON -DCMAKE_INSTALL_LIBDIR=lib \
-  -DCMAKE_INSTALL_PREFIX=/usr/local
-cmake --build /tmp/HiGHS/build -j$(nproc)
-sudo cmake --install /tmp/HiGHS/build
-sudo ldconfig
-rm -rf /tmp/HiGHS
+  -DCMAKE_INSTALL_PREFIX=$HOME/opt/highs-1.16.1
+cmake --build ~/tmp/HiGHS/build -j$(nproc)
+cmake --install ~/tmp/HiGHS/build
+rm -rf ~/tmp/HiGHS
 ```
 
 Verify:
 
 ```bash
-ls /usr/local/include/highs/Highs.h
-grep '#define HIPO' /usr/local/include/highs/HConfig.h   # HiPO compiled in
+bash tools/build_highs_hipo.sh --check ~/opt/highs-1.16.1   # rc 0 = HiPO
+grep '#define HIPO' ~/opt/highs-1.16.1/include/highs/HConfig.h
+ldd ~/opt/highs-1.16.1/lib/libhighs_extras.so | grep openblas
 ```
 
 **HiPO (parallel interior point).**  `-DHIPO=ON` builds HiGHS's
 factorisation-based interior-point solver, the one gtopt runs for
-`algorithm: barrier` (HiGHS option `solver=ipm` picks HiPO when it is
-available, otherwise the older, serial IPX).  HiPO needs BLAS:
+`algorithm: barrier` with `barrier_solver: hipo` (the default `auto` runs
+the older, serial IPX).  HiPO needs BLAS:
 `-DBUILD_OPENBLAS=ON` fetches OpenBLAS 0.3.30 from GitHub and builds it
 (DYNAMIC_ARCH, so the result runs on any x86-64; it adds a few minutes to
-the build).  To use an installed OpenBLAS instead, drop
-`-DBUILD_OPENBLAS=ON` and pass `-DBLAS_LIBRARIES=/path/libopenblas.so`.
-HiPO's dependencies go into `libhighs_extras.so`, loaded at run time from
-the directory of `libhighs.so` (with `libopenblas.so`), so keep the three
-together.  Without HiPO everything still works; `barrier` then runs IPX.
-Licensing: a HiGHS built with HiPO is Apache-2.0 (it embeds METIS and AMD)
-instead of MIT; both are compatible with gtopt's licences.  The apt
-`libhighs-dev` package has no usable HiPO (the HiGHS docs advise against
-it: its METIS is not thread safe); CI and `install.sh`'s source build use
-the flags above (`install.sh` still takes a distribution package that is
-at least the pinned release, which then runs `barrier` with IPX).
+the build).  HiPO's code goes into `libhighs_extras.so`, which
+`libhighs.so` loads at run time from its own directory; it finds
+`libopenblas.so.0` next to itself (both carry RUNPATH `$ORIGIN`), so
+**keep the three libraries together** -- the release tarball and the
+sealed package ship them side by side.  A HiGHS built without HiPO still
+ships a stub `libhighs_extras.so` and `#undef HIPO`.
+
+How gtopt enforces it:
+
+- configure prints `Solver plugin: HiGHS enabled (1.16.1) with HiPO`; a
+  HiGHS without HiPO is a CMake warning, and a FATAL_ERROR when
+  `GTOPT_HIGHS_REQUIRE_HIPO=ON` (the default for
+  `CMAKE_BUILD_TYPE=Release`, i.e. the release workflow and
+  `install.sh`);
+- at run time, when HiPO is requested, the plugin logs once `HiGHS
+  barrier: HiPO (parallel interior point)`, or a warning that the serial
+  IPX stands in;
+- `tools/check_hipo_smoke.sh <gtopt> cases/ieee_9b` solves the IEEE 9-bus
+  case with `barrier` and `barrier_solver=hipo` and requires HiGHS's own `Running HiPO` banner
+  (release workflow, sealed package).
+
+Licensing: HiGHS itself is MIT.  HiPO adds METIS and QDLDL (Apache-2.0),
+AMD (BSD-3-Clause; HiGHS's own copy, not SuiteSparse's LGPL KLU), RCM
+(MIT) and OpenBLAS (BSD-3-Clause), all compatible with gtopt's licences;
+they are listed in `THIRD_PARTY_NOTICES.md` and the SBOM.
+
+**Sealed static build.**  `tools/build_sealed_deps.sh` builds HiGHS
+static with HiPO (`-DBUILD_SHARED_EXTRAS_LIB=OFF`, OpenBLAS cloned and
+commit-verified, `--openblas-src DIR` for offline builds);
+`cmake_local/FindHiGHS.cmake` then links `libhighs_extras.a` and
+`libopenblas.a` after `libhighs.a`.
+
+**TSan.**  `tools/build_tsan_highs.sh` keeps `-DHIPO=OFF`: the
+instrumented HiGHS exists to see races of HiGHS's own MIP workers; an
+OpenBLAS thread pool built without TSan instrumentation would only add
+false reports.  TSan barrier runs therefore use IPX.
 
 **Reference version: HiGHS 1.16.1.**  CI (`ubuntu.yml`, via
-`.github/actions/install-highs`) builds exactly this tag, and `install.sh`
-builds it whenever the distribution package is older (Ubuntu 26.04 /
-Debian 13 ship `libhighs-dev` 1.12.0).  Tests that compare HiGHS primal
+`.github/actions/install-highs`) builds exactly this tag with HiPO, and
+`install.sh` builds it unless an installed HiGHS at least this release
+already has HiPO (Ubuntu 26.04 / Debian 13 ship `libhighs-dev` 1.12.0,
+without HiPO).  Tests that compare HiGHS primal
 values (goldens) are only guaranteed against 1.16.1: other releases may
 return a different vertex of the same optimal face or different duals.
 The `cases/*/output_highs/` goldens are checked against 1.16.1, and CI
@@ -515,9 +543,11 @@ regenerate the `output_highs/` goldens with the new version.
 
 **Which HiGHS `install.sh` builds against.**  An explicit
 `HIGHS_ROOT_DIR` (or `HiGHS_ROOT`) environment variable wins; it must hold
-a HiGHS (`include/highs/HConfig.h`) and nothing is built.  Otherwise the
-HiGHS that `install.sh` installed (apt: `/usr`) or found / built in the
-install prefix is used.  `install.sh` passes it to every configure (the
+a HiGHS with HiPO (`include/highs/HConfig.h` with `#define HIPO`, and
+`lib/libhighs_extras.so`), else `install.sh` stops, and nothing is built.
+Otherwise an installed distribution `libhighs-dev` (`/usr`) is used only
+when it is at least the pin and has HiPO, else the HiGHS found / built
+(with HiPO) in the install prefix is used.  `install.sh` passes it to every configure (the
 main build and `--with-tests`) as `-DHIGHS_ROOT_DIR`, `-DHiGHS_ROOT` (the
 CMake package root, searched first) and `-Dhighs_DIR`, puts it ahead of
 the prefix in `CMAKE_PREFIX_PATH`, and drops HiGHS paths cached by an
@@ -863,7 +893,7 @@ Each release (`.github/workflows/release.yml`) attaches:
 
 | Asset | What it is |
 |-------|------------|
-| `gtopt-<tag>-linux-x86_64.tar.gz` | `gtopt` + the HiGHS plugin, flat layout (unpack anywhere) |
+| `gtopt-<tag>-linux-x86_64.tar.gz` | Install tree (unpack anywhere, run `<dir>/bin/gtopt`): `bin/gtopt`, `lib/libspdlog.so.1.17`, `lib/gtopt/plugins/` (HiGHS plugin + `libhighs.so.1`, `libhighs_extras.so` (HiPO), `libopenblas.so.0`), `share/gtopt/` (defaults file, install manifest); made by `tools/package_release_tarball.sh` (`cmake --install`), which solves `cases/ieee_9b` on HiPO from the extracted tarball. Up to 1.3.0 it was a flat layout, which 1.4.0's fixed `<exe_dir>/../share/gtopt` defaults path cannot use |
 | `gtopt-<tag>-linux-x86_64-sealed.tar.zst` | The sealed install tree (`GTOPT_SEALED=ON`, relinked from the same objects): every plugin the release build produced (HiGHS today) with the libraries it loads, verified against the signed install manifest; a proprietary plugin or SCIP fails the release. Other solvers: site builds |
 | `gtopt.cdx.json` | CycloneDX SBOM |
 | `SHA256SUMS`, `*.minisig` | Checksums and minisign signatures (when the release key is configured) |

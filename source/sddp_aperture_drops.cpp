@@ -603,6 +603,25 @@ void ApertureDropTracker::reset()
   m_renormalised_warned_ = false;
 }
 
+std::string aperture_blocked_text(int dropped, int fcuts)
+{
+  return std::format(
+      "{} dropped, {} aperture fcut(s){}",
+      dropped,
+      fcuts,
+      dropped > 0 ? ", the LB is over a rescaled distribution" : "");
+}
+
+std::string aperture_drop_kinds_text(const ApertureIterationCounts& counts)
+{
+  return std::format(
+      "{} aperture solve(s) dropped ({} infeasible, {} failed: time limit / "
+      "numerical / non-optimal)",
+      counts.dropped(),
+      counts.infeasible,
+      counts.failed);
+}
+
 void log_aperture_summary(const ApertureSummary& summary,
                           std::string_view prefix)
 {

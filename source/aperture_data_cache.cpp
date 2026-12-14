@@ -15,6 +15,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 
 #include <arrow/api.h>
@@ -302,13 +303,29 @@ auto load_one_file(const FileInfo& info) -> std::optional<FileResult>
 
 ApertureDataCache::ApertureDataCache(const std::filesystem::path& aperture_dir)
 {
-  if (!std::filesystem::exists(aperture_dir)) {
+  // Error-code overloads throughout: this runs inside the noexcept
+  // SDDPMethod constructor, so a throwing std::filesystem call (a path
+  // longer than PATH_MAX, a permission error, a file where a directory
+  // is expected) was std::terminate (SIGABRT; options fuzz, 1.4.1).
+  std::error_code ec;
+  const bool is_dir = std::filesystem::is_directory(aperture_dir, ec);
+  if (ec && ec != std::errc::no_such_file_or_directory) {
+    SPDLOG_WARN(
+        "ApertureDataCache: sddp_options.aperture_directory '{}' cannot be "
+        "read ({}); the backward-pass apertures read their data from "
+        "input_directory instead",
+        aperture_dir.string(),
+        ec.message());
+    return;
+  }
+  if (!is_dir) {
     // `sddp_options.aperture_directory` is set (the caller skips an empty
     // one) but names nothing: the apertures fall back to the forward
     // data of input_directory, which the user did not ask for.
     SPDLOG_WARN(
         "ApertureDataCache: sddp_options.aperture_directory '{}' does not "
-        "exist; the backward-pass apertures read their data from "
+        "exist or is not a directory; the backward-pass apertures read their "
+        "data from "
         "input_directory instead",
         aperture_dir.string());
     return;
@@ -327,17 +344,18 @@ ApertureDataCache::ApertureDataCache(const std::filesystem::path& aperture_dir)
   // Phase 1: collect all file paths (fast, single-threaded)
   std::vector<FileInfo> file_list;
   for (const auto& class_entry :
-       std::filesystem::directory_iterator(aperture_dir))
+       std::filesystem::directory_iterator(aperture_dir, ec))
   {
-    if (!class_entry.is_directory()) {
+    if (std::error_code dir_ec; !class_entry.is_directory(dir_ec)) {
       continue;
     }
     const auto class_name = class_entry.path().filename().string();
 
+    std::error_code class_ec;
     for (const auto& file_entry :
-         std::filesystem::directory_iterator(class_entry.path()))
+         std::filesystem::directory_iterator(class_entry.path(), class_ec))
     {
-      if (!file_entry.is_regular_file()
+      if (std::error_code file_ec; !file_entry.is_regular_file(file_ec)
           || file_entry.path().extension() != ".parquet")
       {
         continue;

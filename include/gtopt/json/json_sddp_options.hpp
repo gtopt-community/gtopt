@@ -108,6 +108,7 @@ struct SddpOptionsConstructor
       std::optional<Array<Uid>> apertures,
       OptInt num_apertures,
       OptName aperture_selection_mode,
+      OptName aperture_order_check,
       OptName aperture_solve_order,
       OptName dependent_hydrology_mode,
       OptName aperture_directory,
@@ -317,6 +318,7 @@ struct SddpOptionsConstructor
     opts.apertures = std::move(apertures);
     opts.num_apertures = num_apertures;
     opts.aperture_selection_mode = std::move(aperture_selection_mode);
+    opts.aperture_order_check = std::move(aperture_order_check);
     opts.aperture_solve_order = std::move(aperture_solve_order);
     opts.dependent_hydrology_mode = std::move(dependent_hydrology_mode);
     opts.aperture_directory = std::move(aperture_directory);
@@ -591,6 +593,7 @@ struct json_data_contract<SddpOptions>
                       json_number_no_name<Uid>>,
       json_number_null<"num_apertures", OptInt>,
       json_string_null<"aperture_selection_mode", OptName>,
+      json_string_null<"aperture_order_check", OptName>,
       json_string_null<"aperture_solve_order", OptName>,
       json_string_null<"dependent_hydrology_mode", OptName>,
       json_string_null<"aperture_directory", OptName>,
@@ -756,6 +759,7 @@ struct json_data_contract<SddpOptions>
         opt.apertures,
         opt.num_apertures,
         opt.aperture_selection_mode,
+        opt.aperture_order_check,
         opt.aperture_solve_order,
         opt.dependent_hydrology_mode,
         opt.aperture_directory,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import stat
 import sys
 from pathlib import Path
@@ -318,14 +319,15 @@ def test_reader_non_optimal(tmp_path: Path) -> None:
         [
             {
                 "scene": 0,
-                "status": -1,
-                "status_name": "unknown",
-                "obj_value": 5.52e6,
+                "status": 1,
+                "status_name": "infeasible",
+                "obj_value": "nan",
                 "infeasible_count": 1,
             }
         ],
     )
-    assert objective(tmp_path)[0] == "infeasible"
+    status, total = objective(tmp_path)
+    assert status == "infeasible" and math.isnan(total)
     (tmp_path / "solution.csv").write_text("scene,obj_value\n", encoding="utf-8")
     with pytest.raises(MissingOutputError, match="no rows"):
         objective(tmp_path)

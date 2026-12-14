@@ -10,9 +10,16 @@
 #     OpenSSL / JSON / ORC / dataset.  The distribution's libarrow.a pulls
 #     all of those in (and their own static chains); a sealed binary must
 #     not carry network clients it never uses.
-#   * HiGHS (the CI pin, commit-verified), static, without HiPO.
+#   * HiGHS (the CI pin, commit-verified), static, WITH HiPO (the parallel
+#     interior point of gtopt's `barrier`, required since gtopt 1.4.0):
+#     -DHIPO=ON -DBUILD_OPENBLAS=ON -DBUILD_SHARED_EXTRAS_LIB=OFF, so the
+#     prefix holds libhighs.a, libhighs_extras.a (HiPO, METIS, AMD, RCM,
+#     QDLDL) and libopenblas.a (OpenBLAS 0.3.30, CBLAS only, no Fortran,
+#     commit-verified), all linked into the sealed binary
+#     (cmake_local/FindHiGHS.cmake adds the two archives).
 #
-# --highs-only builds just the pinned HiGHS, as a SHARED library (for the
+# --highs-only builds just the pinned HiGHS, as a SHARED library with
+# HiPO (libhighs_extras.so + libopenblas.so.0 next to libhighs; for the
 # HiGHS solver plugin): tools/package_sealed_release.sh uses it when a
 # build produced no LP solver plugin at all.
 #
@@ -30,6 +37,7 @@
 #                              [--cc gcc-15] [--cxx g++-15]
 #                              [--arrow-tarball FILE]   # offline build
 #                              [--highs-src DIR]        # offline build
+#                              [--openblas-src DIR]     # offline build
 #                              [--highs-only]           # shared HiGHS only
 # Then:
 #   cmake -S all -B build-sealed -DGTOPT_STATIC_BUILD=ON \
@@ -45,6 +53,11 @@ ARROW_SHA512_26_0_1=2ee7efc6ae5b1a2d2c4f2daa52110d16d2e64c02f27f341b462459341528
 HIGHS_TAG=v1.16.1
 # Keep in sync with install.sh / .github/actions/install-highs.
 HIGHS_COMMIT=ae2dc9ee986af5687dc9c0bf2759f3d5e8b558da
+# The OpenBLAS HiGHS 1.16.1 builds for HiPO (cmake/FindHipoDeps.cmake
+# fetches tag v0.3.30 unverified; we fetch it ourselves and verify the
+# commit, then hand it to HiGHS as FETCHCONTENT_SOURCE_DIR_OPENBLAS).
+OPENBLAS_TAG=v0.3.30
+OPENBLAS_COMMIT=993fad6aebbce34a97d3f8c34d6d79d35b64cc48
 
 PREFIX=""
 WORK=""
@@ -53,6 +66,7 @@ CC_BIN=${CC:-gcc}
 CXX_BIN=${CXX:-g++}
 ARROW_TARBALL=""
 HIGHS_SRC=""
+OPENBLAS_SRC=""
 HIGHS_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -63,6 +77,7 @@ while [ $# -gt 0 ]; do
     --cxx) CXX_BIN=$2; shift ;;
     --arrow-tarball) ARROW_TARBALL=$2; shift ;;
     --highs-src) HIGHS_SRC=$2; shift ;;
+    --openblas-src) OPENBLAS_SRC=$2; shift ;;
     --highs-only) HIGHS_ONLY=1 ;;
     -h | --help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -155,14 +170,31 @@ if [ -d "$hsrc/.git" ]; then
   fi
   say "HiGHS $HIGHS_TAG verified (commit $HIGHS_COMMIT)"
 fi
+obsrc=${OPENBLAS_SRC:-$WORK/OpenBLAS}
+if [ ! -d "$obsrc" ]; then
+  say "Cloning OpenBLAS $OPENBLAS_TAG (HiPO's BLAS)"
+  git clone -q --depth 1 --branch "$OPENBLAS_TAG" \
+    https://github.com/OpenMathLib/OpenBLAS.git "$obsrc"
+fi
+if [ -d "$obsrc/.git" ]; then
+  got=$(git -C "$obsrc" rev-parse HEAD)
+  if [ "$got" != "$OPENBLAS_COMMIT" ]; then
+    echo "error: OpenBLAS $OPENBLAS_TAG is commit $got, expected $OPENBLAS_COMMIT" >&2
+    exit 1
+  fi
+  say "OpenBLAS $OPENBLAS_TAG verified (commit $OPENBLAS_COMMIT)"
+fi
+# Static: HiPO's extras linked into libhighs's consumers (one binary);
+# shared (--highs-only): libhighs_extras.so loaded by libhighs at run time.
 cmake -S "$hsrc" -B "$WORK/highs-build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER="$CC_BIN" -DCMAKE_CXX_COMPILER="$CXX_BIN" \
   -DCMAKE_C_FLAGS="$common_flags" -DCMAKE_CXX_FLAGS="$common_flags" \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
   -DBUILD_SHARED_LIBS=$highs_shared -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
-  -DBUILD_EXAMPLES=OFF -DBUILD_CXX_EXE=OFF -DHIPO=OFF \
-  -DBUILD_SHARED_EXTRAS_LIB=OFF \
+  -DBUILD_EXAMPLES=OFF -DBUILD_CXX_EXE=OFF -DHIPO=ON -DBUILD_OPENBLAS=ON \
+  -DFETCHCONTENT_SOURCE_DIR_OPENBLAS="$obsrc" \
+  -DBUILD_SHARED_EXTRAS_LIB=$highs_shared \
   -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build "$WORK/highs-build" -j "$JOBS"
 cmake --install "$WORK/highs-build"

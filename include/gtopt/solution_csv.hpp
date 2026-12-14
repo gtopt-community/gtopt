@@ -65,6 +65,13 @@ struct SolutionRow
   std::string_view gtopt_revision {};
 };
 
+/// solution.csv status of a cell proven primal infeasible (CLP code 1).
+inline constexpr int solution_status_infeasible = 1;
+
+/// solution.csv status of a cell proven dual infeasible (unbounded, CLP
+/// code 2).
+inline constexpr int solution_status_unbounded = 2;
+
 /// solution.csv status of a MIP that stopped at a limit (time / node /
 /// memory) WITHOUT proving optimality and whose incumbent was then
 /// polished (integers fixed, LP re-solved — `SolverOptions::mip_polish`).
@@ -83,9 +90,9 @@ inline constexpr int solution_status_limit_polished = 5;
   switch (status) {
     case 0:
       return "optimal";
-    case 1:
+    case solution_status_infeasible:
       return "infeasible";
-    case 2:
+    case solution_status_unbounded:
       return "unbounded";
     case 3:
       return "iteration_limit";

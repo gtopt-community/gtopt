@@ -199,7 +199,7 @@ function(gtopt_add_solver_plugin)
       VERBATIM
     )
     set(_bid_optional "")
-    if(GTOPT_SEALED)
+    if(GTOPT_SEALED OR GTOPT_INSTALL_BUILT_PLUGINS_ONLY)
       set(_bid_optional OPTIONAL)  # see gtopt_install_with_rpath
     endif()
     install(FILES "$<TARGET_FILE:${_P_NAME}>.build-id"

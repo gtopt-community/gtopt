@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -126,11 +127,14 @@ inline constexpr auto lp_algo_entries = std::to_array<EnumEntry<LPAlgo>>({
  * Controls whether and how the LP solver applies matrix scaling before
  * solving.  Each backend maps these values to its native parameter:
  *
- * | SolverScaling | CPLEX CPX_PARAM_SCAIND | HiGHS scale_strategy | CLP |
- * |---------------|------------------------|----------------------|-----|
- * | none          | -1                     | 0 (off)              | 0   |
- * | automatic     |  0 (equilibration)     | 4 (default)          | 3   |
- * | aggressive    |  1 (aggressive)        | 1 (forced)           | 2   |
+ * | SolverScaling | CPLEX SCAIND      | HiGHS simplex_scale_strategy | CLP |
+ * |---------------|-------------------|------------------------------|-----|
+ * | none          | -1                | 0 (off)                      | 0   |
+ * | automatic     |  0 (equilibration)| default (2, equilibration)   | 3   |
+ * | aggressive    |  1 (aggressive)   | 3 (forced equilibration)     | 2   |
+ *
+ * HiGHS `automatic` restores HiGHS's own default value instead of writing
+ * a number.  Gurobi, MindOpt, SCIP and cuOpt ignore the option.
  */
 enum class SolverScaling : uint8_t
 {
@@ -246,17 +250,17 @@ inline constexpr auto kappa_mode_entries = std::to_array<EnumEntry<KappaMode>>({
  *
  * Only backends that ship more than one IPM read it; the others ignore it.
  *
- * - `auto` (default): the backend's own choice.  HiGHS: HiPO, the parallel
- *   factorisation-based IPM, when the HiGHS build has it (`-DHIPO=ON`),
- *   otherwise IPX.
- * - `ipx`: HiGHS IPX (serial, basis-preconditioned CG).  The barrier of a
- *   HiGHS build without HiPO, and of gtopt before HiPO builds.
- * - `hipo`: HiGHS HiPO (multithreaded).  Falls back to IPX, as `auto`
- *   does, when the HiGHS build has no HiPO.
+ * - `auto` (default): IPX on HiGHS, in every method (monolithic, SDDP,
+ *   cascade): the barrier gtopt ran before HiPO was shipped.  HiPO is an
+ *   opt-in (under `auto` = HiPO the eflow SDDP forward
+ *   pass stalled at a lower bound of 11.6111 vs the 11.7222 golden).
+ * - `ipx`: HiGHS IPX (serial, basis-preconditioned CG).
+ * - `hipo`: HiGHS HiPO (multithreaded), shipped with gtopt since 1.4.0.
+ *   Falls back to IPX when the HiGHS build has no HiPO.
  */
 enum class BarrierSolver : uint8_t
 {
-  automatic = 0,  ///< Backend default (HiGHS: HiPO if available, else IPX)
+  automatic = 0,  ///< gtopt default: IPX (HiPO only on request, #1111)
   ipx = 1,  ///< HiGHS IPX
   hipo = 2,  ///< HiGHS HiPO
 };
@@ -272,6 +276,15 @@ inline constexpr auto barrier_solver_entries =
 [[nodiscard]] constexpr auto enum_entries(BarrierSolver /*tag*/) noexcept
 {
   return std::span {barrier_solver_entries};
+}
+
+/// The IPM a barrier solve runs: `auto` (or unset) is IPX, in every
+/// method; HiPO only when asked for.
+[[nodiscard]] constexpr BarrierSolver resolve_barrier_solver(
+    std::optional<BarrierSolver> bs) noexcept
+{
+  const auto v = bs.value_or(BarrierSolver::automatic);
+  return v == BarrierSolver::automatic ? BarrierSolver::ipx : v;
 }
 
 // --- DualPricing -------------------------------------------------------------

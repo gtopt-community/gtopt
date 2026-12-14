@@ -22,9 +22,8 @@
  *  - schema identical: names, int32 keys, float32 / float64 value, plus
  *    the trailing int32 `phase` column under `per_scene` only;
  *  - `per_phase` and `per_scene` files hold the same rows;
- *  - the uid column: the element uid under `use_uid_fname` (default),
- *    -1 otherwise, except for an element literally named `uid` (whose
- *    label `uid:<n>` the former parse accepted).
+ *  - the uid column: the element uid, whatever `use_uid_fname` says
+ *    (`false` used to write -1 on every row).
  */
 
 #include <algorithm>
@@ -334,13 +333,9 @@ auto oei_run(OutputPartition partition,
   for (const auto& r : gen->rows) {
     uids.insert(std::get<3>(r));
   }
-  if (use_uid_fname) {
-    CHECK(uids == std::set<int32_t> {7, 101333});
-  } else if (with_uid_named) {
-    CHECK(uids == std::set<int32_t> {-1, 7});
-  } else {
-    CHECK(uids == std::set<int32_t> {-1});
-  }
+  // The file rows equal the reference rows (`oei_check_table`), so this
+  // is the written uid column too.
+  CHECK(uids == std::set<int32_t> {7, 101333});
 
   fs::remove_all(dir);
   return counts;
@@ -380,9 +375,11 @@ TEST_CASE(
 
 TEST_CASE("output extract: uid column without use_uid_fname")  // NOLINT
 {
-  // Labels `<name>:<uid>` carry no `uid:<n>` suffix: uid -1 ...
+  // `use_uid_fname = false` writes the element uids, not
+  // -1, in both layouts ...
   (void)oei_run(OutputPartition::per_phase, 0, /*use_uid_fname=*/false);
-  // ... except an element literally named `uid` (label `uid:7`).
+  (void)oei_run(OutputPartition::per_scene, 0, /*use_uid_fname=*/false);
+  // ... and an element literally named `uid` is no special case.
   (void)oei_run(OutputPartition::per_phase,
                 0,
                 /*use_uid_fname=*/false,

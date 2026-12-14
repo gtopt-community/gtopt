@@ -107,16 +107,16 @@ TEST_CASE("Generator stability fields parse and round-trip")
 
   const auto gen = daw::json::from_json<gtopt::Generator>(json_data);
   REQUIRE(gen.inertia_constant.has_value());
-  CHECK(*gen.inertia_constant == doctest::Approx(4.5));
+  CHECK(gen.inertia_constant.value_or(-1.0) == doctest::Approx(4.5));
   REQUIRE(gen.rated_power.has_value());
-  CHECK(*gen.rated_power == doctest::Approx(235.0));
+  CHECK(gen.rated_power.value_or(-1.0) == doctest::Approx(235.0));
 
   const auto json = daw::json::to_json(gen);
   const auto gen2 = daw::json::from_json<gtopt::Generator>(json);
   REQUIRE(gen2.inertia_constant.has_value());
-  CHECK(*gen2.inertia_constant == doctest::Approx(4.5));
+  CHECK(gen2.inertia_constant.value_or(-1.0) == doctest::Approx(4.5));
   REQUIRE(gen2.rated_power.has_value());
-  CHECK(*gen2.rated_power == doctest::Approx(235.0));
+  CHECK(gen2.rated_power.value_or(-1.0) == doctest::Approx(235.0));
 }
 
 TEST_CASE("Generator stability fields absent are nullopt")

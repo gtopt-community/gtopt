@@ -306,49 +306,65 @@ of an ordinary LP attribute:
   for `generation_prev` (PLEXOS *Initial Generation*) — folded into the row,
   so `gen − gen_prev ≤ 60` with `initial_generation: 80` reads `gen ≤ 140`;
   otherwise 0;
-- at the first block of a **later phase** (SDDP / cascade): 0 — the plain
-  attribute carries no cross-phase state, and the horizon initial value is
-  never reused there. See the known limitation below.
+- at the first block of a **later phase**: no value by default — the plain
+  attribute carries no cross-phase state, so a row with a `_prev` term is
+  **not emitted** at that block (no ramp coupling across the boundary), and
+  the horizon initial value is never reused there. With
+  `model_options.prev_stage_link = "phase"` the term instead chains to the
+  previous phase's terminal value (see below).
 
-**Known limitation — `_prev` across a phase boundary.** Each phase is its own
-LP, and an ordinary attribute such as `generation` is not an SDDP state
-variable, so at the first block of phase 2, 3, … `x_prev` is the constant 0.
-A ramp row `gen − gen_prev ≤ R` then reads `gen ≤ R` there. That is tighter
-than the physics when the unit was running at the end of the previous phase
-(possibly infeasible with `pmin > R`), and a ramp-down row
-`gen_prev − gen ≤ R` is vacuous there. The LP build logs one WARN per
-affected constraint:
+**`_prev` across a phase boundary.** Each phase is its own LP, and an ordinary
+attribute such as `generation` is not an SDDP state variable, so at the first
+block of phase 2, 3, … `x_prev` has no value unless chaining is requested.
+Under the default `prev_stage_link = "stage"` the boundary is **free**: a row
+with a `_prev` term is not emitted at that block, so neither a ramp-up nor a
+ramp-down row couples the two phases there, and the native `Commitment` ramp
+rows (C4/C5) are not written at a later-phase start either (`initial_power`
+applies at the horizon start only).  Earlier builds read the constant 0
+there: a ramp row `gen − gen_prev ≤ R` became `gen ≤ R`, and with
+`pmin > R` the phase LP was infeasible (found by a CPLEX IIS
+of a CEN PCP validation case: the `pangueramp_constraint` row with
+`generation_prev` forced to 0). The LP build logs one WARN per affected
+constraint:
 
 ```text
 user_constraint 'PANGUEramp': 3 `_prev` term(s) at the first block of a later
-phase read 0 — the previous phase's value is not carried across phases …
+phase have no previous-block value …
 ```
 
 Single-phase runs (`monolithic` with one phase, the usual PCP / unit-commitment
-setup) are not affected. Workarounds today: put the ramp-coupled horizon in
-one phase, or model the coupled quantity as a `block_state`
-`decision_variable`, whose `prev(...)` *is* carried across phases.
+setup) are not affected. To keep the ramp across the boundary, use
+`prev_stage_link = "phase"` (below), put the ramp-coupled horizon in one
+phase, or model the coupled quantity as a `block_state` `decision_variable`,
+whose `prev(...)` *is* carried across phases.
 
-*Proposed fix (not implemented).* Register the last-block value of every
-column that a `_prev` term references at a phase start as an SDDP state
-variable, exactly as `block_state` decision variables and reservoir volumes
-already are:
+*Cross-phase chaining — `model_options.prev_stage_link = "phase"`.* The
+design proposed for this limitation is implemented behind that opt-in value
+(every chained attribute adds one SDDP cut dimension, hence the option):
 
-1. While lowering user constraints, collect the `(class, uid, attribute)`
-   triples whose `_prev` term falls on a later-phase start (the same test
-   that triggers the WARN).
-2. In the producing phase, register the attribute's column at the last block
-   of the last stage as a state *source* (`StateVariable` with the
-   element/attribute key).
-3. In the consuming phase, create an incoming column `x_in` (bounded by the
-   attribute's own bounds, e.g. `[0, pmax]`). The `_prev` term resolves to it,
-   and it is linked to the source as a state *target*. The forward pass fixes
-   it to the trial value, and the backward pass returns its reduced cost as
-   the cut coefficient, like any other state.
-4. The monolithic solver with several phases, and cascade, chain the same
-   pair through their existing state-propagation paths.
-5. Keep it behind an option (e.g. `prev_stage_link = "phase"` extending
-   `stage`), because every such state adds a cut dimension.
+1. Before the cells build, every user-constraint expression is scanned and the
+   `(class, element, attribute)` triples referenced as `<attr>_prev` are
+   recorded (the `_prev`-stripped base attribute; `prev(...)`-wrapped refs are
+   excluded — those already resolve to a `block_state` `value_in`).
+2. In the producing phase, the attribute's column at the **last block of the
+   last stage that carries one** is registered as a cross-phase state
+   *source* (`StateVariable` keyed by scenario / terminal stage / class /
+   element / attribute) — exactly as `block_state` decision variables and
+   reservoir volumes already are. Elements with no column at the phase tail
+   (inactive or zero-capacity there) register nothing.
+3. In the consuming phase, the `_prev` term resolves to an incoming column
+   `<attr>_in`, created **fixed at 0** and
+   linked to the source as a state *target* via the standard deferred state
+   link. The monolithic / cascade sequential solve pins it to the producing
+   column's value before the consuming LP solves; the SDDP forward pass does
+   the same per trial state, and the backward pass prices it like any other
+   state. When the link has no producer, the column stays 0 and the build
+   logs the commissioning WARN.
+4. The horizon start is untouched: it still reads `initial_<attr>` under
+   `"phase"`, and the first stage of a later phase never re-applies it.
+
+The chained boundary behaves exactly like an ordinary stage boundary: a
+multi-phase run dispatches as if the phases were one continuous horizon.
 
 **`block.duration`** — a singleton scalar giving the **current block's
 duration Δt (hours)**. Unlike `stage.duration` (the whole-stage total), it

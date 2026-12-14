@@ -35,7 +35,7 @@
 #if GTOPT_PLATFORM_POSIX
 #  include <sys/stat.h>
 #endif
-#if defined(__linux__)
+#ifdef __linux__
 #  include <fcntl.h>
 #  include <unistd.h>
 #endif
@@ -252,15 +252,17 @@ std::expected<void*, OpenError> open(const std::filesystem::path& path,
     }
     return *verified;
   }
-#if defined(__linux__)
+#ifdef __linux__
   // Race-free open (audit 2026-12, P1 — the verify→dlopen TOCTOU): every
   // pre-load check read the file by PATH; a swap between the last check
   // and this dlopen loaded the attacker's code.  Open the file ourselves,
   // confirm the descriptor is the inode the checks saw, and dlopen the
-  // PINNED descriptor (/proc/self/fd/<n>): a swap after this open cannot
+  // PINNED descriptor (/proc/<pid>/fd/<n>): a swap after this open cannot
   // change what is mapped.
   std::string resolved;
-  int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  constexpr platform::open_flags plugin_open_flags =
+      platform::o_rdonly | platform::o_cloexec | platform::o_nofollow;
+  int fd = platform::open_fd(path, plugin_open_flags);
   if (fd < 0 && errno == ELOOP) {
     // The plugin file itself is a symlink (an install layout may ship
     // libgtopt_solver_x.so -> versioned name): resolve it once and open
@@ -269,7 +271,7 @@ std::expected<void*, OpenError> open(const std::filesystem::path& path,
     std::error_code ec;
     resolved = std::filesystem::weakly_canonical(path, ec).string();
     if (!ec && !resolved.empty()) {
-      fd = ::open(resolved.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+      fd = platform::open_fd(resolved, plugin_open_flags);
     }
   }
   if (fd < 0) {
@@ -292,7 +294,37 @@ std::expected<void*, OpenError> open(const std::filesystem::path& path,
             path.string()),
     });
   }
-  const auto proc = std::format("/proc/self/fd/{}", fd);
+  // $ORIGIN in the plugin's RUNPATH: the loader would expand it to
+  // /proc/<pid>/fd (the link-map name below), so the libraries the plugin
+  // finds next to itself (the release tarball's libhighs.so.1 beside the
+  // HiGHS plugin) are loaded first, by full path, from the plugin's real
+  // directory; its DT_NEEDED is then satisfied by soname.  Each such
+  // library keeps its own $ORIGIN (libhighs -> libhighs_extras, HiPO).
+  {
+    const std::filesystem::path opened_path =
+        resolved.empty() ? path : std::filesystem::path {resolved};
+    std::error_code canon_ec;
+    const auto canon = std::filesystem::weakly_canonical(opened_path, canon_ec);
+    const auto& real = canon_ec ? opened_path : canon;
+    if (auto elf = read_elf_identity(real)) {
+      for (const auto& dep :
+           origin_dependencies(elf->needed, elf->runpath, real.parent_path()))
+      {
+        if (platform::dynlib_open(dep, platform::dynlib_now_local) == nullptr) {
+          SPDLOG_WARN("plugin {}: cannot preload {} ($ORIGIN): {}",
+                      path.string(),
+                      dep.string(),
+                      platform::dynlib_last_error());
+        } else {
+          SPDLOG_DEBUG(
+              "plugin {}: preloaded {} ($ORIGIN)", path.string(), dep.string());
+        }
+      }
+    }
+  }
+  // /proc/<pid>/fd, not /proc/self/fd: gdb resolves link-map names in
+  // its own process, where /proc/self/fd/<n> is its event pipe (hang).
+  const auto proc = platform::proc_fd_path(fd);
   void* h = platform::dynlib_open(proc.c_str(), platform::dynlib_now_local);
   if (h == nullptr) {
     std::ignore = platform::close_fd(fd);
@@ -302,17 +334,17 @@ std::expected<void*, OpenError> open(const std::filesystem::path& path,
     });
   }
   // The descriptor must outlive the mapping it pinned: the object's
-  // link-map name IS "/proc/self/fd/<n>", and the identity checks
+  // link-map name IS "/proc/<pid>/fd/<n>", and the identity checks
   // resolve that path through the descriptor's /proc symlink — which
   // dangles the moment it is closed (the solver library of a
   // statically-linked vendor plugin would read as a foreign
-  // /proc/self/fd path and be refused).  Deliberately leaked, like
+  // /proc/<pid>/fd path and be refused).  Deliberately leaked, like
   // every plugin handle (never dlclose()d, solver_registry.cpp).
   platform::keep_fd_open(fd);
   return h;
 #else
   // Residual (documented in plugin_loader.hpp): macOS has no
-  // dlopen-able /proc/self/fd equivalent — the by-path dlopen keeps the
+  // dlopen-able /proc/<pid>/fd equivalent — the by-path dlopen keeps the
   // historic verify→dlopen window there.
   std::ignore = before;
   void* h = platform::dynlib_open(path, platform::dynlib_now_local);

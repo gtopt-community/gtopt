@@ -170,6 +170,28 @@ std::optional<std::expected<TrustedFiles, std::string>>& testing_trusted()
         file.path().string(),
         needed);
   }
+  // Run-time dlopen()s by name through $ORIGIN (HiPO's libhighs_extras):
+  // $ORIGIN of a library mapped from /proc/<pid>/fd no longer names its
+  // directory, so the listed companion is verified and loaded here.
+  for (const auto companion :
+       dlopen_companions(file.path().filename().string()))
+  {
+    const auto dep = trusted.find_by_name(companion);
+    if (dep.empty()) {
+      SPDLOG_DEBUG("sealed: {} may load {} (not in the manifest)",
+                   file.path().string(),
+                   companion);
+      continue;
+    }
+    auto h = dlopen_verified_impl(
+        dep, trusted, RTLD_NOW | RTLD_GLOBAL, depth + 1, loaded);
+    if (!h) {
+      return std::unexpected(std::format("companion {} of {}: {}",
+                                         companion,
+                                         file.path().string(),
+                                         h.error()));
+    }
+  }
   return {};
 }
 
@@ -219,6 +241,14 @@ std::expected<void*, std::string> dlopen_verified_impl(
 #endif
 
 }  // namespace
+
+std::vector<std::string_view> dlopen_companions(std::string_view file_name)
+{
+  if (file_name.starts_with("libhighs.so")) {
+    return {"libhighs_extras.so"};
+  }
+  return {};
+}
 
 // ── TrustedFiles ───────────────────────────────────────────────────────────
 
@@ -410,7 +440,7 @@ VerifiedFile::~VerifiedFile()
 
 std::string VerifiedFile::proc_path() const
 {
-  return std::format("/proc/self/fd/{}", m_fd_);
+  return platform::proc_fd_path(m_fd_);
 }
 
 std::string listing_problem(const fs::path& path,
@@ -525,7 +555,7 @@ std::expected<void*, std::string> dlopen_fd(VerifiedFile& file, int flags)
   }
   // Same contract as the standard loader's race-free open
   // (plugin_loader.cpp): the mapping's link-map name is
-  // "/proc/self/fd/<n>", which the identity checks resolve through the
+  // "/proc/<pid>/fd/<n>", which the identity checks resolve through the
   // descriptor — the descriptor must stay open for the process
   // lifetime (deliberately leaked, like plugin handles).
   platform::keep_fd_open(file.release());

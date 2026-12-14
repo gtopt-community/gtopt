@@ -40,6 +40,19 @@ endif()
 option(GTOPT_HIGHS_ALLOW_UNPINNED
        "Build the HiGHS plugin against a HiGHS other than GTOPT_HIGHS_PIN_VERSION"
        OFF)
+# HiPO (HiGHS's parallel interior point) is a dependency since gtopt 1.4.0:
+# `algorithm: barrier` with HiGHS must run HiPO, not the serial IPX.  A
+# HiGHS without HiPO is a configure WARNING; with GTOPT_HIGHS_REQUIRE_HIPO
+# (default ON for Release builds: the release workflow and install.sh) it
+# is a FATAL_ERROR.
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+  set(_gtopt_highs_require_hipo_default ON)
+else()
+  set(_gtopt_highs_require_hipo_default OFF)
+endif()
+option(GTOPT_HIGHS_REQUIRE_HIPO
+       "Fail the configure when the HiGHS found has no HiPO (-DHIPO=ON)"
+       ${_gtopt_highs_require_hipo_default})
 # Look for the header and library directly first (FindHiGHS.cmake).  The
 # Debian/Ubuntu libhighs-dev package ships a CMake config and a highs.pc
 # with wrong paths (prefix "/", "/usr/usr/include"), and the config even
@@ -212,10 +225,67 @@ if(highs_FOUND OR HIGHS_FOUND)
       message(FATAL_ERROR "${_highs_pin_msg}")
     endif()
   endif()
-  if(HIGHS_VERSION)
-    message(STATUS "Solver plugin: HiGHS enabled (${HIGHS_VERSION})")
+  # HiPO: HConfig.h says `#define HIPO`, and a shared-extras build also
+  # needs libhighs_extras.so next to libhighs (HiGHS dlopen()s it from
+  # there; a HiGHS built without HiPO ships only a stub of it).
+  set(GTOPT_HIGHS_HAS_HIPO OFF)
+  set(_highs_hipo_why "")
+  set(_highs_hconfig "")
+  foreach(_d IN LISTS HIGHS_INCLUDE_DIRS)
+    if(NOT _highs_hconfig)
+      foreach(_c "${_d}/HConfig.h" "${_d}/highs/HConfig.h")
+        if(NOT _highs_hconfig AND EXISTS "${_c}")
+          set(_highs_hconfig "${_c}")
+        endif()
+      endforeach()
+    endif()
+  endforeach()
+  if(NOT _highs_hconfig)
+    set(_highs_hipo_why "no HConfig.h in ${HIGHS_INCLUDE_DIRS}")
   else()
-    message(STATUS "Solver plugin: HiGHS enabled")
+    file(STRINGS "${_highs_hconfig}" _highs_hipo_def REGEX "^#define HIPO$")
+    file(STRINGS "${_highs_hconfig}" _highs_shared_extras
+         REGEX "^#define HIGHS_SHARED_EXTRAS_LIBRARY$")
+    if(NOT _highs_hipo_def)
+      set(_highs_hipo_why "${_highs_hconfig} has no '#define HIPO'")
+    elseif(_highs_shared_extras AND HIGHS_LIBRARY)
+      get_filename_component(_highs_libdir "${HIGHS_LIBRARY}" DIRECTORY)
+      if(EXISTS "${_highs_libdir}/libhighs_extras.so"
+         OR EXISTS "${_highs_libdir}/libhighs_extras.dylib"
+         OR EXISTS "${_highs_libdir}/highs_extras.dll")
+        set(GTOPT_HIGHS_HAS_HIPO ON)
+      else()
+        set(_highs_hipo_why "no libhighs_extras next to ${HIGHS_LIBRARY}")
+      endif()
+    else()
+      set(GTOPT_HIGHS_HAS_HIPO ON)
+    endif()
+  endif()
+  if(GTOPT_HIGHS_HAS_HIPO)
+    set(_highs_hipo_tag " with HiPO")
+  else()
+    set(_highs_hipo_tag " WITHOUT HiPO (barrier = serial IPX)")
+    string(CONCAT _highs_hipo_msg
+        "HiGHS at ${HIGHS_INCLUDE_DIRS} was built WITHOUT HiPO "
+        "(${_highs_hipo_why}).  gtopt requires HiPO since 1.4.0: without it "
+        "every `algorithm: barrier` HiGHS solve runs the serial IPX.  Build "
+        "the pinned HiGHS with -DHIPO=ON -DBUILD_OPENBLAS=ON (BUILDING.md, "
+        "`bash tools/setup_sandbox.sh` does it into ~/opt/highs-"
+        "${GTOPT_HIGHS_PIN_VERSION}-hipo) and point -DHIGHS_ROOT_DIR at it.")
+    if(GTOPT_HIGHS_REQUIRE_HIPO)
+      message(FATAL_ERROR "${_highs_hipo_msg}  (GTOPT_HIGHS_REQUIRE_HIPO=ON; "
+                          "-DGTOPT_HIGHS_REQUIRE_HIPO=OFF builds anyway.)")
+    else()
+      message(WARNING "${_highs_hipo_msg}")
+    endif()
+  endif()
+  if(HIGHS_VERSION)
+    message(STATUS "Solver plugin: HiGHS enabled (${HIGHS_VERSION})${_highs_hipo_tag}")
+  else()
+    message(STATUS "Solver plugin: HiGHS enabled${_highs_hipo_tag}")
+  endif()
+  if(GTOPT_HIGHS_DSE)
+    message(STATUS "Solver plugin: HiGHS DSE fork (dual steepest-edge carry-over build)")
   endif()
   add_subdirectory(highs)
 else()

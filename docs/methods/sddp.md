@@ -150,19 +150,33 @@ value cut of `aperture_failure_value = elastic`) is priced as energy at
 VOLL: `V × |energy_equivalent_factor| × probability × discount` per
 physical state unit, with
 
-$$V = \max(1,\ \texttt{demand\_fail\_cost})\ \text{USD/MWh}$$
+$$V = \max(1,\ V_{sys})\ \text{USD/MWh},\qquad
+V_{sys} = \begin{cases}\texttt{demand\_fail\_cost} & \text{if } > 0\\
+\max_d \texttt{Demand.fcost}_d & \text{otherwise}\end{cases}$$
 
-(`PlanningOptionsLP::elastic_voll`).  The 1 USD/MWh is a fallback
+(`PlanningOptionsLP::elastic_voll`, `system_voll`).  $V_{sys}$ is the
+system VOLL: the positive global `demand_fail_cost` (1000 USD/MWh when
+unset), else the largest finite positive per-demand curtailment price
+(inline `Demand.fcost`, `Demand.fail_segments` and global
+`demand_fail_segments` costs; sheddable demands only).  Cases that carry
+the VOLL on every demand with `demand_fail_cost: 0` (older `plp2gtopt`
+output, multi-country cases) thus price the slacks at that VOLL, e.g.
+467.2 USD/MWh.  The accepted elastic repair (`forward_accept_elastic`)
+prices the state energy it invents at the same $V$ (each cascade level
+at its own).  The 1 USD/MWh is a fallback
 price: the price floor used when VOLL is absent or below 1 USD/MWh, not
 a default (`demand_fail_cost` keeps its own, 1000 USD/MWh when unset).
 E.g. hard demand (`Demand.forced`) with `demand_fail_cost: 0`: the
 elastic slacks still need a price, so the 1 USD/MWh fallback applies and
 the elastic cuts never lose their cost.  Validation logs one warning
 "elastic slack price base = 1 USD/MWh (no VOLL: hard demand)" naming
-every place (global, cascade base, level overlay) where it applies.  It
+every place (global, cascade base, level overlay) where it applies, unless
+a demand carries a price of at least 1 USD/MWh.  It
 does not touch the demand: `demand_fail_cost: 0` still prices no
-curtailment.  Examples: 0 or 0.5 USD/MWh → 1 USD/MWh; 492.4 USD/MWh →
-492.4 USD/MWh; unset (every demand forced or not) → 1000 USD/MWh.
+curtailment of a demand without `fcost`.  Examples: 0 or 0.5 USD/MWh, no
+priced demand → 1 USD/MWh; 0 with every `Demand.fcost` = 467.2 USD/MWh →
+467.2 USD/MWh; 492.4 USD/MWh → 492.4 USD/MWh (a dearer `fcost` does not
+enter); unset (every demand forced or not) → 1000 USD/MWh.
 
 ### 2.5 Convergence
 
@@ -826,8 +840,9 @@ gtopt makes this visible and refuses to call it convergence:
   `converged` — neither by the gap test, ΔUB stationarity, the
   statistical CI test, nor (async mode) the per-scene gap test; the
   run continues to `max_iterations` and the stop line reads
-  `not converged: N aperture(s) infeasible in the last backward pass,
-  the LB is over a rescaled distribution` (cascade levels likewise);
+  `not converged: D dropped, F aperture fcut(s) in the last backward
+  pass, the LB is over a rescaled distribution` (the last clause only
+  when D > 0; cascade levels likewise);
 - every SDDP solve ends with an aperture summary block (INFO, next to the
   stop-reason line): aperture LPs solved, how many were dropped as
   **infeasible** vs **failed** (time limit / numerical / non-optimal),
@@ -2057,8 +2072,9 @@ mapping (`cut_splice = auto`).  See [Cut auditing](../cut-auditing.md).
 The present-value shift is `df_target / df_source` at the cut time, where
 both factors are the ones each run's LP applies: the annual factor times
 the stage `discount_factor` override (the manifest's `discount_factor_end`
-on the source side; the last stage's override on the target side,
-`cut_target_discount = stage`).  The two only differ for foreign cuts (a
+on the source side, or `discount_factor_last` when the target is the
+source truncated at a phase boundary; the last stage's override on the
+target side, `cut_target_discount = stage`).  The two only differ for foreign cuts (a
 different case, horizon or discount); cuts of the same case, such as the
 plp2gtopt boundary cuts (PLP keeps its discount in the stage
 `discount_factor = 1/FactTasa` at rate 0), get a factor of exactly 1
@@ -2350,7 +2366,7 @@ unset; the complete list is in
 | `max_iterations` | int | 100 | Maximum SDDP iterations |
 | `min_iterations` | int | 1 | Minimum iterations before declaring convergence |
 | `convergence_tol` | double | 0.01 | Relative gap tolerance; stops the run only when ΔUB stationarity is disabled (§4.5) |
-| `elastic_penalty` | double | 1.0 | Legacy price unit of the elastic slacks: every SDDP elastic clone prices its slacks in money at VOLL (`max(1 USD/MWh, demand_fail_cost)` × energy factor × cost_factor, `model_options.elastic_cost_model`); the Phase-1 cut builders divide the duals by κ = uniform money price / (`elastic_penalty` × discount), so the feasibility-cut rows keep this unit.  Prices only test fixtures without an absolute reference.  Formulation doc §6.13 |
+| `elastic_penalty` | double | 1.0 | Legacy price unit of the elastic slacks: every SDDP elastic clone prices its slacks in money at VOLL (`max(1 USD/MWh, system VOLL)` × energy factor × cost_factor, `model_options.elastic_cost_model`); the Phase-1 cut builders divide the duals by κ = uniform money price / (`elastic_penalty` × discount), so the feasibility-cut rows keep this unit.  Prices only test fixtures without an absolute reference.  Formulation doc §6.13 |
 | `elastic_mode` | ElasticFilterMode | farkas_recursive | Elastic filter strategy (see S5.4) |
 | `elastic_penalty` | double | 1.0 | Base penalty of the elastic slacks; with `model_options.elastic_cost_model = energy` (opt-in; default `penalty` = this flat price) energy states are priced `state_violation_cost × energy_equivalent_factor × cost_factor × col_scale / scale_objective`, normalised by the global cost in Phase-1 clones (where this base still multiplies).  Formulation doc §6.13 |
 | `elastic_mode` | ElasticFilterMode | elastic_recursive | Elastic filter strategy (see S5.4) |
@@ -2444,7 +2460,7 @@ prefix, since the section name already provides the namespace).
 | `max_iterations` | int | 100 | Maximum SDDP iterations |
 | `min_iterations` | int | 1 | Minimum iterations before declaring convergence |
 | `convergence_tol` | double | 0.01 | Relative gap tolerance; stops the run only when ΔUB stationarity is disabled (§4.5) |
-| `elastic_penalty` | double | 1.0 | Legacy price unit of the elastic slacks: every SDDP elastic clone prices its slacks in money at VOLL (`max(1 USD/MWh, demand_fail_cost)` × energy factor × cost_factor, `model_options.elastic_cost_model`); the Phase-1 cut builders divide the duals by κ = uniform money price / (`elastic_penalty` × discount), so the feasibility-cut rows keep this unit.  Prices only test fixtures without an absolute reference.  Formulation doc §6.13 |
+| `elastic_penalty` | double | 1.0 | Legacy price unit of the elastic slacks: every SDDP elastic clone prices its slacks in money at VOLL (`max(1 USD/MWh, system VOLL)` × energy factor × cost_factor, `model_options.elastic_cost_model`); the Phase-1 cut builders divide the duals by κ = uniform money price / (`elastic_penalty` × discount), so the feasibility-cut rows keep this unit.  Prices only test fixtures without an absolute reference.  Formulation doc §6.13 |
 | `elastic_mode` | string | `"farkas_recursive"` | Elastic filter mode: `"farkas_recursive"`, `"state_repair"` (alias `"plp"`), `"chinneck"` (alias `"iis"`), `"single_cut"` (alias `"cut"`) or `"multi_cut"` |
 | `fact_eps` | double | 1e-8 | PLP FactEPS tolerance (`state_repair` / `farkas_recursive` only) |
 | `fact_max_cycles` | int | 500 | PLP FactMXC per-phase solve-cycle cap (`state_repair` / `farkas_recursive` only); also caps the aperture cut cycles per (scene, phase) and iteration of `aperture_infeasibility = "feasibility_cut_reforward"` |
@@ -2472,7 +2488,7 @@ prefix, since the section name already provides the namespace).
 | `aperture_fcut_after_drops` | int | 0 | With `feasibility_cut`: proven-infeasible drops per (scene, phase, aperture) before that aperture switches to feasibility cuts (the first N infeasibilities are dropped, the (N+1)-th is cut; `0` = cut from the first infeasibility, the default since 2026-12, was 2). Counters restart per solve / cascade level. See §4.4 |
 | `algorithm_switch_iteration` | int | 0 | Mixed LP algorithm schedule: the first N iterations (of the run / cascade level) use the configured algorithms, then both passes use `algorithm_after_switch` with a warm basis; 0 = off (see [Mixed algorithm schedule](#mixed-algorithm-schedule)) |
 | `algorithm_after_switch` | string | `"dual"` | LP algorithm of both passes from `algorithm_switch_iteration` on |
-| `aperture_failure_value` | string | `"wettest"` | Value of an aperture that stays failed: `"wettest"` (default since 1.4, alias `"cheapest"`: a proven-infeasible aperture transfers its whole probability onto the per-aperture cut of the nearest feasible aperture on the wet side of the ordered wetness list — the feasible aperture with the greatest rank strictly smaller than the failed one's in the wettest → driest `Phase.apertures` list — adding it to that cut's weight, no new row, next to its feasibility cut; valid under-estimator (cost-to-go non-increasing in the inflow), tighter than the 1.4.0 global wet fill; when no feasible aperture is wetter: stale, else drop), `"drop_weighting"` (dropped, cut per `aperture_drop_weighting`), `"elastic"` (every failure without a feasibility cut — past the `aperture_fcut_max_repeats` cap, unbuildable cut, soft window, timeout, abandoned — gets an elastic value cut — slacks priced in money at VOLL = `max(1 USD/MWh, demand_fail_cost)` × energy factor, objective kept — else stale, else drop) or `"stale"` (last per-aperture cut, else drop); a valued aperture keeps its probability and is not a drop |
+| `aperture_failure_value` | string | `"wettest"` | Value of an aperture that stays failed: `"wettest"` (default since 1.4, alias `"cheapest"`: a proven-infeasible aperture transfers its whole probability onto the per-aperture cut of the nearest feasible aperture on the wet side of the ordered wetness list — the feasible aperture with the greatest rank strictly smaller than the failed one's in the wettest → driest `Phase.apertures` list — adding it to that cut's weight, no new row, next to its feasibility cut; valid under-estimator (cost-to-go non-increasing in the inflow), tighter than the 1.4.0 global wet fill; when no feasible aperture is wetter: stale, else drop), `"drop_weighting"` (dropped, cut per `aperture_drop_weighting`), `"elastic"` (every failure without a feasibility cut — past the `aperture_fcut_max_repeats` cap, unbuildable cut, soft window, timeout, abandoned — gets an elastic value cut — slacks priced in money at VOLL = `max(1 USD/MWh, system VOLL)` × energy factor, objective kept — else stale, else drop) or `"stale"` (last per-aperture cut, else drop); a valued aperture keeps its probability and is not a drop |
 | `aperture_drop_weighting` | string | `"lower_bound"` | Expected cut of a cell with dropped apertures: `"lower_bound"` (keep the probability mass, dropped apertures at the per-aperture floor: 0 under the `alpha_floor_mode = "auto"` proof, `alpha_min` only with `aperture_drop_floor_alpha_min`; no cut without a floor), `"skip_cut"` (no optimality cut) or `"renormalise"` (the pre-2026-12 cut, possibly invalid; tagged `rcut`, counted, WARNING once per run). See [Expected cut with dropped apertures](#expected-cut-with-dropped-apertures-aperture_drop_weighting) |
 | `aperture_fcut_cell_cut` | string | `"lower_bound"` | Optimality cut of a cell whose infeasible apertures produced feasibility cuts: `"lower_bound"` (with `aperture_drop_weighting = "lower_bound"`: the probability-preserving cut next to the feasibility cuts, failed apertures at the floor) or `"skip"` (feasibility cuts only, the L-shaped rule) |
 | `aperture_fcut_eps` | real | 0 | Outward margin of a repeated aperture feasibility cut: the k-th consecutive repeat of the same cut (`aperture_fcut_repeat_tol`) raises the rhs by k·eps·max(1, \|rhs\|) + \|repair distance\| (PLP `FactEPS` style); a changed cut gets none; 0 = off |

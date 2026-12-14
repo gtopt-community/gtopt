@@ -563,7 +563,7 @@ plugin_allowlist()
     }
     // An allow-list is a small text file; the cap stops a pathological
     // ${GTOPT_PLUGIN_ALLOWLIST} target before the slurp.
-    constexpr std::uintmax_t max_allowlist_bytes = std::uintmax_t {1} << 20;
+    constexpr std::uintmax_t max_allowlist_bytes = std::uintmax_t {1024} * 1024;
     std::error_code ec;
     const auto size = std::filesystem::file_size(f, ec);
     if (!ec && size > max_allowlist_bytes) {

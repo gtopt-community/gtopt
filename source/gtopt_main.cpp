@@ -77,6 +77,7 @@
 #include <gtopt/signal_manager.hpp>
 #include <gtopt/system_file_loader.hpp>
 #include <gtopt/temp_registry.hpp>
+#include <gtopt/validate_option_ranges.hpp>
 #include <gtopt/validate_planning.hpp>
 #include <gtopt/work_pool.hpp>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -477,9 +478,8 @@ void apply_deterministic_mode(PlanningOptions& options)
 /// Apply --set overrides, CLI flags, codec probing, user constraint
 /// loading, demand_fail_cost warning, and planning validation.
 ///
-/// Returns 0 on success, EXIT_FAILURE when --set fails (matching the
-/// original behaviour that returns a valid int exit code, not an error
-/// string), or an error string for other failures.
+/// Returns 0 on success, or an error string (a bad `--set`, an option
+/// value out of range, a failed validation: all "Invalid ...", exit 2).
 [[nodiscard]] std::expected<int, std::string> configure_planning(
     Planning& planning, const MainOptions& opts)
 {
@@ -488,19 +488,64 @@ void apply_deterministic_mode(PlanningOptions& options)
   //   built-in default.
   // The JSON files are already merged into `planning`; the config-file
   // defaults fill only what the JSON left unset.
+  // The options after each input layer, for the range check below (it
+  // names the layer that set a value out of range).
+  std::vector<OptionLayer> layers;
+  layers.reserve(4);
+  layers.push_back({
+      .name = "the planning JSON",
+      .json = planning_options_to_json(planning.options),
+  });
   if (opts.config_defaults) {
     apply_config_file_defaults(planning, *opts.config_defaults);
   }
+  layers.push_back({
+      .name = "the config file",
+      .json = planning_options_to_json(planning.options),
+  });
 
   // Apply --set key=value overrides (before specific CLI flags)
-  if (!opts.set_options.empty()
-      && !apply_set_options(planning, opts.set_options))
-  {
-    return EXIT_FAILURE;
+  // A bad `--set` is an input error (exit code 2): the message tells an
+  // unknown key (with the nearest known keys) from an invalid value.
+  if (!opts.set_options.empty()) {
+    if (auto applied = apply_set_options_checked(planning, opts.set_options);
+        !applied)
+    {
+      return std::unexpected(std::move(applied.error()));
+    }
   }
+  layers.push_back({
+      .name = "--set",
+      .json = planning_options_to_json(planning.options),
+  });
 
   // Specific CLI flags override --set
   apply_cli_options(planning, opts);
+  layers.push_back({
+      .name = "a command-line flag",
+      .json = planning_options_to_json(planning.options),
+  });
+
+  // Numeric option values out of the schema ranges (negative costs,
+  // scale_objective <= 0, negative iteration / thread counts, ...) are
+  // input errors: they would run and silently change the results.
+  if (const auto range_errors = check_option_ranges(layers);
+      !range_errors.empty())
+  {
+    if (range_errors.size() > 1) {  // the first one is the error text
+      for (const auto& e : range_errors) {
+        SPDLOG_ERROR("{}", e);
+      }
+    }
+    // "Invalid" maps to exit code 2 (`classify_error_exit_code`).
+    return std::unexpected(
+        range_errors.size() == 1
+            ? range_errors.front()
+            : std::format("{} (and {} more option value(s) out of range)",
+                          range_errors.front(),
+                          range_errors.size() - 1));
+  }
+  clamp_solver_threads(planning.options);
 
   if (auto err = unknown_naming_dialect_error(
           planning.options.model_options.naming_dialect.value_or("")))
@@ -658,7 +703,7 @@ std::expected<LogAsyncPolicy, std::string> resolve_log_async_policy(
     const auto parsed = parse_log_async_policy(*opts.log_async_policy);
     if (!parsed) {
       return std::unexpected(
-          std::format("--log-async-policy: unknown policy '{}' ({})",
+          std::format("Invalid --log-async-policy: unknown policy '{}' ({})",
                       *opts.log_async_policy,
                       log_async_policy_choices()));
     }
@@ -1005,10 +1050,10 @@ jq '.system | keys' gtopt_state.json
     const double flush_interval =
         opts.log_flush_interval.value_or(default_log_flush_interval_s);
     if (!std::isfinite(flush_interval) || flush_interval < 0.0) {
-      return std::unexpected(
-          std::format("--log-flush-interval must be a number of seconds >= 0 "
-                      "(0 = off), got {}",
-                      flush_interval));
+      return std::unexpected(std::format(
+          "Invalid --log-flush-interval: must be a number of seconds >= 0 "
+          "(0 = off), got {}",
+          flush_interval));
     }
     configure_log_flush(flush_interval);
   }
@@ -1046,9 +1091,9 @@ jq '.system | keys' gtopt_state.json
     if (opts.merge_rule) {
       const auto rule = parse_planning_merge_rule(*opts.merge_rule);
       if (!rule) {
-        return std::unexpected(
-            std::format("--merge-rule: unknown rule '{}' (legacy, by-uid)",
-                        *opts.merge_rule));
+        return std::unexpected(std::format(
+            "Invalid --merge-rule: unknown rule '{}' (legacy, by-uid)",
+            *opts.merge_rule));
       }
       merge_rule = *rule;
     }
@@ -1108,7 +1153,8 @@ jq '.system | keys' gtopt_state.json
                                              opts.trace_log.has_value());
         !cc)
     {
-      return std::unexpected(std::move(cc.error()));
+      // An option combination error: input error (exit code 2).
+      return std::unexpected(std::format("Invalid options: {}", cc.error()));
     }
     if (confidential_mode_active()
         || my_planning.options.integrity_options.encrypt_outputs.value_or(
@@ -1133,10 +1179,11 @@ jq '.system | keys' gtopt_state.json
       if (sc.has_value() && !sc->empty()) {
         option_mode = parse_security_checks_mode(*sc);
         if (!option_mode) {
-          return std::unexpected(std::format(
-              "integrity_options.security_checks '{}': expected auto, full "
-              "or light",
-              *sc));
+          return std::unexpected(
+              std::format("Invalid integrity_options.security_checks '{}': "
+                          "expected auto, full "
+                          "or light",
+                          *sc));
         }
       }
       set_security_checks_option(option_mode);
@@ -1401,7 +1448,7 @@ jq '.system | keys' gtopt_state.json
           my_planning.options.keep_partial_outputs.value_or(false);
       if (keep_partial && confidential_mode_active()) {
         return std::unexpected(std::string {
-            "invalid options: keep_partial_outputs = true is refused in "
+            "Invalid options: keep_partial_outputs = true is refused in "
             "confidential mode (it would leave partial outputs behind)"});
       }
       fio::set_keep_partial_outputs(keep_partial);

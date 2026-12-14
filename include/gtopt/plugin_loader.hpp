@@ -177,10 +177,10 @@ struct PluginFileSnapshot
 /// Linux (not sealed): the race-free port of the sealed-loader pattern —
 /// @p path is opened `O_RDONLY | O_CLOEXEC | O_NOFOLLOW`, the descriptor
 /// is compared against @p before (a swap between the checks and this call
-/// is refused), and the dlopen runs on `/proc/self/fd/<n>` of the pinned
+/// is refused), and the dlopen runs on `/proc/<pid>/fd/<n>` of the pinned
 /// descriptor, so nothing swapped afterwards can change what is loaded.
 /// Other platforms keep the by-path dlopen (documented residual: no
-/// /proc/self/fd equivalent is dlopen-able there).
+/// /proc/<pid>/fd equivalent is dlopen-able there).
 [[nodiscard]] std::expected<void*, OpenError> open(
     const std::filesystem::path& path, const PluginFileSnapshot& before = {});
 

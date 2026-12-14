@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <string>
 
 #include <gtopt/platform/platform.hpp>
 
@@ -99,12 +100,21 @@ int close_fd(int fd) noexcept;
 /// Keep @p fd open for the process lifetime: the descriptor is moved into
 /// a deliberately-leaked set, like every plugin handle (handles are never
 /// dlclose()d — solver_registry.cpp).  This exists for the race-free
-/// plugin load: `dlopen("/proc/self/fd/<n>")` records that string as the
+/// plugin load: `dlopen("/proc/<pid>/fd/<n>")` records that string as the
 /// object's link-map name, and the identity checks resolve it through the
 /// descriptor's /proc symlink — which dangles the moment the descriptor
 /// is closed.  Best effort: on allocation failure the descriptor is
 /// closed instead (the load then misidentifies, never crashes).
 void keep_fd_open(int fd) noexcept;
+
+/// `/proc/<pid>/fd/<fd>` of THIS process (never `/proc/self/fd/<fd>`):
+/// the name a race-free `dlopen` of a pinned descriptor records in the
+/// link map.  A debugger reads link-map names inside its own process:
+/// `/proc/self/fd/<n>` there is gdb's own descriptor (its event pipe:
+/// gdb blocks forever reading it, live or on a core), while
+/// `/proc/<pid>/fd/<n>` names the inferior's file (or, on a core of a
+/// finished process, nothing).  "" on hosts without /proc (Windows).
+[[nodiscard]] std::string proc_fd_path(int fd);
 
 /// fsync(2) (`_commit` on Windows): 0, or -1 with errno set.
 [[nodiscard]] int fsync_fd(int fd) noexcept;

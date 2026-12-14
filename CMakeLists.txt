@@ -116,8 +116,15 @@ endif()
 # gives ONE global logger/registry — so plugin log lines route through the same
 # (level-aware, async) logger the core configured.  We must force a from-source
 # build (CPM_USE_LOCAL_PACKAGES OFF for this package only) because the local
-# package is the static, non-PIC variant.  SPDLOG_INSTALL YES so the .so is
-# installed alongside the binaries that now depend on it at runtime.
+# package is the static, non-PIC variant.
+#
+# SPDLOG_INSTALL only with GTOPT_INSTALL_LIBRARY (a development install:
+# gtoptConfig.cmake find_dependency()s spdlog).  Otherwise spdlog's own
+# install rules leaked headers, lib/cmake/spdlog, spdlog.pc and the
+# unversioned libspdlog.so into every install (the sealed package's
+# "nothing unlisted" gate failed); standalone/CMakeLists.txt installs just
+# the libspdlog.so.<soname> that bin/gtopt and the plugins load, and lists
+# it in the install manifest.
 #
 # NOTE: do NOT add EXCLUDE_FROM_ALL here.  Installing a target that is marked
 # EXCLUDE_FROM_ALL is undefined behaviour in CMake, and in practice it silently
@@ -128,6 +135,11 @@ endif()
 # its install rule fires and the shared library lands in <prefix>/lib.
 set(_gtopt_save_cpm_local "${CPM_USE_LOCAL_PACKAGES}")
 set(CPM_USE_LOCAL_PACKAGES OFF)
+if(GTOPT_INSTALL_LIBRARY)
+  set(_gtopt_spdlog_install YES)
+else()
+  set(_gtopt_spdlog_install NO)
+endif()
 # A sealed static build links spdlog statically (PIC from source; its
 # built-in solvers share it.  A verified site plugin built against a shared
 # spdlog logs through its own registry: cosmetic, not a correctness issue).
@@ -143,7 +155,7 @@ CPMAddPackage(
   # Dependencies are pinned by commit (tags can move); keep the tag name
   # in the comment when bumping.
   GIT_TAG 79524ddd08a4ec981b7fea76afd08ee05f83755d # v1.17.0
-  OPTIONS "SPDLOG_USE_STD_FORMAT 1" "SPDLOG_INSTALL YES"
+  OPTIONS "SPDLOG_USE_STD_FORMAT 1" "SPDLOG_INSTALL ${_gtopt_spdlog_install}"
           "SPDLOG_BUILD_SHARED ${_gtopt_spdlog_shared}"
   SYSTEM YES
 )

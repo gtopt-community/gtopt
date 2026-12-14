@@ -98,7 +98,12 @@ namespace
   sddp_opts.elastic_algorithm = options.sddp_elastic_algorithm();
   sddp_opts.elastic_second_pass = options.sddp_elastic_second_pass();
   sddp_opts.forward_accept_elastic = options.sddp_forward_accept_elastic();
-  sddp_opts.forward_accept_price = options.demand_fail_cost();
+  // The accepted elastic repair invents state energy: priced at the
+  // system VOLL (`elastic_voll()`: the global `demand_fail_cost`, else the
+  // largest per-demand `Demand.fcost`, floored at 1 USD/MWh), the same
+  // price as every elastic slack.  The raw `demand_fail_cost()` was 0 in
+  // cases with per-demand `fcost`, which priced the repair at 0.
+  sddp_opts.forward_accept_price = options.elastic_voll();
   sddp_opts.elastic_energy_alpha = options.sddp_elastic_energy_alpha();
   sddp_opts.elastic_base_cost = options.sddp_elastic_base_cost();
   sddp_opts.fcut_strip_edge_duals = options.sddp_fcut_strip_edge_duals();

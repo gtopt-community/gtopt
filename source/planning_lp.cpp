@@ -89,6 +89,7 @@
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_file_loader.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/user_constraint_lp.hpp>
 #include <gtopt/warn_once.hpp>
 #include <gtopt/work_pool.hpp>
 
@@ -2887,6 +2888,39 @@ auto PlanningLP::create_systems(System& system,
     simulation.set_need_ampl_variables(/*v=*/true);
   }
 
+  // Cross-phase `_prev` chaining (`model_options.prev_stage_link =
+  // "phase"`): collect the (class, element, attribute) triples referenced
+  // as `<attr>_prev` by some user constraint, BEFORE any cell builds, so
+  // the producing phase's cell can register its terminal column as a
+  // cross-phase state source (see `register_prev_phase_state_sources` in
+  // system_lp.cpp).  Parse failures are ignored here: the per-cell
+  // `UserConstraintLP` constructor re-parses the same expression and
+  // raises the authoritative diagnostic.
+  if (options.prev_stage_link() == PrevStageLink::phase
+      && !system.user_constraint_array.empty())
+  {
+    auto* cache = options.input_options().effective_uc_expression_cache()
+        ? &simulation.uc_expression_cache()
+        : nullptr;
+    for (const auto& uc : system.user_constraint_array) {
+      if (uc.expression.empty() || !uc.active.value_or(true)) {
+        continue;
+      }
+      try {
+        const auto expr = parse_shared_uc_expression(
+            cache, uc.name, uc.expression, options.pampl_limits());
+        for (const auto& ref : expr_prev_link_refs(*expr)) {
+          simulation.record_prev_link_request(ref.element_type,
+                                              ref.element_id,
+                                              ref.attribute,
+                                              ref.all_elements);
+        }
+      } catch (const std::exception&) {
+        // deferred to the UserConstraintLP constructor's parse
+      }
+    }
+  }
+
   // Note: AMPL element-name and compound registries are populated by
   // SystemLP's constructor under std::call_once on
   // SimulationLP::ampl_registry_flag(), so the registry is filled
@@ -3438,6 +3472,64 @@ auto PlanningLP::create_systems(System& system,
   return all_systems;
 }
 
+bool PlanningLP::single_lp_cell() const noexcept
+{
+  // Monolithic has exactly one (scene, phase), in which case the
+  // `_scene_0_phase_0` decoration is noise.  SDDP needs it to
+  // disambiguate the many cells it dumps under one stem.
+  std::size_t n_cells = 0;
+  for (auto&& phase_systems : m_systems_) {
+    n_cells += phase_systems.size();
+    if (n_cells > 1) {
+      return false;
+    }
+  }
+  return n_cells == 1;
+}
+
+bool PlanningLP::write_cell_lp(const SystemLP& system,
+                               const std::string& stem,
+                               LpFileFormat format,
+                               LpFormatFallback fallback,
+                               bool requested_output,
+                               bool single_cell) const
+{
+  // The codec of the model file (`lp_compression`; unset = the
+  // process-wide default, zstd unless gtopt_main set another; `none`
+  // keeps a plain file); compression happens inside write_lp, through
+  // the file layer, so no raw model file is ever left on disk.
+  const auto codec = std::string(options().lp_compression());
+  const auto file_codec =
+      codec.empty() ? fio::lp_file_codec() : fio::codec_from_name(codec);
+  const auto result = single_cell
+      ? system.linear_interface().write_lp(stem, format, fallback, file_codec)
+      : system.write_lp(stem, format, fallback, file_codec);
+  if (!result) {
+    // A file-system failure of this requested output is an output
+    // write failure (exit 7, like every result file); a backend that
+    // cannot write the format stays a plain error.
+    if (requested_output && result.error().code == ErrorCode::FileIOError) {
+      record_output_write_failure(stem, result.error().message);
+    } else {
+      SPDLOG_ERROR("{}", result.error().message);
+    }
+    return false;
+  }
+  const std::string& written = *result;
+  SPDLOG_INFO("LP model written to {}", written);
+
+  // Optional sidecar describing the file just written (`.lp`/`.mps`,
+  // possibly compressed).  A failure is reported, never fatal.
+  if (const auto level = m_options_.lp_scales(); level != LpScalesLevel::none) {
+    if (auto meta = write_lp_scales(system, written, level, codec)) {
+      SPDLOG_INFO("LP scales written to {}", *meta);
+    } else {
+      SPDLOG_WARN("{}", meta.error().message);
+    }
+  }
+  return true;
+}
+
 bool PlanningLP::write_lp(const std::string& filename,
                           LpFileFormat format,
                           LpFormatFallback fallback,
@@ -3448,55 +3540,54 @@ bool PlanningLP::write_lp(const std::string& filename,
   // "name.lp_scene_0_phase_0.lp" when callers — and the gtopt CLI doc —
   // naturally write the extension.  A ".mps" extension selects MPS.
   const auto [stem, effective_format] = split_lp_file_target(filename, format);
-
-  // Count cells: monolithic has exactly one (scene, phase), in which
-  // case the `_scene_0_phase_0` decoration is noise.  SDDP needs it
-  // to disambiguate the many cells it dumps under one stem.
-  std::size_t n_cells = 0;
-  for (auto&& phase_systems : m_systems_) {
-    n_cells += phase_systems.size();
-    if (n_cells > 1) {
-      break;
-    }
-  }
-
-  // The codec of the model file (`lp_compression`; unset = the
-  // process-wide default, zstd unless gtopt_main set another; `none`
-  // keeps a plain file); compression happens inside write_lp, through
-  // the file layer, so no raw model file is ever left on disk.
-  const auto codec = std::string(options().lp_compression());
-  const auto file_codec =
-      codec.empty() ? fio::lp_file_codec() : fio::codec_from_name(codec);
+  const bool single_cell = single_lp_cell();
   for (auto&& phase_systems : m_systems_) {
     for (auto&& system : phase_systems) {
-      const auto result = n_cells == 1
-          ? system.linear_interface().write_lp(
-                stem, effective_format, fallback, file_codec)
-          : system.write_lp(stem, effective_format, fallback, file_codec);
-      if (!result) {
-        // A file-system failure of this requested output is an output
-        // write failure (exit 7, like every result file); a backend that
-        // cannot write the format stays a plain error.
-        if (requested_output && result.error().code == ErrorCode::FileIOError) {
-          record_output_write_failure(stem, result.error().message);
-        } else {
-          SPDLOG_ERROR("{}", result.error().message);
-        }
+      if (!write_cell_lp(system,
+                         stem,
+                         effective_format,
+                         fallback,
+                         requested_output,
+                         single_cell))
+      {
         return false;
       }
-      const std::string& written = *result;
-      SPDLOG_INFO("LP model written to {}", written);
+    }
+  }
+  return true;
+}
 
-      // Optional sidecar describing the file just written (`.lp`/`.mps`,
-      // possibly compressed).  A failure is reported, never fatal.
-      if (const auto level = m_options_.lp_scales();
-          level != LpScalesLevel::none)
-      {
-        if (auto meta = write_lp_scales(system, written, level, codec)) {
-          SPDLOG_INFO("LP scales written to {}", *meta);
-        } else {
-          SPDLOG_WARN("{}", meta.error().message);
-        }
+bool PlanningLP::write_lp(const std::string& filename,
+                          LpFileFormat format,
+                          LpFormatFallback fallback,
+                          bool requested_output)
+{
+  const auto [stem, effective_format] = split_lp_file_target(filename, format);
+  const bool single_cell = single_lp_cell();
+  for (auto&& phase_systems : m_systems_) {
+    for (auto&& system : phase_systems) {
+      // Under a non-`off` low_memory mode (the SDDP / cascade default)
+      // the cell's backend is not loaded until its first use
+      // (`defer_initial_load`): the `--lp-file` dump of a run that goes
+      // on to solve (no `--lp-only`, hence no `build_all_lps_eagerly`)
+      // dereferenced its null backend.  Build the cell from its snapshot
+      // for the write, one cell at a time, and release the backend again
+      // afterwards (the backend only: the collections stay as they
+      // were), so the solve starts from the same released state as
+      // without the dump.
+      const bool was_released = system.linear_interface().is_backend_released();
+      system.ensure_lp_built();
+      const bool ok = write_cell_lp(system,
+                                    stem,
+                                    effective_format,
+                                    fallback,
+                                    requested_output,
+                                    single_cell);
+      if (was_released) {
+        system.linear_interface().release_backend();
+      }
+      if (!ok) {
+        return false;
       }
     }
   }
@@ -4403,8 +4494,24 @@ void PlanningLP::write_out()
       // A MIP stopped at its limit whose incumbent was polished is
       // reported as `limit_polished` (5), not optimal: the fixed LP solved
       // to optimality, but the MIP did not.
+      //
+      // A non-optimal cell proven primal (dual) infeasible is reported as
+      // `infeasible` (`unbounded`), not `unknown`.  The
+      // live backend answers when it is still loaded; a released backend
+      // (low_memory) falls back to the solve's own classification in
+      // `SolverStats`.  The objective of a non-optimal cell is
+      // meaningless, so it is written as NaN.
       const auto& polish = li.last_mip_polish();
-      auto status = li.is_optimal() ? li.get_status() : -1;
+      const bool optimal = li.is_optimal();
+      const auto& stats = li.solver_stats();
+      auto status = optimal ? li.get_status() : -1;
+      if (!optimal) {
+        if (li.is_prim_infeasible() || stats.primal_infeasible > 0) {
+          status = solution_status_infeasible;
+        } else if (li.is_dual_infeasible() || stats.dual_infeasible > 0) {
+          status = solution_status_unbounded;
+        }
+      }
       if (polish.polished && !polish.mip_optimal) {
         status = solution_status_limit_polished;
       }
@@ -4412,7 +4519,8 @@ void PlanningLP::write_out()
           .scene_uid = system.scene().uid(),
           .phase_uid = system.phase().uid(),
           .status = status,
-          .obj_value = li.get_obj_value(),
+          .obj_value = optimal ? li.get_obj_value()
+                               : std::numeric_limits<double>::quiet_NaN(),
           // Backend returns std::nullopt when kappa is unavailable; we
           // store -1 in the CSV to mirror the "unset" convention used
           // elsewhere in the stats pipeline.  Downstream readers treat

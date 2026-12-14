@@ -10806,7 +10806,7 @@
     {
      "name": "prev_stage_link",
      "type": "string",
-     "description": "What a user-constraint `<attr>_prev` term reads at the first block of a stage whose previous stage is in the same phase: `stage` = that stage's last block, `none` = 0, `period` = on a periodic stage its own last block (the cycle wraps)"
+     "description": "What a user-constraint `<attr>_prev` term reads at the first block of a stage whose previous stage is in the same phase: `stage` = that stage's last block, `none` = 0, `period` = on a periodic stage its own last block (the cycle wraps), `phase` = also chain across phase boundaries to the previous phase's terminal value (cross-phase state link; the horizon start still reads `initial_<attr>`)"
     },
     {
      "name": "use_line_dlr",

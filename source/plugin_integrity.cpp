@@ -1293,6 +1293,36 @@ std::filesystem::path resolve_in_runpath(
   return {};
 }
 
+std::vector<std::filesystem::path> origin_dependencies(
+    const std::vector<std::string>& needed,
+    const std::vector<std::string>& runpath,
+    const std::filesystem::path& origin)
+{
+  std::vector<std::filesystem::path> out;
+  if (origin.empty()) {
+    return out;
+  }
+  std::error_code ec;
+  const auto origin_canon = std::filesystem::weakly_canonical(origin, ec);
+  const auto& base = ec ? origin : origin_canon;
+  const auto from_origin = [&](const std::string& dir)
+  { return dir.contains("$ORIGIN") || dir.contains("${ORIGIN}"); };
+  for (const auto& soname : needed) {
+    // The first RUNPATH entry that provides it, as the loader searches.
+    for (const auto& dir : runpath) {
+      const auto hit = resolve_in_runpath(soname, {dir}, base);
+      if (hit.empty()) {
+        continue;
+      }
+      if (from_origin(dir)) {
+        out.push_back(hit);
+      }
+      break;
+    }
+  }
+  return out;
+}
+
 std::string describe_solver_library(const SolverLibraryReport& lib)
 {
   if (!lib.reported) {

@@ -43,6 +43,18 @@ DAY = date(2026, 2, 10)
 CMD = 0.0864  # m3/s-day -> hm3
 
 
+def _case_file(out: Path) -> Path:
+    """The daily case JSON, never daily_build_report.json.
+
+    ``glob`` order is the directory's order, so the first ``daily_*.json``
+    is the build report on some filesystems.
+    """
+    (case,) = (
+        p for p in out.glob("daily_*.json") if p.name != "daily_build_report.json"
+    )
+    return case
+
+
 def _build(tmp_path: Path, **kw: object) -> tuple[dict, dict, Path]:
     base = tmp_path / "base"
     pcp = tmp_path / "pcp"
@@ -50,7 +62,7 @@ def _build(tmp_path: Path, **kw: object) -> tuple[dict, dict, Path]:
     write_pcp(pcp, DAY)
     out = tmp_path / "out"
     rep = build_case(base, out, DAY, pcp, BuildOptions(**kw))  # type: ignore[arg-type]
-    case = json.loads(next(out.glob("daily_*.json")).read_text(encoding="utf-8"))
+    case = json.loads(_case_file(out).read_text(encoding="utf-8"))
     return rep, case, out
 
 
@@ -595,7 +607,7 @@ def test_build_pcp_base_plp_constraints_later_phases_only(tmp_path: Path) -> Non
     write_pcp(pcp, DAY)
     out = tmp_path / "out"
     rep = build_case(base, out, DAY, pcp, BuildOptions(base="pcp"))
-    case = json.loads(next(out.glob("daily_*.json")).read_text(encoding="utf-8"))
+    case = json.loads(_case_file(out).read_text(encoding="utf-8"))
     ucs = {u["name"]: u for u in case["system"]["user_constraint_array"]}
     act = ucs["BAT_X_charge_source"]["active_stages"]
     n_stages = len(case["simulation"]["stage_array"])

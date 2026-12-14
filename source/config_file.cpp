@@ -104,7 +104,7 @@ std::expected<std::vector<IniEntry>, std::string> parse_ini_file_strict(
 {
   // An operator INI config is a few KB; the cap stops a pathological
   // file before the whole-file read below.
-  constexpr std::uintmax_t max_ini_bytes = std::uintmax_t {4} << 20;
+  constexpr std::uintmax_t max_ini_bytes = std::uintmax_t {4} * 1024 * 1024;
   std::error_code ec;
   const auto size = std::filesystem::file_size(path, ec);
   if (!ec && size > max_ini_bytes) {

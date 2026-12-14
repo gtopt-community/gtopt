@@ -42,6 +42,7 @@
 #include <gtopt/saturating.hpp>
 #include <gtopt/scope_exit.hpp>
 #include <gtopt/sddp_algorithm_switch.hpp>
+#include <gtopt/sddp_aperture_drops.hpp>
 #include <gtopt/sddp_common.hpp>
 #include <gtopt/sddp_convergence_check.hpp>
 #include <gtopt/sddp_cut_io.hpp>
@@ -250,13 +251,12 @@ enum class StopReason : std::uint8_t
         last->aperture_solves > 0 ? 100.0 * infeasible / last->aperture_solves
                                   : 0.0);
   }
-  if (last->apertures_dropped <= 0) {
+  if (last->apertures_dropped <= 0 && last->aperture_fcuts <= 0) {
     return {};
   }
   return std::format(
-      "; not converged: {} aperture(s) infeasible in the last backward "
-      "pass, the LB is over a rescaled distribution",
-      last->apertures_dropped);
+      "; not converged: {} in the last backward pass",
+      aperture_blocked_text(last->apertures_dropped, last->aperture_fcuts));
 }
 
 /// One INFO line when a convergence stop went through only because
@@ -952,11 +952,11 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       }
       if (ir.apertures_dropped > 0) {
         SPDLOG_INFO(
-            "SDDP Backward [i{}]: {} aperture solve(s) dropped as "
-            "infeasible (expected cuts renormalised; {} persistent "
-            "(scene, phase, aperture) triple(s) so far)",
+            "SDDP Backward [i{}]: {} (expected cuts renormalised; {} "
+            "persistent (scene, phase, aperture) triple(s) so far)",
             gtopt::uid_of(iteration_index),
-            ir.apertures_dropped,
+            aperture_drop_kinds_text(
+                m_aperture_drops_.iteration_counts(iteration_index)),
             m_aperture_drops_.persistent_count());
       }
       if (const auto saved = m_aperture_dedup_.take_saved_solves(); saved > 0) {
@@ -1160,15 +1160,14 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
         }
       } else if (check.apertures_blocked()) {
         SPDLOG_INFO(
-            "SDDP Iter [i{}]: {} criterion met but not converged — {} "
-            "aperture(s) infeasible in this backward pass, the LB is over a "
-            "rescaled distribution; continuing",
+            "SDDP Iter [i{}]: {} criterion met but not converged — {} in "
+            "this backward pass; continuing",
             gtopt::uid_of(iteration_index),
             check.gap_ok ? std::string {"gap"}
                          : std::format("{}",
                                        stalled_bound_label(check.stalled_bound(
                                            m_options_.stationary_bound))),
-            ir.apertures_dropped);
+            aperture_blocked_text(ir.apertures_dropped, ir.aperture_fcuts));
       } else if (check.negative_gap_blocked()) {
         SPDLOG_INFO(
             "SDDP Iter [i{}]: {} (ΔUB={:.6f}, ΔLB={:.6f}, "
@@ -3180,11 +3179,11 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
       log_aperture_reforward_counts(ir, next_converge_iteration_index, "Async");
       if (ir.apertures_dropped > 0) {
         SPDLOG_INFO(
-            "SDDP Async [i{}]: {} aperture solve(s) dropped as infeasible "
-            "(expected cuts renormalised; {} persistent (scene, phase, "
-            "aperture) triple(s) so far)",
+            "SDDP Async [i{}]: {} (expected cuts renormalised; {} persistent "
+            "(scene, phase, aperture) triple(s) so far)",
             gtopt::uid_of(next_converge_iteration_index),
-            ir.apertures_dropped,
+            aperture_drop_kinds_text(m_aperture_drops_.iteration_counts(
+                next_converge_iteration_index)),
             m_aperture_drops_.persistent_count());
       }
 
@@ -3297,10 +3296,9 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           } else if (check.apertures_blocked()) {
             SPDLOG_INFO(
                 "SDDP Async [i{}]: bound stationary but not converged — {} "
-                "aperture(s) infeasible in this backward pass, the LB is "
-                "over a rescaled distribution; continuing",
+                "in this backward pass; continuing",
                 gtopt::uid_of(next_converge_iteration_index),
-                ir.apertures_dropped);
+                aperture_blocked_text(ir.apertures_dropped, ir.aperture_fcuts));
           }
         }
       }

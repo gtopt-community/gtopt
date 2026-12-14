@@ -956,7 +956,19 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // ONLY at the horizon start (no predecessor stage).  A later stage /
   // phase keeps the legacy 0 here, so the horizon initial condition is
   // never re-applied mid-horizon.
-  const bool horizon_start = sc.simulation().prev_stage(stage).first == nullptr;
+  const auto [prev_stage_ptr, prev_stage_phase] =
+      sc.simulation().prev_stage(stage);
+  const bool horizon_start = prev_stage_ptr == nullptr;
+  // The first stage of a LATER phase: its predecessor's
+  // dispatch lives in another LP and generation is no state variable, so
+  // there is no previous-block value here.  `initial_power` /
+  // `initial_generation` describe the HORIZON start only: re-applying
+  // them at an internal phase boundary forced a must-run unit whose
+  // initial power exceeds the boundary block's reach into an infeasible
+  // first ramp.  The first block's backward ramp rows are left out at
+  // such a boundary instead (the ramp across the boundary is not
+  // enforced; the horizon start is unchanged).
+  const bool phase_boundary_start = prev_stage_phase != nullptr;
   const auto initial_p = commitment().initial_power.value_or(
       (horizon_start && generator_ptr != nullptr)
           ? generator_ptr->generator().initial_generation.value_or(0.0)
@@ -1657,8 +1669,14 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       node_clock += real_dt;
     }
 
+    // No previous-block value at an internal phase boundary (see
+    // `phase_boundary_start`): no backward ramp rows for this block.
+    const bool no_prev_value = first_block && phase_boundary_start;
+
     // ── C4: Ramp up: p[t] - p[t-1] ≤ RU·u[t-1] + SU·v[t] ──
-    if (!power_based && !ramp_central2 && (has_ramp_up || has_startup_ramp)) {
+    if (!power_based && !ramp_central2 && !no_prev_value
+        && (has_ramp_up || has_startup_ramp))
+    {
       // Per-block resolution mirrors ``pmin_`` above: ``optval`` returns
       // the scheduled rate at this (stage, block), or nullopt for unset
       // blocks → ``value_or(gen_pmax)`` keeps the legacy "no limit ⇒
@@ -1698,7 +1716,8 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     }
 
     // ── C5: Ramp down: p[t-1] - p[t] ≤ RD·u[t] + SD·w[t] ──
-    if (!power_based && !ramp_central2 && (has_ramp_down || has_shutdown_ramp))
+    if (!power_based && !ramp_central2 && !no_prev_value
+        && (has_ramp_down || has_shutdown_ramp))
     {
       // Per-block resolution, mirroring the ramp-up branch / ``pmin_``.
       const auto rd = ramp_down_.optval(stage.uid(), buid).value_or(gen_pmax)
@@ -2575,7 +2594,11 @@ void CommitmentLP::add_power_based(
   unit.has_ramp_up = ramp_up_.has_value();
   unit.has_ramp_down = ramp_down_.has_value();
   const auto& gen = sc.element(generator_index_).generator();
-  if (!cyclic) {
+  // At an internal phase boundary the initial power is unknown (P̂_0
+  // free), never the horizon's `initial_power` again.
+  const bool phase_boundary_start =
+      sc.simulation().prev_stage(stage).second != nullptr;
+  if (!cyclic && !phase_boundary_start) {
     if (commitment().initial_power) {
       unit.initial_power = commitment().initial_power;
     } else if (horizon_start && gen.initial_generation) {

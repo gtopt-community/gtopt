@@ -73,7 +73,39 @@ struct InheritedCutStats
   double first_lower_bound {};
   double first_upper_bound {};
   bool lb_check_failed {false};
+  /// `inherit_cuts_lb_failed = purge` acted: the level's cuts were
+  /// removed after the failed check and it re-solved with its own cuts.
+  bool purged {false};
 };
+
+/// The level-end note of a failed inherited-bound check:
+/// whether the reported gap certifies convergence.
+[[nodiscard]] inline auto inherited_lb_check_note(bool purged) -> std::string
+{
+  return purged
+      ? std::string {
+            "the inherited cuts failed the bound check and were purged "
+            "(inherit_cuts_lb_failed = purge): the level's bounds and gap "
+            "come from its own cuts only"}
+      : std::string {
+            "the inherited cuts failed the bound check and were kept "
+            "(inherit_cuts_lb_failed = warn): the reported gap is NOT a "
+            "valid convergence certificate (it may be negative); set "
+            "inherit_cuts_lb_failed = purge or error to act on it"};
+}
+
+/// Suffix of a level's summary line after a failed inherited-bound
+/// check; empty when the check passed.
+[[nodiscard]] constexpr auto inherited_lb_summary_suffix(
+    const InheritedCutStats& stats) noexcept -> std::string_view
+{
+  if (!stats.lb_check_failed) {
+    return {};
+  }
+  return stats.purged ? " [inherited cuts purged]"
+                      : " [gap NOT certified: inherited cuts failed the "
+                        "bound check]";
+}
 
 /// Relative excess of a lower bound over an upper bound beyond @p tol
 /// (relative to max(1, |ub|)); nullopt when within tolerance or when
@@ -132,6 +164,15 @@ struct CascadeLevelStats
 /// message to log, or nothing (the level sets `use_line_losses` itself,
 /// the effective value is not false, no loss mode is set, or `source`
 /// is empty: the false comes from the global options).
+///
+/// Also catches the mirror trap: the level sets
+/// `use_line_losses = true` WITHOUT a `line_losses_mode` while the
+/// effective options inherit `line_losses_mode = "none"` — the level
+/// would silently run lossless.  Pass the RAW effective options (before
+/// `resolve_inherited_line_loss_mode`); the check fires whether or not
+/// `source` is empty, because the "none" may come from the cascade base
+/// rather than a level.  A `line_losses_mode` the level declares itself
+/// (including an intentional "none") never triggers the check.
 [[nodiscard]] std::optional<std::string> cascade_inherited_loss_off(
     std::string_view level,
     const ModelOptions& level_options,
@@ -243,7 +284,8 @@ protected:
       -> CascadeLevelFingerprint;
 
 private:
-  /// Clone Planning data with model option overrides applied.
+  /// Clone Planning data with @p model_opts as its complete model options
+  /// (the level's base ⊕ its overrides, already resolved by the caller).
   [[nodiscard]] static auto clone_planning_with_overrides(
       const Planning& source, const ModelOptions& model_opts) -> Planning;
 

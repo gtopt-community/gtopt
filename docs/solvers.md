@@ -194,11 +194,11 @@ How gtopt's generic solver options map onto HiGHS (1.16):
 |--------------|---------------|
 | `algorithm: default` | `solver=choose` (dual simplex for LPs) |
 | `algorithm: dual` / `primal` | `solver=simplex`, `simplex_strategy=1` / `4` |
-| `algorithm: barrier` | `solver` from `barrier_solver`: `auto` (default) = `ipm`, i.e. **HiPO** (parallel) when HiGHS was built with `-DHIPO=ON`, otherwise IPX (serial); `hipo` = HiPO (IPX if unavailable); `ipx` = IPX |
+| `algorithm: barrier` | `solver` from `barrier_solver`: `auto` (default) = `ipx`, IPX (serial) in every method; `hipo` = **HiPO** (parallel, opt-in; IPX if the HiGHS build has none); `ipx` = IPX |
 | `crossover: none` | `run_crossover=off` (any other value: `on`), set on every solve |
 | `threads: 0` (default) | 4 for an LP, every physical core for a MIP |
 | `mip_lp_algorithm` (MIP root LP) | `mip_lp_solver`: unset/`default` = `choose`, `primal`/`dual` = `simplex`, `barrier` = the `barrier_solver` IPM |
-| `barrier_solver` (MIP) | `mip_ipm_solver`: `auto` = `choose`, `ipx`, `hipo` |
+| `barrier_solver` (MIP) | `mip_ipm_solver`: `auto` = `ipx`, `ipx`, `hipo` |
 | `mip_heuristic_effort` | `mip_heuristic_effort` (unset: HiGHS 0.05, or 0.5 under `mip_start_effort: repair`) |
 | `advanced_basis` (warm start) | simplex, presolve off, off the resident basis; a solve with no resident basis stays cold, with presolve (`cold_solve_without_basis: false` applies the warm settings anyway) |
 | `kappa_mode` | `estimate`: `getKappa(exact=false)`; `exact`: `getKappa(exact=true)`; `off`: not computed nor printed (default: `$GTOPT_KAPPA_MODE`, else the compiled default, `off` in release builds) |

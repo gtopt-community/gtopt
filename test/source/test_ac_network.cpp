@@ -349,10 +349,10 @@ TEST_CASE("acpf Bus.shunt_p feeds g_shunt and changes the power flow")
   // slack = load + g·|V|² + series loss
   CHECK(res.s_bus[1].real() == doctest::Approx(-0.4).epsilon(1e-10));
   CHECK(res.s_bus[1].imag() == doctest::Approx(-0.1).epsilon(1e-10));
-  CHECK(
-      res.s_bus[0].real()
-      == doctest::Approx(0.4 + 0.08 * std::norm(res.v[1]) + res.loss[0].real())
-             .epsilon(1e-9));
+  CHECK(res.s_bus[0].real()
+        == doctest::Approx(0.4 + (0.08 * std::norm(res.v[1]))
+                           + res.loss[0].real())
+               .epsilon(1e-9));
   // without the shunt the slack feeds strictly less (on the same net)
   auto no_g = pf;
   no_g.g_shunt = {};

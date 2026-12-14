@@ -111,6 +111,23 @@ if(GTOPT_USE_JEMALLOC)
   endif()
 endif()
 
+# ---- Dynamic exports: whitelist only ----
+# Nothing but these may sit in gtopt's .dynsym (ExecutableExports.cmake):
+#  - malloc_conf: libjemalloc.so defines its own (empty) malloc_conf and
+#    reads it through the GOT, so it sees main.cpp's
+#    "background_thread:true" only while the executable exports it;
+#  - gtopt_sealed_marker: the sealed link defines and exports it
+#    (SealedBuild.cmake; read by sealed_mode.cpp).
+include(ExecutableExports)
+set(_gtopt_exe_exports "")
+if(JEMALLOC_LIB)
+  list(APPEND _gtopt_exe_exports malloc_conf)
+endif()
+if(GTOPT_SEALED OR GTOPT_STATIC_BUILD)
+  list(APPEND _gtopt_exe_exports gtopt_sealed_marker)
+endif()
+gtopt_limit_executable_exports(${PROJECT_NAME} EXPORTS ${_gtopt_exe_exports})
+
 # ---- --malloc-thp launcher switch (ctest; `--version` only, cheap) ----
 # The switch re-executes the binary with thp:always in front of
 # $MALLOC_CONF (gtopt/malloc_tuning.hpp).  `MALLOC_CONF=thp:never` makes
@@ -360,7 +377,29 @@ install(CODE "
 # loads them before the plugin (include/gtopt/sealed_loader.hpp).
 set(GTOPT_SEALED_EXTRA_LIBS "" CACHE STRING
     "Sealed install: shared libraries installed to lib/gtopt/plugins and hashed into the install manifest")
+# install(CODE) / install(SCRIPT) run in cmake_install.cmake WITHOUT the
+# project's policies (no cmake_minimum_required there): no IN_LIST
+# (CMP0057), if(TEST), PATH_EQUAL, ... in them -- list(FIND) instead.
+# tools/check_install_code_policies.py enforces it.
 install(CODE "set(GTOPT_IM_EXTRA_FILES \"\")")
+# The shared spdlog bin/gtopt and every plugin load (DT_NEEDED
+# libspdlog.so.<soname>; RUNPATH $ORIGIN/../lib): only that file, under
+# its soname, listed in the install manifest.  spdlog's own install rules
+# are off (SPDLOG_INSTALL, top-level CMakeLists.txt) unless this is a
+# development install.
+if(TARGET spdlog)
+  get_target_property(_spdlog_type spdlog TYPE)
+  if(_spdlog_type STREQUAL "SHARED_LIBRARY")
+    install(FILES "$<TARGET_FILE:spdlog>" DESTINATION lib
+            RENAME "$<TARGET_SONAME_FILE_NAME:spdlog>"
+            PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
+    install(CODE "list(FIND GTOPT_IM_EXTRA_FILES \"lib/$<TARGET_SONAME_FILE_NAME:spdlog>\" _gtopt_im_i)
+if(_gtopt_im_i EQUAL -1)
+  list(APPEND GTOPT_IM_EXTRA_FILES \"lib/$<TARGET_SONAME_FILE_NAME:spdlog>\")
+endif()")
+  endif()
+  unset(_spdlog_type)
+endif()
 # Name each library by its soname (the DT_NEEDED a plugin asks for, e.g.
 # /opt/highs/lib/libhighs.so.1): the resolved file is installed under it.
 foreach(_lib IN LISTS GTOPT_SEALED_EXTRA_LIBS)
@@ -377,7 +416,10 @@ endforeach()
 set(GTOPT_SEALED_MANIFEST_FILES "" CACHE STRING
     "Sealed install: prefix-relative files placed in the prefix beforehand and hashed into the install manifest")
 foreach(_rel IN LISTS GTOPT_SEALED_MANIFEST_FILES)
-  install(CODE "list(APPEND GTOPT_IM_EXTRA_FILES \"${_rel}\")")
+  install(CODE "list(FIND GTOPT_IM_EXTRA_FILES \"${_rel}\" _gtopt_im_i)
+if(_gtopt_im_i EQUAL -1)
+  list(APPEND GTOPT_IM_EXTRA_FILES \"${_rel}\")
+endif()")
 endforeach()
 # Sealed build: the CycloneDX SBOM of the static binary (what is linked
 # in, with licences) is installed first and listed in the manifest, so the

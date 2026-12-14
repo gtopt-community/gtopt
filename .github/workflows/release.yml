@@ -216,7 +216,11 @@ jobs:
             -DCMAKE_DISABLE_FIND_PACKAGE_Gurobi=ON \
             -DCMAKE_DISABLE_FIND_PACKAGE_MindOpt=ON \
             -DCMAKE_DISABLE_FIND_PACKAGE_CuOpt=ON \
-            -DGTOPT_DISABLE_SCIP=ON -DGTOPT_DISABLE_CUOPT=ON
+            -DGTOPT_DISABLE_SCIP=ON -DGTOPT_DISABLE_CUOPT=ON \
+            -DGTOPT_HIGHS_REQUIRE_HIPO=OFF
+          # 1.4.0 ships HiGHS without HiPO: the barrier default is IPX
+          # (barrier_solver auto), and barrier_solver=hipo warns and runs
+          # IPX.  The HiPO tarball (libhighs_extras + OpenBLAS) is 1.4.1.
 
       - name: build
         run: cmake --build build -j"$(nproc)"

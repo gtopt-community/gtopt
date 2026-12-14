@@ -101,6 +101,110 @@ def test_dependency_libs_skip_the_runtime() -> None:
     ]
 
 
+def test_companion_libs_add_highs_extras_and_openblas(tmp_path: Path) -> None:
+    lib = tmp_path / "lib"
+    _touch(lib / "libhighs.so.1.16.1")
+    (lib / "libhighs.so.1").symlink_to("libhighs.so.1.16.1")
+    _touch(lib / "libhighs_extras.so")
+    _touch(lib / "libopenblas.so.0")
+    ldd_extras = (
+        f"\tlibopenblas.so.0 => {lib}/libopenblas.so.0 (0x00007f0000000000)\n"
+        "\tlibstdc++.so.6 => /usr/lib/libstdc++.so.6 (0x00007f0000000000)\n"
+    )
+    calls: list[str] = []
+
+    def fake_ldd(path: str) -> str:
+        calls.append(path)
+        return ldd_extras
+
+    libs = [("libhighs.so.1", str(lib / "libhighs.so.1"))]
+    got = sp.companion_libs(libs, fake_ldd)
+    assert got == [
+        ("libhighs.so.1", str(lib / "libhighs.so.1")),
+        ("libhighs_extras.so", str(lib / "libhighs_extras.so")),
+        ("libopenblas.so.0", f"{lib}/libopenblas.so.0"),
+    ]
+    assert calls == [str(lib / "libhighs_extras.so")]
+
+
+def _fake_hipo_prefix(tmp_path: Path) -> tuple[Path, Path]:
+    """A HiGHS lib dir with HiPO, and a symlinked view of its prefix."""
+    real = tmp_path / "home" / "user" / "opt" / "highs-1.16.1"
+    lib = real / "lib"
+    _touch(lib / "libhighs.so.1.16.1")
+    (lib / "libhighs.so.1").symlink_to("libhighs.so.1.16.1")
+    _touch(lib / "libhighs_extras.so")
+    _touch(lib / "libopenblas.so.0.3")
+    (lib / "libopenblas.so.0").symlink_to("libopenblas.so.0.3")
+    link = tmp_path / "opt"  # ~/opt as a symlink to another directory
+    link.symlink_to(real.parent)
+    return lib, link / "highs-1.16.1" / "lib"
+
+
+def test_hipo_stage_libs_through_a_symlinked_prefix(tmp_path: Path) -> None:
+    lib, via_link = _fake_hipo_prefix(tmp_path)
+
+    def fake_ldd(path: str) -> str:
+        # ldd prints the REAL path, not the symlinked prefix.
+        return (
+            f"\tlibopenblas.so.0 => {lib}/libopenblas.so.0 (0x00007f0000000000)\n"
+            "\tlibstdc++.so.6 => /usr/lib/libstdc++.so.6 (0x00007f0000000000)\n"
+        )
+
+    real = lib.resolve()
+    want = [
+        ("libhighs.so.1", str(real / "libhighs.so.1.16.1")),
+        ("libhighs_extras.so", str(real / "libhighs_extras.so")),
+        ("libopenblas.so.0", str(real / "libopenblas.so.0.3")),
+    ]
+    assert sp.hipo_stage_libs(via_link, fake_ldd) == want
+    assert sp.hipo_stage_libs(lib, fake_ldd) == want
+
+
+def test_hipo_stage_libs_ldd_via_symlink_view(tmp_path: Path) -> None:
+    lib, via_link = _fake_hipo_prefix(tmp_path)
+
+    def ldd_symlinked(path: str) -> str:  # the other way round
+        return f"\tlibopenblas.so.0 => {via_link}/libopenblas.so.0 (0x1)\n"
+
+    got = sp.hipo_stage_libs(lib, ldd_symlinked)
+    assert ("libopenblas.so.0", str(lib.resolve() / "libopenblas.so.0.3")) in got
+
+
+def test_hipo_stage_libs_refuse_missing_extras_or_openblas(tmp_path: Path) -> None:
+    lib, via_link = _fake_hipo_prefix(tmp_path)
+    with pytest.raises(ValueError, match="links no OpenBLAS"):
+        sp.hipo_stage_libs(via_link, lambda _p: "")
+    (lib / "libhighs_extras.so").unlink()
+    with pytest.raises(ValueError, match="without HiPO"):
+        sp.hipo_stage_libs(via_link, lambda _p: "")
+
+
+def test_companion_libs_symlinked_prefix(tmp_path: Path) -> None:
+    lib, via_link = _fake_hipo_prefix(tmp_path)
+    libs = [("libhighs.so.1", str(via_link / "libhighs.so.1"))]
+    got = dict(
+        sp.companion_libs(
+            libs, lambda _p: f"\tlibopenblas.so.0 => {lib}/libopenblas.so.0 (0x1)\n"
+        )
+    )
+    assert got["libhighs_extras.so"] == str(lib.resolve() / "libhighs_extras.so")
+    assert got["libopenblas.so.0"] == f"{lib}/libopenblas.so.0"
+
+
+def test_companion_libs_without_extras_unchanged(tmp_path: Path) -> None:
+    _touch(tmp_path / "libhighs.so.1")
+    libs = [
+        ("libClp.so.1", "/usr/lib/libClp.so.1"),
+        ("libhighs.so.1", str(tmp_path / "libhighs.so.1")),
+    ]
+
+    def no_ldd(path: str) -> str:
+        raise AssertionError(path)
+
+    assert sp.companion_libs(libs, no_ldd) == libs
+
+
 def test_dependency_libs_refuse_unresolved() -> None:
     with pytest.raises(ValueError, match="libcplex2212.so"):
         sp.dependency_libs(["\tlibcplex2212.so => not found\n"])

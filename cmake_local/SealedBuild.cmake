@@ -64,6 +64,9 @@ include_guard(DIRECTORY)
 option(GTOPT_SEALED
        "Sealed gtopt: loads only plugins verified against its signed install manifest"
        OFF)
+option(GTOPT_INSTALL_BUILT_PLUGINS_ONLY
+       "Install only the plugins this build produced (skip configured but unbuilt ones); the release tarball"
+       OFF)
 option(GTOPT_STATIC_BUILD
        "Sealed, static gtopt with built-in open-source solvers (site variant)"
        OFF)

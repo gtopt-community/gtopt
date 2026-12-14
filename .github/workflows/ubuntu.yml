@@ -237,6 +237,12 @@ jobs:
             grep -i highs configure.log || true
             exit 1
           fi
+          # HiPO is required since 1.4.0 (barrier must not fall back to IPX).
+          if ! grep -qF "HiGHS enabled (${HIGHS_VERSION}) with HiPO" configure.log; then
+            echo "::error::HiGHS ${HIGHS_VERSION} has no HiPO (install-highs cache?)"
+            grep -i highs configure.log || true
+            exit 1
+          fi
           # HiGHS must be the ONLY solver plugin, so no test can silently
           # run on another backend.
           if grep -E 'Solver plugin: .* enabled' configure.log \

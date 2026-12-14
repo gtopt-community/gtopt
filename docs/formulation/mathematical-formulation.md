@@ -4457,7 +4457,7 @@ the chronological / legacy rules:
 |---|---|---|---|
 | Commitment $u/v/w$, min up / down, start tiers, ramps | `Commitment.cycle = "stage"` | wrap, no `initial_*`, start / stop costs $`\times\,n_t`$ | chronological from `initial_status` |
 | LineCommitment C1, min up / down, start tiers | `LineCommitment.cycle = "stage"` | wrap, no `initial_status` pin, costs $`\times\,n_t`$ | chronological from `initial_status` |
-| User constraint `<attr>_prev` at block 0 | `model_options.prev_stage_link = "period"` | last block of the same stage | previous stage's last block (same phase), else `initial_<attr>` / 0 |
+| User constraint `<attr>_prev` at block 0 | `model_options.prev_stage_link = "period"` | last block of the same stage | previous stage's last block (same phase), else `initial_<attr>` at the horizon start; first stage of a later phase: row not emitted at that block; otherwise 0 |
 | `daily_cycle` storage (cyclic) | `model_options.periodic_storage` | closes within the period; free start level per stage, `eini` / `efin` not applied | closes per stage; start chained to the previous stage, `eini` pins the first |
 | State storage | `model_options.periodic_storage` | NOT periodic: one-cycle balance, $`e^{\text{fin}} = s + n_t\,\Delta`$ | weighted blocks as one stretched sequence |
 
@@ -8092,7 +8092,13 @@ continued into stage $t$, the row
 
 (the truncated row of stage $t-1$ stays).  A phase boundary (another LP: SDDP / cascade
 phases) keeps `initial_status`; the start-up tiers keep their per-stage
-`initial_hours`.  `false` restores the per-stage restart.
+`initial_hours`.  The backward ramp rows C4 / C5 of the first block of a
+later phase are **not** written: the previous phase's dispatch lives in
+another LP and generation is no state variable, so there is no
+$p_{g,s,t-1,\text{last}}$ to reference, and the horizon value
+`initial_power` describes $t = 0^-$ only.  The ramp
+across a phase boundary is therefore not enforced.  `false` restores
+the per-stage restart.
 
 #### C3 — Generation Bounds Coupled to Status
 
@@ -8171,7 +8177,12 @@ $u_{g,s,t,p(-1)}$ are the scalar boundary values $P_g^0$ and $U_g^0$
 is unset, $P_g^0$ falls back to the generator's `initial_generation` at the
 horizon start (first stage of the first phase) and to 0 elsewhere.  The same
 $P_g^0$ = `initial_generation` is the value of `generation_prev` at the first
-horizon block in user constraints.
+horizon block in user constraints.  At the first block of a LATER phase
+(its predecessor stage is in another LP) neither applies: C4 / C5 are not
+written there, and a user-constraint row with a `<attr>_prev` term is not
+emitted at that block (formerly the term read 0, which
+turned $p - p_{\text{prev}} \le R$ into $p \le R$, infeasible for a
+must-run floor above $R$).
 
 Here $\Delta_b$ is the REAL time step of block $b$: on a stage with
 `period_hours` (typical period with weighted blocks, see §5.7)
@@ -10474,11 +10485,17 @@ p_i = V\, |f_i|\, \rho_s \delta_t
 c_i = \frac{p_i\, s_i}{\kappa}\quad[\text{raw LP coefficient}],
 ```
 
-where $V = \max(1, \text{demand\_fail\_cost})$ \$/MWh
-(`PlanningOptionsLP::elastic_voll`: when VOLL is absent or below
-1 \$/MWh, e.g. hard demand with `demand_fail_cost: 0`, the 1 \$/MWh
-fallback price applies so the elastic cuts never lose their cost; one
-validation warning; per-demand `Demand.fcost` schedules do not enter), $\rho_s \delta_t$ is the `CostHelper` cost factor (scenario
+where $V = \max(1, V_{sys})$ \$/MWh and $V_{sys}$ is the system VOLL:
+the global `demand_fail_cost` when positive, else the largest finite
+positive per-demand curtailment price (inline `Demand.fcost`,
+`Demand.fail_segments` and global `demand_fail_segments` costs of the
+sheddable demands; `PlanningOptionsLP::elastic_voll` / `system_voll`).
+When the system has no VOLL or it is below 1 \$/MWh, e.g. hard demand
+with `demand_fail_cost: 0` and no `fcost`, the 1 \$/MWh fallback price
+applies so the elastic cuts never lose their cost (one validation
+warning).  The accepted elastic repair of the forward pass
+(`forward_accept_elastic`) prices its invented state energy at the same
+$V |f_i| \rho_s \delta_t$.  $\rho_s \delta_t$ is the `CostHelper` cost factor (scenario
 probability × discount of the first stage of phase $t$, the folding of
 every objective coefficient of that phase LP, which the aperture clones
 inherit), $s_i$ the column scale of the dependent column (one raw slack

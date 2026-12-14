@@ -249,7 +249,7 @@ private:
     double dual_feasibility_tolerance {};
     double ipm_optimality_tolerance {};
     std::string presolve {"on"};
-    int simplex_scale_strategy {4};
+    int simplex_scale_strategy {2};  // HiGHS default: equilibration
     int engage_count {0};
     /// Loosened values currently in force (re-applied after the
     /// `Highs::clear()` of load_problem).

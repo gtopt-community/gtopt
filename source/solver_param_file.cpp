@@ -67,7 +67,8 @@ namespace
 void note_case_supplied_solver_param_dir(const std::filesystem::path& dir)
 {
   const auto normalized = dir.lexically_normal().string();
-  const auto* existing = std::getenv(k_case_solver_param_dirs_env.data());
+  const auto* existing =
+      std::getenv(std::string {k_case_solver_param_dirs_env}.c_str());
   const std::string all = existing != nullptr && *existing != '\0'
       ? std::string {existing} + k_env_list_separator + normalized
       : normalized;

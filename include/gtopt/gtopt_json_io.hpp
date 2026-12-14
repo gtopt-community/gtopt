@@ -121,6 +121,13 @@ struct PlanningDirectoryPeek
     const PlanningOptions& options);
 
 /// Apply all `--set key=value` overrides to a Planning object.
+/// @return nothing on success, else a message (it starts with "Invalid",
+///         exit code 2) that tells an unknown key (with the nearest known
+///         keys) from an invalid value of a known one.
+[[nodiscard]] std::expected<void, std::string> apply_set_options_checked(
+    Planning& planning, const std::vector<std::string>& set_options);
+
+/// `apply_set_options_checked`, logging the error.
 /// Returns true if all options were applied successfully.
 [[nodiscard]] bool apply_set_options(
     Planning& planning, const std::vector<std::string>& set_options);

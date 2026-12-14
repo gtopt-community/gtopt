@@ -351,7 +351,7 @@ TEST_CASE("AC operating point: f_base default, parse and merge")  // NOLINT
   ModelOptions merged;
   merged.merge(mo);
   REQUIRE(merged.f_base.has_value());
-  CHECK(*merged.f_base == doctest::Approx(50.0));
+  CHECK(merged.f_base.value_or(-1.0) == doctest::Approx(50.0));
   // a negative frequency is rejected
   mo.f_base = -1.0;
   CHECK_THROWS_AS(static_cast<void>(AcCheckConfig::from(mo)),

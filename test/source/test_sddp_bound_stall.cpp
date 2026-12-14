@@ -750,8 +750,9 @@ TEST_CASE("SDDP bound stall: --set paths")  // NOLINT
         == "both");
 
   // An unknown value is rejected (the enum parse throws).
-  CHECK_THROWS(static_cast<void>(
-      apply_set_options(planning, {"sddp_options.stationary_bound=lower"})));
+  // A bad enum name is an input error (exit code 2), reported, not thrown.
+  CHECK_FALSE(
+      apply_set_options(planning, {"sddp_options.stationary_bound=lower"}));
 }
 
 namespace
@@ -1646,8 +1647,8 @@ TEST_CASE("SDDP ub_best filter: JSON, --set and cascade")  // NOLINT
     CHECK(lm.stationary_ub_best_filter.value_or("") == "clean");
     CHECK(lm.stationary_ub_best_max_gap.value_or(0.0) == doctest::Approx(0.05));
     CHECK(lm.stationary_window_scope.value_or("") == "cumulative");
-    CHECK_THROWS(static_cast<void>(apply_set_options(
-        planning, {"sddp_options.stationary_window_scope=global"})));
+    CHECK_FALSE(apply_set_options(
+        planning, {"sddp_options.stationary_window_scope=global"}));
   }
   SUBCASE("cascade level options: inherit, global, level wins, merge")
   {

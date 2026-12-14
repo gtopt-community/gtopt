@@ -730,6 +730,25 @@ public:
   }
 
   /**
+   * @brief Constructs the options of a case whose demands carry their own
+   * curtailment prices.
+   * @param poptions The PlanningOptions object to wrap
+   * @param demand_fcost_max The largest finite positive per-demand
+   *        curtailment price of the system [USD/MWh]
+   *        (`System::max_demand_fail_price`; 0 = none).  Read by
+   *        `system_voll()` only when the global `demand_fail_cost` is not
+   *        positive.
+   */
+  PlanningOptionsLP(PlanningOptions poptions, double demand_fcost_max)
+      : PlanningOptionsLP(std::move(poptions))
+  {
+    m_demand_fcost_max_ =
+        (std::isfinite(demand_fcost_max) && demand_fcost_max > 0.0)
+        ? demand_fcost_max
+        : 0.0;
+  }
+
+  /**
    * @brief Gets the input directory path, using default if not set
    * @return The input directory path
    */
@@ -762,6 +781,36 @@ public:
   {
     return m_options_.model_options.demand_fail_cost.value_or(
         default_demand_fail_cost);
+  }
+
+  /// @brief The system VOLL [USD/MWh]: the reference price of one MWh
+  /// of unserved energy, the base of every price derived from VOLL (the
+  /// SDDP elastic slacks and the accepted elastic repair through
+  /// `elastic_voll()`, `loss_overflow_cost()`, the AC reserve
+  /// calibration, the `lman` emin price, the AC-OPF shed price).
+  ///
+  /// A positive global `demand_fail_cost()` (unset = 1000 USD/MWh) is the
+  /// VOLL.  When it is not positive (`demand_fail_cost: 0`, e.g. cases
+  /// where every demand carries its own `Demand.fcost`) the VOLL is the
+  /// largest finite positive per-demand curtailment price: the
+  /// `Demand.fcost` / `Demand.fail_segments` costs of the system (set at
+  /// construction, see the two-argument constructor) and the global
+  /// `model_options.demand_fail_segments` costs.  0 = the system has no
+  /// VOLL at all (every curtailment price is 0 or the demand is hard);
+  /// each consumer applies its own fallback then.  Per-demand schedules
+  /// read from files do not enter (not loaded at this point).
+  [[nodiscard]] constexpr double system_voll() const noexcept
+  {
+    if (const double dfc = demand_fail_cost(); dfc > 0.0) {
+      return dfc;
+    }
+    double voll = m_demand_fcost_max_;
+    for (const auto& seg : demand_fail_segments()) {
+      if (seg.cost && std::isfinite(*seg.cost) && *seg.cost > voll) {
+        voll = *seg.cost;
+      }
+    }
+    return voll;
   }
 
   /// @brief Global default stepwise demand-failure curve (empty span
@@ -920,23 +969,26 @@ public:
   /// floor.
   static constexpr double voll_fallback_price = 1.0;
 
-  /// VOLL [USD/MWh] of the elastic slack price:
-  /// `max(voll_fallback_price, demand_fail_cost)` with the effective
-  /// `model_options.demand_fail_cost`.  When VOLL is absent or below
-  /// 1 USD/MWh (e.g. hard demand with `demand_fail_cost: 0`) the
-  /// 1 USD/MWh fallback price applies, so the elastic cuts never lose
-  /// their cost; validation reports it once (`check_elastic_voll`).  Every
+  /// VOLL [USD/MWh] of the elastic slack price and of the accepted
+  /// elastic repair (`SDDPOptions::forward_accept_price`):
+  /// `max(voll_fallback_price, system_voll())`.  `system_voll()` is the
+  /// global `demand_fail_cost` when positive, else the largest per-demand
+  /// curtailment price (`Demand.fcost`, e.g. 467.2 USD/MWh in a case with
+  /// `demand_fail_cost: 0` and per-demand `fcost`).  Only when the system
+  /// has no VOLL at all, or it is below 1 USD/MWh (e.g. hard demand with
+  /// `demand_fail_cost: 0` and no `fcost`) the 1 USD/MWh fallback price
+  /// applies, so the elastic cuts never lose their cost; validation
+  /// reports it once (`check_elastic_voll`).  Every
   /// elastic slack, in every elastic filter (Phase-1 filters, state-violation
   /// slacks, the elastic value cut of `aperture_failure_value = elastic`, the
   /// `elastic_cost_model = energy` weights), is priced as energy valued
   /// at this VOLL: `elastic_voll × energy_equivalent_factor ×
   /// cost_factor` per physical unit (`StateVarLink::value_cost`).
-  /// Demand curtailment is NOT affected: it reads `demand_fail_cost()`.
-  /// Per-demand `Demand.fcost` schedules do not enter: they have no
-  /// single system value.
+  /// Demand curtailment is NOT affected: it reads `demand_fail_cost()`
+  /// and `Demand.fcost`.
   [[nodiscard]] constexpr double elastic_voll() const noexcept
   {
-    return std::max(voll_fallback_price, demand_fail_cost());
+    return std::max(voll_fallback_price, system_voll());
   }
 
   /// `model_options.elastic_cost_model` is `"energy"`; false = the
@@ -2236,33 +2288,34 @@ public:
   ///
   /// Resolution: an explicit ``model_options.loss_overflow_cost``
   /// (``0`` disables the guard) wins; unset → the case's own global
-  /// ``demand_fail_cost()`` (burning a MWh in the tier is then never
+  /// ``system_voll()`` (burning a MWh in the tier is then never
   /// cheaper than shedding one — e.g. the PLEXOS VoLL 467.19 $/MWh in
   /// CEN PCP cases; ``default_demand_fail_cost`` = 1000 $/MWh when
-  /// ``model_options.demand_fail_cost`` is unset); if that is ≤ 0 (an
-  /// explicit ``demand_fail_cost: 0``) → ``default_demand_fail_cost``
-  /// (1000 $/MWh; see ``loss_overflow_cost_is_fallback``).  Per-demand
-  /// ``Demand.fcost`` overrides are deliberately NOT consulted: the price
-  /// belongs to a line, not to any one demand, and the global value is the
-  /// case's reference VoLL.  Per-line ``Line.loss_overflow_cost`` overrides.
+  /// ``model_options.demand_fail_cost`` is unset; with an explicit
+  /// ``demand_fail_cost: 0`` the largest per-demand ``Demand.fcost``); if
+  /// the system has no VOLL at all → ``default_demand_fail_cost``
+  /// (1000 $/MWh; see ``loss_overflow_cost_is_fallback``).  A positive
+  /// global value is the case's reference VoLL: per-demand overrides then
+  /// do not enter (the price belongs to a line, not to any one demand).
+  /// Per-line ``Line.loss_overflow_cost`` overrides.
   [[nodiscard]] constexpr double loss_overflow_cost() const
   {
     if (const auto& v = m_options_.model_options.loss_overflow_cost) {
       return *v;
     }
-    if (const double fc = demand_fail_cost(); fc > 0.0) {
-      return fc;
+    if (const double voll = system_voll(); voll > 0.0) {
+      return voll;
     }
     return default_demand_fail_cost;
   }
 
   /// @brief True when ``loss_overflow_cost()`` resolves to the 1000 $/MWh
-  /// fallback (no explicit value and an effective ``demand_fail_cost()``
-  /// that is not positive, i.e. an explicit ``demand_fail_cost: 0``).
+  /// fallback (no explicit value and no positive ``system_voll()``: an
+  /// explicit ``demand_fail_cost: 0`` and no priced demand).
   [[nodiscard]] constexpr bool loss_overflow_cost_is_fallback() const
   {
     return !m_options_.model_options.loss_overflow_cost.has_value()
-        && !(demand_fail_cost() > 0.0);
+        && !(system_voll() > 0.0);
   }
 
   /// @brief Gets the global default for ``Line.loss_secant_segments``
@@ -2497,7 +2550,8 @@ public:
 
   /// Default `output_buffer_cells` (unset or `<= 0`): 512 cells.  The
   /// former default, `2 x` physical cores (at least 4), made the
-  /// dispatcher wait at the cap on a 2-year national case; set it explicitly to restore.
+  /// dispatcher wait at the cap on a 2-year national case; set it explicitly to
+  /// restore.
   static constexpr int default_output_buffer_cells = 512;
 
   /// `options.output_buffer_cells`: most (scene, phase) cells pending at
@@ -2509,9 +2563,9 @@ public:
     return v > 0 ? v : 0;
   }
 
-  /// Default `output_row_group_rows`: 65536 rows.  On a 2-year national case (about
-  /// 1.7k rows per stream, scene and phase) one row group per phase spent
-  /// more bytes on per-row-group dictionaries, page headers and footer
+  /// Default `output_row_group_rows`: 65536 rows.  On a 2-year national case
+  /// (about 1.7k rows per stream, scene and phase) one row group per phase
+  /// spent more bytes on per-row-group dictionaries, page headers and footer
   /// entries than on the values; merging whole phases up to 64k rows
   /// halved the files (docs/usage.md, "Output file layout and
   /// precision").
@@ -2553,8 +2607,8 @@ public:
   }
 
   /// Default `output_compression_level` with zstd: 3 (Arrow's zstd
-  /// default is 1).  On a 2-year national case level 3 was 5 % smaller at the same write
-  /// time; level 19 12 % smaller at 2.6x the time.
+  /// default is 1).  On a 2-year national case level 3 was 5 % smaller at the
+  /// same write time; level 19 12 % smaller at 2.6x the time.
   static constexpr int default_output_zstd_level = 3;
 
   /// `options.output_compression_level`: the explicit value, else
@@ -5075,6 +5129,19 @@ public:
                                                       *opt);
   }
 
+  /// Wetness-order safeguard for `num_apertures` sub-selection
+  /// (warn | off); defaults to `warn` when the option is unset.
+  /// See `ApertureOrderCheck`.
+  [[nodiscard]] auto sddp_aperture_order_check() const -> ApertureOrderCheck
+  {
+    const auto& opt = m_options_.sddp_options.aperture_order_check;
+    if (!opt) {
+      return ApertureOrderCheck::warn;
+    }
+    return gtopt::require_enum<ApertureOrderCheck>("aperture_order_check",
+                                                   *opt);
+  }
+
   /// Order in which the selected apertures of a (scene, phase) are
   /// solved (given | reverse | uid); `given` when the option is unset.
   [[nodiscard]] auto sddp_aperture_solve_order() const -> ApertureSolveOrder
@@ -5712,6 +5779,9 @@ private:
   PlanningOptions m_options_;
   /** @brief Variable scale map built from PlanningOptions::variable_scales */
   VariableScaleMap m_variable_scale_map_;
+  /** @brief Largest finite positive per-demand curtailment price of the
+   *  system [USD/MWh] (0 = none); see `system_voll()`. */
+  double m_demand_fcost_max_ {0.0};
 };
 
 /// @brief Backward-compatibility alias (deprecated — use PlanningOptionsLP)

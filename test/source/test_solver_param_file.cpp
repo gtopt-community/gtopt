@@ -99,7 +99,8 @@ struct PrmFileEnvGuard
 
 [[nodiscard]] std::string case_param_dirs_record()
 {
-  const auto* v = std::getenv(k_case_solver_param_dirs_env.data());
+  const auto* v =
+      std::getenv(std::string {k_case_solver_param_dirs_env}.c_str());
   return v != nullptr ? std::string {v} : std::string {};
 }
 
@@ -107,7 +108,7 @@ struct PrmFileEnvGuard
 [[nodiscard]] bool record_contains(const std::string& record,
                                    const std::string& dir)
 {
-  return record.find(dir) != std::string::npos;
+  return record.contains(dir);
 }
 
 }  // namespace
@@ -295,8 +296,9 @@ TEST_CASE("resolve_solver_param_file: case-supplied directories are recorded")
   SolverOptions wd_so = with_param_file("solvers/cplex.prm");
   REQUIRE(resolve_solver_param_file(wd_so, "/nonexistent", "solver_options"));
   REQUIRE(wd_so.param_file.has_value());
-  CHECK(std::filesystem::equivalent(std::filesystem::path {*wd_so.param_file},
-                                    wd_dir / "solvers" / "cplex.prm"));
+  CHECK(std::filesystem::equivalent(
+      std::filesystem::path {wd_so.param_file.value_or("")},
+      wd_dir / "solvers" / "cplex.prm"));
   CHECK_FALSE(
       record_contains(case_param_dirs_record(),
                       (wd_dir / "solvers").lexically_normal().string()));

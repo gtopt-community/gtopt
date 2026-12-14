@@ -10,6 +10,7 @@
  */
 #include <algorithm>
 #include <format>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -583,6 +584,138 @@ TEST_CASE("elastic_voll - max(1 USD/MWh, demand_fail_cost)")  // NOLINT
     CHECK(PlanningOptionsLP(po).elastic_voll() == doctest::Approx(1.0));
   }
   CHECK(PlanningOptionsLP::voll_fallback_price == doctest::Approx(1.0));
+}
+
+TEST_CASE(
+    "system_voll - per-demand fcost when demand_fail_cost is 0")  // NOLINT
+{
+  PlanningOptions po;
+  SUBCASE("dfc 0, demands priced 467.2 USD/MWh: VOLL 467.2 USD/MWh")
+  {
+    po.model_options.demand_fail_cost = 0.0;
+    const PlanningOptionsLP lp_opts(po, 467.2);
+    CHECK(lp_opts.system_voll() == doctest::Approx(467.2));
+    CHECK(lp_opts.elastic_voll() == doctest::Approx(467.2));
+    CHECK(lp_opts.loss_overflow_cost() == doctest::Approx(467.2));
+    CHECK_FALSE(lp_opts.loss_overflow_cost_is_fallback());
+    // Demand curtailment keeps the raw global value.
+    CHECK(lp_opts.demand_fail_cost() == doctest::Approx(0.0));
+  }
+  SUBCASE("dfc 0, no priced demand: the fallbacks are unchanged")
+  {
+    po.model_options.demand_fail_cost = 0.0;
+    const PlanningOptionsLP lp_opts(po, 0.0);
+    CHECK(lp_opts.system_voll() == doctest::Approx(0.0));
+    CHECK(lp_opts.elastic_voll() == doctest::Approx(1.0));
+    CHECK(lp_opts.loss_overflow_cost() == doctest::Approx(1000.0));
+    CHECK(lp_opts.loss_overflow_cost_is_fallback());
+  }
+  SUBCASE("dfc 0, demand prices below 1 USD/MWh: elastic fallback 1")
+  {
+    po.model_options.demand_fail_cost = 0.0;
+    CHECK(PlanningOptionsLP(po, 0.25).elastic_voll() == doctest::Approx(1.0));
+  }
+  SUBCASE("non-finite or negative demand price: ignored")
+  {
+    po.model_options.demand_fail_cost = 0.0;
+    CHECK(PlanningOptionsLP(po, -5.0).system_voll() == doctest::Approx(0.0));
+    CHECK(PlanningOptionsLP(po, std::numeric_limits<double>::infinity())
+              .system_voll()
+          == doctest::Approx(0.0));
+  }
+  SUBCASE("positive dfc wins over a dearer demand: unchanged")
+  {
+    po.model_options.demand_fail_cost = 492.4;
+    const PlanningOptionsLP lp_opts(po, 6000.0);
+    CHECK(lp_opts.system_voll() == doctest::Approx(492.4));
+    CHECK(lp_opts.elastic_voll() == doctest::Approx(492.4));
+    CHECK(lp_opts.loss_overflow_cost() == doctest::Approx(492.4));
+  }
+  SUBCASE("dfc unset: the built-in 1000 USD/MWh, unchanged")
+  {
+    CHECK(PlanningOptionsLP(po, 6000.0).elastic_voll()
+          == doctest::Approx(1000.0));
+  }
+  SUBCASE("dfc 0, global demand_fail_segments: their dearest cost")
+  {
+    po.model_options.demand_fail_cost = 0.0;
+    po.model_options.demand_fail_segments = Array<ScalarFailSegment> {
+        {
+            .fraction = 0.5,
+            .cost = 300.0,
+        },
+        {
+            .cost = 800.0,
+        },
+    };
+    CHECK(PlanningOptionsLP(po, 467.2).system_voll() == doctest::Approx(800.0));
+  }
+}
+
+TEST_CASE("System::max_demand_fail_price")  // NOLINT
+{
+  System sys;
+  CHECK(sys.max_demand_fail_price() == doctest::Approx(0.0));
+  sys.demand_array = {
+      {
+          .uid = Uid {1},
+          .name = "d_scalar",
+          .fcost = 467.2,
+      },
+      {
+          .uid = Uid {2},
+          .name = "d_tb",
+          .fcost =
+              std::vector<std::vector<double>> {
+                  {100.0, 900.0},
+                  {std::numeric_limits<double>::infinity(), 50.0},
+              },
+      },
+      {
+          .uid = Uid {3},
+          .name = "d_file",
+          .fcost = FileSched {"fcost"},
+      },
+      {
+          .uid = Uid {4},
+          .name = "d_forced",
+          .fcost = 1.0e6,
+          .forced = true,
+      },
+      {
+          .uid = Uid {5},
+          .name = "d_unpriced",
+      },
+  };
+  // The dearest finite inline price of a sheddable demand.
+  CHECK(sys.max_demand_fail_price() == doctest::Approx(900.0));
+  sys.demand_array[0].fail_segments = {
+      {
+          .fraction = 0.5,
+          .cost = 1500.0,
+      },
+  };
+  CHECK(sys.max_demand_fail_price() == doctest::Approx(1500.0));
+}
+
+TEST_CASE("PlanningLP - dfc 0 with per-demand fcost: elastic VOLL")  // NOLINT
+{
+  auto planning = make_3phase_hydro_planning();
+  planning.options.method = MethodType::sddp;
+  planning.options.model_options.demand_fail_cost = 0.0;
+  for (auto& dem : planning.system.demand_array) {
+    dem.fcost = 467.2;
+  }
+  // Validation: the demands supply the VOLL, no fallback warning.
+  const auto r = validate_planning(planning);
+  CHECK(std::ranges::none_of(
+      r.warnings,
+      [](const std::string& w)
+      { return w.contains("elastic slack price base = 1 USD/MWh"); }));
+  const PlanningLP plp(std::move(planning));
+  CHECK(plp.options().system_voll() == doctest::Approx(467.2));
+  CHECK(plp.options().elastic_voll() == doctest::Approx(467.2));
+  CHECK(plp.options().demand_fail_cost() == doctest::Approx(0.0));
 }
 
 TEST_CASE("elastic_voll - dfc < 1 under SDDP: one warning, no error")  // NOLINT

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -397,4 +398,30 @@ TEST_CASE(  // NOLINT
   }
   CHECK(async_run.results.front().lower_bound
         == doctest::Approx(sync_run.results.front().lower_bound).epsilon(1e-6));
+}
+
+TEST_CASE(  // NOLINT
+    "aperture_blocked_text reports drops and fcuts")
+{
+  // Only feasibility cuts: no "0 aperture(s) infeasible", no rescaling.
+  CHECK(aperture_blocked_text(0, 3) == "0 dropped, 3 aperture fcut(s)");
+  CHECK(aperture_blocked_text(2, 1)
+        == "2 dropped, 1 aperture fcut(s), the LB is over a rescaled "
+           "distribution");
+}
+
+TEST_CASE(  // NOLINT
+    "aperture_drop_kinds_text splits infeasible from failed")
+{
+  ApertureIterationCounts counts {};
+  counts.infeasible = 0;
+  counts.failed = 7;
+  CHECK(aperture_drop_kinds_text(counts)
+        == "7 aperture solve(s) dropped (0 infeasible, 7 failed: time limit "
+           "/ numerical / non-optimal)");
+  counts.infeasible = 2;
+  counts.failed = 1;
+  CHECK(aperture_drop_kinds_text(counts)
+        == "3 aperture solve(s) dropped (2 infeasible, 1 failed: time limit "
+           "/ numerical / non-optimal)");
 }

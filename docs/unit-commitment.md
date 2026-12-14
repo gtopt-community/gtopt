@@ -861,7 +861,7 @@ listed in the zone's `emissions[]` contributes nothing to that zone.
 
 `model_options.emission_cost` and `model_options.emission_cap` were
 removed; `--set model_options.emission_cost=...` now fails with
-"unknown option or invalid value".  Replace them with a system-wide
+"unknown option" (exit code 2).  Replace them with a system-wide
 zone:
 
 | Before | After |

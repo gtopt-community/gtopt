@@ -5,11 +5,12 @@ description: >
   Ubuntu 24.04 (the runner) does not package HiGHS, and a system or newer
   HiGHS can return a different (equally optimal) vertex, which breaks
   golden comparisons that look at primal values.  The pin matches the tag
-  install.sh builds (it only takes the distro libhighs-dev when that is at
-  least this version), i.e. what users get.  When bumping it, bump
+  install.sh builds (it only takes an installed libhighs-dev that is at
+  least this version AND has HiPO), i.e. what users get.  When bumping it, bump
   `install_highs ... tag=` in install.sh too and re-check the HiGHS
   goldens.  Built with HiPO (-DHIPO=ON, parallel interior point, the
-  `barrier` algorithm) and the OpenBLAS it needs (-DBUILD_OPENBLAS=ON).
+  `barrier` algorithm; required since gtopt 1.4.0) and the OpenBLAS it
+  needs (-DBUILD_OPENBLAS=ON).
   A cache hit costs seconds; a cold build ~5-8 min.
 
 inputs:

@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <stdexcept>
+#include <string_view>
+
 #include <doctest/doctest.h>
 #include <gtopt/unit_registry.hpp>
+
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -168,4 +178,30 @@ TEST_CASE(
   const auto& r = UnitRegistry::instance();
   CHECK(r.size() > 0);
   CHECK(r.unit_for("generator", "pmax", "gtopt").value_or("") == "MW");
+}
+
+TEST_CASE("UnitRegistry — file over the 8 MiB cap is refused")  // NOLINT
+{
+  // Sparse files: only the size matters, the cap is checked before the
+  // read.  At the cap the file is read (and rejected as JSON, not as
+  // too large); one byte more is refused by size.
+  constexpr std::uintmax_t cap = std::uintmax_t {8} * 1024 * 1024;
+  const auto dir = gtopt::test::unique_test_dir("units_cap");
+  const auto path = dir / "units.json";
+  {
+    std::ofstream out {path};
+    out << "{}";
+  }
+  std::filesystem::resize_file(path, cap);
+  try {
+    const UnitRegistry r {path};
+  } catch (const std::exception& e) {
+    CHECK_FALSE(std::string_view {e.what()}.contains("-byte limit"));
+  }
+  std::filesystem::resize_file(path, cap + 1);
+  const auto expected = std::format("over the {}-byte limit", cap);
+  CHECK_THROWS_WITH_AS(static_cast<void>(UnitRegistry {path}),
+                       doctest::Contains(expected.c_str()),
+                       std::runtime_error);
+  std::filesystem::remove_all(dir);
 }

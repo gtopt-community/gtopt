@@ -7,9 +7,10 @@
  *            only the layouts it knows
  */
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <new>
 
 #include <doctest/doctest.h>
 #include <gtopt/solver_build_info.hpp>
@@ -79,24 +80,26 @@ TEST_CASE(
   // host buffer.  The write must stop at out_size, the leading
   // struct_version must still land (the host needs it to refuse), and the
   // bytes beyond out_size must be untouched.
-  std::uint8_t page[sizeof(SolverBuildInfo) + 16];
-  std::memset(page, 0xAB, sizeof page);  // canary fill
-  SolverBuildInfo* host_view = new (page) SolverBuildInfo {};
+  std::array<std::uint8_t, sizeof(SolverBuildInfo) + 16> page {};
+  page.fill(0xAB);  // canary fill
 
   const int rc = versioned_pod_write(
-      k_v2_value, host_view, static_cast<int>(sizeof(SolverBuildInfo)));
+      k_v2_value, page.data(), static_cast<int>(sizeof(SolverBuildInfo)));
   // The plugin reports ITS version (2): the host sees an unknown layout
   // and refuses — it never reads the v2-only tail.
   CHECK(rc == 2);
   CHECK_FALSE(versioned_layout_known(rc, k_solver_build_info_version));
   // Exactly sizeof(SolverBuildInfo) bytes were written, no more.
-  for (std::size_t i = sizeof(SolverBuildInfo); i < sizeof page; ++i) {
-    CHECK(page[i] == 0xAB);
+  for (std::size_t i = sizeof(SolverBuildInfo); i < page.size(); ++i) {
+    CHECK(page.at(i) == 0xAB);
   }
-  // The v1 prefix the host does read is the v2 value's prefix.
-  CHECK(host_view->struct_version == 2);
-  CHECK(host_view->compiled_major == 1);
-  CHECK(host_view->compiled_minor == 16);
+  // The v1 prefix the host does read is the v2 value's prefix (read back
+  // the way a host does: a copy, no alignment assumption on the buffer).
+  SolverBuildInfo host_view {};
+  std::memcpy(&host_view, page.data(), sizeof host_view);
+  CHECK(host_view.struct_version == 2);
+  CHECK(host_view.compiled_major == 1);
+  CHECK(host_view.compiled_minor == 16);
 }
 
 TEST_CASE(
@@ -104,9 +107,9 @@ TEST_CASE(
 {
   // out_size < offsetof(struct_version)+sizeof(int): the plugin cannot
   // report anything — it must refuse and write NOTHING.
-  std::uint8_t page[16];
-  std::memset(page, 0xCD, sizeof page);
-  const int rc = versioned_pod_write(k_v2_value, page, 2);
+  std::array<std::uint8_t, 16> page {};
+  page.fill(0xCD);
+  const int rc = versioned_pod_write(k_v2_value, page.data(), 2);
   CHECK(rc == -1);
   for (const auto b : page) {
     CHECK(b == 0xCD);  // untouched
@@ -159,9 +162,9 @@ TEST_CASE(
   CHECK(out.pinned_major == 1);
   CHECK(out.allow_unpinned == 1);
 
-  std::uint8_t page[16];
-  std::memset(page, 0x77, sizeof page);
-  CHECK(versioned_pod_write(SolverVersionPin {}, page, 1) == -1);
+  std::array<std::uint8_t, 16> page {};
+  page.fill(0x77);
+  CHECK(versioned_pod_write(SolverVersionPin {}, page.data(), 1) == -1);
   for (const auto b : page) {
     CHECK(b == 0x77);  // untouched
   }

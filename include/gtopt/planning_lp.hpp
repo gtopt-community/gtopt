@@ -551,7 +551,8 @@ public:
               check_line_losses_precedence(planning);
               return std::forward<PlanningT>(planning);
             }())
-      , m_options_(m_planning_.options)
+      , m_options_(m_planning_.options,
+                   m_planning_.system.max_demand_fail_price())
       , m_simulation_(m_planning_.simulation,
                       m_options_,
                       std::move(shared_index_cache),
@@ -602,7 +603,8 @@ public:
               }
               return std::forward<PlanningT>(planning);
             }())
-      , m_options_(m_planning_.options)
+      , m_options_(m_planning_.options,
+                   m_planning_.system.max_demand_fail_price())
       , m_simulation_(m_planning_.simulation,
                       m_options_,
                       {},
@@ -617,6 +619,23 @@ public:
   [[nodiscard]] constexpr bool cells_deferred() const noexcept
   {
     return m_cells_deferred_;
+  }
+
+  /// Model options a cascade level builds on: the run's own options
+  /// (top-level `model_options` ⊕ `cascade_options.model_options`)
+  /// BEFORE the caller pre-merged level 0's overrides into
+  /// `planning().options` to build the level-0 LP.  Unset: the caller
+  /// did not pre-merge, `planning().options.model_options` is the base.
+  /// Without it every later level inherited level 0's overrides (a
+  /// lossless first level made a lossy later level lossless).
+  void set_cascade_base_model_options(ModelOptions opts)
+  {
+    m_cascade_base_model_options_ = std::move(opts);
+  }
+  [[nodiscard]] constexpr auto cascade_base_model_options() const noexcept
+      -> const std::optional<ModelOptions>&
+  {
+    return m_cascade_base_model_options_;
   }
 
   /**
@@ -723,12 +742,33 @@ public:
    *
    * The file is compressed with `lp_compression` (unset = zstd:
    * `<stem>.lp.zst`; `none` = plain `<stem>.lp`).
+   *
+   * Every cell's backend must be loaded: a cell whose backend is not
+   * (low_memory deferred load / released) fails with an error.  The
+   * non-const overload builds such cells for the write.
    */
   [[nodiscard]] bool write_lp(
       const std::string& filename,
       LpFileFormat format = LpFileFormat::lp,
       LpFormatFallback fallback = LpFormatFallback::strict,
       bool requested_output = true) const;
+
+  /**
+   * @brief Writes the LP formulation to file, building unloaded cells.
+   *
+   * Same as the const overload, but under a non-`off` low_memory mode
+   * (the SDDP / cascade default) a cell's backend is not loaded until
+   * its first use (`defer_initial_load`).  Such a cell is built from its
+   * snapshot for the write (`ensure_lp_built`), one cell at a time, and
+   * its backend released again afterwards, so a solve that follows sees
+   * the same released state as without the dump (`--lp-file` without
+   * `--lp-only`).
+   */
+  [[nodiscard]] bool write_lp(
+      const std::string& filename,
+      LpFileFormat format = LpFileFormat::lp,
+      LpFormatFallback fallback = LpFormatFallback::strict,
+      bool requested_output = true);
 
   /**
    * @brief Eagerly build every (scene, phase) LP matrix in parallel.
@@ -985,6 +1025,18 @@ public:
   }
 
 private:
+  /// True when the plan has exactly one (scene, phase) cell: its LP file
+  /// then carries no `_scene_<s>_phase_<p>` decoration.
+  [[nodiscard]] bool single_lp_cell() const noexcept;
+
+  /// Write one cell's LP file (+ the `lp_scales` sidecar); logs and
+  /// returns false on failure.  The cell's backend must be loaded.
+  [[nodiscard]] bool write_cell_lp(const SystemLP& system,
+                                   const std::string& stem,
+                                   LpFileFormat format,
+                                   LpFormatFallback fallback,
+                                   bool requested_output,
+                                   bool single_cell) const;
   [[nodiscard]] std::expected<void, Error> resolve_scene_phases(
       SceneIndex scene_index,
       phase_systems_t& phase_systems,
@@ -1030,6 +1082,8 @@ private:
 
   /// Set by the `DeferCells` constructor: see `cells_deferred()`.
   bool m_cells_deferred_ {false};
+  /// See `cascade_base_model_options()`.
+  std::optional<ModelOptions> m_cascade_base_model_options_ {};
 
   /// Set by `write_out()`: see `output_interrupted()`.
   bool m_output_interrupted_ {false};

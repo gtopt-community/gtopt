@@ -435,3 +435,125 @@ def test_target_override_with_foreign_rate() -> None:
         table, manifest, tgt, SpliceOverrides(target_stage_discount=False)
     )
     assert old.time_factor == pytest.approx(base)
+
+
+def _audit_planning(num_stages: int) -> dict:
+    """The discount audit case: one-year stages, rate 10 %, phases [s1],
+    [s2, s3], overrides s2 = 0.8, s3 = 0.7; ``num_stages = 1`` is the case
+    truncated at the end of s1 (one phase, no override)."""
+    overrides = [None, 0.8, 0.7][:num_stages]
+    stages = []
+    for i, df in enumerate(overrides):
+        st: dict = {"uid": i + 1, "first_block": i, "count_block": 1}
+        if df is not None:
+            st["discount_factor"] = df
+        stages.append(st)
+    phase_array = [{"uid": 1, "first_stage": 0, "count_stage": 1}]
+    if num_stages > 1:
+        phase_array.append({"uid": 2, "first_stage": 1, "count_stage": 2})
+    return {
+        "simulation": {
+            "annual_discount_rate": 0.10,
+            "block_array": [
+                {"uid": i + 1, "duration": 8760.0} for i in range(num_stages)
+            ],
+            "stage_array": stages,
+            "phase_array": phase_array,
+        }
+    }
+
+
+def _audit_manifest(drop_last: bool = False) -> dict:
+    phases, ov = planning_phases(_audit_planning(3), 0.10)
+    if drop_last:  # a manifest written before 1.4.0
+        for p in phases:
+            del p["discount_factor_last"]
+    return {
+        "horizon": {"hours": 26280.0, "phases": phases},
+        "representative": {"hours": 26280.0},
+        "discount": {"annual_discount_rate": 0.10, "stage_discount_overrides": ov},
+        "units": {"currency": "USD"},
+        "states": [],
+    }
+
+
+def _audit_target(tmp_path: Path, num_stages: int) -> SpliceTarget:
+    path = tmp_path / f"audit_{num_stages}.json"
+    path.write_text(json.dumps(_audit_planning(num_stages)), encoding="utf-8")
+    return target_from_planning(path)
+
+
+def test_planning_phases_discount_factor_last() -> None:
+    """Both factors: next-stage rule (``end``) and own-last-stage rule."""
+    phases, ov = planning_phases(_audit_planning(3), 0.10)
+    assert ov
+    df1 = discount_factor_at(0.10, 8760.0)
+    df3 = discount_factor_at(0.10, 26280.0)
+    assert phases[0]["discount_factor_end"] == pytest.approx(df1 * 0.8)
+    assert phases[0]["discount_factor_last"] == pytest.approx(df1)
+    assert phases[1]["discount_factor_end"] == pytest.approx(df3 * 0.7)
+    assert phases[1]["discount_factor_last"] == pytest.approx(df3 * 0.7)
+
+
+def test_truncated_boundary_splice_is_identity(tmp_path: Path) -> None:
+    """Truncating at the end of phase 1 and loading its own phase-1 cuts:
+    x1 (it was x1.25 = 0.8 / 1 with the next-stage factor)."""
+    table = CutTable(
+        states=[], rows=[CutRow(rhs=11438677.69, coeffs=[], phase=1)], has_phase=True
+    )
+    tgt = _audit_target(tmp_path, 1)
+    plan = plan_splice(table, _audit_manifest(), tgt, SpliceOverrides())
+    assert plan.select_phase == 1
+    assert plan.time_factor == pytest.approx(1.0)
+    assert any("discount_factor_last" in line for line in plan.log)
+    assert not any("discount_factor_last" in w for w in plan.warnings)
+    # a manifest without the field: the next-stage factor, with a warning
+    old = plan_splice(table, _audit_manifest(drop_last=True), tgt, SpliceOverrides())
+    assert old.time_factor == pytest.approx(1.25)
+    assert any("no discount_factor_last for source phase 1" in w for w in old.warnings)
+    # ... but the source's last phase is exact without it
+    table2 = CutTable(
+        states=[], rows=[CutRow(rhs=1.0, coeffs=[], phase=2)], has_phase=True
+    )
+    full = _audit_target(tmp_path, 3)
+    last = plan_splice(table2, _audit_manifest(drop_last=True), full, SpliceOverrides())
+    assert last.time_factor == pytest.approx(1.0)
+    assert not any("discount_factor_last" in w for w in last.warnings)
+
+
+def test_hot_start_discount_rules(tmp_path: Path) -> None:
+    """Same case: identity per phase (next-stage rule unchanged); a target
+    truncated at the end of phase 1: its last phase uses the own-last rule."""
+    table = CutTable(
+        states=[],
+        rows=[CutRow(rhs=1.0, coeffs=[], phase=p) for p in (1, 2)],
+        has_phase=True,
+    )
+    manifest = _audit_manifest()
+    same = plan_splice(
+        table, manifest, _audit_target(tmp_path, 3), SpliceOverrides(), role="hot_start"
+    )
+    assert same.phase_time_factor == pytest.approx({1: 1.0, 2: 1.0})
+    trunc = plan_splice(
+        table, manifest, _audit_target(tmp_path, 1), SpliceOverrides(), role="hot_start"
+    )
+    assert trunc.phase_time_factor[1] == pytest.approx(1.0)
+
+
+def test_foreign_target_keeps_next_stage_factor(tmp_path: Path) -> None:
+    """Not a truncation (the target rate differs): the source factor is
+    the next-stage one, the factor the source applied after the phase."""
+    table = CutTable(
+        states=[], rows=[CutRow(rhs=1.0, coeffs=[], phase=1)], has_phase=True
+    )
+    planning = _audit_planning(1)
+    planning["simulation"]["annual_discount_rate"] = 0.05
+    path = tmp_path / "foreign.json"
+    path.write_text(json.dumps(planning), encoding="utf-8")
+    plan = plan_splice(
+        table, _audit_manifest(), target_from_planning(path), SpliceOverrides()
+    )
+    assert plan.time_factor == pytest.approx(
+        discount_factor_at(0.05, 8760.0) / (discount_factor_at(0.10, 8760.0) * 0.8)
+    )
+    assert not any("truncated" in line for line in plan.log)

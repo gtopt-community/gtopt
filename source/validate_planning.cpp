@@ -12,9 +12,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -44,6 +46,7 @@
 #include <gtopt/energy_equivalent_factor.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/field_sched.hpp>
+#include <gtopt/flow.hpp>
 #include <gtopt/gas_enums.hpp>
 #include <gtopt/generator_enums.hpp>
 #include <gtopt/geo_point.hpp>
@@ -58,6 +61,7 @@
 #include <gtopt/reservoir_seepage_lp.hpp>
 #include <gtopt/resource_limits.hpp>
 #include <gtopt/risk_measure.hpp>
+#include <gtopt/sddp_enums.hpp>
 #include <gtopt/spill_om_cost.hpp>
 #include <gtopt/std_compat.hpp>
 #include <gtopt/storage_integration.hpp>
@@ -2923,15 +2927,18 @@ void check_seepage_mode_reservoirs(ValidationResult& result,
   }
 }
 
-/// `demand_fail_cost` is the VOLL that prices every SDDP elastic slack
-/// (`PlanningOptionsLP::elastic_voll` = `max(1 USD/MWh,
-/// demand_fail_cost)`).  Under `sddp` / `cascade` with more than one
-/// phase and a state-carrying element, a `demand_fail_cost` below
-/// 1 USD/MWh (e.g. hard demand with `demand_fail_cost: 0`; global, cascade
-/// base or any level overlay) prices the slacks at the 1 USD/MWh fallback
-/// price: ONE warning names every such place.  The demand itself is not
-/// touched.  Monolithic runs and single-phase cases have no elastic slacks:
-/// nothing to report.
+/// The system VOLL prices every SDDP elastic slack and the accepted
+/// elastic repair (`PlanningOptionsLP::elastic_voll` = `max(1 USD/MWh,
+/// system_voll())`, `system_voll` = the positive `demand_fail_cost`, else
+/// the largest per-demand `Demand.fcost`).  Under `sddp` / `cascade` with
+/// more than one phase and a state-carrying element, a `demand_fail_cost`
+/// below 1 USD/MWh (e.g. hard demand with `demand_fail_cost: 0`; global,
+/// cascade base or any level overlay) with no demand priced at 1 USD/MWh
+/// or more prices the slacks at the 1 USD/MWh fallback price: ONE warning
+/// names every such place.  With per-demand `fcost` the VOLL is their
+/// largest value: nothing to report.  The demand itself is not touched.
+/// Monolithic runs and single-phase cases have no elastic slacks: nothing to
+/// report.
 void check_elastic_voll(ValidationResult& result, const Planning& planning)
 {
   const auto method = planning.options.method.value_or(MethodType::monolithic);
@@ -2948,6 +2955,12 @@ void check_elastic_voll(ValidationResult& result, const Planning& planning)
       || !sys.ammonia_storage_array.empty()
       || !sys.commodity_storage_array.empty();
   if (!has_states) {
+    return;
+  }
+  // Per-demand prices supply the VOLL when the global one is 0 (a level
+  // that swaps its system keeps its own demands; the base system is the
+  // reference here).
+  if (sys.max_demand_fail_price() >= PlanningOptionsLP::voll_fallback_price) {
     return;
   }
   std::vector<std::string> floored;
@@ -3740,6 +3753,300 @@ void check_phase_aperture_probabilities(ValidationResult& result,
   }
 }
 
+/// Wetness-order safeguard for `num_apertures` sub-selection (gtopt
+/// 1.4.0).  `head` / `tail` / `stride` assume each phase's aperture list is
+/// written wettest → driest (the documented contract; `plp2gtopt` sorts it
+/// that way).  An arbitrary-order list silently makes `head` train on the
+/// DRIEST opening as if it were the wettest — the warmup solves the wrong
+/// hydrology and every downstream level inherits the invalid cuts
+/// (gtopt_upme_e12: LB 3× UB from exactly this).
+///
+/// When sub-selection is active (0 < num_apertures < list length), the
+/// check scores each listed aperture by its per-phase inflow energy —
+/// Σ `Flow.discharge` over the phase's (stage, block) cells, weighted by
+/// block duration, indexed by the aperture's `source_scenario` — and warns
+/// once per offending phase when the picked extreme (`head`: the first
+/// entry; `tail`: the last; `stride` with N ≥ 2: both ends) is not the
+/// wetness extreme.  Purely advisory: the selection itself is NEVER
+/// changed (validated cases depend on the file order).
+///
+/// Scope: only inflows given as inline per-scenario `[scenario][stage]
+/// [block]` arrays are scored; a phase with any file-backed (or
+/// unresolvable) active inflow is skipped silently — a partial ranking
+/// could mis-order apertures and nag about a correct file.  Phases whose
+/// inflows are all scenario-invariant (scalar / per-(stage, block) arrays)
+/// carry no order information and are skipped too.
+void check_aperture_order_wetness(ValidationResult& result,
+                                  const Planning& planning)
+{
+  const auto& sim = planning.simulation;
+  const auto& sys = planning.system;
+  if (sim.phase_array.empty() || sim.scenario_array.empty()) {
+    return;
+  }
+
+  // Scope of the check: the global sddp_options plus every cascade level
+  // (a level can override num_apertures / aperture_selection_mode via its
+  // own sddp_options; `aperture_order_check` is global today).
+  struct Scope
+  {
+    std::optional<int> num {};  // effective num_apertures
+    std::string mode {};  // effective aperture_selection_mode (raw name)
+    std::string label;
+  };
+  std::vector<Scope> scopes;
+  const auto& global_sddp = planning.options.sddp_options;
+  const auto global_mode =
+      global_sddp.aperture_selection_mode.value_or(std::string {"head"});
+  scopes.push_back(Scope {
+      .num = global_sddp.num_apertures,
+      .mode = global_mode,
+      .label = "sddp_options",
+  });
+  for (const auto& level : planning.options.cascade_options.level_array) {
+    if (level.sddp_options.has_value()) {
+      scopes.push_back(Scope {
+          .num = level.sddp_options->num_apertures.has_value()
+              ? level.sddp_options->num_apertures
+              : global_sddp.num_apertures,
+          .mode =
+              level.sddp_options->aperture_selection_mode.value_or(global_mode),
+          .label = std::format("cascade level '{}'",
+                               level.name.value_or(std::string {"?"})),
+      });
+    }
+  }
+
+  // Scenario uid → position in `scenario_array` (positions index the
+  // inline [scenario] axis of an STB array — the same convention the
+  // LP-side schedule lookup uses).
+  const auto scen_pos = [&sim](Uid uid) -> std::optional<std::size_t>
+  {
+    for (std::size_t i = 0; i < sim.scenario_array.size(); ++i) {
+      if (sim.scenario_array[i].uid == uid) {
+        return i;
+      }
+    }
+    return std::nullopt;
+  };
+
+  // Scorable inflow flows: active inflows whose discharge is an inline
+  // per-scenario 3-D array.  Scalar / per-(stage, block) arrays are
+  // scenario-invariant (no ranking information); any file-backed active
+  // inflow makes the ranking unknowable → the whole check is skipped.
+  using Vec3D = std::vector<std::vector<std::vector<Real>>>;
+  std::vector<const Vec3D*> flows;
+  bool file_backed_inflow = false;
+  for (const auto& flow : sys.flow_array) {
+    if (!flow.is_input()) {
+      continue;
+    }
+    if (flow.active.has_value()) {
+      if (const auto* flag = std::get_if<IntBool>(&*flow.active);
+          flag != nullptr && *flag == 0)
+      {
+        continue;
+      }
+    }
+    if (!flow.discharge.has_value()) {
+      continue;
+    }
+    if (const auto* data = std::get_if<Vec3D>(&*flow.discharge)) {
+      flows.push_back(data);
+    } else if (std::holds_alternative<FileSched>(*flow.discharge)) {
+      file_backed_inflow = true;
+    }
+  }
+  if (flows.empty() || file_backed_inflow) {
+    SPDLOG_DEBUG(
+        "aperture_order_wetness: skipped ({} inline per-scenario inflow(s), "
+        "file-backed inflow: {})",
+        flows.size(),
+        file_backed_inflow);
+    return;
+  }
+
+  // Aperture uid → source scenario position.
+  const auto ap_scen_pos = [&sim,
+                            &scen_pos](Uid ap_uid) -> std::optional<std::size_t>
+  {
+    const auto it = std::ranges::find_if(sim.aperture_array,
+                                         [ap_uid](const Aperture& ap)
+                                         { return ap.uid == ap_uid; });
+    if (it == sim.aperture_array.end() || !it->is_active()) {
+      return std::nullopt;
+    }
+    return scen_pos(it->source_scenario);
+  };
+
+  // Per-phase inflow energy of one aperture (its source scenario's
+  // position).  False → unscorable (any index out of range: the arrays do
+  // not cover this phase/scenario, so a ranking would be guesswork).
+  const auto phase_wetness =
+      [&sim, &flows](const Phase& ph, std::size_t src_pos, double& out)
+  {
+    const auto nstages = sim.stage_array.size();
+    const auto first =
+        std::min<std::size_t>(ph.first_stage, nstages);  // NOLINT
+    const auto last = ph.count_stage == std::dynamic_extent
+        ? nstages
+        : std::min<std::size_t>(ph.first_stage + ph.count_stage, nstages);
+    double total = 0.0;
+    for (std::size_t t = first; t < last; ++t) {
+      const auto& stg = sim.stage_array[t];
+      const auto nblocks = sim.block_array.size();
+      const auto bfirst = std::min<std::size_t>(stg.first_block, nblocks);
+      const auto blast =
+          std::min<std::size_t>(stg.first_block + stg.count_block, nblocks);
+      for (std::size_t b = bfirst; b < blast; ++b) {
+        const double dur = sim.block_array[b].duration;
+        for (const auto* data : flows) {
+          if (src_pos >= data->size() || t >= (*data)[src_pos].size()
+              || b - bfirst >= (*data)[src_pos][t].size())
+          {
+            return false;
+          }
+          total += dur * (*data)[src_pos][t][b - bfirst];
+        }
+      }
+    }
+    out = total;
+    return true;
+  };
+
+  constexpr double rel_tol = 1e-6;
+
+  const auto global_check =
+      PlanningOptionsLP(planning.options).sddp_aperture_order_check();
+  if (global_check == ApertureOrderCheck::off) {
+    return;
+  }
+  for (const auto& scope : scopes) {
+    const auto mode = enum_from_name<ApertureSelectionMode>(scope.mode)
+                          .value_or(ApertureSelectionMode::head);
+    if (!scope.num.has_value() || *scope.num <= 0) {
+      continue;  // no sub-selection
+    }
+    const auto n = static_cast<std::size_t>(*scope.num);
+
+    for (const auto& ph : sim.phase_array) {
+      // Effective per-phase list: explicit phase.apertures, else the
+      // global aperture_array order (the runtime fallback).
+      std::vector<Uid> list;
+      if (!ph.apertures.empty()) {
+        list.assign(ph.apertures.begin(), ph.apertures.end());
+      } else if (!sim.aperture_array.empty()) {
+        for (const auto& ap : sim.aperture_array) {
+          if (ap.is_active()) {
+            list.push_back(ap.uid);
+          }
+        }
+      } else {
+        continue;
+      }
+      if (list.size() <= n) {
+        continue;  // no truncation
+      }
+
+      std::vector<double> wet;
+      wet.reserve(list.size());
+      bool scorable = true;
+      for (const auto ap_uid : list) {
+        const auto pos = ap_scen_pos(ap_uid);
+        double w = 0.0;
+        if (!pos.has_value() || !phase_wetness(ph, *pos, w)) {
+          scorable = false;
+          break;
+        }
+        wet.push_back(w);
+      }
+      if (!scorable) {
+        continue;
+      }
+      const auto [min_it, max_it] = std::ranges::minmax_element(wet);
+      const double min_w = *min_it;
+      const double max_w = *max_it;
+      if (!(max_w > 0.0) || max_w - min_w <= rel_tol * std::max(1.0, max_w)) {
+        continue;  // no wetness spread: order cannot matter
+      }
+
+      const auto warn = [&](std::string_view mode_name,
+                            Uid picked,
+                            std::string_view extreme,
+                            Uid extreme_ap,
+                            double picked_w,
+                            double extreme_w)
+      {
+        result.warnings.push_back(std::format(
+            "Phase uid={}: {} with num_apertures={} assumes Phase.apertures "
+            "is ordered wettest→driest, but it selects aperture uid={} "
+            "({:.4g}× the {} aperture uid={}, inflow energy {:.6g} vs "
+            "{:.6g}): the warmup would train on the wrong hydrology.  Sort "
+            "Phase.apertures by per-phase inflow energy ({}), or silence "
+            "with sddp_options.aperture_order_check=\"off\".",
+            ph.uid,
+            mode_name,
+            n,
+            picked,
+            extreme_w > 0.0 ? picked_w / extreme_w : 0.0,
+            extreme,
+            extreme_ap,
+            picked_w,
+            extreme_w,
+            scope.label));
+      };
+
+      switch (mode) {
+        case ApertureSelectionMode::head:
+          if (wet.front() < max_w * (1.0 - rel_tol)) {
+            warn("aperture_selection_mode='head'",
+                 list.front(),
+                 "wettest",
+                 list[static_cast<std::size_t>(
+                     std::ranges::distance(wet.begin(), max_it))],
+                 wet.front(),
+                 max_w);
+          }
+          break;
+        case ApertureSelectionMode::tail:
+          if (wet.back() > min_w * (1.0 + rel_tol)) {
+            warn("aperture_selection_mode='tail'",
+                 list.back(),
+                 "driest",
+                 list[static_cast<std::size_t>(
+                     std::ranges::distance(wet.begin(), min_it))],
+                 wet.back(),
+                 min_w);
+          }
+          break;
+        case ApertureSelectionMode::stride:
+          if (n == 1) {
+            break;  // the single stride pick is the middle: order-free
+          }
+          if (wet.front() < max_w * (1.0 - rel_tol)) {
+            warn("aperture_selection_mode='stride'",
+                 list.front(),
+                 "wettest",
+                 list[static_cast<std::size_t>(
+                     std::ranges::distance(wet.begin(), max_it))],
+                 wet.front(),
+                 max_w);
+          }
+          if (wet.back() > min_w * (1.0 + rel_tol)) {
+            warn("aperture_selection_mode='stride'",
+                 list.back(),
+                 "driest",
+                 list[static_cast<std::size_t>(
+                     std::ranges::distance(wet.begin(), min_it))],
+                 wet.back(),
+                 min_w);
+          }
+          break;
+      }
+    }
+  }
+}
+
 /// Validate structural completeness.
 void check_completeness(ValidationResult& result, const Planning& planning)
 {
@@ -4059,6 +4366,51 @@ void check_model_option_names(ValidationResult& result,
   {
     bad("objective_mode", *om, "cost, emissions");
   }
+  // Read lazily at LP build (regulation_ponds) or after the solve (the
+  // AC-OPF strings): a typo ended as an internal error or a solver
+  // failure instead of an input error.  Same case rule as the readers.
+  const auto check_choice = [&](std::string_view field,
+                                const OptName& v,
+                                std::initializer_list<std::string_view> ok,
+                                bool any_case)
+  {
+    if (!v) {
+      return;
+    }
+    std::string key = *v;
+    if (any_case) {
+      std::ranges::transform(key,
+                             key.begin(),
+                             [](unsigned char c)
+                             { return static_cast<char>(std::tolower(c)); });
+    }
+    if (std::ranges::find(ok, std::string_view {key}) == ok.end()) {
+      std::string expected;
+      for (const auto o : ok) {
+        expected += expected.empty() ? "" : ", ";
+        expected += o;
+      }
+      bad(field, *v, expected);
+    }
+  };
+  check_choice(
+      "regulation_ponds", mo.regulation_ponds, {"off", "cyclic"}, false);
+  check_choice("ac_opf_mode",
+               mo.ac_opf_mode,
+               {"off", "validate", "redispatch", "cost"},
+               true);
+  check_choice("ac_opf_solver", mo.ac_opf_solver, {"slp", "ipopt"}, true);
+  check_choice("ac_opf_blocks", mo.ac_opf_blocks, {"selected", "all"}, true);
+  check_choice("ac_opf_warm_start",
+               mo.ac_opf_warm_start,
+               {"none",
+                "power_flow",
+                "previous_iteration",
+                "scenario",
+                "neighbor_block",
+                "automatic"},
+               true);
+
   if (mo.outage_reserve_mode
       && !enum_from_name<OutageReserveMode>(*mo.outage_reserve_mode))
   {
@@ -6889,6 +7241,28 @@ void check_emission_zones(ValidationResult& result, const Planning& planning)
   }
 }
 
+/// Cascade transitions: the enum-valued inherited-cut options
+/// (`inherit_cuts_lb_failed`).
+void check_cascade_transitions(ValidationResult& result,
+                               const Planning& planning)
+{
+  for (const auto& [i, level] :
+       gtopt::compat::enumerate(planning.options.cascade_options.level_array))
+  {
+    if (!level.transition || !level.transition->inherit_cuts_lb_failed) {
+      continue;
+    }
+    const auto& value = *level.transition->inherit_cuts_lb_failed;
+    if (!enum_from_name<InheritCutsLbFailedMode>(value)) {
+      result.errors.push_back(std::format(
+          "cascade_options.level_array[{}].transition.inherit_cuts_lb_failed "
+          "'{}' must be 'warn', 'purge' or 'error'",
+          i,
+          value));
+    }
+  }
+}
+
 /// Reserve markets: the offer-book content (index_reserve_market_book),
 /// its references into the system and the engine options.
 void check_reserve_markets(ValidationResult& result, const Planning& planning)
@@ -8335,6 +8709,9 @@ const PlanningCheckRegistry& planning_check_registry()
     reg.add("phase_aperture_probabilities",
             [](ValidationResult& r, const Planning& p)
             { check_phase_aperture_probabilities(r, p); });
+    reg.add("aperture_order_wetness",
+            [](ValidationResult& r, const Planning& p)
+            { check_aperture_order_wetness(r, p); });
     reg.add("completeness",
             [](ValidationResult& r, const Planning& p)
             { check_completeness(r, p); });
@@ -8361,6 +8738,9 @@ const PlanningCheckRegistry& planning_check_registry()
     reg.add("allowance_pool_capacity",
             [](ValidationResult& r, const Planning& p)
             { check_allowance_pool_capacity(r, p); });
+    reg.add("cascade_transitions",
+            [](ValidationResult& r, const Planning& p)
+            { check_cascade_transitions(r, p); });
     reg.add("reserve_markets",
             [](ValidationResult& r, const Planning& p)
             { check_reserve_markets(r, p); });

@@ -16,6 +16,8 @@
  * (dlopen the plugin, dlsym optional symbols, degrade gracefully).
  */
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <format>
@@ -155,7 +157,10 @@ std::string nvml_resolved_file_problem(const std::filesystem::path& resolved)
   if (!S_ISREG(st.st_mode)) {
     return std::format("{} is not a regular file", rs);
   }
-  if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+  if ((st.st_mode
+       & (static_cast<mode_t>(S_IWGRP) | static_cast<mode_t>(S_IWOTH)))
+      != 0)
+  {
     return std::format("{} is writable by group or others", rs);
   }
   if (st.st_uid != 0) {
@@ -274,10 +279,14 @@ std::shared_ptr<GpuMonitor::Nvml> GpuMonitor::open_nvml(int& out_count)
   // trusted with device handles.
   auto* version_fn = dynlib_function<nvmlSystemGetNVMLVersion_fn>(
       handle, "nvmlSystemGetNVMLVersion");
-  char version[32] = {};
+  std::array<char, 32> version {};
+  // Bounded: the version is read up to the first NUL inside the buffer,
+  // never past it (a library that fills all 32 bytes is just "not sane").
   if (version_fn == nullptr
-      || version_fn(version, sizeof version) != k_nvml_success
-      || !nvml_version_string_sane(version))
+      || version_fn(version.data(), static_cast<unsigned>(version.size()))
+          != k_nvml_success
+      || !nvml_version_string_sane(
+          std::string_view {version.begin(), std::ranges::find(version, '\0')}))
   {
     SPDLOG_DEBUG(
         "GpuMonitor: the loaded library failed the NVML canary "

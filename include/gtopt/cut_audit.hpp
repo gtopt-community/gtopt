@@ -327,8 +327,21 @@ struct CutPhaseInfo
   double start_hours {};
   double end_hours {};
   int num_stages {};
-  /// Discount factor at the end of the phase (= start of the next one).
+  /// Present-value factor of the cost after the phase end, as the run
+  /// that wrote the cuts applies it: the annual factor at the end times
+  /// the stage `discount_factor` override of the first stage after the
+  /// phase (of the phase's own last stage at the horizon end).  This is
+  /// the factor a hot start compares against a non-last target phase.
   double discount_factor_end {1.0};
+  /// Same annual factor times the override of the phase's OWN last stage:
+  /// the rule a target applies at its horizon end (boundary future cost,
+  /// `SpliceTarget::boundary_discount_override`).  When the target is the
+  /// source truncated at a phase boundary, a boundary splice and a hot
+  /// start into the target's last phase compare against this one, so
+  /// loading the case's own cuts is the identity.  Equal to
+  /// `discount_factor_end` for the last phase.
+  /// Unset when read from a manifest written before 1.4.0.
+  std::optional<double> discount_factor_last {};
 };
 
 struct CutSceneInfo

@@ -1595,8 +1595,8 @@ public:
 
   /// Count a user-constraint ``<attr>_prev`` term read at the FIRST block
   /// of a LATER phase.  Its predecessor lives in another phase LP and a
-  /// plain attribute carries no cross-phase state, so the term is the
-  /// constant 0 there — a known limitation, reported as a WARN per
+  /// plain attribute carries no cross-phase state, so the row is not
+  /// emitted at that block — reported as a WARN per
   /// constraint by `log_dropped_term_summary`.
   void record_prev_at_phase_start(std::string_view constraint_name,
                                   std::string_view term) const
@@ -1610,6 +1610,55 @@ public:
   {
     const std::scoped_lock lock(m_dropped_terms_mtx_);
     return m_prev_phase_start_;
+  }
+
+  // ── Cross-phase `_prev` link requests (prev_stage_link = "phase") ───────
+  //
+  // (class, element, attribute) triples referenced as `<attr>_prev` by some
+  // user constraint, collected ONCE before any cell build
+  // (`PlanningLP::create_systems`) and read-only afterwards.  The
+  // producing phase's cell build walks this list and registers the
+  // terminal-stage column of each matching element/attribute as a
+  // cross-phase state source, so the consuming phase's incoming column
+  // has a producer to link to.  Owned strings throughout; the
+  // `StateVariable::Key` string_views handed out by the resolver /
+  // registration hook are interned separately (see `prev_stage_link.hpp`).
+
+  struct PrevLinkRequest
+  {
+    std::string
+        element_id {};  ///< raw reference: name / "uid:N"; empty = wildcard
+    std::string attribute {};  ///< `_prev`-stripped base attribute
+    bool all_elements {false};  ///< `sum(class(all).attr_prev)` wildcard
+  };
+
+  /// Record one request; idempotent.  Thread-safe (the collection pass and
+  /// the rebuild paths can overlap cell builds in some configurations).
+  void record_prev_link_request(std::string_view class_name,
+                                std::string_view element_id,
+                                std::string_view attribute,
+                                bool all_elements) const
+  {
+    const std::scoped_lock lock(m_prev_link_requests_mtx_);
+    auto& reqs = m_prev_link_requests_[std::string {class_name}];
+    const auto dup = std::ranges::find_if(
+        reqs,
+        [&](const PrevLinkRequest& r)
+        {
+          return r.element_id == element_id && r.attribute == attribute
+              && r.all_elements == all_elements;
+        });
+    if (dup == reqs.end()) {
+      reqs.push_back(PrevLinkRequest {
+          std::string {element_id}, std::string {attribute}, all_elements});
+    }
+  }
+
+  /// Read-only view; recorded before the cell builds start.
+  [[nodiscard]] auto prev_link_requests() const
+      -> const flat_map<std::string, std::vector<PrevLinkRequest>>&
+  {
+    return m_prev_link_requests_;
   }
 
   /// Log (INFO) the per-constraint drop summary, one line per constraint,
@@ -1871,6 +1920,13 @@ private:
       m_dropped_terms_;
   mutable std::map<std::string, std::map<std::string, std::size_t>>
       m_prev_phase_start_;
+
+  // (class, element, attribute) triples referenced as `<attr>_prev` by some
+  // user constraint, collected ONCE before any cell build and read-only
+  // afterwards.  See the public `PrevLinkRequest` API below.
+  mutable std::mutex m_prev_link_requests_mtx_;
+  mutable flat_map<std::string, std::vector<PrevLinkRequest>>
+      m_prev_link_requests_;
 
   // Shared, scene/phase-invariant arrow input-index cache (pimpl).  The
   // (cname, fname, uid) -> (Stage, Block) row index built by the long-direct

@@ -776,4 +776,107 @@ inline std::optional<TimeWindow> finest_time_window_in_terms(
   return detail::finest_time_window_in_terms(expr.terms);
 }
 
+// ── `<attr>_prev` cross-phase link requests ─────────────────────────────────
+//
+// Under `model_options.prev_stage_link = "phase"` a user-constraint
+// `<attr>_prev` term at the first block of a later phase chains to the
+// previous phase's terminal value through an incoming state column (see
+// `docs/user-constraints.md`).  The producing phase registers its terminal
+// column as a state *source* only for the (class, element, attribute)
+// triples a constraint actually references — this walk collects exactly
+// those triples from the parsed AST, so producers pay nothing for
+// unreferenced elements.  `prev(...)`-wrapped refs are excluded: their
+// incoming column already exists (a `block_state` `value_in`).
+
+/// One `<attr>_prev` element reference found in a constraint expression.
+/// `element_id` keeps the raw reference form (name or `uid:N`); an empty
+/// `element_id` with `all_elements = true` stands for a `sum(class(all)…)`
+/// wildcard.  `attribute` is the `_prev`-stripped base attribute.
+struct PrevLinkRef
+{
+  std::string element_type {};
+  std::string element_id {};
+  std::string attribute {};  ///< base attribute, `_prev` suffix stripped
+  bool all_elements {false};
+};
+
+namespace detail
+{
+
+inline void collect_prev_links_in_terms(
+    const std::vector<ConstraintTerm>& terms, std::vector<PrevLinkRef>& out)
+{
+  static constexpr std::string_view prev_suffix {"_prev"};
+  const auto strip_prev = [](std::string_view attr) -> std::string_view
+  {
+    return attr.ends_with(prev_suffix)
+        ? attr.substr(0, attr.size() - prev_suffix.size())
+        : std::string_view {};
+  };
+
+  for (const auto& t : terms) {
+    if (t.element && !t.element->prev_wrapped && !t.element->element_id.empty())
+    {
+      if (const auto base = strip_prev(t.element->attribute); !base.empty()) {
+        out.push_back(PrevLinkRef {
+            .element_type = t.element->element_type,
+            .element_id = t.element->element_id,
+            .attribute = std::string {base},
+            .all_elements = false,
+        });
+      }
+    }
+    if (t.sum_ref && !t.sum_ref->attribute.empty()) {
+      if (const auto base = strip_prev(t.sum_ref->attribute); !base.empty()) {
+        if (t.sum_ref->all_elements) {
+          out.push_back(PrevLinkRef {
+              .element_type = t.sum_ref->element_type,
+              .element_id = {},
+              .attribute = std::string {base},
+              .all_elements = true,
+          });
+        } else {
+          for (const auto& eid : t.sum_ref->element_ids) {
+            out.push_back(PrevLinkRef {
+                .element_type = t.sum_ref->element_type,
+                .element_id = eid,
+                .attribute = std::string {base},
+                .all_elements = false,
+            });
+          }
+        }
+      }
+    }
+    if (t.time_agg) {
+      collect_prev_links_in_terms(t.time_agg->inner, out);
+    }
+    if (t.abs_expr) {
+      collect_prev_links_in_terms(t.abs_expr->inner, out);
+    }
+    if (t.minmax_expr) {
+      for (const auto& arg : t.minmax_expr->args) {
+        collect_prev_links_in_terms(arg, out);
+      }
+    }
+    if (t.if_expr) {
+      collect_prev_links_in_terms(t.if_expr->then_branch, out);
+      collect_prev_links_in_terms(t.if_expr->else_branch, out);
+    }
+  }
+}
+
+}  // namespace detail
+
+/// Every `<attr>_prev` element reference in @p expr (across all wrappers /
+/// nested aggregations), with the `_prev` suffix stripped.  Used by the LP
+/// layer under `prev_stage_link = "phase"` to register cross-phase state
+/// sources; empty when the expression has no `_prev` term.
+[[nodiscard]] inline std::vector<PrevLinkRef> expr_prev_link_refs(
+    const ConstraintExpr& expr)
+{
+  std::vector<PrevLinkRef> out;
+  detail::collect_prev_links_in_terms(expr.terms, out);
+  return out;
+}
+
 }  // namespace gtopt

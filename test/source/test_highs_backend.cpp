@@ -43,10 +43,12 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -996,14 +998,14 @@ TEST_CASE("HiGHS options survive load_problem (Highs::clear)")  // NOLINT
     CHECK(num("dual_feasibility_tolerance")
           == doctest::Approx(2e-07).epsilon(1e-12).scale(0.0));
     CHECK(opt("presolve") == "on");
-    CHECK(opt("simplex_scale_strategy") == "4");
+    CHECK(opt("simplex_scale_strategy") == "3");
     lp.load_into(*backend);
     CHECK(num("primal_feasibility_tolerance")
           == doctest::Approx(3e-07).epsilon(1e-12).scale(0.0));
     CHECK(num("dual_feasibility_tolerance")
           == doctest::Approx(2e-07).epsilon(1e-12).scale(0.0));
     CHECK(opt("presolve") == "on");
-    CHECK(opt("simplex_scale_strategy") == "4");
+    CHECK(opt("simplex_scale_strategy") == "3");
     backend->disengage_robust_solve();
     CHECK(num("primal_feasibility_tolerance")
           == doctest::Approx(3e-08).epsilon(1e-12).scale(0.0));
@@ -1025,6 +1027,77 @@ TEST_CASE("HiGHS options survive load_problem (Highs::clear)")  // NOLINT
   SUBCASE("unknown option: nullopt")
   {
     CHECK_FALSE(backend->get_native_option("no_such_option").has_value());
+  }
+}
+
+// ─── SolverScaling → HiGHS simplex_scale_strategy ─────────────────────────
+//
+// HiGHS 1.16.1 (HConst.h SimplexScaleStrategy): 0 = off, 1 = choose,
+// 2 = equilibration (the default), 3 = forced equilibration, 4 = max
+// value.  `automatic` must be HiGHS's own default and `aggressive` forced
+// equilibration (the old mapping wrote 4 and 1).
+
+TEST_CASE("HiGHS scaling maps to simplex_scale_strategy")  // NOLINT
+{
+  auto backend = make_highs_or_skip();
+  if (!backend) {
+    return;
+  }
+  const auto strategy = [&]
+  {
+    return solver_test::native_text(
+        backend->get_native_option("simplex_scale_strategy"));
+  };
+  const auto apply =
+      [&](std::optional<SolverScaling> scaling, std::optional<bool> reset = {})
+  {
+    SolverOptions so;
+    so.scaling = scaling;
+    so.reset_native_params = reset;
+    backend->apply_options(so);
+  };
+
+  SUBCASE("each value")
+  {
+    apply(SolverScaling::none);
+    CHECK(strategy() == "0");
+    apply(SolverScaling::automatic);
+    CHECK(strategy() == "2");
+    apply(SolverScaling::aggressive);
+    CHECK(strategy() == "3");
+    apply(std::nullopt);
+    CHECK(strategy() == "2");
+  }
+
+  SUBCASE("automatic restores the default without the reset")
+  {
+    apply(SolverScaling::aggressive, false);
+    CHECK(strategy() == "3");
+    apply(SolverScaling::automatic, false);
+    CHECK(strategy() == "2");
+    apply(SolverScaling::none, false);
+    CHECK(strategy() == "0");
+    apply(SolverScaling::automatic, false);
+    CHECK(strategy() == "2");
+  }
+
+  SUBCASE("each value solves the LP")
+  {
+    for (const auto& [scaling, expected] :
+         {
+             std::pair {SolverScaling::none, "0"},
+             std::pair {SolverScaling::automatic, "2"},
+             std::pair {SolverScaling::aggressive, "3"},
+         })
+    {
+      apply(scaling);
+      HighsTrivialLP2 lp {backend->infinity()};
+      lp.load_into(*backend);
+      CHECK(strategy() == expected);
+      backend->initial_solve();
+      CHECK(backend->is_proven_optimal());
+      CHECK(backend->obj_value() == doctest::Approx(2.0));
+    }
   }
 }
 

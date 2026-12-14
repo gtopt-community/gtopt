@@ -310,12 +310,13 @@ struct LowerCtx
 // (lax) mode warns once per term reference and the term contributes 0.
 /// True when ``ref`` is a ``<attr>_prev`` term evaluated at the FIRST
 /// block of a stage whose predecessor stage belongs to an EARLIER phase
-/// (another LP): the term then reads 0, not the previous phase's value.
-/// Silent-flatten passes are skipped (they rebuild the same rows).
+/// (another LP): there is no previous-block value, so the row is not
+/// emitted at that block.  Independent of the
+/// silent-flatten pass, which must rebuild exactly the same rows.
 [[nodiscard]] bool is_later_phase_start_prev(const LowerCtx& ctx,
                                              const ElementRef& ref)
 {
-  if (!ref.attribute.ends_with("_prev") || ctx.sc.silent_flatten_pass()) {
+  if (!ref.attribute.ends_with("_prev")) {
     return false;
   }
   const auto& blocks = ctx.stage.blocks();
@@ -486,6 +487,13 @@ struct BuildResult
 {
   bool has_vars {false};
   double param_shift {0.0};
+  /// A `<attr>_prev` term was read at the first block of a LATER phase,
+  /// where no previous-block value exists (its predecessor lives in
+  /// another LP and the attribute carries no cross-phase state).  The
+  /// row is then not emitted at this block: a constant
+  /// 0 there turned `gen − gen_prev ≤ R` into `gen ≤ R`, infeasible for
+  /// a must-run unit whose floor exceeds R.
+  bool missing_prev {false};
 };
 
 // Evaluate an if-condition atom against the current (scenario, stage, block).
@@ -1107,12 +1115,15 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       {
         out.param_shift += coef * *pval;
         if (is_later_phase_start_prev(ctx, *term.element)) {
-          ctx.sc.simulation().record_prev_at_phase_start(
-              ctx.uc.name,
-              std::format("{}({}).{}",
-                          term.element->element_type,
-                          term.element->element_id,
-                          term.element->attribute));
+          out.missing_prev = true;
+          if (!ctx.sc.silent_flatten_pass()) {
+            ctx.sc.simulation().record_prev_at_phase_start(
+                ctx.uc.name,
+                std::format("{}({}).{}",
+                            term.element->element_type,
+                            term.element->element_id,
+                            term.element->attribute));
+          }
         }
         if (ctx.is_debug) {
           SPDLOG_INFO(
@@ -1331,6 +1342,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
         if (inner_res.has_vars) {
           out.has_vars = true;
         }
+        out.missing_prev = out.missing_prev || inner_res.missing_prev;
         // Per-block param/offset shifts inside the inner expression fold onto
         // the RHS with the same per-block weight as the LHS terms.
         out.param_shift += weight * inner_res.param_shift;
@@ -1395,6 +1407,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       inner_row.context = row.context;
       auto inner_res =
           build_row_from_terms(ctx, term.abs_expr->inner, 1.0, inner_row);
+      out.missing_prev = out.missing_prev || inner_res.missing_prev;
 
       if (inner_row.cmap.empty()) {
         // Inner reduced to a pure constant — contribute |c| directly.
@@ -1463,6 +1476,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
 
         SparseRow ar = make_aux_row(ctx, row);
         const auto arg_res = build_row_from_terms(ctx, arg, 1.0, ar);
+        out.missing_prev = out.missing_prev || arg_res.missing_prev;
 
         if (is_max) {
           // arg_vars + arg_shift ≤ t  ⟹  arg_vars − t ≤ −arg_shift
@@ -1503,6 +1517,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       if (sub.has_vars) {
         out.has_vars = true;
       }
+      out.missing_prev = out.missing_prev || sub.missing_prev;
       out.param_shift += sub.param_shift;
       if (ctx.is_debug) {
         std::string_view branch_label = "then";
@@ -1990,6 +2005,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     SparseRow day_row = fresh_day_row();
     bool day_has_vars = false;
     double day_param_shift = 0.0;
+    bool day_missing_prev = false;
     double day_hours = 0.0;
     BlockUid day_end_block {};  // day-ending block for this window
     bool day_open = false;
@@ -2051,6 +2067,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
       // param_shift is folded into the day's RHS accumulation with the
       // same per-block weight as the LHS terms.
       day_param_shift += weight * build_res.param_shift;
+      day_missing_prev = day_missing_prev || build_res.missing_prev;
       day_hours += dt;
 
       // Day-ending block: cumulative duration reaches a 24 h window, or
@@ -2061,14 +2078,16 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
         continue;
       }
 
-      if (!day_has_vars) {
+      if (!day_has_vars || day_missing_prev) {
         SPDLOG_DEBUG(
-            "user_constraint '{}': no LP columns resolved for day ending "
-            "at block {} — skipping",
+            "user_constraint '{}': no LP columns resolved (or a _prev term "
+            "without a previous-block value) for day ending at block {} — "
+            "skipping",
             uc.name,
             day_end_block);
         day_row = fresh_day_row();
         day_has_vars = false;
+        day_missing_prev = false;
         day_param_shift = 0.0;
         day_hours = 0.0;
         day_open = false;
@@ -2153,6 +2172,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
       // into the next iteration.
       day_row = fresh_day_row();
       day_has_vars = false;
+      day_missing_prev = false;
       day_param_shift = 0.0;
       day_hours = 0.0;
       day_open = false;
@@ -2228,6 +2248,15 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     const auto build_res = build_row_from_terms(lctx, expr.terms, 1.0, row);
     const bool has_vars = build_res.has_vars;
     const double param_shift = build_res.param_shift;
+
+    if (build_res.missing_prev) {
+      SPDLOG_DEBUG(
+          "user_constraint '{}': a _prev term has no previous-block value "
+          "at block {} (first block of a later phase) — row not emitted",
+          uc.name,
+          block.uid());
+      continue;
+    }
 
     if (!has_vars) {
       SPDLOG_DEBUG(
@@ -2438,7 +2467,7 @@ bool UserConstraintLP::build_coarse_row(const SystemContext& sc,
   };
 
   const auto build_res = build_row_from_terms(lctx, expr.terms, 1.0, row);
-  if (!build_res.has_vars) {
+  if (!build_res.has_vars || build_res.missing_prev) {
     SPDLOG_DEBUG(
         "user_constraint '{}': no LP columns resolved for coarse-scope row "
         "(rep block {}) — skipping",

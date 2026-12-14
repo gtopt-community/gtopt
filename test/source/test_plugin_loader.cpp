@@ -26,6 +26,12 @@
 
 #include "tmp_dir_helpers.hpp"
 
+#ifdef __linux__
+#  include <dlfcn.h>
+#  include <link.h>
+#  include <unistd.h>
+#endif
+
 using namespace gtopt;
 
 extern "C"
@@ -282,7 +288,7 @@ TEST_CASE("PluginLoader policy and messages")  // NOLINT
 
 TEST_CASE("plugin_load::open closes the verify→dlopen race on Linux")  // NOLINT
 {
-#if !defined(__linux__)
+#ifndef __linux__
   MESSAGE("the fd-based open is Linux-only: skipped");
   return;
 #else
@@ -301,9 +307,34 @@ TEST_CASE("plugin_load::open closes the verify→dlopen race on Linux")  // NOLI
     const auto entry = plugin_load::symbol<const gtopt_fake_table* (*)()>(
         *h, "gtopt_fake_table_v1");
     REQUIRE(entry != nullptr);
-    CHECK((*entry)()->answer() == 42);
+    // Guard every hop: the analyzer does not treat REQUIRE as a barrier.
+    const auto* table = entry != nullptr ? entry() : nullptr;
+    REQUIRE(table != nullptr);
+    CHECK((table != nullptr && table->answer != nullptr
+           && table->answer() == 42));
     // gtopt never dlcloses plugin handles (solver_registry.cpp) — the
     // test process exits with this one mapped, like every registered one.
+  }
+
+  SUBCASE("the link-map name is /proc/<pid>/fd/<n>, never /proc/self/fd")
+  {
+    // gdb resolves link-map names inside its own process: /proc/self/fd
+    // there is gdb's event pipe and it blocked forever (1.4.0).
+    const auto path = fake("ok");
+    const auto h =
+        plugin_load::open(path, plugin_load::snapshot_plugin_file(path));
+    REQUIRE(h.has_value());
+    struct link_map* lm = nullptr;
+    REQUIRE(::dlinfo(*h, RTLD_DI_LINKMAP, static_cast<void*>(&lm)) == 0);
+    REQUIRE(lm != nullptr);
+    const std::string name = lm != nullptr && lm->l_name != nullptr
+        ? std::string {lm->l_name}
+        : std::string {};
+    CHECK(name.starts_with(std::format("/proc/{}/fd/", ::getpid())));
+    CHECK_FALSE(name.starts_with("/proc/self/"));
+    // The name still resolves to the plugin file (identity checks).
+    std::error_code ec;
+    CHECK(fs::canonical(name, ec) == fs::canonical(path));
   }
 
   SUBCASE("no snapshot: the historic by-path compat path still loads")

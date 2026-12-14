@@ -45,7 +45,7 @@ WaterwayLP::WaterwayLP(const Waterway& pwaterway, const InputContext& ic)
 {
   // Guard rail: an invalid travel-time setting must never be silently
   // read as "no delay" (validate_planning reports the same message).
-  if (auto err = water_travel_error(waterway()); !err.empty()) {
+  if (const auto err = water_travel_error(waterway()); !err.empty()) {
     throw std::invalid_argument(err);
   }
 }

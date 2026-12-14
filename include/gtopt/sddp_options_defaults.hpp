@@ -83,6 +83,7 @@ inline constexpr std::array k_sddp_default_specs {
     defaults_spec::real("sddp", "cut-coeff-eps", defaults_range::non_negative, "", "Cut coefficients below this are dropped"),
     defaults_spec::integer("sddp", "multi-cut-threshold", defaults_range::any, "", "Scene count above which single-cut is used"),
     defaults_spec::enumeration<ApertureSelectionMode>("sddp", "aperture-selection-mode", "How num_apertures picks apertures"),
+    defaults_spec::enumeration<ApertureOrderCheck>("sddp", "aperture-order-check", "Wetness-order safeguard of Phase.apertures for num_apertures sub-selection (warn, off)"),
     defaults_spec::enumeration<ApertureSolveOrder>("sddp", "aperture-solve-order", "Order in which the apertures of a cell are solved"),
     defaults_spec::enumeration<DependentHydrologyMode>("sddp", "dependent-hydrology-mode", "Apertures of dependent-hydrology stages"),
     defaults_spec::real("sddp", "aperture-timeout", defaults_range::non_negative, "s", "Time limit of one aperture LP (0 = none)"),

@@ -209,12 +209,17 @@ reachable by untrusted clients.
   no absolute paths); it is resolved with `realpath` and must stay inside the
   job's input directory.  Uploaded archives are extracted with symlinks,
   absolute paths and `..` entries rejected.  Job tokens must be UUIDs.
-- **Case options stay inside the job.** Every `.json` file of an uploaded
-  case is checked: values of path-like options (`*_directory`, `*_file`,
-  ...) and other path-like strings must not be absolute, start with `~` or
-  contain `..`; such cases are refused with `400`.  Each job runs with
-  `--set output_directory=<job>/output --set log_directory=<job>/logs
-  --set lp_debug=false`, which override the case options.
+- **Case options stay inside the job.** Every file of an uploaded case
+  that gtopt would read as JSON (`*.json`, `*.json.gz`, `*.json.zst`, any
+  case) is decompressed and checked: values of path-like options
+  (`*_directory`, `*_file`, ...) and other path-like strings must not be
+  absolute, start with `~` or contain `..`; such cases are refused with
+  `400`.  A file the check cannot parse (`#` comments, broken JSON, a
+  corrupt archive, a sealed `*.json.gtseal`) is refused too, never
+  skipped.  Each job runs with `--set output_directory=<job>/output
+  --set log_directory=<job>/logs --set lp_debug=false`, which override
+  the case options, and with `--sandbox-root <job>`, so gtopt itself
+  refuses any file outside the job directory.
 - **Minimal job environment.** gtopt runs with a fixed `PATH`, `HOME` and
   `TMPDIR` inside the job directory, `GTOPT_CONFIG=/dev/null` (no user or
   case config file) and only the locale / solver variables listed in

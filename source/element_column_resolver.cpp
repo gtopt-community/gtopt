@@ -30,9 +30,13 @@
 #include <gtopt/element_column_resolver.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/logging.hpp>
+#include <gtopt/lp_context.hpp>
+#include <gtopt/map_reserve.hpp>
 #include <gtopt/names_registry.hpp>
+#include <gtopt/prev_stage_link.hpp>
 #include <gtopt/single_id.hpp>
 #include <gtopt/stage_lp.hpp>
+#include <gtopt/state_variable.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/turbine_lp.hpp>
@@ -110,6 +114,90 @@ namespace
 
 }  // anonymous namespace
 
+// ── Cross-phase `_prev` chaining (prev_stage_link = "phase") ────────────────
+
+namespace
+{
+
+/// Find or create the cross-phase INCOMING column that a `<attr>_prev` term
+/// at the first block of a later phase resolves to under
+/// ``model_options.prev_stage_link = "phase"``.
+///
+/// The column is created FIXED AT 0 — the legacy boundary constant — and
+/// registered in the per-cell AMPL registry under ``<attr>_in`` (aliased
+/// across the stage's blocks, mirroring a `block_state` `value_in`).  A
+/// ``PendingStateLink`` defers the coupling to the producing phase's
+/// terminal column: ``PlanningLP::tighten_scene_phase_links`` attaches it
+/// as a dependent of the producing ``StateVariable``, after which the
+/// monolithic / cascade sequential pin and the SDDP forward pass set both
+/// bounds to the previous phase's terminal value before the consuming LP
+/// solves.  When no producer exists (the element has no column at the
+/// previous phase's terminal stage), the deferred link stays unresolved,
+/// the tightening pass logs the commissioning WARN, and the column keeps
+/// the legacy constant 0 — so the opt-in never weakens a constraint that
+/// the legacy build satisfied with 0.
+///
+/// Idempotent per (class, uid, attribute, scenario, stage): the per-cell
+/// AMPL registry is the memo, so one column serves every constraint /
+/// block that resolves the same incoming reference.
+[[nodiscard]] std::optional<ColIndex> find_or_create_prev_incoming_col(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    const BlockLP& block,
+    const ElementRef& ref,
+    Uid uid,
+    const StageLP& prev_stage,
+    std::string_view base_attr,
+    LinearProblem& lp)
+{
+  const auto incoming_attr = prev_link_incoming_attr(base_attr);
+  if (const auto col = sc.find_ampl_col(ref.element_type,
+                                        uid,
+                                        incoming_attr,
+                                        scenario.uid(),
+                                        stage.uid(),
+                                        block.uid()))
+  {
+    return col;
+  }
+
+  const auto ctx = make_stage_context(scenario.uid(), stage.uid());
+  const auto col = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 0.0,
+      .class_name = prev_link_key_class_name(ref.element_type).full_name(),
+      .variable_name = incoming_attr,
+      .variable_uid = uid,
+      .context = ctx,
+  });
+
+  // Alias the incoming column across every block of the stage so the
+  // registry lookup at any block uid returns it (only the first block is
+  // ever queried — `_prev` only reaches the incoming column there).
+  BIndexHolder<ColIndex> icols;
+  map_reserve(icols, stage.blocks().size());
+  for (auto&& b : stage.blocks()) {
+    icols[b.uid()] = col;
+  }
+  sc.add_ampl_variable(
+      ref.element_type, uid, incoming_attr, scenario, stage, icols);
+
+  // Deferred link to the producing phase's terminal-stage state source
+  // (registered from the recorded requests by the producing cell build,
+  // see `register_prev_phase_state_sources` in system_lp.cpp).
+  sc.defer_state_link(
+      StateVariable::key(scenario,
+                         prev_stage,
+                         prev_link_key_class_name(ref.element_type),
+                         uid,
+                         prev_link_key_col_name(base_attr)),
+      col);
+  return col;
+}
+
+}  // anonymous namespace
+
 // ── Per-element column resolution ────────────────────────────────────────────
 
 [[nodiscard]] std::optional<ResolvedCol> resolve_single_col(
@@ -118,7 +206,7 @@ namespace
     const StageLP& stage,
     const BlockLP& block,
     const ElementRef& ref,
-    const LinearProblem& lp)
+    LinearProblem& lp)
 {
   // Singleton-class scalars (`options.*`, `system.*`) carry no element
   // id and resolve to a constant numeric, never to an LP column — leave
@@ -129,6 +217,12 @@ namespace
 
   const auto single_id = parse_element_id(ref.element_id);
   BlockUid buid = block.uid();
+  // Set only when a `_prev` term hits the FIRST block of a later phase
+  // under ``prev_stage_link = "phase"``: the predecessor stage lives in
+  // the previous phase's LP, and the term chains to its terminal value
+  // through a cross-phase incoming column (created after the element id
+  // resolves, below).
+  const StageLP* cross_phase_prev {nullptr};
 
   // ── Inter-block "_prev" suffix ─────────────────────────────────────
   // ``generator("X").generation_prev`` resolves to ``gen[t−1]`` in
@@ -140,11 +234,11 @@ namespace
   // preceding block in the stage's chronological ordering.  At the
   // FIRST block of a stage the previous block is the LAST block of the
   // previous stage when that stage belongs to the SAME phase (same LP);
-  // otherwise — the horizon start, or the first stage of a later phase,
-  // whose predecessor lives in another LP — there is no prior column:
-  // return nullopt so the caller falls through to
-  // ``resolve_single_param``, which supplies the boundary constant
-  // (``initial_<attr>`` at the horizon start, else 0).
+  // otherwise — the horizon start → boundary constant via
+  // ``resolve_single_param`` (``initial_<attr>``, else 0); the first
+  // stage of a later phase → boundary constant 0 under the legacy
+  // modes, or a cross-phase incoming state column under
+  // ``prev_stage_link = "phase"`` (see below).
   // A view of `ref.attribute`: this slow path runs per (term, block), so
   // the name is only copied when the `_in` suffix must be appended (the
   // first block of a `prev(...)`); the `_prev` strip is a view trim.
@@ -224,13 +318,17 @@ namespace
     if (it == blocks.begin()) {
       // First block of the stage: chain to the last block of the
       // previous stage when it is in the SAME phase (``prev_stage``
-      // returns a null phase pointer for a same-phase predecessor), also
-      // chronological, and ``model_options.prev_stage_link = stage``
-      // (default; ``none`` keeps the legacy 0).  Horizon start /
-      // later-phase first stage → nullopt, and resolve_single_param
-      // emits the boundary constant.  Under ``prev_stage_link = period``
-      // a periodic stage (typical day / week, ≥ 2 blocks) wraps to its
-      // OWN last block instead: the period repeats.
+      // returns a null phase pointer for a same-phase predecessor) and
+      // also chronological.  Horizon start / unusable predecessor →
+      // nullopt, and resolve_single_param emits the boundary constant
+      // (``initial_<attr>`` at the horizon start, else 0).
+      // Under ``prev_stage_link = period`` a periodic stage (typical day /
+      // week, ≥ 2 blocks) wraps to its OWN last block instead: the period
+      // repeats.  When the predecessor lives in an EARLIER phase, legacy
+      // modes (``stage`` / ``period``) keep the boundary constant 0;
+      // ``phase`` chains to the previous phase's terminal value through a
+      // cross-phase incoming state column (handled after the element-id
+      // resolution below).
       const auto link = sc.options().prev_stage_link();
       if (link == PrevStageLink::none) {
         return std::nullopt;
@@ -242,13 +340,20 @@ namespace
         lookup_suid = stage.uid();
       } else {
         const auto [prev_stage, prev_phase] = sc.simulation().prev_stage(stage);
-        if (prev_stage == nullptr || prev_phase != nullptr
-            || prev_stage->blocks().empty() || !prev_stage->is_chronological())
+        if (prev_stage == nullptr || prev_stage->blocks().empty()
+            || !prev_stage->is_chronological())
         {
           return std::nullopt;
         }
-        lookup_suid = prev_stage->uid();
-        buid = prev_stage->blocks().back().uid();
+        if (prev_phase != nullptr) {
+          if (link != PrevStageLink::phase) {
+            return std::nullopt;
+          }
+          cross_phase_prev = prev_stage;
+        } else {
+          lookup_suid = prev_stage->uid();
+          buid = prev_stage->blocks().back().uid();
+        }
       }
     } else {
       buid = std::prev(it)->uid();
@@ -281,6 +386,31 @@ namespace
                  ref.element_type,
                  ref.element_id);
     return std::nullopt;
+  }
+
+  if (cross_phase_prev != nullptr) {
+    // ``prev_stage_link = "phase"`` at the first block of a later phase:
+    // resolve to the cross-phase incoming column, created on demand and
+    // linked to the previous phase's terminal state.  This never falls
+    // through to the base-attribute lookup below — that would read this
+    // stage's own first block.
+    return find_or_create_prev_incoming_col(sc,
+                                            scenario,
+                                            stage,
+                                            block,
+                                            ref,
+                                            *uid_opt,
+                                            *cross_phase_prev,
+                                            normalised_attr,
+                                            lp)
+        .transform(
+            [&](ColIndex col)
+            {
+              return ResolvedCol {
+                  .col = col,
+                  .scale = lp.get_col_scale(col),
+              };
+            });
   }
 
   // 2. Generic AMPL variable registry lookup — primary path.  All
@@ -450,7 +580,7 @@ namespace
                                          const ElementRef& ref,
                                          double coef,
                                          SparseRow& row,
-                                         const LinearProblem& lp,
+                                         LinearProblem& lp,
                                          AmplResolveCache* resolve_cache)
 {
   // Resolve element_id (uid|name) once; multi-col path needs the uid.
@@ -671,7 +801,7 @@ ResolveColResult resolve_col_to_row(const SystemContext& sc,
                                     const ElementRef& ref,
                                     double base_coeff,
                                     SparseRow& row,
-                                    const LinearProblem& lp,
+                                    LinearProblem& lp,
                                     AmplResolveCache* resolve_cache)
 {
   // 1. Direct single-attribute path FIRST — the common case (generation,
@@ -816,7 +946,10 @@ ResolveColResult resolve_col_to_row(const SystemContext& sc,
   // ``resolve_single_col`` strips a trailing ``_prev`` and looks up the
   // SAME class+uid+base-attribute at the previous chronological block —
   // across a stage boundary too, when the previous stage is in the same
-  // phase (same LP).  It returns nullopt when no prior column exists:
+  // phase (same LP).  Under ``prev_stage_link = "phase"`` it also resolves
+  // the first stage of a later phase to a cross-phase incoming column, so
+  // this parameter path only sees a `_prev` boundary when no prior column
+  // exists:
   //   * the FIRST block of the HORIZON (no predecessor stage at all):
   //     the prior value is the element's initial condition
   //     ``initial_<attr>`` when that parameter is registered and set
@@ -824,9 +957,13 @@ ResolveColResult resolve_col_to_row(const SystemContext& sc,
   //     PLEXOS ``Initial Generation``) — a constant folded into the row,
   //     so ``gen − gen_prev ≤ R`` at h1 reads ``gen ≤ R + gen₀``;
   //   * otherwise — no initial value, the first stage of a LATER phase
-  //     (its predecessor lives in another LP and ``_prev`` carries no
-  //     cross-phase state link; the caller logs a WARN per constraint),
-  //     a later stage of the same phase under
+  //     under the default ``prev_stage_link = "stage"`` (its predecessor
+  //     lives in another LP and ``_prev`` carries no cross-phase state
+  //     link: the caller then drops the whole row at that block and logs
+  //     a WARN per constraint), under
+  //     ``prev_stage_link = "phase"`` when the predecessor stage is
+  //     unusable (non-chronological / no blocks), a later stage of the
+  //     same phase under
   //     ``model_options.prev_stage_link = none``, or a non-chronological
   //     stage — 0 (cold start, the legacy behaviour).  The initial value
   //     is NEVER applied past the horizon start.
@@ -1073,7 +1210,7 @@ double collect_sum_cols(const SystemContext& sc,
                         const SumElementRef& sum_ref,
                         double base_coeff,
                         SparseRow& row,
-                        const LinearProblem& lp,
+                        LinearProblem& lp,
                         std::vector<UnreachableSumElement>* unreachable,
                         AmplResolveCache* resolve_cache)
 {

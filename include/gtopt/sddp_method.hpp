@@ -1345,17 +1345,6 @@ private:
   /// Cap per-scene stored cuts to max_stored_cuts (oldest dropped first).
   void cap_stored_cuts();
 
-  /// Sweep ONE over-threshold (scene, phase) cell with the exact
-  /// box-dominance filter ("fase A") and delete its
-  /// dominated optimality cuts through `SDDPCutManager::forget_cuts`.
-  /// The cell is chosen round-robin (cursor below) among the cells
-  /// holding more than `cut_filter_min_cell_cuts` stored optimality
-  /// cuts; cuts of the last `cut_filter_keep_recent_iters` iterations
-  /// are never candidates.  Exact: Q̂ and the lower bound do not move.
-  /// Called from the post-iteration hook every `cut_filter_interval`
-  /// iterations when `cut_filter_mode = dominance`.
-  void sweep_dominance_filter(IterationIndex current_iteration);
-
   /// Build combined stored cuts from per-scene vectors (for persistence).
   [[nodiscard]] std::vector<StoredCut> build_combined_cuts() const;
 
@@ -1366,6 +1355,23 @@ private:
   // is unchanged.
 
 public:
+  /// Sweep ONE over-threshold (scene, phase) cell with the exact
+  /// box-dominance filter ("fase A") and delete its
+  /// dominated optimality cuts through `SDDPCutManager::forget_cuts`.
+  /// The cell is chosen round-robin (cursor below) among the cells
+  /// holding more than `cut_filter_min_cell_cuts` stored optimality
+  /// cuts; cuts of the last `cut_filter_keep_recent_iters` iterations
+  /// are never candidates.  Exact: Q̂ and the lower bound do not move.
+  /// Called from the post-iteration hook every `cut_filter_interval`
+  /// iterations when `cut_filter_mode = dominance`.
+  ///
+  /// Public for testability (same pattern as the stop-condition
+  /// helpers below): the behaviour tests in
+  /// ``test_cut_filter_behavior.cpp`` drive it directly with injected
+  /// stored cuts.  Production callers are still inside the
+  /// post-iteration hook only.
+  void sweep_dominance_filter(IterationIndex current_iteration);
+
   /// Check whether the sentinel file exists (user-requested stop)
   [[nodiscard]] bool check_sentinel_stop() const;
 

@@ -157,9 +157,9 @@ public:
   struct FieldEntry
   {
     /// The element uid written in the `uid` column: the element's own
-    /// uid under `use_uid_fname` (default), else -1 (a `<name>:42`
-    /// label carries no `uid:<n>` suffix).  Resolved once at collection
-    /// time — no per-field label string is built and parsed back.
+    /// uid whatever `use_uid_fname` says, -1 only for a
+    /// negative uid.  Resolved once at collection time — no per-field
+    /// label string is built and parsed back.
     Uid uid {-1};
     SparseEntries entries;
     const PreludeUids* prelude {nullptr};
@@ -1518,9 +1518,9 @@ private:
   }
 
   /// Build the `FieldEntry` of one element stream.  The uid column value
-  /// is `get_uid(id)` under `use_uid_fname` when non-negative, else -1 —
-  /// exactly what `detail::parse_uid_suffix` of the former per-field
-  /// label (`uid:<n>` / `<name>:<n>`) yielded; the label itself is only
+  /// is `get_uid(id)` when non-negative, else -1, whatever
+  /// `use_uid_fname` says (`false` used to give -1 on
+  /// every row); the label (`uid:<n>` / `<name>:<n>`) is only
   /// materialised for the -1 case (warning text).
   [[nodiscard]] FieldEntry make_field_entry(const Id& id,
                                             SparseEntries&& entries,
@@ -1534,9 +1534,7 @@ private:
         .prelude = prelude,
         .dense = dense,
     };
-    // An element literally named `uid` under `use_uid_fname = false`
-    // has the label `uid:<n>` too, which the former parse accepted.
-    if (uid >= 0 && (options().use_uid_fname() || get_name(id) == "uid")) {
+    if (uid >= 0) {
       entry.uid = uid;
     } else if (options().use_uid_fname()) {
       entry.name = as_label<':'>("uid", uid);

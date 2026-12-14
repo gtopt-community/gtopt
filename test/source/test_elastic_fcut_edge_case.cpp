@@ -49,6 +49,7 @@
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/planning_method.hpp>
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
@@ -194,6 +195,14 @@ struct CaseConfig
   /// `forward_accept_elastic`; `never` keeps the scene-infeasible
   /// outcome the other tests compare against.
   ForwardAcceptElastic accept {ForwardAcceptElastic::never};
+  /// > 0: `demand_fail_cost: 0` and every demand carries this `fcost`
+  /// [USD/MWh] (the plp2gtopt-era cases); 0 = the fixture's global
+  /// `demand_fail_cost` of 1000 USD/MWh.
+  double demand_fcost {0.0};
+  /// Take `forward_accept_price` from `make_planning_method` (the price
+  /// the planning options give a real run) instead of the fixed
+  /// 1000 USD/MWh.
+  bool accept_price_from_planning {false};
 };
 
 [[nodiscard]] CaseRun run_case(const CaseConfig& cfg);
@@ -230,7 +239,23 @@ struct CaseConfig
             },
         }};
   }
+  if (cfg.demand_fcost > 0.0) {
+    planning.options.model_options.demand_fail_cost = 0.0;
+    for (auto& dem : planning.system.demand_array) {
+      dem.fcost = cfg.demand_fcost;
+    }
+  }
   PlanningLP plp(std::move(planning));
+
+  double accept_price = 1000.0;  // the fixture's demand_fail_cost
+  if (cfg.accept_price_from_planning) {
+    const auto method =
+        make_planning_method(plp.options(), plp.simulation().phases().size());
+    const auto* sddp_method =
+        dynamic_cast<const SDDPPlanningMethod*>(method.get());
+    REQUIRE(sddp_method != nullptr);
+    accept_price = sddp_method->sddp_options().forward_accept_price;
+  }
 
   SDDPOptions opts;
   opts.max_iterations = 1;
@@ -240,7 +265,7 @@ struct CaseConfig
   opts.elastic_algorithm = cfg.algorithm;
   opts.elastic_second_pass = cfg.second_pass;
   opts.forward_accept_elastic = cfg.accept;
-  opts.forward_accept_price = 1000.0;  // the fixture's demand_fail_cost
+  opts.forward_accept_price = accept_price;
   opts.forward_max_attempts = 60;
   opts.forward_fail_stop = false;  // PLP-style backtracking
   opts.forward_no_progress_stop = true;
@@ -1012,4 +1037,65 @@ TEST_CASE(  // NOLINT
   REQUIRE_FALSE(p2->rhs.empty());
   // vf_A(p1) >= 70 − 30 = 40 (plus the fact_eps·V margin).
   CHECK(p2->rhs.front() / coef == doctest::Approx(40.0).epsilon(1e-6));
+}
+
+TEST_CASE(  // NOLINT
+    "elastic fcut edge case - demand_fail_cost 0 with per-demand fcost: "
+    "the accepted repair and the elastic slacks use the demand VOLL")
+{
+  // Cases converted by an older plp2gtopt carry `demand_fail_cost: 0`
+  // and the VOLL on every `Demand.fcost`.  The accept price used to be
+  // the raw `demand_fail_cost` (0: every repair free, every fcut relax
+  // row skipped) and the elastic slacks fell to the 1 USD/MWh fallback.
+  // With the system VOLL both are priced at the per-demand fcost, so the
+  // run is the run of the global `demand_fail_cost` of the same value.
+  const auto global = run_case(CaseConfig {
+      .mid_withdrawal = 15.0,
+      .accept = ForwardAcceptElastic::box_clipped,
+      .accept_price_from_planning = true,
+  });
+  const auto per_demand = run_case(CaseConfig {
+      .mid_withdrawal = 15.0,
+      .accept = ForwardAcceptElastic::box_clipped,
+      .demand_fcost = 1000.0,
+      .accept_price_from_planning = true,
+  });
+  MESSAGE(table_row("dfc 1000", global));
+  MESSAGE(table_row("fcost 1000", per_demand));
+
+  SUBCASE("global demand_fail_cost 1000: unchanged accept price")
+  {
+    // Same run as the fixed-price one of the test above.
+    const auto fixed = run_case(CaseConfig {
+        .mid_withdrawal = 15.0,
+        .accept = ForwardAcceptElastic::box_clipped,
+    });
+    CHECK(global.feasible);
+    CHECK(global.accept_penalty > 0.0);
+    CHECK(global.upper_bound == doctest::Approx(fixed.upper_bound));
+    CHECK(global.accept_penalty == doctest::Approx(fixed.accept_penalty));
+  }
+  SUBCASE("per-demand fcost: the repair is priced at 1000 USD/MWh")
+  {
+    CHECK(per_demand.feasible);
+    REQUIRE(per_demand.log.contains("ELASTIC_ACCEPT"));
+    CHECK(per_demand.accept_penalty > 0.0);
+    std::size_t pos = 0;
+    while ((pos = per_demand.log.find("ELASTIC_ACCEPT", pos))
+           != std::string::npos)
+    {
+      const auto line =
+          per_demand.log.substr(pos, per_demand.log.find('\n', pos) - pos);
+      pos += line.size();
+      CHECK(field(line, " state_penalty=")
+            == doctest::Approx(field(line, " moved_mwh=") * 1000.0)
+                   .epsilon(1e-6));
+      CHECK(field(line, " short_penalty=")
+            == doctest::Approx(field(line, " short_mwh=") * 1000.0)
+                   .epsilon(1e-6));
+    }
+    // Same VOLL, same run: the per-demand case is the global one.
+    CHECK(per_demand.upper_bound == doctest::Approx(global.upper_bound));
+    CHECK(per_demand.accept_penalty == doctest::Approx(global.accept_penalty));
+  }
 }

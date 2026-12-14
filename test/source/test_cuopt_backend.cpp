@@ -466,4 +466,129 @@ TEST_CASE("cuOpt write_lp writes MPS and refuses LP")  // NOLINT
   fs::remove(mps);
 }
 
+// 0/1 knapsack MIP: max 5a + 4b + 3c  s.t.  2a + 3b + c <= 5, binary
+// → min -(...) = -9 at a = b = 1.  Solved under the plugin's built-in
+// `mip_knapsack_cuts 0` and with a tuning-file override.
+void load_knapsack_mip(SolverBackend& b)
+{
+  const std::array<int, 4> matbeg {
+      0,
+      1,
+      2,
+      3,
+  };
+  const std::array<int, 3> matind {
+      0,
+      0,
+      0,
+  };
+  const std::array<double, 3> matval {
+      2.0,
+      3.0,
+      1.0,
+  };
+  const std::array<double, 3> collb {
+      0.0,
+      0.0,
+      0.0,
+  };
+  const std::array<double, 3> colub {
+      1.0,
+      1.0,
+      1.0,
+  };
+  const std::array<double, 3> obj {
+      -5.0,
+      -4.0,
+      -3.0,
+  };
+  const std::array<double, 1> rowlb {
+      -b.infinity(),
+  };
+  const std::array<double, 1> rowub {
+      5.0,
+  };
+  b.load_problem(3,
+                 1,
+                 matbeg.data(),
+                 matind.data(),
+                 matval.data(),
+                 collb.data(),
+                 colub.data(),
+                 obj.data(),
+                 rowlb.data(),
+                 rowub.data());
+  for (int c = 0; c < 3; ++c) {
+    b.set_integer(c);
+  }
+}
+
+TEST_CASE(
+    "cuOpt MIP with knapsack cuts off by default and overridden")  // NOLINT
+{
+  auto backend = make_cuopt_or_skip();
+  if (!backend) {
+    return;
+  }
+  namespace fs = std::filesystem;
+  SUBCASE("built-in default (mip_knapsack_cuts 0)")
+  {
+    load_knapsack_mip(*backend);
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    CHECK(backend->obj_value() == doctest::Approx(-9.0));
+  }
+  SUBCASE("cuopt.prm 'mip_knapsack_cuts -1' override is accepted")
+  {
+    const auto dir = fs::temp_directory_path()
+        / std::format("gtopt_cuopt_knap_test_{}", ::getpid());
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    {
+      std::ofstream out {dir / "cuopt.prm"};
+      out << "mip_knapsack_cuts -1\n";
+    }
+    SolverOptions opts {};
+    opts.param_file = (dir / "cplex.prm").string();
+    backend->apply_options(opts);
+    load_knapsack_mip(*backend);
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    CHECK(backend->obj_value() == doctest::Approx(-9.0));
+    fs::remove_all(dir);
+  }
+}
+
+TEST_CASE("cuOpt large objective constant matches HiGHS")  // NOLINT
+{
+  // The constant reaches cuOpt as objective_offset: the
+  // stopping tests are relative to |objective|, so |c.x| >> |c.x + offset|
+  // must not loosen the result.  min 1e5 x + 1e5 y, x + y >= 2, offset
+  // -2e5 + 7 → objective 7 USD-like units; cuOpt vs HiGHS rel <= 1e-6.
+  auto backend = make_cuopt_or_skip();
+  if (!backend) {
+    return;
+  }
+  auto& reg = SolverRegistry::instance();
+  if (!reg.has_solver("highs")) {
+    return;
+  }
+  auto highs = reg.create("highs");
+  constexpr double offset = -2.0e5 + 7.0;
+  const auto solve = [&](SolverBackend& b)
+  {
+    CuoptTrivialLP2 lp {b.infinity()};
+    lp.obj.fill(1.0e5);
+    lp.load_into(b);
+    b.set_obj_offset(offset);
+    b.initial_solve();
+    REQUIRE(b.is_proven_optimal());
+    return b.obj_value();
+  };
+  const double ref = solve(*highs);
+  const double got = solve(*backend);
+  CHECK(ref == doctest::Approx(7.0).epsilon(1e-9));
+  CHECK(got == doctest::Approx(ref).epsilon(1e-6));
+}
+
 }  // namespace

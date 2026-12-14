@@ -546,9 +546,10 @@ TEST_CASE("--set invalid format: missing equals sign")
               "demand_fail_cost_no_value",
           },
   });
-  // Invalid --set format is detected and returns exit code 1.
-  REQUIRE(result.has_value());
-  CHECK(result.value_or(-1) == 1);
+  // Invalid --set format is an input error: exit code 2.
+  REQUIRE_FALSE(result.has_value());
+  CHECK(classify_error_exit_code(result.error()) == 2);
+  CHECK(result.error().contains("expected key=value"));
 }
 
 // ── Invalid format: empty key ─────────────────────────────────────────
@@ -568,9 +569,10 @@ TEST_CASE("--set invalid format: empty key (leading =)")
               "=42",
           },
   });
-  // Empty key is detected and returns exit code 1.
-  REQUIRE(result.has_value());
-  CHECK(result.value_or(-1) == 1);
+  // Invalid --set format is an input error: exit code 2.
+  REQUIRE_FALSE(result.has_value());
+  CHECK(classify_error_exit_code(result.error()) == 2);
+  CHECK(result.error().contains("expected key=value"));
 }
 
 // ── Unknown dotted path: now rejected (strict parser) ─────────────────
@@ -590,11 +592,11 @@ TEST_CASE("--set unknown option path is rejected")
               "completely_bogus_option=123",
           },
   });
-  // With strict JSON parsing (UseExactMappingsByDefault=yes), an unknown
-  // `--set` path is rejected by the overlay parser and gtopt_main returns
-  // a non-zero exit code.
-  REQUIRE(result.has_value());
-  CHECK(result.value_or(-1) == 1);
+  // An unknown `--set` path is an input error (exit code 2) that names
+  // the unknown key.
+  REQUIRE_FALSE(result.has_value());
+  CHECK(classify_error_exit_code(result.error()) == 2);
+  CHECK(result.error().contains("unknown option 'completely_bogus_option'"));
 }
 
 // ── Scientific notation as double ─────────────────────────────────────
@@ -632,7 +634,9 @@ TEST_CASE("--set auto-type detection: negative integer")
       .lp_only = true,
       .set_options =
           {
-              "demand_fail_cost=-1",
+              // -1 = "auto" for this option (its range is >= -1);
+              // a negative demand_fail_cost is out of range (exit 2).
+              "sddp_options.aperture_fcut_max_repeats=-1",
           },
   });
   REQUIRE(result.has_value());
@@ -695,9 +699,10 @@ TEST_CASE(
               "solver_options.algorithm=99",
           },
   });
-  // apply_set_options returns false → gtopt_main returns EXIT_FAILURE (1)
-  REQUIRE(result.has_value());
-  CHECK(*result == EXIT_FAILURE);
+  // A bad --set is an input error: exit code 2 with the reason.
+  REQUIRE_FALSE(result.has_value());
+  CHECK(classify_error_exit_code(result.error()) == 2);
+  CHECK(result.error().contains("solver_options.algorithm"));
 }
 
 TEST_CASE("--set solver_options.log_mode rejects invalid name")  // NOLINT
@@ -715,8 +720,9 @@ TEST_CASE("--set solver_options.log_mode rejects invalid name")  // NOLINT
               "solver_options.log_mode=verbose",
           },
   });
-  REQUIRE(result.has_value());
-  CHECK(*result == EXIT_FAILURE);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(classify_error_exit_code(result.error()) == 2);
+  CHECK(result.error().contains("expected:"));
 }
 
 TEST_CASE("--set solver_options.log_mode accepts valid name")  // NOLINT

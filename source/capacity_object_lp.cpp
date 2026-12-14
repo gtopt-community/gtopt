@@ -16,6 +16,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include <gtopt/annual_discount_rate.hpp>
 #include <gtopt/build_lifetime.hpp>
 #include <gtopt/capacity_object_lp.hpp>
 #include <gtopt/capital_recovery.hpp>
@@ -101,9 +102,8 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
 
   // Social rate: the one the stage discount factors use (simulation
   // first, then options) — the `wacc` fallback of an overnight cost.
-  const auto social_rate =
-      sc.simulation().simulation().annual_discount_rate.value_or(
-          sc.options().annual_discount_rate());
+  const auto social_rate = effective_annual_discount_rate(
+      sc.simulation().simulation(), sc.options());
   // Annuity plus, when set, the fixed O&M of the expansion capacity:
   // both are yearly costs of each MW built (an unset fixed O&M leaves
   // the coefficient bit-identical).

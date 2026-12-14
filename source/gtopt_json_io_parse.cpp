@@ -381,6 +381,12 @@ std::expected<Planning, std::string> parse_planning_files(
                         format_json_error(jex, canonical)));
       }
 
+    } catch (const std::invalid_argument& ex) {
+      // An enum-valued option with an unknown name (`output_format:
+      // "bogus"`): the enum's constructor throws, listing the valid
+      // names.  An input error (exit code 2), not an internal one.
+      return std::unexpected(std::format(
+          "Invalid option value in file '{}': {}", planning_file, ex.what()));
     } catch (const std::exception& ex) {
       return std::unexpected(
           std::format("Unexpected error processing file '{}': {}",

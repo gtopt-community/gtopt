@@ -39,3 +39,6 @@ if(GTOPT_HIGHS_ALLOW_UNPINNED)
   target_compile_definitions(gtopt_solver_highs
                              PRIVATE GTOPT_HIGHS_ALLOW_UNPINNED_BUILD=1)
 endif()
+if(GTOPT_HIGHS_DSE)
+  target_compile_definitions(gtopt_solver_highs PRIVATE GTOPT_HIGHS_DSE_BUILD=1)
+endif()

@@ -58,6 +58,7 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/run_control.hpp>
+#include <gtopt/sddp_aperture_drops.hpp>
 #include <gtopt/sddp_common.hpp>  // gtopt::format_si
 #include <gtopt/sddp_convergence_check.hpp>
 #include <gtopt/sddp_cut_io.hpp>
@@ -93,6 +94,7 @@ struct InheritedCutsFile
   std::optional<double> first_lower_bound {};
   std::optional<double> first_upper_bound {};
   bool lb_check_failed {};
+  bool purged {};
 };
 
 /// `level_summary.json` of one finished cascade level.  Every key is
@@ -135,7 +137,8 @@ struct json_data_contract<gtopt::cascade_summary_detail::InheritedCutsFile>
                        json_link<"key_mismatches", int>,
                        gtopt::json_null_visible<"first_lower_bound", double>,
                        gtopt::json_null_visible<"first_upper_bound", double>,
-                       json_link<"lb_check_failed", bool>>;
+                       json_link<"lb_check_failed", bool>,
+                       json_link<"purged", bool>>;
 
   [[nodiscard]] static auto to_json_data(
       gtopt::cascade_summary_detail::InheritedCutsFile const& v)
@@ -153,7 +156,8 @@ struct json_data_contract<gtopt::cascade_summary_detail::InheritedCutsFile>
                                  v.key_mismatches,
                                  v.first_lower_bound,
                                  v.first_upper_bound,
-                                 v.lb_check_failed);
+                                 v.lb_check_failed,
+                                 v.purged);
   }
 };
 
@@ -223,6 +227,25 @@ CascadePlanningMethod::CascadePlanningMethod(
 
 namespace
 {
+
+/// drop an inherited `line_losses_mode = "none"` that
+/// would defeat the `use_line_losses = true` of @p declared, with a WARN
+/// when @p log.
+[[nodiscard]] auto repair_inherited_line_loss_mode(const ModelOptions& declared,
+                                                   ModelOptions merged,
+                                                   std::string_view level_name,
+                                                   bool log) -> ModelOptions
+{
+  if (!inherited_line_loss_mode_defeats(declared, merged)) {
+    return merged;
+  }
+  if (log) {
+    SPDLOG_WARN("Cascade [{}]: {}",
+                level_name,
+                inherited_line_loss_mode_message(level_name));
+  }
+  return resolve_inherited_line_loss_mode(declared, std::move(merged));
+}
 
 /// Load `CascadeLevel.sddp_options.cuts_input_file` into @p solver: the
 /// path resolves like the base `cuts_input_file` (relative → joined onto
@@ -357,6 +380,278 @@ namespace
       .value_or(cascade_sddp.simulation_mode.value_or(false));
 }
 
+/// `transition.inherit_cuts_lb_failed` of a level;
+/// unset (or no transition) is `warn`.
+[[nodiscard]] auto cascade_lb_failed_mode(
+    const std::optional<CascadeTransition>& transition)
+    -> InheritCutsLbFailedMode
+{
+  if (!transition) {
+    return InheritCutsLbFailedMode::warn;
+  }
+  return transition->inherit_cuts_lb_failed
+      .transform(
+          [](const Name& name)
+          {
+            return gtopt::require_enum<InheritCutsLbFailedMode>(
+                "inherit_cuts_lb_failed", name);
+          })
+      .value_or(InheritCutsLbFailedMode::warn);
+}
+
+/// What the cascade does after a failed inherited-bound check.
+[[nodiscard]] constexpr auto inherited_lb_action_text(
+    InheritCutsLbFailedMode mode, bool act_point) noexcept -> std::string_view
+{
+  switch (mode) {
+    case InheritCutsLbFailedMode::purge:
+      return act_point
+          ? "inherit_cuts_lb_failed = purge: every cut of the level "
+            "is removed and the level re-solves with its own cuts "
+            "only"
+          : "inherit_cuts_lb_failed = purge could not act (the "
+            "level ran no separate first iteration)";
+    case InheritCutsLbFailedMode::error:
+      return "inherit_cuts_lb_failed = error: the cascade stops";
+    case InheritCutsLbFailedMode::warn:
+      break;
+  }
+  return "inherit_cuts_lb_failed = warn: the cuts are kept and the "
+         "level's gap is NOT a valid convergence certificate";
+}
+
+/// The ERROR banner of a failed inherited-bound check.
+void log_inherited_lb_failure(std::string_view level_name,
+                              double lower_bound,
+                              double upper_bound,
+                              double excess,
+                              double lb_tol,
+                              const CutLoadResult& lr,
+                              std::string_view action)
+{
+  SPDLOG_ERROR(
+      "Cascade [{}]: ======== INHERITED CUTS OVER-TIGHTEN THE "
+      "BOUND ========\n    first iteration: LB {} > UB {} "
+      "(excess {:.3g} relative, tolerance {:.1g})\n    the {} "
+      "inherited cut(s) are not a valid lower bound for this "
+      "level ({} coefficient(s) by uid, {} by name, {} through the "
+      "state map, {} dropped)\n    likely causes: a missing-key "
+      "'drop', a state map whose coarse level is not a relaxation "
+      "of this one, or a previous level that is not a relaxation "
+      "(more expensive model, different costs or discounting).  "
+      "Exception: foreign boundary cuts give a negative gap by "
+      "design\n    {}",
+      level_name,
+      format_si(lower_bound),
+      format_si(upper_bound),
+      excess,
+      lb_tol,
+      lr.count,
+      lr.coeffs_identity,
+      lr.coeffs_by_name,
+      lr.coeffs_mapped,
+      lr.coeffs_dropped,
+      action);
+}
+
+/// How a level acts on its inherited-bound check.
+struct InheritedLbPlan
+{
+  InheritCutsLbFailedMode mode {InheritCutsLbFailedMode::warn};
+  double tol {1e-4};
+  /// Run the first iteration alone (a probe, no simulation pass).
+  bool probe_split {false};
+  /// The check can act (purge): the level stops after its first
+  /// iteration(s), a probe or a forget pass.
+  bool act_point {false};
+};
+
+[[nodiscard]] auto plan_inherited_lb_check(
+    const std::optional<CascadeTransition>& transition,
+    int inherited_cut_count,
+    int forget_threshold,
+    const SDDPOptions& level_opts) -> InheritedLbPlan
+{
+  InheritedLbPlan plan {
+      .mode = cascade_lb_failed_mode(transition),
+      .tol = transition ? transition->inherit_cuts_lb_tol.value_or(1e-4) : 1e-4,
+  };
+  const bool lb_probe = plan.mode != InheritCutsLbFailedMode::warn
+      && inherited_cut_count > 0 && plan.tol >= 0.0;
+  plan.probe_split = lb_probe && forget_threshold == 0
+      && level_opts.max_iterations > 1
+      && !level_opts.iteration_cap_base.has_value();
+  plan.act_point =
+      plan.probe_split || (inherited_cut_count > 0 && forget_threshold > 0);
+  return plan;
+}
+
+/// A probe runs the level's first iteration alone, without its
+/// simulation pass (the level continues after the check).
+void start_inherited_lb_probe(SDDPMethod& solver, const InheritedLbPlan& plan)
+{
+  if (plan.probe_split) {
+    auto& probe_opts = solver.mutable_options();
+    probe_opts.max_iterations = 1;
+    probe_opts.skip_simulation_pass = true;
+  }
+}
+
+/// A probe continuation keeps the level's own iteration budget (the
+/// forget pass gives phase 2 a fresh one, its documented semantics).
+[[nodiscard]] constexpr auto phase2_iteration_budget(int budget,
+                                                     bool probe_continuation,
+                                                     int phase1_iters) noexcept
+    -> int
+{
+  return probe_continuation ? std::max(0, budget - phase1_iters) : budget;
+}
+
+/// The per-level WARN after a failed inherited-bound check.
+void log_inherited_lb_note(std::string_view level_name,
+                           const InheritedCutStats& stats)
+{
+  if (stats.lb_check_failed) {
+    SPDLOG_WARN(
+        "Cascade [{}]: {}", level_name, inherited_lb_check_note(stats.purged));
+  }
+}
+
+/// The first iteration's bounds and the inherited-bound verdict.
+struct InheritedLbCheck
+{
+  std::optional<double> first_lb {};
+  std::optional<double> first_ub {};
+  bool failed {false};
+};
+
+/// An inherited cut set is a lower bound of the level's cost-to-go only
+/// when it was valid for the previous level AND transferred onto the
+/// right states.  After the first iteration LB must not exceed UB: if it
+/// does, the inherited cuts over-tighten (a coefficient lost in `drop`
+/// mode, a wrong state map, a level that is not a relaxation of this
+/// one).  The known exception is foreign boundary cuts
+/// (`boundary_cuts_file` from another system), whose negative gap is
+/// expected.
+[[nodiscard]] auto check_inherited_bound(
+    const std::optional<CutLoadResult>& inherited_load,
+    const std::vector<SDDPIterationResult>& result,
+    const InheritedLbPlan& plan,
+    std::string_view level_name) -> InheritedLbCheck
+{
+  InheritedLbCheck check;
+  if (!inherited_load || result.empty()) {
+    return check;
+  }
+  const auto& first = result.front();
+  check.first_lb = first.lower_bound;
+  check.first_ub = first.upper_bound;
+  if (const auto excess = inherited_bound_excess(
+          first.lower_bound, first.upper_bound, plan.tol);
+      excess && inherited_load->count > 0)
+  {
+    check.failed = true;
+    log_inherited_lb_failure(
+        level_name,
+        first.lower_bound,
+        first.upper_bound,
+        *excess,
+        plan.tol,
+        *inherited_load,
+        inherited_lb_action_text(plan.mode, plan.act_point));
+  }
+  return check;
+}
+
+/// The error that stops the cascade under `inherit_cuts_lb_failed =
+/// error`.
+[[nodiscard]] auto inherited_lb_error(std::string_view level_name,
+                                      double lower_bound,
+                                      double upper_bound) -> Error
+{
+  return Error {
+      .code = ErrorCode::InvalidInput,
+      .message = std::format(
+          "cascade level '{}': the inherited cuts fail the bound check "
+          "(first iteration LB {} > UB {}); stopped by "
+          "transition.inherit_cuts_lb_failed = error",
+          level_name,
+          format_si(lower_bound),
+          format_si(upper_bound)),
+  };
+}
+
+/// `inherit_cuts_lb_failed = purge`: forget the inherited cuts and every
+/// cut stored since @p counts_before (built on them).
+void purge_level_cuts(SDDPMethod& solver,
+                      const std::set<CutKey>& inherited_keys,
+                      const std::vector<std::ptrdiff_t>& counts_before,
+                      std::string_view level_name,
+                      int iterations)
+{
+  auto purge_keys = inherited_keys;
+  purge_keys.merge(solver.cut_manager().stored_cut_keys_since(counts_before));
+  SPDLOG_WARN(
+      "Cascade [{}]: purging {} cut(s) (the {} inherited ones that "
+      "failed the bound check and the ones built on them in {} "
+      "iteration(s))",
+      level_name,
+      purge_keys.size(),
+      inherited_keys.size(),
+      iterations);
+  std::ignore = solver.forget_cuts(purge_keys);
+}
+
+/// What happens to the cuts after the first phase of a two-phase level.
+struct Phase1CutAction
+{
+  bool purge {false};  ///< inherit_cuts_lb_failed = purge acted
+  bool forget {false};  ///< inherited-cut forget pass
+  const std::set<CutKey>* inherited_keys {};
+  const std::set<CutKey>* purge_inherited_keys {};
+  const std::vector<std::ptrdiff_t>* counts_before {};
+  int iterations {0};
+};
+
+/// Purge, forget the inherited cuts, or just continue.
+void end_phase1_cuts(SDDPMethod& solver,
+                     const Phase1CutAction& action,
+                     std::string_view level_name)
+{
+  if (action.purge) {
+    purge_level_cuts(solver,
+                     *action.purge_inherited_keys,
+                     *action.counts_before,
+                     level_name,
+                     action.iterations);
+  } else if (action.forget) {
+    SPDLOG_INFO("Cascade [{}]: forgetting {} inherited cuts after {} iters",
+                level_name,
+                action.inherited_keys->size(),
+                action.iterations);
+    // Exactly the inherited cuts: `forget_first_cuts(count)` is a
+    // per-scene cap, so with several scenes the total count also took
+    // the level's own cuts.
+    std::ignore = solver.forget_cuts(*action.inherited_keys);
+  } else {
+    SPDLOG_INFO(
+        "Cascade [{}]: inherited cuts pass the bound check after the "
+        "first iteration; continuing",
+        level_name);
+  }
+}
+
+/// Which cuts a level's phase-2 re-solve runs with.
+[[nodiscard]] constexpr auto phase2_cut_set_text(bool purged,
+                                                 bool forgot) noexcept
+    -> std::string_view
+{
+  if (purged) {
+    return "with the level's own cuts only";
+  }
+  return forgot ? "without inherited cuts" : "with the inherited cuts";
+}
+
 }  // namespace
 
 // ─── Build SDDPOptions for one level ────────────────────────────────────────
@@ -397,6 +692,23 @@ auto CascadePlanningMethod::build_level_sddp_opts(
       cs.algorithm_switch_iteration.value_or(opts.algorithm_switch_iteration);
   opts.algorithm_after_switch =
       cs.algorithm_after_switch.value_or(opts.algorithm_after_switch);
+  // Cut-reduction (dominance filter) options: the cascade-wide
+  // `sddp_options` serves as the per-level default, exactly like the
+  // fields above.  Before this overlay a `cut_filter_mode` set only in
+  // `cascade_options.sddp_options` was silently dropped (agent-75,
+  // follow-up): `m_base_opts_` carries the top-level
+  // `options.sddp_options` values, but the cascade-global object was
+  // never consulted for these five fields.
+  if (cs.cut_filter_mode.has_value()) {
+    opts.cut_filter_mode = *cs.cut_filter_mode;
+  }
+  opts.cut_filter_interval =
+      cs.cut_filter_interval.value_or(opts.cut_filter_interval);
+  opts.cut_filter_keep_recent_iters = cs.cut_filter_keep_recent_iters.value_or(
+      opts.cut_filter_keep_recent_iters);
+  opts.cut_filter_min_cell_cuts =
+      cs.cut_filter_min_cell_cuts.value_or(opts.cut_filter_min_cell_cuts);
+  opts.cut_filter_tol = cs.cut_filter_tol.value_or(opts.cut_filter_tol);
 
   // Apply per-level overrides
   if (level_solver) {
@@ -555,7 +867,7 @@ auto CascadePlanningMethod::clone_planning_with_overrides(
 {
   Planning copy = source;
 
-  copy.options.model_options.merge(model_opts);
+  copy.options.model_options = model_opts;
   return copy;
 }
 
@@ -663,6 +975,7 @@ CsvTable cascade_levels_csv_table(const std::vector<CascadeLevelStats>& stats)
       {.name = "inherited_lost", .kind = CsvKind::number},
       {.name = "inherited_coeffs_unmapped", .kind = CsvKind::number},
       {.name = "inherited_lb_check_failed", .kind = CsvKind::number},
+      {.name = "inherited_purged", .kind = CsvKind::number},
   }};
   for (const auto& [i, ls] : gtopt::compat::enumerate(stats)) {
     table.add_row({
@@ -683,6 +996,7 @@ CsvTable cascade_levels_csv_table(const std::vector<CascadeLevelStats>& stats)
         std::format("{}", ls.inherited.lost),
         std::format("{}", ls.inherited.coeffs_unmapped),
         ls.inherited.lb_check_failed ? "1" : "0",
+        ls.inherited.purged ? "1" : "0",
     });
   }
   return table;
@@ -719,6 +1033,7 @@ namespace
       .first_lower_bound = finite_or_none(s.first_lower_bound),
       .first_upper_bound = finite_or_none(s.first_upper_bound),
       .lb_check_failed = s.lb_check_failed,
+      .purged = s.purged,
   };
 }
 
@@ -925,6 +1240,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
           "inherit_cuts_missing_key",
           *lvl.transition->inherit_cuts_missing_key);
     }
+    std::ignore = cascade_lb_failed_mode(lvl.transition);
     // A level's own cut file must exist before level 0 solves.
     if (const auto file = lvl.sddp_options
             ? lvl.sddp_options->cuts_input_file.value_or("")
@@ -949,8 +1265,14 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
   // cumulative state.  With @p warn, a cumulative level names every
   // option it inherits from an earlier level's override (the silent
   // "lossless level makes the final MIP lossless" trap).
-  const auto advance_model =
-      [&](const CascadeLevel& lvl, std::string_view lvl_name, bool warn)
+  // A level that sets `use_line_losses = true` without a mode is not
+  // defeated by an inherited `line_losses_mode = "none"`:
+  // the repaired options are also what a later cumulative level inherits.
+  // @p log_trap: say so (false while replaying levels done on --recover).
+  const auto advance_model = [&](const CascadeLevel& lvl,
+                                 std::string_view lvl_name,
+                                 bool warn,
+                                 bool log_trap = true)
   {
     const auto mode = resolve_model_options_inherit(lvl, m_cascade_opts_);
     if (warn && mode == ModelOptionsInherit::cumulative) {
@@ -979,6 +1301,10 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     }
     auto effective = resolve_level_model_options(
         base_model, prev_effective_model, lvl.model_options, mode);
+    if (lvl.model_options.has_value()) {
+      effective = repair_inherited_line_loss_mode(
+          *lvl.model_options, std::move(effective), lvl_name, log_trap);
+    }
     if (lvl.model_options.has_value()) {
       for (const auto& key :
            model_option_values(*lvl.model_options) | std::views::keys)
@@ -1251,7 +1577,8 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // `m_prev_cuts_file_`.
     if (level_idx < resume_idx) {
       // Keep the cumulative model state in step with the original run.
-      std::ignore = advance_model(level, level_name, /*warn=*/false);
+      std::ignore =
+          advance_model(level, level_name, /*warn=*/false, /*log_trap=*/false);
       if (level.model_options && level.model_options->use_line_losses) {
         loss_off_source = level_name;
       }
@@ -1292,9 +1619,22 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     {
       SPDLOG_ERROR("Cascade [{}]: {}", level_name, *err);
     }
+    // (The inherited-losses trap is already repaired, with its WARN, in
+    // advance_model, so a later cumulative level inherits the repair.)
     if (level.model_options && level.model_options->use_line_losses) {
       loss_off_source = level_name;
     }
+
+    // The level's complete model options: the run's own options (NOT the
+    // caller's level-0 pre-merge) ⊕ the level's effective
+    // overrides.  An inherited top-level `line_losses_mode = "none"` does
+    // not defeat a `use_line_losses = true` the cascade declared.
+    const auto& caller_model = planning_lp.planning().options.model_options;
+    auto level_model =
+        planning_lp.cascade_base_model_options().value_or(caller_model);
+    level_model.merge(effective_model);
+    level_model = repair_inherited_line_loss_mode(
+        effective_model, std::move(level_model), level_name, /*log=*/true);
 
     // A non-empty system_file always forces a fresh LP build for this
     // level — the network topology is being swapped wholesale, so the
@@ -1303,9 +1643,12 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
         level.system_file.has_value() && !level.system_file->empty();
 
     // A deferred caller shell (`cascade_options.lazy_base_build`) has no
-    // cells to reuse: the level builds its own LP below.
+    // cells to reuse: the level builds its own LP below.  `covers` ignores
+    // an unset mode, so the resolved loss mode is compared on its own.
     if (level_idx == 0 && !has_system_swap && !planning_lp.cells_deferred()
-        && planning_lp.planning().options.model_options.covers(effective_model))
+        && caller_model.covers(level_model)
+        && PlanningOptionsLP::line_losses_mode_of(caller_model)
+            == PlanningOptionsLP::line_losses_mode_of(level_model))
     {
       current_lp = &planning_lp;
       current_solver.reset();
@@ -1316,8 +1659,8 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       }
       SPDLOG_INFO("Cascade [{}]: reusing caller PlanningLP", level_name);
     } else {
-      auto modified_planning = clone_planning_with_overrides(
-          planning_lp.planning(), effective_model);
+      auto modified_planning =
+          clone_planning_with_overrides(planning_lp.planning(), level_model);
 
       if (has_system_swap) {
         const auto& input_dir =
@@ -1328,7 +1671,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
         // `user_constraint_file(s)` are parsed into user constraints under
         // the run's options.  They used to be dropped silently.
         auto loaded = load_system_with_model_options(
-            *level.system_file, input_dir, planning_lp.planning().options);
+            *level.system_file, input_dir, modified_planning.options);
         modified_planning.system = std::move(loaded.system);
         SPDLOG_INFO(
             "Cascade level {}: loaded {} user constraints from {} PAMPL "
@@ -1390,6 +1733,10 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // ── 3. Build SDDPOptions and create solver ──
     auto level_opts =
         build_level_sddp_opts(level.sddp_options, remaining_budget, level_idx);
+    // The accepted elastic repair is priced at THIS level's VOLL (a level
+    // may override `demand_fail_cost` or swap in another system), the
+    // same `elastic_voll()` its elastic slacks use.
+    level_opts.forward_accept_price = current_lp->options().elastic_voll();
     if (!level_opts.cuts_input_file.empty()
         && level_opts.recovery_mode >= RecoveryMode::cuts
         && cut_file_inherited(m_cascade_opts_.level_array,
@@ -1853,6 +2200,12 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       }
     }
 
+    // What an `inherit_cuts_lb_failed = purge` removes: every inherited
+    // cut (both types) and every cut the level builds before the check
+    // acts (they were computed against them).  The level's own
+    // `cuts_input_file` cuts stay.
+    const auto purge_inherited_keys = inherited_keys;
+
     // ── Cut forgetting: iteration-aware inherited cut lifecycle ──
     // inherit_optimality_cuts semantics:
     //   0 or absent: do not inherit
@@ -1905,6 +2258,17 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
         }
       }
     }
+
+    // ── Inherited-bound check action ──
+    // `purge` / `error` act on the check of the level's FIRST iteration.
+    // A forget pass already stops after its phase 1; otherwise the level
+    // runs that first iteration alone (a probe, no simulation pass) and
+    // then continues with the rest of its budget.
+    const auto lb_plan = plan_inherited_lb_check(
+        level.transition, inherited_cut_count, forget_threshold, level_opts);
+    start_inherited_lb_probe(*current_solver, lb_plan);
+    const auto counts_before_solve =
+        current_solver->cut_manager().stored_cut_counts();
 
     // If forget_threshold > 0, cap phase-1 to that many iterations.
     // Only update max_iterations — do NOT reassign the full options,
@@ -1960,6 +2324,19 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // reset by every solve(), so a phase-2 re-solve is accumulated below).
     auto level_apertures = current_solver->aperture_drop_tracker().summary();
 
+    // ── Inherited-cut bound check (on the level's FIRST iteration) ──
+    // `inherit_cuts_lb_failed` decides what happens next.
+    const auto lb_check =
+        check_inherited_bound(inherited_load, *result, lb_plan, level_name);
+    if (lb_check.failed && lb_plan.mode == InheritCutsLbFailedMode::error) {
+      return std::unexpected(
+          inherited_lb_error(level_name,
+                             lb_check.first_lb.value_or(0.0),
+                             lb_check.first_ub.value_or(0.0)));
+    }
+    const bool purge_now = lb_check.failed && lb_plan.act_point
+        && lb_plan.mode == InheritCutsLbFailedMode::purge;
+
     // Phase-1 accumulators — folded into level_iterations / total_cuts
     // below so the per-level summary log reports the FULL level work
     // (phase-1 + phase-2), not just phase-2's tail.  Without this the
@@ -1980,21 +2357,24 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     // A forget pass skips phase 1's simulation pass (see above), so its
     // result holds training iterations only.
     const bool should_forget = inherited_cut_count > 0 && forget_threshold > 0;
-    const auto phase1_iters = (should_forget || level_opts.skip_simulation_pass)
+    // A probe (purge / error, no forget pass) also ran one iteration
+    // without its simulation pass: the level continues below.
+    const bool two_phase = should_forget || lb_plan.probe_split;
+    const auto phase1_iters = (two_phase || level_opts.skip_simulation_pass)
         ? static_cast<int>(result->size())
         : static_cast<int>(result->size()) - 1;
 
-    if (should_forget) {
-      SPDLOG_INFO("Cascade [{}]: forgetting {} inherited cuts after {} iters",
-                  level_name,
-                  inherited_keys.size(),
-                  phase1_iters);
-
-      // Delete inherited cuts from the LP rows and update row indices
-      // Exactly the inherited cuts: `forget_first_cuts(count)` is a
-      // per-scene cap, so with several scenes the total count also took
-      // the level's own cuts.
-      std::ignore = current_solver->forget_cuts(inherited_keys);
+    if (two_phase) {
+      end_phase1_cuts(*current_solver,
+                      Phase1CutAction {
+                          .purge = purge_now,
+                          .forget = should_forget,
+                          .inherited_keys = &inherited_keys,
+                          .purge_inherited_keys = &purge_inherited_keys,
+                          .counts_before = &counts_before_solve,
+                          .iterations = phase1_iters,
+                      },
+                      level_name);
 
       // Deduct phase-1 iterations from budget
       if (remaining_budget >= 0) {
@@ -2019,6 +2399,12 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       // only the fields that need to change, not the full struct.
       auto phase2_opts = build_level_sddp_opts(
           level.sddp_options, remaining_budget, level_idx);
+      // A probe continuation keeps the level's own iteration budget (the
+      // forget pass gives phase 2 a fresh one, its documented semantics).
+      phase2_opts.max_iterations =
+          phase2_iteration_budget(phase2_opts.max_iterations,
+                                  lb_plan.probe_split && !should_forget,
+                                  phase1_iters);
       auto& solver_opts = current_solver->mutable_options();
       solver_opts.max_iterations = phase2_opts.max_iterations;
       solver_opts.save_per_iteration = level_opts.save_per_iteration;
@@ -2041,11 +2427,10 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
             next(result->back().iteration_index));
       }
 
-      SPDLOG_INFO(
-          "Cascade [{}]: re-solving without inherited cuts "
-          "(max_iters={})",
-          level_name,
-          phase2_opts.max_iterations);
+      SPDLOG_INFO("Cascade [{}]: re-solving {} (max_iters={})",
+                  level_name,
+                  phase2_cut_set_text(purge_now, should_forget),
+                  phase2_opts.max_iterations);
 
       result = current_solver->solve(opts);
       if (!result.has_value()) {
@@ -2132,15 +2517,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
     const double gap0 = have_gap0 ? result->front().gap : last.gap;
     const double dgap = last.gap - gap0;
 
-    // ── Inherited-cut accounting and bound check ──
-    // An inherited cut set is a lower bound of this level's cost-to-go
-    // only when it was valid for the previous level AND transferred onto
-    // the right states.  After the first iteration LB must not exceed UB:
-    // if it does, the inherited cuts over-tighten (a coefficient lost in
-    // `drop` mode, a wrong state map, a level that is not a relaxation
-    // of this one).  The known exception is foreign boundary cuts
-    // (`boundary_cuts_file` from another system), whose negative gap is
-    // expected.
+    // ── Inherited-cut accounting (bound check: after the first solve) ──
     InheritedCutStats inherited {};
     if (inherited_load) {
       const auto& lr = *inherited_load;
@@ -2158,43 +2535,11 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
           .alpha_remapped = lr.alpha_remapped,
           .key_mismatches = lr.key_mismatches,
           .duplicates_skipped = lr.duplicates_skipped,
+          .first_lower_bound = lb_check.first_lb.value_or(0.0),
+          .first_upper_bound = lb_check.first_ub.value_or(0.0),
+          .lb_check_failed = lb_check.failed,
+          .purged = purge_now,
       };
-      if (!result->empty()) {
-        const auto& first = result->front();
-        inherited.first_lower_bound = first.lower_bound;
-        inherited.first_upper_bound = first.upper_bound;
-        const double lb_tol = level.transition
-            ? level.transition->inherit_cuts_lb_tol.value_or(1e-4)
-            : 1e-4;
-        if (const auto excess = inherited_bound_excess(
-                first.lower_bound, first.upper_bound, lb_tol);
-            excess && lr.count > 0)
-        {
-          inherited.lb_check_failed = true;
-          SPDLOG_ERROR(
-              "Cascade [{}]: ======== INHERITED CUTS OVER-TIGHTEN THE "
-              "BOUND ========\n    first iteration: LB {} > UB {} "
-              "(excess {:.3g} relative, tolerance {:.1g})\n    the {} "
-              "inherited cut(s) are not a valid lower bound for this "
-              "level ({} coefficient(s) by uid, {} by name, {} through the "
-              "state map, {} dropped)\n    likely causes: a missing-key "
-              "'drop', a state map whose coarse level is not a relaxation "
-              "of this one, or a previous level that is not a relaxation "
-              "(more expensive model, different costs or discounting).  "
-              "Exception: foreign boundary cuts give a negative gap by "
-              "design",
-              level_name,
-              format_si(first.lower_bound),
-              format_si(first.upper_bound),
-              *excess,
-              lb_tol,
-              lr.count,
-              lr.coeffs_identity,
-              lr.coeffs_by_name,
-              lr.coeffs_mapped,
-              lr.coeffs_dropped);
-        }
-      }
     }
 
     m_level_stats_.push_back(CascadeLevelStats {
@@ -2302,15 +2647,15 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       // Issue #551: a criterion may have been met while the last
       // backward pass dropped infeasible apertures — say so, the level's
       // LB is then over a rescaled distribution.
-      const int last_dropped = level_iterations > 0
-          ? (*result)[static_cast<std::size_t>(level_iterations - 1)]
-                .apertures_dropped
-          : 0;
-      const auto drop_note = last_dropped > 0
-          ? std::format(
-                "; {} aperture(s) infeasible in the last backward pass, "
-                "the LB is over a rescaled distribution",
-                last_dropped)
+      const auto* const last_ir = level_iterations > 0
+          ? &(*result)[static_cast<std::size_t>(level_iterations - 1)]
+          : nullptr;
+      const int last_dropped =
+          last_ir != nullptr ? last_ir->apertures_dropped : 0;
+      const int last_fcuts = last_ir != nullptr ? last_ir->aperture_fcuts : 0;
+      const auto drop_note = last_dropped > 0 || last_fcuts > 0
+          ? std::format("; {} in the last backward pass",
+                        aperture_blocked_text(last_dropped, last_fcuts))
           : std::string {};
       if (remaining_budget >= 0 && level_iterations >= remaining_budget) {
         return std::format(
@@ -2324,9 +2669,10 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
           drop_note);
     }();
     SPDLOG_INFO("Cascade [{}]: stopped — {}", level_name, stop_why);
+    log_inherited_lb_note(level_name, inherited);
     SPDLOG_INFO(
         "Cascade [{}]: {} iters, lb={}, ub={}, "
-        "gap={:.4g}{}, new_cuts={}, {:.3f}s{}",
+        "gap={:.4g}{}, new_cuts={}, {:.3f}s{}{}",
         level_name,
         iterations_reported,
         format_si(last.lower_bound),
@@ -2336,7 +2682,8 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
                   : std::string {},
         total_cuts,
         level_elapsed,
-        last.converged ? " (converged)" : "");
+        last.converged ? " (converged)" : "",
+        inherited_lb_summary_suffix(inherited));
 
     // Update remaining global budget
     if (remaining_budget >= 0) {
@@ -2802,7 +3149,7 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
   for (const auto& ls : m_level_stats_) {
     SPDLOG_INFO(
         "  [{}]: {} iters, lb={}, ub={}, gap={:.4g}{}, "
-        "cuts={}, {:.3f}s{}",
+        "cuts={}, {:.3f}s{}{}",
         ls.name,
         ls.iterations,
         format_si(ls.lower_bound),
@@ -2814,7 +3161,8 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
             : std::string {},
         ls.cuts_added,
         ls.elapsed_s,
-        ls.converged ? " (converged)" : "");
+        ls.converged ? " (converged)" : "",
+        inherited_lb_summary_suffix(ls.inherited));
   }
   SPDLOG_INFO("Cascade: {} levels, {} total results (converged={})",
               m_level_stats_.size(),
@@ -2848,6 +3196,30 @@ std::optional<std::string> cascade_inherited_loss_off(
     const ModelOptions& effective,
     std::string_view source)
 {
+  // The mirror trap: the level turns losses ON without
+  // naming a mode, but an inherited `line_losses_mode = "none"` (cascade
+  // base or an earlier cumulative level — `source` may be empty) silently
+  // defeats the declaration and the level would run lossless.  Fire
+  // regardless of `source`: unlike the inherited-off case below, the
+  // "none" here is not necessarily a level override.  The caller passes
+  // the RAW effective options (before
+  // `resolve_inherited_line_loss_mode` repairs them) so this check can
+  // see the inherited "none"; the repair then makes the level run with
+  // the default mode.  A mode the level declares itself always wins,
+  // including an intentional "none".
+  if (level_options.use_line_losses.value_or(false)
+      && !level_options.line_losses_mode.has_value()
+      && effective.line_losses_mode.has_value()
+      && *effective.line_losses_mode == "none")
+  {
+    return std::format(
+        "use_line_losses = true on level '{}' is silently defeated by the "
+        "inherited line_losses_mode 'none' (the level would run WITHOUT "
+        "line losses); the inherited mode is ignored and the default mode "
+        "applies.  Declare line_losses_mode explicitly on the level to "
+        "keep 'none' intentionally",
+        level);
+  }
   if (source.empty() || level_options.use_line_losses.has_value()
       || effective.use_line_losses.value_or(true)
       || !effective.line_losses_mode.has_value()

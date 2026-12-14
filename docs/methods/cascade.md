@@ -522,6 +522,7 @@ plain SDDP solver.
 | `inherit_cuts_state_map_file` | string | unset | CSV state map `x_prev = M · x_this` of the transition (Section 4.8); `gtopt-net reduce` writes `<out>.state_map.csv` |
 | `inherit_cuts_max_loss` | real | `0.10` | Fraction of inherited cuts that may be lost before the transfer report is logged at ERROR level |
 | `inherit_cuts_lb_tol` | real | `1e-4` | Inherited-bound check: after the level's first iteration, LB above UB by more than this (relative) is an ERROR; negative disables |
+| `inherit_cuts_lb_failed` | string | `"warn"` | Action on a failed inherited-bound check: `"warn"` keeps the cuts (the gap is flagged as not a valid convergence certificate), `"purge"` drops the level's cuts and re-solves with its own cuts only, `"error"` aborts the cascade |
 
 The same fields, with the other cascade options, are listed in the
 options reference: [Planning Options — CascadeOptions Fields](../planning-options.md#cascadeoptions-fields).
@@ -609,6 +610,16 @@ is an ERROR: the level inherits almost nothing.  After the level's
 first iteration the cascade checks that the inherited lower bound does
 not exceed the upper bound (`inherit_cuts_lb_tol`); if it does, an
 ERROR names the transition and how its coefficients were resolved.
+`inherit_cuts_lb_failed` decides what happens then:
+`warn` (default) keeps the cuts — the bound stays over-tight for the
+whole level and a stationary stop can report `converged` with a
+negative gap, so the level's log line, the summary and
+`cascade_levels.csv` / `level_summary.json`
+(`inherited_lb_check_failed`, `inherited_purged`) say that the gap is
+not a valid convergence certificate; `purge` removes the inherited cuts
+and every cut built on them in the first iteration(s) and re-solves the
+level with its own cuts only (a forget pass, `inherit_optimality_cuts
+= N`, acts at its forget point instead); `error` stops the cascade.
 Foreign boundary cuts (a `boundary_cuts_file` from another system) are
 the known exception: their negative gap is expected.  Every
 plp2gtopt case loads the PLP boundary cuts through

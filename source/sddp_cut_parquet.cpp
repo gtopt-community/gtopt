@@ -952,7 +952,8 @@ auto read_parquet_table(const std::string& filepath,
                         const CutSealKey* file_seal)
     -> std::expected<std::shared_ptr<arrow::Table>, Error>
 {
-  constexpr std::int64_t max_cut_file_bytes = 1LL << 30;  // 1 GiB
+  constexpr std::int64_t max_cut_file_bytes =
+      std::int64_t {1024} * 1024 * 1024;  // 1 GiB
   constexpr std::int64_t max_cut_rows = 50'000'000;
 
   auto open_result = sandbox_open_readable(filepath);

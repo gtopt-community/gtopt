@@ -32,6 +32,7 @@
 #include <gtopt/build_info.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/cascade_method.hpp>
+#include <gtopt/cascade_model_options.hpp>
 #include <gtopt/case_credential.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/demand.hpp>
@@ -231,7 +232,8 @@ void log_pre_solve_stats(
   const auto& mo = plan_opts.model_options;
   // Effective values (with defaults) come from the same accessors the LP
   // build uses, so the log never reports a default the build does not apply.
-  const PlanningOptionsLP eff_opts {plan_opts};
+  const PlanningOptionsLP eff_opts {plan_opts,
+                                    planning.system.max_demand_fail_price()};
   const auto log_kv = [](std::string_view label, std::string_view value)
   { SPDLOG_INFO("  {:<18} : {}", label, value); };
   log_kv("use_kirchhoff", eff_opts.use_kirchhoff() ? "true" : "false");
@@ -272,8 +274,8 @@ void log_pre_solve_stats(
              : std::format("{:.6g} (default: {})",
                            eff_opts.loss_overflow_cost(),
                            eff_opts.loss_overflow_cost_is_fallback()
-                               ? "fallback, demand_fail_cost is 0"
-                               : "demand_fail_cost"));
+                               ? "fallback, no VOLL"
+                               : "system VOLL"));
   log_kv("line_thermal_limit",
          mo.line_thermal_limit_mode.has_value()
              ? std::string(enum_name(eff_opts.line_thermal_limit_mode()))
@@ -311,6 +313,10 @@ void log_pre_solve_stats(
           ? std::format("{}", *mo.demand_fail_cost)
           : std::format("{} (default)",
                         PlanningOptionsLP::default_demand_fail_cost.value()));
+  log_kv("system_voll",
+         std::format("{:.6g} USD/MWh (elastic / accept price {:.6g})",
+                     eff_opts.system_voll(),
+                     eff_opts.elastic_voll()));
   log_kv("input_directory", plan_opts.input_directory.value_or("(default)"));
   log_kv("output_directory", plan_opts.output_directory.value_or("(default)"));
   log_kv("output_format",
@@ -1219,15 +1225,28 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     // When running cascade, pre-apply the effective level-0 model overrides
     // to planning.options.model_options so the initial PlanningLP matches
     // what level 0 will solve — avoids a wasted first build that cascade
-    // would throw away and rebuild.
+    // would throw away and rebuild.  The options BEFORE level 0's
+    // overrides are kept apart (`set_cascade_base_model_options` below):
+    // they, not level 0's, are what every later level builds on.
+    std::optional<ModelOptions> cascade_base_model;
     if (planning.options.method.value_or(MethodType::monolithic)
         == MethodType::cascade)
     {
       const auto& co = planning.options.cascade_options;
       planning.options.model_options.merge(co.model_options);
+      cascade_base_model = planning.options.model_options;
       if (!co.level_array.empty() && co.level_array.front().model_options) {
         planning.options.model_options.merge(
             *co.level_array.front().model_options);
+        // Same inherited-losses repair the cascade applies per level:
+        // when level 0 declares `use_line_losses = true`
+        // without a mode, an inherited `line_losses_mode = "none"` must
+        // not reach the pre-built caller LP — the level would otherwise
+        // reuse a lossless LP while its own effective options carry the
+        // default loss mode.
+        planning.options.model_options = resolve_inherited_line_loss_mode(
+            co.level_array.front().model_options,
+            std::move(planning.options.model_options));
       }
     }
 
@@ -1307,6 +1326,10 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
       }
       return PlanningLP {std::move(planning), flat_opts};
     }();
+    if (cascade_base_model) {
+      planning_lp.set_cascade_base_model_options(
+          std::move(*cascade_base_model));
+    }
     // One summary WARN per LP_QUALITY / LP_VALIDATION kind found while
     // building the cells (`validation.aggregate_warnings`, default on).
     LpDiagTally::instance().flush("build");

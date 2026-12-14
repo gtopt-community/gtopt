@@ -18,7 +18,7 @@ authors:
 repository-code: "https://github.com/gtopt-community/gtopt"
 license: AGPL-3.0-or-later
 version: "1.4.0"
-date-released: "2026-12-15"  # TODO(release): set to the tag date
+date-released: "2026-12-13"
 keywords:
   - power systems
   - expansion planning

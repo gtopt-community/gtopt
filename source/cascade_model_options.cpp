@@ -190,4 +190,35 @@ auto inherited_model_options(const ModelOptions& base,
   return out;
 }
 
+bool inherited_line_loss_mode_defeats(const ModelOptions& declared,
+                                      const ModelOptions& merged) noexcept
+{
+  return declared.use_line_losses.value_or(false)
+      && !declared.line_losses_mode.has_value()
+      && merged.line_losses_mode.has_value()
+      && *merged.line_losses_mode == "none";
+}
+
+auto resolve_inherited_line_loss_mode(const std::optional<ModelOptions>& level,
+                                      ModelOptions effective) -> ModelOptions
+{
+  if (level.has_value() && inherited_line_loss_mode_defeats(*level, effective))
+  {
+    effective.line_losses_mode.reset();
+  }
+  return effective;
+}
+
+auto inherited_line_loss_mode_message(std::string_view layer) -> std::string
+{
+  return std::format(
+      "use_line_losses = true on '{}' would be silently defeated by the "
+      "inherited line_losses_mode 'none' (the level would run WITHOUT line "
+      "losses): the inherited 'none' is ignored and the default loss mode "
+      "applies.  Declare line_losses_mode on '{}' to choose the mode (or "
+      "to keep 'none' on purpose)",
+      layer,
+      layer);
+}
+
 }  // namespace gtopt

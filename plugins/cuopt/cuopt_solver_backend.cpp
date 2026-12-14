@@ -44,7 +44,9 @@
 #endif
 #include <gtopt/cuda_gpu_probe.hpp>
 #include <gtopt/cuopt_barrier_interior.hpp>
+#include <gtopt/cuopt_mip_defaults.hpp>
 #include <gtopt/cuopt_remote_guard.hpp>
+#include <gtopt/cuopt_solution_read.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/log_and_throw.hpp>
 #include <gtopt/logging.hpp>
@@ -271,7 +273,14 @@ void create_ranged_problem(const CuOptModel& model,
   check(cuOptCreateRangedProblem(model.num_rows,
                                  model.num_cols,
                                  CUOPT_MINIMIZE,
-                                 /*objective_offset=*/0.0,
+                                 // The constant goes to cuOpt itself: the
+                                 // barrier and PDLP stopping tests are
+                                 // relative to |objective| (barrier:
+                                 // complementarity / (1 + |c.x + offset|)),
+                                 // so solving without it measures them on
+                                 // |c.x|, which can be orders of magnitude
+                                 // larger than the real objective.
+                                 model.obj_offset,
                                  model.col_obj.data(),
                                  lm.row_offsets.data(),
                                  lm.col_indices.data(),
@@ -314,6 +323,11 @@ struct CuOptHandles
     }
   }
 };
+
+static_assert(k_cuopt_term_no_termination
+              == CUOPT_TERMINATION_STATUS_NO_TERMINATION);
+static_assert(k_cuopt_term_numerical_error
+              == CUOPT_TERMINATION_STATUS_NUMERICAL_ERROR);
 
 /// Text of a cuOpt C-API return status (`cuopt/status_codes.h`), e.g.
 /// " (CUOPT_VALIDATION_ERROR)"; empty for a code the header does not name.
@@ -548,9 +562,10 @@ void CuOptSolverBackend::set_obj_coeff(int index, double value)
 
 void CuOptSolverBackend::set_obj_offset(double raw_offset) noexcept
 {
-  // ABSOLUTE set.  Applied synthetically: cuOpt solves without the constant
-  // and solve_() adds it to the reported objective.  load_problem keeps it
-  // and `clone()` deep-copies m_model_, so it survives reloads and clones.
+  // ABSOLUTE set.  Handed to cuOpt as objective_offset when the problem
+  // object is created (every solve builds a fresh one).  load_problem keeps
+  // it and `clone()` deep-copies m_model_, so it survives reloads and
+  // clones.
   m_model_.obj_offset = raw_offset;
 }
 
@@ -1120,6 +1135,19 @@ void CuOptSolverBackend::solve_()
   // first-order regime.  The string setter accepts every ``constants.h``
   // parameter regardless of its native type (verified on 26.08); an unknown
   // key logs a warning but does not abort the solve.
+  //
+  // Built-in MIP default: knapsack cuts OFF — cuOpt 26.10
+  // knapsack + MIR / flow-cover cuts yield an invalid dual bound ("Optimal"
+  // at a worse objective) and can hang after bound strengthening.  Inserted
+  // before the file pairs, so a ``mip_knapsack_cuts`` in cuopt.cfg/.prm
+  // still wins.  The plugin ships no defaults file, hence hard-coded here.
+  static_assert(std::string_view {CUOPT_MIP_KNAPSACK_CUTS}
+                == k_cuopt_mip_knapsack_cuts);
+  if (apply_cuopt_mip_defaults(prm_pairs, is_mip_model)) {
+    static std::once_flag noted_knapsack_off;
+    std::call_once(noted_knapsack_off,
+                   [] { SPDLOG_INFO("{}", k_cuopt_knapsack_off_note); });
+  }
   for (const auto& [name, value] : prm_pairs) {
     if (cuOptSetParameter(settings, name.c_str(), value.c_str())
         != CUOPT_SUCCESS)
@@ -1167,12 +1195,28 @@ void CuOptSolverBackend::solve_()
     cuOptGetSolveTime(solution, &solve_time);  // informational only
     m_last_effort_ = SolveEffort {.seconds = solve_time, .ticks = solve_time};
 
+    // A NUMERICAL_ERROR result (e.g. "Crossover status: A numerical error
+    // was encountered") carries invalid device buffers: cuOptGetDualSolution
+    // on it SIGSEGVs inside libcuda.  Read no vectors then:
+    // the cache stays empty, as after a failed cuOptSolve, and the status
+    // still drives the fallback chain.
+    if (!read_ok || !cuopt_termination_has_readable_solution(term)) {
+      if (!read_ok) {
+        m_sol_.termination = CUOPT_TERMINATION_STATUS_NUMERICAL_ERROR;
+      }
+      SPDLOG_WARN(
+          "cuopt: termination status {} carries no readable solution; "
+          "primal/dual vectors not read",
+          term);
+      m_sol_.solved = true;
+      return;
+    }
+
     cuopt_float_t obj = 0.0;
     read(cuOptGetObjectiveValue(solution, &obj), "cuOptGetObjectiveValue");
-    // The constant is applied here, not through cuOpt's objective_offset:
-    // the solver never sees it (no presolve / PDLP scaling path can drop or
-    // rescale it) and the reported value is exactly c·x + offset.
-    m_sol_.obj = obj + m_model_.obj_offset;
+    // cuOpt's objective already includes the constant (objective_offset at
+    // create time).
+    m_sol_.obj = obj;
 
     m_sol_.primal.assign(static_cast<size_t>(ncols), 0.0);
     read(cuOptGetPrimalSolution(solution, m_sol_.primal.data()),

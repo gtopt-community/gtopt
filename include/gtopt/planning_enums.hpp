@@ -609,10 +609,19 @@ inline constexpr auto constraint_mode_entries =
  * - `period`: like `stage`, except on a PERIODIC stage (`Stage.periodic`,
  *   a typical day / week repeated in a cycle, ≥ 2 blocks) the first
  *   block wraps to the LAST block of the same stage (the period repeats).
+ * - `phase`: like `stage`, and at the first block of a LATER phase
+ *   ``x_prev`` chains across the phase boundary: it resolves to a
+ *   cross-phase INCOMING column pinned (monolithic / cascade / SDDP
+ *   forward pass) to the previous phase's terminal value of ``x`` —
+ *   the same state-link machinery `block_state` decision variables and
+ *   reservoir volumes already ride.  The producing column is the
+ *   LAST block with a column at the previous phase's last stage.
  *
  * Independent of this option: the first block of the HORIZON reads the
- * element's ``initial_<attr>`` (``Generator.initial_generation``), and
- * the first block of a LATER phase reads 0 (no cross-phase state).
+ * element's ``initial_<attr>`` (``Generator.initial_generation``).
+ * With `stage` / `none` / `period` the first block of a LATER phase has
+ * no previous value (no cross-phase state): a row with an ``x_prev`` term
+ * is not emitted there, so the boundary is free.
  * JSON / CLI: ``model_options.prev_stage_link``.
  */
 enum class PrevStageLink : uint8_t
@@ -620,6 +629,7 @@ enum class PrevStageLink : uint8_t
   none = 0,  ///< 0 at every stage start (legacy)
   stage = 1,  ///< previous stage's last block, same phase (default)
   period = 2,  ///< periodic stage: own last block; else as `stage`
+  phase = 3,  ///< `stage` + cross-phase chain via an incoming state column
 };
 
 inline constexpr auto prev_stage_link_entries =
@@ -627,6 +637,7 @@ inline constexpr auto prev_stage_link_entries =
         {.name = "none", .value = PrevStageLink::none},
         {.name = "stage", .value = PrevStageLink::stage},
         {.name = "period", .value = PrevStageLink::period},
+        {.name = "phase", .value = PrevStageLink::phase},
     });
 
 [[nodiscard]] constexpr auto enum_entries(PrevStageLink /*tag*/) noexcept

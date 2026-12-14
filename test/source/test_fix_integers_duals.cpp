@@ -591,5 +591,29 @@ TEST_CASE("fix-integers post-fix contract: unfix without edits"
   }
 }
 
+TEST_CASE("fix-integers post-fix contract: a re-opened pin drops the record"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
+{
+  // `SolverBackend::fixed_mip_live` reads the live bounds of every pinned
+  // column: once a pinned column's bounds differ again the record is
+  // stale and is dropped (no release, nothing left to unfix).
+  const auto solvers = mip_solvers_for_contract();
+  for (const auto& solver : solvers) {
+    CAPTURE(solver);
+    const auto mip = make_commit_mip();
+    LinearInterface li(solver, mip.flat);
+    REQUIRE(li.resolve({}).has_value());
+    auto fix = li.fix_integers_and_resolve({});
+    REQUIRE(fix.has_value());
+    REQUIRE(!fix->bailed);
+    REQUIRE(li.mip_fixed());
+
+    // Pinned at 1: re-open the lower bound so lb != ub.
+    li.set_col_low(mip.commit_col, 0.0);
+    CHECK_FALSE(li.mip_fixed());
+    CHECK(li.unfix_mip() == 0);
+  }
+}
+
 // NOLINTEND(bugprone-throwing-static-initialization,
 // bugprone-unchecked-optional-access,cert-err58-cpp)

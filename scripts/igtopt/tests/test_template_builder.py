@@ -578,6 +578,9 @@ class TestCascadeOptionKeys:
             "inherit_cuts_state_map_file",
             "inherit_cuts_max_loss",
             "inherit_cuts_lb_tol",
+            # What a level does when that check fails (warn / purge /
+            # error).
+            "inherit_cuts_lb_failed",
             # Feasibility-cut inheritance (separate from the optimality
             # cuts above).
             "inherit_feasibility_cuts",

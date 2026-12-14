@@ -35,7 +35,8 @@ struct json_data_contract<CascadeTransition>
                        json_string_null<"inherit_cuts_key_mismatch", OptName>,
                        json_string_null<"inherit_cuts_state_map_file", OptName>,
                        json_number_null<"inherit_cuts_max_loss", OptReal>,
-                       json_number_null<"inherit_cuts_lb_tol", OptReal>>;
+                       json_number_null<"inherit_cuts_lb_tol", OptReal>,
+                       json_string_null<"inherit_cuts_lb_failed", OptName>>;
 
   constexpr static auto to_json_data(CascadeTransition const& opt)
   {
@@ -46,7 +47,8 @@ struct json_data_contract<CascadeTransition>
                                  opt.inherit_cuts_key_mismatch,
                                  opt.inherit_cuts_state_map_file,
                                  opt.inherit_cuts_max_loss,
-                                 opt.inherit_cuts_lb_tol);
+                                 opt.inherit_cuts_lb_tol,
+                                 opt.inherit_cuts_lb_failed);
   }
 };
 

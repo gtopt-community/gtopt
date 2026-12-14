@@ -149,7 +149,8 @@ struct LimitParts
 // orchestration.  Tested implicitly via the IEEE benchmark + losses
 // equivalence tests in `test_kirchhoff_modes_ieee.cpp`.
 
-/// Physical loss range [MW] of the unrated lines of @p stage (rule in `line_losses::physical_loss_range`), cached per stage on
+/// Physical loss range [MW] of the unrated lines of @p stage (rule in
+/// `line_losses::physical_loss_range`), cached per stage on
 /// @p sc.  The first computation in a stage also logs how many lossy
 /// lines are unrated (no ``tmax`` or a ``tmax`` ≥
 /// `line_losses::tmax_placeholder`) and the range they get.
@@ -349,8 +350,9 @@ void log_unlimited_lossless_lines(const SystemContext& sc,
   const auto R = self.param_resistance(stage.uid()).value_or(0.0);
   // ``voltage`` omitted means per-unit mode: V² is the impedance base
   // ``PlanningOptionsLP::line_pu_base_mva`` -- S_base under
- // ``line_impedance_units = "pu"`` (``ℓ = R_pu·f²/S_base``), else 1 (historical V = 1).  The earlier ``value_or(0.0)``
-  // made V² = 0 and silently disabled the loss model of such lines.
+  // ``line_impedance_units = "pu"`` (``ℓ = R_pu·f²/S_base``), else 1
+  // (historical V = 1).  The earlier ``value_or(0.0)`` made V² = 0 and silently
+  // disabled the loss model of such lines.
   const auto V = self.param_voltage(stage.uid())
                      .value_or(std::sqrt(sc.options().line_pu_base_mva()));
   // Pass ``loss_segments`` through verbatim (no ``max(1, …)`` clamp).
@@ -424,7 +426,7 @@ void log_unlimited_lossless_lines(const SystemContext& sc,
     }
   }
 
-// Unrated line: no ``tmax`` / capacity, or the 9999
+  // Unrated line: no ``tmax`` / capacity, or the 9999
   // "unlimited" placeholder, is no physical range.  A PWL spread over
   // ±9999 MW makes its first segment thousands of MW wide, so the secant
   // books many times the quadratic loss of the real flow (WSCC 9: 508
@@ -480,8 +482,9 @@ void log_unlimited_lossless_lines(const SystemContext& sc,
   {
     static WarnOnceFlag warned_overflow_fallback;
     warn_once(warned_overflow_fallback,
-              "line_losses: loss_overflow_cost is unset and demand_fail_cost "
-              "is 0; the overflow tier of lines with a "
+              "line_losses: loss_overflow_cost is unset, demand_fail_cost "
+              "is 0 and no demand carries an fcost; the overflow tier of "
+              "lines with a "
               "loss_envelope (first: '{}') is priced at the fallback {:.6g} "
               "$/MWh.  Set model_options.loss_overflow_cost or "
               "demand_fail_cost explicitly.",

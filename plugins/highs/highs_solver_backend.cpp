@@ -82,6 +82,48 @@ auto make_quiet_highs() -> std::unique_ptr<Highs>
   return highs;
 }
 
+/// True when the loaded libhighs can run HiPO (its parallel interior
+/// point): HiGHS accepts `solver = hipo` only when libhighs_extras with
+/// HiPO loaded from libhighs's directory.  Probed once per process on a
+/// throw-away, silent instance.
+[[nodiscard]] bool highs_hipo_available()
+{
+  static const bool available = []
+  {
+    Highs probe;
+    apply_fixed_highs_options(probe);
+    return probe.setOptionValue("solver", "hipo") == HighsStatus::kOk;
+  }();
+  return available;
+}
+
+/// One line per process when a barrier solve asks for HiPO
+/// (`barrier_solver: hipo`, the opt-in): info when HiPO runs, a warning
+/// when this HiGHS has no HiPO and IPX stands in.  The default (`auto`
+/// = IPX) and `ipx` log nothing: no claim of HiPO.
+void report_highs_barrier_code_once(std::optional<BarrierSolver> bs)
+{
+  if (resolve_barrier_solver(bs) != BarrierSolver::hipo) {
+    return;
+  }
+  static std::once_flag once;
+  std::call_once(
+      once,
+      []
+      {
+        if (highs_hipo_available()) {
+          SPDLOG_INFO("HiGHS barrier: HiPO (parallel interior point)");
+        } else {
+          SPDLOG_WARN(
+              "HiGHS barrier: barrier_solver=hipo but HiPO is NOT "
+              "available in this "
+              "HiGHS (built without -DHIPO=ON, or "
+              "libhighs_extras.so / libopenblas missing next to "
+              "libhighs); barrier solves run the serial IPX");
+        }
+      });
+}
+
 /// Apply a SolverOptions bundle onto a Highs instance.  Pure Highs-level
 /// mutation — never touches backend member fields.  Factored out so both
 /// apply_options() (live path) and clone() (replay onto fresh instance)
@@ -95,15 +137,15 @@ auto make_quiet_highs() -> std::unique_ptr<Highs>
 [[nodiscard]] constexpr std::string_view highs_ipm_name(
     std::optional<BarrierSolver> bs) noexcept
 {
-  switch (bs.value_or(BarrierSolver::automatic)) {
-    case BarrierSolver::ipx:
-      return "ipx";
+  // `auto` = IPX; HiGHS's own "ipm" would pick HiPO.
+  switch (resolve_barrier_solver(bs)) {
     case BarrierSolver::hipo:
       return "hipo";
+    case BarrierSolver::ipx:
     case BarrierSolver::automatic:
       break;
   }
-  return "ipm";
+  return "ipx";
 }
 
 /// HiGHS `simplex_dual_edge_weight_strategy` of a `DualPricing`.
@@ -203,6 +245,11 @@ void log_highs_warm_file_once(const std::optional<std::string>& param_file)
 ///   the dual vertex the SDDP aperture chain lands on, and the warm
 ///   feasibility-cut path of test_sddp_aperture_dedup then ends with
 /// LB > UB (a path-dependence of that path).
+/// HiGHS `simplex_scale_strategy` values used by the plugin (HConst.h,
+/// `SimplexScaleStrategy`, HiGHS 1.16.1).
+constexpr HighsInt kHighsScaleStrategyOff = 0;
+constexpr HighsInt kHighsScaleStrategyForcedEquilibration = 3;
+
 constexpr std::array<std::string_view, 8> kHighsBundleOptions {
     "dual_feasibility_tolerance",
     "primal_feasibility_tolerance",
@@ -264,21 +311,26 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
 
   highs.setOptionValue("presolve", opts.presolve ? "on" : "off");
 
-  // HiGHS simplex_scale_strategy: 0=off, 1=forced, 4=default.
+  // HiGHS simplex_scale_strategy (HighsOptions.h / HConst.h, 1.16.1):
+  // 0 = off, 1 = choose, 2 = equilibration (the default), 3 = forced
+  // equilibration, 4 = max value.  `automatic` restores HiGHS's own
+  // default (read from HiGHS, never hard-coded, so a later HiGHS keeps
+  // it right even with `reset_native_params = false`); `aggressive` is
+  // forced equilibration, which `scaleLp` never abandons for a poor
+  // improvement (strategies 1, 2 and 4 may drop the scaling).
   if (opts.scaling.has_value()) {
-    int strategy = 4;  // default
     switch (*opts.scaling) {
       case SolverScaling::none:
-        strategy = 0;
+        highs.setOptionValue("simplex_scale_strategy", kHighsScaleStrategyOff);
         break;
       case SolverScaling::automatic:
-        strategy = 4;
+        reset_highs_option(highs, "simplex_scale_strategy");
         break;
       case SolverScaling::aggressive:
-        strategy = 1;
+        highs.setOptionValue("simplex_scale_strategy",
+                             kHighsScaleStrategyForcedEquilibration);
         break;
     }
-    highs.setOptionValue("simplex_scale_strategy", strategy);
   }
 
   {
@@ -295,15 +347,14 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
         highs.setOptionValue("simplex_strategy", 1);  // dual
         break;
       case LPAlgo::barrier:
-        // "ipm" (barrier_solver auto) = HiPO (the parallel
-        // factorisation-based IPM) when the HiGHS build ships it
-        // (`-DHIPO=ON`, libhighs_extras next to libhighs), otherwise the
-        // serial IPX.  HiGHS makes that choice per solve, so the plugin
-        // needs no build-time switch; "hipo" falls back to IPX the same
-        // way, "ipx" pins IPX.
+        // barrier_solver auto / ipx = IPX (the default in every method);
+        // "hipo" = HiPO (the parallel factorisation-based
+        // IPM, opt-in) when the HiGHS build ships it (`-DHIPO=ON`,
+        // libhighs_extras next to libhighs).
         // A HiGHS built without HiPO rejects "hipo" and keeps the
         // previous `solver` value (simplex by default); pin IPX then so
         // the request stays an interior-point solve.
+        report_highs_barrier_code_once(opts.barrier_solver);
         if (highs.setOptionValue(
                 "solver", std::string {highs_ipm_name(opts.barrier_solver)})
             != HighsStatus::kOk)
@@ -342,11 +393,9 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
     {
       highs.setOptionValue("mip_lp_solver", "ipx");  // no HiPO in this build
     }
-    const auto bs = opts.barrier_solver.value_or(BarrierSolver::automatic);
+    // auto = IPX here too: HiGHS's "choose" would pick HiPO (#1111).
     if (highs.setOptionValue("mip_ipm_solver",
-                             bs == BarrierSolver::automatic
-                                 ? std::string {"choose"}
-                                 : std::string {highs_ipm_name(bs)})
+                             std::string {highs_ipm_name(opts.barrier_solver)})
         != HighsStatus::kOk)
     {
       highs.setOptionValue("mip_ipm_solver", "ipx");
@@ -442,7 +491,8 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
     // Cold-canonical anchor (no basis): force interior point + crossover so
     // the solve lands on a deterministic vertex basis (the SDDP
     // coordinated-seed first-aperture solve).  Mirrors the CPLEX plugin.
-    highs.setOptionValue("solver", "ipm");
+    highs.setOptionValue("solver",
+                         std::string {highs_ipm_name(opts.barrier_solver)});
     highs.setOptionValue("run_crossover", "on");
   }
 
@@ -1317,7 +1367,7 @@ void HighsSolverBackend::engage_robust_solve()
       saved.presolve = presolve_val;
     }
     {
-      int strategy = 4;
+      HighsInt strategy = 2;  // HiGHS default: equilibration
       m_highs_->getOptionValue("simplex_scale_strategy", strategy);
       saved.simplex_scale_strategy = strategy;
     }
@@ -1359,10 +1409,11 @@ void HighsSolverBackend::reapply_robust_state()
   m_highs_->setOptionValue("ipm_optimality_tolerance",
                            rs.active_ipm_optimality_tolerance);
   // Force aggressive presolve (HiGHS has no separate "more passes" knob)
-  // and force simplex_scale_strategy=4 (HiGHS' "forced" scaling, the
+  // and force simplex_scale_strategy=3 (HiGHS' forced equilibration, the
   // closest analogue to CPLEX NUMERICALEMPHASIS for poorly-scaled LPs).
   m_highs_->setOptionValue("presolve", std::string {"on"});
-  m_highs_->setOptionValue("simplex_scale_strategy", 4);
+  m_highs_->setOptionValue("simplex_scale_strategy",
+                           kHighsScaleStrategyForcedEquilibration);
 }
 
 void HighsSolverBackend::disengage_robust_solve() noexcept

@@ -24,6 +24,7 @@
 
 #if GTOPT_PLATFORM_POSIX
 #  include <sys/file.h>
+#  include <unistd.h>
 #else
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
@@ -64,6 +65,11 @@ int close_fd(int fd) noexcept
   return ::close(fd);
 }
 
+std::string proc_fd_path(int fd)
+{
+  return std::format("/proc/{}/fd/{}", ::getpid(), fd);
+}
+
 void keep_fd_open(int fd) noexcept
 {
   if (fd < 0) {
@@ -71,7 +77,7 @@ void keep_fd_open(int fd) noexcept
   }
   try {
     // Deliberately leaked (like plugin handles): the OS reclaims the
-    // descriptor at process exit, and the /proc/self/fd/<n> link-map
+    // descriptor at process exit, and the /proc/<pid>/fd/<n> link-map
     // name of the race-free dlopen must stay resolvable for the process
     // lifetime.
     // Never destroyed on purpose (no static-destructor order issue).
@@ -194,9 +200,14 @@ int close_fd(int fd) noexcept
   return ::_close(fd);
 }
 
+std::string proc_fd_path(int /*fd*/)
+{
+  return {};
+}
+
 void keep_fd_open(int fd) noexcept
 {
-  // Windows has no /proc/self/fd link-map path to keep resolvable: the
+  // Windows has no /proc/<pid>/fd link-map path to keep resolvable: the
   // descriptor is simply closed.
   std::ignore = ::_close(fd);
 }

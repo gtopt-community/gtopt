@@ -118,7 +118,8 @@ TEST_CASE("sparse LU: Numeric owns its handle (rule of zero)")  // NOLINT
     REQUIRE(a.factor(sys.values).has_value());
     const Numeric b(std::move(a));
     CHECK(b.factored());
-    // NOLINTBEGIN(bugprone-use-after-move)
+    // The moved-from state (an empty Numeric) is the contract under test.
+    // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     CHECK_FALSE(a.factored());
     CHECK(a.symbolic() == nullptr);
     CHECK(a.memory_bytes() == sizeof(Numeric));
@@ -134,7 +135,7 @@ TEST_CASE("sparse LU: Numeric owns its handle (rule of zero)")  // NOLINT
     const auto r = a.refactor(sys.values);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().status == Status::invalid);
-    // NOLINTEND(bugprone-use-after-move)
+    // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
   }
 
   SUBCASE("move-assignment frees the old factors and takes the new ones")

@@ -203,6 +203,12 @@ target_link_libraries(
   gtopt::gtopt
 )
 
+# ---- Dynamic exports: none ----
+# gtoptTests exports nothing (ExecutableExports.cmake): no std:: copy of
+# its own may become the one a dlopen'd plugin binds to.
+include(ExecutableExports)
+gtopt_limit_executable_exports(${PROJECT_NAME})
+
 # ---- Fake versioned-table plugins (test_plugin_loader.cpp) ----
 # Plain C tables, no gtopt code; written next to gtoptTests in
 # fake_plugins/, which the test finds from its own executable path.
@@ -544,6 +550,35 @@ if(NOT GTOPT_ALLOW_UNPINNED_ARROW)
   set_tests_properties(cmake.arrow_pin PROPERTIES TIMEOUT 300)
 endif()
 
+# cmake_local/FindHiGHS.cmake on fake prefixes: HIGHS_ROOT_DIR wins over
+# CMAKE_PREFIX_PATH (headers AND library), the -hipo preference, the static
+# HiPO archives, FATAL on a mixed install.  No build needed (seconds).
+if(NOT WIN32)
+  find_program(GTOPT_BASH bash)
+  if(GTOPT_BASH)
+    add_test(
+      NAME cmake.find_highs
+      COMMAND "${GTOPT_BASH}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_find_highs.sh"
+    )
+    set_tests_properties(cmake.find_highs PROPERTIES TIMEOUT 120)
+  endif()
+endif()
+
+# install(CODE) / install(SCRIPT) run in cmake_install.cmake without the
+# project's policies: no IN_LIST & co. there (CMake 3.31 rejects them;
+# 1.4.0 release blocker).  Static scan, no build needed.
+find_program(GTOPT_PYTHON3 NAMES python3)
+if(GTOPT_PYTHON3)
+  add_test(
+    NAME cmake.install_code_policies
+    COMMAND "${GTOPT_PYTHON3}" -I
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_install_code_policies.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/.."
+  )
+  set_tests_properties(cmake.install_code_policies PROPERTIES TIMEOUT 120)
+endif()
+
 # ELF / Mach-O link spellings (cmake_local/LinkerPlatform.cmake): both
 # branches checked on any host, Linux values unchanged.  No build needed.
 add_test(
@@ -711,6 +746,19 @@ if(TARGET gtopt_solver_highs AND TARGET gtoptStandalone AND NOT APPLE
   )
   set_tests_properties(gtopt.plugin_trust_strict
                        PROPERTIES TIMEOUT 300 LABELS plugin_integrity)
+
+  # gdb can debug a gtopt that loaded its plugins, live and from a core
+  # (plugins are mapped from /proc/<pid>/fd/<n>, never /proc/self/fd:
+  # gdb resolves link-map names in its own process and hung).  Skipped
+  # (77) without gdb.
+  add_test(
+    NAME gtopt.gdb_debuggable
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_gdb_debuggable.sh"
+            "$<TARGET_FILE:gtoptStandalone>"
+  )
+  set_tests_properties(gtopt.gdb_debuggable
+                       PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77
+                                  LABELS plugin_integrity)
 endif()
 
 # ---- Fake solver library: the identity check refuses it ----

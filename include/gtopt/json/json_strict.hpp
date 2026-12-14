@@ -35,6 +35,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace gtopt
 {
@@ -141,6 +142,19 @@ enum class JsonStrictRoot : unsigned char
 /// out-of-range numbers and integers are rejected in both modes.
 [[nodiscard]] std::optional<std::string> validate_json_input(
     std::string_view text, JsonStrictRoot root, bool redact = false);
+
+/// A member name the contract of its object does not know.
+struct UnknownJsonMember
+{
+  std::string path;  ///< dotted path from the root, e.g. `options.foo`
+  std::vector<std::string> suggestions;  ///< nearest known paths, best first
+};
+
+/// The first member name of @p text unknown to the contract of @p root
+/// (with the nearest known names of that object), or nullopt.  Used to
+/// tell an unknown `--set` key from an invalid value.
+[[nodiscard]] std::optional<UnknownJsonMember> find_unknown_json_member(
+    std::string_view text, JsonStrictRoot root);
 
 /// Throw `std::invalid_argument` with "<source>: invalid JSON input
 /// <message>" when `validate_json_input` finds a problem (redacted while

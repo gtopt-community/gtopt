@@ -1309,7 +1309,7 @@ void OutputContext::capture_identity(OutputPlan::Stream& stream, const Id& id)
     plan.names.push_back(std::move(label));
   };
   stream.uid = Uid {-1};
-  if (uid >= 0 && (options().use_uid_fname() || get_name(id) == "uid")) {
+  if (uid >= 0) {
     stream.uid = uid;
   } else if (options().use_uid_fname()) {
     add_name(as_label<':'>("uid", uid));
@@ -1658,12 +1658,12 @@ struct OutputSceneSink::StreamWriter
       }
     } else if (fio::keep_partial_outputs()) {
       // `keep_partial_outputs = true`: the complete-but-partial file
-      // stays under its hidden staging name 
+      // stays under its hidden staging name
       if (auto kept = keep_staged_output(staged); !kept) {
         return arrow::Status::IOError(kept.error());
       }
     } else {
-      // default: an interrupted file leaves no trace 
+      // default: an interrupted file leaves no trace
       abandon_staged_output(staged);
     }
     staged.staging.clear();  // committed, kept or removed

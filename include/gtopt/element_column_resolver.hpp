@@ -113,7 +113,7 @@ struct ResolvedCol
     const StageLP& stage,
     const BlockLP& block,
     const ElementRef& ref,
-    const LinearProblem& lp);
+    LinearProblem& lp);
 
 /// Result of `resolve_col_to_row`.
 ///
@@ -255,7 +255,7 @@ enum class DroppedTermKind : std::uint8_t
     const ElementRef& ref,
     double base_coeff,
     SparseRow& row,
-    const LinearProblem& lp,
+    LinearProblem& lp,
     AmplResolveCache* resolve_cache = nullptr);
 
 /**
@@ -306,7 +306,7 @@ enum class DroppedTermKind : std::uint8_t
     const SumElementRef& sum_ref,
     double base_coeff,
     SparseRow& row,
-    const LinearProblem& lp,
+    LinearProblem& lp,
     std::vector<UnreachableSumElement>* unreachable = nullptr,
     AmplResolveCache* resolve_cache = nullptr);
 

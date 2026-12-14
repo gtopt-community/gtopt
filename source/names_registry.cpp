@@ -22,6 +22,7 @@
 #include <gtopt/logging.hpp>
 #include <gtopt/names_builtin.hpp>
 #include <gtopt/names_registry.hpp>
+#include <gtopt/path_sandbox.hpp>
 
 namespace gtopt::names_registry_detail
 {
@@ -339,7 +340,13 @@ NamesRegistry::NamesRegistry(const std::filesystem::path& json_path)
 {
   // An operator dialects override is a small JSON; the cap stops a
   // pathological ${GTOPT_NAMING_DIALECTS_FILE} target before the slurp.
-  constexpr std::uintmax_t max_dialects_file_bytes = std::uintmax_t {8} << 20;
+  constexpr std::uintmax_t max_dialects_file_bytes =
+      std::uintmax_t {8} * 1024 * 1024;
+  // Under --sandbox-root the override is a read like every other input:
+  // a path outside the sandbox is refused (the caller falls back to the
+  // compiled-in dictionary).  It was opened unchecked (options fuzz,
+  // secure mode).  No-op without a sandbox.
+  sandbox_require(json_path, SandboxAccess::read, "naming-dialects file");
   std::error_code ec;
   const auto size = std::filesystem::file_size(json_path, ec);
   if (!ec && size > max_dialects_file_bytes) {
@@ -465,7 +472,8 @@ std::optional<std::string> unknown_naming_dialect_error(
     known += d;
   }
   return std::format(
-      "unknown naming dialect '{}' (model_options.naming_dialect / "
+      "Invalid option: unknown naming dialect '{}' "
+      "(model_options.naming_dialect / "
       "--naming-dialect); known dialects: {}",
       dialect,
       known);

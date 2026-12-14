@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -61,6 +62,7 @@
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/mip_start.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/prev_stage_link.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/resource_limits.hpp>
 #include <gtopt/risk_measure_lp.hpp>
@@ -514,6 +516,146 @@ void fix_stage_islands(const auto& collections,
   }
 }
 
+namespace
+{
+
+/// Cross-phase `_prev` chaining (`model_options.prev_stage_link = "phase"`).
+///
+/// For every (class, element, attribute) triple a user constraint
+/// references as `<attr>_prev` (collected once before the cell builds into
+/// `SimulationLP::prev_link_requests`), register THIS phase's terminal
+/// column of that attribute as a cross-phase state source — one
+/// `StateVariable` per (scenario, terminal stage, class, uid, attribute).
+/// The first stage of the NEXT phase resolves its `_prev` term to an
+/// incoming column (`<attr>_in`, created by the user-constraint resolver)
+/// and defers a `PendingStateLink` naming exactly the key registered here;
+/// `PlanningLP::tighten_scene_phase_links` then couples them, after which
+/// the monolithic / cascade sequential pin and the SDDP forward pass fix
+/// the incoming column to this column's value before the consuming LP
+/// solves — the same propagation `block_state` decision variables and
+/// reservoir volumes ride.
+///
+/// The producing column is the LAST block of the phase's last stage that
+/// carries a column for the (element, attribute) — the terminal dispatch.
+/// When there is none (element absent / inactive at the phase tail), no
+/// state is registered: the consuming link stays unresolved, the
+/// tightening pass logs the commissioning WARN, and the incoming column
+/// keeps the legacy constant 0.
+///
+/// Runs at the end of the per-cell build, after the operational sweep
+/// populated the per-cell AMPL registry and before `lp.flatten` — the only
+/// point where the raw `LinearProblem` is still mutable.
+void register_prev_phase_state_sources(SystemContext& system_context,
+                                       const PhaseLP& phase,
+                                       const SceneLP& scene,
+                                       LinearProblem& lp)
+{
+  if (system_context.options().prev_stage_link() != PrevStageLink::phase) {
+    return;
+  }
+  const auto& simulation = system_context.simulation();
+  const auto& requests = simulation.prev_link_requests();
+  if (requests.empty()) {
+    return;
+  }
+  // Only a phase with a successor can produce a cross-phase state.
+  if (!std::cmp_less(static_cast<Index>(phase.index()) + 1,
+                     simulation.phases().size()))
+  {
+    return;
+  }
+  const auto& stages = phase.stages();
+  if (stages.empty()) {
+    return;
+  }
+  const StageLP& terminal_stage = stages.back();
+  if (!terminal_stage.is_chronological() || terminal_stage.blocks().empty()) {
+    return;
+  }
+
+  const auto request_uids = [&](std::string_view class_name,
+                                const SimulationLP::PrevLinkRequest& req,
+                                std::vector<Uid>& uids)
+  {
+    if (req.all_elements) {
+      // `sum(class(all).attr_prev)` wildcard: every element of the class
+      // in this cell.  The iterator emits unfiltered uids — filter
+      // predicates do not change WHO may produce, and consumers defer
+      // links only for the members their rows actually reference.
+      if (const auto iter_fn = system_context.find_ampl_iter(class_name)) {
+        iter_fn(
+            system_context,
+            &uids,
+            +[](void* p, Uid uid)
+            { static_cast<std::vector<Uid>*>(p)->push_back(uid); });
+      }
+      return;
+    }
+    // "uid:N" / bare-integer literal, else an element name.
+    std::string_view digits = req.element_id;
+    if (digits.starts_with("uid:")) {
+      digits.remove_prefix(4);
+    }
+    if (!digits.empty()
+        && std::ranges::all_of(
+            digits, [](unsigned char c) { return std::isdigit(c) != 0; }))
+    {
+      Uid uid {};
+      const auto [ptr, ec] =
+          std::from_chars(digits.data(), digits.data() + digits.size(), uid);
+      if (ec == std::errc {} && ptr == digits.data() + digits.size()) {
+        uids.push_back(uid);
+        return;
+      }
+    }
+    if (const auto uid =
+            system_context.lookup_ampl_element_uid(class_name, req.element_id))
+    {
+      uids.push_back(*uid);
+    }
+  };
+
+  for (const auto& [class_name, reqs] : requests) {
+    for (const auto& req : reqs) {
+      std::vector<Uid> uids;
+      request_uids(class_name, req, uids);
+      for (const Uid uid : uids) {
+        for (const auto& scenario : scene.scenarios()) {
+          // Reverse block walk: the last block carrying a column is the
+          // terminal dispatch (a zero-pmax tail block has no column).
+          for (auto bit = terminal_stage.blocks().rbegin();
+               bit != terminal_stage.blocks().rend();
+               ++bit)
+          {
+            if (const auto col =
+                    system_context.find_ampl_col(class_name,
+                                                 uid,
+                                                 req.attribute,
+                                                 scenario.uid(),
+                                                 terminal_stage.uid(),
+                                                 bit->uid()))
+            {
+              system_context.add_state_col(
+                  lp,
+                  StateVariable::key(scenario,
+                                     terminal_stage,
+                                     prev_link_key_class_name(class_name),
+                                     uid,
+                                     prev_link_key_col_name(req.attribute)),
+                  *col,
+                  lp.get_col_scale(*col),
+                  make_stage_context(scenario.uid(), terminal_stage.uid()));
+              break;  // one state per (scenario, stage, class, uid, attr)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+}  // anonymous namespace
+
 /// Build the LinearProblem from collections + flatten it, returning the
 /// flat LP, fingerprint, and the LabelMaker used.  Used by the eager
 /// `create_linear_interface` path (one-shot build at construction).
@@ -858,6 +1000,10 @@ constexpr auto flatten_from_collections(auto& collections,
   // Inert until FutureCost (piece 2) / AMPL state vars (piece 5) provide the
   // `add_to_phase_lp` / `add_to_global_lp` hooks.  See add_to_planning_lp.
   add_to_planning_lp(collections, system_context, scene, phase, lp);
+
+  // Cross-phase `_prev` state sources (prev_stage_link = "phase"): after
+  // every element registered its columns and before the LP flattens.
+  register_prev_phase_state_sources(system_context, phase, scene, lp);
 
   std::optional<CvarLayout> cvar_layout;
   if (use_cvar) {

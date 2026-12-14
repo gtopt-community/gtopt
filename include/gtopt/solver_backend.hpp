@@ -1255,18 +1255,7 @@ protected:
       return false;
     }
     const auto& rec = *m_fixed_mip_;
-    const int n = get_num_cols();
-    const double* lb = rec.pinned_cols.empty() ? nullptr : col_lower();
-    const double* ub = rec.pinned_cols.empty() ? nullptr : col_upper();
-    bool live = true;
-    for (const int c : rec.pinned_cols) {
-      if (c < 0 || c >= n
-          || lb[static_cast<std::size_t>(c)] != ub[static_cast<std::size_t>(c)])
-      {
-        live = false;
-        break;
-      }
-    }
+    bool live = pinned_cols_still_fixed(rec.pinned_cols);
     if (live) {
       live = std::ranges::none_of(rec.integer_cols,
                                   [this](int c) { return is_integer(c); });
@@ -1275,6 +1264,32 @@ protected:
       m_fixed_mip_.reset();
     }
     return live;
+  }
+
+  /// True when every column of @p pinned_cols is in range and still has
+  /// equal bounds.  Bounds are read only when there is something to
+  /// check; a backend that cannot report them (null getter, allowed by
+  /// the pointer-getter contract) cannot prove the pin, so the record is
+  /// treated as stale rather than dereferenced.
+  [[nodiscard]] bool pinned_cols_still_fixed(
+      std::span<const int> pinned_cols) const
+  {
+    if (pinned_cols.empty()) {
+      return true;
+    }
+    const double* lb = col_lower();
+    const double* ub = col_upper();
+    if (lb == nullptr || ub == nullptr) {
+      return false;
+    }
+    const int n = get_num_cols();
+    return std::ranges::all_of(pinned_cols,
+                               [lb, ub, n](int c)
+                               {
+                                 return c >= 0 && c < n
+                                     && lb[static_cast<std::size_t>(c)]
+                                     == ub[static_cast<std::size_t>(c)];
+                               });
   }
 
   /// Drop the record (a fresh `load_problem`, or a backend that released

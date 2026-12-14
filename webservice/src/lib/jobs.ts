@@ -212,7 +212,7 @@ export async function runGtopt(token: string): Promise<void> {
   // to force `--write-out all`.  They are checked against an allow-list
   // (GTOPT_EXTRA_ARGS_POLICY=any skips it) and the run is wrapped in
   // `prlimit` when GTOPT_JOB_MAX_* limits are configured.
-  const cmd = jobCommand(gtoptBin, systemFileArg, outputDir, logDir);
+  const cmd = jobCommand(gtoptBin, systemFileArg, outputDir, logDir, jobDir);
   if (!cmd.ok) {
     job.status = "failed";
     job.error = "Job refused by the webservice configuration (see the webservice log)";

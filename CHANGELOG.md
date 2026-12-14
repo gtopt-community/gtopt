@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.4.0] - UNRELEASED
+## [1.4.0] - 2026-12-13
 
 
 GTOpt 1.4.0 makes large runs leaner and harder to break.  Results are
@@ -623,6 +623,67 @@ read *Changes that affect your results* before comparing with 1.3.0.
   level of `--method cascade`; `gtopt` restores the old price.
 
 ### Changed
+- **The HiGHS barrier stays IPX by default; HiPO is an opt-in.**
+  `barrier_solver: auto` (the default) now runs IPX
+  in every method (monolithic, SDDP, cascade, MIP IPM), as gtopt did
+  before HiPO was shipped.  With `auto` = HiPO the eflow SDDP forward pass
+  stalled: lower bound 11.6111 instead of the 11.7222 golden IPX reaches.
+  HiPO stays shipped and checked (release smoke with
+  `barrier_solver: hipo`); ask for it with `barrier_solver: hipo`
+  (global or per pass).  The plugin's one-time "HiGHS barrier: HiPO" line
+  appears only when HiPO is requested.  No new option.
+- **HiPO is a required dependency of the HiGHS plugin, and is shipped.**
+  HiPO (HiGHS's parallel interior point, `barrier_solver: hipo`) is
+  available wherever gtopt is built or shipped; a HiGHS without
+  HiPO silently ran the serial IPX (the 1.3.0 release tarball carried
+  only `libhighs.so.1`, so its barrier was IPX).  The release tarball and
+  the sealed package now ship `libhighs_extras.so` (HiPO) and
+  `libopenblas.so.0` next to `libhighs.so.1`, and the release checks
+  that an IEEE 9-bus barrier solve runs HiPO (`tools/check_hipo_smoke.sh`).
+  Configure reports `HiGHS enabled (1.16.1) with HiPO`; a HiGHS without
+  HiPO is a warning, and an error in Release builds
+  (`GTOPT_HIGHS_REQUIRE_HIPO`, default ON for `CMAKE_BUILD_TYPE=Release`).
+  The plugin logs once which interior-point code a barrier solve runs
+  (a warning when IPX stands in).  `install.sh` takes an installed or
+  distro HiGHS only when it has HiPO, else builds the pin with HiPO;
+  `tools/setup_sandbox.sh` builds it (`tools/build_highs_hipo.sh`, into
+  `~/opt/highs-1.16.1`, or `~/opt/highs-1.16.1-hipo` next to a build
+  without HiPO, which FindHiGHS now prefers); the sealed static build
+  links HiPO in (`tools/build_sealed_deps.sh`, OpenBLAS commit-pinned).
+  Licences: HiGHS stays MIT; HiPO adds METIS (Apache-2.0), AMD
+  (BSD-3-Clause), QDLDL (Apache-2.0), RCM (MIT) and OpenBLAS
+  (BSD-3-Clause), all compatible with gtopt's AGPL-3.0 and listed in
+  `THIRD_PARTY_NOTICES.md` (now in the release tarball) and the SBOM.
+- **The release tarball is an install tree, and it solves.**
+  `gtopt-<tag>-linux-x86_64.tar.gz` used to be flat (binary, plugin and
+  libraries side by side, no `share/`): with 1.4.0's fixed
+  install-relative defaults file (`<exe_dir>/../share/gtopt`) every solve
+  from it stopped with "defaults file ... not found".  It is now made by
+  `cmake --install` (`tools/package_release_tarball.sh`): `bin/gtopt`,
+  `lib/libspdlog.so.1.17`, `lib/gtopt/plugins/` (HiGHS plugin, libhighs,
+  HiPO, OpenBLAS), `share/gtopt/` with the install manifest, and the
+  licence files; the release extracts it elsewhere and solves
+  `cases/ieee_9b` with barrier on HiPO before uploading.  `install.sh`
+  already expected `bin/gtopt` in the tarball.  Only the plugins the
+  build produced are installed (`GTOPT_INSTALL_BUILT_PLUGINS_ONLY`).
+  Fixed with it: a plugin's `$ORIGIN` RUNPATH entries never worked
+  outside sealed mode, because the plugin is dlopen()ed from its verified
+  descriptor (`/proc/self/fd/<n>`, the 1.4.0 verify-to-load race fix) and
+  the loader expanded `$ORIGIN` to `/proc/self/fd`; the libraries a
+  plugin finds through `$ORIGIN` (libhighs next to the HiGHS plugin) are
+  now loaded first from the plugin's real directory
+  (`origin_dependencies`).  Before, a relocated tree only worked while the
+  build host's HiGHS path still existed.  The sealed loader has the same
+  `/proc/self/fd` mapping, so HiGHS could not dlopen() HiPO's
+  `libhighs_extras.so` there (barrier fell back to IPX); it now verifies
+  and loads that manifest-listed companion together with libhighs
+  (`sealed::dlopen_companions`).
+- **Installs no longer carry spdlog's development files.**  spdlog's own
+  install rules (headers, `lib/cmake/spdlog`, `spdlog.pc`, the
+  unversioned `libspdlog.so`) run only with `GTOPT_INSTALL_LIBRARY`; a
+  normal install gets just `lib/libspdlog.so.<soname>`, listed in the
+  install manifest.  The sealed package's "nothing unlisted" gate failed
+  on them.
 - **Solver plugin ABI 24** (`k_solver_abi_version`; 1.3.0 shipped
   ABI 20).  Plugins built for 1.3.0 or earlier do not load in 1.4.0:
   rebuild out-of-tree plugins against the 1.4.0 headers.  The in-tree
@@ -2126,6 +2187,213 @@ read *Changes that affect your results* before comparing with 1.3.0.
   template in sync with the C++ headers.
 
 ### Fixed
+- **Cascade: a failed inherited-cut bound check is actionable and never
+  silent.**  New `transition.inherit_cuts_lb_failed`:
+  `warn` (default, the former behaviour) keeps the cuts, `purge` removes
+  the inherited cuts and every cut built on them in the level's first
+  iteration and re-solves the level with its own cuts only, `error`
+  aborts the cascade.  In every mode the level's log line, the cascade
+  summary and `cascade_levels.csv` / `level_summary.json`
+  (`inherited_lb_check_failed`, new `inherited_purged` / `purged`) say
+  so; under `warn` the level states that its gap is NOT a valid
+  convergence certificate (a stationary stop could report `converged`
+  with a negative gap, −0.44 % on sin_2026 L3).  The check now always
+  reads the level's first iteration (a forget pass used to check the
+  first iteration after the forget).
+- **Cascade: a level's `use_line_losses = true` is no longer defeated by
+  an inherited `line_losses_mode = "none"`, and level 0's overrides no
+  longer leak into later levels.**  A
+  level that set only `use_line_losses: true` ran WITHOUT losses when the
+  cascade base, the top-level options or level 0 declared
+  `line_losses_mode: "none"`.  The named mode beats the bool, and nothing
+  warned (sin_2026 L3: 3820 columns instead of 5604).  The inherited
+  `"none"` is now dropped, with a WARN (`silently defeated`), and the
+  repaired options are what a later cumulative level inherits.  A level
+  that sets both `use_line_losses: true` and `line_losses_mode: "none"`
+  stays lossless, silently.  The runner pre-merges level 0's
+  `model_options` to build the level-0 LP; later levels used to be cloned
+  from those merged options, so every level-0 override (here `"none"`)
+  leaked into levels that did not restate it, even under
+  `model_options_inherit = base`.  Later levels now build on the run's
+  own options (top-level ⊕ `cascade_options.model_options`) plus their
+  effective overrides, so sin_2026 L3_full runs the run's
+  `tangent_signed_flow`, not the default mode.
+- **`$GTOPT_NAMING_DIALECTS_FILE` is read through the sandbox.**
+  With `--sandbox-root`, an override that points outside the sandbox is
+  now refused and the compiled-in naming-dialects dictionary is kept;
+  before, the file was read wherever it pointed.
+- **Internal phase boundaries no longer force a previous value of 0 or
+  re-apply `initial_power`.**  Each phase is its own LP,
+  and generation is not a cross-phase state.  So at the first block of
+  phase 2, 3, … `generation_prev` (and any `<attr>_prev`) resolved to the
+  constant 0, and the native `Commitment` ramp rows C4/C5 re-applied
+  `initial_power`.  A hard ramp row `gen − gen_prev ≤ R` then read
+  `gen ≤ R`, and a must-run unit with `pmin > R` or with a high
+  `initial_power` made the phase LP infeasible.  Found in CEN PCP
+  validation: CPLEX IIS of `pangueramp_constraint` with `generation_prev`
+  forced to 0.  This is a bug fix with no option:
+  - Under the default `model_options.prev_stage_link = "stage"` there is
+    no ramp coupling at an internal phase boundary.  A user-constraint row
+    with a `_prev` term is not emitted at the first block of a later phase
+    (one WARN per constraint).  The `Commitment` first-block ramp rows are
+    not written there, and the power-based `P̂_0` is free.
+  - The horizon start is unchanged: `initial_power` /
+    `initial_generation` still apply there.
+  - New opt-in value `prev_stage_link = "phase"` couples the boundary
+    for real, as a cross-phase state variable.  It registers the producing
+    phase's terminal column of every user-constraint-referenced
+    `(class, element, attribute)` triple as a state source and resolves
+    the consuming phase's `_prev` term to an incoming state column.  The
+    monolithic / cascade sequential solve and the SDDP forward pass pin
+    that column, and the SDDP backward pass gives it a cut coefficient:
+    the same machinery `block_state` decision variables and reservoir
+    volumes use.  Under `"phase"`, a ramp written as a user constraint is
+    enforced across the boundary; an unlinked producer keeps the boundary
+    value 0.  The native `Commitment` ramp is not chained (it is free at
+    the boundary in both modes).
+- **An infeasible monolithic solve reports `infeasible` in solution.csv.**
+  A non-optimal cell proven primal infeasible is now
+  written with status 1 / `infeasible` (dual infeasible: 2 /
+  `unbounded`), also when its backend was released (low memory), instead
+  of -1 / `unknown`; the objective of every non-optimal cell is written
+  as `nan` instead of a meaningless number.  `gtopt_lng_econ` drops its
+  `unknown` + `infeasible_count` workaround.
+- **SDDP stop messages count aperture feasibility cuts.**
+  The "criterion met but not converged" lines (sync
+  and async), the stop-reason note and the cascade level note printed
+  "0 aperture(s) infeasible" when the stop was refused by aperture
+  feasibility cuts; they now print `<d> dropped, <f> aperture fcut(s)`.
+  Log text only, the gate is unchanged.
+- **Aperture time-limit failures are no longer logged as infeasible.**
+  The per-iteration "aperture solve(s) dropped"
+  lines (sync and async) now split the drops into infeasible and failed
+  (time limit / numerical / non-optimal).
+- **`use_uid_fname = false` writes the element uid in the `uid` column.**
+  Every row of every output stream had uid = -1 in
+  that mode; the option no longer changes the uid column.
+- **An unreadable `sddp_options.aperture_directory` no longer aborts
+  SDDP.**  A path longer than PATH_MAX, a permission error or a file in
+  place of the directory threw `std::filesystem_error` inside the
+  `noexcept` SDDP constructor (SIGABRT).  The aperture cache now uses
+  the error-code overloads: it warns and the apertures read
+  `input_directory`, like a missing directory (options fuzz).
+- **SDDP elastic prices use the per-demand VOLL when `demand_fail_cost`
+  is 0.**  Cases that carry the VOLL on every `Demand.fcost` with
+  `demand_fail_cost: 0` (older `plp2gtopt` output, multi-country cases)
+  priced the accepted elastic repair (`forward_accept_elastic`, default
+  `box_clipped`) at 0 USD/MWh (free invented state energy, every
+  feasibility-cut relax row skipped) and every elastic slack at the
+  1 USD/MWh fallback.  One system VOLL
+  (`PlanningOptionsLP::system_voll`: the positive `demand_fail_cost`,
+  else the largest inline per-demand curtailment price) now prices the
+  elastic slacks, the accepted repair (each cascade level its own), the
+  `loss_overflow_cost` default, the AC reserve calibration, the `lman`
+  emin fallback and the AC-OPF shed price.  Cases with a positive
+  `demand_fail_cost` are unchanged.
+- **Fixed-MIP record check no longer reads null bound arrays.**
+  `SolverBackend::fixed_mip_live` now checks the pinned columns in a
+  helper that reads `col_lower()` / `col_upper()` only when there are
+  pinned columns, and treats null bound pointers (allowed by the
+  pointer-getter contract) as a stale record instead of dereferencing
+  them.  Not reachable with the shipped plugins (clang-analyzer
+  NullDereference, full tidy run 2026-12-13).
+- **`--lp-file` without `--lp-only` no longer crashes SDDP and cascade runs.**
+  Every SDDP / cascade run that dumped its LP with `--lp-file` and went on to
+  solve died with SIGSEGV (rc 139) before the first iteration, leaving no LP
+  file.  Under the default `low_memory = compress` (and under `off` with
+  `release_backends`) a cell's solver backend is not loaded until its first
+  use, and `PlanningLP::write_lp` wrote those unloaded backends; only
+  `--lp-only` built them first.  `write_lp` now builds each cell from its
+  snapshot for the write and releases it again, so the files are written and
+  the solve gives the same objective as without the dump.
+  `LinearInterface::write_lp` reports an unloaded backend as an error instead
+  of dereferencing it.  Monolithic runs were not affected.
+- **GPU monitor reads the NVML version string within its buffer.**  The
+  canary check measured the 32-byte version buffer with `strlen`; it now
+  stops at the first NUL inside the buffer, so a library that fills all
+  32 bytes fails the canary instead of being read past the end.
+- **`gtopt` and `gtoptTests` no longer export the C++ standard library.**
+  An executable puts a symbol in its dynamic symbol table
+  when a shared library seen at link time defines it too, so the weak `std::`
+  template instantiations shared with `libspdlog.so` (`SPDLOG_USE_STD_FORMAT`)
+  and Arrow made both executables export them (g++-15 CIFast `gtopt`: 2345
+  symbols, 1836 `std::`, 342 `std::format` internals).  A plugin `dlopen`'d
+  later bound its own weak copies to them: libcuopt_mathopt (prebuilt, another
+  GCC) shares 49 symbols with `gtopt`, 20 of them `std::format`, whose
+  libstdc++ ABI is not stable across GCC releases.  A linker version script
+  (`cmake_local/ExecutableExports.cmake`, lld and GNU ld) now limits `.dynsym`
+  to a whitelist: `malloc_conf` (read by `libjemalloc.so`) and, in a sealed
+  build, `gtopt_sealed_marker`; `gtoptTests` exports nothing (copy relocations
+  such as `std::cout@GLIBCXX_3.4` stay: they are the library's own objects).
+  No plugin imports a symbol from the executable, so nothing else changes;
+  sanitizer builds hide only the `std::` symbols (Clang's static runtime
+  exports its interceptors from the executable).  CTest
+  `gtoptStandalone.dynamic_exports` / `gtoptTests.dynamic_exports` fail on any
+  `std::` or non-whitelisted export.  `RTLD_DEEPBIND` is not used (it crashes
+  the cuOpt probe).
+- **Boundary cuts of a non-last phase are no longer mis-scaled when
+  the source overrides stage `discount_factor`s.**  The manifest phase
+  table recorded only `discount_factor_end`: the annual factor at the
+  phase end times the override of the NEXT phase's first stage.  The
+  boundary target factor uses the override of the target's OWN last
+  stage.  So a case truncated at a phase boundary that loaded its own
+  phase-k cuts was scaled by override(last stage of k) /
+  override(first stage of k+1) instead of 1.  Example: 3 stages of
+  8760 h, rate 10 %, phases [s1], [s2, s3], overrides s2 = 0.8,
+  s3 = 0.7, truncated to s1: the shift was x1.25 (source factor
+  0.727272727 -> target 0.909090909), and a cut rhs went from
+  11,438,677.69 USD to 14,298,347.11 USD.  It affected boundary cuts with
+  `cut_splice = auto` (the default) and no `cut_scale`.  The manifest
+  (gtopt and `gtopt_cuts` / plp2gtopt) now also records
+  `discount_factor_last` (annual factor x the override of the phase's
+  own last stage).  When the target is the source truncated at a phase
+  boundary (same phase uids, end times and `discount_factor_last`), the
+  boundary, and a hot start into the target's last phase, compare
+  against it: the shift is exactly 1.  Other targets (another rate or
+  overrides, e.g. a PLP-style source into a rate-based case) keep the
+  next-stage factor.  A same-case hot start is unchanged.  A
+  manifest without the field (written before 1.4.0) is read as before:
+  for the source's last phase (every plp2gtopt boundary file) the old
+  factor is exact.  For an earlier phase gtopt uses
+  `discount_factor_end` and warns.
+- **The PAMPL scalar `options.annual_discount_rate` reads the canonical
+  rate.**  It read only the deprecated `options.annual_discount_rate`,
+  so with the rate set in `simulation.annual_discount_rate` a user
+  constraint saw 0 (a 5 % case: `1000 * options.annual_discount_rate`
+  was 0 instead of 50).  It now uses `simulation.annual_discount_rate`
+  first, then the options field.  That is the same rule as the stage
+  discount factors, the annuities and the cut manifest, which all share
+  one helper now (`effective_annual_discount_rate`).
+
+- **cuOpt: no SIGSEGV after a crossover numerical error.**
+  When cuOpt's crossover ends with "A numerical
+  error was encountered" (termination NUMERICAL_ERROR), its solution
+  object has invalid device buffers, and `cuOptGetDualSolution` crashed
+  the process inside libcuda.  It was seen with lone PDLP and a
+  `time_limit`, on gtopt's re-solve with looser tolerances.  The plugin
+  now reads the primal / dual / reduced-cost vectors only when the
+  termination status carries a solution.  A NUMERICAL_ERROR (or
+  NO_TERMINATION) result keeps empty vectors, as after a failed
+  `cuOptSolve`, and still drives the fallback chain.
+- **cuOpt: the objective constant reaches cuOpt as `objective_offset`.**
+  The plugin solved without the constant and added
+  it to the reported objective afterwards.  cuOpt's barrier stops on
+  complementarity / (1 + |objective|), so with |c.x| about 30 times the
+  true objective (1-day PCP LP) it stopped about 30 times too early:
+  5835152.46 USD, 2.6e-4 above CPLEX (5833654.92 USD).  With the offset
+  the gap is 1.8e-5, the same as cuOpt on gtopt's MPS dump of the LP.
+- **cuOpt MIP: knapsack cuts are off by default.**  In
+  cuOpt 26.10.1, knapsack cuts together with MIR or flow-cover cuts give
+  an invalid dual bound: cuOpt reports "Optimal" at a worse objective
+  (reducer `min899`: 1447.05 instead of 1430.723).  The plugin now sets
+  `mip_knapsack_cuts = 0` for every MIP solve (LP solves are unchanged)
+  and logs `cuOpt MIP: knapsack cuts disabled (cuOpt 26.10 invalid-bound
+  bug, #1082)` once.  An explicit `mip_knapsack_cuts` in `cuopt.cfg` /
+  `cuopt.prm` still wins.
+  **Known issue:** this is an upstream cuOpt 26.10 bug; gtopt only works
+  around it.  The hang after "Bound strengthening detected
+  infeasibility" was not seen with knapsack cuts off, but it may still
+  occur.  Check cuOpt MIP results against HiGHS or CPLEX.
 - **Cascade with a single phase no longer crashes: it runs as monolithic
   with its cells built.**  A cascade falls back to the monolithic solver
   when it has fewer than 2 phases, but the lazy base build
@@ -2137,6 +2405,21 @@ read *Changes that affect your results* before comparing with 1.3.0.
   cell-less shell for any method other than a real cascade (internal
   error, no crash), and `active_future_cost` returns no element when
   there are no cells.
+- **HiGHS: the `scaling` option now maps to the right
+  `simplex_scale_strategy` values.**  The plugin wrote
+  `automatic` → 4 and `aggressive` → 1, but in HiGHS 1.16.1 the values
+  are 0 off / 1 choose / 2 equilibration (the default) / 3 forced
+  equilibration / 4 max value, so `automatic` ran the max-value scaling
+  instead of HiGHS's default and `aggressive` was only "choose".  Now
+  `none` → 0 (unchanged), `automatic` → HiGHS's own default
+  (equilibration, 2; restored from HiGHS, not hard-coded, also with
+  `reset_native_params = false`), `aggressive` → 3 (forced
+  equilibration, never abandoned for a poor improvement).  The robust
+  re-solve (`engage_robust_solve`, aperture rescue) likewise forces 3
+  instead of 4.  HiGHS LPs solved with the default `scaling =
+  automatic` (every SDDP pass) now use different scaling, so iteration
+  counts and, on degenerate LPs, the reported vertex can differ;
+  objectives agree.
 - **`tools/run_tidy.sh`: the clang-tidy result cache is one shared
   directory.**  The default `CTCACHE_DIR` is now
   `${XDG_CACHE_HOME:-~/.cache}/ctcache` instead of
@@ -2155,13 +2438,6 @@ read *Changes that affect your results* before comparing with 1.3.0.
   1-day PCP relaxation (242k rows) the objective was 2.6e-4 relative
   above CPLEX.  cuOpt stays opt-in; check results against a simplex
   solver until the fix in 1.4.1.
-  **Known issue:** with lone PDLP forced and a
-  `time_limit` (both non-default), gtopt's re-solve with 10x looser
-  tolerances can reach a point on which cuOpt's crossover reports "A
-  numerical error was encountered", and the process then crashes
-  (SIGSEGV) inside libcuopt / libcuda.  The plugin's handle order and
-  lifetime are correct; the default concurrent method and barrier did
-  not show it.  Fix planned for 1.4.1.
 - **PAMPL: a param re-declared with an identical value is accepted with a
   warning instead of exit 3.** Legacy plexos2gtopt
   output declares the shared soft-penalty tier once per
@@ -2931,6 +3207,69 @@ read *Changes that affect your results* before comparing with 1.3.0.
   of two single-file Parquet streams, no longer comes out as zero.  The
   confidential-mode output policy classifies `per_scene` CSV shards by
   their stream, not as an unknown file.
+- **Option values out of range are rejected (exit code 2).**  The ranges
+  the defaults schema declares (`include/gtopt/*_defaults.hpp`) applied
+  only to `gtopt-defaults.conf` itself; a user value out of range ran and
+  silently changed the results: `model_options.scale_objective = -1`
+  flipped the objective sign (`ieee_4b_ori`: 250000 USD instead of 5000),
+  `= 0` ended as a solver failure, `demand_fail_cost = -1` paid the solver
+  to shed load (objective -250 USD), and `--threads -4`,
+  `solver_options.threads = -3` and `sddp_options.max_iterations = -5` were
+  accepted.  Every numeric option of the `model`, `sddp`, `sanity` and
+  `cascade` groups (global and each cascade level override) is now checked
+  against its schema range before any heavy work (costs, `$` unit, also
+  capped at 1e12: `demand_fail_cost = 9.2e18` hung a small SDDP case;
+  `sddp_options.alpha_min` in `[-1e15, 1e15]`: at 1e20, the solver's
+  infinity, it made every phase LP infeasible and ended in a stale-ColIndex
+  exception, exit 3), plus the solver options
+  (`threads >= 0`, `0` = automatic; `max_fallbacks >= 0`; tolerances
+  `> 0`; `mip_gap`, `mip_gap_abs`, `time_limit >= 0`;
+  `mip_heuristic_effort` in `[0, 1]`).  The message names the option, the
+  value, the allowed range and the input that set it (planning JSON,
+  config file, `--set` or a command-line flag).  A `threads` value above
+  the machine's logical CPU count is clamped to it with a warning for
+  every solver backend, as HiGHS already did (#1079).
+- **A bad `--set` or an unknown enum name exits 2, not 1 or 3.**  Every
+  `--set` failure exited 1, the code of a non-optimal solve, with
+  "unknown option or invalid value"; it now exits 2 and tells an unknown
+  key (with the nearest known keys: `did you mean
+  'model_options.demand_fail_cost'?`) from an invalid value (with the
+  reason).  An unknown name of an enum option (`output_compression`,
+  `output_format`, `input_format`, `method`, `cut_sharing_mode`, ...) in
+  the planning JSON or a `--set` ended as "Unexpected critical error",
+  exit 3; it is now an input error, exit 2, listing the valid names.
+  `model_options.regulation_ponds` (exit 3 at LP build) and the AC-OPF
+  strings `ac_opf_mode`, `ac_opf_solver`, `ac_opf_blocks`,
+  `ac_opf_warm_start` (exit 1 after the solve) are checked with the other
+  option names at validation.
+- **More option validation errors exit 2 instead of 3.**  An unknown
+  `model_options.naming_dialect`, `--log-async-policy` or `--merge-rule`,
+  a bad `integrity_options.security_checks`, `--log-flush-interval` not a
+  finite number `>= 0`, `encrypt_outputs` without confidential mode,
+  `keep_partial_outputs` in confidential mode and a case above a
+  configured `resource_limits.*` limit were reported as internal errors
+  (exit 3); their messages now start with "Invalid", the marker
+  `classify_error_exit_code` maps to exit 2.
+- **Webservice: compressed and unparsable case files no longer bypass the
+  path check (security).**  `checkCaseDir` parsed only files ending in
+  `.json` and skipped the ones `JSON.parse` rejected, but gtopt also reads
+  `*.json.gz` / `*.json.zst` and `#` comments: such a file could point
+  case paths outside the job directory.  Every file gtopt would read as
+  JSON is now decompressed and checked, and a file the check cannot parse
+  or inspect (`*.json.gtseal`) is refused.  Jobs also run with
+  `--sandbox-root <job dir>`, so gtopt itself refuses any file outside
+  the job.
+
+- **Python option metadata knows the dominated-cut filter options.**  The
+  bundled `json_contracts.json` and `gtopt-defaults.conf` of `gtopt_shared`
+  now carry `sddp_options.cut_filter_{mode,interval,keep_recent_iters,
+  min_cell_cuts,tol}` and `[sddp] max-iterations-level0`,
+  plus `sddp_options.aperture_order_check`; the
+  igtopt options sheet has a row for each of these options and
+  `aperture_order_check` joins `SDDP_OPTION_KEYS` (igtopt no longer drops
+  it), so igtopt / run_gtopt accept and document them.
+  `max-iterations-level0` is a defaults-file-only entry (the cascade
+  level-0 default of `max_iterations`), not a JSON field.
 
 ## [1.3.0] - 2026-12-03
 
@@ -7799,7 +8138,7 @@ The detailed list of changes follows.
 ### Testing
 
 - **`test_water_fail_cost_magnitude.py` runs on the published `plp_2y`
-  case** (was the private `iplp_juan`, now retired).  The `lost_pf`
+  case** (previously on a private case).  The `lost_pf`
   reference table was recomputed from plp_2y data with its derivation
   documented, and is now checked end to end on a planos-free copy of the
   case (`efin_cost = anchor × lost_pf × 1e6/3600`); the boundary-cut

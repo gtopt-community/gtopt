@@ -318,11 +318,12 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   // a single representative value (matches legacy semantics for scalar
   // fcost; for true per-block fcost only the first block's value drives
   // ecost — the per-block cost still applies to the load column).
-  // When `fcost` is unset too, fall back to the global
-  // `model_options.demand_fail_cost` (unset = 1000 $/MWh); when it is
-  // below 1 USD/MWh the fallback price
+  // When `fcost` is unset too, fall back to the system VOLL
+  // (`PlanningOptionsLP::system_voll`: the global
+  // `model_options.demand_fail_cost`, unset = 1000 $/MWh, else the largest
+  // per-demand `fcost`); when it is below 1 USD/MWh the fallback price
   // `PlanningOptionsLP::voll_fallback_price` (1 USD/MWh) applies: with
-  // `demand_fail_cost: 0` (no VOLL) the `lman` reward would be 0 and
+  // no VOLL at all the `lman` reward would be 0 and
   // the emin requirement vacuous.  Only this global fallback uses it; an
   // explicit `ecost` / `fcost` is used as given, and the curtailment of `lmax`
   // keeps the raw `demand_fail_cost`.
@@ -330,16 +331,17 @@ bool DemandLP::add_to_lp(SystemContext& sc,
     if (fcost.has_value() && !blocks.empty()) {
       stage_ecost = sc.demand_fail_cost(stage, blocks.front(), fcost);
     } else {
-      const double dfc = sc.options().demand_fail_cost();
-      stage_ecost = std::max(PlanningOptionsLP::voll_fallback_price, dfc);
-      if (stage_emin && dfc < PlanningOptionsLP::voll_fallback_price) {
+      const double voll = sc.options().system_voll();
+      stage_ecost = std::max(PlanningOptionsLP::voll_fallback_price, voll);
+      if (stage_emin && voll < PlanningOptionsLP::voll_fallback_price) {
         static WarnOnceFlag warned_emin_floor;
         warn_once(
             warned_emin_floor,
-            "Demand emin (lman): demand_fail_cost = {} USD/MWh and no "
+            "Demand emin (lman): system VOLL = {} USD/MWh (demand_fail_cost "
+            "and every Demand.fcost) and no "
             "ecost / fcost (first: '{}'); the emin shortfall is priced "
             "at the fallback price {} USD/MWh (VOLL absent or below 1 USD/MWh)",
-            dfc,
+            voll,
             demand().name,
             PlanningOptionsLP::voll_fallback_price);
       }

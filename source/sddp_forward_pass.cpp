@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <format>
 #include <limits>
@@ -21,6 +22,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -132,6 +134,100 @@ namespace
 /// The training values may come from barrier solves without crossover, so
 /// the tolerance sits well above the barrier gap (1e-8).
 constexpr double kSimStateMatchTol = 1e-6;
+
+/// The feasibility cuts already installed on phase @p prev_uid of one
+/// scene, as the `>=` rows `fcut_box_clip` checks new rows against.
+[[nodiscard]] std::vector<SparseRow> installed_fcut_rows(const auto& scene_cuts,
+                                                         PhaseUid prev_uid)
+{
+  std::vector<SparseRow> installed;
+  for (const auto& sc : scene_cuts) {
+    if (sc.type == CutType::Feasibility && sc.phase_uid == prev_uid) {
+      auto& row = installed.emplace_back(SparseRow {
+          .lowb = sc.rhs,
+          .uppb = LinearProblem::DblMax,
+      });
+      for (const auto& [col, coef] : sc.coefficients) {
+        row[col] = coef;
+      }
+    }
+  }
+  return installed;
+}
+
+/// True when an fcut already installed on phase @p prev_uid implies
+/// @p row (`fcut_skip_implied`).
+[[nodiscard]] bool fcut_implied_by_installed(const auto& scene_cuts,
+                                             PhaseUid prev_uid,
+                                             const SparseRow& row)
+{
+  return std::ranges::any_of(
+      scene_cuts,
+      [&](const auto& sc)
+      {
+        return sc.type == CutType::Feasibility && sc.phase_uid == prev_uid
+            && fcut_row_implied(row, sc.coefficients, sc.rhs);
+      });
+}
+
+/// Where one forward fcut event happened: the iteration, scene and
+/// phase that went infeasible, and the destination phase of its fcut.
+struct FcutEventIds
+{
+  IterationUid iteration;
+  SceneUid scene;
+  PhaseUid phase;
+  PhaseUid dest;
+};
+
+/// Report an fcut limited to the box of its destination phase
+/// (`fcut_box_check = clip`): an info line, and the `BOX_CLIPPED`
+/// record of the fcut debug log when it is enabled.
+void log_fcut_box_clip(const FcutBoxClip& clip,
+                       const FcutEventIds& ids,
+                       std::string_view kind,
+                       std::size_t n_rows,
+                       FcutLogWriter& fcut_log)
+{
+  SPDLOG_INFO(
+      "SDDP Forward [i{} s{} p{}]: {} fcut on p{} limited to its "
+      "box: {} row(s) clipped to the box maximum (residual "
+      "{:.6g}, {:.6g} physical, {:.6g} MWh), {} row(s) shifted "
+      "jointly by {:.6g}{}",
+      ids.iteration,
+      ids.scene,
+      ids.phase,
+      kind,
+      ids.dest,
+      clip.n_clipped,
+      clip.residual,
+      clip.residual_phys,
+      clip.residual_energy,
+      clip.n_shifted,
+      clip.joint_shift,
+      clip.joint_failed ? " (installed fcuts alone infeasible over the box)"
+                        : "");
+  if (fcut_log.enabled()) {
+    fcut_log.write(
+        std::format("BOX_CLIPPED iter={} scene={} phase={} dest={} mode={} "
+                    "rows={} clipped={} residual={:.17g} residual_phys="
+                    "{:.17g} residual_mwh={:.17g} shifted={} joint_shift="
+                    "{:.17g} joint_failed={}",
+                    ids.iteration,
+                    ids.scene,
+                    ids.phase,
+                    ids.dest,
+                    kind,
+                    n_rows,
+                    clip.n_clipped,
+                    clip.residual,
+                    clip.residual_phys,
+                    clip.residual_energy,
+                    clip.n_shifted,
+                    clip.joint_shift,
+                    clip.joint_failed));
+  }
+}
 }  // namespace
 
 auto SDDPMethod::forward_error_lp_stem(SceneIndex scene_index,
@@ -761,13 +857,13 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
         fwd_opts.advanced_basis = false;
         fwd_opts.presolve = true;
       } else if (seeded) {
-        // Parameter profile of the seeded solve (`forward_param_profile`).  `main` (default): the forward keeps its own
-        // method / parameters (main param file + typed forward options);
-        // the installed basis is used when that method is a simplex
-        // (CPLEX ADVIND stays at its default 1), and the warm-start sibling
-        // stays reserved for the aperture warm re-solves.  `warm`: dual
-        // simplex + presolve off + advanced_basis (→ the warm sibling), the
-        // former behaviour.
+        // Parameter profile of the seeded solve (`forward_param_profile`).
+        // `main` (default): the forward keeps its own method / parameters (main
+        // param file + typed forward options); the installed basis is used when
+        // that method is a simplex (CPLEX ADVIND stays at its default 1), and
+        // the warm-start sibling stays reserved for the aperture warm
+        // re-solves.  `warm`: dual simplex + presolve off + advanced_basis (→
+        // the warm sibling), the former behaviour.
         fwd_opts =
             seeded_forward_options(fwd_opts, m_options_.forward_param_profile);
       }
@@ -1312,14 +1408,12 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
             if (!m_options_.fcut_skip_implied) {
               return false;
             }
-            const auto prev_uid = uid_of(prev_phase_index);
-            for (const auto& sc : m_cut_store_.at(scene_index)) {
-              if (sc.type == CutType::Feasibility && sc.phase_uid == prev_uid
-                  && fcut_row_implied(row, sc.coefficients, sc.rhs))
-              {
-                ++n_implied;
-                return true;
-              }
+            if (fcut_implied_by_installed(m_cut_store_.at(scene_index),
+                                          uid_of(prev_phase_index),
+                                          row))
+            {
+              ++n_implied;
+              return true;
             }
             return false;
           };
@@ -1432,19 +1526,8 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
             if (m_options_.fcut_box_check == FcutBoxMode::off || rows.empty()) {
               return;
             }
-            const auto prev_uid = uid_of(prev_phase_index);
-            std::vector<SparseRow> installed;
-            for (const auto& sc : m_cut_store_.at(scene_index)) {
-              if (sc.type == CutType::Feasibility && sc.phase_uid == prev_uid) {
-                auto& row = installed.emplace_back(SparseRow {
-                    .lowb = sc.rhs,
-                    .uppb = LinearProblem::DblMax,
-                });
-                for (const auto& [col, coef] : sc.coefficients) {
-                  row[col] = coef;
-                }
-              }
-            }
+            const auto installed = installed_fcut_rows(
+                m_cut_store_.at(scene_index), uid_of(prev_phase_index));
             const auto clip =
                 fcut_box_clip(rows, installed, prev_state.outgoing_links, opts);
             if (clip.n_clipped == 0 && clip.n_shifted == 0
@@ -1453,45 +1536,16 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
               return;
             }
             event_box_clipped = true;
-            SPDLOG_INFO(
-                "SDDP Forward [i{} s{} p{}]: {} fcut on p{} limited to its "
-                "box: {} row(s) clipped to the box maximum (residual "
-                "{:.6g}, {:.6g} physical, {:.6g} MWh), {} row(s) shifted "
-                "jointly by {:.6g}{}",
-                gtopt::uid_of(iteration_index),
-                uid_of(scene_index),
-                uid_of(phase_index),
-                kind,
-                uid_of(prev_phase_index),
-                clip.n_clipped,
-                clip.residual,
-                clip.residual_phys,
-                clip.residual_energy,
-                clip.n_shifted,
-                clip.joint_shift,
-                clip.joint_failed
-                    ? " (installed fcuts alone infeasible over the box)"
-                    : "");
-            if (m_fcut_log_.enabled()) {
-              m_fcut_log_.write(std::format(
-                  "BOX_CLIPPED iter={} scene={} phase={} dest={} mode={} "
-                  "rows={} clipped={} residual={:.17g} residual_phys="
-                  "{:.17g} residual_mwh={:.17g} shifted={} joint_shift="
-                  "{:.17g} joint_failed={}",
-                  gtopt::uid_of(iteration_index),
-                  uid_of(scene_index),
-                  uid_of(phase_index),
-                  uid_of(prev_phase_index),
-                  kind,
-                  rows.size(),
-                  clip.n_clipped,
-                  clip.residual,
-                  clip.residual_phys,
-                  clip.residual_energy,
-                  clip.n_shifted,
-                  clip.joint_shift,
-                  clip.joint_failed));
-            }
+            log_fcut_box_clip(clip,
+                              FcutEventIds {
+                                  .iteration = gtopt::uid_of(iteration_index),
+                                  .scene = uid_of(scene_index),
+                                  .phase = uid_of(phase_index),
+                                  .dest = uid_of(prev_phase_index),
+                              },
+                              kind,
+                              rows.size(),
+                              m_fcut_log_);
           };
 
           // Aggregated feasibility cut — emitted ONLY when we are

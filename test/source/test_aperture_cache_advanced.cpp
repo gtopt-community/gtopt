@@ -6,6 +6,10 @@
  * @date      2026-03-22
  */
 
+#include <fstream>
+#include <optional>
+#include <string>
+
 #include <doctest/doctest.h>
 #include <gtopt/aperture_data_cache.hpp>
 
@@ -391,4 +395,45 @@ TEST_CASE("ApertureDataCache long-layout sparse rows")  // NOLINT
                           make_uid<Stage>(0),
                           make_uid<Block>(0))
                   .has_value());
+}
+
+TEST_CASE(  // NOLINT
+    "ApertureDataCache unreadable aperture_directory falls back, never throws")
+{
+  // Options fuzz (1.4.1): sddp_options.aperture_directory = 4096 x 'x'
+  // threw std::filesystem_error (File name too long) inside the noexcept
+  // SDDPMethod constructor -> std::terminate (SIGABRT).
+  const TmpDir tmp("test_aperture_cache_unreadable");
+
+  SUBCASE("path longer than PATH_MAX")
+  {
+    const auto too_long = tmp.path / std::string(5000, 'x');
+    std::optional<ApertureDataCache> cache;
+    CHECK_NOTHROW(cache.emplace(too_long));
+    CHECK((cache && cache->empty()));
+  }
+
+  SUBCASE("component longer than NAME_MAX")
+  {
+    const auto long_name = tmp.path / std::string(300, 'y') / "z";
+    std::optional<ApertureDataCache> cache;
+    CHECK_NOTHROW(cache.emplace(long_name));
+    CHECK((cache && cache->empty()));
+  }
+
+  SUBCASE("a regular file instead of a directory")
+  {
+    const auto file = tmp.path / "not_a_dir";
+    std::ofstream(file) << "x";
+    std::optional<ApertureDataCache> cache;
+    CHECK_NOTHROW(cache.emplace(file));
+    CHECK((cache && cache->empty()));
+  }
+
+  SUBCASE("missing directory")
+  {
+    std::optional<ApertureDataCache> cache;
+    CHECK_NOTHROW(cache.emplace(tmp.path / "missing"));
+    CHECK((cache && cache->empty()));
+  }
 }

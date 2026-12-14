@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <expected>
 #include <format>
 #include <limits>
 #include <map>
@@ -495,27 +496,67 @@ solver_field_setters()
   return false;
 }
 
+/// "Invalid --set value" message: @p reason says why the value is wrong.
+[[nodiscard]] std::string set_value_error(std::string_view key,
+                                          std::string_view value,
+                                          std::string_view reason)
+{
+  return std::format(
+      "Invalid --set value '{}' for option '{}': {}", value, key, reason);
+}
+
+/// The message of a `--set` overlay that does not parse: an unknown key
+/// (with the nearest known keys) or an invalid value.
+[[nodiscard]] std::string set_failure_error(std::string_view key,
+                                            std::string_view value,
+                                            std::string_view overlay_json)
+{
+  constexpr std::string_view root = "options.";
+  const auto strip = [root](std::string_view p)
+  { return p.starts_with(root) ? p.substr(root.size()) : p; };
+  if (const auto unknown =
+          find_unknown_json_member(overlay_json, JsonStrictRoot::planning))
+  {
+    std::string hint;
+    for (const auto& s : unknown->suggestions) {
+      hint += hint.empty() ? " (did you mean '" : "', '";
+      hint += strip(s);
+    }
+    if (!hint.empty()) {
+      hint += "'?)";
+    }
+    return std::format("Invalid --set option '{}': unknown option '{}'{}",
+                       key,
+                       strip(unknown->path),
+                       hint);
+  }
+  if (auto err = validate_json_input(overlay_json, JsonStrictRoot::planning)) {
+    return set_value_error(key, value, *err);
+  }
+  return set_value_error(key, value, "wrongly typed value");
+}
+
 // ── end --set support ─────────────────────────────────────────────────
 
 }  // namespace
 
-bool apply_set_options(Planning& planning,
-                       const std::vector<std::string>& set_options)
+std::expected<void, std::string> apply_set_options_checked(
+    Planning& planning, const std::vector<std::string>& set_options)
 {
   for (const auto& opt : set_options) {
     // daw's writer (to_json_value below) over-reads a string that ends in
     // a truncated UTF-8 sequence: refuse invalid UTF-8 before it.
     if (const auto bad = find_invalid_utf8(opt)) {
-      SPDLOG_ERROR(
-          "--set: argument is not valid UTF-8 (byte 0x{:02x} at offset {})",
+      return std::unexpected(std::format(
+          "Invalid --set argument: not valid UTF-8 (byte 0x{:02x} at "
+          "offset {})",
           static_cast<unsigned>(static_cast<unsigned char>(opt[*bad])),
-          *bad);
-      return false;
+          *bad));
     }
     const auto eq_pos = opt.find('=');
     if (eq_pos == std::string::npos || eq_pos == 0) {
-      SPDLOG_ERROR("--set: invalid format '{}' (expected key=value)", opt);
-      return false;
+      return std::unexpected(
+          std::format("Invalid --set argument '{}' (expected key=value)", opt));
     }
     auto key = opt.substr(0, eq_pos);
     const auto value = opt.substr(eq_pos + 1);
@@ -536,8 +577,7 @@ bool apply_set_options(Planning& planning,
         continue;
       }
     } catch (const std::exception& ex) {
-      SPDLOG_ERROR("--set {}={}: {}", key, value, ex.what());
-      return false;
+      return std::unexpected(set_value_error(key, value, ex.what()));
     }
 
     // JSON overlay approach for all other paths
@@ -549,8 +589,7 @@ bool apply_set_options(Planning& planning,
     try {
       json = canonicalize_json_keys(build_set_option_json(key, json_val));
     } catch (const std::invalid_argument& ex) {
-      SPDLOG_ERROR("--set {}={}: {}", key, value, ex.what());
-      return false;
+      return std::unexpected(set_value_error(key, value, ex.what()));
     }
 
     // Pad the overlay's cascade level_array to match the base size before
@@ -586,7 +625,7 @@ bool apply_set_options(Planning& planning,
       pad_level_array_overlay(overlay);
       planning.merge(std::move(overlay));
       SPDLOG_INFO("--set {}={} applied", key, value);
-    } catch (const daw::json::json_exception& ex) {
+    } catch (const daw::json::json_exception&) {
       // If auto-typed value failed (e.g. number where string expected),
       // retry with the value as a quoted string
       if (json_val.front() != '"') {
@@ -607,9 +646,22 @@ bool apply_set_options(Planning& planning,
         } catch (...) {
         }
       }
-      SPDLOG_ERROR("--set {}={}: unknown option or invalid value", key, value);
-      return false;
+      return std::unexpected(set_failure_error(key, value, json));
+    } catch (const std::invalid_argument& ex) {
+      // An enum-valued member with an unknown name (the enum's
+      // constructor throws, listing the valid names).
+      return std::unexpected(set_value_error(key, value, ex.what()));
     }
+  }
+  return {};
+}
+
+bool apply_set_options(Planning& planning,
+                       const std::vector<std::string>& set_options)
+{
+  if (auto r = apply_set_options_checked(planning, set_options); !r) {
+    SPDLOG_ERROR("{}", r.error());
+    return false;
   }
   return true;
 }

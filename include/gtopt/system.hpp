@@ -320,6 +320,18 @@ struct System
   void merge(System&& sys);
 
   /**
+   * @brief Largest finite positive per-demand curtailment price [USD/MWh]
+   *
+   * Scans the inline `Demand.fcost` schedules (scalar or per-(stage,
+   * block) arrays) and the `Demand.fail_segments` costs of every demand
+   * that is not `forced`.  File-backed schedules are not read.  Returns 0
+   * when no demand carries a positive price.  Feeds
+   * `PlanningOptionsLP::system_voll()` when the global `demand_fail_cost`
+   * is not positive.
+   */
+  [[nodiscard]] double max_demand_fail_price() const;
+
+  /**
    * @brief Expands unified battery definitions into separate elements
    *
    * For each Battery that has the optional `bus` field set, this method

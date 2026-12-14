@@ -104,8 +104,9 @@ struct CuOptModel
   // vector + sort at lowering time is a later optimization.
   std::vector<std::map<int, double>> row_entries {};
 
-  // Objective constant offset (LinearInterface::add_obj_constant).  Never
-  // passed to cuOpt: the plugin adds it to the reported objective.
+  // Objective constant offset (LinearInterface::add_obj_constant), passed
+  // to cuOpt as objective_offset so its relative stopping tests see the
+  // true objective magnitude.
   double obj_offset {0.0};
 
   [[nodiscard]] CuOptModel clone() const { return *this; }

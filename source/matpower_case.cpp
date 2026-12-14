@@ -329,7 +329,8 @@ std::expected<MatpowerCase, std::string> read_matpower(
 {
   // A MATPOWER case is a text .m of a few MB; the cap only stops a
   // pathological file before the slurp (the caller confines the path).
-  constexpr std::uintmax_t max_matpower_bytes = std::uintmax_t {64} << 20;
+  constexpr std::uintmax_t max_matpower_bytes =
+      std::uintmax_t {64} * 1024 * 1024;
   std::error_code ec;
   const auto size = std::filesystem::file_size(path, ec);
   if (!ec && size > max_matpower_bytes) {

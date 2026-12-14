@@ -929,6 +929,58 @@ TEST_CASE("resolve_in_runpath")  // NOLINT
   std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("origin_dependencies")  // NOLINT
+{
+  const auto dir = pi_make_tmp_dir("origin_deps");
+  std::filesystem::create_directories(dir / "plugins");
+  std::filesystem::create_directories(dir / "abs");
+  pi_write_file(dir / "plugins" / "libhighs.so.1", "x");
+  pi_write_file(dir / "plugins" / "libnext.so.2", "x");
+  pi_write_file(dir / "abs" / "libnext.so.2", "x");
+  const auto plugins = std::filesystem::canonical(dir / "plugins");
+  const auto abs = std::filesystem::canonical(dir / "abs");
+
+  SUBCASE("$ORIGIN entries give the libraries next to the plugin")
+  {
+    const auto got =
+        origin_dependencies({"libhighs.so.1", "libspdlog.so.1.17", "libc.so.6"},
+                            {"$ORIGIN", "$ORIGIN/../.."},
+                            dir / "plugins");
+    REQUIRE(got.size() == 1);
+    CHECK(got.front() == plugins / "libhighs.so.1");
+  }
+  SUBCASE("${ORIGIN} spelling")
+  {
+    const auto got =
+        origin_dependencies({"libhighs.so.1"}, {"${ORIGIN}"}, dir / "plugins");
+    REQUIRE(got.size() == 1);
+    CHECK(got.front() == plugins / "libhighs.so.1");
+  }
+  SUBCASE("an earlier absolute entry wins, as for the loader")
+  {
+    const auto got = origin_dependencies({"libnext.so.2", "libhighs.so.1"},
+                                         {abs.string(), "$ORIGIN"},
+                                         dir / "plugins");
+    REQUIRE(got.size() == 1);
+    CHECK(got.front() == plugins / "libhighs.so.1");
+  }
+  SUBCASE("a missing absolute entry falls through to $ORIGIN")
+  {
+    const auto got = origin_dependencies(
+        {"libhighs.so.1"}, {"/nonexistent/lib", "$ORIGIN"}, dir / "plugins");
+    REQUIRE(got.size() == 1);
+    CHECK(got.front() == plugins / "libhighs.so.1");
+  }
+  SUBCASE("no $ORIGIN entry, empty origin: nothing")
+  {
+    CHECK(
+        origin_dependencies({"libhighs.so.1"}, {abs.string()}, dir / "plugins")
+            .empty());
+    CHECK(origin_dependencies({"libhighs.so.1"}, {"$ORIGIN"}, {}).empty());
+  }
+  std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("describe_solver_library")  // NOLINT
 {
   SolverLibraryReport lib {.solver = "highs"};

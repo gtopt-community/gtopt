@@ -60,12 +60,31 @@ refused.
 - **`case`**: the case name, the case hash (the run manifest's input
   hash), and the planning and options SHA-256.
 - **`horizon`**: time origin, start date, hours / years, stage and phase
-  counts, and per phase its uid, stages, start and end hours and
-  `discount_factor_end`.  `discount_factor_end` is the present-value factor
-  that the cost after the phase end carries in the source run: the annual
-  factor at the end times the stage `discount_factor` override of the
-  first stage after the phase.  At the horizon end it uses the override
-  of the phase's last stage.
+  counts, and per phase its uid, stages, start and end hours,
+  `discount_factor_end` and `discount_factor_last`.
+  - `discount_factor_end` is the present-value factor that the cost after
+    the phase end carries in the source run: the annual factor at the end
+    times the stage `discount_factor` override of the first stage after
+    the phase.  At the horizon end it uses the override of the phase's
+    last stage.  A hot start compares it with a non-last target phase.
+  - `discount_factor_last` is the same annual factor times the override
+    of the phase's OWN last stage: the rule a target applies at its
+    horizon end.  For the last phase both factors are equal.
+  - When the target is the source run **truncated at a phase boundary**
+    (every target phase is a source phase with the same uid, end time and
+    `discount_factor_last`, no PV offset), a boundary splice, and a hot
+    start into the target's last phase, compare against
+    `discount_factor_last`.  The cuts then load with a shift of exactly
+    1.  Any other target (another rate, other overrides, an offset) uses
+    `discount_factor_end`, the factor the source applied to the first
+    cost after the phase (e.g. a PLP-style source into a rate-based
+    target).
+  - Manifests written before 1.4.0 have no `discount_factor_last`; a
+    target then matches on the phase times alone.  For the source's last
+    phase (every plp2gtopt boundary file) `discount_factor_end` is the
+    same factor.  For an earlier phase gtopt uses `discount_factor_end`
+    and warns: the shift may be off by the ratio of the two stage
+    overrides.  Regenerate the cuts or set `cut_scale` then.
 - **`representative`**: the phase and hours the cuts belong to, and
   `cost_to_go_to_source_end` (whether the cuts value the cost up to the
   source horizon end).
@@ -223,14 +242,17 @@ With `auto`, gtopt does the following:
    discounted to the source start and the target's alpha sits at the
    target horizon end.  `df_source` is `(1+r_s)^(-T/8760)` unless the
    source overrides stage discount factors: then it is the manifest's
-   `discount_factor_end` of the phase ending at `T_cuts`.  If no such
+   `discount_factor_end` of the phase ending at `T_cuts`, or its
+   `discount_factor_last` when this case is the source truncated at that
+   phase boundary (see `horizon` above).  If no such
    factor is recorded, the annual rate is used with a warning.  An
    explicit `cut_source_discount_rate` always uses the rate.
    `df_target` is the factor this case's LP applies after its horizon:
    `(1+r_t)^(-T/8760)` times the last stage's `discount_factor` override
    (1 when the stage sets none; `cut_target_discount = stage`).  It is
-   the same rule as the manifest's `discount_factor_end`, so cuts of the
-   **same case** (e.g. plp2gtopt boundary cuts, whose manifest records
+   the same rule as the manifest's `discount_factor_last`, so cuts of the
+   **same case**, including a case truncated at a phase boundary that
+   loads its own phase cuts, (e.g. plp2gtopt boundary cuts, whose manifest records
    PLP's last-stage `1/FactTasa`) are loaded as written: the shift is
    exactly 1.  `cut_target_discount = annual` drops the target override
    (before 1.4.0 this was the only behaviour: a plp2gtopt case at
@@ -380,10 +402,13 @@ handling:
    `f(p) = df_target(r_t, E_t(dst(p))) / df_source(r_s, E_s(p))`, with
    `E` the phase end hours (target: from its stages; source: the
    manifest phase table, else `E_t(dst(p)) + pv_offset`; under stage
-   discount overrides `df_source` is the recorded `discount_factor_end`,
-   as for the boundary; `df_target` includes the target's stage override
-   after `dst(p)`, the first stage of the next phase, unless
-   `hot_start_cut_target_discount = annual`).  A difference
+   discount overrides `df_source` is the recorded `discount_factor_end`;
+   `df_target` includes the target's stage override after `dst(p)`, the
+   first stage of the next phase, unless
+   `hot_start_cut_target_discount = annual`.  When the target is the
+   source truncated at a phase boundary, its last phase has no next
+   stage: both sides then use the override of the phase's own last
+   stage, `discount_factor_last` on the source side).  A difference
    `|E_s(p) - (E_t(dst(p)) + offset)| > 1 h` is a
    representative-date warning.
 3. Scene re-weighting, units, rhs currency and states are as for the

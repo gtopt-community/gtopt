@@ -711,6 +711,11 @@ void apply_log_async_policy(LogAsyncPolicy policy);
  * Examines @p error for keywords indicating input-related errors vs
  * internal/solver errors.
  *
+ * Input / validation errors are marked by the word "Invalid" (option
+ * values out of range, unknown option names and enum values, bad
+ * `--set`, failed planning validation, option combinations): new
+ * validation messages start with "Invalid ..." to get exit code 2.
+ *
  * @return 2 for input errors (missing file, parse error, invalid JSON,
  *         a path refused by the path sandbox, a solver plugin refused
  *         under `--plugin-trust strict`, an output directory that fails

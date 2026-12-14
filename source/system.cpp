@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -1447,6 +1448,55 @@ void System::fold_legacy_profiles()
     });
   }
   demand_profile_array.clear();
+}
+
+namespace
+{
+/// Largest finite positive value of an inline real schedule; 0 when none
+/// (file-backed schedules are not read here).
+template<typename Sched>
+[[nodiscard]] double max_inline_fail_price(const Sched& sched)
+{
+  double best = 0.0;
+  const auto take = [&best](double v)
+  {
+    if (std::isfinite(v) && v > best) {
+      best = v;
+    }
+  };
+  const auto visit = [&](const auto& self, const auto& value) -> void
+  {
+    using T = std::remove_cvref_t<decltype(value)>;
+    if constexpr (std::is_arithmetic_v<T>) {
+      take(static_cast<double>(value));
+    } else if constexpr (std::is_same_v<T, FileSched>) {
+      // file-backed: not loaded at this point
+    } else {
+      for (const auto& v : value) {
+        self(self, v);
+      }
+    }
+  };
+  if (sched) {
+    std::visit([&](const auto& alt) { visit(visit, alt); }, *sched);
+  }
+  return best;
+}
+}  // namespace
+
+double System::max_demand_fail_price() const
+{
+  double best = 0.0;
+  for (const auto& dem : demand_array) {
+    if (dem.forced.value_or(false)) {
+      continue;
+    }
+    best = std::max(best, max_inline_fail_price(dem.fcost));
+    for (const auto& seg : dem.fail_segments) {
+      best = std::max(best, max_inline_fail_price(seg.cost));
+    }
+  }
+  return best;
 }
 
 // `sys` is consumed member-by-member via std::move on each field — the

@@ -428,7 +428,13 @@ mkhighs() {  # mkhighs ROOT MAJOR MINOR PATCH [HIPO]
   mkdir -p "$1/include/highs" "$1/lib/cmake/highs"
   printf '#define HIGHS_VERSION_MAJOR %s\n#define HIGHS_VERSION_MINOR %s\n#define HIGHS_VERSION_PATCH %s\n' \
     "$2" "$3" "$4" >"$1/include/highs/HConfig.h"
-  [[ -n ${5:-} ]] && printf '#define HIPO\n' >>"$1/include/highs/HConfig.h"
+  if [[ -n ${5:-} ]]; then
+    printf '#define HIPO\n' >>"$1/include/highs/HConfig.h"
+  else
+    printf '/* #undef HIPO */\n' >>"$1/include/highs/HConfig.h"
+  fi
+  # Every HiGHS >= 1.16 ships libhighs_extras.so (a stub without HiPO).
+  : >"$1/lib/libhighs_extras.so"
   : >"$1/lib/libhighs.so.$2.$3.$4"
   ln -sfn "libhighs.so.$2.$3.$4" "$1/lib/libhighs.so.$2"
 }
@@ -498,8 +504,42 @@ out=$(ih 1 "$hgood")
 check "install_highs: pinned HiGHS in the prefix kept" "$out" 'already installed in'
 check "install_highs: prefix HiGHS is the wanted one" "$out" "^WANT=$hgood$"
 out=$(ih 1 "$hpfx")
-check "install_highs: stale prefix HiGHS rebuilt" "$out" 'Building HiGHS v1\.16\.1 from source'
+check "install_highs: stale prefix HiGHS rebuilt" "$out" 'Building HiGHS v1\.16\.1 with HiPO from source'
 check "install_highs: rebuilt into the prefix is the wanted one" "$out" "^WANT=$hpfx$"
+# HiPO is required (1.4.0): a pinned HiGHS without it is never accepted.
+hnohipo="$work/highs-nohipo"
+mkhighs "$hnohipo" 1 16 1
+out=$(ih 1 "$hnohipo")
+check "install_highs: pinned prefix HiGHS without HiPO rebuilt" "$out" \
+  'Building HiGHS v1\.16\.1 with HiPO from source'
+out=$(ih 0 "$hpfx" HIGHS_ROOT_DIR="$hnohipo")
+check "install_highs: explicit root without HiPO fails" "$out" 'without HiPO'
+check "install_highs: explicit root without HiPO, no build" "$out" 'git clone' !
+# Distro libhighs-dev >= the pin: used only when it has HiPO.
+hapt="$work/hbin-apt" hsys="$work/hsysroot"
+mkdir -p "$hapt"
+printf '#!/bin/sh\necho "  Installed: 1.16.1+ds-1"\necho "  Candidate: 1.16.1+ds-1"\n' >"$hapt/apt-cache"
+chmod +x "$hapt/apt-cache"
+iha() {  # iha PREFIX [VAR=value ...]  (dry run, distro HiGHS in $hsys/usr)
+  local p=$1
+  shift
+  env -i HOME="$home" PATH="$hapt:$hbin:$bin:/usr/bin:/bin" GTOPT_INSTALL_NO_MAIN=1 \
+    GTOPT_INSTALL_ROOT="$hsys" "$@" \
+    bash -c 'source "$0"; DRY=1 PSUDO=""
+      install_highs "" cmake "$1" 1; echo "WANT=$HIGHS_ROOT_WANT"' \
+    "$script" "$p" 2>&1
+}
+rm -rf "$hsys" && mkhighs "$hsys/usr" 1 16 1
+out=$(iha "$hpfx")
+check "install_highs: distro HiGHS without HiPO rejected" "$out" \
+  'libhighs-dev 1\.16\.1\+ds-1 has no HiPO'
+check "install_highs: distro without HiPO -> source build" "$out" 'git clone'
+check "install_highs: distro without HiPO -> prefix wanted" "$out" "^WANT=$hpfx$"
+rm -rf "$hsys" && mkhighs "$hsys/usr" 1 16 1 hipo
+out=$(iha "$hpfx")
+check "install_highs: distro HiGHS with HiPO used" "$out" 'apt, with HiPO'
+check "install_highs: distro with HiPO -> /usr wanted" "$out" '^WANT=/usr$'
+check "install_highs: distro with HiPO, no build" "$out" 'git clone' !
 
 # Post-install report: the libhighs the installed plugin resolves to.
 lbin="$work/lddbin"

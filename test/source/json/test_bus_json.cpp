@@ -151,14 +151,14 @@ TEST_CASE("Bus shunt_p parses and round-trips")
 
   const auto bus = daw::json::from_json<Bus>(json_data);
   REQUIRE(bus.shunt_q.has_value());
-  CHECK(*bus.shunt_q == doctest::Approx(12.5));
+  CHECK(bus.shunt_q.value_or(-1.0) == doctest::Approx(12.5));
   REQUIRE(bus.shunt_p.has_value());
-  CHECK(*bus.shunt_p == doctest::Approx(3.0));
+  CHECK(bus.shunt_p.value_or(-1.0) == doctest::Approx(3.0));
 
   const auto json = daw::json::to_json(bus);
   const auto roundtrip = daw::json::from_json<Bus>(json);
   REQUIRE(roundtrip.shunt_p.has_value());
-  CHECK(*roundtrip.shunt_p == doctest::Approx(3.0));
+  CHECK(roundtrip.shunt_p.value_or(-1.0) == doctest::Approx(3.0));
 }
 
 TEST_CASE("Bus shunt_p absent is nullopt")

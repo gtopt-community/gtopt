@@ -15,6 +15,7 @@
 #include <sstream>
 #include <unordered_map>
 
+#include <gtopt/annual_discount_rate.hpp>
 #include <gtopt/atomic_file.hpp>
 #include <gtopt/build_info.hpp>
 #include <gtopt/case_credential.hpp>
@@ -45,8 +46,8 @@ namespace
 
 [[nodiscard]] double effective_discount_rate(const PlanningLP& planning_lp)
 {
-  return planning_lp.planning().simulation.annual_discount_rate.value_or(
-      planning_lp.options().annual_discount_rate());
+  return effective_annual_discount_rate(planning_lp.planning().simulation,
+                                        planning_lp.options());
 }
 
 /// (class, uid) → element name for the state-capable classes.
@@ -85,7 +86,10 @@ void add_names(NameMap& m, std::string_view cls, const Array& arr)
 /// the first stage after the phase (of the phase's last stage at the
 /// horizon end).  The same table feeds the run manifest (source side of a
 /// later splice) and the splice target, so a same-case splice is the
-/// identity.
+/// identity.  `discount_factor_last` uses the override of
+/// the phase's own last stage instead: the rule a target applies at its
+/// horizon end, so a case truncated at a phase boundary that loads its
+/// own phase cuts as the boundary is the identity too.
 struct PhaseTable
 {
   std::vector<CutPhaseInfo> phases {};
@@ -122,12 +126,15 @@ struct PhaseTable
     }
     const auto uid = static_cast<int>(phase.uid());
     out.override_end[uid] = override_end;
+    const double annual_end = discount_factor_at(rate, end);
     out.phases.push_back(CutPhaseInfo {
         .uid = uid,
         .start_hours = first.timeinit(),
         .end_hours = end,
         .num_stages = static_cast<int>(phase.stages().size()),
-        .discount_factor_end = discount_factor_at(rate, end) * override_end,
+        .discount_factor_end = annual_end * override_end,
+        .discount_factor_last =
+            annual_end * last.stage().discount_factor.value_or(1.0),
     });
   }
   return out;

@@ -1296,6 +1296,49 @@ with devex in the harness, and the log shows no load of that file), so
 the warm-start file does not reach the SDDP warm aperture solves today
 (the SDDP / PLP speed work).
 
+### Recommended SDDP solver profiles (measured, 1.4.0)
+
+Benchmarks on MLT cases (sin_2026_sddp L3, cen_long_term_1y,
+investigation report 2026-12-13):
+
+| Profile | Where it wins | Measured |
+|---------|---------------|----------|
+| `forward_solver_options { algorithm: "dual", advanced_basis: true }`, `backward_solver_options { algorithm: "dual" }` | every HiGHS/CPLEX SDDP case | cen 1y: forward −46 %, total −18 % |
+| CPLEX backend for small-cell MLT (cells ~1.8k rows) | solver time per iteration | 2.2× less than HiGHS 1.16.1 |
+
+Anti-patterns (measured worse or neutral — do not copy into case files):
+
+- CPLEX `Advance 2` + warm presolve as a blanket preset: **3× worse**
+  (7899 s vs 2595 s on sin_2026 L3). The basis crush starts ~7× slower per
+  iteration and never amortizes on 40 ms warm re-solves; the resident basis
+  is worth more than the reduced model.
+- Pinning `CPX_PARAM_DPRIIND` in the warm-start profile: neutral (+1.9 %,
+  noise). The default AUTO already selects steepest-edge when it pays.
+
+#### HiGHS DSE fork (optional, per-case activation)
+
+gtopt can consume the tagged fork `marcelomatus/HiGHS`,
+branch `gtopt/dse-carryover-1.16.1`, tag `gtopt-1.16.1-dse.1` (one commit on
+top of 1.16.1: carry over dual steepest-edge weights when rows are added —
+the re-solve after installing cuts skips the DSE weight re-initialization).
+
+- **ABI break, intentional**: the patch adds a member to `HighsOptionsStruct`,
+  so the fork is NOT a drop-in `libhighs.so` under a plugin built against
+  upstream headers (heap corruption reproduced). Consume by pointing
+  `CMAKE_PREFIX_PATH` at a prefix installed from this fork and rebuilding
+  gtopt — `FindHiGHS.cmake` resolves headers and library together, and the
+  plugin shadowing check passes because RUNPATH and headers coincide.
+- Arm an install with `scripts/install-highs-dse.sh` (clones the tag,
+  builds with the production flags incl. HiPO, installs to
+  `~/opt/highs-<pin>-dse.1`), then configure gtopt with
+  `-DGTOPT_HIGHS_DSE=ON` (the default prefix switches to the fork
+  automatically; `-DHIGHS_ROOT_DIR=` overrides it).
+- Measured: −27 % on synthetic warm re-solves ≥ 15k rows, −93 % on the
+  feasibility re-solve pattern, neutral (+0.7…+1.8 %) on the MLT cases
+  above; identical objectives and iteration counts everywhere.
+- Activation is per case: `carry_over_dse_weights_when_adding_rows = true`
+  in `solvers/highs_warmstart.opts` (default off, bit-identical without it).
+
 ### cuOpt tuning file (`cuopt.cfg`)
 
 When the cuOpt (GPU) backend is selected and the planning option
@@ -1794,7 +1837,7 @@ gtopt uses one exit-code table (`gtopt::ExitCode`,
 |-----------|---------|
 | `0` | Optimal solution found, or an informational command succeeded |
 | `1` | Non-optimal solution (infeasible or abandoned, but no critical error), or a failed informational command (`--check-solvers`, `--json-schema NAME`, `--list-dialects NAME`) |
-| `2` | Usage or input error (unknown flag, bad flag value, missing file, invalid JSON, bad options, no planning file), or an output directory that fails the pre-flight (not writable, a file in its place), before any solve |
+| `2` | Usage or input error (unknown flag, bad flag value, missing file, invalid JSON, bad options, no planning file), a bad `--set` (unknown key, with the nearest known keys, or invalid value), an unknown enum name of an option (`output_format: "bogus"`; the valid names are listed), an option value out of its range (`scale_objective <= 0`, a negative cost, iteration or thread count; see [Option value ranges](#option-value-ranges)), or an output directory that fails the pre-flight (not writable, a file in its place), before any solve |
 | `3` | Internal error (unexpected exception, solver crash) |
 | `4` | Stopped on request (SIGTERM / SIGINT / SIGHUP): cuts, outputs and status written |
 | `5` | Stopped on request with outputs incomplete: fast stop (second SIGTERM), no incumbent to write, or stopped before the solve; cuts and status saved when the method had any |
@@ -1803,8 +1846,39 @@ gtopt uses one exit-code table (`gtopt::ExitCode`,
 | `128+N` | Killed by signal N it does not handle (SIGKILL = 137), or by a handled one under `signal_handling: os` |
 
 Usage errors exited with `1` before 2026-12: scripts that tested for `1`
-after a mistyped flag must test for `2`.  Code `8` is reserved for a
+after a mistyped flag must test for `2`.  Since 1.4.0 the same holds for
+a bad `--set` (exited `1`) and an unknown enum name of an option
+(exited `3`).  Code `8` is reserved for a
 solver failure distinct from a non-optimal result.
+
+#### Option value ranges
+
+Before any heavy work gtopt checks every numeric option value a user
+gives (planning JSON, `--config` file, `--set`, CLI flags; global groups
+and every `cascade_options.level_array.N` override) against the range the
+defaults schema declares for it (`include/gtopt/*_defaults.hpp`, the same
+ranges `share/gtopt/gtopt-defaults.conf` is checked against).  A value out
+of range stops the run with exit code `2` and names the option, the
+value, the allowed range and the input that set it:
+
+```text
+Invalid option value: model_options.scale_objective = -1 is out of range (allowed: > 0; set by --set)
+```
+
+Main ranges: `model_options.scale_objective > 0`,
+`model_options.demand_fail_cost` and every other cost option (`$` unit)
+in `[0, 1e12]`, the other `model_options` thresholds and segment counts
+`>= 0`, `sddp_options.alpha_min` in `[-1e15, 1e15]` (a bound at the
+solver's infinity made the phase LP infeasible), `sddp_options.max_iterations`,
+`min_iterations` and the other SDDP counts and tolerances `>= 0`
+(`-1` = auto where documented), `cvar_alpha` in `[0, 1)`.  Solver options
+(`solver_options`, `monolithic_options.solver_options`,
+`sddp_options.{forward,backward}_solver_options` and the cascade level
+ones): `threads >= 0` (`0` = the backend's automatic choice),
+`max_fallbacks >= 0`, `optimal_eps`, `feasible_eps`, `barrier_eps > 0`,
+`mip_gap`, `mip_gap_abs`, `time_limit >= 0` (`0` = no limit),
+`mip_heuristic_effort` in `[0, 1]`.  A `threads` value above the
+machine's logical CPU count is clamped to it with a warning.
 
 Check `solution.csv` (or `solution.parquet`) for the solver `status` field:
 `0` = optimal, `1` = infeasible, `2` = unbounded, `5` = MIP limit

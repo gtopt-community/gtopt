@@ -106,6 +106,13 @@ def test_build_sbom_is_cyclonedx_and_deterministic(tmp_path: Path) -> None:
     assert "spdlog" in names
     assert names["spdlog"]["purl"].startswith("pkg:github/gabime/spdlog@")
     assert "HiGHS" in names
+    # HiPO (required since 1.4.0): the bundled / linked components.
+    lic = {
+        k: v["licenses"][0]["expression"] for k, v in names.items() if "licenses" in v
+    }
+    assert lic["OpenBLAS"] == "BSD-3-Clause"
+    assert lic["METIS"] == "Apache-2.0"
+    assert lic["AMD (SuiteSparse)"] == "BSD-3-Clause"
     assert names["apache-arrow"]["version"] == "23.0.1"
     plugin = names["libgtopt_solver_highs.so"]
     assert plugin["type"] == "file"
@@ -156,6 +163,9 @@ def test_sealed_build_properties_and_licences(tmp_path: Path) -> None:
     }
     assert static["glibc"] == "LGPL-2.1-or-later"
     assert static["coin-or-clp"] == "EPL-2.0" and static["highs"] == "MIT"
+    assert static["openblas"] == "BSD-3-Clause"
+    assert static["highs-hipo-metis"] == "Apache-2.0"
+    assert static["highs-hipo-amd"] == "BSD-3-Clause"
     assert not any("proprietary" in lic for lic in static.values())
 
 

@@ -62,12 +62,13 @@ void copy_bytes(void* dst, const void* src, std::size_t n) noexcept
   std::memcpy(dst, src, n);
 }
 
-/// Encode a (static) name string_view as an integer (`intptr_t` so it is
-/// portable: on 32-bit platforms a pointer is narrower than int64_t, where
-/// `bit_cast` would not compile — round-trip is in-memory only).
+/// Encode a (static) name string_view as an integer.  The pointer is
+/// bit-cast to `intptr_t` (always pointer-sized, so it also compiles on
+/// 32-bit platforms where a pointer is narrower than int64_t) and then
+/// widened; the round-trip is in-memory only.
 [[nodiscard]] std::int64_t ptr_of(std::string_view sv) noexcept
 {
-  return static_cast<std::int64_t>(reinterpret_cast<std::intptr_t>(sv.data()));
+  return static_cast<std::int64_t>(std::bit_cast<std::intptr_t>(sv.data()));
 }
 
 /// Inverse of `ptr_of`: rebuild the string_view from `(ptr, len)`.  A zero
@@ -79,7 +80,7 @@ void copy_bytes(void* dst, const void* src, std::size_t n) noexcept
   if (len == 0) {
     return {};
   }
-  return {reinterpret_cast<const char*>(static_cast<std::intptr_t>(ptr)), len};
+  return {std::bit_cast<const char*>(static_cast<std::intptr_t>(ptr)), len};
 }
 
 /// Name lengths are stored in a single byte: every class / variable /
