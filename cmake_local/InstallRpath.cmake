@@ -303,7 +303,8 @@ function(gtopt_install_with_rpath _target _destination)
   # configured (tools/package_sealed_release.sh): a plugin that was not
   # built is skipped instead of failing the install.
   set(_optional "")
-  if(GTOPT_SEALED AND _destination STREQUAL "lib/gtopt/plugins")
+  if((GTOPT_SEALED OR GTOPT_INSTALL_BUILT_PLUGINS_ONLY)
+     AND _destination STREQUAL "lib/gtopt/plugins")
     set(_optional OPTIONAL)
   endif()
   # Mach-O: file(RPATH_SET) edits ELF / XCOFF only.  install(TARGETS)

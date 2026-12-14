@@ -1446,7 +1446,7 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
       double link_elastic_cost = 0.0;
       double link_elastic_cost_ref = 0.0;
       // `forward_accept_elastic`: the accepted repair invents state
-      // energy, priced as unserved energy (demand_fail_cost × factor).
+      // energy, priced as unserved energy (elastic_voll × factor).
       const double link_accept_cost = m_options_.forward_accept_price
           * svar.energy_equivalent_factor()
           * CostHelper::cost_factor(scenario_probability(key.scenario_uid),
@@ -1458,7 +1458,7 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
       // `elastic_cost_model` is: energy valued at VOLL, in money.
       //   value_cost     = E [$/MWh] × |factor_i| [MWh/unit] × cf
       //   value_cost_ref = E [$/MWh] × cf            (one MWh at VOLL)
-      //   E  = elastic_voll() = max(1, demand_fail_cost) [USD/MWh] > 0
+      //   E  = elastic_voll() = max(1, system_voll()) [USD/MWh] > 0
       //   cf = probability × discount of the TARGET phase
       // in PHYSICAL objective units per physical state unit — the units
       // of SparseCol::cost, which add_col_disposable divides by

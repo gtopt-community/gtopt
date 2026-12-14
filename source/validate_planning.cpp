@@ -1233,8 +1233,8 @@ void check_prev_stage_link(ValidationResult& result, const Planning& planning)
   const auto& link = planning.options.model_options.prev_stage_link;
   if (link && !enum_from_name<PrevStageLink>(*link)) {
     result.errors.push_back(std::format(
-        "model_options.prev_stage_link '{}' must be 'stage', 'none' or "
-        "'period'",
+        "model_options.prev_stage_link '{}' must be 'stage', 'none', "
+        "'period' or 'phase'",
         *link));
   }
 }

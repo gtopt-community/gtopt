@@ -40,6 +40,7 @@
 #include <utility>
 
 #include <gtopt/ampl_dispatch_registry.hpp>
+#include <gtopt/annual_discount_rate.hpp>
 #include <gtopt/basis_io.hpp>
 #include <gtopt/bus_island.hpp>
 #include <gtopt/capacitor_lp.hpp>
@@ -1684,8 +1685,11 @@ void register_all_ampl_element_names(SimulationLP& sim, const System& sys)
   {
     static constexpr std::string_view options_class = "options";
     const auto& opts = sim.options();
-    sim.add_ampl_scalar(
-        options_class, "annual_discount_rate", opts.annual_discount_rate());
+    // The canonical simulation.annual_discount_rate first (the rate the
+    // stage discount factors use), then the deprecated options field.
+    sim.add_ampl_scalar(options_class,
+                        "annual_discount_rate",
+                        effective_annual_discount_rate(sim.simulation(), opts));
     sim.add_ampl_scalar(
         options_class, "scale_objective", opts.scale_objective());
     sim.add_ampl_scalar(options_class, "scale_theta", opts.scale_theta());
