@@ -1707,7 +1707,7 @@ forward realization (`Waterway.fmin_rule`).
 | `soft` | `QMin_t`, shortfall priced at `--eco-flow-fcost` (default: the FlowRight fail cost of the case) |
 | `volume` | `min(QMin_t, Q_t, B(V))` on a `FlowRight`, see below |
 | `reach` | `min(QMin_t, Q_t, R_t)`, `R_t` the water that can physically reach the central, see below |
-| `drop` | no floor; the file is ignored with a warning (the behaviour before #663) |
+| `drop` | no floor; the file is ignored with a warning (the earlier behaviour) |
 
 In `cap` a central whose upstream names have no `Flow` (zero natural
 inflow) or whose inflow carries an `inflow_model` falls back to `hard`
