@@ -233,7 +233,7 @@ def test_terminal_statuses_match_the_cpp_writers() -> None:
 
 
 def test_registry_host_sanitises() -> None:
-    assert st.registry_host("nsv-002.example.org") == "nsv-002.example.org"
+    assert st.registry_host("node-2.example.org") == "node-2.example.org"
     assert st.registry_host("we ird/hÖst") == "we_ird_h_st"
     assert st.registry_host() == st.registry_host(None)
 
@@ -242,7 +242,7 @@ def test_registry_host_sanitises() -> None:
     ("name", "expected"),
     [
         ("1234", (1234, "")),
-        ("1234@nsv-001", (1234, "nsv-001")),
+        ("1234@node-1", (1234, "node-1")),
         ("abc", None),
         ("@host", None),
         ("12x@host", None),

@@ -662,7 +662,7 @@ TEST_CASE(  // NOLINT
 
 // ─── probe after the solver already ran in this process ─────────────────────
 //
-// Regression (alienware cores, gtoptTests SIGSEGV in the probe child):
+// Regression (core dumps of a gtoptTests SIGSEGV in the probe child):
 // HiGHS 1.16 keeps one task scheduler per OS thread.  A solve on this
 // thread built one (with worker threads); a later validation probe forked
 // from this thread inherited it without its workers, and the probe's own
