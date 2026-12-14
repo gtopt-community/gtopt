@@ -167,14 +167,14 @@ function(configure_install_rpath _target)
   # plugin is dlopen'd into gtopt, which has already loaded Arrow, Parquet,
   # libsodium, ...  Walking them would put e.g. a non-system Arrow
   # directory (~/.local/lib) into every plugin RUNPATH ahead of the system
-  # solver directories, the stray-library hazard of.
+  # solver directories, the stray-library hazard.
   set(_host_targets "")
   if(NOT _target_type STREQUAL "EXECUTABLE")
     set(_host_targets ${GTOPT_INSTALL_RPATH_HOST_TARGETS})
   endif()
 
   # Breadth-first walk of the TRANSITIVE link graph (direct libraries
-  # first, so the plugin order of is kept: the solver
+  # first, so the plugin order is kept: the solver
   # library a plugin links comes before anything deeper).  Every STATIC,
   # OBJECT and INTERFACE target is followed, and so is every IMPORTED
   # shared library's INTERFACE_LINK_LIBRARIES (Parquet -> Arrow).  Before,
@@ -302,6 +302,8 @@ function(gtopt_install_with_rpath _target _destination)
   # A sealed build packages the plugins the build produced, whatever was
   # configured (tools/package_sealed_release.sh): a plugin that was not
   # built is skipped instead of failing the install.
+  # GTOPT_INSTALL_BUILT_PLUGINS_ONLY does the same for the release
+  # tarball (.github/workflows/release.yml: only the HiGHS plugin is built).
   set(_optional "")
   if((GTOPT_SEALED OR GTOPT_INSTALL_BUILT_PLUGINS_ONLY)
      AND _destination STREQUAL "lib/gtopt/plugins")

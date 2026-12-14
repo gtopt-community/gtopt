@@ -1345,9 +1345,10 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
   const auto& popts = planning_lp().options();
   const bool elastic_energy_pricing = popts.elastic_cost_model_is_energy();
   // The energy value of every elastic slack: VOLL = max(1 USD/MWh, the
-  // effective `demand_fail_cost`) (`PlanningOptionsLP::elastic_voll`; a
-  // case without VOLL, e.g. hard demand with `demand_fail_cost: 0`, uses
-  // the 1 USD/MWh fallback price, so the
+  // system VOLL) (`PlanningOptionsLP::elastic_voll`: the effective
+  // `demand_fail_cost`, else the largest per-demand `Demand.fcost`; a
+  // case without any VOLL, e.g. hard demand with `demand_fail_cost: 0`,
+  // uses the 1 USD/MWh fallback price, so the
   // slacks and the elastic cuts never lose their cost).
   // `state_violation_cost`, the element `scost` and `elastic_energy_value` are
   // NOT used.
