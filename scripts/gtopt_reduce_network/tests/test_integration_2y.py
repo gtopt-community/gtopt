@@ -36,6 +36,7 @@ from gtopt_reduce_network._reduce import ReduceConfig, reduce_case
 from gtopt_shared.dataframe import to_wide_layout
 from gtopt_shared.testing.external_cases import (
     external_case_path,
+    missing_case_reason,
 )
 
 

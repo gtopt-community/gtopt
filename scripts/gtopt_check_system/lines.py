@@ -42,7 +42,9 @@ FACTOR_TOL = 0.08
 class LineOptions:
     """Tolerances (relative, symmetric in log terms).
 
-    Defaults calibrated on the CEN PLP 2026-10 case.
+    Defaults calibrated on the CEN PLP 2026-10 case (method: the p95 of
+    the matched elements that agree within 50 %)."""
+
     x_tol: float = 0.35
     r_tol: float = 0.40
     cap_tol: float = 0.10

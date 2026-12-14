@@ -735,8 +735,7 @@ void coh_v3_side(ValidationResult& res, const CoherenceSide& side)
               "pmin",
               std::format("{:g}", m.pmin),
               std::format("V3: generator {} of {} has pmin = {:g} MW < 0 "
-                          "(an absorbing range; gtopt clamps it at 0, "
-                          ")",
+                          "(an absorbing range; gtopt clamps it at 0)",
                           m.uid,
                           side.label,
                           m.pmin));
@@ -765,8 +764,7 @@ void coh_v3_side(ValidationResult& res, const CoherenceSide& side)
               "vset",
               {},
               std::format("V3: generator {} of {} has Q limits [{:g}, {:g}] "
-                          "MVAr but no vset: the AC-OPF ignores them "
-                          "",
+                          "MVAr but no vset: the AC-OPF ignores them",
                           m.uid,
                           side.label,
                           m.qmin,
@@ -1048,8 +1046,7 @@ void coh_v4_more(ValidationResult& res, const CoherenceCase& c)
                 std::format("{:g}", l.rating_mw),
                 std::format("V4: line {} of {} models losses over the "
                             "rating {:g} MW (none or a placeholder): the "
-                            "loss PWL spans an unphysical range "
-                            "",
+                            "loss PWL spans an unphysical range",
                             l.uid,
                             side->label,
                             l.rating_mw));
