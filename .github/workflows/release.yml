@@ -114,9 +114,11 @@ jobs:
   # -------------------------------------------------------------------------
   # Linux x86_64 binary.
   #
-  # Built on ubuntu-24.04 with GCC 14, so the binary needs glibc >= 2.39
-  # and the GCC 14 libstdc++ (GLIBCXX_3.4.33): Ubuntu 24.04+, Debian 13+.
-  # Ubuntu 22.04 is not built: C++26 needs GCC 14, whose libstdc++ is
+  # Built on ubuntu-24.04 with GCC 15 (toolchain PPA), the compiler the
+  # project is pinned to; its libstdc++ / libgcc_s are newer than 24.04's,
+  # so they are bundled in lib/ (package_linux.sh --bundle-gcc-runtime).
+  # The binary needs glibc >= 2.39: Ubuntu 24.04+, Debian 13+.
+  # Ubuntu 22.04 is not built: C++26 needs GCC >= 14, whose libstdc++ is
   # newer than 22.04's, so a 22.04 binary would have to bundle libstdc++
   # (fragile next to dlopen'd vendor solver libraries) for a platform
   # install.sh does not support either.
@@ -126,8 +128,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
-      CC: gcc-14
-      CXX: g++-14
+      CC: gcc-15
+      CXX: g++-15
       VERSION: ${{ needs.prepare.outputs.version }}
       # A tag build must report exactly X.Y.Z (see the smoke tests).
       GTOPT_SMOKE_EXACT_VERSION: ${{ github.ref_type == 'tag' && '1' || '' }}
@@ -142,9 +144,9 @@ jobs:
       - name: setup ccache
         uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
         with:
-          key: gtopt-release-linux-x86_64-gcc14
+          key: gtopt-release-linux-x86_64-gcc15
           restore-keys: |
-            gtopt-release-linux-x86_64-gcc14-
+            gtopt-release-linux-x86_64-gcc15-
           max-size: 2G
           # Keep only what this job used: no stale objects in the saved snapshot.
           evict-old-files: job
@@ -165,7 +167,8 @@ jobs:
       - name: setup gcc
         uses: ./.github/actions/install-gcc
         with:
-          version: 14
+          version: 15
+          toolchain-ppa: 'true'
 
       # HiGHS is not packaged for Ubuntu 24.04: build the same release
       # install.sh uses, as a shared library, and cache it.
@@ -177,7 +180,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/highs
-          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc14
+          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc15
 
       - name: build HiGHS
         if: steps.highs-cache.outputs.cache-hit != 'true'
@@ -196,7 +199,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/highs
-          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc14
+          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc15
 
       - name: configure
         run: |
@@ -228,7 +231,8 @@ jobs:
       - name: package
         run: |
           tools/release/package_linux.sh --build-dir build --version "$VERSION" \
-            --out-dir dist --highs-license "$RUNNER_TEMP/highs/LICENSE.txt"
+            --out-dir dist --highs-license "$RUNNER_TEMP/highs/LICENSE.txt" \
+            --bundle-gcc-runtime
 
       - name: SBOM (CycloneDX)
         run: |

@@ -293,7 +293,9 @@ std::shared_ptr<GpuMonitor::Nvml> GpuMonitor::open_nvml(int& out_count)
         "check (nvmlSystemGetNVMLVersion)");
     return nullptr;  // handle closed by ~Nvml
   }
-  SPDLOG_DEBUG("GpuMonitor: loaded NVML {}", version);
+  SPDLOG_DEBUG(
+      "GpuMonitor: loaded NVML {}",
+      std::string_view {version.begin(), std::ranges::find(version, '\0')});
 
   auto* init = dynlib_function<nvmlInit_fn>(handle, "nvmlInit_v2");
   auto* get_count =
