@@ -262,3 +262,18 @@ def test_read_candidates_csv_errors(tmp_path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8")
     with pytest.raises(DeriveCaseError):
         read_candidates_csv(path)
+
+
+def test_derive_case_from_compressed_base(base: Path, tmp_path: Path) -> None:
+    from gtopt_shared.committed_csv import zstd_compress  # noqa: PLC0415
+
+    packed = base.with_name(base.name + ".zst")
+    packed.write_bytes(zstd_compress(base.read_bytes()))
+    base.unlink()
+    out_dir = tmp_path / "from_zst"
+    info = derive_case(packed, UnitSpec(kind="thermal", bus=1, capacity=5), out_dir)
+    # The derived planning is written plain, named after the logical JSON.
+    assert info.json_path == out_dir / "case.json"
+    assert not (out_dir / "case.json.zst").exists()
+    doc = json.loads(info.json_path.read_text(encoding="utf-8"))
+    assert doc["system"]["name"] == "tiny+NEW_THERMAL_1_5MW"

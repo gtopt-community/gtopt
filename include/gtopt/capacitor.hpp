@@ -76,6 +76,11 @@ struct Capacitor
   OptTRealFieldSched annual_derating {};
   OptBool integer_expmod {};
   /// @}
+
+  /// Optional geographic position, WGS84 decimal degrees (EPSG:4326).
+  /// Pure metadata for maps and exports: never read by the LP.
+  OptReal lat {};  ///< Latitude [deg], -90..90 (north positive)
+  OptReal lon {};  ///< Longitude [deg], -180..180 (east positive)
 };
 
 }  // namespace gtopt

@@ -1,0 +1,15 @@
+{
+  "// description": [
+    "SDDP lower bound of eflow_none_sddp.json after 30 iterations",
+    "= value of the 3x3x3 hazard-decision tree (reference_lp.py, tree_hd).",
+    "With cut_sharing none the upper bound is the scenes' own-path cost,",
+    "not the tree expectation, so only lower_bound is pinned."
+  ],
+  "tolerance": {
+    "abs": 1e-05,
+    "rel": 1e-06
+  },
+  "solver_status": {
+    "lower_bound": 11.722222222222223
+  }
+}

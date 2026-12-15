@@ -38,6 +38,8 @@
     },
     "method": "cascade",
     "model_options": {
+      "ac_check_base_mva": 100.0,
+      "line_impedance_units": "pu",
       "scale_objective": 1000.0,
       "use_kirchhoff": true,
       "use_single_bus": false
@@ -465,8 +467,6 @@
         "bus_b": 2,
         "name": "l1_2",
         "reactance": 0.0575,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 1
       },
       {
@@ -474,8 +474,6 @@
         "bus_b": 3,
         "name": "l1_3",
         "reactance": 0.1652,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 2
       },
       {
@@ -483,8 +481,6 @@
         "bus_b": 4,
         "name": "l2_4",
         "reactance": 0.1737,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 3
       },
       {
@@ -492,8 +488,6 @@
         "bus_b": 4,
         "name": "l3_4",
         "reactance": 0.0379,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 4
       },
       {
@@ -501,8 +495,6 @@
         "bus_b": 5,
         "name": "l2_5",
         "reactance": 0.1983,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 5
       },
       {
@@ -510,8 +502,6 @@
         "bus_b": 6,
         "name": "l2_6",
         "reactance": 0.1763,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 6
       },
       {
@@ -519,8 +509,6 @@
         "bus_b": 6,
         "name": "l4_6",
         "reactance": 0.0414,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 7
       },
       {
@@ -528,8 +516,6 @@
         "bus_b": 7,
         "name": "l5_7",
         "reactance": 0.116,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 8
       },
       {
@@ -537,8 +523,6 @@
         "bus_b": 7,
         "name": "l6_7",
         "reactance": 0.082,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 9
       },
       {
@@ -546,8 +530,6 @@
         "bus_b": 8,
         "name": "l6_8",
         "reactance": 0.042,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 10
       },
       {
@@ -555,8 +537,6 @@
         "bus_b": 14,
         "name": "l12_14",
         "reactance": 0.2559,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 11
       },
       {
@@ -564,8 +544,6 @@
         "bus_b": 15,
         "name": "l12_15",
         "reactance": 0.1304,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 12
       },
       {
@@ -573,8 +551,6 @@
         "bus_b": 16,
         "name": "l12_16",
         "reactance": 0.1987,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 13
       },
       {
@@ -582,8 +558,6 @@
         "bus_b": 15,
         "name": "l14_15",
         "reactance": 0.1997,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 14
       },
       {
@@ -591,8 +565,6 @@
         "bus_b": 17,
         "name": "l16_17",
         "reactance": 0.1923,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 15
       },
       {
@@ -600,8 +572,6 @@
         "bus_b": 18,
         "name": "l15_18",
         "reactance": 0.2185,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 16
       },
       {
@@ -609,8 +579,6 @@
         "bus_b": 19,
         "name": "l18_19",
         "reactance": 0.1292,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 17
       },
       {
@@ -618,8 +586,6 @@
         "bus_b": 20,
         "name": "l19_20",
         "reactance": 0.068,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 18
       },
       {
@@ -627,8 +593,6 @@
         "bus_b": 20,
         "name": "l10_20",
         "reactance": 0.209,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 19
       },
       {
@@ -636,8 +600,6 @@
         "bus_b": 17,
         "name": "l10_17",
         "reactance": 0.0845,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 20
       },
       {
@@ -645,8 +607,6 @@
         "bus_b": 21,
         "name": "l10_21",
         "reactance": 0.0749,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 21
       },
       {
@@ -654,8 +614,6 @@
         "bus_b": 22,
         "name": "l10_22",
         "reactance": 0.1499,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 22
       },
       {
@@ -663,8 +621,6 @@
         "bus_b": 22,
         "name": "l21_22",
         "reactance": 0.0236,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 23
       },
       {
@@ -672,8 +628,6 @@
         "bus_b": 23,
         "name": "l15_23",
         "reactance": 0.202,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 24
       },
       {
@@ -681,8 +635,6 @@
         "bus_b": 24,
         "name": "l22_24",
         "reactance": 0.179,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 25
       },
       {
@@ -690,8 +642,6 @@
         "bus_b": 24,
         "name": "l23_24",
         "reactance": 0.27,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 26
       },
       {
@@ -699,8 +649,6 @@
         "bus_b": 25,
         "name": "l24_25",
         "reactance": 0.3292,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 27
       },
       {
@@ -708,8 +656,6 @@
         "bus_b": 26,
         "name": "l25_26",
         "reactance": 0.38,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 28
       },
       {
@@ -717,8 +663,6 @@
         "bus_b": 27,
         "name": "l25_27",
         "reactance": 0.2087,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 29
       },
       {
@@ -726,8 +670,6 @@
         "bus_b": 29,
         "name": "l27_29",
         "reactance": 0.4153,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 30
       },
       {
@@ -735,8 +677,6 @@
         "bus_b": 30,
         "name": "l27_30",
         "reactance": 0.6027,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 31
       },
       {
@@ -744,8 +684,6 @@
         "bus_b": 30,
         "name": "l29_30",
         "reactance": 0.4533,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 32
       },
       {
@@ -753,8 +691,6 @@
         "bus_b": 28,
         "name": "l8_28",
         "reactance": 0.2,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 33
       },
       {
@@ -762,8 +698,6 @@
         "bus_b": 28,
         "name": "l6_28",
         "reactance": 0.0599,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 34
       },
       {

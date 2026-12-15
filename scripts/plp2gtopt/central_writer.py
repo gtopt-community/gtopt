@@ -2,6 +2,7 @@
 
 """Writer for converting central data to JSON format."""
 
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict
 import typing
@@ -49,6 +50,21 @@ class Generator(TypedDict):
     pmax: float | str
     pmin: float | str
     type: str
+
+
+def max_mance_capacity(nominal: Any, mance: Optional[Dict[str, Any]]) -> Any:
+    """``max(nominal, max finite plpmance.dat block pmax)`` [MW].
+
+    ``nominal`` is returned unchanged when it is not a number, when
+    there is no maintenance entry, or when no block pmax exceeds it.
+    """
+    if mance is None or not isinstance(nominal, (int, float)):
+        return nominal
+    raw = mance.get("pmax")
+    values: Any = [] if raw is None else raw
+    block_pmax = [float(v) for v in values if v is not None and math.isfinite(float(v))]
+    top = max(block_pmax, default=float(nominal))
+    return top if top > float(nominal) else nominal
 
 
 class CentralWriter(BaseWriter):
@@ -227,7 +243,7 @@ class CentralWriter(BaseWriter):
                 central_name,
                 bus_number,
                 gcost=gcost,
-                capacity=central["pmax"],
+                capacity=self.capacity_of(central_name, central["pmax"]),
                 pmax=pmax,
                 pmin=pmin,
                 type=gen_type,
@@ -257,6 +273,24 @@ class CentralWriter(BaseWriter):
         self.pmin_policy.report()
 
         return json_centrals
+
+    def capacity_of(self, central_name: str, nominal: Any) -> Any:
+        """``Generator.capacity`` [MW]: PLP ``PotMax`` (plpcnfce.dat), raised
+        to the largest per-block ``PotMax`` of plpmance.dat when that is
+        above it.
+
+        The per-block ``pmax`` schedule comes from plpmance.dat and the
+        scalar capacity from plpcnfce.dat; the two files are rounded
+        independently (CEN ANGAMOS_2: 234.33 MW per block vs 234.3 MW
+        nominal), and ``Generator.pmax > capacity`` is an input warning
+        in gtopt.  Taking the max keeps capacity >= every block pmax.
+        """
+        return max_mance_capacity(
+            nominal,
+            self.mance_parser.get_mance_by_name(central_name)
+            if self.mance_parser is not None
+            else None,
+        )
 
     def _write_parquet_files(self) -> Dict[str, List[str]]:
         """Write demand data to Parquet file format."""

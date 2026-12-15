@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 #include <gtopt/config_file.hpp>
@@ -101,6 +102,18 @@ std::expected<std::vector<IniEntry>, std::string> parse_ini_text_strict(
 std::expected<std::vector<IniEntry>, std::string> parse_ini_file_strict(
     const std::filesystem::path& path)
 {
+  // An operator INI config is a few KB; the cap stops a pathological
+  // file before the whole-file read below.
+  constexpr std::uintmax_t max_ini_bytes = std::uintmax_t {4} * 1024 * 1024;
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(path, ec);
+  if (!ec && size > max_ini_bytes) {
+    return std::unexpected(
+        std::format("{} is {} bytes, over the {}-byte limit: refused",
+                    path.string(),
+                    size,
+                    max_ini_bytes));
+  }
   std::ifstream file(path, std::ios::binary);
   if (!file.is_open()) {
     return std::unexpected(

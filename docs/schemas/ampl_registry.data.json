@@ -21,7 +21,7 @@
         "stage",
         "block"
       ],
-      "desc": "stage \u00d7 block (e.g. pmax, tmax_ab)"
+      "desc": "stage × block (e.g. pmax, tmax_ab)"
     },
     {
       "name": "ST",
@@ -29,7 +29,7 @@
         "scenario",
         "stage"
       ],
-      "desc": "scenario \u00d7 stage (e.g. capainst, eini)"
+      "desc": "scenario × stage (e.g. capainst, eini)"
     },
     {
       "name": "STB",
@@ -38,7 +38,7 @@
         "stage",
         "block"
       ],
-      "desc": "scenario \u00d7 stage \u00d7 block (e.g. generation, flowp)"
+      "desc": "scenario × stage × block (e.g. generation, flowp)"
     }
   ],
   "element_classes": [
@@ -47,8 +47,13 @@
     "ammonia_storage",
     "battery",
     "bus",
+    "capacitor",
     "carrier_converter",
+    "carrier_process",
     "commitment",
+    "commodity_demand",
+    "commodity_node",
+    "commodity_storage",
     "converter",
     "decision_variable",
     "demand",
@@ -57,6 +62,12 @@
     "flow",
     "flow_right",
     "fuel",
+    "gas_compressor",
+    "gas_demand",
+    "gas_node",
+    "gas_pipe",
+    "gas_supply",
+    "gas_turbine",
     "generator",
     "hydrogen_demand",
     "hydrogen_node",
@@ -65,6 +76,7 @@
     "inertia_zone",
     "junction",
     "line",
+    "line_commitment",
     "lng_terminal",
     "reserve_provision",
     "reserve_zone",
@@ -80,24 +92,85 @@
     "waterway"
   ],
   "lp_variables": [
-    "capacity",
+    "activity",
+    "activity_2",
+    "activity_3",
+    "activity_4",
+    "activity_5",
+    "activity_6",
+    "activity_7",
+    "activity_8",
+    "angle",
+    "auction",
+    "bypass",
+    "capacost",
     "capainst",
     "charge",
+    "delivery",
     "discharge",
+    "dn",
+    "dn_provision",
+    "dn_requirement",
+    "down",
+    "dprovision",
+    "drain",
+    "drequirement",
+    "efin",
+    "eini",
+    "emissions",
     "energy",
+    "expmod",
+    "extraction",
     "fail",
+    "filtration",
     "flow",
-    "flowp",
+    "flow_in",
+    "flow_out",
+    "forfeit",
+    "fout",
+    "free_allocation",
+    "fuel",
     "generation",
-    "lmax",
+    "input",
+    "linepack",
     "load",
-    "pmax",
+    "loss",
+    "offtake",
+    "phase_shift_angle",
+    "pi",
+    "power",
+    "prov",
+    "qgen",
+    "regas",
+    "req",
+    "saving",
+    "seepage",
+    "served",
+    "shutdown",
+    "slack",
+    "slack_neg",
+    "slack_pos",
+    "soft_emin",
     "spill",
+    "spot",
+    "startup",
+    "status",
     "theta",
-    "volume"
+    "throughput",
+    "up",
+    "up_provision",
+    "up_requirement",
+    "uprovision",
+    "urequirement",
+    "value",
+    "value_in",
+    "volume",
+    "vsq"
   ],
   "params_by_class": {
     "allowance_pool": [
+      "auction_cap",
+      "auction_price",
       "delivery",
       "ecost",
       "emax",
@@ -121,13 +194,38 @@
       "efficiency",
       "ocost"
     ],
+    "carrier_process": [
+      "annual_fixed_cost",
+      "capacity_factor",
+      "capacity_to_activity",
+      "capmin",
+      "vcost"
+    ],
+    "commodity_demand": [
+      "lmax",
+      "lmin",
+      "max_energy",
+      "min_energy",
+      "min_energy_cost",
+      "price"
+    ],
+    "commodity_storage": [
+      "ecost",
+      "emax",
+      "emin",
+      "input_efficiency",
+      "output_efficiency"
+    ],
     "demand": [
       "fcost",
       "lmax",
-      "lossfactor"
+      "lossfactor",
+      "qload"
     ],
     "emission_source": [
+      "fuel_rate",
       "rate",
+      "upstream_fuel_rate",
       "upstream_rate"
     ],
     "emission_zone": [
@@ -152,10 +250,37 @@
       "price",
       "upstream_emission_factor"
     ],
+    "gas_compressor": [
+      "fmax",
+      "max_ratio",
+      "power_max"
+    ],
+    "gas_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "gas_node": [
+      "pmax",
+      "pmin",
+      "pressure_cost"
+    ],
+    "gas_pipe": [
+      "fmax"
+    ],
+    "gas_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
+    "gas_turbine": [
+      "heat_rate"
+    ],
     "generator": [
       "emission_rate",
       "gcost",
       "heat_rate",
+      "initial_generation",
       "lossfactor",
       "pmax",
       "pmin"
@@ -165,6 +290,7 @@
       "lmin",
       "max_energy",
       "min_energy",
+      "min_energy_cost",
       "price"
     ],
     "hydrogen_storage": [
@@ -175,18 +301,46 @@
       "output_efficiency"
     ],
     "line": [
+      "conductor_rating_ab",
+      "conductor_rating_ba",
+      "equipment_rating_ab",
+      "equipment_rating_ba",
+      "loss_envelope",
       "lossfactor",
+      "lte_rating_ab",
+      "lte_rating_ba",
+      "max_flow",
+      "max_rating",
+      "min_flow",
+      "min_rating",
+      "outage_max_rating",
+      "outage_min_rating",
+      "overload_max_rating",
+      "overload_min_rating",
       "phase_shift_deg",
       "reactance",
       "resistance",
+      "security_limit_ab",
+      "security_limit_ba",
+      "ste_rating_ab",
+      "ste_rating_ba",
       "tap_ratio",
       "tcost",
       "tmax_ab",
       "tmax_ba",
+      "units_out",
       "voltage"
     ],
     "lng_terminal": [
-      "delivery"
+      "delivery",
+      "delivery_cost",
+      "diversion_cost",
+      "diversion_value",
+      "ecost",
+      "emax",
+      "emin",
+      "spot_cargo_max",
+      "spot_cost"
     ],
     "reservoir": [
       "capacity",
@@ -227,47 +381,148 @@
   },
   "attributes_by_class": {
     "allowance_pool": [
+      "auction",
+      "auction_cap",
+      "auction_price",
       "delivery",
       "ecost",
-      "emax",
-      "emin"
-    ],
-    "ammonia_storage": [
-      "ecost",
-      "emax",
-      "emin",
-      "input_efficiency",
-      "output_efficiency"
-    ],
-    "battery": [
-      "charge",
-      "discharge",
-      "ecost",
+      "efin",
+      "eini",
       "emax",
       "emin",
       "energy",
+      "free_allocation",
+      "soft_emin"
+    ],
+    "ammonia_storage": [
+      "capacost",
+      "capainst",
+      "charge",
+      "discharge",
+      "ecost",
+      "efin",
+      "eini",
+      "emax",
+      "emin",
+      "energy",
+      "expmod",
       "input_efficiency",
-      "output_efficiency"
+      "output_efficiency",
+      "soft_emin"
+    ],
+    "battery": [
+      "capacost",
+      "capainst",
+      "charge",
+      "discharge",
+      "ecost",
+      "efin",
+      "eini",
+      "emax",
+      "emin",
+      "energy",
+      "expmod",
+      "flow",
+      "input_efficiency",
+      "output_efficiency",
+      "soft_emin",
+      "throughput"
+    ],
+    "bus": [
+      "angle",
+      "theta",
+      "vsq"
+    ],
+    "capacitor": [
+      "capacost",
+      "capainst",
+      "expmod"
     ],
     "carrier_converter": [
+      "capacost",
+      "capainst",
       "efficiency",
+      "expmod",
+      "input",
       "ocost"
     ],
+    "carrier_process": [
+      "activity",
+      "activity_2",
+      "activity_3",
+      "activity_4",
+      "activity_5",
+      "activity_6",
+      "activity_7",
+      "activity_8",
+      "annual_fixed_cost",
+      "capacity_factor",
+      "capacity_to_activity",
+      "capacost",
+      "capainst",
+      "capmin",
+      "expmod",
+      "vcost"
+    ],
     "commitment": [
+      "power",
       "shutdown",
       "startup",
       "status"
     ],
+    "commodity_demand": [
+      "lmax",
+      "lmin",
+      "load",
+      "max_energy",
+      "min_energy",
+      "min_energy_cost",
+      "price"
+    ],
+    "commodity_storage": [
+      "capacost",
+      "capainst",
+      "charge",
+      "discharge",
+      "ecost",
+      "efin",
+      "eini",
+      "emax",
+      "emin",
+      "energy",
+      "expmod",
+      "input_efficiency",
+      "output_efficiency",
+      "soft_emin"
+    ],
+    "converter": [
+      "capacost",
+      "capainst",
+      "charge",
+      "discharge",
+      "expmod",
+      "flow"
+    ],
     "decision_variable": [
-      "value"
+      "value",
+      "value_in"
     ],
     "demand": [
+      "capacost",
+      "capainst",
+      "expmod",
+      "fail",
       "fcost",
       "lmax",
-      "lossfactor"
+      "load",
+      "lossfactor",
+      "qload"
     ],
     "emission_source": [
+      "emissions",
+      "fuel_rate",
       "rate",
+      "upstream_fuel_rate",
       "upstream_rate"
     ],
     "emission_zone": [
@@ -275,8 +530,14 @@
       "cap_cost",
       "price"
     ],
+    "flow": [
+      "discharge",
+      "flow"
+    ],
     "flow_right": [
+      "bypass",
       "fcost",
+      "flow",
       "fmax",
       "fmin",
       "target",
@@ -289,18 +550,62 @@
       "max_offtake_cost",
       "min_offtake",
       "min_offtake_cost",
+      "offtake",
       "price",
       "upstream_emission_factor"
     ],
+    "gas_compressor": [
+      "flow",
+      "fmax",
+      "fuel",
+      "max_ratio",
+      "power",
+      "power_max"
+    ],
+    "gas_demand": [
+      "fail",
+      "fail_cost",
+      "load",
+      "served"
+    ],
+    "gas_node": [
+      "pi",
+      "pmax",
+      "pmin",
+      "pressure_cost"
+    ],
+    "gas_pipe": [
+      "flow",
+      "flow_in",
+      "flow_out",
+      "fmax",
+      "linepack"
+    ],
+    "gas_supply": [
+      "cost",
+      "flow",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
+    "gas_turbine": [
+      "fuel",
+      "generation",
+      "heat_rate"
+    ],
     "generator": [
+      "capacost",
+      "capainst",
       "emission_rate",
+      "expmod",
       "gcost",
       "generation",
-      "generation_prev",
       "heat_rate",
+      "initial_generation",
       "lossfactor",
       "pmax",
-      "pmin"
+      "pmin",
+      "qgen"
     ],
     "hydrogen_demand": [
       "lmax",
@@ -308,63 +613,177 @@
       "load",
       "max_energy",
       "min_energy",
+      "min_energy_cost",
       "price"
     ],
     "hydrogen_storage": [
+      "capacost",
+      "capainst",
+      "charge",
+      "discharge",
       "ecost",
+      "efin",
+      "eini",
       "emax",
       "emin",
+      "energy",
+      "expmod",
       "input_efficiency",
-      "output_efficiency"
+      "output_efficiency",
+      "soft_emin"
+    ],
+    "inertia_provision": [
+      "prov"
+    ],
+    "inertia_zone": [
+      "req"
+    ],
+    "junction": [
+      "drain"
     ],
     "line": [
+      "capacost",
+      "capainst",
+      "conductor_rating_ab",
+      "conductor_rating_ba",
+      "equipment_rating_ab",
+      "equipment_rating_ba",
+      "expmod",
       "flow",
+      "loss",
+      "loss_envelope",
       "lossfactor",
+      "lte_rating_ab",
+      "lte_rating_ba",
+      "max_flow",
+      "max_rating",
+      "min_flow",
+      "min_rating",
+      "outage_max_rating",
+      "outage_min_rating",
+      "overload_max_rating",
+      "overload_min_rating",
+      "phase_shift_angle",
       "phase_shift_deg",
       "reactance",
       "resistance",
+      "security_limit_ab",
+      "security_limit_ba",
+      "ste_rating_ab",
+      "ste_rating_ba",
       "tap_ratio",
       "tcost",
       "tmax_ab",
       "tmax_ba",
+      "units_out",
       "voltage"
     ],
+    "line_commitment": [
+      "status"
+    ],
     "lng_terminal": [
-      "delivery"
+      "delivery",
+      "delivery_cost",
+      "diversion_cost",
+      "diversion_value",
+      "drain",
+      "ecost",
+      "efin",
+      "eini",
+      "emax",
+      "emin",
+      "energy",
+      "fuel",
+      "regas",
+      "soft_emin",
+      "spill",
+      "spot",
+      "spot_cargo_max",
+      "spot_cost",
+      "volume"
     ],
     "reserve_provision": [
       "dn",
-      "up"
+      "dn_provision",
+      "down",
+      "dprovision",
+      "up",
+      "up_provision",
+      "uprovision"
+    ],
+    "reserve_zone": [
+      "dn",
+      "dn_requirement",
+      "down",
+      "drequirement",
+      "up",
+      "up_requirement",
+      "urequirement"
     ],
     "reservoir": [
       "capacity",
+      "drain",
       "ecost",
       "efin",
-      "emax",
-      "emin"
-    ],
-    "thermal_storage": [
-      "ecost",
+      "eini",
       "emax",
       "emin",
+      "energy",
+      "extraction",
+      "soft_emin",
+      "spill",
+      "volume"
+    ],
+    "seepage": [
+      "filtration",
+      "flow",
+      "seepage"
+    ],
+    "thermal_storage": [
+      "capacost",
+      "capainst",
+      "charge",
+      "discharge",
+      "ecost",
+      "efin",
+      "eini",
+      "emax",
+      "emin",
+      "energy",
+      "expmod",
       "input_efficiency",
-      "output_efficiency"
+      "output_efficiency",
+      "soft_emin"
     ],
     "turbine": [
       "capacity",
       "efficiency",
+      "flow",
+      "generation",
       "production_factor"
     ],
     "user_constraint": [
-      "rhs"
+      "rhs",
+      "slack",
+      "slack_neg",
+      "slack_pos"
     ],
     "volume_right": [
       "demand",
+      "efin",
+      "eini",
       "emax",
       "emin",
+      "energy",
+      "extraction",
       "fail_cost",
+      "flow",
       "fmax",
-      "saving_rate"
+      "forfeit",
+      "fout",
+      "saving",
+      "saving_rate",
+      "soft_emin"
     ],
     "waterway": [
       "capacity",
@@ -375,5 +794,5 @@
       "lossfactor"
     ]
   },
-  "_provenance": "static: ampl_dispatch_registry.cpp params \u222a observed support/**/*.pampl (INCOMPLETE \u2014 per-class LP variables only where a .pampl already uses them; regenerate with --registry-dump from gtopt --dump-ampl-registry)"
+  "_provenance": "generated by tools/gen_ampl_registry_data.py from docs/user-constraints.md §3 (kept equal to the C++ registries by test_user_constraint_attr_catalogue.cpp) and gtopt_check_pampl ELEMENT_TYPES"
 }

@@ -15,6 +15,7 @@
 #include <gtopt/gas_supply_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reported_emission.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/system_context.hpp>
@@ -28,6 +29,13 @@ GasSupplyLP::GasSupplyLP(const GasSupply& supply, const InputContext& ic)
     , fmax_(ic, Element::class_name, id(), std::move(object().fmax))
     , cost_(ic, Element::class_name, id(), std::move(object().cost))
 {
+}
+
+bool GasSupplyLP::is_built(const SystemContext& sc, const StageLP& stage) const
+{
+  return is_active(stage)
+      && sc.element<GasNodeLP>(GasNodeLPSId {gas_supply().gas_node})
+             .is_active(stage);
 }
 
 bool GasSupplyLP::add_to_lp(SystemContext& sc,
@@ -50,14 +58,25 @@ bool GasSupplyLP::add_to_lp(SystemContext& sc,
   const auto& blocks = stage.blocks();
   const auto stage_uid = stage.uid();
   const auto scen_uid = scenario.uid();
-  const double cost = cost_.at(stage_uid).value_or(0.0);
+  // A gas purchase is money: under objective_mode = emissions it costs
+  // 0 tCO₂-eq (the gas emits where it is burnt: the GasTurbine /
+  // EmissionSource), not its price read as tCO₂-eq.
+  const double cost = reported_emission_cost(
+      sc.options(), cost_.at(stage_uid).value_or(0.0), {});
 
+  // ``lp_reduction``: a block with ``fmin = fmax = 0`` has a flow column
+  // pinned at [0, 0] — not built (optimum-neutral; the volume row skips
+  // it, the flow output and the PAMPL ``gas_supply.flow`` read 0).
+  const bool reduce = sc.options().lp_reduction();
   BIndexHolder<ColIndex> cols;
   map_reserve(cols, blocks.size());
   for (const auto& block : blocks) {
     const auto buid = block.uid();
     const double lo = std::max(0.0, fmin_.at(stage_uid, buid).value_or(0.0));
     const double hi = fmax_.at(stage_uid, buid).value_or(LinearProblem::DblMax);
+    if (reduce && lo == 0.0 && hi <= 0.0) {
+      continue;
+    }
     const auto col = lp.add_col(SparseCol {
         .lowb = lo,
         .uppb = std::max(lo, hi),
@@ -83,7 +102,9 @@ bool GasSupplyLP::add_to_lp(SystemContext& sc,
         .context = make_stage_context(scen_uid, stage_uid),
     };
     for (const auto& block : blocks) {
-      row[cols.at(block.uid())] = block.duration();
+      if (const auto it = cols.find(block.uid()); it != cols.end()) {
+        row[it->second] = block.duration();
+      }
     }
     volume_rows_[{scen_uid, stage_uid}] =
         lp.add_row(std::move(row).less_equal(*vol));
@@ -93,7 +114,7 @@ bool GasSupplyLP::add_to_lp(SystemContext& sc,
   flow_cols_[st_key] = std::move(cols);
   sc.add_ampl_variable(
       ampl_name, uid(), FlowName, scenario, stage, flow_cols_.at(st_key));
-  {
+  if (sc.need_ampl_element_metadata(ampl_name, uid())) {
     AmplElementMetadata metadata;
     metadata.reserve(2);
     if (const auto& t = gas_supply().type) {

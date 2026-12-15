@@ -13,6 +13,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <format>
 #include <functional>
 #include <mutex>
@@ -22,13 +23,15 @@
 #include <utility>
 
 #include <gtopt/aperture_data_cache.hpp>
+#include <gtopt/approx_bytes.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/object_lp.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/state_codec.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -64,7 +67,7 @@ inline void warn_profile_above_one(std::string_view class_name,
     return;
   }
   if (seen.size() <= max_detailed) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "{} uid={} '{}': profile value {:.6g} > 1; profiles are per-unit "
         "factors of the owner capacity, not MW{}",
         class_name,
@@ -73,7 +76,7 @@ inline void warn_profile_above_one(std::string_view class_name,
         max_value,
         clamped ? " (availability capped at min(capacity·profile, pmax))" : "");
   } else if (seen.size() == max_detailed + 1) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "{}: more profile elements with values > 1 (per-unit expected); "
         "further warnings suppressed",
         class_name);
@@ -182,6 +185,10 @@ public:
 
     double max_profile = 0.0;
 
+    // The dedupe key below is a runtime string (class name + uid): these
+    // locals keep it from being formatted again on every skipped block.
+    bool missing_value_seen = false;
+    bool no_owner_col_seen = false;
     for (const auto& block : blocks) {
       const auto buid = block.uid();
 
@@ -190,6 +197,9 @@ public:
       // Both skips below warn once per element (first occurrence), not
       // once per (scenario, stage, block).
       if (!block_profile.has_value()) {
+        if (std::exchange(missing_value_seen, true)) {
+          continue;
+        }
         warn_once_per_key(
             std::format("profile:{}:{}:missing_value", full_class_name, uid()),
             "{} uid={}: missing profile value (first at scenario={} "
@@ -205,6 +215,9 @@ public:
 
       const auto ecol_it = element_cols.find(buid);
       if (ecol_it == element_cols.end()) {
+        if (std::exchange(no_owner_col_seen, true)) {
+          continue;
+        }
         warn_once_per_key(
             std::format("profile:{}:{}:no_owner_col", full_class_name, uid()),
             "{} uid={}: owner has no element column (first at scenario={} "
@@ -339,6 +352,10 @@ public:
       STBIndexHolder<double> sol_values;
       STBIndexHolder<double> cost_values;
       const bool with_cost = out.has_col_costs() && out.has_row_duals();
+      map_reserve(sol_values, capacity_info.size());
+      if (with_cost) {
+        map_reserve(cost_values, capacity_info.size());
+      }
       for (const auto& [st_key, info] : capacity_info) {
         BIndexHolder<double> sol_block;
         BIndexHolder<double> cost_block;
@@ -346,6 +363,10 @@ public:
           const auto sc_it = spillover_cols.find(st_key);
           if (sc_it == spillover_cols.end()) {
             continue;
+          }
+          map_reserve(sol_block, sc_it->second.size());
+          if (with_cost) {
+            map_reserve(cost_block, sc_it->second.size());
           }
           for (const auto& [buid, scol] : sc_it->second) {
             sol_block[buid] = out.primal(scol);
@@ -356,6 +377,10 @@ public:
         } else {
           const auto row_it = spillover_rows.find(st_key);
           const double cap_sol = info.cap_col ? out.primal(*info.cap_col) : 0.0;
+          map_reserve(sol_block, info.elem_cols.size());
+          if (with_cost && row_it != spillover_rows.end()) {
+            map_reserve(cost_block, info.elem_cols.size());
+          }
           for (const auto& [buid, ecol] : info.elem_cols) {
             const double avail = info.cap_col
                 ? std::min(info.avail.at(buid) * cap_sol,
@@ -489,6 +514,37 @@ public:
     return true;
   }
 
+  /// Approximate bytes of the state `update_aperture` reads (the object
+  /// plus its spillover / capacity index maps; the profile schedule is
+  /// not counted).  For the aperture-resident accounting log.
+  [[nodiscard]] std::size_t aperture_state_bytes() const noexcept
+  {
+    return sizeof(*this) + gtopt::approx_heap_bytes(spillover_cols)
+        + gtopt::approx_heap_bytes(spillover_rows)
+        + gtopt::approx_heap_bytes(capacity_info);
+  }
+
+  /// `aperture_resident_storage = compressed | disk`: write / read back /
+  /// free the index state `update_aperture` and `add_to_output` read.
+  void write_aperture_state(StateWriter& w) const
+  {
+    w.put(spillover_cols);
+    w.put(spillover_rows);
+    w.put(capacity_info);
+  }
+  void read_aperture_state(StateReader& r)
+  {
+    r.get(spillover_cols);
+    r.get(spillover_rows);
+    r.get(capacity_info);
+  }
+  void free_aperture_state() noexcept
+  {
+    spillover_cols = decltype(spillover_cols) {};
+    spillover_rows = decltype(spillover_rows) {};
+    capacity_info = decltype(capacity_info) {};
+  }
+
 private:
   /// Capacity info stored during LP construction for aperture updates
   /// and slack-free output reconstruction.
@@ -505,6 +561,36 @@ private:
     BIndexHolder<double> elem_upp {};
     /// Fixed capacity: available `A`; capacity column: effective profile.
     BIndexHolder<double> avail {};
+
+    [[nodiscard]] std::size_t approx_heap_bytes() const noexcept
+    {
+      return gtopt::approx_heap_bytes(elem_cols)
+          + gtopt::approx_heap_bytes(elem_upp)
+          + gtopt::approx_heap_bytes(avail);
+    }
+
+    void write_state(StateWriter& w) const
+    {
+      w.put(cap_col);
+      w.put(stage_capacity);
+      w.put(max_capacity);
+      w.put(slack_free);
+      w.put(clamp);
+      w.put(elem_cols);
+      w.put(elem_upp);
+      w.put(avail);
+    }
+    void read_state(StateReader& r)
+    {
+      r.get(cap_col);
+      r.get(stage_capacity);
+      r.get(max_capacity);
+      r.get(slack_free);
+      r.get(clamp);
+      r.get(elem_cols);
+      r.get(elem_upp);
+      r.get(avail);
+    }
   };
 
   /// Spillover column indices (scenario × stage × block); slack form only

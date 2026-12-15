@@ -9,17 +9,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <format>
 #include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "osi_solver_backend.hpp"
 
 #include <coin/ClpConfig.h>
+#include <coin/ClpEventHandler.hpp>
 #include <coin/Clp_C_Interface.h>
 #include <coin/CoinError.hpp>
 #include <coin/CoinLpIO.hpp>
@@ -31,10 +34,13 @@
 #include <coin/OsiClpSolverInterface.hpp>
 #include <coin/OsiSolverInterface.hpp>
 #include <gtopt/log_and_throw.hpp>
+#include <gtopt/platform/platform.hpp>
+#include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/utils.hpp>
 
 #ifdef GTOPT_OSI_HAS_CBC
+#  include <coin/CbcEventHandler.hpp>
 #  include <coin/CbcModel.hpp>
 #  include <coin/OsiCbcSolverInterface.hpp>
 #endif
@@ -392,13 +398,22 @@ void OsiSolverBackend::reset_solver_()
     m_log_file_ptr_.reset(
         std::fopen(  // NOLINT(cppcoreguidelines-owning-memory)
             log_path.c_str(),
-            "ae"));
+            platform::fopen_append_cloexec));
     if (m_log_file_ptr_) {
       m_handler_ = std::make_unique<CoinMessageHandler>(m_log_file_ptr_.get());
       m_handler_->setLogLevel(m_prep_.log_level);
       m_solver_->passInMessageHandler(m_handler_.get());
     }
   }
+  // Session state on top of the prep cache: an open log (the caller's
+  // FILE*) and an engaged robust solve.  clone() does not replay these: a
+  // clone starts from the caller's options, never mid robust retry.
+  if (m_open_log_file_ != nullptr) {
+    m_handler_ = std::make_unique<CoinMessageHandler>(m_open_log_file_);
+    m_handler_->setLogLevel(m_open_log_level_);
+    m_solver_->passInMessageHandler(m_handler_.get());
+  }
+  reapply_robust_state_();
 }
 
 void OsiSolverBackend::load_problem(int ncols,
@@ -629,6 +644,24 @@ double OsiSolverBackend::get_coeff(int row, int col) const
   return matrix->getCoefficient(row, col);
 }
 
+void OsiSolverBackend::get_row_coeffs(int row,
+                                      std::vector<int>& cols,
+                                      std::vector<double>& vals) const
+{
+  cols.clear();
+  vals.clear();
+  const auto* matrix = m_solver_->getMatrixByRow();
+  if (matrix == nullptr) {
+    return;
+  }
+  const auto vec = matrix->getVector(row);
+  const auto n = static_cast<std::size_t>(vec.getNumElements());
+  const std::span<const int> idx {vec.getIndices(), n};
+  const std::span<const double> elm {vec.getElements(), n};
+  cols.assign(idx.begin(), idx.end());
+  vals.assign(elm.begin(), elm.end());
+}
+
 void OsiSolverBackend::set_coeff(int row, int col, double value)
 {
   switch (m_type_) {
@@ -833,6 +866,86 @@ bool OsiSolverBackend::set_basis(const Basis& basis)
   return m_solver_->setWarmStart(&wsb);
 }
 
+namespace
+{
+
+/// CLP event handler of an interruptible solve: stop the simplex at the
+/// end of the iteration once the host raised its interrupt word.
+class OsiInterruptClpHandler final : public ClpEventHandler
+{
+public:
+  using ClpEventHandler::ClpEventHandler;
+  [[nodiscard]] ClpEventHandler* clone() const override
+  {
+    return new OsiInterruptClpHandler(*this);  // NOLINT(*-owning-memory)
+  }
+  int event(Event which) override
+  {
+    // 0 = stop (ClpModel status 5, "stopped by event"), -1 = carry on.
+    return which == endOfIteration && plugin_interrupt_requested() ? 0 : -1;
+  }
+};
+
+#ifdef GTOPT_OSI_HAS_CBC
+/// CBC event handler of an interruptible solve: stop branch-and-bound
+/// (keeping the incumbent) once the host raised its interrupt word.
+class OsiInterruptCbcHandler final : public CbcEventHandler
+{
+public:
+  using CbcEventHandler::CbcEventHandler;
+  using CbcEventHandler::event;
+  [[nodiscard]] CbcEventHandler* clone() const override
+  {
+    return new OsiInterruptCbcHandler(*this);  // NOLINT(*-owning-memory)
+  }
+  CbcAction event(CbcEvent which) override
+  {
+    // Only at the node / tree-status events: at the solution events the
+    // returned action means accept / kill THAT solution, not "stop".
+    const bool stop_point = which == node || which == treeStatus;
+    return stop_point && plugin_interrupt_requested() ? stop : noAction;
+  }
+};
+#endif
+
+}  // namespace
+
+void OsiSolverBackend::sync_interrupt_handlers()
+{
+  // Installed only while the host runs an interruptible (monolithic)
+  // solve; a default handler replaces ours afterwards (the models clone
+  // what they are given).
+  const bool want = plugin_interrupt_armed();
+  if (!want && !m_interrupt_handlers_) {
+    return;
+  }
+  if (auto* clp = as_clp(m_solver_.get(), m_type_);
+      clp != nullptr && clp->getModelPtr() != nullptr)
+  {
+    if (want) {
+      const OsiInterruptClpHandler handler;
+      clp->getModelPtr()->passInEventHandler(&handler);
+    } else {
+      const ClpEventHandler handler;
+      clp->getModelPtr()->passInEventHandler(&handler);
+    }
+  }
+#ifdef GTOPT_OSI_HAS_CBC
+  if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(m_solver_.get());
+      cbc != nullptr && cbc->getModelPtr() != nullptr)
+  {
+    if (want) {
+      const OsiInterruptCbcHandler handler;
+      cbc->getModelPtr()->passInEventHandler(&handler);
+    } else {
+      const CbcEventHandler handler;
+      cbc->getModelPtr()->passInEventHandler(&handler);
+    }
+  }
+#endif
+  m_interrupt_handlers_ = want;
+}
+
 void OsiSolverBackend::initial_solve()
 {
   // NB: for CBC this solves only the LP relaxation; the MIP branch-and-bound
@@ -841,11 +954,13 @@ void OsiSolverBackend::initial_solve()
   // intractable CBC B&B (hangs).  Callers that need an integer solution from a
   // single CBC solve go through resolve(); tests that assert an integer primal
   // straight out of initial_solve() are gated off CBC (see test_mip_start).
+  sync_interrupt_handlers();
   m_solver_->initialSolve();
 }
 
 void OsiSolverBackend::resolve()
 {
+  sync_interrupt_handlers();
 #ifdef GTOPT_OSI_HAS_CBC
   // When running CBC with integer variables, invoke branch-and-bound.
   // OsiCbcSolverInterface::resolve() only does an LP re-solve; the MIP
@@ -954,6 +1069,11 @@ void OsiSolverBackend::engage_robust_solve()
     saved.dual_tolerance = dt;
     saved.primal_tolerance = pt;
     saved.presolve_passes = m_presolve_ ? 1 : 0;
+    if (auto* clp = as_clp(m_solver_.get(), m_type_); clp != nullptr) {
+      if (auto* clp_model = clp->getModelPtr(); clp_model != nullptr) {
+        saved.clp_scaling = clp_model->scalingFlag();
+      }
+    }
     saved.engage_count = 0;
     m_saved_robust_state_ = saved;
   }
@@ -966,20 +1086,30 @@ void OsiSolverBackend::engage_robust_solve()
   double cur_pt = m_saved_robust_state_->primal_tolerance;
   m_solver_->getDblParam(OsiDualTolerance, cur_dt);
   m_solver_->getDblParam(OsiPrimalTolerance, cur_pt);
+  m_saved_robust_state_->active_dual_tolerance =
+      std::min(cur_dt * 10.0, k_max_tol);
+  m_saved_robust_state_->active_primal_tolerance =
+      std::min(cur_pt * 10.0, k_max_tol);
+  reapply_robust_state_();
+}
 
-  m_solver_->setDblParam(OsiDualTolerance, std::min(cur_dt * 10.0, k_max_tol));
-  m_solver_->setDblParam(OsiPrimalTolerance,
-                         std::min(cur_pt * 10.0, k_max_tol));
+void OsiSolverBackend::reapply_robust_state_()
+{
+  if (m_solver_ == nullptr || !m_saved_robust_state_.has_value()) {
+    return;
+  }
+  const auto& rs = *m_saved_robust_state_;
+  m_solver_->setDblParam(OsiDualTolerance, rs.active_dual_tolerance);
+  m_solver_->setDblParam(OsiPrimalTolerance, rs.active_primal_tolerance);
 
   // Force presolve on — CLP's closest analogue to CPLEX REPEATPRESOLVE.
   m_solver_->setHintParam(OsiDoPresolveInInitial, true, OsiHintDo);
   m_solver_->setHintParam(OsiDoPresolveInResolve, true, OsiHintDo);
 
-  // CLP-specific: switch to dual simplex with cranked-up iteration cap
-  // to give the resolve more chances to recover from degeneracy.
+  // CLP-specific: geometric scaling, more aggressive than auto.
   if (auto* clp = as_clp(m_solver_.get(), m_type_); clp != nullptr) {
     if (auto* clp_model = clp->getModelPtr(); clp_model != nullptr) {
-      clp_model->scaling(2);  // geometric — more aggressive than auto
+      clp_model->scaling(2);
     }
   }
 }
@@ -1005,6 +1135,14 @@ void OsiSolverBackend::disengage_robust_solve() noexcept
         OsiDoPresolveInInitial, s.presolve_passes > 0, OsiHintDo);
     m_solver_->setHintParam(
         OsiDoPresolveInResolve, s.presolve_passes > 0, OsiHintDo);
+    // The engage forced geometric scaling: put the previous flag back.
+    if (auto* clp = as_clp(m_solver_.get(), m_type_);
+        clp != nullptr && s.clp_scaling >= 0)
+    {
+      if (auto* clp_model = clp->getModelPtr(); clp_model != nullptr) {
+        clp_model->scaling(s.clp_scaling);
+      }
+    }
   } catch (...) {
     // Best-effort restore — swallow exceptions to keep noexcept.
   }
@@ -1090,6 +1228,122 @@ std::optional<double> OsiSolverBackend::get_mip_gap_abs() const
   return std::nullopt;  // CLP is LP-only: no MIP gap
 }
 
+auto OsiSolverBackend::get_native_option(std::string_view name) const
+    -> std::optional<NativeOptionValue>
+{
+  // OSI has no by-name parameter query: the OSI parameter / hint enums by
+  // their enumerator names, plus the CLP model settings the plugin writes
+  // (`clp_*`), the CBC MIP settings (`cbc_*`) and the message-handler
+  // level (`log_level`).
+  if (m_solver_ == nullptr) {
+    return std::nullopt;
+  }
+  using DblEntry = std::pair<std::string_view, OsiDblParam>;
+  for (const auto& [key, param] :
+       {
+           DblEntry {"OsiDualTolerance", OsiDualTolerance},
+           DblEntry {"OsiPrimalTolerance", OsiPrimalTolerance},
+           DblEntry {"OsiDualObjectiveLimit", OsiDualObjectiveLimit},
+           DblEntry {"OsiPrimalObjectiveLimit", OsiPrimalObjectiveLimit},
+           DblEntry {"OsiObjOffset", OsiObjOffset},
+       })
+  {
+    if (key == name) {
+      double v = 0.0;
+      if (m_solver_->getDblParam(param, v)) {
+        return NativeOptionValue {v};
+      }
+      return std::nullopt;
+    }
+  }
+  using IntEntry = std::pair<std::string_view, OsiIntParam>;
+  for (const auto& [key, param] :
+       {
+           IntEntry {"OsiMaxNumIteration", OsiMaxNumIteration},
+           IntEntry {"OsiMaxNumIterationHotStart", OsiMaxNumIterationHotStart},
+           IntEntry {"OsiNameDiscipline", OsiNameDiscipline},
+       })
+  {
+    if (key == name) {
+      int v = 0;
+      if (m_solver_->getIntParam(param, v)) {
+        return NativeOptionValue {static_cast<std::int64_t>(v)};
+      }
+      return std::nullopt;
+    }
+  }
+  using HintEntry = std::pair<std::string_view, OsiHintParam>;
+  for (const auto& [key, param] :
+       {
+           HintEntry {"OsiDoPresolveInInitial", OsiDoPresolveInInitial},
+           HintEntry {"OsiDoDualInInitial", OsiDoDualInInitial},
+           HintEntry {"OsiDoPresolveInResolve", OsiDoPresolveInResolve},
+           HintEntry {"OsiDoDualInResolve", OsiDoDualInResolve},
+           HintEntry {"OsiDoScale", OsiDoScale},
+       })
+  {
+    if (key == name) {
+      bool yes = false;
+      OsiHintStrength strength = OsiHintIgnore;
+      if (m_solver_->getHintParam(param, yes, strength)) {
+        return NativeOptionValue {yes};
+      }
+      return std::nullopt;
+    }
+  }
+  if (name == "OsiProbName") {
+    std::string v;
+    if (m_solver_->getStrParam(OsiProbName, v)) {
+      return NativeOptionValue {std::move(v)};
+    }
+    return std::nullopt;
+  }
+  if (name == "log_level") {
+    return NativeOptionValue {static_cast<std::int64_t>(
+        m_handler_ != nullptr ? m_handler_->logLevel() : 0)};
+  }
+  if (auto* clp = as_clp(m_solver_.get(), m_type_); clp != nullptr) {
+    if (const auto* model = clp->getModelPtr(); model != nullptr) {
+      // CLP stores the time limit as a CPU-time deadline:
+      // setMaximumSeconds(t) keeps t + CoinCpuTime() (-1 = none).
+      if (name == "clp_maximum_seconds") {
+        return NativeOptionValue {model->maximumSeconds()};
+      }
+      if (name == "clp_scaling") {
+        return NativeOptionValue {
+            static_cast<std::int64_t>(model->scalingFlag())};
+      }
+      if (name == "clp_dual_tolerance") {
+        return NativeOptionValue {model->dualTolerance()};
+      }
+      if (name == "clp_primal_tolerance") {
+        return NativeOptionValue {model->primalTolerance()};
+      }
+    }
+  }
+#ifdef GTOPT_OSI_HAS_CBC
+  if (m_type_ == OsiSolverType::cbc) {
+    if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(m_solver_.get());
+        cbc != nullptr)
+    {
+      if (auto* model = cbc->getModelPtr(); model != nullptr) {
+        if (name == "cbc_allowable_fraction_gap") {
+          return NativeOptionValue {model->getAllowableFractionGap()};
+        }
+        if (name == "cbc_allowable_gap") {
+          return NativeOptionValue {model->getAllowableGap()};
+        }
+        if (name == "cbc_maximum_solutions") {
+          return NativeOptionValue {
+              static_cast<std::int64_t>(model->getMaximumSolutions())};
+        }
+      }
+    }
+  }
+#endif
+  return std::nullopt;
+}
+
 SolverOptions OsiSolverBackend::optimal_options() const
 {
   return {
@@ -1103,6 +1357,7 @@ SolverOptions OsiSolverBackend::optimal_options() const
 
 void OsiSolverBackend::apply_options(const SolverOptions& opts)
 {
+  warn_dual_pricing_ignored_once(solver_name(), opts.dual_pricing);
   m_prep_.options = opts;
   m_algorithm_ = opts.algorithm;
   m_threads_ = opts.threads;
@@ -1148,6 +1403,8 @@ void OsiSolverBackend::open_log(FILE* file, int level)
   if (file == nullptr) {
     return;
   }
+  m_open_log_file_ = file;
+  m_open_log_level_ = level;
   m_handler_ = std::make_unique<CoinMessageHandler>(file);
   m_handler_->setLogLevel(level);
   m_solver_->passInMessageHandler(m_handler_.get());
@@ -1155,6 +1412,8 @@ void OsiSolverBackend::open_log(FILE* file, int level)
 
 void OsiSolverBackend::close_log()
 {
+  m_open_log_file_ = nullptr;
+  m_open_log_level_ = 0;
   m_handler_ = std::make_unique<CoinMessageHandler>();
   m_handler_->setLogLevel(0);
   m_solver_->passInMessageHandler(m_handler_.get());
@@ -1169,7 +1428,7 @@ void OsiSolverBackend::set_log_filename(const std::string& filename, int level)
     m_log_file_ptr_.reset(
         std::fopen(  // NOLINT(cppcoreguidelines-owning-memory)
             log_path.c_str(),
-            "ae"));
+            platform::fopen_append_cloexec));
     if (!m_log_file_ptr_) {
       gtopt::log_and_throw(std::format(
           "failed to open solver log file {}: errno {}", log_path, errno));
@@ -1396,7 +1655,7 @@ bool OsiSolverBackend::write_lp_file_(const char* filename)
         == 0;
   } catch (const CoinError& e) {
     // CoinLpIO throws when it cannot open the file.
-    spdlog::warn("OSI: writeLp('{}') failed: {}", file, e.message());
+    SPDLOG_WARN("OSI: writeLp('{}') failed: {}", file, e.message());
     return false;
   }
 }
@@ -1437,7 +1696,7 @@ bool OsiSolverBackend::write_mps_file_(const char* filename)
         == 0;
   } catch (const CoinError& e) {
     // CoinFileOutput throws when it cannot open the file.
-    spdlog::warn("OSI: writeMps('{}') failed: {}", file, e.message());
+    SPDLOG_WARN("OSI: writeMps('{}') failed: {}", file, e.message());
     return false;
   }
 }

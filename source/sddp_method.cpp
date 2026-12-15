@@ -24,6 +24,7 @@
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -32,25 +33,24 @@
 #include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/run_control.hpp>
+#include <gtopt/scene_exchangeability_input.hpp>
 #include <gtopt/sddp_aperture.hpp>
 #include <gtopt/sddp_cut_io.hpp>
+#include <gtopt/sddp_cut_oracle.hpp>
 #include <gtopt/sddp_cut_sharing.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_pool.hpp>
+#include <gtopt/signal_manager.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/solver_status.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -578,6 +578,13 @@ SDDPMethod::SDDPMethod(PlanningLP& planning_lp, SDDPOptions opts) noexcept
           }())
     , m_label_maker_ {}
 {
+  // Cut coefficient filter (`cut_coeff_filter.hpp`): process-wide, read
+  // by `LinearInterface::add_cut_row` / `filter_cut_row` at every cut
+  // install.
+  set_cut_coeff_filter_settings({
+      .rel_eps = m_options_.cut_coeff_rel_eps,
+      .safe_drop = m_options_.cut_coeff_safe_drop,
+  });
 }
 
 double SDDPMethod::effective_pool_cpu_factor() const noexcept
@@ -605,7 +612,10 @@ bool SDDPMethod::check_sentinel_stop() const
   if (m_options_.sentinel_file.empty()) {
     return false;
   }
-  return std::filesystem::exists(m_options_.sentinel_file);
+  return stop_file_requested(m_options_.sentinel_file,
+                             m_options_.api_stop_auth,
+                             m_sentinel_warned_,
+                             "sentinel file");
 }
 
 bool SDDPMethod::check_api_stop_request() const
@@ -613,16 +623,47 @@ bool SDDPMethod::check_api_stop_request() const
   if (m_options_.api_stop_request_file.empty()) {
     return false;
   }
-  return std::filesystem::exists(m_options_.api_stop_request_file);
+  return stop_file_requested(m_options_.api_stop_request_file,
+                             m_options_.api_stop_auth,
+                             m_api_stop_warned_,
+                             "API stop file");
 }
 
 bool SDDPMethod::should_stop() const
 {
   if (m_in_simulation_) {
-    return false;  // simulation pass always runs to completion
+    // The simulation pass is the output a graceful stop saves, so it
+    // ignores one; a fast stop (second SIGTERM / SIGHUP) skips the
+    // optional outputs and must also end a simulation pass already
+    // running — e.g. one stuck in a long forward backtrack (2026-12-06:
+    // the second SIGTERM was ignored, SIGKILL was needed).
+    return ProcessControl::instance().fast_stop_requested();
   }
+  // ProcessControl: SIGTERM / SIGINT / SIGHUP via the signal manager,
+  // the same cooperative stop as the sentinel file (PLP userstop).
   return m_stop_requested_.load() || check_sentinel_stop()
-      || check_api_stop_request();
+      || check_api_stop_request()
+      || ProcessControl::instance().stop_requested();
+}
+
+bool SDDPMethod::external_stop_requested() const
+{
+  return check_sentinel_stop() || check_api_stop_request()
+      || ProcessControl::instance().stop_requested();
+}
+
+bool SDDPMethod::backtrack_stop_requested() const
+{
+  if (!m_in_simulation_) {
+    return should_stop();
+  }
+  if (ProcessControl::instance().fast_stop_requested()) {
+    return true;
+  }
+  if (m_options_.stop_simulation_mode == StopSimulationMode::full) {
+    return false;
+  }
+  return m_sim_after_stop_.load() || external_stop_requested();
 }
 
 // ── Nonanticipative scene merge vs SDDP options ────────────────────────────
@@ -730,13 +771,16 @@ auto validate_nonanticipative_sddp(const SimulationLP& sim,
           sim, std::format("cuts_input_file '{}'", opts.cuts_input_file));
     }
     if (opts.cut_recovery_mode != HotStartMode::none
-        && !opts.cuts_output_file.empty())
+        && (!opts.cuts_output_file.empty()
+            || !opts.hot_start_cut_directory.empty()))
     {
       return nonanticipative_cut_load_error(
           sim,
           std::format("cut_recovery_mode = {} (hot start from '{}')",
                       enum_name(opts.cut_recovery_mode),
-                      opts.cuts_output_file));
+                      opts.hot_start_cut_directory.empty()
+                          ? opts.cuts_output_file
+                          : opts.hot_start_cut_directory));
     }
   }
   return std::nullopt;
@@ -928,6 +972,99 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
     }
   }
 
+  // Dependent-hydrology stages (`Stage.dependent_hydrology`): a skipped
+  // Flow keeps the inflow its aperture clone inherited, which must be the
+  // inflow of the scene being solved.  `forward_sampling = resampled`
+  // keeps that premise: it does not re-draw a phase that keeps the
+  // scene's own hydrology (`phase_keeps_scene_hydrology`, applied in the
+  // forward pass).  An `aperture_system_file` breaks it: it clones a
+  // different LP, built from that system's own schedule data.
+  // Fall back to `off` (every flow follows the aperture) and say so.
+  if (m_options_.dependent_hydrology_mode != DependentHydrologyMode::off) {
+    const auto& sim = planning_lp().simulation();
+    const bool flagged = std::ranges::any_of(
+        sim.phases(),
+        [](const auto& phase)
+        {
+          return std::ranges::any_of(
+              phase.stages(),
+              [](const auto& stage) { return stage.is_dependent_hydrology(); });
+        });
+    if (flagged) {
+      const bool aperture_system = std::ranges::any_of(
+          iota_range<SceneIndex>(0, sim.scene_count()),
+          [&](const auto si)
+          {
+            return std::ranges::any_of(
+                iota_range<PhaseIndex>(0, sim.phase_count()),
+                [&](const auto pi)
+                { return planning_lp().aperture_system(si, pi) != nullptr; });
+          });
+      // A cut of a dependent stage is conditional on the solving scene's
+      // own inflows.  `none` keeps it in that scene and `multicut` puts it
+      // on that scene's own column; a pooled mode (markov: one column per
+      // Markov state) would bind the state's other scenes with it.
+      const bool pooled_cuts = m_options_.cut_sharing != CutSharingMode::none
+          && m_options_.cut_sharing != CutSharingMode::multicut;
+      // An AR(1) Flow takes its row RHS from the aperture's own previous
+      // stage value, while a skipped stage keeps the scene's inflow in
+      // the lag column: the two do not combine.
+      const bool ar_flows = std::ranges::any_of(
+          planning_lp().planning().system.flow_array,
+          [](const auto& f) { return f.inflow_model.has_value(); });
+      if (aperture_system || pooled_cuts || ar_flows) {
+        std::string reason;
+        if (aperture_system) {
+          reason = "an aperture_system_file does not give";
+        } else if (pooled_cuts) {
+          reason = std::format(
+              "cut_sharing={} breaks (its cuts are pooled across scenes)",
+              enum_name(m_options_.cut_sharing));
+        } else {
+          reason = "a Flow.inflow_model (AR lag) does not give";
+        }
+        SPDLOG_WARN(
+            "SDDP: dependent_hydrology_mode={} needs the aperture LP and "
+            "its cut to stay with the solving scene's own inflows, which "
+            "{}; using dependent_hydrology_mode=off (every flow follows "
+            "the aperture in every stage).",
+            enum_name(m_options_.dependent_hydrology_mode),
+            reason);
+        m_options_.dependent_hydrology_mode = DependentHydrologyMode::off;
+      }
+    }
+    if (flagged
+        && m_options_.dependent_hydrology_mode != DependentHydrologyMode::off)
+    {
+      // An aperture feasibility cut of a dependent stage is conditional on
+      // the solving scene's own (non re-drawn) inflows: not valid for the
+      // other scenes.
+      if (m_options_.aperture_fcut_sharing) {
+        SPDLOG_WARN(
+            "SDDP: aperture_fcut_sharing is switched off: with "
+            "dependent-hydrology stages an aperture feasibility cut depends "
+            "on the solving scene's own inflows.");
+        m_options_.aperture_fcut_sharing = false;
+      }
+      const auto n_indep = std::ranges::count_if(
+          planning_lp().planning().system.flow_array,
+          [](const auto& f)
+          { return f.independent_hydrology.value_or(false); });
+      if (n_indep == 0) {
+        SPDLOG_WARN(
+            "SDDP: stages are flagged dependent_hydrology but no Flow is "
+            "marked independent_hydrology: every aperture of those stages "
+            "solves the scene's own LP (plain Benders cut).");
+      } else {
+        SPDLOG_INFO(
+            "SDDP: dependent_hydrology_mode={} — apertures of flagged stages "
+            "re-draw {} independent Flow(s) only",
+            enum_name(m_options_.dependent_hydrology_mode),
+            n_indep);
+      }
+    }
+  }
+
   // integer_cuts=strengthened is wired into the pure-Benders backward
   // pass ONLY (sddip doc §6.4); with apertures configured the aperture
   // path wins and emits LP-relaxation cuts (`relax_integers()` per
@@ -937,7 +1074,7 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
   if (m_options_.integer_cuts == IntegerCutsMode::strengthened
       && m_options_.apertures.has_value() && m_options_.apertures_requested())
   {
-    spdlog::info(
+    SPDLOG_INFO(
         "SDDP: integer_cuts=strengthened applies only to the pure-Benders "
         "backward path; with apertures configured the backward pass emits "
         "LP-relaxation aperture cuts instead (sddip doc §6.4) — the "
@@ -964,12 +1101,12 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
 
   // aperture feasibility-cut option sanity.
   if (m_options_.aperture_fcut_sharing
-      && m_options_.aperture_infeasibility
-          != ApertureInfeasibilityMode::feasibility_cut)
+      && !builds_aperture_fcuts(m_options_.aperture_infeasibility))
   {
     SPDLOG_WARN(
         "SDDP: aperture_fcut_sharing is ignored unless "
-        "aperture_infeasibility = feasibility_cut");
+        "aperture_infeasibility = feasibility_cut or "
+        "feasibility_cut_reforward");
   } else if (m_options_.aperture_fcut_sharing
              && m_options_.cut_sharing == CutSharingMode::none
              && m_options_.max_async_spread > 0 && num_scenes > 1)
@@ -980,6 +1117,30 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
         "are installed on that scene only");
   }
 
+  if (m_options_.aperture_infeasibility
+      == ApertureInfeasibilityMode::feasibility_cut_reforward)
+  {
+    if (m_options_.aperture_fcut_reduced_iterations < 0) {
+      SPDLOG_WARN(
+          "SDDP: aperture_fcut_reduced_iterations = {} < 0 treated as 0 "
+          "(full re-forward window from the first iteration)",
+          m_options_.aperture_fcut_reduced_iterations);
+    }
+    SPDLOG_INFO(
+        "SDDP: aperture_infeasibility = feasibility_cut_reforward (PLP "
+        "fasedual): fact_max_cycles = {}, reduced re-forward window for the "
+        "first {} iteration(s)",
+        m_options_.fact_max_cycles,
+        std::max(0, m_options_.aperture_fcut_reduced_iterations));
+  }
+
+  if (m_options_.algorithm_switch_iteration < 0) {
+    SPDLOG_WARN(
+        "SDDP: algorithm_switch_iteration = {} < 0 treated as 0 (no "
+        "algorithm switch)",
+        m_options_.algorithm_switch_iteration);
+  }
+
   if (m_options_.aperture_fcut_after_drops < 0) {
     SPDLOG_WARN(
         "SDDP: aperture_fcut_after_drops = {} < 0 treated as 0 "
@@ -987,9 +1148,76 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
         m_options_.aperture_fcut_after_drops);
   }
 
+  if (m_options_.aperture_fcut_eps > 0.0) {
+    SPDLOG_INFO(
+        "SDDP: aperture_fcut_eps = {:.3g}: a feasibility cut that repeats "
+        "the previous one of its (scene, phase, aperture) (normalised "
+        "distance <= aperture_fcut_repeat_tol = {:.3g}) moves outward by "
+        "k*eps*max(1,|rhs|) + |repair distance| on its k-th consecutive "
+        "repeat; at most {} cut(s) per aperture, then dropped; LP + trial "
+        "state dumped from repeat {}{}",
+        m_options_.aperture_fcut_eps,
+        m_options_.aperture_fcut_repeat_tol,
+        m_options_.aperture_fcut_max_repeats < 0
+            ? std::string {"(2 x state variables)"}
+            : std::format("{}", m_options_.aperture_fcut_max_repeats),
+        m_options_.aperture_fcut_dump_after < 0
+            ? std::string {"(state variables / 2 + 1)"}
+            : (m_options_.aperture_fcut_dump_after == 0
+                   ? std::string {"(never: aperture_fcut_dump_after = 0)"}
+                   : std::format("{}", m_options_.aperture_fcut_dump_after)),
+        builds_aperture_fcuts(m_options_.aperture_infeasibility)
+            ? ""
+            : " (inactive: aperture_infeasibility = drop builds no cut)");
+  }
+  if (m_options_.aperture_drop_tolerance > 0.0) {
+    SPDLOG_INFO(
+        "SDDP: aperture_drop_tolerance = {:.4f}%: a convergence stop is "
+        "accepted while at most this share of the iteration's aperture "
+        "solves is infeasible (dropped or cut)",
+        100.0 * m_options_.aperture_drop_tolerance);
+  }
+
+  // `aperture_drop_weighting`: say up front how cells with dropped
+  // apertures will be cut (once per solve).
+  const auto& popts = planning_lp().options();
+  if (popts.sddp_aperture_drop_floor_alpha_min()) {
+    SPDLOG_WARN(
+        "SDDP: aperture_drop_floor_alpha_min = true: alpha_min = {} is "
+        "charged to EVERY dropped / failed aperture as its cost-to-go "
+        "floor, unfolded by the scene probability.  alpha_min bounds the "
+        "expected cost-to-go only; the cuts are valid only if alpha_min "
+        "<= Q_k(x) for each aperture k and state x",
+        popts.sddp_alpha_min().has_value()
+            ? std::format("{}", popts.sddp_alpha_min().value_or(0.0))
+            : std::string {"unset"});
+  }
+  if (m_options_.aperture_drop_weighting == ApertureDropWeighting::lower_bound
+      && popts.sddp_alpha_floor_mode() != AlphaFloorMode::auto_nonneg
+      && !popts.sddp_aperture_drop_floor_alpha_min())
+  {
+    SPDLOG_INFO(
+        "SDDP: aperture_drop_weighting = lower_bound without "
+        "alpha_floor_mode = auto: a cell with dropped apertures has no "
+        "known per-aperture floor of the cost-to-go and installs no "
+        "optimality cut in that iteration");
+  } else if (m_options_.aperture_drop_weighting
+             == ApertureDropWeighting::renormalise)
+  {
+    SPDLOG_WARN(
+        "SDDP: aperture_drop_weighting = renormalise: expected cuts of "
+        "cells with dropped apertures are renormalised over the feasible "
+        "apertures and may overestimate the cost-to-go (inflated lower "
+        "bound); they are tagged 'rcut' and counted");
+  }
+
   m_scene_phase_states_.resize(num_scenes);
   m_pending_afcuts_.clear();
   m_pending_afcuts_.resize(num_scenes);
+  m_afcut_cycles_.clear();
+  m_afcut_cycles_.resize(num_scenes);
+  m_afcut_reforward_seq_.clear();
+  m_afcut_reforward_seq_.resize(num_scenes, 0);
   m_cut_store_.resize_scenes(num_scenes);
   m_infeasibility_counter_.resize(num_scenes);
   m_max_kappa_.resize(num_scenes);
@@ -1290,7 +1518,41 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
   // is released — so no eager build pass is needed here regardless of
   // low_memory mode.
 
+  // `share_cell_scales` (default true): under compress every cell's
+  // scale metadata is shared with the other scenes of its phase.  Without
+  // it each cell's first reconstruct (just below, for α) materialises a
+  // private copy of its column / row scale vectors that outlives the
+  // release — `ncols + nrows` doubles per (scene, phase) cell, the bulk
+  // of the RSS growth of this step on large cases.
+  if (m_options_.share_cell_scales
+      && m_options_.low_memory_mode == LowMemoryMode::compress)
+  {
+    for (const auto scene_index : iota_range<SceneIndex>(0, num_scenes)) {
+      for (const auto phase_index : iota_range<PhaseIndex>(0, num_phases)) {
+        planning_lp()
+            .system(scene_index, phase_index)
+            .linear_interface()
+            .set_share_cell_scales(/*share=*/true);
+        if (auto* ap_sys =
+                planning_lp().aperture_system(scene_index, phase_index);
+            ap_sys != nullptr)
+        {
+          ap_sys->linear_interface().set_share_cell_scales(/*share=*/true);
+        }
+      }
+    }
+  }
+
   SPDLOG_INFO("SDDP: adding alpha variables and collecting state links");
+  // Per-scene objective-sign scans, folded into the per-phase proof
+  // after the setup.  The proof runs in every `alpha_floor_mode`: `auto`
+  // uses it for the alpha floor (#947), `lower_bound_mode = best` uses it
+  // in every mode to decide whether a master value solved with alpha at
+  // the bootstrap pin is a lower bound.
+  std::vector<std::vector<uint8_t>> scene_phase_signs(
+      static_cast<std::size_t>(num_scenes));
+  std::vector<std::string> scene_first_negative(
+      static_cast<std::size_t>(num_scenes));
   // Per-scene setup is independent across scenes: each writes to its
   // own slot of m_scene_phase_states_.  Under compress mode every
   // add_col(alpha) / bound-read triggers a snapshot reconstruct per
@@ -1306,10 +1568,28 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
         /*pool_label=*/"SDDP alpha-setup pool");
     std::vector<std::future<void>> futures;
     futures.reserve(num_scenes);
-    const auto setup_scene = [this, num_phases](SceneIndex scene_index)
+    const auto setup_scene =
+        [this, num_phases, &scene_phase_signs, &scene_first_negative](
+            SceneIndex scene_index)
     {
+      // `setup_honours_stop`: a stop request cancels the setup.  Each
+      // step below also polls it per cell, so the tasks in flight stop
+      // restoring cells from their snapshots at once.
+      if (setup_stop_requested()) {
+        return;
+      }
       initialize_alpha_variables(scene_index);
+      if (setup_stop_requested()) {
+        return;
+      }
       collect_state_variable_links(scene_index);
+      if (setup_stop_requested()) {
+        return;
+      }
+      // Objective-sign scan (every `alpha_floor_mode`), one slot per
+      // scene (no race).
+      scene_phase_signs[to_size(scene_index)] = scan_phase_objective_signs(
+          scene_index, scene_first_negative[to_size(scene_index)]);
       // Save per-(scene, phase) base row counts in the same
       // scope so we amortize the ensure_backend rebuilds across
       // all per-cell setup work.
@@ -1335,6 +1615,287 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
     }
     // Join ALL setup tasks before the first failure propagates.
     get_all_futures(futures);
+  }
+
+  // A stop request during the setup: the cells left are not set up, so
+  // end here — nothing was solved and there are no cuts to save.  The
+  // caller exits as stopped before the solve (no simulation pass, no
+  // solution output).  `setup_honours_stop = false` keeps the previous
+  // behaviour (the whole setup, then iteration 0 sees the stop and the
+  // simulation pass and the output run).
+  if (setup_stop_requested()) {
+    SPDLOG_WARN(
+        "SDDP: stop requested during the alpha / state-link setup: "
+        "ending the run before the first iteration (nothing solved, no "
+        "cuts to save)");
+    return std::unexpected(Error {
+        .code = ErrorCode::Cancelled,
+        .message = "SDDP: stop requested during the alpha / state-link setup",
+    });
+  }
+
+  // Before any cut is installed (hot start, boundary): the α floor reads it.
+  prove_future_cost_nonnegative(scene_phase_signs, scene_first_negative);
+
+  // ── Exchangeability of the scenes (one_phi / exchangeable) ────────────────
+  //
+  // `exchangeability_check = input` (default): the groups come from the
+  // input data, `Scene.exchange_group`, written (or verified) by
+  // `check_scene_exchangeability_input` before the LP build.  `full` /
+  // `sample`: the start-up LP check below.  `both`: the two, a scene pair
+  // shares cuts only when both put it in one group.  Without groups on
+  // the scenes (the SDDP method run without `gtopt_main`), `input` falls
+  // back to the LP check `full`.
+  const auto exchange_mode = m_options_.exchangeability_check;
+  const auto input_groups = [this] -> std::optional<std::vector<int>>
+  {
+    const auto& scenes = planning_lp().simulation().scenes();
+    std::vector<int> labels;
+    labels.reserve(scenes.size());
+    for (const auto& scene : scenes) {
+      if (!scene.scene().exchange_group.has_value()) {
+        return std::nullopt;
+      }
+      labels.push_back(*scene.scene().exchange_group);
+    }
+    return normalize_exchange_groups(labels);
+  }();
+  const bool use_input_groups = runs_input_exchangeability_check(exchange_mode)
+      && input_groups.has_value();
+  const bool run_lp_check = exchange_mode == ExchangeabilityCheck::full
+      || exchange_mode == ExchangeabilityCheck::sample
+      || exchange_mode == ExchangeabilityCheck::both
+      || (exchange_mode == ExchangeabilityCheck::input && !use_input_groups);
+  const auto lp_check_mode = exchange_mode == ExchangeabilityCheck::sample
+      ? ExchangeabilityCheck::sample
+      : ExchangeabilityCheck::full;
+  const auto format_groups = [](const std::vector<int>& group)
+  {
+    std::string out;
+    for (const int g : group) {
+      out += std::format("{}{}", out.empty() ? "" : " ", g);
+    }
+    return out;
+  };
+  const auto count_groups = [](const std::vector<int>& group)
+  { return group.empty() ? 0 : 1 + *std::ranges::max_element(group); };
+  const bool sharing_mode =
+      (m_options_.cut_sharing == CutSharingMode::one_phi
+       || m_options_.cut_sharing == CutSharingMode::exchangeable)
+      && planning_lp().simulation().scene_count() > 1;
+  if (sharing_mode && exchange_mode == ExchangeabilityCheck::input
+      && !use_input_groups)
+  {
+    SPDLOG_INFO(
+        "SDDP: exchangeability_check = input: the scenes carry no "
+        "exchange_group (the input check did not run), so the start-up LP "
+        "check (full) is used instead");
+  }
+
+  // Start-up LP exchangeability check: parallel per phase, polls the
+  // stop request, logs its progress and cost.
+  const auto run_exchangeability_check = [this, lp_check_mode]
+  {
+    ExchangeabilityCheckOptions check;
+    check.max_probe_entries = 5'000'000;
+    check.aperture_cache = &m_aperture_cache_;
+    check.mode = lp_check_mode;
+    check.pool_cpu_factor = effective_pool_cpu_factor();
+    check.pool_memory_limit_mb = m_options_.pool_memory_limit_mb;
+    // Polled per (phase, scene).  `setup_honours_stop = false` keeps
+    // the setup running to the end, as for the α setup.
+    check.stop_requested = [this] { return setup_stop_requested(); };
+    SPDLOG_INFO(
+        "SDDP: exchangeability LP check ({}) of {} scene(s) x {} phase(s) ...",
+        enum_name(lp_check_mode),
+        planning_lp().simulation().scene_count(),
+        planning_lp().simulation().phase_count());
+    auto result = SddpCutOracle::check_scene_exchangeability(
+        planning_lp(), m_options_, check);
+    SPDLOG_INFO(
+        "SDDP: exchangeability LP check ({}) {} in {:.2f} s ({} scene x phase "
+        "x aperture comparisons)",
+        enum_name(lp_check_mode),
+        result.stopped ? "stopped on request" : "done",
+        result.seconds,
+        result.comparisons);
+    return result;
+  };
+  // A stop during the check: with `setup_honours_stop` (default) the run
+  // ends here, as a stop during the α setup does.
+  const auto exchangeability_stopped = []
+  {
+    SPDLOG_WARN(
+        "SDDP: stop requested during the exchangeability check: ending the "
+        "run before the first iteration (nothing solved, no cuts to save)");
+    return std::unexpected(Error {
+        .code = ErrorCode::Cancelled,
+        .message = "SDDP: stop requested during the exchangeability check",
+    });
+  };
+  // ── cut_sharing = one_phi: the scenes must share the same future ──────────
+  //
+  // A scene's cut is installed on every other scene's α (PLP "one phi").
+  // That is valid only when the cost-to-go functions coincide up to the
+  // scene probability: the same LPs from the next phase on once a common
+  // backward aperture is applied.  Compared here on the LPs as built
+  // (bounds, right-hand sides, coefficients and costs in physical units).
+  if (m_options_.cut_sharing == CutSharingMode::one_phi
+      && planning_lp().simulation().scene_count() > 1)
+  {
+    const bool allow = m_options_.one_phi_allow_unexchangeable;
+    if (!aperture_cuts_effective()) {
+      constexpr std::string_view msg =
+          "SDDP: cut_sharing_mode = one_phi needs backward apertures: "
+          "without them each scene's cuts describe its own sample path and "
+          "are not valid for the other scenes.  Use cut_sharing_mode = "
+          "none, or define apertures";
+      if (!allow) {
+        return std::unexpected(Error {
+            .code = ErrorCode::InvalidInput,
+            .message = std::string {msg},
+        });
+      }
+      SPDLOG_WARN("{} (continuing: one_phi_allow_unexchangeable)", msg);
+    }
+    if (exchange_mode == ExchangeabilityCheck::off) {
+      SPDLOG_WARN(
+          "SDDP: cut_sharing_mode = one_phi with exchangeability_check = off: "
+          "the scenes are assumed to share the same future (not checked); "
+          "if they do not, the shared cuts are invalid");
+    }
+    if (use_input_groups) {
+      if (count_groups(*input_groups) > 1) {
+        const auto msg = std::format(
+            "SDDP: cut_sharing_mode = one_phi refused: the input check puts "
+            "the scenes in {} exchange groups (group of each scene: {}); "
+            "see the validation report for the field, scene and phase that "
+            "differ.  Use cut_sharing_mode = exchangeable or multicut",
+            count_groups(*input_groups),
+            format_groups(*input_groups));
+        if (!allow) {
+          return std::unexpected(Error {
+              .code = ErrorCode::InvalidInput,
+              .message = msg,
+          });
+        }
+        SPDLOG_WARN("{}\n(continuing: one_phi_allow_unexchangeable)", msg);
+      } else {
+        SPDLOG_INFO(
+            "SDDP: cut_sharing=one_phi: the input check found the scenes "
+            "exchangeable (one group: same scenario data from phase 1 on "
+            "wherever no aperture overwrites it, same boundary cuts)");
+      }
+    }
+    if (run_lp_check) {
+      const auto exchange = run_exchangeability_check();
+      if (exchange.stopped) {
+        return exchangeability_stopped();
+      }
+      if (!exchange.exchangeable) {
+        std::string details;
+        for (const auto& line : exchange.differences) {
+          details += "\n  " + line;
+        }
+        const auto msg = std::format(
+            "SDDP: cut_sharing_mode = one_phi refused: the scenes do not "
+            "share the same future (a cut of one scene would not be valid "
+            "for another).  First differences, with each backward "
+            "aperture of each phase applied:{}",
+            details);
+        if (!allow) {
+          return std::unexpected(Error {
+              .code = ErrorCode::InvalidInput,
+              .message = msg,
+          });
+        }
+        SPDLOG_WARN("{}\n(continuing: one_phi_allow_unexchangeable)", msg);
+      }
+      if (exchange.exchangeable && exchange.matrix_checked) {
+        SPDLOG_INFO(
+            "SDDP: cut_sharing=one_phi: the scenes share the same future "
+            "(bounds, right-hand sides, coefficients and costs compared with "
+            "{} backward aperture of each phase applied)",
+            lp_check_mode == ExchangeabilityCheck::sample
+                ? "a sample (first / middle / last)"
+                : "each");
+      } else if (exchange.exchangeable) {
+        SPDLOG_WARN(
+            "SDDP: cut_sharing=one_phi: bounds, right-hand sides and costs "
+            "of the scenes agree, but the LPs are too large to compare "
+            "their coefficients entry by entry: scenario-dependent "
+            "coefficients (e.g. a profile on an expansion variable) would "
+            "go unnoticed.  Run cut_audit_oracle = sample to check the "
+            "shared cuts");
+      }
+    }
+    if (!use_input_groups && !m_options_.boundary_cuts_file.empty()
+        && m_options_.boundary_cuts_mode != BoundaryCutsMode::noload)
+    {
+      SPDLOG_WARN(
+          "SDDP: cut_sharing=one_phi: the terminal boundary cuts are loaded "
+          "after this check and are not compared; the shared cuts are valid "
+          "only if every scene gets the same terminal future cost (up to "
+          "its probability)");
+    }
+    if (const auto& system =
+            planning_lp()
+                .system(first_scene_index(), first_phase_index())
+                .system();
+        !system.reservoir_production_factor_array.empty()
+        || !system.reservoir_seepage_array.empty()
+        || !system.reservoir_discharge_limit_array.empty())
+    {
+      SPDLOG_WARN(
+          "SDDP: cut_sharing=one_phi: volume-dependent coefficients "
+          "(production factor, seepage, discharge limit) are re-linearised "
+          "at each scene's own trial state, so the shared cuts are exact "
+          "only for the scene that built them");
+    }
+  }
+
+  // ── cut_sharing = exchangeable: share inside proven groups only ──────────
+  m_options_.scene_share_groups.clear();
+  if (m_options_.cut_sharing == CutSharingMode::exchangeable
+      && planning_lp().simulation().scene_count() > 1)
+  {
+    if (exchange_mode == ExchangeabilityCheck::off) {
+      return std::unexpected(Error {
+          .code = ErrorCode::InvalidInput,
+          .message = "SDDP: cut_sharing_mode = exchangeable needs the "
+                     "exchangeability check to form its groups: use "
+                     "exchangeability_check = input, full, sample or both",
+      });
+    }
+    std::vector<int> group;
+    std::string source;
+    if (use_input_groups) {
+      group = *input_groups;
+      source = "input check";
+    }
+    bool matrix_checked = true;
+    if (run_lp_check) {
+      const auto exchange = run_exchangeability_check();
+      if (exchange.stopped) {
+        return exchangeability_stopped();
+      }
+      matrix_checked = exchange.matrix_checked;
+      group = group.empty() ? exchange.group
+                            : intersect_exchange_groups(group, exchange.group);
+      source = source.empty() ? "LP check" : "input and LP checks";
+    }
+    m_options_.scene_share_groups = group;
+    SPDLOG_INFO(
+        "SDDP: cut_sharing=exchangeable: {} scene(s) in {} group(s) sharing "
+        "cuts ({}; group of each scene: {}){}",
+        group.size(),
+        count_groups(group),
+        source,
+        format_groups(group),
+        matrix_checked
+            ? ""
+            : "; LPs too large to compare coefficients entry by entry: "
+              "bounds, right-hand sides and costs only");
   }
 
   // ── Load hot-start cuts and track max iteration for offset ────────────────
@@ -1395,10 +1956,12 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
                                   result.error().message);
       }
     } else if (m_options_.cut_recovery_mode != HotStartMode::none
-               && !m_options_.cuts_output_file.empty())
+               && (!m_options_.cuts_output_file.empty()
+                   || !m_options_.hot_start_cut_directory.empty()))
     {
-      const auto cut_dir =
-          std::filesystem::path(m_options_.cuts_output_file).parent_path();
+      const auto cut_dir = m_options_.hot_start_cut_directory.empty()
+          ? std::filesystem::path(m_options_.cuts_output_file).parent_path()
+          : std::filesystem::path(m_options_.hot_start_cut_directory);
       if (!cut_dir.empty() && std::filesystem::exists(cut_dir)) {
         auto result = load_scene_cuts_from_directory(cut_dir.string());
         if (result.has_value() && result->count > 0) {
@@ -1650,15 +2213,49 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
                     m_options_.boundary_cuts_file,
                     bc_path);
       } else {
-        SPDLOG_WARN("SDDP: could not load boundary cuts: {}",
-                    result.error().message);
+        // A FutureCost the case names but that cannot be read is an
+        // error by default: running on with α pinned at 0 silently drops
+        // the future-cost function (`input_options.missing_cuts_file`).
+        const auto msg = std::format(
+            "FutureCost cuts_file '{}' ({}) could not be loaded: {}",
+            m_options_.boundary_cuts_file,
+            bc_path,
+            result.error().message);
+        if (planning_lp()
+                .options()
+                .input_options()
+                .effective_missing_cuts_file()
+            == MissingCutsFilePolicy::error)
+        {
+          return std::unexpected(Error {
+              .code = ErrorCode::FileIOError,
+              .message = std::format(
+                  "{} (set options.input_options.missing_cuts_file = "
+                  "\"warn\" to run without a future-cost function)",
+                  msg),
+          });
+        }
+        SPDLOG_WARN("SDDP: {} — α at the last phase stays pinned at 0", msg);
       }
     } else {
-      SPDLOG_WARN(
-          "SDDP: FutureCost cuts_file '{}' not found (resolved to '{}') — "
-          "α at the last phase will stay pinned at 0",
-          m_options_.boundary_cuts_file,
-          bc_path);
+      const auto msg =
+          std::format("FutureCost cuts_file '{}' not found (resolved to '{}')",
+                      m_options_.boundary_cuts_file,
+                      bc_path);
+      if (planning_lp().options().input_options().effective_missing_cuts_file()
+          == MissingCutsFilePolicy::error)
+      {
+        return std::unexpected(Error {
+            .code = ErrorCode::FileIOError,
+            .message = std::format(
+                "{}: a missing future-cost function changes every result "
+                "(fix the path, which is relative to input_directory; set "
+                "boundary_cuts_mode = \"noload\" on the FutureCost, or "
+                "options.input_options.missing_cuts_file = \"warn\")",
+                msg),
+        });
+      }
+      SPDLOG_WARN("SDDP: {} — α at the last phase will stay pinned at 0", msg);
     }
   }
 
@@ -1726,7 +2323,11 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
             *pool,
             [this, scene_index, phase_index]
             {
-              planning_lp().system(scene_index, phase_index).release_backend();
+              auto& sys = planning_lp().system(scene_index, phase_index);
+              sys.release_backend();
+              // `share_cell_scales`: share the scale vectors with the
+              // sibling scenes again (no-op when off).
+              sys.linear_interface().park_released_cell();
             }));
       }
     }
@@ -1735,7 +2336,9 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
   } else {
     for (const auto scene_index : iota_range<SceneIndex>(0, num_scenes)) {
       for (const auto phase_index : iota_range<PhaseIndex>(0, num_phases)) {
-        planning_lp().system(scene_index, phase_index).release_backend();
+        auto& sys = planning_lp().system(scene_index, phase_index);
+        sys.release_backend();
+        sys.linear_interface().park_released_cell();
       }
     }
   }
@@ -1790,7 +2393,7 @@ void SDDPMethod::reset_live_state() noexcept
   // live-query API see `(iteration=0, gap=1.0, lb=0.0, ub=0.0,
   // converged=false)` as a single coherent reset.
   publish_live_metrics_(LiveMetrics {});
-  m_current_pass_.store(0);
+  m_current_pass_.store(SDDPPass::idle);
   m_scenes_done_.store(0);
 }
 
@@ -1837,6 +2440,7 @@ auto SDDPPlanningMethod::solve(PlanningLP& planning_lp,
         .aperture_dropped_last_iteration = apertures.dropped_in_last_iteration,
         .aperture_fcuts = apertures.fcuts,
         .aperture_fcut_fallbacks = apertures.fcut_fallbacks,
+        .aperture_renormalised_cuts = apertures.renormalised_cuts,
     });
   }
 

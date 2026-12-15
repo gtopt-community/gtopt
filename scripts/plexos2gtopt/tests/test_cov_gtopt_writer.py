@@ -122,6 +122,45 @@ def test_soft_penalty_cost_paths() -> None:
     assert gw.soft_penalty_cost([[5.0, 80.0]], [50.0]) == 49.0
 
 
+@pytest.mark.parametrize(
+    ("voll", "expected"),
+    [
+        (0.0, 81.0),  # VoLL 0 is no VoLL: filtered, max(gcost) + 1
+        (0.5, 1.0),  # VoLL - 1 = -0.5 USD/MWh -> fallback 1 USD/MWh
+        (1.0, 1.0),  # VoLL - 1 = 0 USD/MWh -> fallback 1 USD/MWh
+        (1.5, 1.0),  # VoLL - 1 = 0.5 USD/MWh -> fallback 1 USD/MWh
+        (492.4, pytest.approx(81.0)),  # max(gcost) + 1 below VoLL - 1
+        (50.0, 49.0),  # VoLL - 1 binds
+    ],
+)
+def test_soft_penalty_cost_voll_fallback(voll: float, expected: float) -> None:
+    """A VoLL <= 2 USD/MWh never prices the soft band at <= 0 USD/MWh."""
+    got = gw.soft_penalty_cost([[5.0, 80.0]], [voll])
+    assert got == expected
+    assert got >= gw.VOLL_FALLBACK_PRICE > 0.0
+
+
+@pytest.mark.parametrize(
+    ("dfc", "expected"),
+    [
+        (0.0, 1.0),  # no VoLL: 1 USD/MWh, never a free reserve shortage
+        (1.0, 1.0),
+        (1.5, 1.0),
+        (1000.0, 999.0),
+        (492.4, pytest.approx(491.4)),
+    ],
+)
+def test_build_options_reserve_shortage_voll_fallback(
+    dfc: float, expected: float
+) -> None:
+    """The reserve shortage cost (VoLL - 1) uses the 1 USD/MWh fallback price."""
+    opts = gw.build_options(BundleSpec(), demand_fail_cost=dfc)
+    mo = opts["model_options"]
+    assert mo["reserve_shortage_cost"] == expected
+    # The demand itself is not touched: 0 stays 0.
+    assert mo["demand_fail_cost"] == dfc
+
+
 # ---------------------------------------------------------------------------
 # Generators
 # ---------------------------------------------------------------------------
@@ -134,9 +173,12 @@ def _gen(**kw: object) -> GeneratorSpec:
 
 
 def test_generator_pmin_and_lossfactor() -> None:
-    out = gw.build_generator_array((_gen(pmax=100.0, pmin=10.0, aux_use=0.05),))
+    out = gw.build_generator_array(
+        (_gen(pmax=100.0, pmin=10.0, aux_lossfactor=0.05), _gen(name="H"))
+    )
     assert out[0]["pmin"] == 10.0
     assert out[0]["lossfactor"] == 0.05
+    assert "lossfactor" not in out[1]  # no applied aux -> no lossfactor
 
 
 def test_generator_fixed_load_with_profile_pmax() -> None:
@@ -423,6 +465,30 @@ def test_waterway_profile_and_inactive() -> None:
     assert "fmin_fcost" not in out2[2]
 
 
+def test_waterway_traversal_time_maps_to_travel_time() -> None:
+    """PLEXOS ``Traversal Time`` [h] -> gtopt pure lag; 0 h emits nothing."""
+    wws = (
+        WaterwaySpec(
+            object_id=1, name="W1", storage_from="A", storage_to="B", travel_time=2.5
+        ),
+        WaterwaySpec(object_id=2, name="W2", storage_from="A", storage_to="B"),
+        WaterwaySpec(
+            object_id=3,
+            name="W3",
+            storage_from="A",
+            storage_to="B",
+            inactive=True,
+            travel_time=4.0,
+        ),
+    )
+    out = gw.build_waterway_array(wws)
+    assert out[0]["travel_time"] == 2.5
+    assert out[0]["travel_mode"] == "lag"
+    assert "travel_time" not in out[1]
+    assert "travel_mode" not in out[1]
+    assert "travel_time" not in out[2]
+
+
 def test_turbine_downstream_resolution() -> None:
     wws = (
         WaterwaySpec(object_id=1, name="W1", storage_from="R1", storage_to="R2"),
@@ -682,7 +748,12 @@ def test_drop_large_reservoir_spillways_logs(
 # ---------------------------------------------------------------------------
 
 
-def test_build_planning_rpf_and_el1_softening(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("soften", [False, True])
+def test_build_planning_rpf_and_el1_softening(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, soften: bool
+) -> None:
+    """A PLEXOS-hard EL=1 line stays hard unless --el1-soft-caps."""
+    monkeypatch.setenv("GTOPT_EL1_SOFT_CAPS", "1" if soften else "0")
     case = PlexosCase(
         bundle=BundleSpec(),
         generators=(_gen(pmax=10.0, vom_charge=5.0),),
@@ -706,8 +777,15 @@ def test_build_planning_rpf_and_el1_softening(caplog: pytest.LogCaptureFixture) 
         planning = gw.build_planning(case, name="t")
     system = planning["system"]
     assert system["reservoir_production_factor_array"][0]["name"] == "rpf"
-    assert system["line_array"][0]["tmax_normal_ab"] == 50.0
-    assert "softened 1 EL=1" in caplog.text
+    line = system["line_array"][0]
+    if soften:
+        assert line["tmax_normal_ab"] == 50.0
+        assert line["tmax_ab"] == 150.0
+        assert "softened 1 EL=1" in caplog.text
+    else:
+        assert "tmax_normal_ab" not in line
+        assert line["tmax_ab"] == 50.0
+        assert "kept HARD" in caplog.text
 
 
 def test_install_solver_param_files_empty(
@@ -826,3 +904,18 @@ def test_commitment_fast_start_flag() -> None:
     assert gw.plexos_fast_start(profile) is False  # peak floor 80 > 60
     out = gw.build_commitment_array((fast, slow_ramp, slow_mut, no_ramp))
     assert [e.get("fast_start") for e in out] == [True, False, None, None]
+
+
+def test_pampl_multi_stage_and_field_rhs_round_trip(tmp_path: Path) -> None:
+    """Multi-stage TB matrices and field names reach ``.pampl``; a
+    per-stage list (no PAMPL form) stays inline in the JSON."""
+    ucs = [
+        {"name": "ms", "expression": "x <= 0", "rhs": [[1.0, 2.0], [3.0, 4.5]]},
+        {"name": "fr", "expression": "y <= 0", "rhs": "fr_profile"},
+        {"name": "ps", "expression": "z <= 0", "rhs": [1.0, 2.0]},
+    ]
+    files, remaining = gw.write_user_constraint_pampl(ucs, tmp_path)
+    assert [uc["name"] for uc in remaining] == ["ps"]
+    text = "".join((tmp_path / f).read_text() for f in files)
+    assert "constraint ms rhs [[1, 2], [3, 4.5]]:" in text
+    assert 'constraint fr rhs "fr_profile":' in text

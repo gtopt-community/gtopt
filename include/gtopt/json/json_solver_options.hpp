@@ -25,12 +25,14 @@
 #include <daw/json/daw_json_link.h>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/json/json_basic_types.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/solver_options.hpp>
 
 namespace daw::json
 {
 using gtopt::BarrierSolver;
 using gtopt::CrossoverMode;
+using gtopt::DualPricing;
 using gtopt::KappaMode;
 using gtopt::LPAlgo;
 using gtopt::OptName;
@@ -87,7 +89,20 @@ template<typename E>
 }
 
 /// Constructs SolverOptions from nullable JSON fields, applying defaults.
-struct SolverOptionsConstructor
+///
+/// `PassBlock = false` (the top-level `solver_options` block): omitted
+/// fields take the historical JSON defaults (barrier, threads = 2,
+/// scaling = automatic).
+///
+/// `PassBlock = true` (per-pass blocks: `sddp_options.forward_solver_options`
+/// / `backward_solver_options`, `monolithic_options.solver_options`, the
+/// cascade per-level blocks): omitted non-optional fields keep the struct
+/// SENTINELS (`default_algo`, `threads = 0`, `scaling` unset, …) so that
+/// `SolverOptions::merge_pass` can tell an explicit per-pass value from an
+/// omitted one — an omitted field then inherits the global / pass default
+/// instead of silently imposing barrier / 2 threads.
+template<bool PassBlock>
+struct BasicSolverOptionsConstructor
 {
   SolverOptions operator()(const OptName& algorithm_str,
                            OptInt threads,
@@ -113,9 +128,11 @@ struct SolverOptionsConstructor
                            const OptName& kappa_mode_str,
                            OptBool cold_solve_without_basis,
                            OptBool deterministic_parallel,
-                           OptBool accept_optimal_infeas) const
+                           OptBool accept_optimal_infeas,
+                           const OptName& dual_pricing_str,
+                           OptBool reset_native_params) const
   {
-    LPAlgo algorithm = LPAlgo::barrier;
+    LPAlgo algorithm = PassBlock ? LPAlgo::default_algo : LPAlgo::barrier;
     if (algorithm_str.has_value()) {
       algorithm = gtopt::require_enum<LPAlgo>("algorithm", *algorithm_str);
     }
@@ -143,9 +160,14 @@ struct SolverOptionsConstructor
       kappa_mode =
           gtopt::require_enum<KappaMode>("kappa_mode", *kappa_mode_str);
     }
+    std::optional<DualPricing> dual_pricing;
+    if (dual_pricing_str.has_value()) {
+      dual_pricing =
+          gtopt::require_enum<DualPricing>("dual_pricing", *dual_pricing_str);
+    }
     return SolverOptions {
         .algorithm = algorithm,
-        .threads = threads.value_or(2),
+        .threads = threads.value_or(PassBlock ? 0 : 2),
         .presolve = presolve.value_or(true),
         .optimal_eps = optimal_eps,
         .feasible_eps = feasible_eps,
@@ -155,7 +177,7 @@ struct SolverOptionsConstructor
         .log_level = log_level.value_or(0),
         .log_mode = log_mode,
         .time_limit = time_limit,
-        .scaling = scaling.has_value()
+        .scaling = (scaling.has_value() || PassBlock)
             ? scaling
             : OptSolverScaling {SolverScaling::automatic},
         .crossover = crossover,
@@ -171,9 +193,14 @@ struct SolverOptionsConstructor
         .cold_solve_without_basis = cold_solve_without_basis,
         .deterministic_parallel = deterministic_parallel,
         .accept_optimal_infeas = accept_optimal_infeas,
+        .dual_pricing = dual_pricing,
+        .reset_native_params = reset_native_params,
     };
   }
 };
+
+using SolverOptionsConstructor = BasicSolverOptionsConstructor<false>;
+using PassSolverOptionsConstructor = BasicSolverOptionsConstructor<true>;
 
 template<>
 struct json_data_contract<SolverOptions>
@@ -205,11 +232,13 @@ struct json_data_contract<SolverOptions>
       json_string_null<"kappa_mode", OptName>,
       json_bool_null<"cold_solve_without_basis", OptBool>,
       json_bool_null<"deterministic_parallel", OptBool>,
-      json_bool_null<"accept_optimal_infeas", OptBool>>;
+      json_bool_null<"accept_optimal_infeas", OptBool>,
+      json_string_null<"dual_pricing", OptName>,
+      json_bool_null<"reset_native_params", OptBool>>;
 
   static auto to_json_data(SolverOptions const& opt)
   {
-    return std::make_tuple(
+    return gtopt::json_tuple(
         OptName {std::string {gtopt::enum_name(opt.algorithm)}},
         OptInt {opt.threads},
         OptBool {opt.presolve},
@@ -240,8 +269,22 @@ struct json_data_contract<SolverOptions>
             : OptName {},
         opt.cold_solve_without_basis,
         opt.deterministic_parallel,
-        opt.accept_optimal_infeas);
+        opt.accept_optimal_infeas,
+        opt.dual_pricing
+            ? OptName {std::string {gtopt::enum_name(*opt.dual_pricing)}}
+            : OptName {},
+        opt.reset_native_params);
   }
 };
+
+/// Nullable JSON member for a PER-PASS solver-options block: same contract as
+/// `solver_options` but parsed with `PassSolverOptionsConstructor` (omitted
+/// fields stay at their sentinels).  Use for every block that is later
+/// layered with `SolverOptions::merge_pass`.
+template<JSONNAMETYPE Name>
+using json_pass_solver_options_null = json_nullable<
+    Name,
+    SolverOptions,
+    json_base::json_class<SolverOptions, PassSolverOptionsConstructor>>;
 
 }  // namespace daw::json

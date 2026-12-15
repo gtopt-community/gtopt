@@ -7,7 +7,7 @@ Long-form records, one value per row, time-sorted::
     0,demand,d2,118.4
     0,renewable,solar,35.0      (alias: gen_avail, the gtopt_sced replay kind)
 
-Files: ``.csv``, ``.csv.gz`` (streamed, never fully loaded) or
+Files: ``.csv``, ``.csv.gz``, ``.csv.zst`` (streamed, never fully loaded) or
 ``.parquet``.  Any iterable of CSV text lines (a pipe, ``sys.stdin``)
 works through :meth:`ReplaySource.from_lines` -- the source reads ahead
 only as far as the requested time needs.  Nothing here opens a socket.
@@ -16,11 +16,11 @@ only as far as the requested time needs.  Nothing here opens a socket.
 from __future__ import annotations
 
 import csv
-import gzip
 import math
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
 from gtopt_opsim.processes import interpolate
 
 #: Accepted kinds and their canonical name.
@@ -84,8 +84,10 @@ class ReplaySource:
     def from_path(
         cls, path: str | Path, *, time_unit: str = "s", interpolation: str = "linear"
     ) -> ReplaySource:
-        """Source over a CSV(.gz) or Parquet file."""
-        path = Path(path)
+        """Source over a CSV (plain / .gz / .zst) or Parquet file."""
+        # A named x.csv that is not there resolves to x.csv.zst / .gz (the
+        # committed form of a CSV >= 4 KiB, docs/input-data.md).
+        path = resolve_csv_path(path)
         if not path.exists():
             raise ReplayError(f"{path}: no such replay file")
         if path.suffix == ".parquet":
@@ -100,10 +102,9 @@ class ReplaySource:
             return cls(
                 _rows_from_dicts(recs, time_col, scale, str(path)), interpolation
             )
-        opener = gzip.open if path.suffix == ".gz" else open
 
         def lines() -> Iterator[str]:
-            with opener(path, "rt", encoding="utf-8", newline="") as fh:
+            with open_csv_text(path) as fh:
                 yield from fh
 
         return cls.from_lines(

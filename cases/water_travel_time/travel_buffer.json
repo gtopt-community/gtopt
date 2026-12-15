@@ -1,0 +1,188 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1,
+      "demand_fail_cost": 1000,
+      "use_water_travel_time": true
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1.0
+      },
+      {
+        "uid": 2,
+        "duration": 1.0
+      },
+      {
+        "uid": 3,
+        "duration": 1.0
+      },
+      {
+        "uid": 4,
+        "duration": 1.0
+      },
+      {
+        "uid": 5,
+        "duration": 1.0
+      },
+      {
+        "uid": 6,
+        "duration": 1.0
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 1
+      },
+      {
+        "uid": 2,
+        "first_block": 1,
+        "count_block": 1
+      },
+      {
+        "uid": 3,
+        "first_block": 2,
+        "count_block": 1
+      },
+      {
+        "uid": 4,
+        "first_block": 3,
+        "count_block": 1
+      },
+      {
+        "uid": 5,
+        "first_block": 4,
+        "count_block": 1
+      },
+      {
+        "uid": 6,
+        "first_block": 5,
+        "count_block": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "travel_buffer",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": 1,
+        "capacity": 100.0
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g_hydro",
+        "bus": 1,
+        "gcost": 0.0,
+        "capacity": 200.0
+      },
+      {
+        "uid": 2,
+        "name": "g_thermal",
+        "bus": 1,
+        "gcost": 50.0,
+        "capacity": 200.0
+      }
+    ],
+    "junction_array": [
+      {
+        "uid": 1,
+        "name": "j_up"
+      },
+      {
+        "uid": 2,
+        "name": "j_down"
+      },
+      {
+        "uid": 3,
+        "name": "j_sea",
+        "drain": true
+      }
+    ],
+    "waterway_array": [
+      {
+        "uid": 1,
+        "name": "ww_river",
+        "junction_a": 1,
+        "junction_b": 2,
+        "fmin": 0.0,
+        "fmax": 1000.0,
+        "travel_time": 2.0,
+        "travel_mode": "buffer",
+        "travel_buffers": 1,
+        "initial_transit_flow": 20.0
+      },
+      {
+        "uid": 2,
+        "name": "ww_turb",
+        "junction_a": 2,
+        "junction_b": 3,
+        "fmin": 0.0,
+        "fmax": 1000.0
+      }
+    ],
+    "flow_array": [
+      {
+        "uid": 1,
+        "name": "release",
+        "direction": 1,
+        "junction": 1,
+        "discharge": [
+          [
+            [
+              0.0
+            ],
+            [
+              100.0
+            ],
+            [
+              0.0
+            ],
+            [
+              50.0
+            ],
+            [
+              0.0
+            ],
+            [
+              30.0
+            ]
+          ]
+        ]
+      }
+    ],
+    "turbine_array": [
+      {
+        "uid": 1,
+        "name": "tur_down",
+        "waterway": 2,
+        "generator": 1,
+        "production_factor": 1.0
+      }
+    ]
+  }
+}

@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include <arrow/api.h>
 #include <doctest/doctest.h>
 #include <gtopt/battery_lp.hpp>
 #include <gtopt/gtopt_json_io.hpp>
@@ -31,7 +32,9 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "output_stream_paths.hpp"
 #include "test_csv_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -261,8 +264,7 @@ TEST_CASE(  // NOLINT
   for (std::size_t k = 0; k < g.t.size(); ++k) {
     cost.push_back(20.0 + static_cast<double>(k));
   }
-  const auto dir =
-      std::filesystem::temp_directory_path() / "gtopt_point_duals_test";
+  const auto dir = gtopt::test::unique_test_path("gtopt_point_duals_test");
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   const auto json = std::format(
@@ -296,10 +298,12 @@ TEST_CASE(  // NOLINT
   plp.write_out();
   auto tbl = read_csv_output_table(dir / "Bus" / "balance_dual");
   if (!tbl.has_value()) {
-    tbl = read_csv_output_table(dir / "Bus" / "balance_dual_s0_p0");
+    // Scene 0 / phase 0 shard of either `output_partition` layout.
+    tbl = read_csv_output_table(
+        gtopt::test::osp_csv_shard_stem(dir / "Bus" / "balance_dual"));
   }
   REQUIRE(tbl.has_value());
-  const auto& table = *tbl;
+  const auto table = gtopt::test::osp_phase_rows(*tbl, 0);
   const auto blk = table->GetColumnByName("block")->chunk(0);
   const auto val = table->GetColumnByName("value")->chunk(0);
   std::map<int, double> price;
@@ -351,6 +355,7 @@ TEST_CASE(  // NOLINT
   REQUIRE(rows.size() == g.t.size());
   CHECK(rows.front().starts_with("1,1,point,0,"));
   CHECK(rows.back().starts_with("1,5,point,24,"));
+  bt.close();  // Windows cannot remove a file that is still open
 
   // a node outside its cell (t swapped onto the wrong side) is rejected
   Grid bad = g;

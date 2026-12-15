@@ -15,6 +15,16 @@ $`s`$ scenario, $`t`$ stage, $`b`$ block, $`\Delta_b`$ block duration
 and $`\omega_{s,t,b}`$ the cost weight (probability × discount ×
 duration / scale).
 
+Each section closes with the **Output** files the element writes under
+`<output_directory>/<Class>/` (`.parquet` or `.csv`, by
+`output_format`): `<name>_sol` is a primal value, `<name>_dual` a row
+dual in physical units and `<name>_cost` the reduced cost of a column.
+The `Written` column says when a file appears: `default`, or `rc` =
+only with reduced costs requested (`--write-out rc`; by default they
+are written for Generator and Line only, see
+[`--write-out`](../usage.md)).  Then come the **PAMPL attributes** a
+user constraint can reference and the **Cases** that use the element.
+
 ## Reserve zone (`reserve_zone_array`)
 
 A reserve product and its requirement: a set of up (`urreq`) and down
@@ -65,7 +75,7 @@ input reference: [input data §3.17](../input-data.md#317-reserve-zone).
 | `drreq_planes` | JSON array | — | — | Dynamic down requirement planes (same shape as urreq_planes) |
 | `load_term` | string | — | — | System-load term of the planes: 'exogenous' (default, a parameter on the RHS) or 'endogenous_generation' (PLEXOS-compat only: sum of generation as a variable; creates negative LMPs) |
 | `system_load` | number \| array \| filename | MW | — | Given system load D [MW] for the planes (overrides the demand sum) |
-| `demand_load_factor` | number | p.u. | 1.05 | D = factor x sum of demand lmax (default 1.05, conservative; CEN ratio 1.025-1.05) |
+| `demand_load_factor` | number | p.u. | 1.05 | D = factor x sum of demand lmax (default 1.05, conservative; CEN ratio 1.025-1.05) [p.u.] |
 | `demands` | JSON array | — | — | JSON array of demand uids or names summed into D (default: all except battery charge) |
 | `inertia_zone` | integer or string (uid or name) | MWs | — | InertiaZone whose provisions give the plane inertia I [MWs] |
 | `inertia_term` | string | — | sum of I_c x u_c | Plane inertia term I: 'commitment' (default: sum of I_c x u_c, I_c = provision_factor x min(provision_max, pmax); a relaxed Commitment can price negative, see reserve_coupling), 'exogenous' (the system_inertia schedule, or the must-run units) or 'endogenous' (dispatch-based provisions, PLEXOS-compat) |
@@ -85,7 +95,7 @@ input reference: [input data §3.17](../input-data.md#317-reserve-zone).
 | `reactive_kind` | string | — | — | 'static' (default) or 'dynamic' (capacitor banks do not count) |
 | `fault_level_req` | number \| array \| filename | MVA | — | Minimum fault level (short-circuit MVA) of the zone [MVA] |
 | `fault_level_cost` | number \| array \| filename | \$/MVA-h | — | Fault-level shortage penalty [\$/MVA-h] |
-| `scr_min` | number \| array \| filename | — | — | Minimum short-circuit ratio: adds scr_min * installed IBR capacity to the fault-level requirement |
+| `scr_min` | number \| array \| filename | p.u. | — | Minimum short-circuit ratio: adds scr_min * installed IBR capacity to the fault-level requirement [p.u.] |
 | `ibr_generators` | JSON array | — | — | Inverter-based generators of the zone (SCR term) |
 | `fault_level_base` | number \| array \| filename | MVA | — | Fault level S0 from sources outside the provisions [MVA] |
 | `buses` | JSON array | — | provision buses | Buses of the zone (AC-check calibration; default: provision buses) |
@@ -126,6 +136,43 @@ See also:
 [reactive and fault-level reserve](../formulation/mathematical-formulation.md#reactive-and-fault-level-reserve-opt-in-c71),
 the [reactive reserve guide](../methods/reactive-strength-reserve.md)
 and the [reserve guide](../reserve-market.md).
+
+**Output**
+
+Files under `<output_directory>/ReserveZone/` (`ur…` up, `dr…` down):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `urequirement_sol`, `drequirement_sol` | MW | Requirement met (soft requirement) or the dynamic requirement $`R_{z,b}`$ (planes) | default, priced or plane requirement |
+| `urequirement_dual`, `drequirement_dual` | \$/MWh | Dual of the zone row: the reserve price | default |
+| `urshortage_sol`, `drshortage_sol` | MW | Shortage of a plane requirement | default, with planes and a cost |
+| `ursurplus_sol`, `drsurplus_sol` | MW | Surplus of an `eq` requirement | default, `requirement_sense: "eq"` with `ursurplus_cost` / `drsurplus_cost` |
+| `urcontingency_sol`, `drcontingency_sol` | MW | Largest contingency $`C_{z,b}`$ | default, when a plane uses it |
+| `inertia_sol` | MW·s | System inertia $`I_{z,b}`$ | default, when a plane uses it |
+| `dsys_sol` | MW | Endogenous system load $`D_{z,b}`$ | default, `load_term: "endogenous_generation"` |
+| `urplane<k>_dual`, `drplane<k>_dual` | \$/MWh | Dual of plane `k` (k ≤ 24) | default, with planes |
+| `urplane_binding_sol`, `drplane_binding_sol` | — | Index of the binding plane (0 = floor) | default, with planes |
+| `reserve_credit_sol`, `flow_credit_sol` | \$/MWh | Requirement credit in the bus LMPs (load term; corridor flow) | default, with planes; `flow_credit` with `flow_lines` |
+| `credit_transfer_sol` | \$ | Money moved through the credit in the block | default, with planes |
+| `qrequirement_*`, `qarequirement_*`, `flrequirement_*` | Mvar, MVA | Reactive and fault-level requirements (`_sol`, `_cost`, `_dual`) | opt-in reactive reserve |
+| `urequirement_cost`, `drequirement_cost` | \$/MWh | Reduced cost of the requirement column | `rc` |
+
+A hard requirement without planes has no requirement column: only the
+`_dual` file is written.
+
+**PAMPL attributes**
+
+Variables `up` (also `urequirement`, `up_requirement`) and `dn` (also
+`drequirement`, `dn_requirement`, `down`), per block, built only for a
+priced (soft) requirement; no parameters.  Example:
+`reserve_zone("z1").up`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`lng_reserve_1b`](../../cases/lng_reserve_1b/),
+[`matpower_case30_reserves`](../../cases/matpower_case30_reserves/),
+[`reserve_cpf_planes`](../../cases/reserve_cpf_planes/).
 
 ## Reserve provision (`reserve_provision_array`)
 
@@ -195,18 +242,18 @@ input reference: [input data §3.18](../input-data.md#318-reserve-provision).
 | `dr_energy_usage` | number \| array \| filename | MWh/MW/h | — | Native BESS: down deployment energy of this provision charged to the SoC [MWh/MW/h]; overrides Battery.reserve_energy_usage_down |
 | `ur_partload_cost` | number \| array \| filename | \$/MW·h | off | SSCC: part-load efficiency penalty of holding up reserve [\$/MW·h], added to the provision cost (default off) |
 | `dr_partload_cost` | number \| array \| filename | \$/MW·h | — | SSCC: part-load penalty of holding down reserve [\$/MW·h] |
-| `ur_activation_factor` | number \| array \| filename | MWh/MW·h | 0 | SSCC: activation factor γ in [0, 1] — MWh deployed per MW·h of up reserve held (default 0) |
-| `dr_activation_factor` | number \| array \| filename | MWh/MW·h | — | SSCC: activation factor γ in [0, 1] of down reserve |
+| `ur_activation_factor` | number \| array \| filename | MWh/MWh | 0 | SSCC: activation factor γ in [0, 1] — MWh deployed per MW·h of up reserve held (default 0) [MWh/MWh] |
+| `dr_activation_factor` | number \| array \| filename | MWh/MWh | — | SSCC: activation factor γ in [0, 1] of down reserve [MWh/MWh] |
 | `ur_activation_cost` | number \| array \| filename | \$/MWh | generator SRMC | SSCC: cost of the deployed up energy [\$/MWh] (default: generator SRMC); adds γ·cost to the provision cost |
 | `dr_activation_cost` | number \| array \| filename | \$/MWh | 0 | SSCC: cost of the deployed down energy [\$/MWh] (default 0) |
 | `ur_degradation_cost` | number \| array \| filename | \$/MWh | — | SSCC: degradation cost of deployed up throughput [\$/MWh] (BESS); adds γ·cost to the provision cost |
 | `dr_degradation_cost` | number \| array \| filename | \$/MWh | — | SSCC: degradation cost of deployed down throughput [\$/MWh] |
 | `reactive_max` | number \| array \| filename | MVAr | Generator.qmax | Reactive injection capability [MVAr] (default Generator.qmax, smax, capacity; capacitor: size at vmin^2) |
 | `reactive_absorb_max` | number \| array \| filename | MVAr | \|Generator.qmin\| | Reactive absorption capability [MVAr] (default \|Generator.qmin\|) |
-| `reactive_factor` | number \| array \| filename | p.u. | 1 | Effectiveness w in the reactive rows (default 1; 0 disables) |
+| `reactive_factor` | number \| array \| filename | p.u. | 1 | Effectiveness w in the reactive rows (default 1; 0 disables) [p.u.] |
 | `reactive_cost` | number \| array \| filename | \$/MVAr-h | — | Reactive provision cost [\$/MVAr-h] |
 | `fault_level_max` | number \| array \| filename | MVA | Generator.smax | Online short-circuit MVA [MVA] (default Generator.smax, capacity) |
-| `fault_level_factor` | number \| array \| filename | MVA/MVA | 1/xdpp | Fault-level contribution per MVA online (default 1/xdpp; battery 1.5; 0 disables) |
+| `fault_level_factor` | number \| array \| filename | p.u. | 1/xdpp | Fault-level contribution per MVA online (default 1/xdpp; battery 1.5; 0 disables) [p.u.] |
 | `xdpp` | number | p.u. machine base | 0.2 | Subtransient reactance x''d [p.u. machine base] (default 0.2) |
 | `fault_level_cost` | number \| array \| filename | \$/MVA-h | — | Fault-level provision cost [\$/MVA-h] |
 
@@ -244,6 +291,33 @@ See also:
 [formulation §5.9](../formulation/mathematical-formulation.md#59-reserve-constraints),
 [native BESS deliverability](../formulation/mathematical-formulation.md#native-bess-reserve-deliverability-opt-in)
 and the [unit commitment guide](../unit-commitment.md).
+
+**Output**
+
+Files under `<output_directory>/ReserveProvision/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `uprovision_sol`, `dprovision_sol` | MW | Up / down reserve provided | default |
+| `uprovision_dual`, `dprovision_dual` | \$/MWh | Dual of the headroom row with the generator output | default |
+| `ucapacity_dual`, `dcapacity_dual` | \$/MWh | Dual of the capacity-factor row on an expandable unit | default, with `ur_capacity_factor` / `dr_capacity_factor` |
+| `symmetry_dual` | \$/MWh | Dual of the symmetric-provision row $`r^{\text{up}} = r^{\text{dn}}`$ | default, with `symmetric` |
+| `up_partload_cost_sol`, `up_activation_cost_sol`, `up_degradation_cost_sol` (and `dn_…`) | \$/h | Applied cost adder × provision | default, when the adder is set |
+| `qprovision_*`, `qaprovision_*`, `flprovision_*` | Mvar, MVA | Reactive and fault-level provision (`_sol`, `_cost`) | opt-in reactive reserve |
+| `uprovision_cost`, `dprovision_cost` | \$/MWh | Reduced cost of the provision column | `rc`; never in confidential market mode |
+
+**PAMPL attributes**
+
+Variables `up` (also `uprovision`, `up_provision`) and `dn` (also
+`dprovision`, `dn_provision`, `down`), per block; no parameters.
+Example: `reserve_provision("g1_res").up`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`lng_reserve_1b`](../../cases/lng_reserve_1b/),
+[`matpower_case30_reserves`](../../cases/matpower_case30_reserves/),
+[`reserve_cascade_hydro`](../../cases/reserve_cascade_hydro/).
 
 ## Reserve market (`reserve_market_array`)
 
@@ -320,7 +394,7 @@ input reference: [input data §3.36](../input-data.md#336-reserve-market).
 | `theta_table` | string | — | — | Input table with more theta rows |
 | `offer_table` | string | — | — | Input table with more offer rows |
 | `pivotal_table` | string | — | — | Input table with more pivotal rows |
-| `raw_offer_table` | string | — | — | — |
+| `raw_offer_table` | string | — | — | Raw bidder-facing offer table, read from `<input_directory>/ReserveMarket/<name>.{parquet,csv}` (optionally sealed, `.gtseal`) and expanded in memory through the configuration mapping; exclusive with `offer_array` / `offer_table` (see the reserve-market guide, section 7, sealed offer book) |
 
 <!-- END generated-fields reserve_market_array -->
 
@@ -353,6 +427,38 @@ See also:
 [formulation §5.9 bis](../formulation/mathematical-formulation.md#59-bis-reserve-market-offer-book-priority-pay-as-bid)
 and the [reserve market guide](../reserve-market.md) (the element has
 no section of its own in the input data reference).
+
+**Output**
+
+Files under `<output_directory>/ReserveMarket/`, per offer
+(configuration × service) or per service:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `stage1_award_sol` | MW | Award at the stage-1 (co-optimised) solution, per offer | default |
+| `award_sol` | MW | Settled award, per offer | default, after the settlement |
+| `payment_sol` | \$ | Pay-as-bid payment, per offer | default, after the settlement; not in confidential mode |
+| `requirement_sol` | MW | Requirement of the service | default |
+| `bidder_mw_sol` | MW | Reserve covered by bidders | default, after the settlement |
+| `clearing_price_sol` | \$/MWh | Highest accepted offer price | default, after the settlement |
+| `payment_total_sol` | \$ | Total payment of the service | default, after the settlement |
+| `priority_dual` | \$/MWh | Dual of the bidder-priority row | default; sealed in confidential mode |
+| `<market>_public_summary.csv` | — | Per (day, service, block) summary | always |
+| `<market>_offer_audit.csv`, `<market>_raw_offer_rejects.csv` | — | Per-offer audit (prices, pivotality, decision) and rejected raw rows | always; sealed or omitted in confidential mode |
+
+In confidential market mode only awarded offers are written, and the
+per-offer results, priority duals and offered MW go to sealed tables.
+
+**PAMPL attributes**
+
+None: the market creates no variable of its own.  Constrain the
+provisions (`reserve_provision("g1_res").up`) instead.
+
+**Cases**
+
+[`rm_4b_hard`](../../cases/rm_4b_hard/),
+[`rm_4b_cap`](../../cases/rm_4b_cap/),
+[`rm_4b_days`](../../cases/rm_4b_days/).
 
 ## Inertia zone (`inertia_zone_array`)
 
@@ -414,12 +520,42 @@ See also:
 and
 [commitment-dependent relief](../formulation/mathematical-formulation.md#commitment-dependent-relief-requirement_credits).
 
+**Output**
+
+Files under `<output_directory>/InertiaZone/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `requirement_sol` | MW·s | Inertia requirement met | default |
+| `requirement_dual` | \$/(MW·s)/h | Dual of the zone row: the inertia price | default |
+| `credit_sol` | p.u. | Credit selectors $`y_j`$ | default, with `requirement_credits` |
+| `requirement_cost` | \$/(MW·s)/h | Reduced cost of the requirement column | `rc` |
+
+**PAMPL attributes**
+
+Variable `req` (block); no parameters.  Example:
+`inertia_zone("iz1").req`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`reserve_cascade_hydro`](../../cases/reserve_cascade_hydro/),
+[`reserve_cpf_contingency_inertia`](../../cases/reserve_cpf_contingency_inertia/),
+[`reserve_sddp_hydro`](../../cases/reserve_sddp_hydro/).
+
 ## Inertia provision (`inertia_provision_array`)
 
 The link between a synchronous generator and one or more inertia zones.
 The generator's inertia contribution is the MW it dedicates times a
 conversion factor in seconds: explicit (`provision_factor`), or derived
 from the inertia constant $`H`$ and rated power $`S`$ of the machine.
+Each of `inertia_constant` / `rated_power` may be omitted: the value is
+then inherited from the linked `Generator` (`Generator.inertia_constant`
+/ `Generator.rated_power`, the unit's source of truth — set there by
+pf2gtopt / psse2gtopt from the machine data).  A provision value that is
+set *and* differs from the Generator's wins for the LP; the V3 coherence
+check then flags the contradiction with the dynamic model, naming the
+origin ("inherited from Generator" vs "set on InertiaProvision").
 
 **JSON example**
 
@@ -478,3 +614,25 @@ to the objective.
 
 See also:
 [formulation §5.17](../formulation/mathematical-formulation.md#517-inertia-zone-and-provision).
+
+**Output**
+
+Files under `<output_directory>/InertiaProvision/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `provision_sol` | MW | Generator MW dedicated to inertia ($`r^{H}`$) | default |
+| `coupling_dual` | \$/MWh | Dual of the coupling row $`p - r^{H} \ge 0`$ | default |
+| `provision_cost` | \$/MWh | Reduced cost of the provision column | `rc` |
+
+**PAMPL attributes**
+
+Variable `prov` (block); no parameters.  Example:
+`inertia_provision("g1_inertia").prov`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`reserve_cascade_hydro`](../../cases/reserve_cascade_hydro/),
+[`reserve_cpf_contingency_inertia`](../../cases/reserve_cpf_contingency_inertia/),
+[`reserve_sddp_hydro`](../../cases/reserve_sddp_hydro/).

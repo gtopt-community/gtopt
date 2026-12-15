@@ -33,12 +33,15 @@
 
 #pragma once
 
+#include <algorithm>
 #include <format>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
+#include <vector>
 
 #include <gtopt/block_lp.hpp>
 #include <gtopt/collection.hpp>
@@ -157,19 +160,6 @@ public:
   {
     const auto fc = fcost.optval(stage.uid(), block.uid());
     return fc ? fc : options().reserve_shortage_cost();
-  }
-
-  /// Resolves an `OptTBRealSched`-typed state cost (e.g. `Reservoir.scost`,
-  /// `LngTerminal.scost`) at the (stage, block) grain, falling back to
-  /// the global `model_options.state_violation_cost`.  Returned in
-  /// `[$/MWh]` (energy-equivalent — multiplied by element-specific
-  /// `mean_production_factor` at the caller).
-  template<typename StateCost>
-  [[nodiscard]] constexpr auto state_violation_cost(
-      const StageLP& stage, const BlockLP& block, const StateCost& scost) const
-  {
-    const auto sc = scost.optval(stage.uid(), block.uid());
-    return sc ? sc : options().state_violation_cost();
   }
 
   //
@@ -368,9 +358,9 @@ public:
   template<typename Key>
   constexpr void add_state_variable(Key&& key,
                                     ColIndex col,
-                                    double scost,
                                     double var_scale,
-                                    LpContext context)
+                                    LpContext context,
+                                    double energy_equivalent_factor = 0.0)
   {
     if (m_silent_flatten_pass_) {
       // Rebuild pass: registry already holds an entry with the same col
@@ -380,8 +370,11 @@ public:
     }
     auto stamped = std::forward<Key>(key);
     stamped.lp_key.kind = m_kind_;  // route to forward/aperture registry
-    std::ignore = simulation().add_state_variable(
-        std::move(stamped), col, scost, var_scale, std::move(context));
+    std::ignore = simulation().add_state_variable(std::move(stamped),
+                                                  col,
+                                                  var_scale,
+                                                  std::move(context),
+                                                  energy_equivalent_factor);
   }
 
   /// Atomic helper: add a new state-variable column to the LP AND register
@@ -399,14 +392,17 @@ public:
   auto add_state_col(LinearProblem& lp,
                      Key&& key,
                      Col&& col,
-                     double scost = 0.0,
-                     double var_scale = 1.0) -> ColIndex
+                     double var_scale = 1.0,
+                     double energy_equivalent_factor = 0.0) -> ColIndex
   {
     col.is_state = true;
     auto context = col.context;
     const auto idx = lp.add_col(std::forward<Col>(col));
-    add_state_variable(
-        std::forward<Key>(key), idx, scost, var_scale, std::move(context));
+    add_state_variable(std::forward<Key>(key),
+                       idx,
+                       var_scale,
+                       std::move(context),
+                       energy_equivalent_factor);
     return idx;
   }
 
@@ -419,13 +415,16 @@ public:
   void add_state_col(LinearProblem& lp,
                      Key&& key,
                      ColIndex col_idx,
-                     double scost,
                      double var_scale,
-                     LpContext context)
+                     LpContext context,
+                     double energy_equivalent_factor = 0.0)
   {
     lp.col_at(col_idx).is_state = true;
-    add_state_variable(
-        std::forward<Key>(key), col_idx, scost, var_scale, std::move(context));
+    add_state_variable(std::forward<Key>(key),
+                       col_idx,
+                       var_scale,
+                       std::move(context),
+                       energy_equivalent_factor);
   }
 
   template<typename Key>
@@ -810,11 +809,28 @@ public:
     return simulation().find_ampl_iter(class_name);
   }
 
+  /// The declared filter keys of `class_name` (`AmplFilterKeyMap`);
+  /// empty when the class declares none.
+  [[nodiscard]] std::span<const std::string_view> find_ampl_filter_keys(
+      std::string_view class_name) const noexcept
+  {
+    return simulation().find_ampl_filter_keys(class_name);
+  }
+
   /// Register filter metadata for one element (F9).
   /// See `SimulationLP::register_ampl_element_metadata`.
   void register_ampl_element_metadata(std::string_view class_name,
                                       Uid element_uid,
                                       AmplElementMetadata metadata) const;
+
+  /// Whether an element should build and register its filter metadata
+  /// now: false when no consumer needs the registry
+  /// (`SimulationLP::need_ampl_variables`), on a silent rebuild pass
+  /// that does not replay the registry, and when this (scene, phase)
+  /// cell already holds the element's bundle.  Elements test it before
+  /// building the `AmplElementMetadata` (strings) of the bundle.
+  [[nodiscard]] bool need_ampl_element_metadata(std::string_view class_name,
+                                                Uid element_uid) const noexcept;
 
   /// Look up an element's metadata bundle (F9).  Returns nullptr when
   /// the element has no registered metadata.
@@ -840,6 +856,41 @@ public:
       return it->second;
     }
     return {};
+  }
+
+  /// LinDistFlow buses without a voltage source in their island
+  /// (`detect_ldf_isolated_buses`), set once by `SystemLP` under
+  /// `ldf_isolated_bus_mode = drop`: ascending uids.
+  void set_ldf_isolated_buses(std::vector<Uid> uids) noexcept
+  {
+    m_ldf_isolated_buses_ = std::move(uids);
+  }
+
+  /// True when the bus gets no LinDistFlow voltage rows (see
+  /// `set_ldf_isolated_buses`).
+  [[nodiscard]] bool ldf_isolated_bus(Uid bus_uid) const noexcept
+  {
+    return std::ranges::binary_search(m_ldf_isolated_buses_, bus_uid);
+  }
+
+  /// Physical flow range [MW] used by the loss model of lines without a
+  /// usable rating (``tmax`` absent or a placeholder, see
+  /// ``line_losses::tmax_placeholder``), cached per stage: computed once
+  /// by ``LineLP`` from the generator / demand data of the system.
+  [[nodiscard]] std::optional<double> cached_loss_range(
+      StageUid stage_uid) const noexcept
+  {
+    if (const auto it = m_loss_range_cache_.find(stage_uid);
+        it != m_loss_range_cache_.end())
+    {
+      return it->second;
+    }
+    return std::nullopt;
+  }
+
+  void cache_loss_range(StageUid stage_uid, double range_mw) const
+  {
+    m_loss_range_cache_[stage_uid] = range_mw;
   }
 
 private:
@@ -872,6 +923,12 @@ private:
 
   /// See `set_line_decisions`.
   flat_map<Uid, line_direction::LineDecision> m_line_decisions_ {};
+
+  /// See `set_ldf_isolated_buses`.
+  std::vector<Uid> m_ldf_isolated_buses_ {};
+
+  /// See `cached_loss_range` (built lazily while the lines are added).
+  mutable flat_map<StageUid, double> m_loss_range_cache_ {};
 };
 
 }  // namespace gtopt

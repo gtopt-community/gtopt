@@ -1,0 +1,1 @@
+demand('Los Ángeles').load <= generator('Güemes').generation + generator('Cañete').generation

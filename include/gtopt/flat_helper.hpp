@@ -40,8 +40,10 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <ranges>
 #include <utility>
 #include <vector>
@@ -117,6 +119,31 @@ struct TUids
 using SparseEntry = std::pair<uint32_t, double>;
 using SparseEntries = std::vector<SparseEntry>;
 
+/// Sort sparse samples by grid slot.  The holders are ordered maps
+/// whose key order usually IS the slot order, so the O(n) check skips
+/// the O(n log n) sort on the common path.  Slots are unique (distinct
+/// holder keys map to distinct slots), so skipping never changes the
+/// result.
+inline void sort_by_slot(SparseEntries& entries)
+{
+  if (!std::ranges::is_sorted(entries, {}, &SparseEntry::first)) {
+    std::ranges::sort(entries, {}, &SparseEntry::first);
+  }
+}
+
+/// Total number of block samples of a nested (scenario, stage) → block
+/// holder: the exact `reserve` of its sparse entries (the outer
+/// `size()` counts (scenario, stage) keys only).
+template<typename Nested>
+[[nodiscard]] constexpr std::size_t nested_size(const Nested& holder) noexcept
+{
+  std::size_t n = 0;
+  for (const auto& [key, inner] : holder) {
+    n += inner.size();
+  }
+  return n;
+}
+
 class FlatHelper
 {
 public:
@@ -181,6 +208,7 @@ public:
       for (size_t bi = 0; bi < blocks.size(); ++bi) {
         slot.block_pos.emplace(blocks[bi], bi);
       }
+      m_block_bases_.push_back(block_base);
       block_base += blocks.size();
       m_stage_slots_.emplace(m_active_stages_[ti], std::move(slot));
     }
@@ -263,6 +291,44 @@ public:
     return simulation().prev_stage(stage);
   }
 
+  /// (scenario position, stage position, in-stage block position) of an
+  /// STB / GSTB grid slot — the inverse of the slot index `flat_sparse`
+  /// assigns (`si * stride + block_base + bi`).  Lets an output plan
+  /// look the per-block factors up at write-out instead of storing them.
+  struct BlockSlotCoords
+  {
+    size_t si {};
+    size_t stage_pos {};
+    size_t bi {};
+  };
+  [[nodiscard]] BlockSlotCoords decode_block_slot(
+      std::uint32_t slot) const noexcept
+  {
+    if (m_stage_block_stride_ == 0 || m_block_bases_.empty()) {
+      return {};
+    }
+    const size_t si = slot / m_stage_block_stride_;
+    const size_t r = slot % m_stage_block_stride_;
+    // Last stage whose base is <= r (a stage with no blocks shares its
+    // base with the next one; upper_bound skips past it).
+    const auto it = std::ranges::upper_bound(m_block_bases_, r);
+    const auto pos =
+        static_cast<size_t>(std::distance(m_block_bases_.begin(), it) - 1);
+    return {.si = si, .stage_pos = pos, .bi = r - m_block_bases_[pos]};
+  }
+
+  /// (scenario position, stage position) of an ST grid slot
+  /// (`si * active_stage_count + ti`).
+  [[nodiscard]] std::pair<size_t, size_t> decode_stage_slot(
+      std::uint32_t slot) const noexcept
+  {
+    const auto n = m_active_stages_.size();
+    if (n == 0) {
+      return {0, 0};
+    }
+    return {slot / n, slot % n};
+  }
+
   [[nodiscard]] STBUids stb_uids() const;
   [[nodiscard]] STUids st_uids() const;
   [[nodiscard]] TUids t_uids() const;
@@ -324,7 +390,7 @@ public:
           static_cast<uint32_t>(idx),
           factor.empty() ? value : value * factor[si][slot.stage_pos][bi]);
     }
-    std::ranges::sort(entries, {}, &SparseEntry::first);
+    sort_by_slot(entries);
     return entries;
   }
 
@@ -344,7 +410,7 @@ public:
       const Factor& factor = Factor()) const -> SparseEntries
   {
     SparseEntries entries;
-    entries.reserve(hstb.size());
+    entries.reserve(nested_size(hstb));
     for (const auto& [key, inner] : hstb) {
       const auto& [suid, tuid] = key;
       const auto sit = m_scenario_pos_.find(suid);
@@ -370,7 +436,7 @@ public:
             factor.empty() ? value : value * factor[si][slot.stage_pos][bi]);
       }
     }
-    std::ranges::sort(entries, {}, &SparseEntry::first);
+    sort_by_slot(entries);
     return entries;
   }
 
@@ -388,7 +454,7 @@ public:
       const STIndexHolder<double>& st_scale) const -> SparseEntries
   {
     SparseEntries entries;
-    entries.reserve(hstb.size());
+    entries.reserve(nested_size(hstb));
     for (const auto& [key, inner] : hstb) {
       const auto& [suid, tuid] = key;
       const auto sit = m_scenario_pos_.find(suid);
@@ -419,7 +485,7 @@ public:
                                  : value * ss * factor[si][slot.stage_pos][bi]);
       }
     }
-    std::ranges::sort(entries, {}, &SparseEntry::first);
+    sort_by_slot(entries);
     return entries;
   }
 
@@ -452,7 +518,7 @@ public:
       entries.emplace_back(static_cast<uint32_t>(idx),
                            factor.empty() ? value : value * factor[si][ti]);
     }
-    std::ranges::sort(entries, {}, &SparseEntry::first);
+    sort_by_slot(entries);
     return entries;
   }
 
@@ -478,7 +544,7 @@ public:
       entries.emplace_back(static_cast<uint32_t>(ti),
                            factor.empty() ? value : value * factor[ti]);
     }
-    std::ranges::sort(entries, {}, &SparseEntry::first);
+    sort_by_slot(entries);
     return entries;
   }
 
@@ -650,6 +716,9 @@ private:
   /// scan (= Σ active_stage_blocks[ti].size()); also the per-scenario
   /// stride of the flat slot index.
   size_t m_stage_block_stride_ {0};
+  /// `block_base` of each active stage, by stage position (ascending):
+  /// inverse of the STB / GSTB slot layout (`decode_block_slot`).
+  std::vector<size_t> m_block_bases_ {};
 };
 
 }  // namespace gtopt

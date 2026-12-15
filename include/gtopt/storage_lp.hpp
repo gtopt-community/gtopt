@@ -14,8 +14,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -29,14 +31,54 @@
 #include <gtopt/input_context.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/object_lp.hpp>
+#include <gtopt/reservoir_enums.hpp>
 #include <gtopt/scenario_lp.hpp>
+#include <gtopt/state_chain.hpp>
 #include <gtopt/state_variable.hpp>
 #include <gtopt/storage_integration.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
+
+namespace storage_detail
+{
+
+/// The per-(stage, block) schedule of an optional storage field: built
+/// from the element's field when `get(element)` is well formed (the
+/// accessor lambda SFINAEs on the member), empty otherwise.  Lets an
+/// element whose stock has no user-facing bounds (GasPipe line pack,
+/// EmissionZone cumulative emissions) use StorageLP without carrying
+/// unused `emin` / `emax` / ... fields.
+template<typename Sched, typename Element, typename Get>
+[[nodiscard]] Sched field_sched(const InputContext& ic,
+                                std::string_view cname,
+                                const auto& id,
+                                Element& element,
+                                Get get)
+{
+  if constexpr (std::invocable<Get&, Element&>) {
+    return Sched(ic, cname, id, std::move(get(element)));
+  } else {
+    return Sched {};
+  }
+}
+
+/// The value of an optional scalar storage field (`eini`, `efin`,
+/// `efin_cost`): the element's field when it has one, nullopt otherwise.
+template<typename Element, typename Get>
+[[nodiscard]] constexpr std::optional<Real> field_value(const Element& element,
+                                                        Get get)
+{
+  if constexpr (std::invocable<Get&, const Element&>) {
+    return get(element);
+  } else {
+    return std::nullopt;
+  }
+}
+
+}  // namespace storage_detail
 
 /// Options controlling storage LP behaviour for a single add_to_lp call.
 struct StorageOptions
@@ -82,6 +124,13 @@ struct StorageOptions
   /// Empty: every block can charge.
   std::span<const std::uint8_t> no_charge_blocks {};
 
+  /// How `ecost` enters the objective (reservoir_enums.hpp):
+  /// `per_block` (default; Reservoir, Battery, the other storages) puts
+  /// it on every block's energy column, `per_stage` (VolumeRight, PLP's
+  /// `FVol · EconInvernCosto`) once on the stage-end stock (the `efin`
+  /// column), sampled at the stage's last block.
+  StorageEcostMode ecost_mode {StorageEcostMode::per_block};
+
   /// Daily energy-throughput cap N (PLEXOS ``Max Cycles Day``).
   /// 0 = off; >0 = emit per-day ``cycle_limit`` rows enforcing
   /// ``Σ_{b∈window} (fcr / fout_eff_b) · duration(b) · dc_stage_scale ·
@@ -89,6 +138,15 @@ struct StorageOptions
   /// parameter is element-supplied (Battery passes
   /// ``battery().max_cycles_day``; Reservoir/VolumeRight leave it at 0).
   double max_cycles_day {0.0};
+
+  /// Cyclic window [h] inside a closing stage (`Reservoir.cycle_window`,
+  /// `Battery.cycle_window`).  0 = off.  > 0: besides the stage close,
+  /// the level at every window boundary inside the stage (cumulative
+  /// block time a multiple of the window, e.g. 24 h = each day of a
+  /// chronological week) equals the stage start level (same `equal` /
+  /// `le` form as the stage close).  Only read when the stage closes
+  /// (no state variable) and its blocks are chronological.
+  double cycle_window_hours {0.0};
 
   /// Skip linking sini to the previous phase's efin at this cross-phase
   /// boundary.  When true, the sini column is left free (within emin/emax
@@ -149,10 +207,10 @@ struct StorageOptions
   /// Default 1.0 = no flow scaling (battery behaviour is unchanged).
   double flow_scale {1.0};
 
-  /// State cost for elastic penalty [$/physical_unit].  Passed to the
-  /// StateVariable at registration time so the SDDP elastic filter can
-  /// apply per-variable penalty costs.  Default 0.0 = use global penalty.
-  double scost {0.0};
+  /// Energy-equivalent factor [MWh per physical state unit] registered on
+  /// the efin StateVariable (0 = not an energy state); the SDDP elastic
+  /// slacks of the state are priced at VOLL × this factor.
+  double energy_equivalent_factor {0.0};
 
   /// Expected |water value| [$/physical_unit] used to set
   /// `SparseRow::dual_hint` on the energy-balance row (0 = none).
@@ -210,6 +268,38 @@ struct StorageOptions
   /// recorded for the post-solve spill check (`single_flow_balance`).
   /// Requires the plain block recursion (no banded integration).
   bool single_flow {false};
+
+  /// emin ramp from eini (`Reservoir.emin_ramp`, emin_ramp.hpp): caps
+  /// on the hard `emin` floor of `strict_storage_emin`, physical units.
+  /// Entry k caps the floor of block k of the stage (stage block order):
+  /// the ramp level at the END of that block, so block k's lower bound
+  /// is `min(emin_k, emin_ramp_caps[k])`; the stage-end (`efin`) handoff
+  /// floor uses the last entry.  `emin_ramp_start` caps the stage-start
+  /// (`sini` / `eini` chain) floor: the ramp level at the start of the
+  /// stage.  Empty / +inf = no cap (the default; the floor is `emin`).
+  /// The caps are a precomputed schedule identical in every scene and
+  /// phase (never the trial state), so they keep the LP non-anticipative.
+  std::span<const double> emin_ramp_caps {};
+  double emin_ramp_start {std::numeric_limits<double>::infinity()};
+
+  /// Initial level used instead of the element's `eini` field (unset:
+  /// the field).  For elements whose start level is derived rather
+  /// than input (GasPipe: the line pack of the end nodes' `p_init`;
+  /// EmissionZone: 0 tCO2 at a window start) or that have no `eini`
+  /// field at all.  Same semantics as the field: pins the global
+  /// initial / commissioning column.
+  std::optional<Real> eini {};
+  /// Terminal target used instead of the element's `efin` field (unset:
+  /// the field): the `vol_end >= efin` row of the horizon's last stage.
+  /// GasPipe passes `linepack_ini` under `gas_options.linepack_cyclic`.
+  std::optional<Real> efin {};
+
+  /// Signed stock: every level column (`eini` without a pin, `sini`,
+  /// `energy`, the `efin` of a periodic stage, the cycle-shift rows) has
+  /// no lower bound instead of 0 / `emin`.  For a running total that
+  /// may go negative (EmissionZone cumulative emissions with
+  /// net-negative sources).  Default false: unchanged bounds.
+  bool free_level {false};
 };
 
 template<typename Object>
@@ -265,6 +355,9 @@ public:
   /// (`emin ≤ energy_b + (w_d − 1)·Δ_d ≤ emax`).
   static constexpr std::string_view CycleChainName {"cycle_chain"};
   static constexpr std::string_view CycleCloseName {"cycle_close"};
+  /// Window close inside a closing stage
+  /// (`StorageOptions::cycle_window_hours`).
+  static constexpr std::string_view CycleWindowName {"cycle_window"};
   static constexpr std::string_view CycleShiftName {"cycle_shift"};
   static constexpr std::string_view CycleShiftCapName {"cycle_shift_cap"};
   /// Stage-end state of a state storage on a periodic stage standing for
@@ -283,17 +376,64 @@ public:
                      const InputContext& ic,
                      const LPClassName& cname)
       : Object(std::forward<ObjectT>(pstorage), ic, cname)
-      , emin(ic, cname.full_name(), id(), std::move(storage().emin))
-      , emax(ic, cname.full_name(), id(), std::move(storage().emax))
-      , ecost(ic, cname.full_name(), id(), std::move(storage().ecost))
-      , annual_standing_loss(ic,
-                             cname.full_name(),
-                             id(),
-                             std::move(storage().annual_standing_loss))
-      , soft_emin(ic, cname.full_name(), id(), std::move(storage().soft_emin))
-      , soft_emin_cost(
-            ic, cname.full_name(), id(), std::move(storage().soft_emin_cost))
+      , emin(storage_detail::field_sched<OptTBRealSched>(
+            ic,
+            cname.full_name(),
+            id(),
+            storage(),
+            [](auto& s) -> decltype((s.emin)) { return s.emin; }))
+      , emax(storage_detail::field_sched<OptTBRealSched>(
+            ic,
+            cname.full_name(),
+            id(),
+            storage(),
+            [](auto& s) -> decltype((s.emax)) { return s.emax; }))
+      , ecost(storage_detail::field_sched<OptTBRealSched>(
+            ic,
+            cname.full_name(),
+            id(),
+            storage(),
+            [](auto& s) -> decltype((s.ecost)) { return s.ecost; }))
+      , annual_standing_loss(storage_detail::field_sched<OptTRealSched>(
+            ic,
+            cname.full_name(),
+            id(),
+            storage(),
+            [](auto& s) -> decltype((s.annual_standing_loss))
+            { return s.annual_standing_loss; }))
+      , soft_emin(storage_detail::field_sched<OptTBRealSched>(
+            ic,
+            cname.full_name(),
+            id(),
+            storage(),
+            [](auto& s) -> decltype((s.soft_emin)) { return s.soft_emin; }))
+      , soft_emin_cost(storage_detail::field_sched<OptTBRealSched>(
+            ic,
+            cname.full_name(),
+            id(),
+            storage(),
+            [](auto& s) -> decltype((s.soft_emin_cost))
+            { return s.soft_emin_cost; }))
   {
+  }
+
+  /// The element's `eini` / `efin` / `efin_cost` field (nullopt when the
+  /// element has none).
+  [[nodiscard]] constexpr std::optional<Real> storage_eini() const
+  {
+    return storage_detail::field_value(
+        storage(), [](const auto& s) -> decltype((s.eini)) { return s.eini; });
+  }
+  [[nodiscard]] constexpr std::optional<Real> storage_efin() const
+  {
+    return storage_detail::field_value(
+        storage(), [](const auto& s) -> decltype((s.efin)) { return s.efin; });
+  }
+  [[nodiscard]] constexpr std::optional<Real> storage_efin_cost() const
+  {
+    return storage_detail::field_value(
+        storage(),
+        [](const auto& s) -> decltype((s.efin_cost)) { return s.efin_cost; });
   }
 
   [[nodiscard]] constexpr auto efin_col_at(const ScenarioLP& scenario,
@@ -737,6 +877,7 @@ public:
     // Physical objective cost per energy unit.  `ecost` is now
     // per-(stage, block); we resolve it inside the block loop below.
     // The legacy per-stage `stage_ecost` is no longer cached.
+    const bool ecost_per_stage = opts.ecost_mode == StorageEcostMode::per_stage;
 
     const auto hour_loss = annual_standing_loss.at(stage.uid())
                                .value_or(opts.default_annual_standing_loss)
@@ -759,8 +900,29 @@ public:
     // only the future-volume column `vf<u>` carries the `vmin` lower bound.
     // When true, the strict bound is restored on both columns.
     const bool strict_volume = sc.options().strict_storage_emin();
-    const double sini_lowb = strict_volume ? stage_emin : 0.0;
-    const double efin_block_lowb = strict_volume ? stage_emin : 0.0;
+    // emin ramp from eini (`StorageOptions::emin_ramp_caps`): the strict
+    // floor is capped by the deliverable ramp level, block by block.
+    const auto ramp_cap = [&](std::size_t k) noexcept
+    {
+      return k < opts.emin_ramp_caps.size()
+          ? opts.emin_ramp_caps[k]
+          : std::numeric_limits<double>::infinity();
+    };
+    // `StorageOptions::free_level`: a signed stock, no floor at all.
+    const double level_floor = opts.free_level ? -LinearProblem::DblMax : 0.0;
+    const double sini_lowb = opts.free_level
+        ? level_floor
+        : (strict_volume ? std::min(stage_emin, opts.emin_ramp_start) : 0.0);
+    // Stage-end floor: the `emin` in force at the END of the stage, i.e.
+    // the last block's schedule value (not the first block's, which only
+    // bounds the stage start `sini`).
+    const double last_block_emin = std::get<1>(
+        sc.block_maxmin_at(stage, blocks.back(), emax, emin, stage_capacity));
+    const double efin_block_lowb = opts.free_level ? level_floor
+        : strict_volume ? std::min(last_block_emin, ramp_cap(blocks.size() - 1))
+                        : 0.0;
+    // Initial level: `StorageOptions::eini` over the element's field.
+    const auto elem_eini = opts.eini ? opts.eini : storage_eini();
 
     // Determine the initial-energy column (vicol / eini):
     //
@@ -842,8 +1004,9 @@ public:
       // a periodic stage (`periodic_storage`) has a free start level
       // (`eini` ignored).
       const auto eini_pin =
-          free_cycle_start ? std::optional<Real> {} : storage().eini;
-      const double eini_lowb = eini_pin.value_or(stage_emin);
+          free_cycle_start ? std::optional<Real> {} : elem_eini;
+      const double eini_lowb =
+          eini_pin.value_or(opts.free_level ? level_floor : stage_emin);
       const double eini_uppb = commissioning ? eini_pin.value_or(stage_emin)
                                              : eini_pin.value_or(stage_emax);
       eicol = lp.add_col({
@@ -906,7 +1069,7 @@ public:
         // and the caller provisions it (bounds pin / debit row).  The
         // previous stage's balance stays untouched.
         eicol = lp.add_col({
-            .lowb = 0.0,
+            .lowb = level_floor,
             .uppb = stage_emax,
             .cost_scale_type = ConstraintScaleType::Energy,
             .scale = energy_scale,
@@ -927,34 +1090,31 @@ public:
       // Named "sini" to distinguish from the global "eini" which only exists
       // in the first phase; sini columns are the SDDP inter-phase coupling
       // variables propagated by the forward pass.
-      eicol = lp.add_col({
-          .lowb = sini_lowb,
-          .uppb = stage_emax,
-          .cost_scale_type = ConstraintScaleType::Energy,
-          .scale = energy_scale,
-          .class_name = opts.class_name,
-          .variable_name = SiniName,
-          .variable_uid = opts.variable_uid,
-          .context = stg_ctx,
-      });
       // `cycle_close = none` on the previous stage carries its end
       // level into this phase like a state variable.
       const bool linked = effective_usv
           || (opts.prev_close_none
               && !(opts.daily_cycle && prev_stage->cycle_group())
               && is_active(*prev_stage));
-      if (linked && !opts.skip_state_link) {
-        // Queue a deferred dependent-variable link to the previous
-        // phase's efin StateVariable.  Resolution happens in the
-        // per-scene tightening pass after parallel phase build joins
-        // (see PlanningLP::tighten_scene_phase_links).  Calling
-        // `prev_efin->add_dependent_variable` here directly would race
-        // with phase N's add_to_lp under parallel phase construction.
-        sc.defer_state_link(
-            // NOLINTNEXTLINE(readability-suspicious-call-argument)
-            StateVariable::key(scenario, *prev_stage, cname, uid(), EfinName),
-            eicol);
-      } else if (linked && opts.skip_state_link) {
+      // Linked: a deferred dependent-variable link to the previous
+      // phase's efin StateVariable (shared helper, state_chain.hpp).
+      eicol = add_phase_state_ini_col(
+          sc,
+          lp,
+          {
+              .lowb = sini_lowb,
+              .uppb = stage_emax,
+              .cost_scale_type = ConstraintScaleType::Energy,
+              .scale = energy_scale,
+              .class_name = opts.class_name,
+              .variable_name = SiniName,
+              .variable_uid = opts.variable_uid,
+              .context = stg_ctx,
+          },
+          // NOLINTNEXTLINE(readability-suspicious-call-argument)
+          StateVariable::key(scenario, *prev_stage, cname, uid(), EfinName),
+          linked && !opts.skip_state_link);
+      if (linked && opts.skip_state_link) {
         SPDLOG_TRACE(
             "StorageLP: skipping state link at phase boundary "
             "(class='{}' uid={}) — eini is independently provisioned "
@@ -976,7 +1136,7 @@ public:
         return false;  // no close row: nothing to relax
       }
       if (is_first_stage) {
-        return !free_cycle_start && storage().eini.has_value();
+        return !free_cycle_start && elem_eini.has_value();
       }
       const bool plain_chain = prev_phase == nullptr && !prev_chained
           && !free_cycle_start && !opts.break_stage_chain;
@@ -1244,9 +1404,9 @@ public:
       // makes the PLEXOS per-period Min Volume floor bind every block (was
       // previously dropped on intra-stage blocks → storage dipped below emin,
       // e.g. PEHUENCHE 1175 < emin 1234).  When `strict_storage_emin=true`,
-      // the last-block efin column ALSO carries `efin_block_lowb =
-      // stage_emin`, preserving the inter-stage handoff so the next stage's
-      // `sini` is ≥ stage_emin.
+      // the last-block efin column ALSO carries `efin_block_lowb` (the
+      // last block's emin), preserving the inter-stage handoff so the next
+      // stage's `sini` is ≥ the stage-end emin.
       //
       // Capacity (uppb = block_emax) is a real physical bound and is
       // read per-block — ``emin`` / ``emax`` are ``OptTBRealSched`` so
@@ -1260,16 +1420,23 @@ public:
       // SDDP iter-0 feasibility).  Under strict mode the last block uses the
       // efin handoff floor (`efin_block_lowb`) and the intra-stage blocks use
       // their own per-(stage, block) `block_emin` schedule value.
-      const double block_lowb =
-          strict_volume ? (emin_block ? efin_block_lowb : block_emin) : 0.0;
+      const double block_lowb = opts.free_level ? level_floor
+          : strict_volume
+          ? (emin_block ? efin_block_lowb : std::min(block_emin, ramp_cap(k)))
+          : 0.0;
       // Per-(stage, block) ecost (since PR-D).  `scenario_stage_ecost`
       // applies the scenario probability + discount; we divide by
       // stage.duration() so the LP cost stays in $/(physical_unit)
       // matching the legacy stage-scalar formulation.
-      const auto block_ecost_val =
-          sc.scenario_stage_ecost(
-              scenario, stage, ecost.at(stage.uid(), buid).value_or(0.0))
-          / stage.duration();
+      //   per_block: every block's stock carries it (N charges/stage);
+      //   per_stage: only the stage-end stock — this last block, or the
+      //              `efin` column below under a cycle-scaled stage.
+      const bool ecost_here = !ecost_per_stage || (emin_block && !cycle_scaled);
+      const auto block_ecost_val = ecost_here
+          ? sc.scenario_stage_ecost(
+                scenario, stage, ecost.at(stage.uid(), buid).value_or(0.0))
+              / stage.duration()
+          : 0.0;
       const auto ec = lp.add_col({
           .lowb = block_lowb,
           .uppb = block_emax,
@@ -1503,13 +1670,18 @@ public:
         [&](double shift, ColIndex start_col, ColIndex end_col)
     {
       BIndexHolder<RowIndex> shift_rows;
+      std::size_t shift_pos = 0;
+      map_reserve(shift_rows, blocks.size());
       for (const auto& block : blocks) {
+        const auto sk = shift_pos++;
         const auto buid = block.uid();
         const auto [block_emax, block_emin] =
             sc.block_maxmin_at(stage, block, emax, emin, stage_capacity);
         const bool last_blk = (buid == blocks.back().uid());
-        const double lowb =
-            strict_volume ? (last_blk ? efin_block_lowb : block_emin) : 0.0;
+        const double lowb = opts.free_level ? level_floor
+            : strict_volume
+            ? (last_blk ? efin_block_lowb : std::min(block_emin, ramp_cap(sk)))
+            : 0.0;
         auto shift_row =
             SparseRow {
                 .cost_scale_type = ConstraintScaleType::Energy,
@@ -1545,8 +1717,16 @@ public:
       const auto last_emax = std::get<0>(
           sc.block_maxmin_at(stage, blocks.back(), emax, emin, stage_capacity));
       const auto efc = lp.add_col({
-          .lowb = strict_volume ? efin_block_lowb : 0.0,
+          .lowb = (strict_volume || opts.free_level) ? efin_block_lowb : 0.0,
           .uppb = last_emax,
+          // per_stage ecost rides the stage-end stock (efin), not x_{N−1}.
+          .cost = ecost_per_stage
+              ? sc.scenario_stage_ecost(
+                    scenario,
+                    stage,
+                    ecost.at(stage.uid(), blocks.back().uid()).value_or(0.0))
+                  / stage.duration()
+              : 0.0,
           .cost_scale_type = ConstraintScaleType::Energy,
           .scale = energy_scale,
           .class_name = opts.class_name,
@@ -1584,9 +1764,27 @@ public:
     //
     // Named "efin" so it appears as rsv_efin_uid_scen_stage (or
     // bat_soc_efin_uid_scen_stage) in the LP file.
-    const auto& efin_opt = storage().efin;
+    const auto efin_opt = opts.efin ? opts.efin : storage_efin();
     if (is_last_stage && efin_opt.has_value() && !free_cycle_start) {
-      const double lp_efin = *efin_opt;
+      // Hard terminal floor `vmin_last`: the last block's `emin` (the
+      // physical minimum level, e.g. the intake level of the turbines),
+      // capped by the emin ramp as the strict column floor is.
+      // `efin >= vmin` is an input invariant (validate_planning warns
+      // when it does not hold): an `efin` below the floor is treated as
+      // the floor, so the row never asks for less than `vmin` — in strict
+      // mode it is then redundant with the column bound, in lax mode it
+      // is the terminal `vmin` floor.  `free_level` storages have no
+      // floor (-inf).
+      const double floor_last = [&]
+      {
+        if (opts.free_level) {
+          return -LinearProblem::DblMax;
+        }
+        const auto last_emin = std::get<1>(sc.block_maxmin_at(
+            stage, blocks.back(), emax, emin, stage_capacity));
+        return std::max(0.0, std::min(last_emin, ramp_cap(blocks.size() - 1)));
+      }();
+      const double lp_efin = std::max(*efin_opt, floor_last);
       auto efin_row =
           SparseRow {
               // Terminal-volume target `vol_end >= efin` — its dual is a
@@ -1609,7 +1807,18 @@ public:
       // rebalse-cost slack on the volume target.  When `efin_cost`
       // is unset / zero, the historical hard `>=` behaviour
       // is preserved.
-      const auto& efin_cost_opt = storage().efin_cost;
+      //
+      // The slack is capped at `efin − vmin_last` (floored at 0), with
+      // `vmin_last` the hard terminal floor above (`floor_last`).  A
+      // soft target may relax the TARGET down to the floor, never the
+      // floor itself: `vol_end ≥ efin − slack ≥ vmin_last`; an efin at
+      // the floor gets a zero cap.  Without the
+      // cap, under `strict_storage_emin = false` (no floor on the
+      // column) the slack let the LP end below `emin` at `efin_cost`.
+      // Same physical units as `efin` and the energy column; flatten()
+      // divides both by `energy_scale`.  `free_level` storages have no
+      // floor and keep the uncapped slack.
+      const auto efin_cost_opt = storage_efin_cost();
       if (efin_cost_opt.has_value() && *efin_cost_opt > 0.0) {
         // Penalty cost per LP unit of slack: physical cost.  Apply
         // scenario probability and discount via scenario_stage_ecost,
@@ -1618,9 +1827,12 @@ public:
         const double slack_cost =
             sc.scenario_stage_ecost(scenario, stage, *efin_cost_opt)
             / stage.duration();
+        const double efin_slack_uppb = opts.free_level
+            ? LinearProblem::DblMax
+            : std::max(0.0, lp_efin - floor_last);
         const auto efin_slack_col = lp.add_col({
             .lowb = 0,
-            .uppb = LinearProblem::DblMax,
+            .uppb = efin_slack_uppb,
             .cost = slack_cost,
             // STOCK state penalty: $/stored-unit (Energy time-basis).
             .cost_scale_type = ConstraintScaleType::Energy,
@@ -1706,9 +1918,9 @@ public:
           // NOLINTNEXTLINE(readability-suspicious-call-argument)
           StateVariable::key(scenario, stage, cname, uid(), EfinName),
           prev_vc,
-          opts.scost,
           energy_scale,
-          stg_ctx);
+          stg_ctx,
+          opts.energy_equivalent_factor);
     } else if (in_cycle_group) {
       // Weighted cycle group: remember the group's start level; close the
       // group at its last stage (Σ_d w_d·Δ_d = 0).
@@ -1744,7 +1956,7 @@ public:
       // it (`le`: the stored energy may only decay or be discharged), or
       // not at all (`none`) — `StorageOptions::cycle_close`.
       auto close = opts.cycle_close.value_or(CycleClose::equal);
-      const double eini_v = storage().eini.value_or(0.0);
+      const double eini_v = elem_eini.value_or(0.0);
       if (!opts.cycle_close && opts.relax_unchargeable_close && start_bounded
           && eini_v > 0.0 && opts.no_charge_blocks.size() == blocks.size())
       {
@@ -1796,9 +2008,9 @@ public:
             // NOLINTNEXTLINE(readability-suspicious-call-argument)
             StateVariable::key(scenario, stage, cname, uid(), EfinName),
             prev_vc,
-            opts.scost,
             energy_scale,
-            stg_ctx);
+            stg_ctx,
+            opts.energy_equivalent_factor);
       }
       if (close != CycleClose::none) {
         auto close_row = SparseRow {
@@ -1815,6 +2027,49 @@ public:
         close_row[prev_vc] = 1;
         close_row[eicol] = -1;
         close_rows[stg_ctx] = lp.add_row(std::move(close_row));
+
+        // Window closes (`cycle_window_hours`): the level at each window
+        // boundary strictly inside the stage returns to the start level,
+        // e.g. one cycle per day inside a chronological week.
+        // Not on a PLP-compressed daily-cycle stage (its blocks are not
+        // chronological; the stage already stands for one day).
+        if (const double win = opts.cycle_window_hours;
+            win > 0.0 && !use_daily_cycle)
+        {
+          const auto& st_ecols = ecols;
+          BIndexHolder<RowIndex> wrows;
+          double t_end = 0.0;
+          for (std::size_t k = 0; k + 1 < blocks.size(); ++k) {
+            t_end += blocks[k].duration();
+            const double rem = std::fmod(t_end, win);
+            if (std::min(rem, win - rem) > 1e-6) {
+              continue;
+            }
+            const auto buid = blocks[k].uid();
+            const auto eit = st_ecols.find(buid);
+            if (eit == st_ecols.end()) {
+              continue;
+            }
+            auto wrow = SparseRow {
+                .class_name = cname,
+                .constraint_name = CycleWindowName,
+                .variable_uid = opts.variable_uid,
+                .context =
+                    make_block_context(scenario.uid(), stage.uid(), buid),
+            };
+            if (close == CycleClose::le) {
+              wrow.less_equal(0);
+            } else {
+              wrow.equal(0);
+            }
+            wrow[eit->second] = 1;
+            wrow[eicol] = -1;
+            wrows[buid] = lp.add_row(std::move(wrow));
+          }
+          if (!wrows.empty()) {
+            cycle_window_rows[stg_ctx] = std::move(wrows);
+          }
+        }
       }
     }
 
@@ -1993,10 +2248,16 @@ public:
     return true;
   }
 
+  /// @param energy_dual_name  Name of the energy-balance dual stream
+  ///        (Reservoir: `water_value`).
+  /// @param energy_sol_name   Name of the per-block level `_sol` /
+  ///        `_cost` streams (GasPipe: `linepack`, EmissionZone:
+  ///        `cumulative`).  The LP column keeps the `energy` name.
   template<typename OutputContext>
   bool add_to_output(OutputContext& out,
                      std::string_view cname,
-                     std::string_view energy_dual_name = EnergyName) const
+                     std::string_view energy_dual_name = EnergyName,
+                     std::string_view energy_sol_name = EnergyName) const
   {
     const auto pid = id();
 
@@ -2013,8 +2274,8 @@ public:
     out.add_col_cost(cname, SiniName, pid, sini_cols);
     out.add_col_sol(cname, EfinName, pid, efin_cols);
     out.add_col_cost(cname, EfinName, pid, efin_cols);
-    out.add_col_sol(cname, EnergyName, pid, energy_cols);
-    out.add_col_cost(cname, EnergyName, pid, energy_cols);
+    out.add_col_sol(cname, energy_sol_name, pid, energy_cols);
+    out.add_col_cost(cname, energy_sol_name, pid, energy_cols);
 
     // Energy-balance dual.  `output_dual_scale = -dc_stage_scale`
     // (sign-flipped at `add_to_lp` time so the Parquet column matches
@@ -2158,6 +2419,8 @@ private:
   /// `storage_close` rows (`efin == eini` / `efin <= eini`) per
   /// (scenario, stage); absent with a state variable or `none`.
   STIndexHolder<RowIndex> close_rows;
+  /// Window-close rows (`StorageOptions::cycle_window_hours`).
+  STBIndexHolder<RowIndex> cycle_window_rows;
   /// (scenario, stage) whose start level is bounded by `eini`.
   STIndexHolder<std::uint8_t> bounded_start_stages;  ///< value unused (set)
   /// Balance time scale of periodic stages (see balance_time_scale_at).

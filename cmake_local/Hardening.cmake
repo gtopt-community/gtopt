@@ -68,8 +68,18 @@ add_compile_definitions(GTOPT_HARDENING=1)
 
 # ---- Code generation ------------------------------------------------------
 set(_gtopt_hardening_flags "")
-foreach(_flag IN ITEMS -fstack-protector-strong -fstack-clash-protection
-                       -fcf-protection=full)
+set(_gtopt_codegen_flags -fstack-protector-strong -fstack-clash-protection
+                         -fcf-protection=full)
+if(APPLE OR WIN32)
+  # Mach-O and PE: Apple clang on arm64 and clang in MinGW mode accept the
+  # flag in a link-only probe (check_cxx_compiler_flag) but report it as an
+  # unused argument when compiling, which -Werror turns into an error.  PE
+  # targets always probe the stack (__chkstk / ___chkstk_ms on every frame
+  # larger than a page), so -fstack-clash-protection does nothing there;
+  # macOS arm64 maps a guard region below each stack.
+  list(REMOVE_ITEM _gtopt_codegen_flags -fstack-clash-protection)
+endif()
+foreach(_flag IN LISTS _gtopt_codegen_flags)
   string(MAKE_C_IDENTIFIER "GTOPT_HAS${_flag}" _var)
   check_cxx_compiler_flag("${_flag}" ${_var})
   if(${_var})
@@ -115,7 +125,14 @@ if(CMAKE_CXX_LINK_PIE_SUPPORTED)
 endif()
 
 # ---- Linker ----------------------------------------------------------------
-if(NOT APPLE)
+if(WIN32)
+  # PE/COFF (MinGW-w64 ld / lld): ASLR + DEP; the ELF -z flags do not
+  # exist there (docs/design/windows-port.md).
+  add_link_options("LINKER:--dynamicbase" "LINKER:--nxcompat"
+                   "LINKER:--high-entropy-va")
+  list(APPEND _gtopt_hardening_flags
+       "--dynamicbase --nxcompat --high-entropy-va")
+elseif(NOT APPLE)
   add_link_options("LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack")
   list(APPEND _gtopt_hardening_flags "-z relro -z now -z noexecstack")
 endif()

@@ -24,7 +24,6 @@ active cut is ``val_i``.
 from __future__ import annotations
 
 import csv
-import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +35,9 @@ import pyarrow.parquet as pq
 
 from gtopt_daily.base import find_case_json
 from gtopt_daily.names import load_aliases, match_names
+from gtopt_shared import output_reader
+from gtopt_shared.json_input import load_json
+from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
 
 StateKey = tuple[str, str, int]
 
@@ -134,8 +136,9 @@ def fcf_value(
 
 
 def linear_boundary(path: Path) -> tuple[float, dict[str, float]]:
-    """``(rhs, {name: rho})`` of a one-cut boundary CSV (alpha >= rhs + rho.x)."""
-    with path.open(encoding="utf-8") as fh:
+    """``(rhs, {name: rho})`` of a one-cut boundary CSV (alpha >= rhs + rho.x);
+    a committed ``.csv.zst`` / ``.csv.gz`` answers for ``.csv``."""
+    with open_csv_text(path) as fh:
         rows = list(csv.DictReader(fh))
     if not rows:
         raise ValueError(f"{path}: no cut")
@@ -145,13 +148,9 @@ def linear_boundary(path: Path) -> tuple[float, dict[str, float]]:
 
 
 def _read_table(results: Path, cls: str, stem: str) -> pd.DataFrame | None:
-    for ext in ("parquet", "csv"):
-        files = sorted((results / cls).glob(f"{stem}*.{ext}"))
-        if files:
-            if ext == "parquet":
-                return pd.concat([pq.read_table(f).to_pandas() for f in files])
-            return pd.concat([pd.read_csv(f) for f in files])
-    return None
+    """Stream ``<cls>/<stem>`` in any output layout, with int32 ``scene`` /
+    ``phase`` columns (null when the layout has none)."""
+    return output_reader.read_stream_pandas(results, f"{cls}/{stem}")
 
 
 def end_volumes(results: Path, last_stage: int, cls: str = "Reservoir") -> pd.DataFrame:
@@ -173,7 +172,7 @@ def alpha_at(results: Path, phase_uid: int) -> pd.DataFrame | None:
     if df is None:
         return None
     df = _to_long(df)
-    if "phase" in df.columns:
+    if "phase" in df.columns and df["phase"].notna().all():
         df = df[df["phase"].astype(int) == phase_uid]
     return df.groupby("scene", as_index=False)["value"].sum()
 
@@ -187,7 +186,7 @@ def _to_long(df: pd.DataFrame) -> pd.DataFrame:
         out["uid"] = (
             out["uid"].astype(str).str.replace("uid:", "", regex=False).astype(int)
         )
-    if "scene" not in out.columns:
+    if "scene" not in out.columns or out["scene"].isna().all():
         out = out.assign(scene=out["scenario"] if "scenario" in out.columns else 0)
     return out
 
@@ -268,8 +267,8 @@ def compare(
     *published* maps PCP storage names to the published PLEXOS end-of-week
     volume (PCP units), e.g. from :func:`published_end_volumes`.
     """
-    dj = json.loads(find_case_json(Path(daily_case)).read_text(encoding="utf-8"))
-    pj = json.loads(find_case_json(Path(pcp_case)).read_text(encoding="utf-8"))
+    dj = load_json(find_case_json(Path(daily_case)))
+    pj = load_json(find_case_json(Path(pcp_case)))
     d_res = {r["name"]: r for r in dj["system"].get("reservoir_array", [])}
     p_res = list(pj["system"].get("reservoir_array", []))
     rmap = match_names(
@@ -305,7 +304,7 @@ def compare(
     }
     fcf_d, grad_d = expected_fcf(cuts, d_state, weights)
 
-    boundary = Path(pcp_case) / "boundary_cuts.csv"
+    boundary = resolve_csv_path(Path(pcp_case) / "boundary_cuts.csv")
     rhs_op, rho_op = linear_boundary(boundary) if boundary.exists() else (0.0, {})
     op_state = dict(d_state)
     op_terminal = rhs_op

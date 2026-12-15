@@ -139,3 +139,33 @@ TEST_CASE("Bus with empty optional fields")
   CHECK(bus.reference_theta.has_value() == false);
   CHECK(bus.use_kirchhoff.has_value() == false);
 }
+
+TEST_CASE("Bus shunt_p parses and round-trips")
+{
+  std::string_view json_data = R"({
+    "uid": 7,
+    "name": "b_shunt",
+    "shunt_q": 12.5,
+    "shunt_p": 3.0
+  })";
+
+  const auto bus = daw::json::from_json<Bus>(json_data);
+  REQUIRE(bus.shunt_q.has_value());
+  CHECK(bus.shunt_q.value_or(-1.0) == doctest::Approx(12.5));
+  REQUIRE(bus.shunt_p.has_value());
+  CHECK(bus.shunt_p.value_or(-1.0) == doctest::Approx(3.0));
+
+  const auto json = daw::json::to_json(bus);
+  const auto roundtrip = daw::json::from_json<Bus>(json);
+  REQUIRE(roundtrip.shunt_p.has_value());
+  CHECK(roundtrip.shunt_p.value_or(-1.0) == doctest::Approx(3.0));
+}
+
+TEST_CASE("Bus shunt_p absent is nullopt")
+{
+  const auto bus = daw::json::from_json<Bus>(R"({
+    "uid": 7,
+    "name": "b_plain"
+  })");
+  CHECK_FALSE(bus.shunt_p.has_value());
+}

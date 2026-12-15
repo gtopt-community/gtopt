@@ -22,6 +22,8 @@
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_planning.hpp>
 
+#include "../json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("StrictParsePolicy - unknown top-level field is rejected")
@@ -53,9 +55,9 @@ TEST_CASE("StrictParsePolicy - unknown nested field is rejected")
     }
   )";
 
-  CHECK_THROWS_AS((void)daw::json::from_json<Planning>(json_with_unknown,
-                                                       StrictParsePolicy),
-                  daw::json::json_exception);
+  CHECK_THROWS_AS(
+      (void)gtopt::test_json::planning_from_json_strict(json_with_unknown),
+      daw::json::json_exception);
 }
 
 TEST_CASE("StrictParsePolicy - valid JSON parses cleanly")

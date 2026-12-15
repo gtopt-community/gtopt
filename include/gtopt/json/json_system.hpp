@@ -21,9 +21,14 @@
 #include <gtopt/json/json_capacitor.hpp>
 #include <gtopt/json/json_capacity_profile.hpp>
 #include <gtopt/json/json_carrier_converter.hpp>
+#include <gtopt/json/json_carrier_process.hpp>
 #include <gtopt/json/json_commitment.hpp>
+#include <gtopt/json/json_commodity_demand.hpp>
+#include <gtopt/json/json_commodity_node.hpp>
+#include <gtopt/json/json_commodity_storage.hpp>
 #include <gtopt/json/json_contingency.hpp>
 #include <gtopt/json/json_converter.hpp>
+#include <gtopt/json/json_datacenter.hpp>
 #include <gtopt/json/json_decision_variable.hpp>
 #include <gtopt/json/json_demand.hpp>
 #include <gtopt/json/json_demand_profile.hpp>
@@ -92,6 +97,7 @@ struct json_data_contract<System>
       json_array_null<"capacity_profile_array",
                       Array<CapacityProfile>,
                       CapacityProfile>,
+      json_array_null<"datacenter_array", Array<DataCenter>, DataCenter>,
       json_array_null<"battery_array", Array<Battery>, Battery>,
       json_array_null<"capacitor_array", Array<Capacitor>, Capacitor>,
       json_array_null<"converter_array", Array<Converter>, Converter>,
@@ -113,6 +119,18 @@ struct json_data_contract<System>
       json_array_null<"carrier_converter_array",
                       Array<CarrierConverter>,
                       CarrierConverter>,
+      json_array_null<"commodity_node_array",
+                      Array<CommodityNode>,
+                      CommodityNode>,
+      json_array_null<"commodity_storage_array",
+                      Array<CommodityStorage>,
+                      CommodityStorage>,
+      json_array_null<"commodity_demand_array",
+                      Array<CommodityDemand>,
+                      CommodityDemand>,
+      json_array_null<"carrier_process_array",
+                      Array<CarrierProcess>,
+                      CarrierProcess>,
       json_array_null<"allowance_pool_array",
                       Array<AllowancePool>,
                       AllowancePool>,
@@ -191,6 +209,7 @@ struct json_data_contract<System>
                                  system.generator_profile_array,
                                  system.demand_profile_array,
                                  system.capacity_profile_array,
+                                 system.datacenter_array,
                                  system.battery_array,
                                  system.capacitor_array,
                                  system.converter_array,
@@ -202,6 +221,10 @@ struct json_data_contract<System>
                                  system.ammonia_node_array,
                                  system.ammonia_storage_array,
                                  system.carrier_converter_array,
+                                 system.commodity_node_array,
+                                 system.commodity_storage_array,
+                                 system.commodity_demand_array,
+                                 system.carrier_process_array,
                                  system.allowance_pool_array,
                                  system.lng_terminal_array,
                                  system.gas_node_array,

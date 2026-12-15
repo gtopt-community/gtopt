@@ -14,6 +14,11 @@ live line-graphs in two figure windows:
       • Objective function lower-bound per scene   vs iteration
       • Convergence gap (UB-LB)/max(1,|UB|)       vs iteration
 
+A status document with the generic ``"progress"`` block (any long
+computation, e.g. a DAE integration: kind, t / t_end or done / total,
+steps, iterations, factorizations, events, ETA) is summarised in the
+title of Figure 1 and, in text mode, on its own line.
+
 Usage
 -----
   gtopt_monitor [--status-file PATH] [--poll SECONDS] [--no-gui]
@@ -24,8 +29,16 @@ Usage
   --no-gui             Print status to stdout instead of opening a GUI window
                        (useful in headless / CI environments).
 
-The script exits when the solver reports "converged" or "done", or when you
-press Ctrl-C.
+The text mode exits when the solver reports a final status ("converged",
+"done", "max_iterations", "stopped", "error"), or when you press Ctrl-C;
+the GUI mode marks the final status in the gap chart title.  "stopped"
+means the run was stopped on request (stop-request file, or a SIGTERM /
+Ctrl-C to gtopt / run_gtopt): cuts and status were saved, and gtopt's
+exit code (4 / 5) says whether the outputs are complete.
+
+A suspended run (Ctrl-Z, SIGSTOP) simply stops updating the status file;
+the monitor keeps polling (there is no staleness timeout) and picks up
+again once the run is resumed.
 
 Requirements
 ------------
@@ -41,7 +54,7 @@ from typing import Any
 
 from gtopt_config import add_common_arguments, configure_logging, get_version
 from gtopt_shared.status import find_planning_json as shared_find_planning_json
-from gtopt_shared.status import read_status
+from gtopt_shared.status import format_progress, read_status, status_progress
 
 __version__ = get_version()
 
@@ -95,17 +108,53 @@ def find_planning_json(case_dir: Path) -> Path | None:
 
 
 def print_status(data: dict[str, Any]) -> None:
-    """Print a brief status summary to stdout."""
+    """Print a brief status summary to stdout.
+
+    An SDDP / monolithic document prints the iteration line.  A document
+    with the generic ``"progress"`` block (any long computation, e.g. a
+    DAE integration) adds one progress line; a progress-only document
+    (no ``iteration``) prints only that line.
+    """
     status = data.get("status", "unknown")
+    progress = status_progress(data)
+    if progress is not None and "iteration" not in data:
+        elapsed = data.get("elapsed_s", 0.0)
+        print(f"  [{elapsed:7.1f}s]  {format_progress(progress)}  [{status}]")
+        return
     iteration = data.get("iteration", 0)
     gap = data.get("gap", float("nan"))
     lb = data.get("lower_bound", float("nan"))
     ub = data.get("upper_bound", float("nan"))
     elapsed = data.get("elapsed_s", 0.0)
+    # ``lower_bound_mode = best``: show the raw master value when the
+    # reported LB is the running maximum of earlier iterations.
+    lb_raw = data.get("lower_bound_raw")
+    raw = (
+        f"  LB_raw={lb_raw:14.4f}"
+        if isinstance(lb_raw, (int, float)) and lb_raw != lb
+        else ""
+    )
     print(
         f"  [{elapsed:7.1f}s]  iter={iteration:4d}  "
-        f"LB={lb:14.4f}  UB={ub:14.4f}  gap={gap:.6f}  [{status}]"
+        f"LB={lb:14.4f}{raw}  UB={ub:14.4f}  gap={gap:.6f}  [{status}]"
     )
+    if progress is not None:
+        print(f"  {'':9s}  {format_progress(progress)}")
+
+
+#: Final ``status`` values -> (chart title, colour) in GUI mode.
+_FINAL_TEXT = {
+    "converged": ("Converged", "green"),
+    "done": ("Finished", "green"),
+    "max_iterations": ("Iteration limit reached", "darkorange"),
+    "stopped": ("Stopped on request", "darkorange"),
+    "error": ("Error", "red"),
+}
+
+
+def final_status_text(status: Any) -> tuple[str, str] | None:
+    """``(text, colour)`` of a final status; ``None`` while still running."""
+    return _FINAL_TEXT.get(status) if isinstance(status, str) else None
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +260,14 @@ def run_gui(status_file: Path, poll_interval: float) -> None:
 
             print_status(data)
 
+            # Generic progress block (any long computation): shown in
+            # the real-time figure's title.
+            progress = status_progress(data)
+            if progress is not None:
+                fig1.suptitle(
+                    f"gtopt Monitor — {format_progress(progress)}", fontsize=11
+                )
+
             # ── Update real-time charts ───────────────────────────────────
             rt = data.get("realtime", {})
             ts = rt.get("timestamps", [])
@@ -300,12 +357,12 @@ def run_gui(status_file: Path, poll_interval: float) -> None:
                 last_iter = history[-1]["iteration"]
 
             status = data.get("status", "running")
-            if status == "converged":
-                ax_gap.set_title(f"Converged at iteration {last_iter}", color="green")
+            final = final_status_text(status)
+            if final is not None:
+                text, color = final
+                ax_gap.set_title(f"{text} at iteration {last_iter}", color=color)
                 fig2.canvas.draw_idle()
-                print(
-                    f"\nSolver converged at iteration {last_iter}.  Press Ctrl-C to exit."
-                )
+                print(f"\n{text} at iteration {last_iter}.  Press Ctrl-C to exit.")
 
             plt.pause(poll_interval)
 
@@ -346,6 +403,11 @@ def run_text(status_file: Path, poll_interval: float) -> None:
                     # ("max_iterations" / "stopped" / "error"): nothing
                     # more will be written.
                     print(f"\n  Solver finished ({status}).")
+                    if status == "stopped":
+                        print(
+                            "  Stopped on request: cuts and status were saved "
+                            "(gtopt exit 4 = outputs complete, 5 = incomplete)."
+                        )
                     break
             time.sleep(poll_interval)
     except KeyboardInterrupt:

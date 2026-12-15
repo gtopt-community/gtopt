@@ -25,8 +25,8 @@
 #include <string>
 #include <vector>
 
+#include <gtopt/logging.hpp>
 #include <spdlog/sinks/ringbuffer_sink.h>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::test
 {
@@ -37,11 +37,21 @@ public:
   /// Install a fresh ringbuffer sink on the default logger.
   /// `capacity` is the max number of retained messages; older messages
   /// are dropped FIFO-style when the buffer wraps.
-  explicit LogCapture(std::size_t capacity = 256)
+  /// The default holds 65536 messages: the DEBUG / TRACE lines are live
+  /// (GTOPT_LOG_ACTIVE_LEVEL = trace), and a small ring loses the early
+  /// INFO / WARN lines a test looks for.  `min_level` filters the sink
+  /// (e.g. `warn` to assert that NO warning names an element, while the
+  /// debug lines may name it).
+  explicit LogCapture(
+      std::size_t capacity = std::size_t {1} << 16U,
+      spdlog::level::level_enum min_level = spdlog::level::trace)
       : m_sink_(std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(capacity))
       , m_saved_sinks_(spdlog::default_logger()->sinks())
       , m_saved_level_(spdlog::default_logger()->level())
+      , m_sink_capacity_(capacity)
+      , m_min_level_(min_level)
   {
+    m_sink_->set_level(min_level);
     auto logger = spdlog::default_logger();
     logger->sinks().clear();
     logger->sinks().push_back(m_sink_);
@@ -80,6 +90,7 @@ public:
   {
     m_sink_ =
         std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(m_sink_capacity_);
+    m_sink_->set_level(m_min_level_);
     auto logger = spdlog::default_logger();
     logger->sinks().clear();
     logger->sinks().push_back(m_sink_);
@@ -89,7 +100,8 @@ private:
   std::shared_ptr<spdlog::sinks::ringbuffer_sink_mt> m_sink_;
   std::vector<spdlog::sink_ptr> m_saved_sinks_;
   spdlog::level::level_enum m_saved_level_ {spdlog::level::info};
-  std::size_t m_sink_capacity_ {256};
+  std::size_t m_sink_capacity_ {std::size_t {1} << 16U};
+  spdlog::level::level_enum m_min_level_ {spdlog::level::trace};
 };
 
 }  // namespace gtopt::test

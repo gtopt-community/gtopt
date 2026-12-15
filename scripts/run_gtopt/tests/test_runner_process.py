@@ -364,15 +364,15 @@ def test_run_batch_tails_new_log(
     gtopt = _fake_gtopt(
         tmp_path,
         f"sleep 0.3; echo 'solving...' > {logs}/gtopt_1.log; sleep 0.3;"
-        " echo 'gtopt: [error] boom' >&2; exit 4",
+        " echo 'gtopt: [error] boom' >&2; exit 3",
     )
     rc = _run_batch([gtopt, str(case)], {}, case, case / "output")
-    assert rc == 4
+    assert rc == 3
     assert "solving...\n" in out.getvalue()
     text = err.getvalue()
     assert "gtopt: [error] boom" in text  # echoed live
     assert "run_gtopt: [XX] Failed" in text
-    assert "gtopt exit code 4" in text
+    assert "gtopt exit code 3" in text
     assert "Solver stdout/stderr:" in text
     assert f"gtopt log: {logs.resolve()}/gtopt_1.log" in text
     captured = sorted(logs.glob("run_gtopt_stderr_*.log"))
@@ -435,6 +435,12 @@ class _FakeDisplay:
 
     def set_shutdown_state(self, msg: str) -> None:
         self.events.append(("shutdown", msg))
+
+    def pause(self) -> None:
+        self.events.append("pause")
+
+    def resume(self) -> None:
+        self.events.append("resume")
 
     def print_final(self, rc: Any) -> None:
         self.events.append(("final", rc))
@@ -523,7 +529,10 @@ def test_run_interactive_quit_terminates(
     disp = fake_display.instances[-1]
     assert disp.kwargs["case_name"] == "plan"
     assert disp.kwargs["solver_hint"] == ""
-    assert disp.events[-1][1].forced == "terminated"
+    # q is one stop request: a single (graceful) SIGTERM, never a kill.
+    assert disp.events[-1][1].forced is None
+    assert disp.events[-1][1].stop_requested is True
+    assert not disp.quit_requested.is_set()
     assert any(e[0] == "shutdown" for e in disp.events if isinstance(e, tuple))
 
 
@@ -574,9 +583,7 @@ def test_run_check_lp_invokes_checker(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    import shutil  # pylint: disable=import-outside-toplevel
-
-    monkeypatch.setattr(shutil, "which", lambda _n: "/bin/gtopt_check_lp")
+    monkeypatch.setattr(_runner, "find_gtopt_tool", lambda _n: "/bin/gtopt_check_lp")
     fake_sp.stdout = "row 1 infeasible\n"
     fake_sp.stderr = "warn\n"
     lps = [tmp_path / "error_1.lp", tmp_path / "error_2.lp"]

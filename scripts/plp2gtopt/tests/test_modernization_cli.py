@@ -48,7 +48,7 @@ def test_parse_lift_line_caps_empty() -> None:
 
 
 def test_parse_lift_line_caps_invalid_factor() -> None:
-    with pytest.raises(ValueError, match="Invalid factor"):
+    with pytest.raises(ValueError, match="bad value in"):
         _parse_lift_line_caps("L1:not-a-number")
 
 

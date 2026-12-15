@@ -12,6 +12,8 @@
 #include <gtopt/json/json_system.hpp>
 #include <gtopt/system.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("FutureCost JSON binding + enum conversion")  // NOLINT
@@ -86,7 +88,7 @@ TEST_CASE("FutureCost JSON binding + enum conversion")  // NOLINT
         {"uid": 7, "name": "fcf", "sharing": "shared", "mean_shift": false}
       ]
     })";
-    const auto sys = daw::json::from_json<System>(js);
+    const auto sys = gtopt::test_json::system_from_json(js);
     REQUIRE(sys.future_cost_array.size() == 1);
     const auto& fc = sys.future_cost_array.front();
     CHECK(fc.uid == Uid {7});

@@ -16,18 +16,21 @@
 #include <stdexcept>
 #include <vector>
 
+#include <gtopt/active_ref.hpp>
 #include <gtopt/cell_partition.hpp>
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/cost_helper.hpp>
+#include <gtopt/demand_emin_mode.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/input_context.hpp>
 #include <gtopt/lindistflow.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/pump_lp.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/warn_once.hpp>
 
 namespace gtopt
 {
@@ -166,6 +169,11 @@ bool DemandLP::is_coupled_load(const SystemContext& sc)
   return *m_coupled_load_;
 }
 
+bool DemandLP::is_built(const SystemContext& sc, const StageLP& stage) const
+{
+  return is_active(stage) && sc.element<BusLP>(bus_sid()).is_active(stage);
+}
+
 bool DemandLP::add_to_lp(SystemContext& sc,
                          const ScenarioLP& scenario,
                          const StageLP& stage,
@@ -183,7 +191,7 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   const auto& bus_lp = sc.element<BusLP>(bus_sid());
 
   // F9: register filter metadata so sum(...) predicates work.
-  {
+  if (sc.need_ampl_element_metadata(ampl_name, uid())) {
     AmplElementMetadata metadata;
     metadata.reserve(2);
     if (const auto& t = demand().type) {
@@ -198,6 +206,10 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   }
 
   if (!bus_lp.is_active(stage)) [[unlikely]] {
+    warn_ref_once(Element::class_name.full_name(),
+                  uid(),
+                  "demand (bus out of service)",
+                  bus_lp.uid());
     return true;
   }
 
@@ -286,10 +298,11 @@ bool DemandLP::add_to_lp(SystemContext& sc,
 
   // adding the minimum energy constraint
   const auto stage_emin_value = emin.optval(stage.uid());
-  // `emin_period` (opt-in): the energy requirement is on the SERVED load
-  // per period (rows built after the block loop); the legacy stage
-  // `lman` path below is then off.
-  const auto period_mode = emin_period_mode(scenario, stage);
+  // `emin_mode` (demand_emin_mode.hpp): `served` (default) puts the
+  // energy requirement on the SERVED load per period — the stage, or
+  // each day with `emin_period = "day"` (rows built after the block
+  // loop); `lman` keeps the legacy stage-level extra load below.
+  const auto period_mode = emin_period_mode(sc, scenario, stage);
   const bool period_emin =
       period_mode != EminPeriod::none && stage_emin_value.has_value();
   const auto stage_emin =
@@ -305,12 +318,34 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   // a single representative value (matches legacy semantics for scalar
   // fcost; for true per-block fcost only the first block's value drives
   // ecost — the per-block cost still applies to the load column).
-  // When `fcost` is unset too, fall back to the global
-  // `model_options.demand_fail_cost` (default 1000 $/MWh).
+  // When `fcost` is unset too, fall back to the system VOLL
+  // (`PlanningOptionsLP::system_voll`: the global
+  // `model_options.demand_fail_cost`, unset = 1000 $/MWh, else the largest
+  // per-demand `fcost`); when it is below 1 USD/MWh the fallback price
+  // `PlanningOptionsLP::voll_fallback_price` (1 USD/MWh) applies: with
+  // no VOLL at all the `lman` reward would be 0 and
+  // the emin requirement vacuous.  Only this global fallback uses it; an
+  // explicit `ecost` / `fcost` is used as given, and the curtailment of `lmax`
+  // keeps the raw `demand_fail_cost`.
   if (!stage_ecost) {
-    stage_ecost = (fcost.has_value() && !blocks.empty())
-        ? sc.demand_fail_cost(stage, blocks.front(), fcost)
-        : sc.options().demand_fail_cost();
+    if (fcost.has_value() && !blocks.empty()) {
+      stage_ecost = sc.demand_fail_cost(stage, blocks.front(), fcost);
+    } else {
+      const double voll = sc.options().system_voll();
+      stage_ecost = std::max(PlanningOptionsLP::voll_fallback_price, voll);
+      if (stage_emin && voll < PlanningOptionsLP::voll_fallback_price) {
+        static WarnOnceFlag warned_emin_floor;
+        warn_once(
+            warned_emin_floor,
+            "Demand emin (lman): system VOLL = {} USD/MWh (demand_fail_cost "
+            "and every Demand.fcost) and no "
+            "ecost / fcost (first: '{}'); the emin shortfall is priced "
+            "at the fallback price {} USD/MWh (VOLL absent or below 1 USD/MWh)",
+            voll,
+            demand().name,
+            PlanningOptionsLP::voll_fallback_price);
+      }
+    }
   }
 
   // ── emin aggregator collapse ─────────────────────────────────────
@@ -418,10 +453,14 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   // call.  `block_lmaxs` is always populated for blocks with non-zero
   // demand (one entry per block in the load path), so reserve it
   // up-front; the others stay guarded.
-  map_reserve(lcols, blocks.size());
-  map_reserve(block_lmaxs, blocks.size());
+  map_reserve_all(blocks.size(), lcols, block_lmaxs, fail_terms);
   if (use_option_c) {
     map_reserve(block_offsets, blocks.size());
+  } else {
+    map_reserve(fail_offsets, blocks.size());
+  }
+  if (multi_tranche) {
+    map_reserve_all(blocks.size(), load_terms, scaps, scols);
   }
   if (stage_emin) {
     map_reserve(mcols, blocks.size());
@@ -639,7 +678,17 @@ bool DemandLP::add_to_lp(SystemContext& sc,
       // reconstruct `load` / `fail` without re-walking `block_max_at`.
       block_lmaxs[buid] = block_lmax;
       if (!use_option_c) {
-        fail_offsets[buid] = block_lmax;
+        if (block_lmax < LinearProblem::DblMax) {
+          fail_offsets[buid] = block_lmax;
+        } else {
+          // Uncapped load (a battery's charge demand without
+          // `pmax_charge`): nothing is "unserved", so `demand.fail` has
+          // no value here.  Registering `DblMax − load` would push an
+          // infinite constant onto the user row's RHS (any `fail` term
+          // made the LP infeasible); without a cell the term is an
+          // implicit 0.
+          fail_terms.erase(buid);
+        }
       }
 
       if (use_option_c) {
@@ -758,7 +807,7 @@ bool DemandLP::add_to_lp(SystemContext& sc,
     load_cols[st_key] = std::move(lcols);
     // `demand.fail` (always a virtual sum, no LP column): Σ −col_k plus
     // the per-block offset `lmax` under Option A (0 under Option C).
-    if (fail_substituted) {
+    if (fail_substituted && !fail_terms.empty()) {
       sc.add_ampl_variable(ampl_name,
                            uid(),
                            FailName,
@@ -823,12 +872,41 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   return true;
 }
 
-auto DemandLP::emin_period_mode(const ScenarioLP& scenario,
+auto DemandLP::emin_period_mode(const SystemContext& sc,
+                                const ScenarioLP& scenario,
                                 const StageLP& stage) const -> EminPeriod
 {
+  const auto& mode_name = demand().emin_mode;
   const auto& period = demand().emin_period;
-  if (!period.has_value()) {
+  if (mode_name && !parse_demand_emin_mode(*mode_name)) {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "emin_mode",
+                .value = *mode_name,
+                .expected = R"("served" or "lman")",
+            });
+  }
+  const auto mode =
+      sc.options().demand_emin_mode(mode_name, period.has_value());
+  if (mode == DemandEminMode::lman) {
+    if (period.has_value()) {
+      fail_lp(*this,
+              scenario,
+              stage,
+              {
+                  .field = "emin_period",
+                  .value = *period,
+                  .expected = R"(unset under emin_mode "lman")",
+                  .detail = "emin_period selects a window of the served "
+                            "load; the lman path is stage-level only",
+              });
+    }
     return EminPeriod::none;
+  }
+  if (!period.has_value()) {
+    return EminPeriod::stage;  // served, default window
   }
   if (*period == "stage") {
     return EminPeriod::stage;
@@ -855,7 +933,7 @@ void DemandLP::add_emin_period_rows(const ScenarioLP& scenario,
                                     std::span<const PeriodTerms> terms)
 {
   // ── Per-period energy of the served load ─────────────────────────
-  //   Σ_{b∈p} Δt_b·Σ_k served_k,b (+ short_p) = E_p
+  //   Σ_{b∈p} Δt_b·Σ_k served_k,b (+ short_p) ≥ E_p
   //   stage: one period, Δt = block duration, E = emin;
   //   day:   24 h windows of the real block hours (duration_groups, as
   //          the battery cycle limit), Δt = real hours, E = emin·h_p/24.
@@ -900,13 +978,18 @@ void DemandLP::add_emin_period_rows(const ScenarioLP& scenario,
       offset += dt * terms[j].offset;
     }
     const double target = day ? energy * hours / 24.0 : energy;
-    row.equal(target - offset);
+    // A floor, not a target: the served load may exceed the requirement
+    // (an equality would curtail a valued load down to `emin`).
+    row.greater_equal(target - offset);
     if (shortfall_cost) {
       const auto scol = lp.add_col({
           .lowb = 0.0,
           .uppb = std::max(target, 0.0),
+          // Per MWh of shortfall: `scenario_stage_ecost` multiplies by
+          // the stage duration (a per-MW stage cost), so divide it out
+          // as the lman path does — `ecost` is [$/MWh].
           .cost = CostHelper::scenario_stage_ecost(
-              scenario, stage, *shortfall_cost),
+              scenario, stage, *shortfall_cost / stage.duration()),
           .class_name = cname,
           .variable_name = EshortName,
           .variable_uid = uid(),
@@ -985,6 +1068,7 @@ bool DemandLP::add_to_output(OutputContext& out) const
   STBIndexHolder<double> fail_sol_values;
   // Per-segment failure `fail_k` (K ≥ 2 only), one holder per segment.
   std::vector<STBIndexHolder<double>> fail_seg_values;
+  map_reserve(fail_sol_values, block_lmax_values_.size());
   for (const auto& [st_key, lmax_block] : block_lmax_values_) {
     const auto lc_it = load_cols.find(st_key);
     if (lc_it == load_cols.end()) {

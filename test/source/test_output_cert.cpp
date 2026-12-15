@@ -271,7 +271,13 @@ TEST_CASE("output cert: hostile output directory content")  // NOLINT
   // A symlink to a file outside the output directory is not run output.
   const auto outside = test::unique_test_dir("oc_hostile_outside");
   std::ofstream(outside / "secret.txt") << "s";
-  fs::create_symlink(outside / "secret.txt", out / "link.txt");
+  // (Windows without the symlink privilege, and Wine, cannot create one:
+  // the rest of the case still runs.)
+  std::error_code sec;
+  fs::create_symlink(outside / "secret.txt", out / "link.txt", sec);
+  if (sec) {
+    MESSAGE("symlink not available here: " << sec.message());
+  }
   // An unreadable sub-directory: the walk skips it instead of throwing.
   fs::create_directories(out / "locked" / "inner");
   std::ofstream(out / "locked" / "inner" / "f.csv") << "a\n";
@@ -299,8 +305,8 @@ TEST_CASE("output cert: hostile output directory content")  // NOLINT
   const auto sums = oc_read(out / attestation::sums_file_name);
   CHECK(sums.contains("solution.csv"));
   CHECK_FALSE(sums.contains("link.txt"));
-  fs::remove_all(out);
-  fs::remove_all(outside);
+  gtopt::test::remove_test_path(out);
+  gtopt::test::remove_test_path(outside);
 }
 
 TEST_CASE("output cert: gtopt_main end to end")  // NOLINT
@@ -409,7 +415,7 @@ TEST_CASE("output cert: gtopt_main end to end")  // NOLINT
     const auto doc = oc_read(cert);
     CHECK(doc.contains(R"("manifest_inputs_digest": ")"));
     CHECK(doc.contains(R"("role": "planning_json")"));
-    fs::remove_all(out);
+    gtopt::test::remove_test_path(out);
     REQUIRE(run({"integrity_options.manifest=true",
                  "integrity_options.output_cert=off"})
                 .has_value());
@@ -545,5 +551,5 @@ TEST_CASE("attestation: write_file_atomic")  // NOLINT
   const auto r = attestation::write_file_atomic(dir / "nope" / "b.json", "x");
   REQUIRE_FALSE(r.has_value());
   CHECK(r.error().contains("cannot write"));
-  std::filesystem::remove_all(dir);
+  gtopt::test::remove_test_path(dir);
 }

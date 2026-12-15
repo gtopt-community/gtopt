@@ -16,10 +16,22 @@
  * (dlopen the plugin, dlsym optional symbols, degrade gracefully).
  */
 
-#include <dlfcn.h>
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstring>
+#include <format>
+#include <system_error>
+
 #include <gtopt/gpu_monitor.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/platform/dynlib.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/sealed_mode.hpp>
-#include <spdlog/spdlog.h>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <sys/stat.h>
+#endif
 
 namespace gtopt
 {
@@ -56,7 +68,135 @@ using nvmlDeviceGetHandleByIndex_fn = int (*)(unsigned int, nvmlDevice_t*);
 using nvmlDeviceGetMemoryInfo_fn = int (*)(nvmlDevice_t, nvmlMemory_t*);
 using nvmlDeviceGetUtilizationRates_fn = int (*)(nvmlDevice_t,
                                                  nvmlUtilization_t*);
+/// Canary of the hardened NVML load (audit 2026-12, P1): every real NVML
+/// since the dawn of time exports nvmlSystemGetNVMLVersion.
+using nvmlSystemGetNVMLVersion_fn = int (*)(char* version, unsigned int length);
 }  // namespace
+
+// ── Hardened NVML location (audit 2026-12, P1) ────────────────────────────
+//
+// NVML must NEVER be dlopen'd by bare soname: that resolves through
+// LD_LIBRARY_PATH / LD_PRELOAD — env-controlled code injection at every
+// gtopt startup, with none of the verification the solver plugins get.
+// Only absolute candidates in root-owned system directories pass, and the
+// loaded library must then identify itself as NVML (canary symbol +
+// parseable version string).  Residual: installs that keep the driver
+// libraries elsewhere (NixOS, hand-built containers) get "no GPU" from
+// this monitor — advisory only, solves are unaffected.
+
+bool nvml_version_string_sane(const std::string_view version) noexcept
+{
+  // What nvmlSystemGetNVMLVersion reports: 2..4 dot-separated all-decimal
+  // components ("535.129.03", "12.535.129.03"), short.
+  if (version.empty() || version.size() > 16) {
+    return false;
+  }
+  int components = 1;
+  bool digit_seen = false;
+  for (const char c : version) {
+    if (c == '.') {
+      if (!digit_seen) {
+        return false;  // empty component ("1..2", leading '.')
+      }
+      digit_seen = false;
+      if (++components > 4) {
+        return false;
+      }
+    } else if (c >= '0' && c <= '9') {
+      digit_seen = true;
+    } else {
+      return false;
+    }
+  }
+  return digit_seen && components >= 2;
+}
+
+std::vector<std::filesystem::path> nvml_system_candidates()
+{
+#if GTOPT_PLATFORM_WINDOWS
+  // nvml.dll is loaded from System32 by name (dynlib.hpp: default
+  // directories only, never PATH/CWD); no path candidates needed.
+  return {};
+#else
+  constexpr std::string_view k_lib = "libnvidia-ml.so.1";
+  std::vector<std::filesystem::path> out = {
+      std::filesystem::path {"/usr/lib/x86_64-linux-gnu"}
+          / k_lib,  // Debian/Ubuntu
+      std::filesystem::path {"/usr/lib64"} / k_lib,  // RHEL/SUSE
+      std::filesystem::path {"/usr/lib"} / k_lib,
+      std::filesystem::path {"/lib/x86_64-linux-gnu"} / k_lib,
+      std::filesystem::path {"/lib64"} / k_lib,
+  };
+  // CUDA forward-compat packages ship a newer NVML under
+  // /usr/local/cuda*/compat.
+  std::error_code ec;
+  for (const auto& entry :
+       std::filesystem::directory_iterator("/usr/local", ec))
+  {
+    const auto name = entry.path().filename().string();
+    if (!name.starts_with("cuda")) {
+      continue;
+    }
+    out.push_back(entry.path() / "compat" / std::string {k_lib});
+  }
+  return out;
+#endif
+}
+
+std::string nvml_resolved_file_problem(const std::filesystem::path& resolved)
+{
+#if GTOPT_PLATFORM_WINDOWS
+  std::ignore = resolved;  // see open_nvml: System32-only load by name
+  return {};
+#else
+  struct ::stat st {};
+  const auto& rs = resolved.string();
+  if (::stat(rs.c_str(), &st) != 0) {
+    return std::format("cannot stat {}: {}", rs, std::strerror(errno));
+  }
+  if (!S_ISREG(st.st_mode)) {
+    return std::format("{} is not a regular file", rs);
+  }
+  if ((st.st_mode
+       & (static_cast<mode_t>(S_IWGRP) | static_cast<mode_t>(S_IWOTH)))
+      != 0)
+  {
+    return std::format("{} is writable by group or others", rs);
+  }
+  if (st.st_uid != 0) {
+    return std::format("{} is owned by uid {}, not root", rs, st.st_uid);
+  }
+  return {};
+#endif
+}
+
+std::string nvml_candidate_problem(const std::filesystem::path& path)
+{
+#if GTOPT_PLATFORM_WINDOWS
+  std::ignore = path;  // see open_nvml: System32-only load by name
+  return {};
+#else
+  // The candidate may be a symlink (Debian: libnvidia-ml.so.1 ->
+  // libnvidia-ml.so.<driver>): resolve it and demand the target stays
+  // inside the system locations before the permission/ownership gate.
+  std::error_code ec;
+  const auto resolved = std::filesystem::weakly_canonical(path, ec);
+  if (ec) {
+    return std::format("does not resolve ({})", ec.message());
+  }
+  const auto& rs = resolved.string();
+  const bool allowed = rs.starts_with("/usr/lib/") || rs.starts_with("/lib/")
+      || rs.starts_with("/usr/local/cuda/")
+      || rs.starts_with("/usr/local/cuda-");
+  if (!allowed) {
+    return std::format(
+        "resolves to {} which is outside the system library "
+        "directories",
+        rs);
+  }
+  return nvml_resolved_file_problem(resolved);
+#endif
+}
 
 /// dlopen'd NVML function table + cached per-device handles (pimpl).
 struct GpuMonitor::Nvml
@@ -79,7 +219,7 @@ struct GpuMonitor::Nvml
       shutdown();
     }
     if (handle != nullptr) {
-      ::dlclose(handle);
+      platform::dynlib_close(handle);
     }
   }
 };
@@ -92,27 +232,76 @@ std::shared_ptr<GpuMonitor::Nvml> GpuMonitor::open_nvml(int& out_count)
   if (sealed::active()) {
     return nullptr;  // sealed: NVML is not a manifest-listed library
   }
-  void* handle = ::dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
+
+  using platform::dynlib_function;
+  void* handle = nullptr;
+#if GTOPT_PLATFORM_WINDOWS
+  // NVML ships as nvml.dll in System32 with the NVIDIA driver; the
+  // platform loader searches default dirs only (never PATH/CWD).
+  handle = platform::dynlib_open("nvml.dll");
+#else
+  // Hardened location (audit 2026-12, P1): absolute system candidates
+  // only.  A bare-soname dlopen would resolve through LD_LIBRARY_PATH —
+  // env-controlled code injection at every startup, unverified.
+  for (const auto& candidate : nvml_system_candidates()) {
+    std::error_code ec;
+    if (!std::filesystem::exists(candidate, ec) || ec) {
+      continue;  // quietly absent
+    }
+    if (const auto why = nvml_candidate_problem(candidate); !why.empty()) {
+      SPDLOG_DEBUG(
+          "GpuMonitor: NVML candidate {} refused: {}", candidate.string(), why);
+      continue;
+    }
+    handle = platform::dynlib_open(candidate, platform::dynlib_now_local);
+    if (handle != nullptr) {
+      break;
+    }
+    SPDLOG_DEBUG("GpuMonitor: dlopen {} failed: {}",
+                 candidate.string(),
+                 platform::dynlib_last_error());
+  }
+#endif
   if (handle == nullptr) {
     return nullptr;  // no driver / GPU-less host — behave as before
   }
 
-  const auto sym = [handle](const char* name) { return ::dlsym(handle, name); };
-
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* init = reinterpret_cast<nvmlInit_fn>(sym("nvmlInit_v2"));
-  auto* get_count =
-      reinterpret_cast<nvmlDeviceGetCount_fn>(sym("nvmlDeviceGetCount_v2"));
-  auto* get_handle = reinterpret_cast<nvmlDeviceGetHandleByIndex_fn>(
-      sym("nvmlDeviceGetHandleByIndex_v2"));
   auto tbl = std::make_shared<GpuMonitor::Nvml>();
   tbl->handle = handle;
-  tbl->shutdown = reinterpret_cast<nvmlShutdown_fn>(sym("nvmlShutdown"));
-  tbl->mem_info = reinterpret_cast<nvmlDeviceGetMemoryInfo_fn>(
-      sym("nvmlDeviceGetMemoryInfo"));
-  tbl->util_rates = reinterpret_cast<nvmlDeviceGetUtilizationRates_fn>(
-      sym("nvmlDeviceGetUtilizationRates"));
-  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  tbl->shutdown = dynlib_function<nvmlShutdown_fn>(handle, "nvmlShutdown");
+  tbl->mem_info = dynlib_function<nvmlDeviceGetMemoryInfo_fn>(
+      handle, "nvmlDeviceGetMemoryInfo");
+  tbl->util_rates = dynlib_function<nvmlDeviceGetUtilizationRates_fn>(
+      handle, "nvmlDeviceGetUtilizationRates");
+
+  // Canary: whatever we loaded must identify as NVML — the version query
+  // must exist and report a parseable version — before its symbols are
+  // trusted with device handles.
+  auto* version_fn = dynlib_function<nvmlSystemGetNVMLVersion_fn>(
+      handle, "nvmlSystemGetNVMLVersion");
+  std::array<char, 32> version {};
+  // Bounded: the version is read up to the first NUL inside the buffer,
+  // never past it (a library that fills all 32 bytes is just "not sane").
+  if (version_fn == nullptr
+      || version_fn(version.data(), static_cast<unsigned>(version.size()))
+          != k_nvml_success
+      || !nvml_version_string_sane(
+          std::string_view {version.begin(), std::ranges::find(version, '\0')}))
+  {
+    SPDLOG_DEBUG(
+        "GpuMonitor: the loaded library failed the NVML canary "
+        "check (nvmlSystemGetNVMLVersion)");
+    return nullptr;  // handle closed by ~Nvml
+  }
+  SPDLOG_DEBUG(
+      "GpuMonitor: loaded NVML {}",
+      std::string_view {version.begin(), std::ranges::find(version, '\0')});
+
+  auto* init = dynlib_function<nvmlInit_fn>(handle, "nvmlInit_v2");
+  auto* get_count =
+      dynlib_function<nvmlDeviceGetCount_fn>(handle, "nvmlDeviceGetCount_v2");
+  auto* get_handle = dynlib_function<nvmlDeviceGetHandleByIndex_fn>(
+      handle, "nvmlDeviceGetHandleByIndex_v2");
 
   if (init == nullptr || get_count == nullptr || get_handle == nullptr
       || tbl->mem_info == nullptr)
@@ -168,7 +357,7 @@ void GpuMonitor::start()
     running_.store(false, std::memory_order_relaxed);
     return;  // no GPU — no sampling thread
   }
-  spdlog::info("GpuMonitor: NVML loaded, {} CUDA device(s) visible", count);
+  SPDLOG_INFO("GpuMonitor: NVML loaded, {} CUDA device(s) visible", count);
   sample_once();  // seed values before the first admission decision
 
   monitor_thread_ = std::jthread(

@@ -11,12 +11,27 @@
  * constraints and relationships with other system components.
  */
 
+#include <algorithm>
+#include <format>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+#include <gtopt/active_ref.hpp>
+#include <gtopt/flow_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reservoir_enums.hpp>
 #include <gtopt/reservoir_lp.hpp>
+#include <gtopt/reservoir_seepage_lp.hpp>
+#include <gtopt/spill_om_cost.hpp>
 #include <gtopt/storage_state_defaults.hpp>
 #include <gtopt/system_context.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/system_lp.hpp>
+#include <gtopt/warn_once.hpp>
+#include <gtopt/water_travel.hpp>
+#include <gtopt/waterway_lp.hpp>
 
 namespace gtopt
 {
@@ -24,8 +39,23 @@ namespace gtopt
 ReservoirLP::ReservoirLP(const Reservoir& preservoir, const InputContext& ic)
     : StorageBase(preservoir, ic, Element::class_name)
     , capacity(ic, Element::class_name, id(), std::move(reservoir().capacity))
-    , scost(ic, Element::class_name, id(), std::move(reservoir().scost))
 {
+  // Guard rail: an invalid spill travel-time setting must never be
+  // silently read as "no delay" (validate_planning reports the same).
+  if (const auto err = water_travel_error(
+          std::format("Reservoir '{}' spill", reservoir().name),
+          reservoir().spill_water_travel());
+      !err.empty())
+  {
+    throw std::invalid_argument(err);
+  }
+}
+
+WaterTravelMode ReservoirLP::spill_travel_mode(const SystemContext& sc) const
+{
+  return resolve_water_travel_mode(sc,
+                                   reservoir().spill_water_travel(),
+                                   reservoir().spill_junction.has_value());
 }
 
 /**
@@ -42,6 +72,210 @@ ReservoirLP::ReservoirLP(const Reservoir& preservoir, const InputContext& ic)
  * - Storage capacity limits
  * - Connection to junction balance equations
  */
+bool ReservoirLP::is_built(const SystemContext& sc, const StageLP& stage) const
+{
+  return is_active(stage)
+      && sc.element<JunctionLP>(junction_sid()).is_active(stage);
+}
+
+/**
+ * @brief Build the emin ramp schedule (emin_ramp.hpp) of this reservoir.
+ *
+ * Runs once per ReservoirLP.  The schedule walks EVERY simulation stage
+ * in time order from the first one the reservoir is active in, starting
+ * at the case `eini`; it reads only input data (emin, the scenario-minimum
+ * inflows, waterway `fmin`, seepage), so each scene / phase LP computes
+ * the identical floor — non-anticipative by construction under SDDP.
+ */
+void ReservoirLP::make_emin_ramp_schedule(const SystemContext& sc)
+{
+  m_emin_ramp_built_ = true;
+  const auto& options = sc.options();
+  if (!options.strict_storage_emin()
+      || options.emin_ramp(reservoir().emin_ramp) != EminRamp::from_eini)
+  {
+    return;  // no hard floor, or no ramp: emin as is
+  }
+  const auto eini_opt = reservoir().eini;
+  if (!eini_opt.has_value()) {
+    return;  // validate_planning warns: the ramp starts at eini
+  }
+  if (reservoir().daily_cycle.value_or(
+          storage_state_defaults::reservoir.daily_cycle))
+  {
+    return;  // the level closes every stage: no multi-stage recovery
+  }
+  const double eini = *eini_opt;
+  // Mode: explicit, else `rate` when a rate is given, else `inflow`.
+  const auto default_mode = reservoir().emin_ramp_rate.has_value()
+      ? EminRampMode::rate
+      : EminRampMode::inflow;
+  const auto& mode_name = reservoir().emin_ramp_mode;
+  const auto mode = mode_name.has_value()
+      ? enum_from_name<EminRampMode>(*mode_name).value_or(EminRampMode::rate)
+      : default_mode;
+  const double rate = reservoir().emin_ramp_rate.value_or(0.0);
+  const double fcr = flow_conversion_rate();
+
+  // Blocks in time order from the first active stage.
+  struct BlockPos
+  {
+    const StageLP* stage;
+    const BlockLP* block;
+  };
+  std::vector<BlockPos> pos;
+  std::vector<double> emin_v;
+  for (const auto& stage : sc.simulation().stages()) {
+    if (!is_active(stage)) {
+      continue;
+    }
+    for (const auto& block : stage.blocks()) {
+      pos.push_back({.stage = &stage, .block = &block});
+      emin_v.push_back(
+          std::max(0.0, param_emin(stage.uid(), block.uid()).value_or(0.0)));
+    }
+  }
+
+  // `inflow` mode: per block, the scenario-minimum exogenous net inflow
+  // of the reservoir junction minus the waterway `fmin` leaving it
+  // (seepage waterways: max(fmin, seepage), seepage evaluated at the
+  // ramp level).  Upstream releases are decisions, not counted.
+  std::vector<double> net_v;
+  std::vector<const ReservoirSeepageLP*> seepages;
+  std::vector<const WaterwayLP*> seep_ways;
+  if (mode == EminRampMode::inflow) {
+    const auto my_junction = sc.element<JunctionLP>(junction_sid()).uid();
+    std::vector<const FlowLP*> flows;
+    for (const auto& flow : sc.elements<FlowLP>()) {
+      if (flow.has_junction()
+          && sc.element<JunctionLP>(flow.junction_sid()).uid() == my_junction)
+      {
+        flows.push_back(&flow);
+      }
+    }
+    for (const auto& seep : sc.elements<ReservoirSeepageLP>()) {
+      if (sc.element<ReservoirLP>(seep.reservoir_sid()).uid() == uid()) {
+        seepages.push_back(&seep);
+        seep_ways.push_back(&sc.element<WaterwayLP>(seep.waterway_sid()));
+      }
+    }
+    std::vector<const WaterwayLP*> outs;
+    for (const auto& way : sc.elements<WaterwayLP>()) {
+      if (sc.element<JunctionLP>(way.junction_a_sid()).uid() == my_junction
+          && std::ranges::find(seep_ways, &way) == seep_ways.end())
+      {
+        outs.push_back(&way);
+      }
+    }
+    const auto& scenarios = sc.simulation().scenarios();
+    net_v.reserve(pos.size());
+    for (const auto& [stage, block] : pos) {
+      double q_min =
+          scenarios.empty() ? 0.0 : std::numeric_limits<double>::max();
+      for (const auto& scenario : scenarios) {
+        double q = 0.0;
+        for (const auto* flow : flows) {
+          if (!flow->is_active(*stage)) {
+            continue;
+          }
+          const double d =
+              flow->aperture_value(scenario.uid(), stage->uid(), block->uid())
+                  .value_or(0.0);
+          q += flow->is_input() ? d : -d;
+        }
+        q_min = std::min(q_min, q);
+      }
+      double out = 0.0;
+      for (const auto* way : outs) {
+        if (way->is_active(*stage)) {
+          out += std::max(
+              0.0, way->param_fmin(stage->uid(), block->uid()).value_or(0.0));
+        }
+      }
+      net_v.push_back(q_min - out);
+    }
+  }
+
+  const auto delta = [&](std::size_t k, double level)
+  {
+    const auto& [stage, block] = pos[k];
+    const double dur = block->duration();
+    if (mode == EminRampMode::rate) {
+      return rate * dur;
+    }
+    double seep = 0.0;
+    for (std::size_t i = 0; i < seepages.size(); ++i) {
+      if (!seepages[i]->is_active(*stage)) {
+        continue;
+      }
+      const double fmin = std::max(
+          0.0,
+          seep_ways[i]->param_fmin(stage->uid(), block->uid()).value_or(0.0));
+      seep += std::max(fmin, seepages[i]->max_rate_at(stage->uid(), level));
+    }
+    return (net_v[k] - seep) * fcr * dur;
+  };
+  m_emin_ramp_schedule_ = gtopt::build_emin_ramp(eini, emin_v, delta);
+  const auto& sched = m_emin_ramp_schedule_;
+  if (!sched.active) {
+    return;
+  }
+
+  // Per-stage caps.
+  for (std::size_t k = 0; k < pos.size(); ++k) {
+    auto& entry = m_emin_ramp_[pos[k].stage->uid()];
+    if (entry.caps.empty()) {
+      entry.start = sched.start_cap(k, eini);
+    }
+    entry.caps.push_back(sched.caps[k]);
+  }
+
+  // Ramp length: logged once per reservoir (every scene / phase LP
+  // computes the same schedule).
+  if (first_time_key(WarnKey {"Reservoir:emin_ramp", uid()})) {
+    const auto mode_str = enum_name(mode);
+    if (sched.end_block.has_value()) {
+      const auto k = *sched.end_block;
+      double hours = 0.0;
+      for (std::size_t i = 0; i <= k; ++i) {
+        hours += pos[i].block->duration();
+      }
+      SPDLOG_INFO(
+          "Reservoir '{}' uid={}: emin ramp from eini={} ({}) reaches emin={} "
+          "at stage uid={} block uid={} after {} h",
+          reservoir().name,
+          uid(),
+          eini,
+          mode_str,
+          emin_v[k],
+          pos[k].stage->uid(),
+          pos[k].block->uid(),
+          hours);
+    } else {
+      SPDLOG_WARN(
+          "Reservoir '{}' uid={}: emin ramp from eini={} ({}) does not reach "
+          "emin within the horizon (last floor {} < emin {}); the floor stays "
+          "below emin in every block",
+          reservoir().name,
+          uid(),
+          eini,
+          mode_str,
+          sched.caps.empty() ? eini : sched.caps.back(),
+          emin_v.empty() ? 0.0 : emin_v.back());
+    }
+  }
+}
+
+auto ReservoirLP::emin_ramp_at(const SystemContext& sc, const StageLP& stage)
+    -> const EminRampStage*
+{
+  if (!m_emin_ramp_built_) {
+    make_emin_ramp_schedule(sc);
+  }
+  const auto it = m_emin_ramp_.find(stage.uid());
+  return it == m_emin_ramp_.end() ? nullptr : &it->second;
+}
+
 bool ReservoirLP::add_to_lp(SystemContext& sc,
                             const ScenarioLP& scenario,
                             const StageLP& stage,
@@ -77,6 +311,8 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
   // present, tightens it.
   const auto fmin = reservoir().fmin.value_or(-LinearProblem::DblMax);
   const auto fmax = reservoir().fmax.value_or(LinearProblem::DblMax);
+  const bool structurally_free =
+      !reservoir().fmin.has_value() && !reservoir().fmax.has_value();
 
   // Resolve energy_scale from VariableScaleMap (default 1.0 if not set).
   const double energy_scale = sc.options().variable_scale_map().lookup(
@@ -110,6 +346,10 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
     const auto rc = lp.add_col(SparseCol {
         .lowb = fmin,
         .uppb = fmax,
+        // Free by design when fmin / fmax are unset: the junction balance
+        // (``+1`` here) fixes its value, so the LP_QUALITY FREE-column
+        // check does not report it (``validation.warn_structural_free``).
+        .structural_free = structurally_free,
         .class_name = Element::class_name.full_name(),
         .variable_name = ExtractionName,
         .variable_uid = uid(),
@@ -125,16 +365,21 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
     brow[rc] = 1.0;
   }
 
-  const auto mpf = reservoir().mean_production_factor.value_or(
-      Reservoir::default_mean_production_factor);
-  // `scost` is per-(stage, block) since PR-D; the StateVariable
-  // penalty is fundamentally per-stage (one state column per stage),
-  // so we sample the first block — the same choice taken by other
-  // stage-scoped consumers (e.g. PR-A's `ecost` fallback in DemandLP).
-  const auto& first_block = stage.blocks().front();
-  const auto stage_scost = sc.state_violation_cost(stage, first_block, scost);
-  const double rsv_scost = stage_scost.value_or(1.0) * mpf;
+  // Energy-equivalent factor [MWh/hm³]: filled by validation
+  // (`fill_energy_equivalent_factors`); 1 only for a Planning that never
+  // went through validation (direct PlanningLP construction in tests).
+  const double eef = reservoir().energy_equivalent_factor.value_or(1.0);
+  // Water-value dual hint of the balance row (row scaling only, read
+  // when `lp_matrix_options.water_dual_target > 0`): the water value of
+  // one hm³ at VOLL (`demand_fail_cost`; 0 = no hint) × 5 MWh/hm³,
+  // decoupled from the energy factor so the row scaling does not move
+  // when validation fills the factor.  The raw `demand_fail_cost`, not
+  // the `elastic_voll` with its fallback price: a scaling hint, where 0 = no
+  // hint.
+  const double legacy_hint = sc.options().demand_fail_cost()
+      * Reservoir::default_mean_production_factor;
 
+  const auto* const ramp = emin_ramp_at(sc, stage);
   const StorageOptions opts {
       .use_state_variable = reservoir().use_state_variable.value_or(
           storage_state_defaults::reservoir.use_state_variable),
@@ -146,16 +391,32 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
           && cycle_close_at(reservoir().cycle_close,
                             to_size(stage.stage_index()) - 1)
               == CycleClose::none,
+      .cycle_window_hours = reservoir().cycle_window.value_or(0.0),
       .class_name = Element::class_name.full_name(),
       .variable_uid = uid(),
       .energy_scale = energy_scale,
       .flow_scale = flow_scale,
-      .scost = rsv_scost,
-      .water_value_hint = reservoir().water_value_hint.value_or(rsv_scost),
+      .energy_equivalent_factor = eef,
+      .water_value_hint = reservoir().water_value_hint.value_or(legacy_hint),
       .dual_scale = reservoir().dual_scale.value_or(1.0),
       .integration = sc.options().storage_integration(
           reservoir().storage_integration, /*reservoir=*/true),
+      .emin_ramp_caps = ramp != nullptr ? std::span<const double> {ramp->caps}
+                                        : std::span<const double> {},
+      .emin_ramp_start = ramp != nullptr
+          ? ramp->start
+          : std::numeric_limits<double>::infinity(),
   };
+  // Spill O&M cost (spill_om_cost.hpp) on top of the user's
+  // `spillway_cost`; only when the drain exists (`spillway_cost` set).
+  // 0 (option off) leaves the cost untouched (byte-identical LP).
+  const auto drain_cost = spillway_cost().transform(
+      [&](double c)
+      {
+        return c
+            + spill_om_flow_cost(SpillOmRef::from(reservoir()),
+                                 sc.options().spill_om_cost());
+      });
   if (!StorageBase::add_to_lp(
           cname,
           ampl_name,
@@ -170,7 +431,7 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
           [](BlockUid) { return 1.0; },
           stage_capacity,
           std::nullopt,
-          spillway_cost(),
+          drain_cost,
           spillway_capacity(),
           opts))
   {
@@ -195,14 +456,65 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
     if (spill_junction.is_active(stage)) {
       const auto& spill_balance_rows =
           spill_junction.balance_rows_at(scenario, stage);
-      if (const auto* dcols_ptr = find_drain_cols(scenario, stage); dcols_ptr) {
+      const auto routing = spill_travel_mode(sc);
+      if (const auto* dcols_ptr = find_drain_cols(scenario, stage);
+          dcols_ptr != nullptr && routing == WaterTravelMode::none)
+      {
         for (auto&& block : blocks) {
           const auto buid = block.uid();
           auto& sbrow = lp.row_at(spill_balance_rows.at(buid));
           sbrow[dcols_ptr->at(buid)] = 1.0;
         }
+      } else if (dcols_ptr != nullptr) {
+        // Spill travel time: the arrival (not the spill) credits the
+        // spill junction (WaterTravelRoute, shared with Waterway).
+        WaterTravelRoute::SourceCols sources;
+        map_reserve(sources, dcols_ptr->size());
+        for (const auto& [buid, col] : *dcols_ptr) {
+          sources[buid] = {col};
+        }
+        const auto spill_sid = JunctionLPSId {*spill_junction_uid};
+        m_spill_route_.add_to_lp(
+            sc,
+            scenario,
+            stage,
+            lp,
+            {
+                .class_name = Element::class_name,
+                .uid = uid(),
+                .names = &water_travel_spill_names,
+                .buffer_classes = &reservoir_spill_buffer_classes,
+                .mode = routing,
+                .travel_time = reservoir().spill_travel_time.value_or(0.0),
+                .buffers = reservoir().spill_travel_buffers.value_or(1),
+                .initial_transit_flow = reservoir().spill_initial_transit_flow,
+            },
+            sources,
+            spill_balance_rows,
+            1.0,
+            [this, &sc, spill_sid](const StageLP& s)
+            {
+              return is_built(sc, s)
+                  && sc.element<JunctionLP>(spill_sid).is_active(s);
+            });
       }
+    } else {
+      // Spill junction out of service: the drain stays a pure storage
+      // sink this stage (spilled water leaves the system, as with no
+      // `spill_junction`).  Said once per reservoir.
+      warn_ref_once(Element::class_name.full_name(),
+                    uid(),
+                    "spill routing (spill_junction out of service: the "
+                    "spill leaves the system)",
+                    spill_junction.uid());
     }
+  }
+
+  if (const auto mode =
+          sc.options().reservoir_spill_mode(reservoir().spill_mode);
+      mode != SpillMode::free)
+  {
+    add_overflow_spill(scenario, stage, lp, mode == SpillMode::overflow_mip);
   }
 
   // storing the indices for this scenario and stage
@@ -231,6 +543,127 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
 }
 
 /**
+ * Overflow-only spill (`spill_mode = "overflow"`).
+ *
+ * The physical law is `drain_b > 0 ⇒ e_b = crest_b` (an uncontrolled
+ * spillway discharges only the water above its crest).  Its graph is not
+ * convex, so no LP can encode it exactly without an objective term (see
+ * docs/formulation/mathematical-formulation.md, "Overflow-only spill").
+ * This emits the tightest valid LP description, with no cost:
+ *
+ *   e_b ≤ crest_b                               (column bound)
+ *   drain_b · (crest_b − L_b) ≤ Q · (e_b − L_b)   (convex-hull row)
+ *
+ * `Q` = the drain's upper bound (spillway capacity, m³/s), `L_b` = the lower
+ * bound of `e_b`.  The row is the secant of the overflow law between the
+ * empty (`e_b = L_b`, no spill) and the full (`e_b = crest_b`, spill up to
+ * Q) reservoir: every physical overflow schedule stays feasible, and the
+ * drain vanishes as the storage approaches its floor.
+ */
+void ReservoirLP::add_overflow_spill(const ScenarioLP& scenario,
+                                     const StageLP& stage,
+                                     LinearProblem& lp,
+                                     bool exact_mip)
+{
+  const auto* dcols = find_drain_cols(scenario, stage);
+  if (dcols == nullptr) {
+    return;  // no drain (spillway_capacity == 0): nothing to restrict
+  }
+  const auto& ecols = energy_cols_at(scenario, stage);
+  const auto crest = reservoir().spill_crest;
+  auto& rows = spill_overflow_rows[{scenario.uid(), stage.uid()}];
+
+  for (auto&& block : stage.blocks()) {
+    const auto buid = block.uid();
+    const auto dit = dcols->find(buid);
+    const auto eit = ecols.find(buid);
+    if (dit == dcols->end() || eit == ecols.end()) {
+      continue;
+    }
+    const auto dcol = dit->second;
+    const auto ecol = eit->second;
+
+    // Crest: the overflow level, never above emax.  Water above a crest
+    // below emax would spill, so the storage is capped there.
+    const double emax_b = lp.get_col_uppb(ecol);
+    const double crest_b = std::min(crest.value_or(emax_b), emax_b);
+    if (crest_b < emax_b) {
+      lp.set_col_uppb(ecol, crest_b);
+    }
+
+    const double q_cap = lp.get_col_uppb(dcol);
+    const double low_b = lp.get_col_lowb(ecol);
+    const double span = crest_b - low_b;
+    if (q_cap >= LinearProblem::DblMax || crest_b >= LinearProblem::DblMax
+        || span <= 0.0)
+    {
+      // Unbounded spillway or a degenerate storage range: the hull is
+      // not finite — only the crest cap applies.
+      warn_once_per_key(
+          WarnKey {"Reservoir:spill_overflow", uid()},
+          "Reservoir uid={}: spill_mode=overflow needs a finite "
+          "spillway_capacity and a finite crest (spill_crest or emax) above "
+          "the storage floor; only the crest cap applies.  Logged once per "
+          "reservoir.",
+          uid());
+      continue;
+    }
+
+    const auto block_ctx =
+        make_block_context(scenario.uid(), stage.uid(), block.uid());
+    if (exact_mip) {
+      // Exact disjunction: y_b = 1 ⇔ at the crest; drain only then.
+      //   drain_b ≤ Q·y_b,   e_b ≥ L_b + (crest_b − L_b)·y_b
+      // Projecting y_b out of the LP relaxation gives the hull row below.
+      const auto ycol = lp.add_col(SparseCol {
+          .lowb = 0.0,
+          .uppb = 1.0,
+          .class_name = Element::class_name.full_name(),
+          .variable_name = SpillOnName,
+          .variable_uid = uid(),
+          .context = block_ctx,
+      }
+                                       .integer());
+      auto cap_row =
+          SparseRow {
+              .class_name = Element::class_name.full_name(),
+              .constraint_name = SpillOverflowName,
+              .variable_uid = uid(),
+              .context = block_ctx,
+          }
+              .less_equal(0.0);
+      cap_row[dcol] = 1.0;
+      cap_row[ycol] = -q_cap;
+      rows[buid] = lp.add_row(std::move(cap_row));
+      auto lvl_row =
+          SparseRow {
+              .class_name = Element::class_name.full_name(),
+              .constraint_name = SpillCrestName,
+              .variable_uid = uid(),
+              .context = block_ctx,
+          }
+              .greater_equal(low_b);
+      lvl_row[ecol] = 1.0;
+      lvl_row[ycol] = -span;
+      [[maybe_unused]] const auto lr = lp.add_row(std::move(lvl_row));
+      continue;
+    }
+
+    auto row =
+        SparseRow {
+            .class_name = Element::class_name.full_name(),
+            .constraint_name = SpillOverflowName,
+            .variable_uid = uid(),
+            .context = block_ctx,
+        }
+            .less_equal(-q_cap * low_b / span);
+    row[dcol] = 1.0;
+    row[ecol] = -q_cap / span;
+    rows[buid] = lp.add_row(std::move(row));
+  }
+}
+
+/**
  * @brief Adds reservoir solution variables to the output context
  *
  * @param out Output context to write results to
@@ -249,12 +682,121 @@ bool ReservoirLP::add_to_output(OutputContext& out) const
   // LinearInterface's get_col_sol() / get_col_cost().
   out.add_col_sol(cname, ExtractionName, id(), extraction_cols);
   out.add_col_cost(cname, ExtractionName, id(), extraction_cols);
+  // Spill travel time (empty unless a spill travel time is active).
+  m_spill_route_.add_to_output(
+      out, cname.full_name(), id(), water_travel_spill_names);
+  if (!spill_overflow_rows.empty()) {
+    out.add_row_dual(cname, SpillOverflowName, id(), spill_overflow_rows);
+  }
+  if (!spill_inflow_rows.empty()) {
+    out.add_row_dual(cname, SpillInflowName, id(), spill_inflow_rows);
+  }
 
   // Publish the per-block volume-balance dual under `water_value`
   // rather than the storage-generic `energy` stem.  See
   // `ReservoirLP::WaterValueName` for the rationale.
   return StorageBase::add_to_output(
       out, Element::class_name.full_name(), WaterValueName);
+}
+
+/**
+ * Inflow cap of the overflow spill (overflow modes only):
+ *
+ *   drain_b ≤ Σ_{k ∈ in(j)} c_k · x_k        (row `spill_inflow`)
+ *
+ * `in(j)` = every term of the reservoir junction's balance row with a
+ * positive coefficient except the reservoir's own extraction (natural
+ * inflows, incoming waterways, upstream spill routed here, ...).
+ *
+ * Validity.  The junction balance is `Σ_in + ext_b − Σ_out = 0` and the
+ * storage balance `e_b = a·e_{b−1} − fcr·dt·(ext_b + drain_b) − …` (other
+ * storage terms are losses).  Under the overflow law a block that spills
+ * ends at the crest, `e_b = C_b`; with `a ≤ 1` and `e_{b−1} ≤ C_b`:
+ *   fcr·dt·(ext_b + drain_b) ≤ a·e_{b−1} − C_b ≤ 0
+ *   ⇒ drain_b ≤ −ext_b = Σ_in − Σ_out ≤ Σ_in   (Σ_out ≥ 0).
+ * A block that does not spill satisfies the row whenever Σ_in ≥ 0.  So
+ * the row is emitted only when every other balance term is sign-definite
+ * (lower bound ≥ 0) and the previous storage column cannot exceed the
+ * crest (`uppb(e_{b−1}) ≤ C_b`); otherwise the block is skipped.
+ */
+void ReservoirLP::add_overflow_inflow_cap(const SystemContext& sc,
+                                          const ScenarioLP& scenario,
+                                          const StageLP& stage,
+                                          LinearProblem& lp)
+{
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  if (!spill_overflow_rows.contains(st_key)) {
+    return;  // free mode, or no drain
+  }
+  const auto* dcols = find_drain_cols(scenario, stage);
+  const auto* xcols = find_extraction_cols(scenario, stage);
+  const auto& junction = sc.element<JunctionLP>(junction_sid());
+  const auto* brows = junction.find_balance_rows(scenario, stage);
+  if (dcols == nullptr || brows == nullptr) {
+    return;
+  }
+  const auto& ecols = energy_cols_at(scenario, stage);
+  auto& rows = spill_inflow_rows[st_key];
+
+  std::optional<ColIndex> prev_ecol = find_eini_col(scenario, stage);
+  for (auto&& block : stage.blocks()) {
+    const auto buid = block.uid();
+    const auto dit = dcols->find(buid);
+    const auto eit = ecols.find(buid);
+    const auto bit = brows->find(buid);
+    if (dit == dcols->end() || eit == ecols.end() || bit == brows->end()) {
+      prev_ecol.reset();
+      continue;
+    }
+    const auto ecol = eit->second;
+    const double crest_b = lp.get_col_uppb(ecol);
+    const bool prev_ok =
+        prev_ecol.has_value() && lp.get_col_uppb(*prev_ecol) <= crest_b;
+    prev_ecol = ecol;
+    if (!prev_ok) {
+      continue;
+    }
+
+    std::optional<ColIndex> xcol;
+    if (xcols != nullptr) {
+      if (const auto xit = xcols->find(buid); xit != xcols->end()) {
+        xcol = xit->second;
+      }
+    }
+
+    auto row =
+        SparseRow {
+            .class_name = Element::class_name.full_name(),
+            .constraint_name = SpillInflowName,
+            .variable_uid = uid(),
+            .context = make_block_context(scenario.uid(), stage.uid(), buid),
+        }
+            .greater_equal(0.0);
+    bool valid = true;
+    for (const auto& [col, coeff] : lp.row_at(bit->second).cmap) {
+      if (xcol == col || coeff == 0.0) {
+        continue;
+      }
+      if (lp.get_col_lowb(col) < 0.0) {
+        valid = false;  // a signed term could act as inflow or outflow
+        break;
+      }
+      if (coeff > 0.0) {
+        row[col] = coeff;
+      }
+    }
+    if (!valid) {
+      warn_once_per_key(
+          WarnKey {"Reservoir:spill_inflow", uid()},
+          "Reservoir uid={}: spill_mode overflow inflow cap skipped (a "
+          "junction-balance term can be negative).  Logged once per "
+          "reservoir.",
+          uid());
+      continue;
+    }
+    row[dit->second] -= 1.0;
+    rows[buid] = lp.add_row(std::move(row));
+  }
 }
 
 }  // namespace gtopt

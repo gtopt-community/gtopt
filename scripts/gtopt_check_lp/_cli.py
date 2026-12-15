@@ -72,8 +72,9 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  gtopt_check_lp error_0.lp\n"
+            "  gtopt_check_lp error_0.lp.zst         # zstd LP (gtopt default)\n"
             "  gtopt_check_lp error_0.lp.gz          # gzip-compressed LP\n"
+            "  gtopt_check_lp error_0.lp             # plain LP\n"
             "  gtopt_check_lp error_0.lp --analyze-only\n"
             "  gtopt_check_lp error_0.lp --quiet\n"
             "  gtopt_check_lp error_0.lp --solver coinor\n"
@@ -82,7 +83,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  gtopt_check_lp error_0.lp --no-neos --solver coinor\n"
             "  gtopt_check_lp error_0.lp --timeout 120\n"
             "  gtopt_check_lp error_0.lp --output report.txt\n"
-            "  gtopt_check_lp --last                  # auto-find latest error*.lp[.gz]\n"
+            "  gtopt_check_lp --last                  # newest error*.lp[.zst|.gz]\n"
             "  gtopt_check_lp --init-config           # create/update config file\n"
         ),
     )
@@ -95,7 +96,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Path to the LP file (several files are checked one by one, or "
             "in parallel with --workers).  Omit when using --last to "
-            "auto-detect the newest error*.lp file in the current directory."
+            "auto-detect the newest error*.lp file in the current directory.  "
+            "Plain .lp and compressed .lp.zst (gtopt's default) / .lp.gz "
+            "files are accepted."
         ),
     )
     parser.add_argument(
@@ -117,7 +120,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=False,
         help=(
             "Automatically find and analyze the most recently modified "
-            "error*.lp file in the current directory (or its logs/ / "
+            "error*.lp[.zst|.gz] file in the current directory (or its logs/ / "
             "output/ subdirectory).  Overrides LP_FILE when both are given."
         ),
     )
@@ -302,7 +305,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--config",
         default=None,
         metavar="FILE",
-        help="Path to the configuration file (default: ~/.gtopt_check_lp.conf).",
+        help="Path to the configuration file (default: ~/.gtopt.conf).",
     )
     parser.add_argument(
         "--init-config",

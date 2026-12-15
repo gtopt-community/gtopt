@@ -33,6 +33,8 @@
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
 
+#include "lp_file_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -229,6 +231,7 @@ TEST_CASE("add_row_disposable extends backend, dedup mirrors col path")
 
 TEST_CASE("write_lp on disposable cols emits gtopt-formatted labels")
 {
+  const test::PlainLpFiles plain_lp_files;
   LinearInterface li;
 
   // Need a production col first so the LP isn't degenerate, plus a

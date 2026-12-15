@@ -71,7 +71,8 @@ gtopt_compare --case case57 --pandapower-file case57_pp.json --gtopt-output outp
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--case NAME` | — | Test case name (required); see supported cases below |
-| `--gtopt-output DIR` | — | Directory containing GTOpt CSV output files |
+| `--gtopt-output DIR` | — | Directory containing gtopt CSV output files |
+| `--plp-output DIR` | — | Native PLP CEN65 output files (`plpcen.csv`, `plpbar.csv`, `plpess.csv`); required with `--case plp` |
 | `--pandapower-file FILE` | — | Load the pandapower network from this JSON file instead of rebuilding |
 | `--save-pandapower-file FILE` | — | Save the built pandapower network to this JSON file and exit |
 | `--tol MW` | `1.0` | Generation / total-power tolerance in MW |
@@ -180,7 +181,7 @@ gtopt_compare --case ieee30b --pandapower-file ieee30b_pp.json --gtopt-output ou
 
 ## See Also
 
-- [SCRIPTS.md](../scripts-guide.md) — Overview of all GTOpt Python scripts
-- [pp2gtopt](pp2gtopt.md) — Convert pandapower networks to GTOpt JSON
-- [PLANNING\_GUIDE.md](../planning-guide.md) — Guide to GTOpt planning concepts
-- [USAGE.md](../usage.md) — Running GTOpt and interpreting output files
+- [SCRIPTS.md](../scripts-guide.md) — Overview of all gtopt Python scripts
+- [pp2gtopt](pp2gtopt.md) — Convert pandapower networks to gtopt JSON
+- [PLANNING\_GUIDE.md](../planning-guide.md) — Guide to gtopt planning concepts
+- [USAGE.md](../usage.md) — Running gtopt and interpreting output files

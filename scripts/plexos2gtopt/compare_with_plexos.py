@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 # Rich is already a project dependency (see scripts/pyproject.toml).
+import pyarrow as pa
 from rich.console import Console
 from rich.table import Table
 
@@ -50,15 +51,29 @@ from gtopt_compare_runs import CompareOptions, Report, Run, compare_runs
 from gtopt_compare_runs.engine import element_aggregates
 from gtopt_compare_runs.report import render as render_run_diff
 from gtopt_compare_runs.report import write_csv, write_json
-from gtopt_shared import safe_archive
+from gtopt_shared import output_reader, safe_archive
+from gtopt_shared.atomic_write import atomic_writer
 from gtopt_shared.case_credential import CREDENTIAL_FILE_NAME
+from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
 from gtopt_shared.results_writer import load_planning
 from plexos2gtopt._plexos_versions import (
     canonical_property_map,
     canonicalize_keys,
-    find_solution_db,
 )
+from plexos2gtopt._scratch import scratch_dir, scratch_root
 from plexos2gtopt.results_import import import_plexos_results, open_results
+
+
+def _read_out_table(path: Path, columns: list[str] | None = None) -> pa.Table:
+    """Read the result stream ``<out>/<Class>/<field>.parquet`` (any
+    ``output_partition`` layout, CSV shards included) through
+    :mod:`gtopt_shared.output_reader`; ``scene`` / ``phase`` are int32
+    columns.  Raises :class:`FileNotFoundError` when it is absent."""
+    stem = f"{path.parent.name}/{path.name.removesuffix('.parquet')}"
+    table = output_reader.read_stream(path.parent.parent, stem, columns=columns)
+    if table is None:
+        raise FileNotFoundError(f"no result stream {stem} under {path.parent.parent}")
+    return table
 
 
 # Cache schema version — bump on ANY signature / field change to the
@@ -117,10 +132,8 @@ def _save_plexos_cache(path: Path, data: dict[str, Any]) -> None:
     """Atomic JSON write: tmp + rename so a SIGINT mid-write does not
     leave a half-written cache file the next run would try to load."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    with tmp.open("w", encoding="utf-8") as f:
+    with atomic_writer(path) as f:
         json.dump(data, f)
-    tmp.replace(path)
 
 
 def _compute_plexos_all(accdb_path: Path) -> dict[str, Any]:
@@ -241,27 +254,49 @@ def compute_plexos_problem_stats(log_path: Path) -> dict[str, float]:
     return stats
 
 
-def find_plexos_log_in_res_bundle(res_zip: Path) -> Path:
+def find_plexos_log_in_res_bundle(
+    res_zip: Path, cache_root: Path | None = None
+) -> Path:
     """Extract the nested log file from a CEN PCP RES bundle.
 
     The CEN bundle nests one solution zip inside another (and the outer
-    is sometimes .zip.xz).  Returns the path to the extracted log file
-    inside a ``tempfile.mkdtemp`` so the caller can read it.  No cleanup
-    here — diagnostic scout, the temp dir is < 100 MB and lives in
-    ``/tmp``.
+    is sometimes .zip.xz).  The log is cached as ``<key>.Log.txt`` in the
+    per-bundle extraction cache (``cache_root``, default
+    ``~/tmp/gtopt/plexos_layout``; same key as
+    :func:`plexos_block_layout.materialize_res_accdb`), so the returned
+    path stays valid and re-runs skip the extraction.  The decompressed
+    bundle lives in a staging dir inside the cache root that is removed
+    on success and on failure -- never ``/tmp``.
     """
+    # pylint: disable=import-outside-toplevel
+    from ._scratch import make_private_dirs
+    from .plexos_block_layout import (
+        default_res_accdb_cache_root,
+        res_accdb_cache_key,
+    )
+
+    root = cache_root if cache_root is not None else default_res_accdb_cache_root()
+    target = root / f"{res_accdb_cache_key(res_zip)}.Log.txt"
+    if target.is_file():
+        return target
+    make_private_dirs(root)
+    with tempfile.TemporaryDirectory(prefix=".staging-", dir=root) as tmp:
+        os.replace(_extract_plexos_log(res_zip, Path(tmp)), target)
+    return target
+
+
+def _extract_plexos_log(res_zip: Path, scratch: Path) -> Path:
+    """Unpack the ``Log.txt`` of a RES bundle under ``scratch``."""
     # If the input is .zip.xz, decompress first.
     if res_zip.suffix == ".xz":
-        import lzma
+        import lzma  # pylint: disable=import-outside-toplevel
 
-        scratch = Path(tempfile.mkdtemp(prefix="plexos_res_"))
-        plain_zip = scratch / res_zip.with_suffix("").name
+        plain_zip = scratch / f".bundle-{res_zip.with_suffix('').name}"
         with lzma.open(res_zip, "rb") as src:
             # Streamed + capped: a .xz bomb must not be read into memory.
             safe_archive.copy_file_limited(src, plain_zip, what=str(res_zip))
         res_zip = plain_zip
 
-    scratch = Path(tempfile.mkdtemp(prefix="plexos_res_inner_"))
     with zipfile.ZipFile(res_zip) as outer:
         # The CEN naming convention: ``Model <name> Solution/<...>.zip``
         # plus ``...Log.txt`` directly.  Look for the inner zip first.
@@ -310,19 +345,14 @@ def parse_gtopt_solution(case_dir: Path) -> dict[str, float]:
             f"no gtopt solution at {sol_path} — did the run complete?"
         )
 
-    # Hand-rolled CSV read so this module has zero hard deps beyond
-    # rich (which is already in pyproject).  Pandas would be cleaner
-    # but pulls a lot in for one column.
-    header: list[str] | None = None
-    rows: list[dict[str, str]] = []
-    for line in sol_path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        cells = [c.strip() for c in line.split(",")]
-        if header is None:
-            header = cells
-            continue
-        rows.append(dict(zip(header, cells, strict=False)))
+    with sol_path.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        header = [h.strip() for h in reader.fieldnames or []]
+        rows = [
+            {k.strip(): (v or "").strip() for k, v in r.items() if k is not None}
+            for r in reader
+            if any((v or "").strip() for v in r.values() if isinstance(v, str))
+        ]
 
     if not rows:
         raise ValueError(f"{sol_path}: no data rows")
@@ -486,7 +516,7 @@ def run_generic_diff(
     if solution is None:
         raise FileNotFoundError(f"{solution_path}: no PLEXOS solution")
     planning = load_planning(bundle)
-    with tempfile.TemporaryDirectory(prefix="plexos_run_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="plexos_run_", dir=scratch_root()) as tmp:
         plexos_out = (out_dir / "plexos") if out_dir is not None else Path(tmp)
         import_plexos_results(solution, planning, plexos_out, case_dir)
         report = compare_runs(
@@ -598,26 +628,19 @@ def _plexos_block_durations_from_accdb(
     return dict(counts)
 
 
-def _extract_accdb_from_res_zip(res_zip: Path, scratch: Path) -> Path:
-    """Unzip the outer + inner RES so we get the .accdb file.
+def _extract_accdb_from_res_zip(res_zip: Path, cache_root: Path | None = None) -> Path:
+    """The solution ``.accdb`` / ``.mdb`` of a RES bundle, extracted once.
 
-    Returns the resolved path to the unpacked .accdb.  Same two-level
-    unzip pattern as :func:`find_plexos_log_in_res_bundle`.
+    Thin wrapper of :func:`plexos_block_layout.materialize_res_accdb`:
+    a deterministic per-bundle cache under ``cache_root`` (default
+    ``~/tmp/gtopt/plexos_layout``), never ``/tmp``
+    . Raises on failure.
     """
-    import lzma
+    from .plexos_block_layout import (  # pylint: disable=import-outside-toplevel
+        materialize_res_accdb,
+    )
 
-    outer_zip = res_zip
-    if res_zip.suffix == ".xz":
-        outer_zip = scratch / res_zip.with_suffix("").name
-        with lzma.open(res_zip, "rb") as fin:
-            safe_archive.copy_file_limited(fin, outer_zip, what=str(res_zip))
-
-    with zipfile.ZipFile(outer_zip) as outer:
-        nested = find_solution_db(outer.namelist())
-        if nested is None:
-            raise FileNotFoundError(f"no .accdb / .mdb inside {outer_zip}")
-        safe_archive.extract_zip_member(outer, nested, scratch)
-        return scratch / nested
+    return materialize_res_accdb(res_zip, cache_root)
 
 
 def compute_plexos_energy_totals(
@@ -736,13 +759,12 @@ def _sum_real_generator_mwh(
     Returns ``(real_gen_mwh, synthetic_bat_gen_mwh)``; their sum is
     the legacy ``gen_mwh`` total kept for backwards-compat reporting.
     """
-    import pyarrow.parquet as pq
 
     f = case_dir / "output" / "Generator" / "generation_sol.parquet"
     if not f.exists():
         return 0.0, 0.0
     bundle_uids = {int(g["uid"]) for g in bundle["system"].get("generator_array", [])}
-    df = pq.read_table(f, columns=["uid", "block", "value"]).to_pandas()
+    df = _read_out_table(f, columns=["uid", "block", "value"]).to_pandas()
     df["duration"] = df["block"].astype(int).map(durations).fillna(0.0)
     mwh = df["value"] * df["duration"]
     is_real = df["uid"].astype(int).isin(bundle_uids)
@@ -777,12 +799,11 @@ def _sum_line_losses_extras_mwh(
     Returns ``0.0`` when the parquet is absent so callers can fall
     back transparently to the analytic / bus-residual paths.
     """
-    import pyarrow.parquet as pq
 
     f = case_dir / "output" / "Line" / "loss_sol.parquet"
     if not f.exists():
         return 0.0
-    df = pq.read_table(f, columns=["block", "value"]).to_pandas()
+    df = _read_out_table(f, columns=["block", "value"]).to_pandas()
     df["duration"] = df["block"].astype(int).map(durations).fillna(0.0)
     return float((df["value"] * df["duration"]).sum())
 
@@ -815,7 +836,6 @@ def _compute_line_losses_analytic_mwh(
     parquets exist (e.g. an LP-only or write-out-restricted run)
     returns ``0.0`` so callers can fall back to the bus residual.
     """
-    import pyarrow.parquet as pq
 
     # Unified signed flow under ``Line/flow_sol.parquet`` (preferred);
     # fall back to the legacy directional pair ``flowp_sol`` /
@@ -846,11 +866,11 @@ def _compute_line_losses_analytic_mwh(
     if not r_by_uid:
         return 0.0
     if f_path.exists():
-        flow = pq.read_table(f_path, columns=["uid", "block", "value"]).to_pandas()
+        flow = _read_out_table(f_path, columns=["uid", "block", "value"]).to_pandas()
         flow["fabs"] = flow["value"].abs()
     else:
-        fp = pq.read_table(fp_path, columns=["uid", "block", "value"]).to_pandas()
-        fn = pq.read_table(fn_path, columns=["uid", "block", "value"]).to_pandas()
+        fp = _read_out_table(fp_path, columns=["uid", "block", "value"]).to_pandas()
+        fn = _read_out_table(fn_path, columns=["uid", "block", "value"]).to_pandas()
         flow = fp.merge(
             fn, on=["uid", "block"], how="outer", suffixes=("_p", "_n")
         ).fillna(0.0)
@@ -1049,7 +1069,6 @@ def _sum_consumer_demand_field_mwh(
     battery charging path (the synthetic demand's load_sol equals
     the battery's finp_sol).
     """
-    import pyarrow.parquet as pq
 
     f = case_dir / "output" / parquet_rel
     if not f.exists():
@@ -1057,7 +1076,7 @@ def _sum_consumer_demand_field_mwh(
     consumer_uids = {int(d["uid"]) for d in bundle["system"].get("demand_array", [])}
     if not consumer_uids:
         return 0.0
-    df = pq.read_table(f).to_pandas()
+    df = _read_out_table(f).to_pandas()
     df["duration"] = df["block"].astype(int).map(durations).fillna(0.0)
     mask = df["uid"].astype(int).isin(consumer_uids)
     return float((df.loc[mask, "value"] * df.loc[mask, "duration"]).sum())
@@ -1068,8 +1087,6 @@ def compute_gtopt_energy_totals(case_dir: Path) -> dict[str, float]:
     block durations.  Reads parquet directly via pyarrow (already a
     transitive dep of gtopt).
     """
-
-    import pyarrow.parquet as pq
 
     # 1. Bundle JSON → block uid → duration_h.  Bundle filename
     #    convention is either ``plexos_bundle.json`` (legacy) or
@@ -1087,13 +1104,12 @@ def compute_gtopt_energy_totals(case_dir: Path) -> dict[str, float]:
     durations = {int(b["uid"]): float(b.get("duration", 1.0)) for b in block_array}
 
     def _sum_mwh(rel_path: str) -> float:
-        # gtopt writes parquet as a **partitioned directory**
-        # (``scene=0/phase=0/...``), so ``f`` is a directory not a
-        # file.  ``pq.read_table`` handles both layouts transparently.
+        # gtopt writes parquet as a hive dataset directory (either
+        # ``output_partition``); ``_read_out_table`` reads every layout.
         f = case_dir / "output" / rel_path
         if not f.exists():
             return 0.0
-        tbl = pq.read_table(f, columns=["block", "value"])
+        tbl = _read_out_table(f, columns=["block", "value"])
         df = tbl.to_pandas()
         df["duration"] = df["block"].astype(int).map(durations)
         return float((df["value"] * df["duration"]).sum())
@@ -1110,8 +1126,8 @@ def compute_gtopt_energy_totals(case_dir: Path) -> dict[str, float]:
     srmc_path = case_dir / "output" / "Generator" / "srmc_sol.parquet"
     if gen_path.exists() and srmc_path.exists():
         key = ["scene", "phase", "scenario", "stage", "block", "uid"]
-        gen_df = pq.read_table(gen_path).to_pandas()
-        srmc_df = pq.read_table(srmc_path).to_pandas()
+        gen_df = _read_out_table(gen_path).to_pandas()
+        srmc_df = _read_out_table(srmc_path).to_pandas()
         merged = gen_df.merge(srmc_df, on=key, suffixes=("_mw", "_srmc"))
         merged["duration"] = merged["block"].astype(int).map(durations)
         op_cost = float(
@@ -1239,7 +1255,7 @@ def compute_gtopt_energy_totals(case_dir: Path) -> dict[str, float]:
     planning_path = case_dir / "output" / "planning.json"
     if commit_dir.is_dir() and planning_path.is_file():
         try:
-            with planning_path.open() as f:
+            with planning_path.open(encoding="utf-8") as f:
                 _plan = json.load(f)
             _commit_arr = _plan.get("system", {}).get("commitment_array", [])
             su_by_uid = {
@@ -1259,7 +1275,7 @@ def compute_gtopt_energy_totals(case_dir: Path) -> dict[str, float]:
                 fpath = commit_dir / fname
                 if not fpath.exists():
                     continue
-                df = pq.read_table(fpath).to_pandas()
+                df = _read_out_table(fpath).to_pandas()
                 if df.empty:
                     continue
                 df["unit_cost"] = df["uid"].astype(int).map(cost_map).fillna(0.0)
@@ -1405,8 +1421,6 @@ def compute_gtopt_per_unit_srmc(
     stage, block, uid) key and weighting by per-block duration.
     """
 
-    import pyarrow.parquet as pq
-
     bundle = _load_case_bundle(case_dir)
     durations = {
         int(b["uid"]): float(b.get("duration", 1.0))
@@ -1421,8 +1435,8 @@ def compute_gtopt_per_unit_srmc(
     if not (gen_path.exists() and srmc_path.exists()):
         return {}
 
-    gen = pq.read_table(gen_path).to_pandas()
-    srmc = pq.read_table(srmc_path).to_pandas()
+    gen = _read_out_table(gen_path).to_pandas()
+    srmc = _read_out_table(srmc_path).to_pandas()
     key_cols = ["scene", "phase", "scenario", "stage", "block", "uid"]
     # LEFT-merge so generators without a published SRMC entry (hydro
     # / pumped storage / RoR — water value travels via
@@ -1622,8 +1636,6 @@ def compute_gtopt_per_bus_lmp(
     the bundle JSON's bus_array.
     """
 
-    import pyarrow.parquet as pq
-
     bundle = _load_case_bundle(case_dir)
     durations = {
         int(b["uid"]): float(b.get("duration", 1.0))
@@ -1635,7 +1647,7 @@ def compute_gtopt_per_bus_lmp(
     lmp_path = case_dir / "output" / "Bus" / "balance_dual.parquet"
     if not lmp_path.exists():
         return {}
-    df = pq.read_table(lmp_path).to_pandas()
+    df = _read_out_table(lmp_path).to_pandas()
     df["duration"] = df["block"].astype(int).map(durations)
     df["name"] = df["uid"].astype(int).map(name_by_uid)
 
@@ -1941,8 +1953,6 @@ def compute_gtopt_per_line(
         peak > cap cases in the Step 6c cap-violation table.
     """
 
-    import pyarrow.parquet as pq
-
     bundle = _load_case_bundle(case_dir)
     durations = {
         int(b["uid"]): float(b.get("duration", 1.0))
@@ -2020,7 +2030,7 @@ def compute_gtopt_per_line(
     energy_mwh: dict[str, float] = {}
     peak_mw: dict[str, float] = {}
     if flow_path.exists():
-        df = pq.read_table(flow_path).to_pandas()
+        df = _read_out_table(flow_path).to_pandas()
         df["duration"] = df["block"].astype(int).map(durations)
         df["name"] = df["uid"].astype(int).map(name_by_uid)
         for name, sub in df.groupby("name", observed=True):
@@ -2414,7 +2424,6 @@ def compute_gtopt_generation_by_technology(
     the ``_plexos_name_to_category`` accdb hit; if both are passed,
     ``cat_by_name`` wins and ``accdb_path`` is ignored.
     """
-    import pyarrow.parquet as pq
 
     bundle = _load_case_bundle(case_dir)
     durations = {
@@ -2429,7 +2438,7 @@ def compute_gtopt_generation_by_technology(
     if not gen_path.exists():
         return {}
 
-    df = pq.read_table(gen_path).to_pandas()
+    df = _read_out_table(gen_path).to_pandas()
     df["duration"] = df["block"].astype(int).map(durations)
     df["mwh"] = df["value"] * df["duration"]
     df["name"] = df["uid"].astype(int).map(name_by_uid)
@@ -2670,8 +2679,6 @@ def compute_gtopt_reservoir_volumes(
     since gtopt doesn't write a separate "instantaneous" series.
     """
 
-    import pyarrow.parquet as pq
-
     bundle = _load_case_bundle(case_dir)
     durations = {
         int(b["uid"]): float(b.get("duration", 1.0))
@@ -2686,7 +2693,7 @@ def compute_gtopt_reservoir_volumes(
         f = case_dir / "output" / "Reservoir" / rel
         if not f.exists():
             return {}
-        df = pq.read_table(f).to_pandas()
+        df = _read_out_table(f).to_pandas()
         df["duration"] = df["block"].astype(int).map(durations).fillna(0)
         out: dict[int, list[tuple[int, float, float]]] = {}
         for uid, sub in df.groupby("uid", observed=True):
@@ -3117,8 +3124,6 @@ def compute_gtopt_commitment(
     PLEXOS's pid-120 dollar value.
     """
 
-    import pyarrow.parquet as pq
-
     bundle = _load_case_bundle(case_dir)
     durations = {
         int(b["uid"]): float(b.get("duration", 1.0))
@@ -3154,7 +3159,7 @@ def compute_gtopt_commitment(
         f = commit_dir / rel
         if not f.exists():
             return {}
-        df = pq.read_table(f).to_pandas()
+        df = _read_out_table(f).to_pandas()
         if weighted:
             df["duration"] = df["block"].astype(int).map(durations).fillna(0)
             df["mwh"] = df["value"] * df["duration"]
@@ -3181,7 +3186,7 @@ def compute_gtopt_commitment(
     su_path = commit_dir / "startup_sol.parquet"
     startup_cost_by_name: dict[str, float] = {}
     if su_path.exists():
-        df = pq.read_table(su_path).to_pandas()
+        df = _read_out_table(su_path).to_pandas()
         df["sc"] = df["uid"].astype(int).map(sc_by_uid).fillna(0.0)
         df["cost"] = df["value"] * df["sc"]
         df["name"] = df["uid"].astype(int).map(name_by_uid)
@@ -3323,10 +3328,10 @@ def _read_boundary_cut_coeffs(*dirs: str | Path | None) -> dict[str, float]:
     for d in dirs:
         if d is None:
             continue
-        path = Path(d) / "boundary_cuts.csv"
+        path = resolve_csv_path(Path(d) / "boundary_cuts.csv")
         if not path.is_file():
             continue
-        with path.open(newline="", encoding="utf-8") as fh:
+        with open_csv_text(path) as fh:
             reader = csv.reader(fh)
             header = next(reader, None)
             first = next(reader, None)
@@ -3748,8 +3753,6 @@ def load_uc_penalty_breakdown(
     """
     # Local imports keep the Step-1 path's startup time low.
 
-    import pyarrow.parquet as _pq
-
     plan_path = case_dir / "output" / "planning.json"
     uid_to_name: dict[int, str] = {}
     uid_to_penalty: dict[int, float] = {}
@@ -3776,7 +3779,7 @@ def load_uc_penalty_breakdown(
         path = uc_dir / fname
         if not path.exists():
             continue
-        table = _pq.read_table(path).to_pandas()
+        table = _read_out_table(path).to_pandas()
         if table.empty:
             continue
         # Each row carries the per-block slack magnitude; sum within a
@@ -3987,8 +3990,6 @@ def compute_uc_block_drilldown(
     rhs, op}}``, with one entry per block carrying non-zero slack.
     """
 
-    import pyarrow.parquet as pq
-
     if not breakdown:
         return {}
 
@@ -4034,7 +4035,7 @@ def compute_uc_block_drilldown(
     gen_sol_path = case_dir / "output" / "Generator" / "generation_sol.parquet"
     if not gen_sol_path.exists():
         return {}
-    gen_sol = pq.read_table(gen_sol_path).to_pandas()
+    gen_sol = _read_out_table(gen_sol_path).to_pandas()
     referenced_uids = {uid_by_name[n] for n in referenced if n in uid_by_name}
     gtopt_gen: dict[str, dict[int, float]] = {}
     for uid_v, sub in gen_sol[gen_sol["uid"].astype(int).isin(referenced_uids)].groupby(
@@ -4052,7 +4053,7 @@ def compute_uc_block_drilldown(
     for path in (slack_path, slack_pos_path, slack_neg_path):
         if not path.exists():
             continue
-        df = pq.read_table(path).to_pandas()
+        df = _read_out_table(path).to_pandas()
         for (uc_uid, blk), val in df.groupby(["uid", "block"])["value"].sum().items():
             slack_by_uc_block.setdefault(int(uc_uid), {})[int(blk)] = float(val)
 
@@ -4413,7 +4414,7 @@ def _stitch_gtopt_case_dir(
             "--gtopt-bundle instead)"
         )
 
-    stitched = Path(tempfile.mkdtemp(prefix="gtopt_compare_case_"))
+    stitched = scratch_dir("gtopt_compare_case_")
     (stitched / "output").symlink_to(output_dir, target_is_directory=True)
 
     if bundle_dir is not None:
@@ -4710,12 +4711,10 @@ def main(argv: list[str] | None = None) -> int:
                     console.print(
                         f"[dim]Using cached PLEXOS extract: {cache_path}[/dim]"
                     )
-            # Persistent scratch for the .accdb so the Step-2b
-            # drilldown can re-read per-period generation lazily
-            # (cache-hit doesn't keep the accdb around otherwise).
-            # Cleaned up at process exit by the OS-level /tmp policy.
-            accdb_persist_dir = Path(tempfile.mkdtemp(prefix="plexos_compare_"))
-            accdb_path = _extract_accdb_from_res_zip(res_zip, accdb_persist_dir)
+            # The .accdb stays available for the Step-2b drilldown (lazy
+            # per-period re-reads): it lives in the per-bundle extraction
+            # cache, reused by later runs.
+            accdb_path = _extract_accdb_from_res_zip(res_zip)
             if plexos_data is None:
                 plexos_data = _compute_plexos_all(accdb_path)
                 _save_plexos_cache(cache_path, plexos_data)

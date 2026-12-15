@@ -309,3 +309,86 @@ class TestSanitizeLpNamesCompressed:
 
         assert "uid:1" not in text
         assert "uid_1" in text
+
+
+# ── gtopt's default .lp.zst output (lp_compression) ─────────────────────────
+
+
+def _write_codec_variants(tmp_path: Path, text: str, stem: str) -> dict[str, Path]:
+    """Write *text* as ``<stem>.lp``, ``<stem>.lp.zst`` and ``<stem>.lp.gz``."""
+    import zstandard  # noqa: PLC0415
+
+    plain = _write_lp(tmp_path, f"{stem}.lp", text)
+    zst = tmp_path / f"{stem}.lp.zst"
+    zst.write_bytes(zstandard.ZstdCompressor().compress(text.encode("utf-8")))
+    gz = _write_gz_lp(tmp_path, f"{stem}.lp.gz", text)
+    return {"plain": plain, "zst": zst, "gz": gz}
+
+
+class TestDefaultZstdLpRoundTrip:
+    """gtopt writes ``<stem>.lp.zst`` by default: every entry point reads it."""
+
+    def test_analyze_same_stats_plain_zst_gz(self, tmp_path):
+        """analyze_lp_file gives the same LPStats on .lp, .lp.zst and .lp.gz."""
+        import dataclasses  # noqa: PLC0415
+
+        text = _BAD_BOUNDS.read_text(encoding="utf-8")
+        paths = _write_codec_variants(tmp_path, text, "error_0")
+        stats = {k: dataclasses.asdict(analyze_lp_file(p)) for k, p in paths.items()}
+        assert stats["plain"]["n_vars"] > 0
+        assert stats["zst"] == stats["plain"]
+        assert stats["gz"] == stats["plain"]
+
+    def test_read_lp_text_round_trip(self, tmp_path):
+        text = _BAD_BOUNDS.read_text(encoding="utf-8")
+        for path in _write_codec_variants(tmp_path, text, "m").values():
+            assert read_lp_text(path) == text
+
+    def test_check_lp_analyze_only_same_rc(self, tmp_path):
+        text = _BAD_BOUNDS.read_text(encoding="utf-8")
+        paths = _write_codec_variants(tmp_path, text, "error_0")
+        rcs = {
+            k: check_lp(p, analyze_only=True, ai=AiOptions(enabled=False))
+            for k, p in paths.items()
+        }
+        assert rcs == {"plain": 0, "zst": 0, "gz": 0}
+
+    def test_fallback_to_zst_when_plain_missing(self, tmp_path, capsys):
+        """``error_0.lp`` resolves to gtopt's ``error_0.lp.zst``."""
+        text = _BAD_BOUNDS.read_text(encoding="utf-8")
+        paths = _write_codec_variants(tmp_path, text, "error_0")
+        paths["plain"].unlink()
+        paths["gz"].unlink()
+        assert resolve_lp_path(paths["plain"]) == paths["zst"]
+        rc = check_lp(paths["plain"], analyze_only=True, ai=AiOptions(enabled=False))
+        assert rc == 0
+        assert "error_0.lp.zst" in capsys.readouterr().out
+
+    def test_as_plain_lp_zst(self, tmp_path):
+        text = _BAD_BOUNDS.read_text(encoding="utf-8")
+        zst = _write_codec_variants(tmp_path, text, "m")["zst"]
+        assert is_compressed(zst)
+        with as_plain_lp(zst) as plain:
+            assert plain != zst and plain.suffix == ".lp"
+            assert plain.read_text(encoding="utf-8") == text
+        assert not plain.exists()
+
+    def test_as_plain_lp_mps_zst_keeps_mps_suffix(self, tmp_path):
+        """A ``.mps.zst`` dump decompresses to a ``.mps`` temporary."""
+        import zstandard  # noqa: PLC0415
+
+        mps = tmp_path / "model.mps.zst"
+        mps.write_bytes(zstandard.ZstdCompressor().compress(b"NAME m\nENDATA\n"))
+        with as_plain_lp(mps) as plain:
+            assert plain.suffix == ".mps"
+            assert plain.read_text(encoding="utf-8") == "NAME m\nENDATA\n"
+        with as_sanitized_lp(mps) as plain:
+            assert plain.suffix == ".mps"
+
+    def test_find_latest_error_lp_zst(self, tmp_path):
+        """--last finds gtopt's default ``error_*.lp.zst`` dumps."""
+        zst = tmp_path / "error_0.lp.zst"
+        zst.write_bytes(b"fake")
+        (tmp_path / "error_0.lp.tmp").write_bytes(b"not an LP")
+        assert _find_latest_error_lp([tmp_path]) == zst
+        assert _find_latest_error_lp([tmp_path / "missing"]) is None

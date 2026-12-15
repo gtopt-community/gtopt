@@ -20,11 +20,11 @@
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace
 {
@@ -48,6 +48,7 @@ std::expected<void, Error> add_requirement(const std::string_view cname,
 
   BIndexHolder<ColIndex> rr_cols;
   BIndexHolder<RowIndex> rr_rows;
+  BIndexHolder<RowIndex> hard_rows;
   map_reserve(rr_cols, blocks.size());
   map_reserve(rr_rows, blocks.size());
 
@@ -123,7 +124,15 @@ std::expected<void, Error> add_requirement(const std::string_view cname,
       }
     };
 
-    if (block_rcost) {
+    if (block_rcost && block_rreq_eff == 0.0 && sc.options().lp_reduction()) {
+      // ``lp_reduction``: a priced requirement of 0 makes the bookkeeping
+      // column [0, 0] (and its objective constant 0): substitute it out
+      // exactly as the hard branch below does — the row itself stays
+      // (`Σ pf·prov ≥ 0`, its existence is load-bearing, see above).
+      // Optimum-neutral; the requirement column output reads 0.
+      close_row(0.0);
+      rr_rows[buid] = lp.add_row(std::move(rr_row));
+    } else if (block_rcost) {
       // Priced slack branch (soft requirement): emit the bookkeeping
       // requirement column and the row `Σ pf · prov − rcol ≥ 0`.  The
       // column is bounded by `[0, block_rreq]` and carries a negative
@@ -164,12 +173,14 @@ std::expected<void, Error> add_requirement(const std::string_view cname,
       // column per (zone, scenario, stage, block, up-or-dn) in every
       // configuration that omits a reserve-shortage cost.  The PAMPL
       // `reserve_zone(X).up` / `.dn` accessor is not registered for
-      // this zone in the no-cost branch (rr_cols stays empty), so user
-      // constraints referencing it on a hard-requirement zone now hit
-      // a strict resolver error instead of silently anchoring to the
-      // (pinned) column value — see issue #529 for the trade-off.
+      // this zone in the no-cost branch (rr_cols stays empty); the block
+      // is recorded in `hard_rows` so a user constraint referencing it
+      // hits a resolver error (`hard_reserve_zone_ref_error`) instead of
+      // the catalogued-attribute implicit 0 — see issue #529 for the
+      // trade-off.
       close_row(block_rreq_eff);
       rr_rows[buid] = lp.add_row(std::move(rr_row));
+      hard_rows[buid] = rr_rows[buid];
     }
   }
 
@@ -177,6 +188,9 @@ std::expected<void, Error> add_requirement(const std::string_view cname,
   const STKey st_key {scenario.uid(), stage.uid()};
   rr.requirement_cols[st_key] = std::move(rr_cols);
   rr.requirement_rows[st_key] = std::move(rr_rows);
+  if (!hard_rows.empty()) {
+    rr.hard_rows[st_key] = std::move(hard_rows);
+  }
 
   return {};
 }
@@ -508,7 +522,7 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
       && !inertia_fallback_warned_)
   {
     inertia_fallback_warned_ = true;
-    spdlog::warn(
+    SPDLOG_WARN(
         "ReserveZone '{}': inertia_term 'exogenous' without system_inertia — "
         "using the conservative must-run inertia (units whose commitment is "
         "pinned on, or uncommitted units with pmin > 0) of InertiaZone "
@@ -557,6 +571,15 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
   BIndexHolder<RowIndex> irows;
   BIndexHolder<ColIndex> kcols;
   BIndexHolder<ColIndex> dcols;
+  if (use_inertia) {
+    map_reserve_all(blocks.size(), icols, irows);
+    if (use_inertia_fixed) {
+      map_reserve(kcols, blocks.size());
+    }
+  }
+  if (use_demand && endogenous_generation_) {
+    map_reserve(dcols, blocks.size());
+  }
 
   for (const auto& block : blocks) {
     const auto buid = block.uid();
@@ -925,7 +948,7 @@ void ReserveZoneLP::check_plane_support(const SystemContext& sc,
   }
   if (!support_warned_) {
     support_warned_ = true;
-    spdlog::warn("{} (constraint_mode=normal)", msg);
+    SPDLOG_WARN("{} (constraint_mode=normal)", msg);
   }
 }
 
@@ -1033,8 +1056,10 @@ void ReserveZoneLP::add_plane_output(OutputContext& out,
   const auto nplanes = std::min(rr.planes.size(), names.size());
   for (std::size_t k = 0; k < nplanes; ++k) {
     STBIndexHolder<RowIndex> rows;
+    map_reserve(rows, rr.plane_rows.size());
     for (const auto& [st_key, brows] : rr.plane_rows) {
       auto& dst = rows[st_key];
+      map_reserve(dst, brows.size());
       for (const auto& [buid, prows] : brows) {
         if (k < prows.size()) {
           dst[buid] = prows[k];
@@ -1047,8 +1072,10 @@ void ReserveZoneLP::add_plane_output(OutputContext& out,
   // Binding plane: argmax_k (rhs_k + Σ coef·x); 0 when the floor is
   // strictly above every plane.
   STBIndexHolder<double> binding;
+  map_reserve(binding, rr.plane_evals.size());
   for (const auto& [st_key, bevals] : rr.plane_evals) {
     auto& dst = binding[st_key];
+    map_reserve(dst, bevals.size());
     const auto fit = rr.floors.find(st_key);
     for (const auto& [buid, pevals] : bevals) {
       double best = -DblMax;
@@ -1120,9 +1147,11 @@ void ReserveZoneLP::add_credit_output(OutputContext& out) const
     }
   }
   {
+    map_reserve(transfer, credit.size());
     for (const auto& [st_key, bvals] : credit) {
       const auto dit = dsys_cols_.find(st_key);
       const auto tit = block_durations_.find(st_key);
+      map_reserve(transfer[st_key], bvals.size());
       for (const auto& [buid, c] : bvals) {
         double energy = 0.0;
         if (dit != dsys_cols_.end() && tit != block_durations_.end()) {

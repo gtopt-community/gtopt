@@ -49,8 +49,16 @@ USER_AGENT = "gtopt-infotecnica/1.0 (+https://github.com/gtopt-community/gtopt)"
 HttpGet = Callable[[str], bytes]
 
 
-def urllib_get(url: str, timeout: float = 120.0, user_agent: str = USER_AGENT) -> bytes:
+def urllib_get(
+    url: str,
+    timeout: float = 120.0,
+    user_agent: str = USER_AGENT,
+    accept: str = "application/json",
+) -> bytes:
     """HTTPS GET with a generic User-Agent and verified certificates.
+
+    ``accept`` is the ``Accept`` header: JSON for the API, ``*/*`` for
+    document downloads (PDF / zip annexes).
 
     The scheme is checked (:func:`gtopt_shared.net.require_http_url`) and
     trust comes from :func:`gtopt_operators.tls.ssl_context` (system store
@@ -65,7 +73,7 @@ def urllib_get(url: str, timeout: float = 120.0, user_agent: str = USER_AGENT) -
 
     req = urllib.request.Request(  # noqa: S310 - scheme checked
         require_http_url(url),
-        headers={"User-Agent": user_agent, "Accept": "application/json"},
+        headers={"User-Agent": user_agent, "Accept": accept},
     )
     try:
         with urllib.request.urlopen(  # noqa: S310

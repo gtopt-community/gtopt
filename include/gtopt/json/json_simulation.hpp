@@ -21,6 +21,7 @@
 #include <gtopt/json/json_scene.hpp>
 #include <gtopt/json/json_stage.hpp>
 #include <gtopt/json/json_system.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/simulation.hpp>
 
 namespace daw::json
@@ -99,7 +100,7 @@ struct json_data_contract<Simulation>
 
   static auto to_json_data(Simulation const& simulation)
   {
-    return std::make_tuple(
+    return gtopt::json_tuple(
         simulation.block_array,
         simulation.stage_array,
         simulation.scenario_array,

@@ -20,8 +20,10 @@
 #include <memory>
 #include <vector>
 
-#include <arrow/array.h>
+#include <arrow/api.h>
 #include <gtopt/csv_table_writer.hpp>
+
+#include "output_stream_paths.hpp"
 
 namespace gtopt::test_helpers
 {
@@ -68,9 +70,12 @@ inline auto read_uid_values_long(const std::filesystem::path& path, int count)
 
   auto tbl = read_csv_output_table(path);
   if (!tbl.has_value()) {
-    auto sharded = path;
-    sharded += "_s0_p0";
-    tbl = read_csv_output_table(sharded);
+    // Scene 0, phase 0 shard of either output layout: `_s0_p0`
+    // (per_phase) or `_s0` (per_scene, phase 0's rows only).
+    tbl = read_csv_output_table(gtopt::test::osp_csv_shard_stem(path));
+    if (tbl.has_value()) {
+      tbl = gtopt::test::osp_phase_rows(*tbl, 0);
+    }
   }
   if (!tbl.has_value()) {
     return out;  // unwritten dataset → every uid is 0

@@ -11,22 +11,27 @@
  */
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <type_traits>
 #include <variant>
+#include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/battery.hpp>
 #include <gtopt/battery_flow_mode.hpp>
 #include <gtopt/bus_island.hpp>
 #include <gtopt/converter.hpp>
 #include <gtopt/demand.hpp>
 #include <gtopt/field_sched.hpp>
 #include <gtopt/generator.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/system.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace
 {
@@ -95,10 +100,9 @@ namespace
 /// the value pre-negated (the reference itself is redirected to the
 /// battery table by ``inherit_field_sched`` before this call).  Used by
 /// ``expand_batteries`` to push
-/// ``Battery.charge_cost`` onto the synthetic Demand.fcost as a
-/// negative coefficient (so the demand-LP substitution
-/// ``lcol_cost = -fcost × block_factor`` lands on a positive per-MWh
-/// cost on the charging column).
+/// ``Battery.charge_cost`` onto the synthetic Demand.sink_price as a
+/// negative price (the sink column cost ``-sink_price × block_factor``
+/// lands on a positive per-MWh cost on the charging column).
 [[nodiscard]] auto negate_real_sched(const OptTBRealFieldSched& src)
     -> OptTBRealFieldSched
 {
@@ -130,7 +134,88 @@ namespace
       },
       *src);
 }
+
+/// Value at stage position @p i of an inline per-stage schedule: a
+/// scalar broadcasts, a vector is indexed (past its end: unset).
+[[nodiscard]] auto battery_power_stage_value(const OptTRealFieldSched& sched,
+                                             std::size_t i)
+    -> std::optional<double>
+{
+  if (!sched) {
+    return std::nullopt;
+  }
+  if (const auto* v = std::get_if<Real>(&*sched)) {
+    return *v;
+  }
+  if (const auto* vec = std::get_if<std::vector<Real>>(&*sched);
+      vec != nullptr && i < vec->size())
+  {
+    return (*vec)[i];
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] auto battery_power_stage_count(const OptTRealFieldSched& sched)
+    -> std::size_t
+{
+  if (sched) {
+    if (const auto* vec = std::get_if<std::vector<Real>>(&*sched)) {
+      return vec->size();
+    }
+  }
+  return 1;
+}
+
+[[nodiscard]] auto battery_power_is_file_sched(const OptTRealFieldSched& sched)
+    -> bool
+{
+  return sched && std::holds_alternative<FileSched>(*sched);
+}
 }  // namespace
+
+std::optional<double> battery_discharge_power_bound(const Battery& battery)
+{
+  const auto& cap = battery.power_capacity;
+  const auto& expcap = battery.power_expcap;
+  const auto& expmod = battery.power_expmod;
+  const auto& capmax = battery.power_capmax;
+  if (battery_power_is_file_sched(cap) || battery_power_is_file_sched(expcap)
+      || battery_power_is_file_sched(expmod)
+      || battery_power_is_file_sched(capmax))
+  {
+    return std::nullopt;  // per-stage values not known before LP build
+  }
+  const auto nstages = std::max({battery_power_stage_count(cap),
+                                 battery_power_stage_count(expcap),
+                                 battery_power_stage_count(expmod),
+                                 battery_power_stage_count(capmax)});
+  const auto stage_expansion = [&](std::size_t i)
+  {
+    return battery_power_stage_value(expcap, i).value_or(0.0)
+        * battery_power_stage_value(expmod, i).value_or(0.0);
+  };
+  // Same rule as CapacityObjectLP: an element is expandable when
+  // expcap·expmod > 0 in any stage; its unset base capacity is then 0.
+  bool expandable = false;
+  for (std::size_t i = 0; i < nstages; ++i) {
+    expandable = expandable || stage_expansion(i) > 0.0;
+  }
+  double bound = 0.0;
+  for (std::size_t i = 0; i < nstages; ++i) {
+    std::optional<double> stage_bound = battery_power_stage_value(capmax, i);
+    if (!stage_bound && expandable) {
+      stage_bound =
+          battery_power_stage_value(cap, i).value_or(0.0) + stage_expansion(i);
+    } else if (!stage_bound) {
+      stage_bound = battery_power_stage_value(cap, i);
+    }
+    if (!stage_bound || !std::isfinite(*stage_bound)) {
+      return std::nullopt;  // a stage without a finite power rating
+    }
+    bound = std::max(bound, *stage_bound);
+  }
+  return bound;
+}
 
 void System::setup_reference_bus(const PlanningOptionsLP& options)
 {
@@ -147,7 +232,8 @@ void System::setup_reference_bus(const PlanningOptionsLP& options)
 }
 
 void System::expand_batteries(bool uniform_commitment,
-                              const OptName& default_flow_mode)
+                              const OptName& default_flow_mode,
+                              bool synthetic_commitment)
 {
   // Battery-mode Commitments: `battery` + `mode` ->
   // indices into commitment_array (indices, not pointers: the loop
@@ -231,6 +317,15 @@ void System::expand_batteries(bool uniform_commitment,
     // whenever that mode is committed; otherwise it stays a hard floor.
     const bool dis_committed = battery_commitment || user_dis.has_value();
     const bool chg_committed = sugar_uniform || user_chg.has_value();
+    // The discharge Commitment ``uc_<bat>_gen`` exists only when the
+    // modeller asks for battery commitment: ``Battery.commitment``, an
+    // explicit charge-mode Commitment (its charge / discharge
+    // exclusivity row pairs the charge status with the discharge one),
+    // or the legacy always-on ``battery_commitment_synthetic`` option
+    // (monolithic only).  An explicit discharge-mode Commitment replaces
+    // it.  A plain battery gets no commitment columns or rows at all.
+    const bool synth_dis = !user_dis
+        && (battery_commitment || user_chg.has_value() || synthetic_commitment);
 
     const auto gen_name = battery.name + "_gen";
     const auto dem_name = battery.name + "_dem";
@@ -295,6 +390,31 @@ void System::expand_batteries(bool uniform_commitment,
     // ``block_pmax = min(stage_capacity, pmax_at) = pmax_at``.  No
     // expansion column is created (batteries express their
     // investment side via ``Battery.expcap`` on the energy axis).
+    //
+    // ``pmax_discharge`` unset: the generator takes the largest
+    // per-stage power rating of the battery's power axis
+    // (``battery_discharge_power_bound``).  It never binds where the
+    // converter capacity row holds, but it gives the synthesised
+    // ``uc_<bat>_gen`` Commitment a finite big-M for
+    // ``gen ≤ Pmax·u``: an unbounded generator stamped the DblMax
+    // sentinel into that matrix coefficient (an LP refused as -inf, or
+    // handed to the solver as -1.8e308).  No power rating at all (a
+    // valid input: the converter / energy rows bound the flow): the
+    // pmax stays unset and CommitmentLP omits the vacuous gen_upper rows
+    // of the cost-free uc_<bat>_gen; only a commitment that uses Pmax
+    // (Battery.commitment with pmin_discharge) is an error.
+    auto dis_pmax = inherit(battery.pmax_discharge);
+    if (!dis_pmax) {
+      if (const auto bound = battery_discharge_power_bound(battery)) {
+        dis_pmax = OptTBRealFieldSched {TBRealFieldSched {*bound}};
+      } else if (synth_dis) {
+        SPDLOG_INFO(
+            "Battery '{}': no discharge power bound (pmax_discharge or an "
+            "inline power axis); uc_{}_gen gets no gen_upper rows",
+            battery.name,
+            gen_name);
+      }
+    }
     generator_array.push_back(Generator {
         .uid = gen_uid++,
         .name = gen_name,
@@ -302,7 +422,7 @@ void System::expand_batteries(bool uniform_commitment,
         .bus = *battery.bus,
         .pmin = dis_committed ? OptTBRealFieldSched {}
                               : inherit(battery.pmin_discharge),
-        .pmax = inherit(battery.pmax_discharge),
+        .pmax = std::move(dis_pmax),
         .gcost = to_tbstb_field_sched(inherit(battery.discharge_cost)),
     });
 
@@ -313,22 +433,22 @@ void System::expand_batteries(bool uniform_commitment,
     // HARD per-block floor.  Mirrors UC.jl ``Maximum/Minimum charge
     // rate (MW)`` and PLEXOS ``Max/Min Load`` on the charge side.
     //
-    // ``fcost`` selects between two regimes:
+    // ``Battery.charge_cost`` selects between two regimes:
     //
-    //   * ``Battery.charge_cost`` unset (default): pin to 0 so the
-    //     synthetic demand is truly dispatchable in [0, pmax_charge]
-    //     regardless of the global ``model_options.demand_fail_cost`` —
-    //     otherwise a positive global default would force the LP to
-    //     charge at pmax to avoid the per-MWh fail-cost penalty.
-    //   * ``Battery.charge_cost`` set: negate it so the demand-LP
-    //     substitution (``demand_lp.cpp::add_to_lp``) stamps the
-    //     charging column with a positive cost coefficient
-    //     ``lcol_cost = -fcost × block_factor = +charge_cost × ...``.
-    //     LP then pays ``charge_cost`` per MWh charged, mirroring
-    //     UC.jl's ``Charge cost ($/MW)`` semantics.
-    OptTBRealFieldSched dem_fcost = battery.charge_cost.has_value()
-        ? negate_real_sched(inherit(battery.charge_cost))
-        : OptTBRealFieldSched {RealFieldSched2 {0.0}};
+    //   * unset (default): ``fcost`` pinned to 0 so the synthetic demand
+    //     is truly dispatchable in [0, pmax_charge] regardless of the
+    //     global ``model_options.demand_fail_cost`` — otherwise a
+    //     positive global default would force the LP to charge at pmax
+    //     to avoid the per-MWh fail-cost penalty.  The failure
+    //     substitution then adds a zero baseline constant.
+    //   * set: the synthetic demand is a sink (``Demand.sink_price =
+    //     -charge_cost``): the charging column costs ``+charge_cost``
+    //     per MWh, mirroring UC.jl's ``Charge cost ($/MW)``, with no
+    //     failure variable and no objective constant.  Routing it as a
+    //     negative ``fcost`` gave the same marginal LP but the failure
+    //     substitution's ``fcost × lmax`` baseline shifted the reported
+    //     objective by ``-charge_cost × pmax_charge × duration``.
+    const bool has_charge_cost = battery.charge_cost.has_value();
     demand_array.push_back(Demand {
         .uid = dem_uid++,
         .name = dem_name,
@@ -338,7 +458,11 @@ void System::expand_batteries(bool uniform_commitment,
         // A charge-mode Commitment carries the floor (gated by its u).
         .lmin = chg_committed ? OptTBRealFieldSched {}
                               : inherit(battery.pmin_charge),
-        .fcost = std::move(dem_fcost),
+        .fcost = has_charge_cost ? OptTBRealFieldSched {}
+                                 : OptTBRealFieldSched {RealFieldSched2 {0.0}},
+        .sink_price = has_charge_cost
+            ? negate_real_sched(inherit(battery.charge_cost))
+            : OptTBRealFieldSched {},
     });
 
     // Converter linking battery, generator, and demand.  The
@@ -378,35 +502,24 @@ void System::expand_batteries(bool uniform_commitment,
         .energy_power_ratio = battery.energy_power_ratio,
     });
 
-    // Synthesise a Commitment for the battery's discharge generator
-    // UNCONDITIONALLY.  The ``<bat>_gen`` Generator always exists
-    // (created above), so its companion ``uc_<bat>_gen`` Commitment
-    // must always exist too: PLEXOS-derived UserConstraints routinely
-    // reference ``commitment("uc_<bat>_gen").status`` for system
-    // min-units / inertia rows (e.g. ``CSF_MinUnits``), and PLEXOS
-    // itself synthesises an internal commitment binary from the
-    // battery's ``Units`` property for every battery.  Creating it
-    // only for batteries with ``pmin_*`` / ``commitment = true`` would
-    // make such a UC fail with "element is missing or inactive".
-    //
-    // The commitment owns the ``u`` variable that gates dispatch
-    // direction and reserve provision; ``Commitment.pmin`` carries
-    // the per-unit Min Discharge Level (PLEXOS ``Generator.Min
-    // Stable Level`` semantics).  ``relax = true`` keeps the LP path
-    // LP-only (continuous ``u ∈ [0, 1]``) UNLESS the modeller opts
-    // into MIP via ``Battery.commitment = true`` — then the binary
-    // is honoured.  When the battery carries no commitment economics
-    // (no pmin, no explicit flag) the relaxed ``u`` is free in
-    // ``[0, 1]`` at zero cost, exactly mirroring PLEXOS's "Units"
-    // availability flag: it provides the column UCs reference
-    // without distorting the dispatch optimum.
+    // Discharge Commitment ``uc_<bat>_gen`` (only when ``synth_dis``,
+    // see above).  It owns the ``u`` variable that gates the discharge
+    // side and reserve provision; ``Commitment.pmin`` carries the
+    // per-unit Min Discharge Level (PLEXOS ``Generator.Min Stable
+    // Level`` semantics).  ``relax = true`` keeps it LP-relaxed
+    // (continuous ``u ∈ [0, 1]``) UNLESS the modeller opts into MIP via
+    // ``Battery.commitment = true`` — then the binary is honoured.  The
+    // legacy always-on form (``battery_commitment_synthetic``) is the
+    // relaxed, cost-free u PLEXOS's "Units" flag mirrors: it only
+    // provides a column that user constraints can reference, and adds a
+    // u column plus gen_upper / gen_lower rows per block — dead weight
+    // in an SDDP / cascade LP, where it is therefore never synthesised.
     Commitment bat_commit {
-        .uid = cmt_uid++,
+        .uid = cmt_uid,
         .name = "uc_" + gen_name,
         .active = active,
         .generator = Name {gen_name},
-        // Honour an explicit MIP request; otherwise stay LP-relaxed
-        // so the always-on synthesis adds no integer columns.
+        // Honour an explicit MIP request; otherwise stay LP-relaxed.
         .relax = OptBool {!battery_commitment},
     };
     // With ``Battery.commitment`` set, carry the discharge-side floor
@@ -432,8 +545,14 @@ void System::expand_batteries(bool uniform_commitment,
       if (!c.pmin && battery.pmin_discharge) {
         c.pmin = inherit(battery.pmin_discharge);
       }
-    } else {
+    } else if (synth_dis) {
       commitment_array.push_back(std::move(bat_commit));
+    }
+    // A battery that asks for a discharge commitment reserves one uid
+    // (kept for the replaced synthetic too, so explicit-mode cases keep
+    // their uids); a plain battery reserves none.
+    if (synth_dis || user_dis) {
+      ++cmt_uid;
     }
 
     // Charge mode: explicit Commitment, or the uniform-model sugar.
@@ -459,12 +578,11 @@ void System::expand_batteries(bool uniform_commitment,
       commitment_array.push_back(std::move(chg_commit));
     }
 
-    SPDLOG_TRACE(
-        std::format("Expanded battery '{}': gen='{}' dem='{}' conv='{}'",
-                    battery.name,
-                    gen_name,
-                    dem_name,
-                    conv_name));
+    SPDLOG_TRACE("Expanded battery '{}': gen='{}' dem='{}' conv='{}'",
+                 battery.name,
+                 gen_name,
+                 dem_name,
+                 conv_name);
 
     // Clear bus so re-expansion is idempotent
     battery.bus.reset();
@@ -509,6 +627,44 @@ void System::expand_batteries(bool uniform_commitment,
           "Commitment '{}': battery mode could not be resolved (no such "
           "battery or no Converter links it)",
           c.name);
+    }
+  }
+}
+
+void System::expand_datacenters()
+{
+  auto dem_uid = next_uid(demand_array);
+  for (const auto& dc : datacenter_array) {
+    for (const auto& cohort : dc.cohort_array) {
+      auto dem_name = dc.cohort_demand_name(cohort);
+      if (std::ranges::any_of(demand_array,
+                              [&](const Demand& d)
+                              { return d.name == dem_name; }))
+      {
+        continue;  // already expanded (idempotent)
+      }
+      // Each cohort is a sink Demand: served load in [0, capacity]
+      // worth nothing by itself (`sink_price: 0`, no failure column);
+      // its value comes from the token market of DataCenterLP.
+      demand_array.push_back(Demand {
+          .uid = dem_uid++,
+          .name = std::move(dem_name),
+          .active = cohort.active ? cohort.active : dc.active,
+          .type = Name {"datacenter"},
+          .bus = dc.bus,
+          .capacity = cohort.capacity,
+          .expcap = cohort.expcap,
+          .expmod = cohort.expmod,
+          .capmax = cohort.capmax,
+          .annual_capcost = cohort.annual_capcost,
+          .integer_expmod = cohort.integer_expmod,
+          .overnight_capcost = cohort.overnight_capcost,
+          .economic_life = cohort.economic_life,
+          .wacc = cohort.wacc,
+          .fixed_om_cost = cohort.fixed_om_cost,
+          .lifetime = cohort.lifetime,
+          .sink_price = OptTBRealFieldSched {TBRealFieldSched {0.0}},
+      });
     }
   }
 }
@@ -924,21 +1080,17 @@ void System::expand_fuel_emission_sources()
   }
 }
 
-void System::fold_legacy_emission_rate()
+namespace
 {
-  // Short-circuit: if no generator has a legacy emission_rate set,
-  // there's nothing to fold.
-  bool any_legacy = false;
-  for (const auto& gen : generator_array) {
-    if (gen.emission_rate.has_value()) {
-      any_legacy = true;
-      break;
-    }
-  }
-  if (!any_legacy) {
-    return;
-  }
-
+/// The `co2` Emission and a zone covering it, created when missing:
+/// the `Emission{name = "co2"}` tag and a pure-reporting
+/// `EmissionZone{name = "default_co2"}` (no cap, no price).  A zone that
+/// lists the pollutant by name or uid is reused (its price / cap then
+/// apply).  Returns the (emission, zone) uids.
+[[nodiscard]] std::pair<Uid, Uid> ensure_co2_zone(
+    gtopt::Array<Emission>& emission_array,
+    gtopt::Array<EmissionZone>& emission_zone_array)
+{
   // ── Ensure the synthetic CO₂ pollutant tag exists ──────────────────
   auto co2_it = std::ranges::find_if(
       emission_array, [](const Emission& e) { return e.name == "co2"; });
@@ -958,15 +1110,15 @@ void System::fold_legacy_emission_rate()
   // unpriced `default_co2` zone.
   auto zone_it = std::ranges::find_if(
       emission_zone_array,
-      [this, co2_uid](const EmissionZone& z)
+      [&emission_array, co2_uid](const EmissionZone& z)
       {
-        return std::ranges::any_of(z.emissions,
-                                   [this, co2_uid](const EmissionZoneFactor& f)
-                                   {
-                                     return same_emission(f.emission,
-                                                          SingleId {co2_uid},
-                                                          emission_array);
-                                   });
+        return std::ranges::any_of(
+            z.emissions,
+            [&emission_array, co2_uid](const EmissionZoneFactor& f)
+            {
+              return same_emission(
+                  f.emission, SingleId {co2_uid}, emission_array);
+            });
       });
   if (zone_it == emission_zone_array.end()) {
     const auto next = next_uid(emission_zone_array);
@@ -984,6 +1136,27 @@ void System::fold_legacy_emission_rate()
     zone_it = std::prev(emission_zone_array.end());
   }
   const auto zone_uid = zone_it->uid;
+  return {co2_uid, zone_uid};
+}
+}  // namespace
+
+void System::fold_legacy_emission_rate()
+{
+  // Short-circuit: if no generator has a legacy emission_rate set,
+  // there's nothing to fold.
+  bool any_legacy = false;
+  for (const auto& gen : generator_array) {
+    if (gen.emission_rate.has_value()) {
+      any_legacy = true;
+      break;
+    }
+  }
+  if (!any_legacy) {
+    return;
+  }
+
+  const auto [co2_uid, zone_uid] =
+      ensure_co2_zone(emission_array, emission_zone_array);
 
   // ── Synthesize EmissionSource rows ─────────────────────────────────
   //
@@ -1047,6 +1220,203 @@ void System::fold_legacy_emission_rate()
   }
 }
 
+void System::expand_lng_plant_emission_sources()
+{
+  if (lng_terminal_array.empty()) {
+    return;
+  }
+  // A plant fed from an LNG tank burns that gas: it emits whether or not
+  // it carries a fuel PRICE (the cargo is paid on the ship, so a linked
+  // plant must not pay a fuel price again — validate_planning warns).
+  // Without emission data of its own it would silently emit nothing, so
+  // its combustion CO₂ comes from the gas: link heat_rate [m³_LNG/MWh] ×
+  // LngTerminal.combustion_co2_factor [tCO₂/m³_LNG].
+  const auto has_source = [this](const Generator& gen)
+  {
+    return std::ranges::any_of(emission_source_array,
+                               [&gen](const EmissionSource& es)
+                               {
+                                 return es.generator.has_value()
+                                     && refers_to(
+                                            *es.generator, gen.uid, gen.name);
+                               });
+  };
+
+  auto src_uid = next_uid(emission_source_array);
+  auto src_uids = build_uid_set(emission_source_array);
+  auto src_names = build_name_set(emission_source_array);
+
+  for (const auto& term : lng_terminal_array) {
+    const double factor = term.combustion_co2_factor.value_or(
+        LngTerminal::default_combustion_co2_factor);
+    if (factor == 0.0) {
+      continue;
+    }
+    const bool use_curve = term.use_generator_fuel_curve.value_or(false);
+    for (const auto& link : term.generators) {
+      if (link.heat_rate == 0.0) {
+        continue;
+      }
+      const auto gen_it = std::ranges::find_if(
+          generator_array,
+          [&link](const Generator& g)
+          { return refers_to(link.generator, g.uid, g.name); });
+      if (gen_it == generator_array.end() || has_source(*gen_it)) {
+        continue;
+      }
+      const auto& gen = *gen_it;
+      // Same draw as the tank balance (LngTerminalLP): with
+      // `use_generator_fuel_curve` and a curve of the generator, the
+      // link heat rate is m³_LNG per fuel unit of that curve, so the
+      // rate is on the fuel basis (the generator's fuel-burn legs).
+      const bool fuel_basis = use_curve
+          && (!gen.heat_rate_segments.empty() || gen.heat_rate.has_value()
+              || has_noload_fuel(commitment_array, gen));
+      const double rate = link.heat_rate * factor;
+
+      const auto [co2_uid, default_zone_uid] =
+          ensure_co2_zone(emission_array, emission_zone_array);
+      for (const auto& zone : emission_zone_array) {
+        const bool covers = std::ranges::any_of(
+            zone.emissions,
+            [&](const EmissionZoneFactor& zef)
+            {
+              return same_emission(
+                  zef.emission, SingleId {co2_uid}, emission_array);
+            });
+        if (!covers || !zone_covers_bus(zone, gen.bus, bus_array)) {
+          continue;
+        }
+        auto sname = as_label(gen.name, "co2", "via_lng", zone.name);
+        if (src_names.contains(sname)) {
+          continue;
+        }
+        while (src_uids.contains(src_uid)) {
+          ++src_uid;
+        }
+        src_uids.insert(src_uid);
+        src_names.insert(sname);
+        emission_source_array.push_back(EmissionSource {
+            .uid = src_uid++,
+            .name = std::move(sname),
+            .generator = OptSingleId {SingleId {gen.uid}},
+            .zone = SingleId {zone.uid},
+            .emission = SingleId {co2_uid},
+            .rate =
+                fuel_basis ? OptTRealFieldSched {} : OptTRealFieldSched {rate},
+            .fuel_rate =
+                fuel_basis ? OptTRealFieldSched {rate} : OptTRealFieldSched {},
+        });
+      }
+    }
+  }
+}
+
+void System::expand_gas_turbine_emission_sources()
+{
+  if (gas_turbine_array.empty()) {
+    return;
+  }
+  // A gas turbine burns the gas of its node: heat_rate [km³/MWh] ×
+  // GasNode.combustion_co2_factor [tCO₂/km³].  Like the LNG tank-fed
+  // plants it emits whether or not it carries a fuel PRICE (the gas is
+  // bought by the GasSupply, so a priced Fuel double-counts it —
+  // validate_planning warns); without emission data of its own it would
+  // silently emit nothing.  A generator with any EmissionSource (its
+  // own, `emission_rate`, LNG link) or a Fuel with emission factors is
+  // left as it is.
+  const auto has_own = [this](const Generator& gen)
+  {
+    if (gen.fuel.has_value()) {
+      const Fuel* fuel = find_fuel(fuel_array, *gen.fuel);
+      if (fuel != nullptr && !fuel->emission_factors.empty()) {
+        return true;
+      }
+    }
+    return std::ranges::any_of(emission_source_array,
+                               [&gen](const EmissionSource& es)
+                               {
+                                 return es.generator.has_value()
+                                     && refers_to(
+                                            *es.generator, gen.uid, gen.name);
+                               });
+  };
+
+  auto src_uid = next_uid(emission_source_array);
+  auto src_uids = build_uid_set(emission_source_array);
+  auto src_names = build_name_set(emission_source_array);
+
+  for (const auto& gt : gas_turbine_array) {
+    const auto node_it =
+        std::ranges::find_if(gas_node_array,
+                             [&gt](const GasNode& n)
+                             { return refers_to(gt.gas_node, n.uid, n.name); });
+    if (node_it == gas_node_array.end()) {
+      continue;
+    }
+    const double factor = node_it->combustion_co2_factor.value_or(
+        GasNode::default_combustion_co2_factor);
+    if (factor == 0.0 || !gt.heat_rate.has_value()) {
+      continue;
+    }
+    const auto gen_it = std::ranges::find_if(
+        generator_array,
+        [&gt](const Generator& g)
+        { return refers_to(gt.generator, g.uid, g.name); });
+    if (gen_it == generator_array.end() || has_own(*gen_it)) {
+      continue;
+    }
+    const auto& gen = *gen_it;
+    const auto hr = scalar_or(gt.heat_rate);
+    if (!hr.has_value()) {
+      SPDLOG_WARN(
+          "GasTurbine '{}' uid={}: heat_rate is a schedule — no automatic "
+          "CO2 of generator '{}'.  Declare its EmissionSource (or a Fuel "
+          "with emission factors) to account its emissions.",
+          gt.name,
+          gt.uid,
+          gen.name);
+      continue;
+    }
+    if (*hr == 0.0) {
+      continue;
+    }
+    const double rate = *hr * factor;
+
+    const auto [co2_uid, default_zone_uid] =
+        ensure_co2_zone(emission_array, emission_zone_array);
+    for (const auto& zone : emission_zone_array) {
+      const bool covers = std::ranges::any_of(
+          zone.emissions,
+          [&](const EmissionZoneFactor& zef)
+          {
+            return same_emission(
+                zef.emission, SingleId {co2_uid}, emission_array);
+          });
+      if (!covers || !zone_covers_bus(zone, gen.bus, bus_array)) {
+        continue;
+      }
+      auto sname = as_label(gen.name, "co2", "via_gas", zone.name);
+      if (src_names.contains(sname)) {
+        continue;
+      }
+      while (src_uids.contains(src_uid)) {
+        ++src_uid;
+      }
+      src_uids.insert(src_uid);
+      src_names.insert(sname);
+      emission_source_array.push_back(EmissionSource {
+          .uid = src_uid++,
+          .name = std::move(sname),
+          .generator = OptSingleId {SingleId {gen.uid}},
+          .zone = SingleId {zone.uid},
+          .emission = SingleId {co2_uid},
+          .rate = OptTRealFieldSched {rate},
+      });
+    }
+  }
+}
+
 void System::fold_legacy_profiles()
 {
   capacity_profile_array.reserve(capacity_profile_array.size()
@@ -1080,6 +1450,55 @@ void System::fold_legacy_profiles()
   demand_profile_array.clear();
 }
 
+namespace
+{
+/// Largest finite positive value of an inline real schedule; 0 when none
+/// (file-backed schedules are not read here).
+template<typename Sched>
+[[nodiscard]] double max_inline_fail_price(const Sched& sched)
+{
+  double best = 0.0;
+  const auto take = [&best](double v)
+  {
+    if (std::isfinite(v) && v > best) {
+      best = v;
+    }
+  };
+  const auto visit = [&](const auto& self, const auto& value) -> void
+  {
+    using T = std::remove_cvref_t<decltype(value)>;
+    if constexpr (std::is_arithmetic_v<T>) {
+      take(static_cast<double>(value));
+    } else if constexpr (std::is_same_v<T, FileSched>) {
+      // file-backed: not loaded at this point
+    } else {
+      for (const auto& v : value) {
+        self(self, v);
+      }
+    }
+  };
+  if (sched) {
+    std::visit([&](const auto& alt) { visit(visit, alt); }, *sched);
+  }
+  return best;
+}
+}  // namespace
+
+double System::max_demand_fail_price() const
+{
+  double best = 0.0;
+  for (const auto& dem : demand_array) {
+    if (dem.forced.value_or(false)) {
+      continue;
+    }
+    best = std::max(best, max_inline_fail_price(dem.fcost));
+    for (const auto& seg : dem.fail_segments) {
+      best = std::max(best, max_inline_fail_price(seg.cost));
+    }
+  }
+  return best;
+}
+
 // `sys` is consumed member-by-member via std::move on each field — the
 // check only sees ``std::move(sys.foo)``, not ``std::move(sys)``.
 // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -1101,6 +1520,7 @@ void System::merge(System&& sys)
   gtopt::merge(generator_profile_array, std::move(sys.generator_profile_array));
   gtopt::merge(demand_profile_array, std::move(sys.demand_profile_array));
   gtopt::merge(capacity_profile_array, std::move(sys.capacity_profile_array));
+  gtopt::merge(datacenter_array, std::move(sys.datacenter_array));
 
   gtopt::merge(battery_array, std::move(sys.battery_array));
   gtopt::merge(capacitor_array, std::move(sys.capacitor_array));
@@ -1132,6 +1552,10 @@ void System::merge(System&& sys)
   gtopt::merge(ammonia_node_array, std::move(sys.ammonia_node_array));
   gtopt::merge(ammonia_storage_array, std::move(sys.ammonia_storage_array));
   gtopt::merge(carrier_converter_array, std::move(sys.carrier_converter_array));
+  gtopt::merge(commodity_node_array, std::move(sys.commodity_node_array));
+  gtopt::merge(commodity_storage_array, std::move(sys.commodity_storage_array));
+  gtopt::merge(commodity_demand_array, std::move(sys.commodity_demand_array));
+  gtopt::merge(carrier_process_array, std::move(sys.carrier_process_array));
   gtopt::merge(allowance_pool_array, std::move(sys.allowance_pool_array));
   gtopt::merge(commitment_array, std::move(sys.commitment_array));
   gtopt::merge(simple_commitment_array, std::move(sys.simple_commitment_array));
@@ -1184,7 +1608,7 @@ void System::fold_legacy_simple_commitments()
       warned,
       []
       {
-        spdlog::warn(
+        SPDLOG_WARN(
             "simple_commitment_array is deprecated: each SimpleCommitment is "
             "read as a Commitment (dispatch_pmin -> pmin; the generator's "
             "pmin becomes the commitment's conditional minimum).  Use "
@@ -1219,7 +1643,7 @@ void System::fold_legacy_simple_commitments()
     auto uid = sc.uid;
     if (taken.contains(uid)) {
       uid = ++next_uid;
-      spdlog::warn(
+      SPDLOG_WARN(
           "SimpleCommitment '{}': uid {} is already used by a Commitment; "
           "folded with uid {}",
           sc.name,

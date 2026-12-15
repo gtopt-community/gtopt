@@ -50,6 +50,8 @@ from dlr2gtopt._spans import (
     write_towers,
 )
 from gtopt_shared import weather_source as ws
+from gtopt_shared.case_csv import add_compress_csv_argument
+from gtopt_shared.case_csv import configure as configure_compress_csv
 
 logger = logging.getLogger("dlr2gtopt")
 
@@ -1291,6 +1293,7 @@ def make_parser() -> argparse.ArgumentParser:
     e.add_argument("--uid-base", type=int, help="span uid base (default 1000*line uid)")
     e.add_argument("--prefix", default="dlr")
     e.add_argument("--format", choices=("csv", "parquet"), default="parquet")
+    add_compress_csv_argument(e)
     e.add_argument("-o", "--output", required=True, help="case directory")
     _add_conductor(e)
     e.set_defaults(func=cmd_emit)
@@ -1481,6 +1484,7 @@ def make_parser() -> argparse.ArgumentParser:
         q.add_argument("--uid-base", type=int)
         q.add_argument("--prefix", default="dlr")
         q.add_argument("--format", choices=("csv", "parquet"), default="parquet")
+        add_compress_csv_argument(q)
         q.add_argument("-o", "--output", required=True, help="case directory")
         _add_conductor(q)
 
@@ -1529,6 +1533,7 @@ def make_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Console entry point."""
     args = make_parser().parse_args(argv)
+    configure_compress_csv(args)
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",

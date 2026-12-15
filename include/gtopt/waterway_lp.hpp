@@ -12,7 +12,13 @@
 
 #pragma once
 
+#include <optional>
+#include <span>
+#include <string_view>
+
+#include <gtopt/inflow_bound_rule.hpp>
 #include <gtopt/junction_lp.hpp>
+#include <gtopt/water_travel_route.hpp>
 #include <gtopt/waterway.hpp>
 
 namespace gtopt
@@ -26,6 +32,11 @@ public:
   /// `fmin_fcost` is set (mirrors GeneratorLP's UnservedName/PminSoftName).
   static constexpr std::string_view FminUnservedName {"fmin_unserved"};
   static constexpr std::string_view FminSoftName {"fmin_soft"};
+
+  /// Water travel-time names (``Waterway.travel_time``; shared with the
+  /// Turbine / FlowRight links, see water_travel_route.hpp).
+  static constexpr std::string_view ArrivalName {water_travel_names.arrival};
+  static constexpr std::string_view TransitName {water_travel_names.transit};
 
   explicit WaterwayLP(const Waterway& pwaterway, const InputContext& ic);
 
@@ -53,12 +64,37 @@ public:
         waterway().junction_b, "WaterwayLP::junction_b_sid", "junction_b")};
   }
 
-  [[nodiscard]] bool add_to_lp(const SystemContext& sc,
+  /// Active in @p stage AND every part the element needs to build is
+  /// active (its bus / junction / node ends).  `add_to_lp` builds
+  /// nothing when this is false, and the UserConstraint resolver's
+  /// activity probe reads it, so a term on such an element is an
+  /// implicit 0 (active audit; ).
+  [[nodiscard]] bool is_built(const SystemContext& sc,
+                              const StageLP& stage) const;
+
+  [[nodiscard]] bool add_to_lp(SystemContext& sc,
                                const ScenarioLP& scenario,
                                const StageLP& stage,
                                LinearProblem& lp);
 
   [[nodiscard]] bool add_to_output(OutputContext& out) const;
+
+  /// True when the waterway carries an inflow-driven `fmin_rule`.
+  [[nodiscard]] bool has_inflow_rule() const noexcept
+  {
+    return waterway().fmin_rule.has_value();
+  }
+
+  /// Re-evaluate `fmin_rule` from the inflow currently pinned in @p li
+  /// (after `FlowLP::update_aperture`) and rewrite the floor of every
+  /// block of (scenario, stage): the flow column's lower bound (hard
+  /// floor) or the `fmin_soft` row RHS + slack cap (soft floor).
+  /// No-op without a rule.  `flows` is the `FlowLP` collection.
+  [[nodiscard]] InflowRuleUpdate update_inflow_rule(
+      LinearInterface& li,
+      std::span<const FlowLP> flows,
+      const ScenarioLP& scenario,
+      const StageLP& stage) const;
 
   [[nodiscard]] const auto& flow_cols_at(const ScenarioLP& scenario,
                                          const StageLP& stage) const
@@ -84,6 +120,26 @@ public:
       BlockUid buid) const noexcept
   {
     return lookup_inner(flow_cols, scenario, stage, buid);
+  }
+
+  /// Resolved travel-time model of this waterway (``none`` when the
+  /// global switch ``use_water_travel_time`` is off, ``travel_time`` is
+  /// unset / 0, or the waterway is an outflow without ``junction_b``).
+  [[nodiscard]] WaterTravelMode travel_mode(const SystemContext& sc) const;
+
+  /// Routing of the `junction_a → junction_b` link (empty unless a
+  /// travel time is active).
+  [[nodiscard]] const WaterTravelRoute& route() const noexcept
+  {
+    return m_route_;
+  }
+  [[nodiscard]] const auto& arrival_cols() const noexcept
+  {
+    return m_route_.arrival_cols();
+  }
+  [[nodiscard]] const auto& transit_cols() const noexcept
+  {
+    return m_route_.transit_cols();
   }
 
   /// @name Parameter accessors for user constraint resolution.
@@ -120,6 +176,16 @@ private:
   /// `fmin > 0` and `fmin_fcost > 0`).
   STBIndexHolder<ColIndex> fmin_unserved_cols;
   STBIndexHolder<RowIndex> fmin_soft_rows;
+
+  /// Water travel-time routing of the junction_a → junction_b link.
+  WaterTravelRoute m_route_;
+  /// `fmin_rule` (inflow axis): resolved rule (first `add_to_lp`) and the
+  /// per-block `fmax` cap the rule value is clamped to.
+  std::optional<InflowRuleSource> m_fmin_rule_src_;
+  STBIndexHolder<double> m_rule_fmax_;
+  /// The block's own `fmin` under the rule; kept only when the rule has a
+  /// `months` filter or `combine = max` (else unused).
+  STBIndexHolder<double> m_rule_own_fmin_;
 };
 
 using WaterwayLPId = ObjectId<class WaterwayLP>;

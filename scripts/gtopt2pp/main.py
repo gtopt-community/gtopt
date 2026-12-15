@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import pandapower as pp
-from gtopt_config import add_common_arguments, configure_logging, get_version
 
 from gtopt2pp.convert import (
     convert,
@@ -16,6 +15,9 @@ from gtopt2pp.convert import (
     run_dcopp,
     run_diagnostic,
 )
+from gtopt_check_fingerprint._network import write_network_rows
+from gtopt_check_fingerprint._planning_rows import planning_network_rows
+from gtopt_config import add_common_arguments, configure_logging, get_version
 
 __version__ = get_version()
 
@@ -103,11 +105,11 @@ def run_source_check(case: dict[str, Any]) -> None:
     _log_source_summary(case)
 
     try:
-        from gtopt_check_json._info import format_info  # noqa: PLC0415
         from gtopt_check_json._checks import (  # noqa: PLC0415
-            run_all_checks,
             Severity,
+            run_all_checks,
         )
+        from gtopt_check_json._info import format_info  # noqa: PLC0415
     except ImportError:
         logger.debug("gtopt_check_json not available; skipping JSON validation checks")
         return
@@ -245,6 +247,24 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def write_network_rows_of(case: dict[str, Any], out: Path) -> Path | None:
+    """Write the network fingerprint rows of the SOURCE gtopt case.
+
+    ``<out stem>.network_rows.json`` next to *out*:
+    ``diff_network_rows`` against the rows of the pandapower net shows
+    what the conversion changed.  A case with file schedules on network
+    fields gets no rows (a warning).
+    """
+    try:
+        rows = planning_network_rows(case)
+    except ValueError as exc:
+        logger.warning("network rows not written: %s", exc)
+        return None
+    path = out.with_name(f"{out.stem}.network_rows.json")
+    write_network_rows(path, rows)
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     args = _parse_args(argv)
@@ -293,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{args.case_file.stem}_pp_solved.json"
         )
         pp.to_json(net, str(out))
+        write_network_rows_of(case, out)
         print(f"Written: {out}")
         return 0
 
@@ -306,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
         _maybe_diagnostic(net, f"block {bi}")
         out = args.output or args.case_file.with_name(f"{args.case_file.stem}_pp.json")
         pp.to_json(net, str(out))
+        write_network_rows_of(case, out)
         print(f"Written: {out}")
     else:
         stem = args.case_file.stem
@@ -319,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 out = args.case_file.with_name(f"{stem}_pp_b{bi}.json")
             pp.to_json(net, str(out))
+            write_network_rows_of(case, out)
             print(f"Block {bi}: written {out}")
         if last_net is not None:
             _log_conversion_summary(case, last_net, block_uids)

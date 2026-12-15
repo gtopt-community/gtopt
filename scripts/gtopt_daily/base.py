@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 import pyarrow.parquet as pq
+from gtopt_shared.json_input import json_files_in, load_json, logical_json_path
 
 
 @dataclass
@@ -72,14 +73,15 @@ def find_case_json(directory: Path) -> Path:
     """The single case JSON of a converter output directory."""
     cands = [
         p
-        for p in sorted(directory.glob("*.json"))
-        if not p.name.endswith(("_state.json", ".provenance.json", "_report.json"))
+        for p in json_files_in(directory)
+        if not logical_json_path(p).name.endswith(
+            ("_state.json", ".provenance.json", "_report.json")
+        )
     ]
     cases = []
     for p in cands:
         try:
-            with p.open(encoding="utf-8") as fh:
-                head = json.load(fh)
+            head = load_json(p)
         except (OSError, json.JSONDecodeError):
             continue
         if isinstance(head, dict) and "simulation" in head and "system" in head:
@@ -146,8 +148,7 @@ def load_base(directory: Path | str) -> BaseCase:
     """Load a ``plp2gtopt`` output directory."""
     d = Path(directory)
     json_path = find_case_json(d)
-    with json_path.open(encoding="utf-8") as fh:
-        data = json.load(fh)
+    data = load_json(json_path)
     sim = data["simulation"]
     bhm = sim.get("block_hour_map")
     if not isinstance(bhm, str):

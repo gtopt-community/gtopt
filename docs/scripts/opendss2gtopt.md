@@ -1,5 +1,9 @@
 # opendss2gtopt / gtopt2opendss
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 Convert [OpenDSS](https://opendss.epri.com/) distribution circuits to
 gtopt plannings, and write gtopt cases (with their solved dispatch) back
 as OpenDSS scripts so an AC power flow validates gtopt's result.
@@ -104,6 +108,27 @@ flow needs its own sink: surplus DER leaves the feeder at
 has no failure variable, so unused export headroom never shows as
 unserved energy.
 
+## Bus coordinates (map metadata)
+
+`--buscoords-crs CRS` writes the WGS84 `lat` / `lon` of each bus from
+the OpenDSS bus-coordinate file (the script's `BusCoords <file>`
+command, or `--buscoords FILE`).  OpenDSS does not record the
+reference system of those coordinates, so it must be stated:
+
+| CRS | Meaning |
+|-----|---------|
+| `none` (default) | no positions written (the IEEE test feeders use an abstract drawing plane) |
+| `lonlat` | `x` = longitude, `y` = latitude [deg, WGS84] |
+| `latlon` | `x` = latitude, `y` = longitude |
+| `utm:<zone><N\|S>` | UTM easting / northing [m] on WGS84, e.g. `utm:19S` for central Chile |
+
+A pair outside the WGS84 range (e.g. a drawing-plane coordinate read as
+`lonlat`) is an error.  The ideal source bus behind the source
+impedance takes the source bus position.  Positions are pure metadata
+for the GUI map view and the KMZ / GeoJSON exports
+([input data §3.0](../input-data.md#30-geographic-metadata-optional)):
+the LP is identical with or without them.
+
 ## Expansion studies
 
 `--study vad` turns the LinDistFlow case (24 hourly blocks of the peak
@@ -153,6 +178,244 @@ page explains the study.
 | `opendss2gtopt-atd` | Synthetic área-típica feeders, VAD study and comparison with the regulator's published VAD 2020-2024 results; sub-commands `fetch`, `params`, `build`, `run`, `compare`, `bench`, `design`, `stack`.  The public CNE / SEC files are downloaded at run time into `--data-dir` (never committed) | Synthetic área-típica feeders vs RE 908 |
 | `opendss2gtopt-bench-itdep` | Integrated T&D expansion benchmark, 36-node system (Muñoz-Delgado et al. 2021); data downloaded at run time | Benchmark: integrated T&D expansion |
 | `opendss2gtopt-bench-tsodso` | Coordinated T&D expansion benchmark (Moradi-Sepahvand et al.); data downloaded at run time | Benchmark: coordinated T&D expansion |
+| `opendss2gtopt-td-decomp` | Benders decomposition of a mixed DC / LinDistFlow planning (one subproblem per transmission head) against the monolithic solve: `CASE.json [--gtopt BIN]` | [T&D decomposition](#td-decomposition-opendss2gtopt-td-decomp) below |
+
+#### Study driver options
+
+Defaults are those of the code; `--help` prints the same list.
+
+`opendss2gtopt-vad-cascade`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `INPUT` (positional) | required | peak-day VAD planning JSON |
+| `-o, --output OUTPUT` | required | output JSON |
+| `--years YEARS` | `5` | Years (phases) |
+| `--growth-rate GROWTH_RATE` | `0.03` | Yearly demand growth |
+| `--blocks-per-day BLOCKS_PER_DAY` | `12` | Blocks per representative day |
+| `--method {monolithic,sddp,cascade}` | `cascade` | monolithic writes one phase; sddp / cascade one phase per year |
+| `--cascade {lp-mip,lossless-mip,transport-mip,three,reduced-mip}` | `lossless-mip` | Cascade level preset |
+| `--max-iterations MAX_ITERATIONS` | `60` | SDDP / cascade iteration limit |
+| `--keep-fraction KEEP_FRACTION` | `0.05` | reduced presets: keep buses with at least this share of the feeder load downstream (default: 0.05) |
+
+`opendss2gtopt-vad-days`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `SERIES` (positional) | required | CSV, one hourly column per class |
+| `-n, --days DAYS` | `6` | days to select |
+| `-o, --output OUTPUT` | required | Output file |
+| `--bins BINS` | `40` | duration-curve levels |
+| `--no-force-peak` | off | Do not force the peak day into the selection |
+
+`opendss2gtopt-vad-decomp`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `FEEDERS` (positional) | — | feeder specs `name[@seed][:shape]`: `ieee123`, `ieee34`, `synth251@2`, or a `.dss` path; shapes: `flat`, `residential`, `commercial`, `rural` |
+| `-w, --workdir WORKDIR` | required | Work directory (cases and results) |
+| `--gtopt GTOPT` | — | gtopt binary (default: GTOPT_BIN or PATH) |
+| `--solver SOLVER` | `highs` | gtopt solver plugin |
+| `--threads THREADS` | `1` | Solver threads |
+| `--jobs JOBS` | `1` | feeder solves in parallel |
+| `--lp-algorithm LP_ALGORITHM` | — | LP algorithm passed to gtopt (`-a`); default: the solver default |
+| `--methods METHODS` | `monolithic,two-pass,benders` | Comma list of `monolithic`, `two-pass`, `benders` |
+| `--mip` | off | integer candidates (MIP) |
+| `--mip-gap MIP_GAP` | `0.001` | Relative MIP gap |
+| `--tol TOL` | `0.001` | Benders relative gap |
+| `--max-iter MAX_ITER` | `30` | Benders iteration limit |
+| `--trust TRUST` | `0.1` | initial Benders box half-width (share of the head import) |
+| `--price-iters PRICE_ITERS` | `0` | extra two-pass rounds at the upstream MV price |
+| `--growth GROWTH` | `1.6` | Dimensioning demand growth |
+| `--band BAND` | `0.06` | Voltage band: bus voltages within 1 ± band p.u. |
+| `--head-pu HEAD_PU` | `1.03` | OLTC set point |
+| `--mv-kv MV_KV` | `13.2` | common MV level (0 = keep each feeder's own kV) |
+| `--sub-capacity SUB_CAPACITY` | `16.0` | existing MVA |
+| `--sub-module SUB_MODULE` | `16.0` | module MVA |
+| `--sub-modules SUB_MODULES` | `3` | Number of substation expansion modules |
+| `--energy-price ENERGY_PRICE` | — | Energy price at HV [USD/MWh] (default: the regulated node price of the VAD parameters) |
+| `--time-mode {peak,typical,multiyear}` | `peak` | peak day (USD/day), typical days (USD/yr) or multiyear (PV) |
+| `--years YEARS` | `4` | multiyear horizon |
+| `--growth-rate GROWTH_RATE` | — | multiyear yearly growth (default: growth^(1/years)-1) |
+| `--typical-days TYPICAL_DAYS` | — | CSV name,weight,load,flatten,pv (weights sum to 365) |
+| `--class-shapes CLASS_SHAPES` | — | CSV class,h1..h24 of customer-class load shapes |
+| `--network NETWORK` | — | whole network to split: an OpenDSS .dss, a gtopt planning .json (already prepared) or 'mesh-example'; the radial subtrees become the subproblems, the (meshed) rest the upstream |
+| `--network-shape NETWORK_SHAPE` | `residential` | class load shape of an OpenDSS --network |
+| `--split-at SPLIT_AT` | — | comma-separated head buses of the decomposed subtrees |
+| `--split-kv SPLIT_KV` | `1.0` | without --split-at: decompose every topmost radial subtree at or below this kV (default 1.0 = the LV feeders) |
+| `--upstream UPSTREAM` | — | stand-alone upstream network (.json / .dss) the feeders attach to (needs --attach) |
+| `--attach ATTACH` | — | feeder attachment buses tag=bus,... (with --upstream) |
+| `--upstream-model {kirchhoff,lindistflow}` | — | upstream network model (default: lindistflow for the substation, kirchhoff for --network / --upstream) |
+| `--fix-head-voltage` | off | lindistflow upstream: hold the attachment buses at --head-pu (always on for the default substation) |
+| `--write-only` | off | write the monolithic and feeder cases, do not solve |
+| `--json JSON` | — | results JSON |
+| `--signed-head` | off | the head may export (P < 0): an export sink at `head_src`, a signed head adjustment in the Benders master, fixed export injections upstream |
+| `--cut-form {accumulator,compact}` | `accumulator` | Benders cut rows: a per-block running sum, or one stage-scope row per cut with per-block coefficient profiles (single-stage cases) |
+
+`opendss2gtopt-vad-stochastic`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `VAD` (positional) | required | VAD planning JSON (e.g. a monolithic case) |
+| `TRANSMISSION` (positional) | required | gtopt output dir of the transmission run |
+| `--transmission-planning TRANSMISSION_PLANNING` | — | Planning JSON of the transmission run (stage / block calendar), when the output directory does not carry it |
+| `--map MAP` | — | vad_generator,transmission_bus CSV |
+| `--bus BUS` | — | transmission bus of every import generator |
+| `--mode {auto,index,hour,rank,mean}` | `auto` | Time alignment of VAD and transmission blocks: `index`, `hour`, `rank`, `mean`, or `auto` |
+| `--year-offset YEAR_OFFSET` | `0` | VAD year y takes the transmission hours of year y + offset |
+| `--scenarios SCENARIOS` | — | k-medoids reduction: one K or a comma list (sensitivity) |
+| `--export-cap EXPORT_CAP` | `0.0` | MW sold back at the LMP |
+| `--climate CLIMATE` | — | realisation file (vad_scenarios) |
+| `--manifest MANIFEST` | — | gtopt_weather weather_manifest.json (or build dir): the weather scenarios, linked to the price scenarios by uid |
+| `--climate-rules CLIMATE_RULES` | — | JSON: manifest scenario (uid, name, weather year, default) -> multipliers |
+| `--stochasticity STOCHASTICITY` | `joint` | comma list of price, climate, joint (one VSS/EVPI each) |
+| `--risk {expected,cvar}` | `expected` | Objective: expected cost or CVaR |
+| `--cvar-alpha CVAR_ALPHA` | — | CVaR confidence level (`--risk cvar`) |
+| `--cvar-weight CVAR_WEIGHT` | — | CVaR weight in the objective (`--risk cvar`) |
+| `-o, --output OUTPUT` | required | Output directory |
+| `--write-only` | off | Write the cases, do not solve |
+| `--no-ws` | off | skip the wait-and-see solves |
+| `--gtopt GTOPT` | — | gtopt binary (default: $GTOPT_BIN, else this install's gtopt) |
+| `--solver SOLVER` | `highs` | gtopt solver plugin |
+| `--threads THREADS` | `1` | Solver threads |
+| `--lp` | off | relax the integer expansion |
+
+`opendss2gtopt-atd`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `COMMAND` (positional) | required | design: base design (no solve) vs RE 908 by level; stack: VAD cost stack, losses and 2020-24 / 2024-28 tables from <work-dir>/comparison.json |
+| `--bench-dir BENCH_DIR` | — | download dir of the SMART-DS / PNNL taxonomy benchmark files (default: <work-dir>/bench) |
+| `--data-dir DATA_DIR` | per-user data folder | Public CNE / SEC files: a mirror (`cne/vad`, `sec/inventario_vnr`) or a flat dir written by `fetch` (default: `$GTOPT_VAD_DATA`, else a per-user data folder) |
+| `--work-dir WORK_DIR` | `vad_atd` | case / result directory |
+| `--atd ATD ...` | `1,2,3,4,5,6,7,8,9,10,11,12` | ATD (área típica) numbers to process |
+| `--gtopt GTOPT` | — | gtopt binary (default: $GTOPT_BIN, else this install's gtopt) |
+| `--solver SOLVER` | `cplex` | gtopt solver plugin |
+| `--runner-prefix RUNNER_PREFIX` | — | command prefix of every gtopt run, e.g. 'runq --' for a shared solve queue (default: $GTOPT_RUNNER_PREFIX) |
+| `--threads THREADS` | `4` | Solver threads |
+| `--k K` | `3` | representative feeders per ATD |
+| `--growth GROWTH` | `1.3` | dimensioning demand growth |
+| `--calibration {sec,modelo}` | `sec` | Demand calibration source: SEC inventory or empresa modelo |
+| `--mip-gap MIP_GAP` | `0.01` | Relative MIP gap |
+| `--tx-sizing {peak,data}` | `peak` | MV/LV transformers sized to the design peak, or at least the ATD's average installed kVA |
+| `--unit-costs {sec,modelo}` | `sec` | civil / equipment / SD unit costs from the reference company's SEC inventory or from the empresa modelo (consultant report, Cuadro 3-9) |
+| `--mt-3ph-share MT_3PH_SHARE` | — | three-phase share of the MT km (default: SEC network lengths) |
+| `--stack-year STACK_YEAR` | `2020` | RE 908 year of the 'stack' tables |
+| `--no-typical-day` | off | peak day only |
+| `--no-ac` | off | skip the OpenDSS AC check |
+| `--feeder FEEDER ...` | — | run only these (1-based) |
+
+`opendss2gtopt-bench-itdep`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-o, --output OUTPUT` | required | Output directory (writes `itdep36.json`) |
+| `--data DATA` | — | folder of the 36-node workbook |
+| `--data-file DATA_FILE` | — | use this workbook as is, without the SHA-256 check of the published file (modified or synthetic data) |
+| `--dg` | off | existing + candidate DG |
+| `--dg-q {zero,box}` | `zero` | reactive range of the wind DG: unity power factor (zero, a restriction of the paper's \|Q\| <= mu x S) or \|Q\| <= S (box, a relaxation) |
+| `--conditions CONDITIONS` | — | keep the K longest operating conditions per season (reduced) |
+| `--growth-scenarios GROWTH_SCENARIOS` | — | comma list of long-term scenarios to keep (default all: 1,2,3) |
+| `--no-budget` | off | Drop the annual investment budget constraint |
+| `--no-radiality` | off | Drop the radiality constraint (`ldf_radiality`) |
+| `--name NAME` | `itdep36` | Case name |
+| `--summarize SUMMARIZE` | — | gtopt output dir of the written case |
+
+`opendss2gtopt-bench-tsodso`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-o, --output OUTPUT` | required | Output directory |
+| `--data DATA` | — | unpacked archive dir (default: download into OUTPUT/data) |
+| `--variant {reduced,bes}` | `reduced` | Benchmark variant: reduced system or with battery storage (`bes`) |
+| `--candidate-kvl {builtin,line-commitment}` | `builtin` | voltage law of unbuilt candidate circuits: gtopt's candidate_line_kvl_disjunctive (default) or the LineCommitment workaround |
+| `--coordinated` | off | T&D study: transmission + 4 feeders, decomposed |
+| `--feeder-model {lindistflow,dc}` | `lindistflow` | Network model of the feeders: LinDistFlow, or DC power flow like the transmission |
+| `--gtopt GTOPT` | — | solve with this gtopt binary |
+| `--solver SOLVER` | `highs` | gtopt solver plugin |
+| `--threads THREADS` | `2` | Solver threads |
+| `--jobs JOBS` | `4` | Parallel solves |
+| `--methods METHODS` | `two-pass,benders` | Comma list of `two-pass`, `benders` |
+| `--max-iter MAX_ITER` | `20` | Benders iteration limit |
+| `--lp` | off | LP relaxation study |
+| `--signed-head` | off | `--coordinated`: feeders may export to transmission (substation window [−4, 4] MW instead of [0, 4] MW) |
+| `--paper-ops` | off | add the paper's ramp limits, flexible-ramp reserve, wind curtailment cap and BES mode exclusivity (uncoordinated case) |
+| `--summarize SUMMARIZE` | — | gtopt output dir of the written case: print the totals |
+
+`opendss2gtopt-td-decomp`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `CASE` (positional) | required | mixed DC / LinDistFlow planning JSON |
+| `-o, --output OUTPUT` | `td_out` | output directory (`td_result.json`, `work/` with every solve) |
+| `--gtopt GTOPT` | `$GTOPT_BIN` | gtopt binary of a build tree |
+| `--solver SOLVER` | — | gtopt solver plugin |
+| `--threads THREADS` | `1` | solver threads per solve |
+| `--jobs JOBS` | `1` | parallel subproblem solves |
+| `--mip-gap MIP_GAP` | `1e-09` | relative MIP gap |
+| `--methods METHODS` | `monolithic,decomposed` | comma list of `monolithic`, `decomposed` |
+| `--lp` | off | relax every integer column |
+| `--unsigned-head` | off | head flow is an import only (P ≥ 0); default signed |
+| `--group-by {head,component}` | `head` | one subproblem per transmission head bus, or per connected distribution component |
+| `--d-invest {sub,master}` | `sub` | distribution investments in the subproblems, or as master columns pinned in the subproblems |
+| `--scenario-blocks N` | — | blocks per scenario group: one α per (subproblem, group) (needs `--d-invest master`) |
+| `--cut-form {compact,accumulator}` | `compact` | one stage-scope row per cut, or a per-block running sum |
+| `--integer-cuts {lp,strengthened}` | `lp` | cuts of integer subproblems: LP relaxation, or strengthened with the MIP intercept of the priced subproblem |
+| `--no-final-mip` | off | stop at the LP-cut bound |
+| `--lagrangian` | off | report the Lagrangian dual bound at the incumbent's head prices |
+| `--no-trust` | off | no box trust region |
+| `--trust-frac F` | `0.5` | initial box half-width (share of the head flow range) |
+| `--max-iter N` | `60` | iteration limit |
+| `--tol TOL` | `1e-06` | relative LB / UB gap |
+| `--spill-cost`, `--deficit-cost` | `demand_fail_cost` | subproblem recourse prices [USD/MWh] |
+| `--budget-penalty P` | `1000` | elastic budget share in a subproblem [USD per USD over] |
+| `--no-price-cuts` | off | no priced cut at the master head prices per iteration |
+| `--no-radiality` | off | drop `ldf_radiality` (LP comparison) |
+
+### T&D decomposition (`opendss2gtopt-td-decomp`)
+
+The tool splits a mixed planning (`network_model` DC on the
+transmission buses, `lindistflow` below `ldf_voltage_max`) at the
+boundary branches and solves it by Benders:
+
+- **Master**: the DC buses, transmission lines and their candidates,
+  everything connected at a DC bus, the signed head flow
+  `P = import − export` of every boundary bus, and one value-function
+  column α per subproblem (`--scenario-blocks`: per subproblem and
+  scenario group).
+- **Subproblems**: the distribution components, grouped by the
+  transmission bus they hang from (`--group-by head`).  Each gets a copy
+  of its head bus as root, the head flow pinned at the master value, and
+  a deficit generator / spill sink as complete recourse.  The cut slope
+  of block `t` is `−λ_t · w_t` (`λ` the head bus `balance_dual` in
+  USD/MWh, `w_t` = duration × probability × discount); it holds for
+  imports and exports alike.
+- **Coupling rows**: a user constraint over both zones (e.g. a common
+  investment budget) becomes a master column per subproblem; the
+  subproblem holds its share as an elastic row (`--budget-penalty`).
+  With `--d-invest master` the distribution candidates themselves are
+  master columns (integer when `integer_expmod`), pinned in the
+  subproblems through raw rows; the subproblems are then LPs and the
+  loop is exact for integer plans.  Radiality adds, in the master, the
+  spanning-forest edge count and a reach row per bus only candidates
+  connect; a plan that still fails the check gets a no-good cut.
+- **Bounds**: the master gives the lower bound; the upper bound is the
+  better of the trial point (master transmission cost + subproblem
+  values) and the price-directed point (the master with its head flows
+  fixed at the priced subproblems' responses).  A box trust region
+  stabilises the trial; after a null step the next trial is the free
+  master point.  Priced subproblems at the master head prices add a
+  Lagrangian cut per iteration.
+- **Integer subproblems** (`--d-invest sub`): LP-relaxation cuts, then
+  each subproblem solved as a MIP at the final master point, its plan
+  fixed and the head flows re-optimised; the result reports the LP-cut
+  bound and the gap.
+
+Outputs are written at `output_precision = full`: a cut slope at a
+recourse price (deficit / spill) turns the float32 rounding of the head
+flows into a visible cut error.  `td_result.json` holds both objectives,
+the LB / UB history, the plans, the master size and the wall time and
+peak RSS of every solve.
 
 ## Balanced equivalent
 

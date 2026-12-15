@@ -14,6 +14,16 @@ import argparse
 import csv
 import json
 import statistics
+import sys
+from pathlib import Path
+
+# The JSON input readers of the scripts packages of this checkout (a case
+# may be stored as <name>.json.gz / <name>.json.zst).
+_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+# pylint: disable-next=wrong-import-position
+from gtopt_shared.json_input import load_json
 
 
 def main() -> None:
@@ -32,8 +42,7 @@ def main() -> None:
         v = [abs(float(r[j])) for r in rows[1:] if r[j] not in ("", "0")]
         if v:
             hint[name] = statistics.median(v)
-    with open(a.case, encoding="utf-8") as f:
-        d = json.load(f)
+    d = load_json(a.case)
     for r in d["system"].get("reservoir_array", []):
         if r["name"] in hint:
             r["water_value_hint"] = hint[r["name"]]

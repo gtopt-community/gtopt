@@ -49,10 +49,12 @@ from pathlib import Path
 
 import pytest
 
+from gtopt_shared.committed_csv import read_csv_frame, resolve_csv_path
 from gtopt_shared.testing.external_cases import (
     external_case_path,
     missing_case_reason,
 )
+from gtopt_shared.testing.planning_json import find_planning_json
 
 pd = pytest.importorskip("pandas")
 pytest.importorskip("pyarrow")
@@ -145,13 +147,7 @@ def fixture_converted_legacy(tmp_path_factory):
 
 
 def _planning_file(output_dir: Path) -> Path:
-    return next(
-        p
-        for p in output_dir.glob("*.json")
-        if not any(
-            k in p.name for k in ("water_rights", "ror_promoted", "state", "output")
-        )
-    )
+    return find_planning_json(output_dir)
 
 
 def _stage_block_counts(planning) -> list[int]:
@@ -255,9 +251,11 @@ class TestEqualTier:
         output_dir, planning = converted
         flows = {f["name"]: f for f in planning["system"].get("flow_array", [])}
         counts = _stage_block_counts(planning)
-        sched_file = output_dir / "Flow" / "discharge.csv"
+        # --compress-csv auto (default) stores a table >= 4 KiB as
+        # discharge.csv.zst; the JSON keeps naming the logical table.
+        sched_file = resolve_csv_path(output_dir / "Flow" / "discharge.csv")
         assert sched_file.exists(), "Flow discharge schedule not emitted"
-        sched = pd.read_csv(sched_file)
+        sched = read_csv_frame(sched_file)
         checked = 0
         for name in ("ELTORO", "LMAULE", "CIPRESES"):
             plp = _plp_reservoir(plp_emb, name)

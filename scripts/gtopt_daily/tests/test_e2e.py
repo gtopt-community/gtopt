@@ -28,7 +28,8 @@ def _gtopt() -> str | None:
 
 
 @pytest.mark.integration
-def test_daily_case_solves_lp_then_week_mip(tmp_path: Path) -> None:
+@pytest.mark.parametrize("base", ["plp", "pcp"])
+def test_daily_case_solves_lp_then_week_mip(tmp_path: Path, base: str) -> None:
     exe = _gtopt()
     if exe is None:
         pytest.skip("compiled gtopt not available (GTOPT_BIN)")
@@ -40,7 +41,7 @@ def test_daily_case_solves_lp_then_week_mip(tmp_path: Path) -> None:
         case,
         DAY,
         tmp_path / "pcp",
-        BuildOptions(lp_iterations=8, mip_iterations=2, emission_price=35.0),
+        BuildOptions(lp_iterations=8, mip_iterations=2, emission_price=35.0, base=base),
     )
     out = tmp_path / "out"
     proc = subprocess.run(
@@ -65,5 +66,6 @@ def test_daily_case_solves_lp_then_week_mip(tmp_path: Path) -> None:
     assert phase0 and all(v > 0 for v in phase0)
     cuts = list((out / "cuts").glob("*.parquet")) if (out / "cuts").exists() else []
     assert cuts, "the cascade wrote no cut file"
-    em = list(out.rglob("EmissionSource/emissions_sol*"))
-    assert em, "no EmissionSource output with a carbon price"
+    if base == "plp":
+        em = list(out.rglob("EmissionSource/emissions_sol*"))
+        assert em, "no EmissionSource output with a carbon price"

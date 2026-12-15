@@ -1,5 +1,9 @@
 # psse2gtopt — PSS®E RAW to GTOpt Converter
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 Converts a **PSS®E** (Siemens *Power System Simulator for
 Engineering*) `.raw` power-flow file into a single-snapshot
 **multi-bus DC OPF** GTOpt JSON planning, mirroring the role
@@ -31,12 +35,12 @@ emits a GTOpt planning that `gtopt --lp-only` ingests directly:
 `use_kirchhoff = true` makes this a proper DC OPF; GTOpt auto-pins one
 reference bus per electrical island, so no slack handling is required.
 
-> ⚠️  **Format scope**: this targets the classic **rev 32/33** layout.
-> The newer **v34+ / RAWX / v35** format (a leading `@!IC,...` header
-> comment, a system-wide data block of `GENERAL` / `GAUSS` / `NEWTON` /
-> `RATING` lines, and reshaped generator/branch records) is **detected
-> and rejected** with an actionable error rather than parsed into a
-> garbage network.  Re-export the case as PSS/E v33 (or v32) RAW.
+**Format scope**: rev 32/33 use the classic positional reader; rev 34
+and 35 (a leading `@!IC,...` header, the system-wide `GENERAL` /
+`RATING` block, system switching devices, `NREG` in the generator
+record, 12 ratings per branch) go through the header-driven AC reader
+`psse2gtopt.ac_raw`, which reads the field positions from the `@!`
+column headers when present.  RAWX (JSON) is not read.
 
 ### Who needs this tool?
 
@@ -114,7 +118,14 @@ gtopt --lp-only -s gtopt_case/gtopt_case.json
 | `-l, --log-level LEVEL`       | `INFO`   | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`           |
 | `--no-color`                  | off      | Disable coloured output                                       |
 | `--operator ID`               | `auto`   | System operator whose conventions apply: `auto` (detect from the input), `none` (generic), or `aemo` / `amm` / `cen` / `coes` / `eor` / `xm`.  The choice is logged; it does not change the output today (operator rules are being moved out of the converters) |
-| `--source-version X`          | detected | RAW revision to assume (`32`, `33`); see [Supported source versions](#supported-source-versions) |
+| `--stab`                      | off      | Also write the gtopt-stability AC network case `<name>.net.json` (see [gtopt-stability outputs](#gtopt-stability-outputs)) |
+| `--dyr FILE`                  | —        | PSS/E `.dyr` dynamic data: also write the side-car `<name>.dyn.json` (implies `--stab`) |
+| `--unmodeled-generator P`     | `constant_power` | Side-car `options.unmodeled_generator` (`constant_power`, `error`, ...) |
+| `--stab-island main\|all`     | `main`   | Data repair (planning too): keep the energised island with the most buses (`main`) or every bus |
+| `--stab-z-min PU`             | `1e-4`   | Data repair: branches with `|z|` below PU get `x = PU` (0 disables) |
+| `--stab-z-min-tap PU`         | `1e-3`   | As `--stab-z-min` for branches with a ratio or shift |
+| `--declare-impedance-units`   | off      | Write `model_options.line_impedance_units = "pu"` (on once gtopt accepts the key) |
+| `--source-version X`          | detected | RAW revision to assume (`32` to `35`); see [Supported source versions](#supported-source-versions) |
 | `-V, --version`               | —        | Print version and exit                                        |
 
 ---
@@ -125,7 +136,8 @@ gtopt --lp-only -s gtopt_case/gtopt_case.json
 |----------|-----------|--------|-------|
 | `32` | yes | yes — `tests/data/ieee14.raw` | Classic comma-separated RAW |
 | `33` (default) | yes | yes — `tests/data/ieee39.raw`, `synthetic.raw` | Classic comma-separated RAW |
-| `34`, `35` | no | — | `@!` header / system-wide data block; rejected by the parser (export as v33) |
+| `34` | yes | yes — `tests/data/synth7_v34.raw` | System-wide block, switching devices; AC reader |
+| `35` | yes | yes — `tests/data/synth7_v35.raw` | `@!` column headers; AC reader |
 | `<= 31` | no | — | Parsed with a warning; treated as `32` |
 
 **Detection**: the `REV` field of the case-identification line (after a
@@ -311,7 +323,76 @@ source type column).
   shifters are ignored (standard DC-OPF assumptions).
 - **Single snapshot** — one operating point per `.raw`.  Convert each
   snapshot (MIN / MED / MAX, season, …) separately.
-- **rev 34+ / RAWX / v35** is rejected (see the format-scope note above).
+- **RAWX** (the JSON form of v35) is not read; export as RAW.
+- **HVDC, FACTS, GNE and induction machines** are not converted; the
+  stability outputs list them as `not_modeled` repairs.
+
+## gtopt-stability outputs
+
+`--stab` (or `--dyr FILE`) writes, next to the planning:
+
+| File | Content |
+|------|---------|
+| `<name>.net.json` | AC network case of gtopt-stability, keyed by the planning's uids: buses (uid = PSS/E number, 3-winding stars at `9000000 + k`), pi branches (`tap` / `shift` at `bus_a`, MATPOWER convention), generators at the RAW dispatch (`v_set` = solved VM on PV / slack buses), loads as P / Q at the solved VM (ZIP), shunts |
+| `<name>.dyn.json` | Schema v2 side-car (`docs/dyn-json.md` of gtopt-stability): one array per model, PSS/E CON order, `mbase` / `ra` / GENCLS `xdp` from the RAW generator record (REGCA1, WECC REGC_A, goes to `regca_array` with `mbase` only; CSVGN1, the static var compensator, to `csvgn1_array` with the reactor `mbase`); a GENCLS with H = 0 gets `infinite_inertia: true` (PSS/E's EMF of infinite inertia behind ZSORCE, not gtopt-stability's fixed terminal voltage); REECA1 / REECB1 to `reeca_array` / `reecb_array` and REPCA1 to `repca_array` (see below); GGOV1 (33 CONs, or 34 with DELT) to `ggov1_array`; models outside the schema, orphans and refused records in `unmapped_array` with the reason |
+| `<name>.stab_repairs.csv` | Every data repair, one row per element (also the side-car `network_repair_array`) |
+
+Conversions follow PSS/E: transformer ratio `t1/t2` (CW 1/2/3), shift
+`ANG1`, impedance `z·t2²` on the system base (CZ 1/2/3), magnetising
+admittance (CM 1/2) at the winding-1 bus, 3-winding units as a star
+`Z1 = ½(Z12 + Z31 − Z23)`, switched shunts at `BINIT`.  The check of a
+conversion is the bus mismatch at the RAW's solved voltages
+(`psse2gtopt.stab_case.mismatch`): below 2 MVA on ACTIVSg2000 (rev 34,
+2000 buses), WECC 179 and IEEE 118; at 1e-5 MVA on the solved
+`synth7` fixtures.
+
+Repairs (never silent): `outside_island` (`--stab-island main`),
+`reference_demoted`, `z_floor` (`--stab-z-min*`), `not_in_planning`
+(an element the DC planning leaves out, e.g. a zero-P load),
+`not_modeled` (HVDC / FACTS sections).
+
+**WECC renewables and GGOV1 in the side-car.**  Each controller is
+linked to the device it drives on the same unit (bus, id); one without
+it is an orphan in `unmapped_array` (an exciter / governor / PSS without
+a machine model or on a REGCA1, a PSS without an exciter, a REECA1 /
+REECB1 without a REGCA1, a second REEC on one converter, a REPCA1
+without a REEC).  Changes made to
+a mapped record are notes of its `provenance_array` entry and log
+warnings, never silent:
+
+- REECA1 / REECB1: the first ICON (remote bus of the voltage control)
+  has no gtopt-stability counterpart: a remote bus is a warning and the
+  terminal voltage is used.  PFLAG = 1 is written as 0 (no drive-train
+  model, speed 1 p.u.), Thld / Thld2 / Iqfrz > 0 are kept with a warning
+  (not modelled).  VDL1 / VDL2 points zero-padded after the last used
+  one are moved past it, flat (exact: the table holds its last value).
+  Flags outside 0 / 1 are refused.
+- REPCA1: `reec` = the REEC of its unit; ICON regulated bus -> `busr`
+  (0 = the unit's bus), measured branch from / to / ckt -> `line` (a
+  branch or 2-winding transformer) measured at its from bus
+  (`line_end`); `vref` = 0 (solved at initialisation, as PSS/E).
+  Without a branch PSS/E measures the unit's own output: mapped exactly
+  when the unit bus is radial (one line, the unit its only injection),
+  refused otherwise (gtopt-stability always measures a line).
+- GGOV1: `teng` > 0 and `dm` < 0 are refused (not modelled by
+  gtopt-stability); a limiting `rup` / `rdown` (|value| < 99) is a
+  warning; without DELT gtopt-stability's 0.005 s applies.
+
+`python -m psse2gtopt.dyr SIDE.dyn.json NET.net.json -o OUT.dyr` writes a
+side-car back as dyr; `dyr -> json -> dyr` is a fixed point after the
+first canonical write.
+
+**One network for gtopt and gtopt-stability.**  The stability case's
+repairs reach the planning too (`psse2gtopt.stab_case.apply_to_planning`,
+before the planning is written): elements outside the simulated island
+are dropped from both (planning elements left on a dropped bus as
+well, each an `outside_island` repair), a floored branch gets the same
+`x` (`r = 0`), the stability slack is the planning's `reference_theta`
+bus and a demoted reference loses it; each change is in the element's
+`description`.  `--declare-impedance-units` writes
+`model_options.line_impedance_units = "pu"` (psse2gtopt lines are per
+unit on the system base; off by default until the gtopt parser accepts
+the key).
 
 ---
 

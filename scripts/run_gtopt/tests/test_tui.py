@@ -1431,7 +1431,7 @@ def test_q_asks_confirmation_on_long_runs(tmp_path: Path):
     assert not display.quit_requested.is_set()
     assert display._quit_pending
     text = _render(display._build_display())
-    assert "Terminate gtopt now?" in text
+    assert "Stop gtopt now?" in text
     assert "[y/N]" in text
     display._handle_key("n")  # anything but y cancels
     assert not display._quit_pending and not display.quit_requested.is_set()

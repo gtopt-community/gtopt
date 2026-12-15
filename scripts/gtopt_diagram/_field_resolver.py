@@ -16,6 +16,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.committed_csv import resolve_csv_path
+
 logger = logging.getLogger(__name__)
 
 
@@ -119,7 +121,8 @@ class FieldSchedResolver:
 
         root = self._root()
         parquet_path = root / actual_class / f"{actual_field}.parquet"
-        csv_path = root / actual_class / f"{actual_field}.csv"
+        # x.csv, else x.csv.gz / x.csv.zst (committed CSVs >= 4 KiB).
+        csv_path = resolve_csv_path(root / actual_class / f"{actual_field}.csv")
 
         try:
             if parquet_path.exists():

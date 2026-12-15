@@ -282,6 +282,7 @@ class SensitivityLme:
         line_flow_by_uid: Optional[Mapping[int, float]] = None,
         rationing_cost_by_bus: Optional[Mapping[int, float]] = None,
         storage_rate: Optional[Callable[[list[Generator], set[int]], float]] = None,
+        rate_by_uid: Optional[Mapping[int, float]] = None,
         tol: Tolerances = Tolerances.default(),
     ) -> dict[int, LmeResult]:
         """Sensitivity LME for every bus in ``buses`` (one cell).
@@ -298,6 +299,10 @@ class SensitivityLme:
         * ``storage_rate(component_gens, marginal_uids)`` returns ``e*``
           of a storage marginal (the walk-up consequential rate); 0
           when not given.
+        * ``rate_by_uid``: per-unit ``e*`` overrides for this cell, e.g.
+          the consequential rate of an LNG tank-fed plant
+          (:func:`gtopt_marginal_units.lng.tank_fed_rates`); they win
+          over the unit's own rate and over ``storage_rate``.
         """
         out: dict[int, LmeResult] = {}
         by_comp: dict[int, list[int]] = {}
@@ -316,6 +321,7 @@ class SensitivityLme:
             line_flow_by_uid=line_flow_by_uid or {},
             rationing_cost_by_bus=rationing_cost_by_bus or {},
             storage_rate=storage_rate or _zero_rate,
+            rate_by_uid=rate_by_uid or {},
             tol=tol,
         )
         for comp, targets in by_comp.items():
@@ -360,7 +366,9 @@ class SensitivityLme:
         rates: list[float] = []
         for g in marginal:
             units.append((int(g.uid), int(g.bus_uid)))
-            if g.kind in _STORAGE_KIND_VALUES:
+            if int(g.uid) in cell.rate_by_uid:
+                rates.append(float(cell.rate_by_uid[int(g.uid)]))
+            elif g.kind in _STORAGE_KIND_VALUES:
                 rates.append(float(cell.storage_rate(gens, m_set)))
             else:
                 rates.append(float(g.emission_rate or 0.0))
@@ -540,6 +548,7 @@ class _CellInputs:
     line_flow_by_uid: Mapping[int, float]
     rationing_cost_by_bus: Mapping[int, float]
     storage_rate: Callable[[list[Generator], set[int]], float]
+    rate_by_uid: Mapping[int, float]
     tol: Tolerances
 
 

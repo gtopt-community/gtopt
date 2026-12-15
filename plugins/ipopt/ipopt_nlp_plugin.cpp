@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <span>
 #include <string>
@@ -323,9 +324,14 @@ public:
       char* end = nullptr;
       const double d = std::strtod(v.c_str(), &end);
       const bool numeric = end != nullptr && *end == '\0' && !v.empty();
-      if (numeric && v.find_first_of(".eE") == std::string::npos
-          && opts->SetIntegerValue(k, static_cast<Index>(d)))
-      {
+      // An integer only when `d` is a whole number inside Index's range:
+      // the cast of "99999999999", "nan" or "inf" was undefined.
+      const bool integral = numeric
+          && v.find_first_of(".eE") == std::string::npos && std::isfinite(d)
+          && std::trunc(d) == d
+          && d >= static_cast<double>(std::numeric_limits<Index>::min())
+          && d <= static_cast<double>(std::numeric_limits<Index>::max());
+      if (integral && opts->SetIntegerValue(k, static_cast<Index>(d))) {
         continue;
       }
       if (numeric && opts->SetNumericValue(k, d)) {

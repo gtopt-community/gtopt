@@ -48,15 +48,16 @@ Mapping to gtopt (``model_options``):
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import json
+import math
 import sys
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared import output_reader
 from gtopt_shared.download import download_to, offline, user_cache_dir
 from gtopt_shared.safe_archive import check_zip
 
@@ -493,32 +494,23 @@ def build(  # pylint: disable=too-many-locals,too-many-statements
     }
 
 
-def _csv_rows(path: Path) -> list[dict[str, str]]:
-    with path.open(newline="", encoding="utf-8") as fh:
-        return list(csv.DictReader(fh))
-
-
-def _by_uid(path: Path) -> dict[int, dict[int, float]]:
-    """``{uid: {block uid: value}}`` of a long-format gtopt CSV output
-    (``scenario, stage, block, uid, value``; block 0 for stage values)."""
+def _by_uid(out_dir: Path, cls: str, stem: str) -> dict[int, dict[int, float]]:
+    """``{uid: {block uid: value}}`` of the long gtopt output stream
+    ``<cls>/<stem>`` (block 0 for stage values), read through
+    :mod:`gtopt_shared.output_reader` (every ``output_partition``)."""
     out: dict[int, dict[int, float]] = {}
-    if not path.is_file():
+    df = output_reader.read_stream_pandas(out_dir, f"{cls}/{stem}")
+    if df is None:
         return out
-    for row in _csv_rows(path):
-        blk = out.setdefault(int(row["uid"]), {})
-        blk[int(row["block"])] = blk.get(int(row["block"]), 0.0) + float(
-            row["value"] or 0.0
-        )
+    for uid, block, value in zip(df["uid"], df["block"], df["value"], strict=True):
+        blk = out.setdefault(int(uid), {})
+        v = 0.0 if math.isnan(value) else float(value)
+        blk[int(block)] = blk.get(int(block), 0.0) + v
     return out
 
 
 def _first(vals: dict[int, float]) -> float:
     return next(iter(vals.values()), 0.0)
-
-
-def _out_file(out: Path, cls: str, stem: str) -> Path:
-    hits = sorted((out / cls).glob(f"{stem}*.csv"))
-    return hits[0] if hits else out / cls / f"{stem}.csv"
 
 
 def summarize(case: dict[str, Any], out: Path) -> dict[str, Any]:
@@ -538,10 +530,10 @@ def summarize(case: dict[str, Any], out: Path) -> dict[str, Any]:
         )
     }
     built: list[str] = []
-    cap_g = _by_uid(_out_file(out, "Generator", "capainst_sol"))
-    cap_l = _by_uid(_out_file(out, "Line", "capainst_sol"))
-    gen = _by_uid(_out_file(out, "Generator", "generation_sol"))
-    fail = _by_uid(_out_file(out, "Demand", "fail_sol"))
+    cap_g = _by_uid(out, "Generator", "capainst_sol")
+    cap_l = _by_uid(out, "Line", "capainst_sol")
+    gen = _by_uid(out, "Generator", "generation_sol")
+    fail = _by_uid(out, "Demand", "fail_sol")
     for g in sysd["generator_array"]:
         lvl = 0 if g["bus"] in t_buses else 1
         uid = int(g["uid"])

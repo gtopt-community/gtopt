@@ -1,7 +1,7 @@
 {
   "name": "gtopt-webservice",
-  "version": "1.3.0",
-  "description": "Web service for running GTOpt (Generation, Transmission and storage Optimization) cases",
+  "version": "1.4.0",
+  "description": "Web service for running gtopt optimization cases",
   "private": true,
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1",

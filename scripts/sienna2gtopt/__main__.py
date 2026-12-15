@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 from gtopt_config import add_log_level_argument, configure_logging
+from gtopt_shared.cli_flags import add_spill_om_cost_argument
 from gtopt_shared.json_planning import write_planning
 from gtopt_shared.source_versions import (
     add_source_version_argument,
@@ -102,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
             "or auto (stacked when the golden modelled the ORDC)."
         ),
     )
+    # Only the variants with reservoirs (cascading_hydro) consume it.
+    add_spill_om_cost_argument(parser)
     add_log_level_argument(parser)
     args = parser.parse_args(argv)
     configure_logging(args, fmt="%(levelname)s %(message)s")
@@ -140,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.variant == "battery_degeneracy":
         payload = builder(case, subcase=args.subcase)
         default_name = f"{args.variant}_{args.subcase}.json"
+    elif args.variant == "cascading_hydro":
+        payload = builder(case, spill_om_cost=args.spill_om_cost)
+        default_name = f"{args.variant}.json"
     else:
         payload = builder(case)
         default_name = f"{args.variant}.json"

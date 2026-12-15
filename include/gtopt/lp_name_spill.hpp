@@ -47,19 +47,15 @@
  */
 #pragma once
 
-#include <condition_variable>
-#include <deque>
 #include <filesystem>
 #include <map>
 #include <mutex>
-#include <set>
-#include <stop_token>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
+#include <gtopt/spill_store.hpp>
 
 namespace gtopt
 {
@@ -116,19 +112,14 @@ public:
   void drain();
 
 private:
-  void worker_loop(const std::stop_token& stop);
   /// Parquet stem (no extension) for `key`; `parquet_read_table` appends it.
   [[nodiscard]] std::filesystem::path stem_for(const std::string& key) const;
 
-  std::filesystem::path m_dir_;
+  /// The shared spill manager: directory lifecycle, async writer thread.
+  SpillStore m_store_;
 
-  mutable std::mutex m_mtx_;
-  std::condition_variable m_cv_;
-  std::deque<std::pair<std::string, LpLabelMeta>> m_queue_;
-  std::set<std::string> m_pending_;  ///< keys queued/in-flight, not yet on disk
-  std::set<std::string> m_known_;  ///< every key ever spilled (for load miss)
+  mutable std::mutex m_mtx_;  ///< guards `m_cache_`
   std::map<std::string, LpLabelMeta> m_cache_;  ///< loaded metadata
-  std::jthread m_worker_;
 };
 
 }  // namespace gtopt

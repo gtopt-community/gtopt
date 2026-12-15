@@ -24,6 +24,7 @@
 #include <gtopt/junction.hpp>
 #include <gtopt/object_lp.hpp>
 #include <gtopt/single_id.hpp>
+#include <gtopt/spill_om_cost.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
 
@@ -130,7 +131,19 @@ public:
     return find_or_empty_inner(drain_cols, scenario, stage);
   }
 
+  /// Spill O&M data of the reservoir whose junction this is (nullopt
+  /// when none).  Resolved on the first `add_to_lp` call, so it is
+  /// available to the waterways leaving this junction (built after it).
+  [[nodiscard]] const std::optional<SpillOmRef>& spill_om() const noexcept
+  {
+    return m_spill_om_;
+  }
+
 private:
+  void resolve_spill_om(const SystemContext& sc);
+
+  std::optional<SpillOmRef> m_spill_om_ {};
+  bool m_spill_om_resolved_ {false};
   STBIndexHolder<RowIndex> balance_rows;  ///< Balance constraint row indices
   STBIndexHolder<ColIndex> drain_cols;  ///< Drain variable column indices
 };

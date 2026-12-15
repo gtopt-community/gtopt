@@ -17,9 +17,9 @@
 #include <gtopt/demand_profile_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {

@@ -1214,9 +1214,16 @@ over the stage,
 \label{eq:lng_delivery}
 d^{\text{lng}}_{\tau,s,t,b} = D_{\tau,t} / T_t ,
 \end{equation}
-with $D_{\tau,t}$ the volume delivered in stage~$t$; the column carries
+with $D_{\tau,t}$ the volume delivered in stage~$t$, or, in the arrival
+delivery mode, a single cargo that lands in the first block of the
+stage, preceded by a hard room bound that requires enough free tank
+capacity before the ship berths (the gas is burnt beforehand, never
+vented, and the dual of the room row is the endogenous forced-use value
+of the cargo); the column carries
 no cost, so the purchase cost of a scheduled cargo is a constant outside
-the objective.  The vent column exists only when a vent penalty
+the objective.  A share of a scheduled cargo may also be released,
+diverted or cancelled up to a maximum, at the avoidable cost of doing
+so, so that must-take gas is burnt only while that is cheaper.  The vent column exists only when a vent penalty
 $c^{\text{vent}}_\tau$ is given, and then
 $0 \leq \text{vent}_{\tau,s,t,b} \leq \overline{\text{vent}}_\tau$
 (default 1000~m\textsuperscript{3}/h).  The volume stays within the
@@ -1564,6 +1571,18 @@ concentrated-solar power blocks.  Hydrogen, ammonia and thermal storage
 reuse the storage balance of Section~\ref{sec:battery}.  Together with
 the LNG terminal of Section~\ref{sec:lng}, the same LP therefore
 co-optimizes the power system and its fuel and power-to-X chains.
+
+\paragraph{Generic commodities.}
+Any other energy or material carrier is modelled by the same
+machinery: commodity nodes, storages and demands, and conversion
+technologies (\texttt{carrier\_process\_array}) that turn any number of
+input commodities into any number of outputs in fixed ratios per unit
+of activity, in up to eight modes sharing one capacity, with capacity
+factors, fixed and investment costs, and a lifetime after which each
+built module retires.  This is the element pattern of OSeMOSYS, so an
+OSeMOSYS data file converts losslessly
+(Section~\ref{sec:architecture}); the UTOPIA reference case is part of
+the validation of Section~\ref{sec:validation}.
 
 \subsection{Synchronous Inertia Requirements}
 \label{sec:inertia}

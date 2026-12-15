@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from plp2gtopt.compressed_open import compressed_open
+from gtopt_shared.json_input import is_json_name, load_json
 
 # Reference fields per element kind: (array_name, [bus-ref-field, ...]).
 # Only fields that resolve to a *bus* uid go here; junction/waterway refs are
@@ -66,8 +67,12 @@ class Case:
 
 def load_case(path: str | Path) -> Case:
     """Load a gtopt case JSON (optionally compressed) into a Case."""
-    with compressed_open(Path(path), encoding="utf-8", errors="strict") as f:
-        raw = json.load(f)
+    if is_json_name(path):
+        # x.json / x.json.gz / x.json.zst, plain first (gtopt's precedence).
+        raw = load_json(path)
+    else:
+        with compressed_open(Path(path), encoding="utf-8", errors="strict") as f:
+            raw = json.load(f)
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected top-level JSON object, got {type(raw)}")
     case = Case(raw=raw)

@@ -163,6 +163,11 @@ def convert_psse_case(options: dict[str, Any]) -> int:
     * ``single_bus`` — emit a copper-plate single-bus planning.
     * ``gen_costs`` / ``line_limits`` — optional CSV overlays with
       per-unit costs and per-branch ratings (see :mod:`psse2gtopt.overlay`).
+    * ``stab`` / ``dyr`` — write the gtopt-stability network case
+      ``<name>.net.json`` (and, with a ``.dyr``, the side-car
+      ``<name>.dyn.json``); ``stab_island``, ``stab_z_min``,
+      ``stab_z_min_tap`` and ``unmodeled_generator`` as in pf2gtopt
+      (see :mod:`psse2gtopt.stab_outputs`).
     * ``source_version`` — ``--source-version`` override of the RAW
       revision detected from the case-id line (logged, see
       :data:`psse2gtopt.raw_parser.SOURCE_FORMAT`).
@@ -235,8 +240,18 @@ def convert_psse_case(options: dict[str, Any]) -> int:
         line_limits=line_limits,
     )
 
-    write_planning(planning, output_file)
+    if options.get("declare_impedance_units") and not options.get("single_bus"):
+        # psse2gtopt lines are per unit on the system base (no voltage)
+        planning["options"]["model_options"]["line_impedance_units"] = "pu"
     output_dir.mkdir(parents=True, exist_ok=True)
+    if options.get("stab") or options.get("dyr"):
+        from .stab_outputs import (  # pylint: disable=import-outside-toplevel
+            write_stab_outputs,
+        )
+
+        # the network repairs reach the planning: write it afterwards
+        write_stab_outputs(raw_file, planning, output_file, options)
+    write_planning(planning, output_file)
     logger.info(
         "converted %s (%s rev %s) → %s",
         raw_file,

@@ -126,6 +126,12 @@ struct ThermalStorage
                                   ///< true for CSP (multi-day inertia common).
   OptBool daily_cycle {};  ///< PLP-style daily-cycle scaling.  Default false
                            ///< for CSP (TES typically spans more than 24 h).
+
+  /// Energy-equivalent factor [MWh/MWh_th]: deliverable MWh per stored unit.
+  /// Prices the SDDP elastic slack (VOLL =
+  /// `demand_fail_cost` × factor) and picks the LP energy scale.  Unset:
+  /// validation fills it with the discharge (output) efficiency.
+  OptReal energy_equivalent_factor {};
 };
 
 }  // namespace gtopt

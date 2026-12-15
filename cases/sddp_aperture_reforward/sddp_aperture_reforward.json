@@ -1,0 +1,219 @@
+{
+  "options": {
+    "method": "sddp",
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1.0,
+      "demand_fail_cost": 10000.0
+    },
+    "sddp_options": {
+      "max_iterations": 3,
+      "aperture_infeasibility": "feasibility_cut_reforward",
+      "aperture_fcut_reduced_iterations": 10
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1.0
+      },
+      {
+        "uid": 2,
+        "duration": 1.0
+      },
+      {
+        "uid": 3,
+        "duration": 1.0
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 1
+      },
+      {
+        "uid": 2,
+        "first_block": 1,
+        "count_block": 1
+      },
+      {
+        "uid": 3,
+        "first_block": 2,
+        "count_block": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 0.5
+      },
+      {
+        "uid": 2,
+        "probability_factor": 0.5
+      }
+    ],
+    "scene_array": [
+      {
+        "uid": 1,
+        "name": "scene1",
+        "first_scenario": 0,
+        "count_scenario": 1
+      }
+    ],
+    "phase_array": [
+      {
+        "uid": 1,
+        "first_stage": 0,
+        "count_stage": 1,
+        "apertures": [
+          1,
+          2
+        ]
+      },
+      {
+        "uid": 2,
+        "first_stage": 1,
+        "count_stage": 1,
+        "apertures": [
+          1,
+          2
+        ]
+      },
+      {
+        "uid": 3,
+        "first_stage": 2,
+        "count_stage": 1,
+        "apertures": [
+          1,
+          2
+        ]
+      }
+    ],
+    "aperture_array": [
+      {
+        "uid": 1,
+        "source_scenario": 1,
+        "probability_factor": 0.5
+      },
+      {
+        "uid": 2,
+        "source_scenario": 2,
+        "probability_factor": 0.5
+      }
+    ]
+  },
+  "system": {
+    "name": "sddp_aperture_reforward",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "bus1"
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "hydro_gen",
+        "bus": 1,
+        "gcost": 1.0,
+        "capacity": 30.0
+      },
+      {
+        "uid": 2,
+        "name": "thermal_gen",
+        "bus": 1,
+        "gcost": 100.0,
+        "capacity": 60.0
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "load1",
+        "bus": 1,
+        "capacity": 40.0
+      }
+    ],
+    "junction_array": [
+      {
+        "uid": 1,
+        "name": "j_up"
+      },
+      {
+        "uid": 2,
+        "name": "j_down",
+        "drain": true
+      }
+    ],
+    "waterway_array": [
+      {
+        "uid": 1,
+        "name": "ww1",
+        "junction_a": 1,
+        "junction_b": 2,
+        "fmin": 0.0,
+        "fmax": 100.0
+      }
+    ],
+    "reservoir_array": [
+      {
+        "uid": 1,
+        "name": "rsv1",
+        "junction": 1,
+        "capacity": 200.0,
+        "emin": 0.0,
+        "emax": 200.0,
+        "eini": 50.0,
+        "efin": 20.0,
+        "fmin": -1000.0,
+        "fmax": 1000.0,
+        "flow_conversion_rate": 1.0
+      }
+    ],
+    "flow_array": [
+      {
+        "uid": 1,
+        "name": "inflow",
+        "direction": 1,
+        "junction": 1,
+        "discharge": [
+          [
+            [
+              10.0
+            ],
+            [
+              10.0
+            ],
+            [
+              20.0
+            ]
+          ],
+          [
+            [
+              10.0
+            ],
+            [
+              10.0
+            ],
+            [
+              0.0
+            ]
+          ]
+        ]
+      }
+    ],
+    "turbine_array": [
+      {
+        "uid": 1,
+        "name": "tur1",
+        "waterway": 1,
+        "generator": 1,
+        "production_factor": 1.0
+      }
+    ]
+  }
+}

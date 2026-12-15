@@ -7,6 +7,10 @@ pandas>=2.2.3
 # incompatible libarrow_substrait/libarrow_flight shared objects.
 # pyarrow>=26,<27
 requests>=2.33.0
+# Topology view (gtopt_diagram layout helpers) and map layout checks.
+networkx>=3.2
+# Map view: Google Earth KMZ export.
+simplekml>=1.3.6
 # Production WSGI server (app.main() falls back to the Werkzeug dev server
 # when it is missing).
 waitress>=3.0.2

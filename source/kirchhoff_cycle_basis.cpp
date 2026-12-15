@@ -22,9 +22,9 @@
 #include <gtopt/kirchhoff_cycle_basis.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::kirchhoff::cycle_basis
 {
@@ -259,6 +259,11 @@ struct ResolvedLine
   double x_tau;  ///< τ · X / V², row coefficient on signed flow (0: tie)
   double phi_rad;  ///< phase-shift contribution to RHS
   bool active;  ///< false ⇒ skip in cycle building
+  /// Controllable PST: per-block angle columns α [deg] (LHS terms in
+  /// place of `phi_rad`, which is then 0), and max |α| [rad] for the
+  /// big-M bounds.  nullptr / 0 for a fixed-angle line.
+  const BIndexHolder<ColIndex>* pst_cols {nullptr};
+  double pst_abs_max_rad {0.0};
 };
 
 }  // namespace
@@ -358,26 +363,34 @@ std::size_t add_kvl_rows(
     // with `x = 0`: it closes loops and contributes only its phase
     // shift φ to the cycle RHS (τ multiplies x and is irrelevant).
     const auto x_opt = line.param_reactance(stage.uid());
-    const double V = line.param_voltage(stage.uid()).value_or(1.0);
-    const auto kind = sc.options().classify_line_reactance(x_opt, V);
+    const auto kind = line.kvl_kind(stage.uid(), sc.options());
     if (kind == LineKvlKind::dc) {
       resolved.push_back(rl);
       continue;
     }
     const double tau = line.param_tap_ratio(stage.uid()).value_or(1.0);
-    const double x_tau =
-        (kind == LineKvlKind::tie) ? 0.0 : tau * x_opt.value_or(0.0) / (V * V);
+    // V² of the impedance base: kV², or line_pu_base_mva (#968)
+    const double x_tau = (kind == LineKvlKind::tie) ? 0.0
+                                                    : tau * x_opt.value_or(0.0)
+            / line.impedance_v2(stage.uid(), sc.options().line_pu_base_mva());
     if (kind == LineKvlKind::ac && x_tau == 0.0) {
       resolved.push_back(rl);
       continue;
     }
+    // A controllable PST moves its angle to the LHS as the column α
+    // (`LineLP::add_phase_shift_cols`); the fixed φ is then not used.
+    const bool pst = line.is_controllable_pst();
     const double phi_deg =
-        line.param_phase_shift_deg(stage.uid()).value_or(0.0);
+        pst ? 0.0 : line.param_phase_shift_deg(stage.uid()).value_or(0.0);
     const double phi_rad = phi_deg * std::numbers::pi / 180.0;
 
     rl.x_tau = x_tau;
     rl.phi_rad = phi_rad;
     rl.active = true;
+    if (pst) {
+      rl.pst_cols = &line.phase_shift_cols_at(scenario, stage);
+      rl.pst_abs_max_rad = line.pst_abs_max_rad(stage.uid());
+    }
 
     // Resolve bus indices via Collection's uid/name maps.  Skipped
     // (line excluded from cycle topology) if either bus is unknown.
@@ -534,7 +547,7 @@ std::size_t add_kvl_rows(
     double sum_abs_phi = 0.0;
     for (const auto& ce : cycle) {
       const auto& rl = resolved[ce.line_index];
-      sum_abs_phi += std::abs(rl.phi_rad);
+      sum_abs_phi += std::abs(rl.phi_rad) + rl.pst_abs_max_rad;
     }
     return (2.0 * theta_max * static_cast<double>(cycle.size())) + sum_abs_phi;
   };
@@ -592,6 +605,9 @@ std::size_t add_kvl_rows(
 
     double rhs = 0.0;
     double max_x_tau = 0.0;
+    // Σ max|α| [rad] of the controllable PSTs in the cycle: widens the
+    // per_cycle big-M like |rhs| does for the fixed shifts.
+    double pst_slack = 0.0;
     // per_cycle big-M: Σ_e |x_τ_e|·F_e over the cycle (only when the row
     // is disjunctive) and each edge's own term, so M_l excludes l.
     double drop_sum = 0.0;
@@ -611,6 +627,13 @@ std::size_t add_kvl_rows(
       }
       const double coef_base = ce.sign * rl.x_tau;
       rhs += ce.sign * rl.phi_rad;
+      // Controllable PST: ε·(π/180)·α [deg → rad] on the LHS.
+      if (rl.pst_cols != nullptr) {
+        if (const auto it = rl.pst_cols->find(buid); it != rl.pst_cols->end()) {
+          flow_coeffs[it->second] += ce.sign * std::numbers::pi / 180.0;
+          pst_slack += rl.pst_abs_max_rad;
+        }
+      }
       if (coef_base == 0.0) {
         continue;  // zero-impedance tie: no flow term, only φ
       }
@@ -660,7 +683,7 @@ std::size_t add_kvl_rows(
       // make the LP infeasible — drop it either way, warn once per
       // (cycle, stage) in the inconsistent case.
       if (std::abs(rhs) > 1e-12 && block.uid() == blocks.front().uid()) {
-        spdlog::warn(
+        SPDLOG_WARN(
             "kirchhoff::cycle_basis: cycle {} consists only of "
             "zero-impedance ties with net phase shift {:.6g} rad ≠ 0 "
             "(scenario={}, stage={}) — KVL row dropped",
@@ -707,7 +730,7 @@ std::size_t add_kvl_rows(
             own = d;
           }
         }
-        m = drop_sum - own + std::abs(rhs);
+        m = drop_sum - own + std::abs(rhs) + pst_slack;
       }
       if (use_path && path_m < m) {
         m = path_m;
@@ -845,7 +868,7 @@ std::size_t add_kvl_rows(
   }
 
   if (m_count > 0 && stage.is_horizon_first()) {
-    spdlog::info(
+    SPDLOG_INFO(
         "kirchhoff::cycle_basis: {} disjunctive KVL term(s), big-M in "
         "[{:.4g}, {:.4g}] rad (kvl_big_m_mode={}, scenario={}, stage={})",
         m_count,
@@ -856,7 +879,7 @@ std::size_t add_kvl_rows(
         stage.uid());
   }
 
-  spdlog::debug(
+  SPDLOG_DEBUG(
       "kirchhoff::cycle_basis: emitted {} KVL row(s) "
       "({} cycle(s) × {} block(s), scenario={}, stage={}, row_scale={:.6g})",
       total_rows,

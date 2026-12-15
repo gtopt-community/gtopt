@@ -5,13 +5,17 @@
 
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <string>
 
 #include <doctest/doctest.h>
 #include <gtopt/matpower_case.hpp>
 #include <gtopt/utils.hpp>
+
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -185,4 +189,27 @@ TEST_CASE("MATPOWER reader rejects non-integer numbers")  // NOLINT
     CHECK_FALSE(parse_matpower("mpc.baseMVA =", "ci").has_value());
     CHECK_FALSE(parse_matpower("x mpc.baseMVA 100", "ci").has_value());
   }
+}
+
+TEST_CASE("MATPOWER reader refuses a file over the 64 MiB cap")  // NOLINT
+{
+  // Sparse files: only the size matters, the cap is checked before the
+  // read.  At the cap the file is read (and rejected as a case, not as
+  // too large); one byte more is refused by size.
+  constexpr std::uintmax_t cap = std::uintmax_t {64} * 1024 * 1024;
+  const auto dir = gtopt::test::unique_test_dir("matpower_cap");
+  const auto path = dir / "case.m";
+  {
+    std::ofstream out {path};
+    out << "function mpc = case\n";
+  }
+  std::filesystem::resize_file(path, cap);
+  const auto at_cap = acopf::read_matpower(path);
+  CHECK_FALSE((!at_cap.has_value() && at_cap.error().contains("-byte limit")));
+
+  std::filesystem::resize_file(path, cap + 1);
+  const auto over = acopf::read_matpower(path);
+  REQUIRE_FALSE(over.has_value());
+  CHECK(over.error().contains(std::format("over the {}-byte limit", cap)));
+  std::filesystem::remove_all(dir);
 }

@@ -256,13 +256,14 @@ def test_pairwise_wide_no_shared(tmp_path: Path) -> None:
     assert rd.streaming_pairwise_weighted_sum(ds_a, ds_b, _DUR) == 0.0
 
 
-def test_pairwise_single_files_never_pair(tmp_path: Path) -> None:
-    """Single-file datasets have no ``.parquet/`` key suffix: no pairing."""
+def test_pairwise_single_files_pair_whole(tmp_path: Path) -> None:
+    """Single-file streams pair as one cell each (key ``""``): their
+    product is summed, not dropped as unpaired (it used to be 0.0)."""
     for name in ("a", "b"):
         _write(tmp_path / f"{name}.parquet", pa.table({"block": [1], "uid:1": [1.0]}))
     ds_a = rd.open_dataset(tmp_path, "a")
     ds_b = rd.open_dataset(tmp_path, "b")
-    assert rd.streaming_pairwise_weighted_sum(ds_a, ds_b, _DUR) == 0.0
+    assert rd.streaming_pairwise_weighted_sum(ds_a, ds_b, _DUR) == 2.0
     for name in ("la", "lb"):
         _write(
             tmp_path / f"{name}.parquet",
@@ -278,7 +279,7 @@ def test_pairwise_single_files_never_pair(tmp_path: Path) -> None:
         )
     ds_la = rd.open_dataset(tmp_path, "la")
     ds_lb = rd.open_dataset(tmp_path, "lb")
-    assert rd.streaming_pairwise_weighted_sum(ds_la, ds_lb, _DUR) == 0.0
+    assert rd.streaming_pairwise_weighted_sum(ds_la, ds_lb, _DUR) == 2.0
 
 
 # ---------------------------------------------------------------------------

@@ -122,7 +122,7 @@ TEST_CASE(
   CHECK(pfac.name == "rsv1_pfac_1");
   CHECK(std::get<Uid>(pfac.reservoir) == Uid {1});
   CHECK(std::get<Uid>(pfac.turbine) == Uid {7});
-  CHECK(pfac.mean_production_factor == doctest::Approx(1.5));
+  CHECK(pfac.mean_production_factor.value_or(-1.0) == doctest::Approx(1.5));
 }
 
 TEST_CASE("expand_reservoir_constraints preserves existing uid and name")

@@ -19,12 +19,20 @@ import argparse
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 from gasnet2gtopt.common import BuildOptions
 from gasnet2gtopt.legacy import build_legacy
 from gasnet2gtopt.native import build_native
 from gasnet2gtopt.source_version import SOURCE_FORMAT, detect_version
 from gtopt_config import add_log_level_argument, configure_logging
+from gtopt_shared.element_options import (
+    ElementValueAction,
+    add_strict_names_argument,
+    on_unknown_policy,
+    parse_name_values,
+    expand_values,
+)
 from gtopt_shared.json_planning import write_planning
 from gtopt_shared.source_versions import (
     add_source_version_argument,
@@ -72,10 +80,13 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--booster-drive", choices=["gas", "electric"], default=None)
     ap.add_argument(
         "--plant-pmin",
-        action="append",
-        default=[],
+        action=ElementValueAction,
+        value_type=float,
+        default=None,
         metavar="GEN=BAR",
-        help="override a plant's minimum fuel-gas pressure [bar abs]",
+        help="override a plant's minimum fuel-gas pressure [bar abs] "
+        "(repeatable or comma list, globs allowed; GEN = generator of a "
+        "generator_gas_link)",
     )
     ap.add_argument(
         "--derate",
@@ -87,6 +98,7 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="ignore the plants' minimum fuel-gas pressure",
     )
+    add_strict_names_argument(ap)
     add_source_version_argument(ap, SOURCE_FORMAT)
     add_log_level_argument(ap)
     return ap
@@ -94,7 +106,12 @@ def make_parser() -> argparse.ArgumentParser:
 
 def options_from_args(args: argparse.Namespace) -> BuildOptions:
     """Maps parsed CLI arguments to :class:`BuildOptions`."""
-    pmin = {k: float(v) for k, v in (x.split("=", 1) for x in args.plant_pmin)}
+    raw = args.plant_pmin
+    pmin = (
+        dict(raw)
+        if isinstance(raw, dict)
+        else parse_name_values(raw, float, option="--plant-pmin")
+    )
     return BuildOptions(
         season=args.season,
         compressor=args.compressor,
@@ -111,12 +128,33 @@ def options_from_args(args: argparse.Namespace) -> BuildOptions:
     )
 
 
+def resolve_plant_pmin(
+    desc: dict[str, Any], opts: BuildOptions, *, strict: bool = False
+) -> None:
+    """Check ``--plant-pmin`` names against the gas links; expand globs.
+
+    A name that is no ``generator_gas_link_array`` generator logs a
+    WARNING with the closest names (an error with ``strict``).
+    """
+    if not opts.plant_pmin:
+        return
+    links = desc.get("gas_network", {}).get("generator_gas_link_array", [])
+    opts.plant_pmin = expand_values(
+        opts.plant_pmin,
+        [str(g["generator"]) for g in links],
+        option="--plant-pmin",
+        kind="gas-linked generator",
+        on_unknown=on_unknown_policy({"strict_names": strict}),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point; returns the process exit code."""
     args = make_parser().parse_args(argv)
     configure_logging(args, fmt="%(levelname)s %(message)s")
     desc = json.loads(args.gasnet.read_text(encoding="utf-8"))
     opts = options_from_args(args)
+    resolve_plant_pmin(desc, opts, strict=args.strict_names)
     build = build_legacy if args.legacy else build_native
     planning, meta = build(desc, opts)
     apply_source_version(

@@ -18,9 +18,10 @@
  *
  * ```text
  * INFEASIBLE iter=<i> scene=<s> phase=<p> cycle=<n> status=<solver status>
- * mode: <aggregated|multi_cut|state_repair|farkas_recursive> iter=… dest=<p-1>
+ * mode: <aggregated|multi_cut|state_repair|elastic_recursive> iter=… dest=<p-1>
  * cut: <Class>:<uid>[:<name>] <var> col=<c> coef=<v>
  * rhs: <sense> <v>
+ * trial: lhs=<cut LHS at the trial> viol=<violation at the trial>
  * INSTALLED iter=<i> scene=<s> phase=<p> dest=<p-1> rows=<n>
  * HOLGURAS iter=<i> scene=<s> phase=<p> mode=<m> fact_eps=<eps>
  * FAIL iter=<i> scene=<s> phase=<p> status=<st> reason=<why>

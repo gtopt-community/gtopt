@@ -14,11 +14,24 @@
 #include <gtopt/junction_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reservoir_lp.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/system_lp.hpp>
 
 namespace gtopt
 {
+
+void JunctionLP::resolve_spill_om(const SystemContext& sc)
+{
+  m_spill_om_resolved_ = true;
+  for (const auto& rsv : sc.elements<ReservoirLP>()) {
+    if (sc.element<JunctionLP>(rsv.junction_sid()).uid() == uid()) {
+      m_spill_om_ = SpillOmRef::from(rsv.reservoir());
+      return;
+    }
+  }
+}
 
 bool JunctionLP::add_to_lp(const SystemContext& sc,
                            const ScenarioLP& scenario,
@@ -26,6 +39,10 @@ bool JunctionLP::add_to_lp(const SystemContext& sc,
                            LinearProblem& lp)
 {
   static constexpr auto ampl_name = Element::class_name.snake_case();
+
+  if (!m_spill_om_resolved_) {
+    resolve_spill_om(sc);
+  }
 
   // Skip inactive junctions for this stage
   if (!is_active(stage)) {
@@ -43,7 +60,13 @@ bool JunctionLP::add_to_lp(const SystemContext& sc,
   map_reserve(brows, blocks.size());
   map_reserve(dcols, blocks.size());
 
-  const bool add_drain_col = drain();
+  // ``lp_reduction``: a drain with ``drain_capacity = 0`` is a column
+  // pinned at [0, 0] — no drain at all.  Not built (optimum-neutral; the
+  // drain output and the PAMPL ``junction.drain`` read 0, an implicit-0
+  // user-constraint term).
+  const bool zero_drain = sc.options().lp_reduction()
+      && junction().drain_capacity.value_or(DblMax) == 0.0;
+  const bool add_drain_col = drain() && !zero_drain;
   // Optional Junction fields ``drain_capacity`` / ``drain_cost`` let
   // plp2gtopt / plexos2gtopt encode PLP's ``VertMax`` / ``CVert``
   // (and PLEXOS's ``Storage.Max Spill`` / ``Spill Penalty``)
@@ -61,7 +84,14 @@ bool JunctionLP::add_to_lp(const SystemContext& sc,
   // build the same LP.  It used to enter the objective raw, i.e. without
   // the block duration and the scenario/stage cost factor.
   const double drain_uppb = junction().drain_capacity.value_or(DblMax);
-  const double drain_cost = junction().drain_cost.value_or(0.0);
+  //
+  // The drain of a reservoir's own junction is that reservoir's spill:
+  // the spill O&M cost (spill_om_cost.hpp) is added on top of
+  // `drain_cost` (0 when the option is off: byte-identical LP).
+  const double drain_cost = junction().drain_cost.value_or(0.0)
+      + (m_spill_om_.has_value()
+             ? spill_om_flow_cost(*m_spill_om_, sc.options().spill_om_cost())
+             : 0.0);
 
   for (auto&& block : blocks) {
     const auto buid = block.uid();

@@ -256,7 +256,7 @@
         "reservoir": {{ res_maule }},
         "segments": [
           {"volume": 0, "slope": 0, "constant": 0},
-          {"volume": {{ v_zone_normal }}, "slope": 0, "constant": {{ riego_max }}}
+          {"volume": {{ v_zone_normal }}, "slope": 0, "constant": {{ riego_cap }}}
         ]
       }
       {% if valor_riego > 0 %}
@@ -322,7 +322,7 @@
         "reservoir": {{ res_maule }},
         "segments": [
           {"volume": 0, "slope": 0, "constant": 0},
-          {"volume": {{ v_zone_extraord }}, "slope": 0, "constant": {{ riego_max }}},
+          {"volume": {{ v_zone_extraord }}, "slope": 0, "constant": {{ riego_cap }}},
           {"volume": {{ v_zone_normal }}, "slope": 0, "constant": 0}
         ]
       }
@@ -348,13 +348,13 @@
       "purpose": "generation",
       "direction": -1,
       "target": 0,
-      "fmax": {{ elec_day_max }},
+      "fmax": {{ comp_cap }},
       "use_average": true,
       "bound_rule": {
         "reservoir": {{ res_maule }},
         "segments": [
           {"volume": 0, "slope": 0, "constant": 0},
-          {"volume": {{ v_zone_normal }}, "slope": 0, "constant": {{ elec_day_max }}}
+          {"volume": {{ v_zone_normal }}, "slope": 0, "constant": {{ comp_cap }}}
         ]
       }
     },
@@ -469,7 +469,7 @@
       "purpose": "economy",
       "direction": -1,
       "target": 0,
-      "fmax": {{ qmax_invernada }}
+      "fmax": {{ embalsar_fmax }}
       {% if costo_embalsar > 0 %}
       ,"uvalue": {{ -costo_embalsar }}
       {% endif %}
@@ -571,6 +571,53 @@
     }
     {% endif %}
 
+    {% if regime_gate %}
+    ,{
+      "name": "maule_regimen_normal",
+      {# Stage-start regime gate: fixed at 1 in the normal regime
+         (Laguna del Maule V_util >= 581 hm3) and 0 below — fmin = fmax
+         = 1 clamped by the bound_rule (read at the stage-start volume,
+         as FijaMaule's RegimenNormal).  A numeric carrier: rows that
+         multiply it never hold a volume column. #}
+      "purpose": "carrier",
+      "direction": -1,
+      "fmin": 1,
+      "fmax": 1,
+      "bound_rule": {
+        "reservoir": {{ res_maule }},
+        "segments": [
+          {"volume": 0, "slope": 0, "constant": 0},
+          {"volume": {{ v_zone_normal }}, "slope": 0, "constant": 1}
+        ]
+      }
+    }
+    {% endif %}
+
+    {% if econ_invernada is not none %}
+    ,{
+      "name": "maule_econ_invernada",
+      {# PLP IQMEI: ENDESA's Invernada economias extracted from Laguna
+         del Maule, a term of the Maule partition anchor (genpdmaule.f:94)
+         and the only use of invernada_vol_econ.  Gated to the normal
+         regime unless EconInvernUsoEnReserva (plp_flags); the 2021
+         Supreme Court ruling allows them only in the upper portion. #}
+      "purpose": "generation",
+      "direction": -1,
+      "target": 0,
+      "fmax": {{ econ_invernada.fmax }},
+      "use_average": true
+      {% if econ_invernada.gated %}
+      ,"bound_rule": {
+        "reservoir": {{ res_maule }},
+        "segments": [
+          {"volume": 0, "slope": 0, "constant": 0},
+          {"volume": {{ v_zone_normal }}, "slope": 0, "constant": {{ econ_invernada.fmax }}}
+        ]
+      }
+      {% endif %}
+    }
+    {% endif %}
+
     {% for fr in district_flow_rights %}
     ,{{ fr }}
     {% endfor %}
@@ -661,14 +708,15 @@
     {# Ordinary-reserve elec rights (PLP IVMDOEF - IVMGOEF):
        provisioned p * (V_util - 129) (FijaMaule :802-810, :977-987),
        accrues p * QAflMaule (row :300-307, saving linked in the PAMPL),
-       re-provisioned every January from the Maule volume; zero in the
-       normal regime (V >= 581), so the provision never exceeds emax. #}
+       re-provisioned every January from the Maule volume.  Normal regime
+       (V >= 581): reserve_start holds the full provision p * 452
+       (refill row in the PAMPL), accrue (2026-11) provisions 0. #}
     {
       "name": "maule_vol_reserva_ord_elec",
       "purpose": "generation",
       "eini": {{ ledger.res_ini_elec }},
       "emax": {{ ledger.res_emax_elec }},
-      "saving_rate": {{ riego_max }},
+      "saving_rate": {{ ledger.res_saving_rate_elec }},
       "forfeit": true,
       "use_state_variable": true,
       "reset_month": "january",
@@ -677,7 +725,7 @@
         "segments": [
           {"volume": 0, "slope": 0, "constant": 0},
           {"volume": {{ ledger.res_rule_v_base }}, "slope": {{ ledger.p_elec }}, "constant": {{ -ledger.p_elec * ledger.res_rule_v_base }}},
-          {"volume": {{ ledger.res_rule_v_normal }}, "slope": 0, "constant": 0}
+          {"volume": {{ ledger.res_rule_v_normal }}, "slope": 0, "constant": {{ ledger.res_top_elec }}}
         ]
       }
     },
@@ -685,14 +733,15 @@
     {# Ordinary-reserve riego rights (PLP IVMDORF - IVMGORF):
        provisioned p * (V_util - 129) (FijaMaule :802-810, :977-987),
        accrues p * QAflMaule (row :300-307, saving linked in the PAMPL),
-       re-provisioned every January from the Maule volume; zero in the
-       normal regime (V >= 581), so the provision never exceeds emax. #}
+       re-provisioned every January from the Maule volume.  Normal regime
+       (V >= 581): reserve_start holds the full provision p * 452
+       (refill row in the PAMPL), accrue (2026-11) provisions 0. #}
     {
       "name": "maule_vol_reserva_ord_riego",
       "purpose": "irrigation",
       "eini": {{ ledger.res_ini_riego }},
       "emax": {{ ledger.res_emax_riego }},
-      "saving_rate": {{ riego_max }},
+      "saving_rate": {{ ledger.res_saving_rate_riego }},
       "forfeit": true,
       "use_state_variable": true,
       "reset_month": "january",
@@ -701,10 +750,32 @@
         "segments": [
           {"volume": 0, "slope": 0, "constant": 0},
           {"volume": {{ ledger.res_rule_v_base }}, "slope": {{ ledger.p_riego }}, "constant": {{ -ledger.p_riego * ledger.res_rule_v_base }}},
-          {"volume": {{ ledger.res_rule_v_normal }}, "slope": 0, "constant": 0}
+          {"volume": {{ ledger.res_rule_v_normal }}, "slope": 0, "constant": {{ ledger.res_top_riego }}}
         ]
       }
     }
+    {% if econ_invernada is not none %}
+    ,{
+      "name": "invernada_vol_econ",
+      {# PLP IVMDEIF (1947 art. 8): the Invernada economias.  saving =
+         release above the net natural inflow in the deficit stages
+         (invernada_holgura_superior, linked in the PAMPL; saving_rate
+         is 0 in the other stages), extraction = maule_econ_invernada.
+         Free disposal keeps the stock value >= 0. #}
+      "purpose": "economy",
+      "eini": {{ econ_invernada.eini }},
+      "saving_rate": {{ econ_invernada.saving_rate }},
+      "forfeit": true,
+      "use_state_variable": true
+      {% if econ_invernada.annual_forfeit %}
+      ,"reset_month": "january",
+      "reset_value": 0
+      {% endif %}
+      {% if econ_invernada.ecost > 0 %}
+      ,"ecost": {{ econ_invernada.ecost }}
+      {% endif %}
+    }
+    {% endif %}
 
   ],
 

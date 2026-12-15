@@ -101,7 +101,7 @@ def test_cpu_slot_variants() -> None:
 def test_main_without_gtopt_binary(tmp_path: Path, monkeypatch, capsys) -> None:
     (tmp_path / "catalog.json").write_text(json.dumps({"cases": []}))
     monkeypatch.delenv("GTOPT_BIN", raising=False)
-    monkeypatch.setattr(main_mod.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(main_mod, "find_gtopt_binary", lambda: None)
     assert main_mod.main(["--repo", str(tmp_path)]) == 2
     assert "gtopt binary not found" in capsys.readouterr().err
 
@@ -160,8 +160,13 @@ def test_run_gtopt_without_shell_keeps_core_limit(
     out = tmp_path / "out"
     (out).mkdir()
     (out / "model_1.lp").write_text("x", encoding="utf-8")
+    # gtopt's default lp_compression writes model*.lp.zst (gzip: .lp.gz).
+    (out / "model_2.lp.zst").write_bytes(b"x")
+    (out / "model_3.lp.gz").write_bytes(b"x")
+    (out / "model_1.scales.json").write_text("{}", encoding="utf-8")
     rc = checks.run_gtopt(spec, tmp_path / "c.json", None, out, lp_only=True)
     assert rc == 7
     hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
     assert (out / "lp_only.log").read_text(encoding="utf-8").strip() == str(hard)
-    assert not list(out.glob("model*.lp"))
+    assert not list(out.glob("model*.lp*"))
+    assert (out / "model_1.scales.json").is_file()

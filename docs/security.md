@@ -1,17 +1,101 @@
 # Security and hardening
 
-This page describes the opt-in hardening features of the `gtopt` binary.
-By default gtopt trusts its input: it is a tool a modeller runs on their
-own cases.  The features below are for operators who run cases supplied
-by other people (a shared service, a web front end, a batch queue) and
-want one case to stay away from the files of another.
+This page describes the hardening features of the `gtopt` binary and
+its Python tools.  gtopt and its tools are **closed by default**: they
+do not pick up code from outside their own install (or checkout) unless
+someone opens them by hand, on purpose, with a flag or variable that
+prints a warning ([Closed by default](#closed-by-default)).  Beyond that,
+gtopt trusts its input: it is a tool a modeller runs on their own cases.
+The opt-in features below are for operators who run cases supplied by
+other people (a shared service, a web front end, a batch queue) and want
+one case to stay away from the files of another.
 
+- [Closed by default](#closed-by-default)
 - [Path sandbox (`--sandbox-root`)](#path-sandbox---sandbox-root)
 - [Solver plugin trust (`--plugin-trust`, `--plugin-allowlist`)](#solver-plugin-trust---plugin-trust---plugin-allowlist)
 - [Solver parameter files](#solver-parameter-files)
+- [Input and output caps (2026-12 audit)](#input-and-output-caps-2026-12-audit)
 - [Fuzzing and sanitizers](#fuzzing-and-sanitizers)
 - [Supply chain](#supply-chain), [Release signing](#release-signing)
 - [Signed run policies (`--policy`)](#signed-run-policies---policy)
+
+## Closed by default
+
+Since 1.4.0, scripts, installed
+launchers, tests and the gtopt binary do **not** pick up external
+elements by default: foreign Python packages, the user or system
+site-packages, `PYTHONPATH`, plugins outside the install, a `gtopt`
+found on `PATH`.  Opening is possible only by hand and on purpose, and
+every opening prints a warning.  (Trigger: a stale `gtopt_scripts 1.1.0`
+installed with `pip --user` shadowed the checkout's `gtopt_shared` and
+broke the `e2e_*_sddp_validate` tests.)
+
+| Site | What it resolves | Before | Default now | Open it with (warns) |
+|------|------------------|--------|-------------|----------------------|
+| `install.sh --python` / `--ai` launchers in `$GTOPT_HOME/bin` (`~/.local/bin` with `--legacy-layout`) | the Python of the tools | symlink to the venv console script; `PYTHONPATH`, `PYTHONHOME`, user site, cwd honoured | `exec <venv>/bin/python3 -I <script>` (also the `--ai` GUI launcher) | `GTOPT_ALLOW_EXTERNAL_PYTHON=1` (one run); `install.sh --open-launchers` (old launchers, warning at every run) |
+| `gtopt_shared.gtopt_binary` (run_gtopt, gtopt_check_solvers, gtopt_sced, gtopt_opsim, gtopt_emission_dual, ...) | `gtopt`, `plp2gtopt`, `plexos2gtopt` | `GTOPT_BIN` > `PATH` > build dirs > CI cache | `GTOPT_BIN` > `<venv>/gtopt-bindir` (written by `install.sh`) > the checkout's build tree > the scripts dir of the install the packages belong to | `GTOPT_ALLOW_PATH_TOOLS=1` |
+| run_gtopt pre-checks / error-LP report | `gtopt_check_json`, `gtopt_check_lp` | `shutil.which` | same install (`find_gtopt_tool`) | `GTOPT_ALLOW_PATH_TOOLS=1` |
+| gtopt_check_json, gtopt_check_cases, gtopt2opendss, gtopt_check_fingerprint `--lp-only`, plexos2gtopt auto-lift and cut validation, plp2gtopt cut validation, gtopt_mcp, gtopt_reduce_network, the GUI | `gtopt` | `GTOPT_BIN` or `PATH` (the GUI also `/usr/local/bin`, `/usr/bin`, `~/.local/bin`; gtopt_reduce_network also imported the checkout's `tools/` through `sys.path`) | the shared resolver above (the GUI: `GTOPT_BIN`, its own install prefix, its venv) | `GTOPT_ALLOW_PATH_TOOLS=1`, or an explicit `--gtopt` / `GTOPT_BIN` |
+| gtopt_unit_study, opendss2gtopt `atd_study` / `vad_stochastic` | `gtopt` | `--gtopt` default `"gtopt"`, a `PATH` lookup at exec | the shared resolver | `--gtopt PATH` |
+| `gtopt_operators` | operator packages (code) from `gtopt.operators` entry points | every entry point in the environment | built-in operators only; entry points ignored with a warning | `GTOPT_ALLOW_EXTERNAL_OPERATORS=1` |
+| gtopt: solver, NLP and sparse-LU plugin search | `libgtopt_*.so` | `$GTOPT_PLUGIN_DIR`, exe-relative dirs, `/usr/local/lib/gtopt/plugins` | own tree only: `<prefix>/lib/gtopt/plugins` for an install; the build-tree dirs in a build tree; `$GTOPT_PLUGIN_DIR` only inside it | `--allow-external-plugins` / `GTOPT_ALLOW_EXTERNAL_PLUGINS=1` |
+| gtopt: `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH` | shared libraries | silent (per-plugin shadowing check only) | installed gtopt: warning on stderr; build tree: debug log | stricter: `--strict-loader` / `GTOPT_STRICT_LOADER=1` (exit 2) |
+| pytest (`scripts/conftest.py`, `tools/conftest.py`) | gtopt packages in tests and their subprocesses | `sys.path` order | every gtopt package must resolve in the checkout and no gtopt distribution may be installed outside it (an editable install of the same checkout is fine); `PYTHONPATH` exported to subprocesses; interpreter printed in the header | `GTOPT_TEST_ALLOW_EXTERNAL=1` |
+| CTest registrations | `PYTHONPATH` of the Python tools tests run | set per registration (only `add_sddp_case`) | every test: `PYTHONPATH=path_list_prepend:<checkout>/scripts` (`cmake_local/TestHermeticPython.cmake`) | `-DGTOPT_TEST_HERMETIC_PYTHON=OFF` |
+| `install.sh --check`, `tools/setup_sandbox.sh --check` | — | — | report stray gtopt distributions in the user / system site-packages and open launchers; exit 1 | — |
+
+**Own tree of the binary.**  An installed gtopt (install marker
+`<prefix>/share/gtopt/gtopt-installed`) owns its prefix.  A gtopt inside
+the build directory it was built in owns that build directory: the build
+tree is its own "install", so developer runs and ctest keep loading the
+plugins built next to the binary, and a `$GTOPT_PLUGIN_DIR` inside the
+build tree (the canary test) still counts.  `LD_LIBRARY_PATH` in a build
+tree is only logged at debug level: the TSan stage needs it for the
+instrumented snappy (`tools/build_tsan_snappy.sh`), and developers point
+it at solver builds on purpose.  Any other copy of the binary owns the
+parent of its directory.
+
+**`GTOPT_HOME` is not a search path.**  `install.sh`'s env scripts
+export `GTOPT_HOME` (the install dir, `~/opt/gtopt` by default).  Neither
+the gtopt binary (plugins: its own tree, above) nor the Python tools
+(`<venv>/gtopt-bindir`) read it, so pointing it elsewhere opens nothing;
+only `install.sh` uses it, as the default `--prefix`
+([install-layout.md](install-layout.md)).
+
+**Not closed, on purpose.**  Third-party programs (git, pdftotext,
+mdb-export, the highs / cbc / cplex command lines, ldd, node) are still
+found on `PATH`: they are not gtopt code.  `~/.gtopt.conf` /
+`$GTOPT_CONFIG` are the user's own option files (data); the current
+directory's `.gtopt.conf` is already read only when named with
+`--config`.  The system libraries gtopt links (Arrow, Boost, ...) are
+resolved by the dynamic loader and pinned by the dependency audit
+(`tools/dep_audit.lock`); the loader variables that redirect them now
+warn.  The developer scripts under `tools/` run from a checkout by hand
+and are not installed.  The test runs pin gtopt's own packages to the
+checkout; the third-party packages (numpy, pandas, ...) still come from
+the system or user site the developer installed them in (no project
+venv for CTest yet).
+
+The [sealed install](security/sealed-install.md) adds signatures and
+verification on top of this default: a signed manifest re-verified at
+every start, `-I -S` launchers, plugins loaded from the verified
+descriptor, refusal instead of warnings.
+
+**Boolean environment flags.**  Every `$GTOPT_*` switch above that the
+gtopt binary reads parses its value as a boolean, case-insensitively:
+`1` / `true` / `yes` / `on` turn it on, `0` / `false` / `no` / `off`
+(and an empty or unset value) turn it off, and any other text is **off
+with a warning naming the variable** — a garbage value must never act as
+an opt-in, because these flags steer security switches
+(`source/closed_runtime.cpp::parse_env_flag`, shared by
+`$GTOPT_ALLOW_EXTERNAL_PLUGINS`, `$GTOPT_STRICT_LOADER`,
+`$GTOPT_SOLVER_FALLBACK_ON_REFUSED`, `$GTOPT_<SOLVER>_ALLOW_UNPINNED`,
+`$GTOPT_SANDBOX_NO_SYMLINKS` and `$GTOPT_SEALED_REQUIRE_SIGNATURE`).
+Before 1.4.0 anything but `""` and `0` counted as on, so
+`GTOPT_STRICT_LOADER=false` enabled strict mode.  `$GTOPT_VERIFY_BINARY`
+and `$GTOPT_JSON_LENIENT` accept the same true-spellings and treat
+everything else as off (silently — they are conveniences, not security
+switches).
 
 ## Path sandbox (`--sandbox-root`)
 
@@ -66,6 +150,18 @@ What the sandbox enforces:
   solver plugins or the log sinks are checked by path.
 - **No writes through symlinks.**  A file that is written is never a
   symlink (`O_NOFOLLOW` semantics on the last component).
+- **Atomic replacement.**  Files that are rewritten while others may read
+  them (SDDP status, cascade progress, run manifest, output certificate,
+  cut-audit outputs, cascade hand-offs) go through one helper
+  (`include/gtopt/atomic_file.hpp`): an anonymous `O_TMPFILE` or a unique
+  `mkostemps` temporary `.<name>.<pid>.XXXXXX.tmp` in the target's own
+  directory, `fsync`, then `rename`.  Under the sandbox the final path
+  and its directory are checked before the temporary is created (the
+  temporary lives in that checked directory and is created exclusively,
+  never through a symlink) and the file gets mode `0640`.  A reader
+  never sees an empty or partial file, two writers never share a
+  temporary, and a failure removes the temporary and leaves the target
+  untouched.
 - **Explicit modes.**  Files created under the sandbox get mode `0640`
   and directories `0750`, whatever the umask.  Output files are still
   truncated and rewritten on a rerun; exclusive creation (`O_EXCL`) is
@@ -186,6 +282,124 @@ normative format: [Certification specification](design/certification-spec.md).
   signing (public transparency log) is deliberately not used, because
   case data can be private.
 
+## No file traces (temporaries and partial outputs)
+
+gtopt removes every temporary it creates:
+
+| Temporary | Name | Removed |
+|-----------|------|---------|
+| Result-stream staging | `.<name>.tmp` beside the target | at the commit / abandon; on any exit |
+| Atomic writer (state, manifests, cuts, basis, ...) | `.<name>.<pid>.XXXXXX.tmp`, or an anonymous `O_TMPFILE` inode | at the rename / failure; on any exit |
+| Cascade hand-off (sealed cuts) | `gtopt_cascade_<pid>_XXXXXX/` | when the cascade returns; on any exit |
+| Partial result file of an interrupted write-out | `.<name>.tmp` | removed by default; kept only with `keep_partial_outputs: true` (refused in confidential mode) |
+
+"On any exit" covers: a normal or error return, `std::terminate`, a
+forced exit (third SIGTERM / second Ctrl-C) and the `signal_handling =
+os` pass-through.  The last two run the cleanup in the signal
+dispatcher thread right before `_exit` / the re-raise.  Nothing can
+run code at a SIGKILL, a power loss or a crash signal.  For those:
+
+- the next gtopt run on the same output directory removes, at start,
+  the named temporaries whose pid is dead, and the pid-less staging
+  files `.<name>.tmp` while it holds an exclusive `flock` on the output
+  directory (no lock file is created; a file system without directory
+  locks, such as some NFS mounts, skips the pid-less part);
+- with anonymous `O_TMPFILE` staging (`output_anonymous_staging`,
+  always on in confidential mode) a file has no name until it is
+  complete, so a kill leaves nothing in the output tree.
+
+Files gtopt does not control, and how to contain them:
+
+- solver logs: every plugin (CPLEX, HiGHS, Gurobi, MindOpt, SCIP,
+  CLP/CBC) writes its log only to the path gtopt passes, inside the log
+  directory, and only when solver logging is on.  CPLEX's own fallbacks
+  (`./cplex.log`, the per-clone `clone<N>.log`) are switched off.
+- solver work files: CPLEX node files (`WorkDir`, default the working
+  directory) appear only when node files are sent to disk
+  (`NodeFileInd >= 2` in a solver parameter file); Gurobi's node files
+  only when `NodefileStart` is set.  gtopt never sets either, and does
+  not track or remove these files.  In confidential mode, do not set
+  them, or point `WorkDir` / `NodefileDir` at a private directory.
+- the log file and the log directory are kept on purpose (they are
+  outputs).
+- core dumps follow `ulimit -c` and the system `core_pattern`.
+
+## Run-control API
+
+gtopt is driven and watched through files in its output directory:
+`solver_status.json` (written by gtopt), `sddp_stop_request.json` (the
+API stop file) and `sddp_options.sentinel_file` (graceful stop when
+present), plus the run registry `$XDG_CACHE_HOME/gtopt/runs/`.
+Consumers: `run_gtopt` (dashboard, `--list`, `--attach`, `--stop`),
+`gtopt_monitor`, the web service / GUI, `gtopt_unit_study`.
+
+**Threat model.** A shared host: the home is on NFS and shared by several
+hosts, several users or agents run gtopt there, and output directories
+may be group-writable.  Another principal must not be able to stop a run,
+read its telemetry, or make gtopt / the tools write through a planted
+symlink.
+
+**Controls** (2026-12, audit below):
+
+- `sddp_options.api_stop_auth` (default `owner`): a stop / sentinel file
+  is trusted only when it is a regular file (lstat: no symlink), owned
+  by the uid running gtopt, not world-writable, and group-writable only
+  when its gid is the euid's primary gid (user private groups: `touch`
+  under umask 002 gives 0664); anything else is ignored with one
+  warning.  `any` = the legacy
+  existence test.  The content is never read.
+- `sddp_options.api_status_mode` (default `owner` = 0600; `group` = 0640;
+  `umask` = legacy): the mode of `solver_status.json` and its per-level
+  cascade copies.  Every status write goes through `write_file_atomic`
+  (unique temporary + `rename(2)`: a symlink at the name is replaced,
+  never followed).
+- Confidential market mode drops the objective-valued members of the
+  status document (`redact_confidential_status`).
+- With a path sandbox, a `sentinel_file` outside it is ignored.
+- Every tool writes the stop file through
+  `gtopt_shared.status.write_stop_request` (mkstemp 0600 + fsync +
+  `os.replace`) and reads the status through `read_status` (regular
+  file, non-blocking open, 64 MiB cap, `json` only).
+- `run_gtopt --stop <dir|pid>` is the supported graceful stop for
+  people and agents (writes the request, waits for the terminal status,
+  removes the request).
+
+### Audit (2026-12-08)
+Line numbers refer to the code before the fixes (`wip/all-int`
+d9a76076ca).
+
+| # | Location | Finding | Severity | Fix |
+|---|----------|---------|----------|-----|
+| 1 | `source/sddp_method.cpp:613-627` | Stop / sentinel test was `std::filesystem::exists`: follows symlinks, any owner, any mode.  Anyone able to create an entry in the output directory (group-writable dirs on the shared NFS home) or point the sentinel at a path they control could stop another user's run. | Medium | `api_stop_auth = owner` (lstat, own uid, no world write, group write only by the own primary group); `any` keeps the old test |
+| 2 | `source/sddp_method.cpp:613-627`, web service | The stop files' content is never parsed (existence only). | Info | none needed; documented |
+| 3 | `source/planning_method.cpp:202` | `sentinel_file` taken verbatim (relative to the CWD, `..` allowed); under a path sandbox it could probe the existence of a file outside the sandbox. | Low | ignored with a warning when outside the sandbox (`confined_sentinel_file`) |
+| 4 | `source/monolithic_method.cpp:51-56, 343-386` | The monolithic method honoured only signals; the API stop file and the sentinel were ignored (`run_gtopt` `s` did nothing; docs said "cannot stop early"). | Medium (functional) | poller thread raises a graceful `ProcessControl` stop: the running LP / MIP returns its incumbent, status `stopped`; off with `api_enabled = false` |
+| 5 | `source/atomic_file.cpp:468-476` via `include/gtopt/solver_monitor.hpp:350`, `source/solver_status_document.cpp:119` | `solver_status.json` got `0666 & ~umask` (0644 / 0664) without a sandbox: pid, version / revision, absolute plugin paths + SHA-256, run-manifest id and input hash, solver, method, SDDP bounds and gap readable by every user of the host. | Low | `api_status_mode` (default 0600) applied by every status writer |
+| 6 | `source/atomic_file.cpp` | Write through a symlink planted at `solver_status.json`: not possible (unique `O_EXCL` / `O_TMPFILE` temporary, then `rename(2)` replaces the link). | Info (OK) | regression test |
+| 7 | `source/cascade_method.cpp:2501-2512` | Per-level status copy with `std::filesystem::copy_file(overwrite_existing)`: opens the destination with `O_TRUNC` and **follows a symlink planted at `<level>/solver_status.json`**, so whoever can write the level directory could make the run overwrite any file the user may write.  The copy also inherited the source mode. | Medium | read without following (`read_file_nofollow`, 64 MiB cap) + `write_file_atomic` with `api_status_mode` |
+| 8 | `source/confidential_mode.cpp:608-690`, `source/solver_status.cpp` | Confidential mode: no leak found.  SDDP / cascade (the only writers of bounds) are refused; the monolithic status carries counts and times only; `model_input_hash` is the hash of the redacted snapshot.  No guard if that ever changes. | Info | defence in depth: `solver_status_to_json` drops bounds, gaps, per-scene bounds, boundary accounting while the mode is on |
+| 9 | `source/solver_status.cpp:72-120`, `scripts/run_gtopt/_attach.py:75-118` | Run registry `~/.cache/gtopt/runs/<pid>` under an NFS home shared by hosts: pids collide across hosts; `run_gtopt --list` on one host pruned the **live** runs of another (`kill(pid, 0)` is local); `--attach PID` could pick another host's run.  The entry was written with the umask mode, following a symlink. | Medium (fragile) | entries `<pid>@<host>`, other hosts listed but never pruned, legacy `<pid>` still read; written atomically, mode 0600 |
+| 10 | `scripts/gtopt_shared/status.py:186-202` | `read_status`: `json` (good) but no size cap and a blocking `read_text`: a FIFO planted at the name hangs the dashboard / monitor; a huge file is loaded whole. | Low | non-blocking open, regular files only, `MAX_STATUS_BYTES` = 64 MiB, `RecursionError` / bad UTF-8 handled |
+| 11 | `scripts/run_gtopt/_paths.py:178-191` | `write_stop_request`: `Path.write_text` (not atomic, mode from the umask, **follows a symlink planted at the name**: truncates and rewrites the target).  Under a 002 umask the file was 0664, which the new default policy would ignore. | Medium | shared `gtopt_shared.status.write_stop_request`: mkstemp (0600, `O_EXCL`) + fsync + `os.replace` |
+| 12 | `tools/run_emissions_lt.py:529-531`, `webservice/src/lib/jobs.ts:363` | Same non-atomic, umask-mode, symlink-following stop-file writes. | Low | shared writer; web service: 0600 temporary (`wx`) + rename |
+| 13 | `scripts/gtopt_unit_study/convergence.py:108-110` | `json.load` without cap; a half-written file raised. | Low | `read_status` (status `unreadable`) |
+| 14 | consumers | No `eval`, `pickle`, `yaml.load` or shell on status / stop data. | Info (OK) | — |
+| 15 | `include/gtopt/sddp_types.hpp:139` | gtopt never removes `sddp_stop_request.json`: a leftover file stops the next plain `gtopt` run after its first iteration (`run_gtopt` removes it before its own runs). | Low (fragile) | `run_gtopt --stop` removes the request once the run has ended and writes nothing for an ended run; open: no start-time rule in gtopt (NFS clock skew makes an mtime test unreliable) |
+| 16 | `source/sddp_method.cpp:629-664`, `source/cascade_method.cpp:2166-2320` | Graceful-stop coverage: SDDP stops at the next safe point and saves cuts (resumable with `--hot-start`); cascade leaves the level `in_progress` in `cascade_progress.json` (resumable), every level (including a MIP / commitment level, which is an `SDDPMethod`) uses the same check; the simulation pass ignores a graceful stop by design (`stop_simulation_mode`), a fast stop ends it; monolithic: see 4 (incumbent written, nothing to resume). | Info | — |
+| 17 | readers | TOCTOU between reading and a concurrent rewrite: harmless, the writer renames a complete file; a reader sees the old or the new document. | Info (OK) | — |
+
+Owner decision (2026-12-09): under the default `owner` policy a 0664 stop
+file (`touch` with a 002 umask) is accepted when its group is the user's
+private group.  Rule implemented (the simpler one): owner == euid, not
+world-writable, and, when group-writable, gid == the euid's primary gid
+(`getpwuid_r`, looked up once).  Group membership is NOT enumerated:
+`getgrgid` / `getpwent` are neither cheap nor reliable under NSS/LDAP, so
+the primary group is trusted as the user's own.  Hosts whose primary group
+is shared (e.g. `users`) should use `run_gtopt --stop` (0600) or
+`api_stop_auth` unchanged and `chmod 600`.  Still rejected: world-writable
+files, symlinks, non-regular files, files of another owner, and
+group-writable files of any other group.
+
 ## Related controls
 
 - `options.resource_limits` rejects oversized cases (blocks, LP size,
@@ -194,6 +408,50 @@ normative format: [Certification specification](design/certification-spec.md).
 - `--redact-paths` rewrites absolute paths in every log sink to their
   last component, so logs handed back to a tenant do not reveal the
   host's directory layout ([Usage](usage.md)).
+
+## Input and output caps (2026-12 audit)
+
+Findings of the 1.4.0 security audit on the input/output file surface,
+all merged fixes; none changes how a legitimate case runs.
+
+- **Decompression caps on every text reader.**  A planning JSON, a
+  `system_file`, a JSON user constraint, a merged case and a CSV are read
+  whole and may be stored compressed (`.gz` / `.zst`); the readers cap
+  the DECOMPRESSED content at 8 GiB when
+  `options.resource_limits.max_input_file_size` is unset (the
+  decompression-bomb default), honour `--set
+  resource_limits.max_input_file_size=N` at read time, and treat an
+  explicit `<= 0` as unlimited.  Past the cap the read fails with a
+  capacity error naming the limit and how to raise it.  See
+  [ResourceLimits Fields](planning-options.md#resourcelimits-fields).
+- **SDDP cut files.**  A cut Parquet file is capped at 1 GiB of bytes
+  and the materialised table at 50 million rows before a byte reaches
+  the decoder; the Parquet magic sniff and the CSV text reads go through
+  the same capped readers.
+- **Operator configuration reads.**  `read_matpower` input is capped at
+  64 MiB; the plugin / solver-parameter allow-lists at 1 MiB; `.prm` and
+  solver `cfg` files at 1 MiB; the INI config (`--config`) at 4 MiB; the
+  units and naming-dialects override JSONs at 8 MiB.
+- **Install manifest paths.**  `internalParameters.prefix_relpath` of
+  `install-manifest.json` must be a relative path (no backslash, no
+  CR/LF, at most 8 `..` climbs): the standard `../..` layout stays
+  legal, an absolute or wandering value no longer hijacks the path join
+  (`--verify-binary` / the `full` security tier refuse the manifest).
+- **Run certificate.**  A signing key handed over an inherited
+  descriptor (`$GTOPT_OUTPUT_SIGN_KEY=fd:N` /
+  `integrity_options.output_sign_key=fd:N`, the fd handoff used for an
+  ephemeral run key, never argv or the environment) is capped at 64 KiB;
+  `solution.csv` / `solver_status.json` are embedded into the
+  certificate only up to 64 MiB each (a larger file degrades the
+  certificate to "no data" with a warning note instead of being hashed
+  whole); a stream whose close failed never has its digest recorded, so
+  the certificate cannot certify a truncated output; a file that cannot
+  be sized mid-walk is skipped with a note instead of being hashed at a
+  bogus size.
+- **Domain rules.**  Min-up/down, peak-injection, commitment-logic and
+  seed-commitment rules never index outside a status column's value
+  vector: an out-of-range status skips the unit like the sibling guards
+  do, instead of reading out of bounds.
 
 ## Security-check profile (`--security-checks`)
 
@@ -306,7 +564,8 @@ Two opt-in controls tighten this for production:
 
 | CLI flag | Environment variable | Effect |
 |----------|----------------------|--------|
-| `--plugin-trust strict` | `GTOPT_PLUGIN_TRUST=strict` | Load plugins only from the pinned directory; refuse a plugin whose file or directory is not owned by root or the running user, or is group- or world-writable; drop file-naming solver parameters (below) |
+| `--plugin-trust strict` | `GTOPT_PLUGIN_TRUST=strict` | Load plugins only from the pinned directory; refuse a plugin whose file or directory is not owned by root or the running user, or is group- or world-writable; drop file-naming solver parameters from every parameter file (below) |
+| `--plugin-trust permissive` | `GTOPT_PLUGIN_TRUST=permissive` | Plugin loading as `standard`, and solver parameter files keep even the entries that name files or servers (the old default; the escape hatch for deployments whose own files set `log_file` and similar) |
 | `--plugin-allowlist FILE` | `GTOPT_PLUGIN_ALLOWLIST` | Load only plugins whose SHA-256 is listed in `FILE` (any trust mode) |
 
 **Strict mode makes every plugin check fatal.**  Under
@@ -338,7 +597,10 @@ directories next to the executable are not searched (a warning names an
 ignored `$GTOPT_PLUGIN_DIR`).  The compiled-in default is `standard`;
 a build for a service can make `strict` the default with
 `-DGTOPT_PLUGIN_TRUST_DEFAULT=strict`.  An unrecognised
-`$GTOPT_PLUGIN_TRUST` value selects `strict`.
+`$GTOPT_PLUGIN_TRUST` value selects `strict` for plugin loading; the
+solver-parameter side falls back to its default mode (file/server
+parameters dropped from case-supplied parameter files only, see
+[Solver parameter files](#solver-parameter-files)).
 
 The allow-list uses the `sha256sum` format, so it can be generated at
 install time:
@@ -356,23 +618,110 @@ from the file just before it is loaded; protect the plugin directory
 itself (`strict` checks owner and permissions) so the file cannot be
 replaced in between.
 
+### Plugin ABI hardening (audit 2026-12)
+
+Three P1 findings of the 2026-12 audit are fixed in the loader itself:
+
+- **Verify→dlopen TOCTOU.**  The pre-load checks read the plugin file by
+  path, and the historic `dlopen(path)` re-resolved it — a file swapped
+  in between loaded attacker code.  The standard loader now ports the
+  sealed loader's pattern on Linux: a `stat` snapshot before the checks,
+  then `open(O_RDONLY | O_CLOEXEC | O_NOFOLLOW)`, an inode comparison
+  against the snapshot, and the `dlopen` on the pinned descriptor
+  `/proc/self/fd/<n>` — a swap after the open cannot change what is
+  mapped.  The pinning descriptor stays open for the process lifetime
+  (deliberately leaked, like plugin handles): the mapping's link-map
+  name IS the `/proc` path, and the identity checks resolve it through
+  the descriptor — a closed one would dangle and the statically-linked
+  solver library of e.g. the CPLEX plugin would misidentify as a foreign
+  library.  (The sealed loader gets the same fix; residual: macOS has no
+  dlopen-able `/proc/self/fd` equivalent — its by-path `dlopen` keeps
+  the historic window.)
+- **Plugin→host POD writes.**  `gtopt_solver_build_info` and
+  `gtopt_solver_version_pin` take the HOST's struct size
+  (`int out_size`) and write at most that many bytes
+  (`versioned_pod_write`); the host accepts only the `struct_version`
+  values it knows.  A plugin built against newer headers can no longer
+  overflow the host's smaller buffer before any check runs
+  (`k_solver_abi_version` 24 carries the signature change; every in-tree
+  plugin ships in the same build).
+- **Versioned oracle table.**  `gtopt_oracle_ops` begins with
+  `size_t struct_size` (set by the plugin to its `sizeof`, validated by
+  the host before any op is called, ABI 2) — a table from an older
+  header reads its old `abi` as a tiny `struct_size` and is refused
+  instead of being called through garbage pointers.  Future ops append
+  to the struct and are gated per op on `struct_size`.
+
+## NVML (GPU monitor)
+
+`GpuMonitor` loads the NVIDIA driver library at run time — never a
+link-time dependency — but a bare-soname `dlopen("libnvidia-ml.so.1")`
+resolves through `LD_LIBRARY_PATH`/`LD_PRELOAD`: env-controlled code
+injection at every gtopt startup (the same audit's P1).  The load is
+therefore restricted: absolute candidates in root-owned system
+directories only (`/usr/lib*`, `/lib*`, `/usr/local/cuda*/compat`), each
+verified regular, root-owned and not group/other-writable after
+`realpath` resolution (a symlink escape is refused), and the loaded
+library must pass a canary — `nvmlSystemGetNVMLVersion` must exist and
+report a parseable version string — before any device handle is touched.
+
+The monitor is advisory (work-pool admission tokens); a host whose
+driver libraries live elsewhere — NixOS, hand-built containers —
+degrades to "no GPU" instead of loading an unverifiable library, and
+solves are unaffected.  The solver plugins' GPU libraries (cuOpt's own
+NVML use, e.g.) are the plugins' responsibility and keep their own
+verification.
+
 ## Solver parameter files
 
 `solver_options.param_file` (and the `*_warmstart` sibling files next to
 it) are parsed by gtopt and applied by the plugin with the solver's typed
 setters.  Some solver parameters name files or servers: HiGHS
-`log_file` / `write_model_file` / `solution_file`, CPLEX
-`CPXPARAM_WorkDir`, Gurobi `LogFile` / `ResultFile` / `ComputeServer`,
-cuOpt `user_problem_file`, and similar.
+`log_file` / `write_model_file` / `solution_file` / `read_basis_file`,
+CPLEX `CPXPARAM_WorkDir`, Gurobi `LogFile` / `ResultFile` /
+`ComputeServer`, cuOpt `user_problem_file` / `presolve_file`, and similar (the full list is
+`k_solver_file_params` in `solver_cfg.hpp`).  HiGHS opens `log_file` the
+moment the option is set — outside gtopt's path sandbox — and
+`read_basis_file` makes the solver read an arbitrary file during
+`run()`.
 
-- Under `--plugin-trust strict` those parameters are dropped with a
-  warning (the list is `k_solver_file_params` in `solver_cfg.hpp`).
+The default policy mode (no `$GTOPT_PLUGIN_TRUST`, or
+`GTOPT_PLUGIN_TRUST=standard`) drops those entries **from case-supplied
+parameter files only**: a file resolved against the case
+`input_directory` (including an auto-discovered
+`<input_directory>/solvers/<solver>.prm`) or any sibling a plugin derives
+from it (`highs_warmstart.opts`, `cuopt.cfg`, ...).  Parameter files that
+are the operator's own — absolute paths outside `input_directory`, the
+working-directory fallback — are applied unchanged.  The classification
+is recorded in `$GTOPT_CASE_SOLVER_PARAM_DIRS` during option resolution
+and read by the solver plugins.
+
+- `GTOPT_PLUGIN_TRUST=strict` (or `--plugin-trust strict`) drops
+  file/server parameters from EVERY parameter file, whatever its source,
+  along with the plugin-loading checks above.
+- `GTOPT_PLUGIN_TRUST=permissive` (accepted by `--plugin-trust` as
+  `standard` for plugin loading) restores the old behaviour: nothing is
+  dropped.  Use it only when the deployment's own parameter files
+  legitimately set `log_file` and friends.
 - `--solver-param-allowlist FILE` (`$GTOPT_SOLVER_PARAM_ALLOWLIST`), in
-  any trust mode, keeps only the parameter names listed in `FILE`, one per
-  line (`#` comments; case-insensitive).  An allow-list that cannot be read
-  drops every entry.
+  any trust mode, keeps only the parameter names listed in `FILE`, one
+  per line (`#` comments; case-insensitive) — the per-name escape hatch
+  for a case that needs one specific file parameter.  An allow-list that
+  cannot be read drops every entry.
 - Under a [path sandbox](#path-sandbox---sandbox-root) the `param_file`
   itself must lie inside the sandbox.
+
+## cuOpt remote execution
+
+cuOpt's C library (>= 26.08) embeds a gRPC client: with
+`CUOPT_REMOTE_HOST` / `CUOPT_REMOTE_PORT` in the environment,
+`cuOptSolve` sends the whole problem (matrix, bounds, costs) to that
+server and takes the solution back from it, in plaintext unless
+`CUOPT_TLS_ENABLED` is set, and even on a host without a GPU.  The cuOpt
+plugin refuses to create a backend or to solve while either variable is
+set (`SolverUnavailableError`: the validation probe drops cuOpt without a
+retry).  `GTOPT_CUOPT_ALLOW_REMOTE=1` is the explicit opt-in; the plugin
+then logs a warning.
 
 ## Fuzzing and sanitizers
 
@@ -417,29 +766,23 @@ CI stays light (HiGHS only); the sanitizer and fuzzing stages are local.
 
 A pushed version tag (`v*`) on the public repository runs
 `.github/workflows/release.yml`.  It builds gtopt with the
-pinned HiGHS plugin, packs `gtopt-<tag>-linux-x86_64.tar.gz`, writes the
-SBOM `gtopt.cdx.json`, relinks the same objects into the sealed variant
-`gtopt-<tag>-linux-x86_64-sealed.tar.zst` (install tree with a
-minisign-signed install manifest when the key is set;
-[security/sealed-install.md](security/sealed-install.md#36-published-variants)),
-and then:
+pinned HiGHS plugin, packs `gtopt-<tag>-linux-x86_64.tar.zst` and
+`.tar.gz`, writes the CycloneDX SBOM `gtopt.cdx.json`
+(`tools/generate_sbom.py`, also listed in `SHA256SUMS`), and then:
 
 1. `tools/sign_release.sh` writes `SHA256SUMS` over the assets and, when
    the signing key is configured, a [minisign](https://jedisct1.github.io/minisign/)
    signature `<asset>.minisig` for `SHA256SUMS` and every asset (Ed25519,
    the same tool as the [signed run policies](#signed-run-policies---policy);
    the trusted comment names the tag, commit and workflow run);
-2. GitHub artifact attestations (Sigstore keyless, the workflow's OIDC
-   identity, recorded in the public Rekor log): build provenance for both
-   tarballs, the SBOM and `SHA256SUMS`, and an SBOM attestation binding
-   `gtopt.cdx.json` to each tarball;
-3. everything is uploaded to a **draft** GitHub release, which the
+2. everything is uploaded to a **draft** GitHub release, which the
    maintainer reviews and publishes.
 
-The attestations need no key and are always produced.  The minisign
-signatures are optional: without the secret the signing step writes
-`SHA256SUMS` only, says "assets NOT signed" in the log and the job summary,
-and the release continues.
+The minisign signatures are optional: without the secret the signing step
+writes `SHA256SUMS` only, says "assets NOT signed" in the log and the job
+summary, and the release continues.  A sealed, signed install variant of
+the release is planned for a later release;
+see [security/sealed-install.md](security/sealed-install.md#36-published-variants).
 
 **Owner set-up** (once; no key is ever created or stored by the
 workflow or committed to the repository):
@@ -461,19 +804,26 @@ old key keep verifying with the old public key.
 **Verification** (users):
 
 ```bash
-gh release download v1.3.0 -R gtopt-community/gtopt -D rel
-tools/verify_release.sh -p minisign.pub --attestation rel
+gh release download v1.4.0 -R gtopt-community/gtopt -D rel
+tools/verify_release.sh -p minisign.pub rel
 #  hashes: SHA256SUMS lists every file and every hash matches
 #  -p / -P "RW...": every <asset>.minisig verifies with that key
 #    (default: .github/release-signing/minisign.pub of the checkout)
-#  --attestation: gh attestation verify <asset> -R gtopt-community/gtopt
 ```
 
-Without a key and without `--attestation` only the hashes are checked,
+Without a key only the hashes are checked,
 which proves the download is complete but not where it came from; the
 script prints a note saying so.  Manual equivalents:
-`sha256sum -c SHA256SUMS`, `minisign -Vm <asset> -p minisign.pub`,
-`gh attestation verify <asset> -R gtopt-community/gtopt`.
+`sha256sum -c SHA256SUMS`, `minisign -Vm <asset> -x <asset>.minisig -p minisign.pub`.
+
+**Release key** (releases from 1.4.0 on; `.github/release-signing/minisign.pub`):
+
+| Key id | Public key |
+|--------|------------|
+| `0E5F35563492AE23` | `RWQjrpI0VjVfDi/Vsdjy9oG1N5JGyCXOjDPT61r78pDv9GYEQPM4KM+j` |
+
+Releases up to 1.3.0 carry no minisign signatures and no SBOM
+(`SHA256SUMS` only).
 
 ## Signed run policies (`--policy`)
 

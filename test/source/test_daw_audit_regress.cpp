@@ -32,6 +32,7 @@
 #include <gtopt/json/json_strict.hpp>
 #include <gtopt/json/json_user_constraint.hpp>
 #include <gtopt/names_registry.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/unit_registry.hpp>
 
 using namespace gtopt;
@@ -69,16 +70,8 @@ bool contains(std::string_view text, std::string_view part)
 /// Sets GTOPT_JSON_LENIENT for the scope (tests run single-threaded).
 struct LenientScope
 {
-  LenientScope()
-  {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv(std::string {k_json_lenient_env}.c_str(), "1", 1);
-  }
-  ~LenientScope()
-  {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::unsetenv(std::string {k_json_lenient_env}.c_str());
-  }
+  LenientScope() { platform::set_env(std::string {k_json_lenient_env}, "1"); }
+  ~LenientScope() { platform::unset_env(std::string {k_json_lenient_env}); }
   LenientScope(const LenientScope&) = delete;
   LenientScope(LenientScope&&) = delete;
   LenientScope& operator=(const LenientScope&) = delete;
@@ -104,7 +97,8 @@ struct ExactBuffer
 
 // ---- mitigated -----------------------------------------------------------
 
-TEST_CASE("daw audit D-01: truncated literal of a cached member")  // NOLINT
+TEST_CASE("daw audit D-01: truncated literal of a cached member"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // daw's zero-terminated mode (a std::string document) skipped `t` / `f`
   // as four / five bytes without looking, past the NUL and the buffer.
@@ -119,7 +113,8 @@ TEST_CASE("daw audit D-01: truncated literal of a cached member")  // NOLINT
   CHECK((ok && ok->options.output_usage_metrics.value_or(false)));
 }
 
-TEST_CASE("daw audit D-02: registries read only inside their view")  // NOLINT
+TEST_CASE("daw audit D-02: registries read only inside their view"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // A number that ends a non-NUL-terminated view made daw's digit scanner
   // read one byte past it.  The registries now parse an owned copy.
@@ -129,7 +124,8 @@ TEST_CASE("daw audit D-02: registries read only inside their view")  // NOLINT
   CHECK_THROWS_AS(UnitRegistry {units.view()}, std::runtime_error);
 }
 
-TEST_CASE("daw audit D-10: data after the top-level object")  // NOLINT
+TEST_CASE("daw audit D-10: data after the top-level object"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // Two concatenated documents: the second one used to be dropped.
   CHECK(rejected(R"({"options": {"annual_discount_rate": 0.1}})"
@@ -144,7 +140,8 @@ TEST_CASE("daw audit D-10: data after the top-level object")  // NOLINT
              == doctest::Approx(0.1)));
 }
 
-TEST_CASE("daw audit D-13: hash comment running to the end")  // NOLINT
+TEST_CASE("daw audit D-13: hash comment running to the end"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // daw skipped a `#` comment after `[` with an unbounded newline search;
   // json_document() now guarantees a trailing newline.
@@ -162,7 +159,8 @@ TEST_CASE("daw audit D-13: hash comment running to the end")  // NOLINT
   CHECK(json_document(text) == "{}\n");  // idempotent
 }
 
-TEST_CASE("daw audit D-08: user-constraint JSON numbers")  // NOLINT
+TEST_CASE("daw audit D-08: user-constraint JSON numbers"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // A quoted number cached out of order came back as ~1e-7 under daw's
   // fast real parser; BoundedParsePolicy now parses reals precisely.
@@ -191,7 +189,8 @@ TEST_CASE("daw audit D-08: user-constraint JSON numbers")  // NOLINT
 
 // ---- wrong values: rejected by the strict JSON check --------------------
 
-TEST_CASE("daw audit D-03: integer overflow is rejected")  // NOLINT
+TEST_CASE("daw audit D-03: integer overflow is rejected"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // daw wraps silently: 4294967297 -> 1, 2147483648 -> -2147483648.
   CHECK(rejected(R"({"system": {"bus_array": [{"uid": 4294967297,)"
@@ -211,7 +210,8 @@ TEST_CASE("daw audit D-03: integer overflow is rejected")  // NOLINT
          && ok->system.bus_array.front().uid == Uid {2147483647}));
 }
 
-TEST_CASE("daw audit D-04: cached integer holding a non-integer")  // NOLINT
+TEST_CASE("daw audit D-04: cached integer holding a non-integer"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // Parsed from cached bounds: 1.5 -> 85, "12abc" -> 17451.
   CHECK(rejected(R"({"options": {"output_round_decimals": 1.5,)"
@@ -220,8 +220,9 @@ TEST_CASE("daw audit D-04: cached integer holding a non-integer")  // NOLINT
                  R"( "input_directory": "in"}})"));
 }
 
-TEST_CASE(
-    "daw audit D-05/D-06: cached string or bool of the wrong type")  // NOLINT
+TEST_CASE(  // NOLINT
+    "daw audit D-05/D-06: cached string or bool of the wrong type"
+    * doctest::test_suite("daw_regression"))
 {
   CHECK(rejected(R"({"options": {"output_directory": [1,2],)"
                  R"( "input_directory": "in"}})"));
@@ -275,7 +276,8 @@ std::string big_integer(std::size_t zeros)
 
 }  // namespace
 
-TEST_CASE("daw audit D-07: out-of-range numbers are rejected")  // NOLINT
+TEST_CASE("daw audit D-07: out-of-range numbers are rejected"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // daw 3.31 (IEEE754Precise) maps overflow AND underflow to +-inf:
   // 1e-400 -> +inf, -1e-400 -> -inf.  gtopt rejects literals
@@ -320,7 +322,8 @@ TEST_CASE("daw audit D-07: out-of-range numbers are rejected")  // NOLINT
   }
 }
 
-TEST_CASE("daw audit D-07: in-range extremes parse exactly")  // NOLINT
+TEST_CASE("daw audit D-07: in-range extremes parse exactly"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // Subnormals, the largest finite magnitudes and zero written with an
   // exponent stay accepted and keep their value (never +-inf, never 0
@@ -393,7 +396,8 @@ TEST_CASE("daw audit D-07: in-range extremes parse exactly")  // NOLINT
   }
 }
 
-TEST_CASE("daw audit D-07: number range check under --json-lenient")  // NOLINT
+TEST_CASE("daw audit D-07: number range check under --json-lenient"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   const LenientScope lenient;
   REQUIRE(json_lenient());
@@ -418,7 +422,8 @@ TEST_CASE("daw audit D-07: number range check under --json-lenient")  // NOLINT
                        R"( "annual_discount_rate": 0.2}})"));
 }
 
-TEST_CASE("daw audit D-07: lexical number range pass")  // NOLINT
+TEST_CASE("daw audit D-07: lexical number range pass"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   CHECK_FALSE(validate_json_numbers(R"({"a": [1, -2.5e3, 1e308, 1e-320]})"));
   // Strings and comments are skipped; the position is 1-based.
@@ -444,7 +449,8 @@ TEST_CASE("daw audit D-07: lexical number range pass")  // NOLINT
       "outside the range of a double"));
 }
 
-TEST_CASE("daw audit D-07: --set rejects an out-of-range number")  // NOLINT
+TEST_CASE("daw audit D-07: --set rejects an out-of-range number"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   auto planning = parse_planning_json(R"({"options": {}})");
   CHECK_FALSE(apply_set_options(planning, {"annual_discount_rate=1e-400"}));
@@ -455,7 +461,8 @@ TEST_CASE("daw audit D-07: --set rejects an out-of-range number")  // NOLINT
         == FP_SUBNORMAL);
 }
 
-TEST_CASE("daw audit D-09: invalid number and escape tokens")  // NOLINT
+TEST_CASE("daw audit D-09: invalid number and escape tokens"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   CHECK(rejected(R"({"options": {"annual_discount_rate": -}})"));
   CHECK(rejected(R"({"options": {"annual_discount_rate": 1.}})"));
@@ -475,7 +482,8 @@ TEST_CASE("daw audit D-09: invalid number and escape tokens")  // NOLINT
   CHECK((ok && ok->options.output_directory.has_value()));
 }
 
-TEST_CASE("daw audit D-11: duplicate member names")  // NOLINT
+TEST_CASE("daw audit D-11: duplicate member names"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   CHECK(rejected(R"({"options": {"annual_discount_rate": 0.1,)"
                  R"( "annual_discount_rate": 0.2}})"));
@@ -488,7 +496,8 @@ TEST_CASE("daw audit D-11: duplicate member names")  // NOLINT
   CHECK(contains(strict_error(doc), R"(duplicate member "k3")"));
 }
 
-TEST_CASE("daw audit D-12: unknown directive kind")  // NOLINT
+TEST_CASE("daw audit D-12: unknown directive kind"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   CHECK(rejected(R"({"system": {"user_constraint_array": [{"uid": 1,)"
                  R"( "name": "c", "expression": "x",)"
@@ -500,7 +509,8 @@ TEST_CASE("daw audit D-12: unknown directive kind")  // NOLINT
   CHECK(contains(err, R"(unknown value "bogus")"));
 }
 
-TEST_CASE("strict JSON check: messages name the path and the value")  // NOLINT
+TEST_CASE("strict JSON check: messages name the path and the value"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   const auto err = strict_error(
       "{\"system\": {\"bus_array\": [{\"uid\": 1, \"name\": \"a\"},\n"
@@ -527,7 +537,8 @@ TEST_CASE("strict JSON check: messages name the path and the value")  // NOLINT
   }
 }
 
-TEST_CASE("strict JSON check: valid input parses as before")  // NOLINT
+TEST_CASE("strict JSON check: valid input parses as before"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // Field schedules (number / array / file name), nulls, comments,
   // nested arrays and unknown-to-the-check names are untouched.
@@ -559,7 +570,8 @@ TEST_CASE("strict JSON check: valid input parses as before")  // NOLINT
   CHECK_FALSE(rejected(trailing));
 }
 
-TEST_CASE("strict JSON check: redacted message")  // NOLINT
+TEST_CASE("strict JSON check: redacted message"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   const auto err =
       validate_json_strict(R"({"options": {"use_single_bus": SECRET}})",
@@ -571,7 +583,8 @@ TEST_CASE("strict JSON check: redacted message")  // NOLINT
   CHECK_FALSE(contains(err.value_or(""), "SECRET"));
 }
 
-TEST_CASE("strict JSON check: --json-lenient restores the old parse")  // NOLINT
+TEST_CASE("strict JSON check: --json-lenient restores the old parse"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   constexpr std::string_view dup =
       R"({"options": {"annual_discount_rate": 0.1,)"
@@ -587,7 +600,8 @@ TEST_CASE("strict JSON check: --json-lenient restores the old parse")  // NOLINT
              == doctest::Approx(0.2)));  // daw: last wins
 }
 
-TEST_CASE("strict JSON check: concurrent first use of both roots")  // NOLINT
+TEST_CASE("strict JSON check: concurrent first use of both roots"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // Both roots come from one thread-safe static initialiser: a first
   // planning check racing a first user-constraint check must not touch the

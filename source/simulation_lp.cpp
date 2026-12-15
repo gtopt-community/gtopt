@@ -23,6 +23,7 @@
 #include <map>
 #include <string>
 
+#include <gtopt/annual_discount_rate.hpp>
 #include <gtopt/arrow_index_cache.hpp>
 #include <gtopt/scene.hpp>
 #include <gtopt/simulation_lp.hpp>
@@ -54,9 +55,7 @@ auto create_block_array(const Simulation& simulation)
 auto create_stage_array(const Simulation& simulation,
                         const PlanningOptionsLP& options)
 {
-  // Prefer simulation.annual_discount_rate, fall back to options
-  const auto rate =
-      simulation.annual_discount_rate.value_or(options.annual_discount_rate());
+  const auto rate = effective_annual_discount_rate(simulation, options);
 
   return std::ranges::to<std::vector>(
       enumerate_active<StageIndex>(simulation.stage_array)
@@ -309,9 +308,10 @@ void SimulationLP::log_dropped_term_summary() const
     }
     SPDLOG_WARN(
         "user_constraint '{}': {} `_prev` term(s) at the first block of a "
-        "later phase read 0 — the previous phase's value is not carried "
-        "across phases (known limitation; e.g. a ramp row is unconstrained "
-        "against the previous phase there) ({})",
+        "later phase have no previous-block value — the previous phase's "
+        "value is not carried across phases, so the row is not emitted at "
+        "that block (a ramp is not enforced across the phase boundary) "
+        "({})",
         name,
         total,
         detail);

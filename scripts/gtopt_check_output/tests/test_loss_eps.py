@@ -7,6 +7,7 @@ import copy
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from gtopt_check_output._checks import check_loss_eps, run_all_checks
 from gtopt_check_output._loss_arbitrage import (
@@ -150,3 +151,18 @@ def test_top_limit_and_missing_streams(tmp_path: Path) -> None:
     _write(only / "Bus" / "balance_dual", [(1, 1, 1, 1, -3.0)])
     (v,) = detect_loss_eps_invalidated(only, _PLANNING)
     assert v.excess_mw == 0.0
+
+
+def test_file_referenced_resistance_is_skipped_with_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A schedule-valued Line.resistance crashed the screen; it must not."""
+    planning = copy.deepcopy(_PLANNING)
+    planning["system"]["line_array"][0]["resistance"] = "resistance"
+    res = _results(tmp_path, [(1, 1, 1, 1, -5.0)])
+    with caplog.at_level("WARNING"):
+        viol = detect_loss_eps_invalidated(res, planning)
+    # L1 has no static resistance: no guard to screen, no crash.
+    assert not viol
+    assert "file-referenced schedule" in caplog.text
+    assert "L1" in caplog.text

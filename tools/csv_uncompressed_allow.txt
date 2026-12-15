@@ -1,0 +1,27 @@
+# Allowlist of tools/check_committed_csv.py: committed CSV files exempt
+# from the size rule (>= 4 KiB stored as .csv.zst, smaller ones plain;
+# docs/input-data.md, "Compressed CSV files").  One entry per line:
+#
+#   <path or glob, relative to the checkout> | <reason>
+#
+# `*` also matches `/`.  An entry needs a reason; a full-tree run fails on
+# an entry that matches no tracked CSV (delete it when the file goes).
+# Valid reasons: the bytes must stay as they are (signed vectors, fuzzer
+# seeds), the file is documentation read in the browser, or it is a
+# hand-edited reference table / template whose review needs line diffs
+# (comment headers, per-row notes and sources).  Never "too much work":
+# generated tables are compressed and their readers resolve x.csv to
+# x.csv.zst.
+
+# --- Bytes that must stay exactly as committed ---
+fuzz/corpus/* | fuzzer seed inputs, fed to the CSV parser byte for byte
+test/fixtures/certification/* | signed certification vectors (SHA256SUMS + minisign over the exact bytes)
+
+# --- Documentation data, read in the browser next to the Markdown ---
+docs/irrigation/analysis/data/maule_plp_history.csv | linked from maule_savings_history_from_plp.md for reading on GitHub
+docs/irrigation/sources/maule_plp_history_runs.csv | run list linked from maule_savings_history_from_plp.md for reading on GitHub
+
+# --- Hand-edited reference tables and templates, reviewed by line diffs ---
+scripts/plexos2gtopt/data/plexos_irrigation_map.csv | hand-written PLP agreement -> PLEXOS map with a 20-line comment header (_irrigation.py skips # lines)
+scripts/plexos2gtopt/data/plexos_irrigation_topology.csv | hand-written physical Maule topology with a 56-line sourced comment header (_irrigation.py skips # lines)
+scripts/gtopt_expand/templates/ror_equivalence.csv | user-facing whitelist template, copied and edited by hand (--ror-as-reservoirs)

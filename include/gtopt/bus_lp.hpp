@@ -152,6 +152,16 @@ public:
     return lookup_inner(theta_cols, scenario, stage, buid);
   }
 
+  /// LinDistFlow `w` column of a block, including the lazily created
+  /// fixed `w` of a DC-zone bus of the mixed model (user-constraint
+  /// fallback of `bus.vsq`, like `lookup_theta_col`).
+  std::optional<ColIndex> lookup_vsq_col(const ScenarioLP& scenario,
+                                         const StageLP& stage,
+                                         BlockUid buid) const noexcept
+  {
+    return lookup_inner(vsq_cols, scenario, stage, buid);
+  }
+
   /// AC check voltage magnitude [p.u.] of a block (`ldf_ac_check`).
   void set_ac_voltage(const ScenarioLP& scenario,
                       const StageLP& stage,

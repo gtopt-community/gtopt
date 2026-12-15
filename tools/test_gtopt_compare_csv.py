@@ -245,3 +245,89 @@ def test_abs_tolerance_never_relaxes_the_objective(tmp_path):
     actual = _GOLDEN.replace("23163.424133184083", "23163.9")
     errors, _ = _compare(tmp_path, actual, _GOLDEN, strict=True, abs_tolerance=1.0)
     assert errors
+
+
+# ── compressed goldens (committed CSVs >= 4 KiB are .csv.zst) ────────────
+
+
+def _zst(data: bytes) -> bytes:
+    import zstandard  # pylint: disable=import-outside-toplevel
+
+    return zstandard.ZstdCompressor(level=19).compress(data)
+
+
+def test_zst_golden_read_and_resolved_from_csv_name(tmp_path):
+    actual = tmp_path / "actual.csv"
+    actual.write_text(_GOLDEN, encoding="utf-8")
+    golden = tmp_path / "golden.csv"
+    (tmp_path / "golden.csv.zst").write_bytes(_zst(_GOLDEN.encode()))
+    # Named .csv, only .csv.zst committed: resolved and decompressed.
+    assert gtopt_compare_csv.resolve_csv_path(str(golden)) == str(golden) + ".zst"
+    errors, _ = gtopt_compare_csv.compare_csv(str(actual), str(golden))
+    assert not errors
+    assert gtopt_compare_csv.main([str(actual), str(golden), "--strict"]) == 0
+
+
+def test_plain_csv_wins_and_other_codecs(tmp_path):
+    import bz2  # pylint: disable=import-outside-toplevel
+    import gzip  # pylint: disable=import-outside-toplevel
+    import lzma  # pylint: disable=import-outside-toplevel
+
+    plain = tmp_path / "x.csv"
+    plain.write_text("a\n1\n", encoding="utf-8")
+    (tmp_path / "x.csv.zst").write_bytes(_zst(b"a\n2\n"))
+    assert gtopt_compare_csv.read_csv_text(str(plain)) == "a\n1\n"
+    for ext, comp in (
+        (".gz", gzip.compress),
+        (".xz", lzma.compress),
+        (".bz2", bz2.compress),
+    ):
+        path = tmp_path / f"y.csv{ext}"
+        path.write_bytes(comp(b"a\n3\n"))
+        assert gtopt_compare_csv.read_csv_text(str(path)) == "a\n3\n"
+    # Not a .csv name: returned unchanged even when missing.
+    assert gtopt_compare_csv.resolve_csv_path("nope.txt") == "nope.txt"
+
+
+def test_zstd_fallbacks(tmp_path, monkeypatch):
+    """Without compression.zstd / zstandard the zstd command decodes."""
+    real_import = gtopt_compare_csv.importlib.import_module
+
+    def no_modules(name):
+        if name in ("compression.zstd", "zstandard"):
+            raise ImportError(name)
+        return real_import(name)
+
+    monkeypatch.setattr(gtopt_compare_csv.importlib, "import_module", no_modules)
+    path = tmp_path / "z.csv.zst"
+    path.write_bytes(_zst(b"a\n4\n"))
+    if gtopt_compare_csv.shutil.which("zstd"):
+        assert gtopt_compare_csv.read_csv_text(str(path)) == "a\n4\n"
+    monkeypatch.setattr(gtopt_compare_csv.shutil, "which", lambda _n: None)
+    try:
+        gtopt_compare_csv.read_csv_text(str(path))
+    except RuntimeError as exc:
+        assert "zstd" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError")
+
+
+def test_zstandard_path(tmp_path, monkeypatch):
+    """The zstandard package decodes when compression.zstd is absent."""
+    real_import = gtopt_compare_csv.importlib.import_module
+
+    def no_stdlib(name):
+        if name == "compression.zstd":
+            raise ImportError(name)
+        return real_import(name)
+
+    monkeypatch.setattr(gtopt_compare_csv.importlib, "import_module", no_stdlib)
+    path = tmp_path / "z.csv.zst"
+    path.write_bytes(_zst(b"a\n5\n"))
+    assert gtopt_compare_csv.read_csv_text(str(path)) == "a\n5\n"
+
+
+def test_missing_compressed_golden_is_usage_error(tmp_path):
+    actual = tmp_path / "actual.csv"
+    actual.write_text(_GOLDEN, encoding="utf-8")
+    assert gtopt_compare_csv.main([str(actual), str(tmp_path / "none.csv")]) == 2

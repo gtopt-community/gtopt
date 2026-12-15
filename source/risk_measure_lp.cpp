@@ -18,8 +18,9 @@
 
 #include <gtopt/capacity_object_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/risk_measure_lp.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/std_compat.hpp>
 
 namespace gtopt
 {
@@ -161,14 +162,14 @@ CvarLayout add_cvar_to_lp(LinearProblem& lp,
   }
 
   if (raw_skipped > 0) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "risk_measure cvar: scene {} phase {}: {} column(s) with a raw "
         "(face-value) objective cost left risk-neutral",
         scene_uid.value(),
         phase_uid.value(),
         raw_skipped);
   }
-  spdlog::info(
+  SPDLOG_INFO(
       "risk_measure cvar: scene {} phase {}: alpha={} weight={} "
       "{} scenario(s), {} risk-adjusted column(s), {} shared column(s)",
       scene_uid.value(),
@@ -280,7 +281,7 @@ CvarLayout apply_tail_weights_to_lp(
       .mass = 0.0,
   };
   double constant_delta = 0.0;
-  for (const auto& [k, s] : std::views::enumerate(scenarios)) {
+  for (const auto& [k, s] : gtopt::compat::enumerate(scenarios)) {
     const double p = s.probability;
     if (!(p > 0.0)) {
       continue;
@@ -317,7 +318,7 @@ CvarLayout apply_tail_weights_to_lp(
   if (constant_delta != 0.0) {
     lp.add_obj_constant(constant_delta);
   }
-  spdlog::info(
+  SPDLOG_INFO(
       "risk_measure {} (rank_by=index, tail={}): scene {} phase {}: "
       "alpha={} weight={} {} scenario(s), {} re-weighted column(s)",
       enum_name(measure),

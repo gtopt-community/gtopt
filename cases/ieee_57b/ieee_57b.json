@@ -759,8 +759,6 @@
         "bus_b": 2,
         "reactance": 0.028,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 1
       },
       {
@@ -769,8 +767,6 @@
         "bus_b": 3,
         "reactance": 0.085,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 2
       },
       {
@@ -779,8 +775,6 @@
         "bus_b": 4,
         "reactance": 0.0366,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 3
       },
       {
@@ -789,8 +783,6 @@
         "bus_b": 5,
         "reactance": 0.132,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 4
       },
       {
@@ -799,8 +791,6 @@
         "bus_b": 6,
         "reactance": 0.148,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 5
       },
       {
@@ -809,8 +799,6 @@
         "bus_b": 7,
         "reactance": 0.102,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 6
       },
       {
@@ -819,8 +807,6 @@
         "bus_b": 8,
         "reactance": 0.173,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 7
       },
       {
@@ -829,8 +815,6 @@
         "bus_b": 9,
         "reactance": 0.0505,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 8
       },
       {
@@ -839,8 +823,6 @@
         "bus_b": 10,
         "reactance": 0.1679,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 9
       },
       {
@@ -849,8 +831,6 @@
         "bus_b": 11,
         "reactance": 0.0848,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 10
       },
       {
@@ -859,8 +839,6 @@
         "bus_b": 12,
         "reactance": 0.295,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 11
       },
       {
@@ -869,8 +847,6 @@
         "bus_b": 13,
         "reactance": 0.158,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 12
       },
       {
@@ -879,8 +855,6 @@
         "bus_b": 14,
         "reactance": 0.0434,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 13
       },
       {
@@ -889,8 +863,6 @@
         "bus_b": 15,
         "reactance": 0.0869,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 14
       },
       {
@@ -899,8 +871,6 @@
         "bus_b": 15,
         "reactance": 0.091,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 15
       },
       {
@@ -909,8 +879,6 @@
         "bus_b": 16,
         "reactance": 0.206,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 16
       },
       {
@@ -919,8 +887,6 @@
         "bus_b": 17,
         "reactance": 0.108,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 17
       },
       {
@@ -929,8 +895,6 @@
         "bus_b": 15,
         "reactance": 0.053,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 18
       },
       {
@@ -939,8 +903,6 @@
         "bus_b": 6,
         "reactance": 0.0641,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 19
       },
       {
@@ -949,8 +911,6 @@
         "bus_b": 8,
         "reactance": 0.0712,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 20
       },
       {
@@ -959,8 +919,6 @@
         "bus_b": 12,
         "reactance": 0.1262,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 21
       },
       {
@@ -969,8 +927,6 @@
         "bus_b": 13,
         "reactance": 0.0732,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 22
       },
       {
@@ -979,8 +935,6 @@
         "bus_b": 13,
         "reactance": 0.058,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 23
       },
       {
@@ -989,8 +943,6 @@
         "bus_b": 16,
         "reactance": 0.0813,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 24
       },
       {
@@ -999,8 +951,6 @@
         "bus_b": 17,
         "reactance": 0.179,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 25
       },
       {
@@ -1009,8 +959,6 @@
         "bus_b": 15,
         "reactance": 0.0547,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 26
       },
       {
@@ -1019,8 +967,6 @@
         "bus_b": 19,
         "reactance": 0.685,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 27
       },
       {
@@ -1029,8 +975,6 @@
         "bus_b": 20,
         "reactance": 0.434,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 28
       },
       {
@@ -1039,8 +983,6 @@
         "bus_b": 22,
         "reactance": 0.117,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 29
       },
       {
@@ -1049,8 +991,6 @@
         "bus_b": 23,
         "reactance": 0.0152,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 30
       },
       {
@@ -1059,8 +999,6 @@
         "bus_b": 24,
         "reactance": 0.256,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 31
       },
       {
@@ -1069,8 +1007,6 @@
         "bus_b": 27,
         "reactance": 0.254,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 32
       },
       {
@@ -1079,8 +1015,6 @@
         "bus_b": 28,
         "reactance": 0.0954,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 33
       },
       {
@@ -1089,8 +1023,6 @@
         "bus_b": 29,
         "reactance": 0.0587,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 34
       },
       {
@@ -1099,8 +1031,6 @@
         "bus_b": 30,
         "reactance": 0.202,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 35
       },
       {
@@ -1109,8 +1039,6 @@
         "bus_b": 31,
         "reactance": 0.497,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 36
       },
       {
@@ -1119,8 +1047,6 @@
         "bus_b": 32,
         "reactance": 0.755,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 37
       },
       {
@@ -1129,8 +1055,6 @@
         "bus_b": 33,
         "reactance": 0.036,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 38
       },
       {
@@ -1139,8 +1063,6 @@
         "bus_b": 35,
         "reactance": 0.078,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 39
       },
       {
@@ -1149,8 +1071,6 @@
         "bus_b": 36,
         "reactance": 0.0537,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 40
       },
       {
@@ -1159,8 +1079,6 @@
         "bus_b": 37,
         "reactance": 0.0366,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 41
       },
       {
@@ -1169,8 +1087,6 @@
         "bus_b": 38,
         "reactance": 0.1009,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 42
       },
       {
@@ -1179,8 +1095,6 @@
         "bus_b": 39,
         "reactance": 0.0379,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 43
       },
       {
@@ -1189,8 +1103,6 @@
         "bus_b": 40,
         "reactance": 0.0466,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 44
       },
       {
@@ -1199,8 +1111,6 @@
         "bus_b": 38,
         "reactance": 0.0295,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 45
       },
       {
@@ -1209,8 +1119,6 @@
         "bus_b": 42,
         "reactance": 0.352,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 46
       },
       {
@@ -1219,8 +1127,6 @@
         "bus_b": 43,
         "reactance": 0.412,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 47
       },
       {
@@ -1229,8 +1135,6 @@
         "bus_b": 44,
         "reactance": 0.0585,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 48
       },
       {
@@ -1239,8 +1143,6 @@
         "bus_b": 47,
         "reactance": 0.068,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 49
       },
       {
@@ -1249,8 +1151,6 @@
         "bus_b": 48,
         "reactance": 0.0233,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 50
       },
       {
@@ -1259,8 +1159,6 @@
         "bus_b": 49,
         "reactance": 0.129,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 51
       },
       {
@@ -1269,8 +1167,6 @@
         "bus_b": 50,
         "reactance": 0.128,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 52
       },
       {
@@ -1279,8 +1175,6 @@
         "bus_b": 51,
         "reactance": 0.22,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 53
       },
       {
@@ -1289,8 +1183,6 @@
         "bus_b": 52,
         "reactance": 0.187,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 54
       },
       {
@@ -1299,8 +1191,6 @@
         "bus_b": 53,
         "reactance": 0.0984,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 55
       },
       {
@@ -1309,8 +1199,6 @@
         "bus_b": 54,
         "reactance": 0.232,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 56
       },
       {
@@ -1319,8 +1207,6 @@
         "bus_b": 55,
         "reactance": 0.2265,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 57
       },
       {
@@ -1329,8 +1215,6 @@
         "bus_b": 45,
         "reactance": 0.1242,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 58
       },
       {
@@ -1339,8 +1223,6 @@
         "bus_b": 41,
         "reactance": 0.549,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 59
       },
       {
@@ -1349,8 +1231,6 @@
         "bus_b": 42,
         "reactance": 0.354,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 60
       },
       {
@@ -1359,8 +1239,6 @@
         "bus_b": 56,
         "reactance": 0.26,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 61
       },
       {
@@ -1369,8 +1247,6 @@
         "bus_b": 49,
         "reactance": 0.177,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 62
       },
       {
@@ -1379,8 +1255,6 @@
         "bus_b": 48,
         "reactance": 0.0482,
         "voltage": 10,
-        "tmax_ab": 9900.0,
-        "tmax_ba": 9900.0,
         "uid": 63
       },
       {
@@ -1389,8 +1263,6 @@
         "bus_b": 4,
         "reactance": 0.555,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 64
       },
       {
@@ -1399,8 +1271,6 @@
         "bus_b": 4,
         "reactance": 0.43,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 65
       },
       {
@@ -1409,8 +1279,6 @@
         "bus_b": 21,
         "reactance": 0.7767,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 66
       },
       {
@@ -1419,8 +1287,6 @@
         "bus_b": 24,
         "reactance": 1.182,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 67
       },
       {
@@ -1429,8 +1295,6 @@
         "bus_b": 24,
         "reactance": 1.23,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 68
       },
       {
@@ -1439,8 +1303,6 @@
         "bus_b": 24,
         "reactance": 0.0473,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 69
       },
       {
@@ -1449,8 +1311,6 @@
         "bus_b": 7,
         "reactance": 0.0648,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 70
       },
       {
@@ -1459,8 +1319,6 @@
         "bus_b": 34,
         "reactance": 0.953,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 71
       },
       {
@@ -1469,8 +1327,6 @@
         "bus_b": 11,
         "reactance": 0.749,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 72
       },
       {
@@ -1479,8 +1335,6 @@
         "bus_b": 15,
         "reactance": 0.1042,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 73
       },
       {
@@ -1489,8 +1343,6 @@
         "bus_b": 14,
         "reactance": 0.0735,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 74
       },
       {
@@ -1499,8 +1351,6 @@
         "bus_b": 10,
         "reactance": 0.0712,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 75
       },
       {
@@ -1509,8 +1359,6 @@
         "bus_b": 13,
         "reactance": 0.191,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 76
       },
       {
@@ -1519,8 +1367,6 @@
         "bus_b": 11,
         "reactance": 0.153,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 77
       },
       {
@@ -1529,8 +1375,6 @@
         "bus_b": 40,
         "reactance": 1.195,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 78
       },
       {
@@ -1539,8 +1383,6 @@
         "bus_b": 39,
         "reactance": 1.355,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 79
       },
       {
@@ -1549,8 +1391,6 @@
         "bus_b": 9,
         "reactance": 0.1205,
         "voltage": 10,
-        "tmax_ab": 9999,
-        "tmax_ba": 9999,
         "uid": 80
       }
     ]

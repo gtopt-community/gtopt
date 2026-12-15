@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.json_input import load_json
 from gtopt_shared.case_credential import sha256_file
 from gtopt_shared.derived_input import (
     DERIVED_FORMAT,
@@ -201,7 +202,7 @@ def verify_derived(
     if src_json is None:
         return r
     try:
-        source = json.loads(src_json.read_text(encoding="utf-8"))
+        source = load_json(src_json)
         copy = json.loads(export.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         r.problems.append(f"cannot read the planning JSON: {exc}")

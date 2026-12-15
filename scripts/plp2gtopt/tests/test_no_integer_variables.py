@@ -15,11 +15,14 @@ guard keeps biting.
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 from pathlib import Path
 from typing import Any, Iterable
 
 import pytest
 
+from gtopt_shared.testing.roundtrip import gtopt_binary
 from plp2gtopt.plp2gtopt import convert_plp_case
 
 _CASES_DIR = Path(__file__).parent.parent.parent / "cases"
@@ -116,32 +119,68 @@ def _assert_no_mip_artefacts(data: dict, case_name: str) -> None:
             pytest.fail(f"{case_name}: dict {nested!r} carries is_integer=True")
 
 
+_ECO = "plp_min_eco_flow"
+_ECO_MODES: list[tuple[str, dict[str, Any]]] = [
+    (_ECO, {"eco_flow_mode": mode})
+    for mode in ("cap", "hard", "soft", "drop", "volume", "reach")
+] + [
+    # mixed per-central run: the global default and a per-central override
+    (_ECO, {"eco_flow_mode": "hard", "eco_flow_mode_for": ["Reservoir1=volume"]}),
+]
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "case_dirname",
+    ("case_dirname", "extra"),
     [
-        "plp_min_1bus",
-        "plp_min_2bus",
-        "plp_min_battery",
-        "plp_min_bess",
-        "plp_min_ess",
-        "plp_min_hydro",
-        "plp_min_mance",
-    ],
+        (name, {})
+        for name in (
+            "plp_min_1bus",
+            "plp_min_2bus",
+            "plp_min_battery",
+            "plp_min_bess",
+            "plp_min_ess",
+            "plp_min_hydro",
+            "plp_min_mance",
+        )
+    ]
+    + _ECO_MODES,
+    ids=lambda v: (
+        v
+        if isinstance(v, str)
+        else "-".join(str(x) for x in v.values()).replace("=", "_") or "default"
+    ),
 )
 def test_no_mip_artefacts_in_default_conversion(
-    case_dirname: str, tmp_path: Path
+    case_dirname: str, extra: dict[str, Any], tmp_path: Path
 ) -> None:
-    """Converting each minimal case must not produce MIP artefacts."""
+    """Converting each minimal case must not produce MIP artefacts.
+
+    ``plp_min_eco_flow`` runs once per ``--eco-flow-mode`` and once with a
+    per-central override: the eco junction, its arcs and the volume
+    ``bound_rule`` stay continuous.
+    """
     input_dir = _CASES_DIR / case_dirname
     if not input_dir.exists():
         pytest.skip(f"Fixture {case_dirname} not present in this checkout")
 
-    opts = _make_opts(input_dir, tmp_path, case_dirname)
+    opts = {**_make_opts(input_dir, tmp_path, case_dirname), **extra}
     convert_plp_case(opts)
 
     data = json.loads(Path(opts["output_file"]).read_text(encoding="utf-8"))
     _assert_no_mip_artefacts(data, case_dirname)
+    if case_dirname == _ECO:
+        sys_ = data["system"]
+        eco = [
+            e["name"]
+            for key in ("waterway_array", "flow_right_array")
+            for e in sys_.get(key, []) or []
+            if e["name"].startswith("Reservoir1_eco")
+        ]
+        if extra.get("eco_flow_mode") == "drop":
+            assert not eco
+        else:
+            assert sorted(eco) == ["Reservoir1_eco_free", "Reservoir1_eco_min"]
 
 
 @pytest.mark.integration
@@ -171,3 +210,79 @@ def test_no_user_constraint_array_without_expand_water_rights(tmp_path: Path) ->
     assert not sys_.get("user_constraint_files"), (
         "user_constraint_files emitted without --expand-water-rights"
     )
+
+
+# LP column / row names of commitment artefacts (CommitmentLP,
+# LineCommitmentLP, ConverterLP's legacy charge-mode binary and its
+# charge / discharge exclusivity row).
+_COMMITMENT_LP_NAME = re.compile(
+    r"^(commitment|linecommitment|simplecommitment)_"
+    r"|_u_charge_|charge_discharge_exclusive",
+    re.IGNORECASE,
+)
+
+
+def _lp_names(lp_text: str) -> set[str]:
+    """Every row label and column name of a CPLEX LP file."""
+    names: set[str] = set()
+    for line in lp_text.splitlines():
+        names.update(re.findall(r"(?<![\w.])([A-Za-z_][\w.\[\]@'-]*)", line))
+    return names
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "case_dirname",
+    ["plp_min_1bus", "plp_min_battery", "plp_min_bess", "plp_bat_4b_24"],
+)
+def test_sddp_lp_has_no_commitment(case_dirname: str, tmp_path: Path) -> None:
+    """plp2gtopt -> gtopt --lp-only (SDDP): no commitment column or row.
+
+    The converter emits no Commitment (checked above); this closes the
+    loop on the C++ side, where the System expansion used to synthesize
+    a relaxed ``uc_<bat>_gen`` for every battery.
+    """
+    gtopt = gtopt_binary()
+    if gtopt is None:
+        pytest.skip("gtopt binary not found (set GTOPT_BIN)")
+    input_dir = _CASES_DIR / case_dirname
+    if not input_dir.exists():
+        pytest.skip(f"Fixture {case_dirname} not present in this checkout")
+    opts = _make_opts(input_dir, tmp_path, case_dirname)
+    opts["method"] = "sddp"
+    opts["layout"] = "long"  # gtopt reads long-layout tables only
+    convert_plp_case(opts)
+    case_json = Path(opts["output_file"])
+    lp_stem = tmp_path / "lp" / case_dirname
+    lp_stem.parent.mkdir()
+    proc = subprocess.run(  # noqa: S603 - argument list, no shell
+        [
+            gtopt,
+            str(case_json),
+            "--set",
+            f"input_directory={case_json.parent}",
+            "--set",
+            "method=sddp",
+            "--solver",
+            "highs",
+            "--lp-only",
+            "--lp-file",
+            str(lp_stem),
+            "--lp-compression",
+            "none",
+        ],
+        cwd=case_json.parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    lp_files = sorted(lp_stem.parent.glob("*.lp"))
+    assert lp_files, f"no LP written under {lp_stem.parent}"
+    for lp in lp_files:
+        text = lp.read_text(encoding="latin-1")
+        offending = sorted(n for n in _lp_names(text) if _COMMITMENT_LP_NAME.search(n))
+        assert not offending, f"{lp.name}: commitment artefacts {offending[:5]}"
+        lowered = text.lower()
+        assert "\nbinaries" not in lowered, f"{lp.name}: binary columns"
+        assert "\ngenerals" not in lowered, f"{lp.name}: integer columns"

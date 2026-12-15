@@ -48,9 +48,13 @@
 
 #pragma once
 
+#include <optional>
+
 #include <gtopt/field_sched.hpp>
 #include <gtopt/lp_class_name.hpp>
+#include <gtopt/right_bound_rule.hpp>
 #include <gtopt/single_id.hpp>
+#include <gtopt/water_travel_mode.hpp>
 
 namespace gtopt
 {
@@ -136,6 +140,60 @@ struct Waterway
   /// ``qrb``-style spillway penalties on ``_ver`` arcs (rebalse cost
   /// from ``plpvrebemb.dat``).  Per-stage scheduling.
   OptTRealFieldSched fcost {};
+
+  /// @name Water travel time (routing between junction_a and junction_b)
+  /// Default (all unset) = instantaneous arrival, LP identical to a
+  /// waterway without these fields.  Global switch:
+  /// `model_options.use_water_travel_time` (default false; applied in
+  /// monolithic solves only, never under SDDP / cascade).
+  /// @{
+
+  /// Travel time from `junction_a` to `junction_b` [h].  `0` or unset
+  /// = no delay.  Applies to the downstream credit only: a turbine on
+  /// this waterway still generates when the water is released.
+  OptReal travel_time {};
+  /// Routing model: `"none"`, `"lag"` or `"buffer"` (WaterTravelMode).
+  /// Unset = `"lag"` when `travel_time > 0`, else `"none"`.
+  OptName travel_mode {};
+  /// Number of linear-reservoir buffers of the `"buffer"` mode
+  /// (1..8, default 1).  Each has storage constant
+  /// `k = travel_time / travel_buffers` [h].
+  OptInt travel_buffers {};
+  /// Flow released before the horizon start [m³/s], assumed constant
+  /// (steady state): the water already in transit at t = 0 is
+  /// `0.0036 × initial_transit_flow × travel_time` [hm³], and it
+  /// arrives at `junction_b` at this same rate during the first
+  /// `travel_time` hours.  Unset = 0 (empty channel; warned once).
+  OptReal initial_transit_flow {};
+  /// @}
+
+  /// Travel-time fields of the `junction_a → junction_b` link.
+  [[nodiscard]] constexpr WaterTravelFields water_travel() const noexcept
+  {
+    return {
+        .travel_time = travel_time,
+        .travel_mode = travel_mode,
+        .travel_buffers = travel_buffers,
+        .initial_transit_flow = initial_transit_flow,
+    };
+  }
+
+  /// Resolved routing model (see `travel_mode`).
+  [[nodiscard]] constexpr WaterTravelMode travel_mode_enum() const noexcept
+  {
+    return water_travel().mode();
+  }
+  /// Hydrology-dependent minimum flow (opt-in).  A `RightBoundRule` with
+  /// ``axis = "inflow"``: the floor of every block becomes
+  /// ``clamp(constant_i + slope_i · Q, floor, cap)`` where ``Q`` is the
+  /// SAME-STAGE natural inflow (summed ``discharge`` of ``flows``, per
+  /// block or the stage mean).  When set it REPLACES ``fmin``; the value
+  /// is capped at the block's ``fmax`` / ``capacity`` and combines with
+  /// ``fmin_fcost`` (soft floor).  Re-evaluated as data per SDDP
+  /// aperture and per sampled forward realization, so a dry hydrology
+  /// carries a reduced requirement instead of an infeasible one (see
+  /// `inflow_bound_rule.hpp` and docs/elements/hydro.md).
+  std::optional<RightBoundRule> fmin_rule {};
 };
 
 }  // namespace gtopt

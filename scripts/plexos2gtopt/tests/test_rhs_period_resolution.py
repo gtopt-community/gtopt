@@ -203,12 +203,13 @@ def test_missing_data_file_keeps_static_value(
     assert out["D_WITHROW"].rhs_profile[0] == pytest.approx(7.0 * 1000.0 / 24.0)
 
 
-def test_pattern_data_file_keeps_static_value(tmp_path: Path) -> None:
-    """A non-long Data File (``NAME,PATTERN,VALUE``) is never "no row"."""
+def test_pattern_data_file_without_object_row(tmp_path: Path) -> None:
+    """A ``NAME,PATTERN,VALUE`` Data File is parsed: no row for the object
+    means no value, as for a long file (PLEXOS does not formulate it)."""
     kit = Kit()
     kit.con("D_NOROW", "RHS Day", 7.0, [kit.df])
     b = bundle(
-        tmp_path, {"Diesel_stock.csv": 'NAME,PATTERN,VALUE\nX,"H1",5\n'}, n_days=2
+        tmp_path, {"Diesel_stock.csv": 'NAME,PATTERN,VALUE\nX,"H1-24",5\n'}, n_days=2
     )
     out = P.extract_user_constraints(
         kit.db,
@@ -216,7 +217,46 @@ def test_pattern_data_file_keeps_static_value(tmp_path: Path) -> None:
         heat_rate_by_gen={"KELAR_DIE": 1.0},
         pmax_profiles_by_gen={"KELAR_DIE": (100.0,) * 48},
     )
-    assert "D_NOROW" in {u.name for u in out}
+    assert "D_NOROW" not in {u.name for u in out}
+
+
+def test_pattern_data_file_res_requirement(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``Res_Requirement.csv``-style RHS (CSF/CTF_*MinProvision): the day
+    type of each horizon day from a DATE-ALIGNED ``Res_Timeslice.csv``
+    (it opens the day before the 2026-11-09 horizon), never a static
+    fallback."""
+    kit = Kit()
+    kit.con("X", "RHS Hour", 130.0, [kit.df], fuel=False)
+    b = bundle(
+        tmp_path,
+        {
+            "Diesel_stock.csv": (
+                'NAME,PATTERN,VALUE\nX,"A,H1-24",11\nX,"B,H1-24",22\n'
+                'X,"B,H2",23\nY,"A,H1-24",9\nY,"B,H1-24",9\n'
+            ),
+            "Res_Timeslice.csv": (
+                "YEAR,MONTH,DAY,A,B\n2026,11,8,-1,0\n2026,11,9,0,-1\n2026,11,10,-1,0\n"
+            ),
+        },
+        n_days=2,
+    )
+    with caplog.at_level(logging.INFO):
+        out = P.extract_user_constraints(
+            kit.db,
+            b,
+            heat_rate_by_gen={"KELAR_DIE": 1.0},
+            pmax_profiles_by_gen={"KELAR_DIE": (100.0,) * 48},
+        )
+    (uc,) = [u for u in out if u.name == "X"]
+    assert uc.rhs_profile[0] == pytest.approx(22.0)  # 11-09 = B, not A
+    assert uc.rhs_profile[1] == pytest.approx(23.0)
+    assert uc.rhs_profile[24] == pytest.approx(11.0)  # 11-10 = A
+    assert uc.rhs_profile[25] == pytest.approx(11.0)
+    assert uc.rhs_profile[2] == pytest.approx(22.0)
+    assert "timeslice-pattern Data File" in caplog.text
+    assert "using the static value" not in caplog.text
 
 
 def test_daily_energy_rhs_day_from_data_file(tmp_path: Path) -> None:
@@ -289,3 +329,44 @@ def test_resolver_direct(tmp_path: Path) -> None:
     assert legacy.resolve(rows("D_KELAR"), "D_KELAR", "RHS Day").rows
     none_bundle = RhsPeriodResolver(kit.db, None, set(), None, 24)
     assert none_bundle.resolve(rows("D_NOROW"), "D_NOROW", "RHS Day").rows
+
+
+def test_res_requirement_helpers(tmp_path: Path) -> None:
+    from datetime import date  # pylint: disable=import-outside-toplevel
+
+    from plexos2gtopt._res_requirement import (  # pylint: disable=import-outside-toplevel
+        _parse_res_timeslice_csv,
+        res_requirement_names,
+    )
+
+    long_f = tmp_path / "l.csv"
+    long_f.write_text("NAME,YEAR,MONTH,DAY,PERIOD,VALUE\nX,2026,1,1,1,1\n")
+    assert not res_requirement_names(long_f)
+    ts = tmp_path / "ts.csv"
+    ts.write_text("YEAR,MONTH,DAY,A,B\n2026,1,1,-1,0\nx,1,2,0,-1\n2026,1,3,0,1\n")
+    assert _parse_res_timeslice_csv(ts, n_days=3, start=date(2026, 1, 2)) == [
+        "",
+        "B",
+        "",
+    ]
+
+
+def test_pattern_data_file_without_timeslice(tmp_path: Path) -> None:
+    """A day-type term with no timeslice definition file is an error, never
+    a silent static fallback."""
+    from plexos2gtopt._timeslice_pattern import (  # pylint: disable=import-outside-toplevel
+        PatternError,
+    )
+
+    kit = Kit()
+    kit.con("X", "RHS Hour", 130.0, [kit.df], fuel=False)
+    b = bundle(
+        tmp_path, {"Diesel_stock.csv": 'NAME,PATTERN,VALUE\nX,"A,H1",11\n'}, n_days=2
+    )
+    with pytest.raises(PatternError, match="unresolved timeslice pattern"):
+        P.extract_user_constraints(
+            kit.db,
+            b,
+            heat_rate_by_gen={"KELAR_DIE": 1.0},
+            pmax_profiles_by_gen={"KELAR_DIE": (100.0,) * 48},
+        )

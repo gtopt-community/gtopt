@@ -19,6 +19,8 @@ This module re-exports every public name so that existing imports from
 
 from typing import Any
 
+from gtopt_shared.checks import CheckRegistry, CheckSpec
+
 # -- Re-export data model ---------------------------------------------------
 from gtopt_check_json._checks_common import (
     Finding,
@@ -56,6 +58,7 @@ from gtopt_check_json._hydro_checks import (
     check_capacity_adequacy,
     check_cascade_levels,
     check_seepage_at_vmin,
+    check_state_bound_rules,
 )
 
 # -- Re-export reference checks ---------------------------------------------
@@ -82,28 +85,41 @@ from gtopt_check_json._topology_checks import (
 # Registry and runner
 # ---------------------------------------------------------------------------
 
-# Registry of all checks: (check_id, function, needs_ai)
+
+def _spec(check_id: str, fn: Any, *needs: str) -> CheckSpec:
+    return CheckSpec(check_id, fn, needs=frozenset(needs))
+
+
+# Registry of all checks, in output order (gtopt_shared.checks).
+CHECKS = CheckRegistry(
+    [
+        _spec("schema_keys", check_schema_keys),
+        _spec("uid_uniqueness", check_uid_uniqueness),
+        _spec("name_uniqueness", check_name_uniqueness),
+        _spec("demand_lmax_nonneg", check_demand_lmax_nonneg),
+        _spec("demand_fail_segments", check_demand_fail_segments),
+        _spec("affluent_nonneg", check_affluent_nonneg),
+        _spec("element_references", check_element_references),
+        _spec("bus_connectivity", check_bus_connectivity),
+        _spec("unreferenced_elements", check_unreferenced_elements),
+        _spec("capacity_adequacy", check_capacity_adequacy),
+        _spec("battery_efficiency", check_battery_efficiency),
+        _spec("seepage_at_vmin", check_seepage_at_vmin),
+        _spec("cascade_levels", check_cascade_levels),
+        _spec("state_bound_rules", check_state_bound_rules),
+        _spec("simulation_mode", check_simulation_mode),
+        _spec("sddp_options", check_sddp_options),
+        _spec("cascade_solver_type", check_cascade_solver_type),
+        _spec("future_cost_aliases", check_future_cost_aliases),
+        _spec("boundary_cuts", check_boundary_cuts, "base_dir"),
+        _spec("engine_validate", check_engine_validate, "json_paths", "base_dir"),
+        _spec("ai_system_analysis", check_ai_system_analysis, "ai_options"),
+    ]
+)
+
+# Legacy view: (check_id, function, needs_ai).
 _CHECK_REGISTRY: list[tuple[str, Any, bool]] = [
-    ("schema_keys", check_schema_keys, False),
-    ("uid_uniqueness", check_uid_uniqueness, False),
-    ("name_uniqueness", check_name_uniqueness, False),
-    ("demand_lmax_nonneg", check_demand_lmax_nonneg, False),
-    ("demand_fail_segments", check_demand_fail_segments, False),
-    ("affluent_nonneg", check_affluent_nonneg, False),
-    ("element_references", check_element_references, False),
-    ("bus_connectivity", check_bus_connectivity, False),
-    ("unreferenced_elements", check_unreferenced_elements, False),
-    ("capacity_adequacy", check_capacity_adequacy, False),
-    ("battery_efficiency", check_battery_efficiency, False),
-    ("seepage_at_vmin", check_seepage_at_vmin, False),
-    ("cascade_levels", check_cascade_levels, False),
-    ("simulation_mode", check_simulation_mode, False),
-    ("sddp_options", check_sddp_options, False),
-    ("cascade_solver_type", check_cascade_solver_type, False),
-    ("future_cost_aliases", check_future_cost_aliases, False),
-    ("boundary_cuts", check_boundary_cuts, False),
-    ("engine_validate", check_engine_validate, False),
-    ("ai_system_analysis", check_ai_system_analysis, True),
+    (s.check_id, s.fn, "ai_options" in s.needs) for s in CHECKS
 ]
 
 
@@ -130,28 +146,14 @@ def run_all_checks(
         Original JSON paths the user passed; needed by ``engine_validate``
         to invoke the gtopt binary on the same inputs.
     """
-    findings: list[Finding] = []
-
-    # Checks that accept a base_dir keyword argument.
-    _NEEDS_BASE_DIR = {"boundary_cuts"}
-    # Checks that accept a json_paths keyword argument.
-    _NEEDS_JSON_PATHS = {"engine_validate"}
-
-    for check_id, check_fn, needs_ai in _CHECK_REGISTRY:
-        if enabled_checks is not None and check_id not in enabled_checks:
-            continue
-        if needs_ai:
-            findings.extend(check_fn(planning, ai_options=ai_options))
-        elif check_id in _NEEDS_JSON_PATHS:
-            findings.extend(
-                check_fn(planning, json_paths=json_paths, base_dir=base_dir)
-            )
-        elif check_id in _NEEDS_BASE_DIR:
-            findings.extend(check_fn(planning, base_dir=base_dir))
-        else:
-            findings.extend(check_fn(planning))
-
-    return findings
+    return CHECKS.run(
+        planning,
+        enabled_checks,
+        run_costly=True,
+        ai_options=ai_options,
+        base_dir=base_dir,
+        json_paths=json_paths,
+    )
 
 
 # Ensure all re-exported names are visible to static analysis and wildcard
@@ -161,6 +163,7 @@ __all__ = [
     "IslandInfo",
     "Severity",
     "_BusAnalysis",
+    "CHECKS",
     "_CHECK_REGISTRY",
     "_ELEMENT_ARRAYS",
     "_build_state_variable_names",
@@ -190,6 +193,7 @@ __all__ = [
     "check_sddp_options",
     "check_seepage_at_vmin",
     "check_simulation_mode",
+    "check_state_bound_rules",
     "check_uid_uniqueness",
     "check_unreferenced_elements",
     "run_all_checks",

@@ -66,6 +66,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
+from gtopt_shared.json_input import is_compressed_json_name, load_json
 
 _logger = logging.getLogger(__name__)
 
@@ -613,12 +614,15 @@ def expand_pmin_flowright_from_file(
     Returns:
         The number of conversions performed.
     """
-    with open(planning_path, "r", encoding="utf-8") as fh:
-        planning = json.load(fh)
+    planning = load_json(planning_path)
 
     converted = expand_pmin_flowright(planning, csv_path=csv_path, uid_start=uid_start)
 
     out = Path(output_path)
+    if is_compressed_json_name(out):
+        raise ValueError(
+            f"{out}: the planning JSON is written plain; name the output *.json"
+        )
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", encoding="utf-8") as fh:
         json.dump(planning, fh, indent=2, sort_keys=False)

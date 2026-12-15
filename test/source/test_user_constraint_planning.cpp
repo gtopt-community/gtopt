@@ -18,6 +18,7 @@
 #include <string_view>
 
 #include <doctest/doctest.h>
+#include <gtopt/annual_discount_rate.hpp>
 #include <gtopt/constraint_parser.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/planning_lp.hpp>
@@ -25,6 +26,8 @@
 #include <gtopt/system_lp.hpp>
 
 #include "log_capture.hpp"
+#include "output_stream_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -457,8 +460,7 @@ TEST_CASE("User constraint - dual values written to output (CSV)")
 {
   using namespace gtopt;
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_uc_dual_test";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_uc_dual_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -482,8 +484,8 @@ TEST_CASE("User constraint - dual values written to output (CSV)")
   // The user constraint "gen_upper" limits generation to 80 MW.
   // With demand at 90 MW and fail_cost = 1000, the constraint is binding,
   // so the dual should be non-zero.
-  const auto dual_file =
-      tmpdir / "UserConstraint" / "constraint_dual_s0_p0.csv";
+  const auto dual_file = gtopt::test::osp_csv_shard_file(
+      tmpdir / "UserConstraint" / "constraint_dual");
   CHECK(std::filesystem::exists(dual_file));
 
   if (std::filesystem::exists(dual_file)) {
@@ -626,6 +628,90 @@ TEST_CASE("User constraint - singleton scalar (options.*) parses and solves")
 
   auto res = sys_lp.linear_interface().resolve();
   REQUIRE(res.has_value());
+}
+
+// clang-format off
+
+/// The PAMPL scalar `options.annual_discount_rate` with the rate set only
+/// at its canonical location, `simulation.annual_discount_rate` (5 %).
+/// Before 1.4.0 the scalar read only the deprecated options field (0 here),
+/// so the row was `generation <= 81` instead of `generation <= 31`.
+static constexpr std::string_view simulation_rate_scalar_uc_json = R"json({
+  "options": {
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1,
+      "demand_fail_cost": 1000
+    }
+  },
+  "simulation": {
+    "annual_discount_rate": 0.05,
+    "block_array": [{"uid": 1, "duration": 1}],
+    "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1, "active": 1}],
+    "scenario_array": [{"uid": 1, "probability_factor": 1}]
+  },
+  "system": {
+    "name": "uc_simulation_rate_scalar_test",
+    "bus_array": [{"uid": 1, "name": "b1"}],
+    "generator_array": [
+      {"uid": 1, "name": "g1", "bus": "b1", "pmin": 0, "pmax": 100, "gcost": 20, "capacity": 100}
+    ],
+    "demand_array": [
+      {"uid": 1, "name": "d1", "bus": "b1", "lmax": [[90.0]]}
+    ],
+    "user_constraint_array": [
+      {
+        "uid": 1,
+        "name": "rate_ref",
+        "expression": "generator('g1').generation + 1000 * options.annual_discount_rate <= 81",
+        "constraint_type": "raw"
+      }
+    ]
+  }
+})json";
+
+// clang-format on
+
+TEST_CASE(  // NOLINT
+    "User constraint - options.annual_discount_rate reads "
+    "simulation.annual_discount_rate")
+{
+  using namespace gtopt;
+
+  auto planning = parse_planning_json(simulation_rate_scalar_uc_json);
+  REQUIRE_FALSE(planning.options.annual_discount_rate.has_value());
+  CHECK(planning.simulation.annual_discount_rate.value_or(-1.0)
+        == doctest::Approx(0.05));
+
+  const PlanningOptionsLP options(planning.options);
+  CHECK(effective_annual_discount_rate(planning.simulation, options)
+        == doctest::Approx(0.05));
+  SimulationLP sim_lp(planning.simulation, options);
+  SystemLP sys_lp(planning.system, sim_lp);
+
+  CHECK(
+      sim_lp.find_ampl_scalar("options", "annual_discount_rate").value_or(-1.0)
+      == doctest::Approx(0.05));
+
+  // generation <= 81 - 1000 * 0.05 = 31 MW at 20 USD/MWh, 59 MW unserved
+  // at 1000 USD/MWh: 620 + 59000 = 59620 USD (rate 0 would give 10620 USD).
+  auto& li = sys_lp.linear_interface();
+  auto res = li.resolve();
+  REQUIRE(res.has_value());
+  CHECK(li.get_obj_value() == doctest::Approx(59620.0));
+
+  SUBCASE("the canonical rate wins over the deprecated options field")
+  {
+    auto both = parse_planning_json(simulation_rate_scalar_uc_json);
+    both.options.annual_discount_rate = 0.2;
+    const PlanningOptionsLP opts_both(both.options);
+    CHECK(effective_annual_discount_rate(both.simulation, opts_both)
+          == doctest::Approx(0.05));
+    both.simulation.annual_discount_rate.reset();
+    CHECK(effective_annual_discount_rate(both.simulation, opts_both)
+          == doctest::Approx(0.2));
+  }
 }
 
 // clang-format off
@@ -810,8 +896,7 @@ TEST_CASE("User constraint - raw/unitless type produces output CSV")
 {
   using namespace gtopt;
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_uc_raw_test";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_uc_raw_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -828,8 +913,8 @@ TEST_CASE("User constraint - raw/unitless type produces output CSV")
   sys_lp.write_out();
 
   // Both "raw" and "unitless" constraints should produce the dual output file.
-  const auto dual_file =
-      tmpdir / "UserConstraint" / "constraint_dual_s0_p0.csv";
+  const auto dual_file = gtopt::test::osp_csv_shard_file(
+      tmpdir / "UserConstraint" / "constraint_dual");
   CHECK(std::filesystem::exists(dual_file));
 
   if (std::filesystem::exists(dual_file)) {
@@ -2343,8 +2428,7 @@ TEST_CASE("User constraint - energy constraint_type dual output")
 {
   using namespace gtopt;
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_uc_energy_test";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_uc_energy_test");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
@@ -2360,8 +2444,8 @@ TEST_CASE("User constraint - energy constraint_type dual output")
 
   sys_lp.write_out();
 
-  const auto dual_file =
-      tmpdir / "UserConstraint" / "constraint_dual_s0_p0.csv";
+  const auto dual_file = gtopt::test::osp_csv_shard_file(
+      tmpdir / "UserConstraint" / "constraint_dual");
   CHECK(std::filesystem::exists(dual_file));
 
   std::filesystem::remove_all(tmpdir);

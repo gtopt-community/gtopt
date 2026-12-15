@@ -13,7 +13,13 @@
  */
 #pragma once
 
+#include <algorithm>
+#include <cstdlib>
 #include <exception>
+#include <format>
+#include <initializer_list>
+#include <ranges>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -117,6 +123,151 @@ template<typename Body>
     }
   }
   return result;
+}
+
+/// Environment variable selecting the solvers of an all-solver sweep
+/// (`sweep_solvers()` / `sweep_mip_solvers()`):
+///  - `all`: every loaded candidate (the full matrix; the nightly sets it);
+///  - `a,b,...`: the loaded candidates named in the list; a named solver
+///    whose plugin is not loaded throws (the sweep fails, never passes
+///    with nothing run);
+///  - unset / empty: ONE solver — `$GTOPT_SOLVER` when set, non-empty and
+///    a candidate, else the first candidate by the registry priority
+///    (cplex > highs > mindopt > cbc > clp > others).  Dev hosts get
+///    CPLEX, the GitHub CI (`GTOPT_SOLVER=highs`) gets HiGHS.
+inline constexpr const char* test_solvers_env = "GTOPT_TEST_SOLVERS";
+
+/// `select_sweep_solvers` mode, parsed from `$GTOPT_TEST_SOLVERS`.
+struct SweepSelection
+{
+  bool all {false};
+  std::vector<std::string> names;  ///< explicit list (empty: default pick)
+};
+
+[[nodiscard]] inline SweepSelection sweep_selection_from_env()
+{
+  const char* env = std::getenv(test_solvers_env);
+  if (env == nullptr || *env == '\0') {
+    return {};
+  }
+  const std::string_view value {env};
+  if (value == "all") {
+    return {
+        .all = true,
+        .names = {},
+    };
+  }
+  SweepSelection sel;
+  for (const auto part : value | std::views::split(',')) {
+    auto name = std::string(std::string_view(part));
+    std::erase(name, ' ');
+    if (!name.empty()) {
+      sel.names.push_back(std::move(name));
+    }
+  }
+  return sel;
+}
+
+/// Solvers an all-solver sweep runs: the loaded solvers accepted by
+/// `keep`, narrowed by `$GTOPT_TEST_SOLVERS` (see `test_solvers_env`).
+/// The default single pick avoids `load_all_plugins()` when the default
+/// solver is accepted (probing every plugin costs ~2 s per process).
+template<typename Keep>
+[[nodiscard]] std::vector<std::string> select_sweep_solvers(const Keep& keep)
+{
+  auto& reg = SolverRegistry::instance();
+  const auto sel = sweep_selection_from_env();
+
+  if (!sel.all && sel.names.empty()) {
+    // Default: one solver.  default_solver() honours a non-empty
+    // $GTOPT_SOLVER and otherwise the plugin priority.
+    std::string preferred;
+    try {
+      preferred = std::string {reg.default_solver()};
+    } catch (const std::exception&) {
+      preferred.clear();  // no default solver: full scan below
+    }
+    if (!preferred.empty() && keep(preferred)) {
+      return {preferred};
+    }
+  }
+
+  reg.load_all_plugins();
+  std::vector<std::string> loaded;
+  for (const auto& name : reg.available_solvers()) {
+    if (std::ranges::find(loaded, name) == loaded.end() && keep(name)) {
+      loaded.push_back(name);
+    }
+  }
+
+  if (sel.all) {
+    return loaded;
+  }
+  if (!sel.names.empty()) {
+    // An explicit list is a request to test THOSE solvers: one that is not
+    // loaded (missing, failed validation, build-tag mismatch) fails the
+    // sweep instead of silently running nothing.  A solver
+    // that is loaded but not a candidate of this sweep (`keep`) is skipped.
+    const auto available = reg.available_solvers();
+    for (const auto& name : sel.names) {
+      if (std::ranges::find(available, name) == available.end()) {
+        throw std::runtime_error(std::format(
+            "{}={} names solver '{}', but its plugin is not loaded (not "
+            "installed, failed validation, or a build-tag mismatch with this "
+            "test binary)",
+            test_solvers_env,
+            std::getenv(test_solvers_env),
+            name));
+      }
+    }
+    std::vector<std::string> out;
+    for (const auto& name : sel.names) {
+      if (std::ranges::find(loaded, name) != loaded.end()
+          && std::ranges::find(out, name) == out.end())
+      {
+        out.push_back(name);
+      }
+    }
+    return out;
+  }
+  // Default pick, when the default solver is not a candidate (e.g. clp for
+  // a MIP sweep): the first candidate by priority, then any other.
+  for (const auto* name :
+       {"cplex", "highs", "mindopt", "cbc", "clp", "scip", "gurobi"})
+  {
+    if (std::ranges::find(loaded, name) != loaded.end()) {
+      return {name};
+    }
+  }
+  if (!loaded.empty()) {
+    return {loaded.front()};
+  }
+  return {};
+}
+
+/// All-solver sweep over every loaded solver (LP or MIP), narrowed by
+/// `$GTOPT_TEST_SOLVERS`; `exclude` drops named backends.
+[[nodiscard]] inline std::vector<std::string> sweep_solvers(
+    std::initializer_list<std::string_view> exclude = {})
+{
+  return select_sweep_solvers(
+      [&](const std::string& name)
+      { return std::ranges::find(exclude, name) == exclude.end(); });
+}
+
+/// MIP sweep: the `exact_mip_solvers()` candidates (MIP-capable, no
+/// cuOpt) minus `exclude`, narrowed by `$GTOPT_TEST_SOLVERS`.
+[[nodiscard]] inline std::vector<std::string> sweep_mip_solvers(
+    std::initializer_list<std::string_view> exclude = {})
+{
+  auto& reg = SolverRegistry::instance();
+  return select_sweep_solvers(
+      [&](const std::string& name)
+      {
+        return name != "cuopt"
+            && std::ranges::find(exclude, name) == exclude.end()
+            && reg.supports_mip(name);
+      });
 }
 
 }  // namespace gtopt::solver_test

@@ -21,6 +21,7 @@
 #include <gtopt/output_context.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
 
@@ -82,6 +83,15 @@ double GasCompressorLP::kappa() const
       c.motor_efficiency.value_or(kDefaultMotorEfficiency));
 }
 
+bool GasCompressorLP::is_built(const SystemContext& sc,
+                               const StageLP& stage) const
+{
+  const auto& cs = gas_compressor();
+  return is_active(stage)
+      && sc.element<GasNodeLP>(GasNodeLPSId {cs.gas_node_in}).is_active(stage)
+      && sc.element<GasNodeLP>(GasNodeLPSId {cs.gas_node_out}).is_active(stage);
+}
+
 bool GasCompressorLP::add_to_lp(SystemContext& sc,
                                 const ScenarioLP& scenario,
                                 const StageLP& stage,
@@ -119,7 +129,7 @@ bool GasCompressorLP::add_to_lp(SystemContext& sc,
   if (!node_in.is_active(stage) || !node_out.is_active(stage)) {
     return true;
   }
-  {
+  if (sc.need_ampl_element_metadata(ampl_name, uid())) {
     AmplElementMetadata metadata;
     metadata.reserve(3);
     if (cs.type) {
@@ -245,6 +255,13 @@ bool GasCompressorLP::add_to_lp(SystemContext& sc,
   BIndexHolder<RowIndex> rrows;
   BIndexHolder<ColIndex> pin_holder;
   BIndexHolder<ColIndex> pout_holder;
+  map_reserve_all(blocks.size(), fcols, rrows, pin_holder, pout_holder);
+  if (model == FuelModel::saldarriaga) {
+    map_reserve(fuel_cols, blocks.size());
+  }
+  if (electric) {
+    map_reserve(pcols, blocks.size());
+  }
 
   for (const auto& block : blocks) {
     const auto buid = block.uid();
@@ -306,7 +323,7 @@ bool GasCompressorLP::add_to_lp(SystemContext& sc,
       if (!electric) {
         lp.row_at(bal_in.at(buid))[*lc] = -1.0;
       }
-      for (const auto& [j, pl] : std::views::enumerate(planes)) {
+      for (const auto& [j, pl] : gtopt::compat::enumerate(planes)) {
         SparseRow plane {
             .class_name = cname,
             .constraint_name = FuelPlaneName,
@@ -398,6 +415,7 @@ bool GasCompressorLP::add_to_output(OutputContext& out) const
   // β = √(π_out / π_in).
   STBIndexHolder<double> fuel;
   STBIndexHolder<double> ratio;
+  map_reserve_all(flow_cols_.size(), fuel, ratio);
   for (const auto& [st_key, fcols] : flow_cols_) {
     const auto lc_it = fuel_cols_.find(st_key);
     const auto& pins = pi_in_cols_.at(st_key);

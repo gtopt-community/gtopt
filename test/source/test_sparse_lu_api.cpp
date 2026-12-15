@@ -25,9 +25,12 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/closed_runtime.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/sparse_lu.hpp>
 #include <gtopt/sparse_lu_backend.hpp>
 
+#include "config_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -115,7 +118,8 @@ TEST_CASE("sparse LU: Numeric owns its handle (rule of zero)")  // NOLINT
     REQUIRE(a.factor(sys.values).has_value());
     const Numeric b(std::move(a));
     CHECK(b.factored());
-    // NOLINTBEGIN(bugprone-use-after-move)
+    // The moved-from state (an empty Numeric) is the contract under test.
+    // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     CHECK_FALSE(a.factored());
     CHECK(a.symbolic() == nullptr);
     CHECK(a.memory_bytes() == sizeof(Numeric));
@@ -131,7 +135,7 @@ TEST_CASE("sparse LU: Numeric owns its handle (rule of zero)")  // NOLINT
     const auto r = a.refactor(sys.values);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().status == Status::invalid);
-    // NOLINTEND(bugprone-use-after-move)
+    // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
   }
 
   SUBCASE("move-assignment frees the old factors and takes the new ones")
@@ -194,8 +198,12 @@ TEST_CASE("sparse LU: name parsers return optional, ASCII-only")  // NOLINT
   CHECK_FALSE(parse_backend("builtins").has_value());
   CHECK_FALSE(parse_pivot_mode("absolut").has_value());
   CHECK_FALSE(parse_pivot_mode(std::string_view {"ABSOLUTE\0", 9}).has_value());
-  static_assert(noexcept(parse_backend("klu")));
-  static_assert(noexcept(parse_pivot_mode("relative")));
+  // Through string_view lvalues: string_view's `const char*` constructor
+  // is not noexcept in libc++, and the check is about the parsers.
+  constexpr std::string_view klu {"klu"};
+  constexpr std::string_view relative {"relative"};
+  static_assert(noexcept(parse_backend(klu)));
+  static_assert(noexcept(parse_pivot_mode(relative)));
 }
 
 TEST_CASE(
@@ -318,13 +326,16 @@ TEST_CASE("sparse LU: a malformed pattern names its first defect")  // NOLINT
             .has_value());
 }
 
-TEST_CASE("sparse LU: exe_dir and the plugin search path")  // NOLINT
+TEST_CASE("sparse LU: exe_dir and the closed plugin search path")  // NOLINT
 {
   namespace fs = std::filesystem;
   const auto dir = gtopt::test::unique_test_dir("sparse_lu_exe_dir");
 
   SUBCASE("exe_dir is the parent of the link target")
   {
+    if constexpr (gtopt::platform::is_windows) {
+      return;  // needs a symlink (a Windows privilege)
+    }
     const auto link = dir / "self";
     fs::create_symlink("/opt/gtopt/bin/gtopt", link);
     CHECK(detail::exe_dir(link) == fs::path {"/opt/gtopt/bin"});
@@ -332,10 +343,19 @@ TEST_CASE("sparse LU: exe_dir and the plugin search path")  // NOLINT
 
   SUBCASE("a long target is read whole, never truncated")
   {
+    if constexpr (gtopt::platform::is_windows) {
+      return;  // needs a symlink (a Windows privilege)
+    }
     // close to PATH_MAX: the old fixed 4096-byte readlink buffer kept
     // only a prefix of a longer target without an error
     fs::path target {"/"};
-    for (int i = 0; i < 39; ++i) {
+#ifdef __APPLE__
+    // Darwin caps a symlink target at PATH_MAX = 1024 (ENAMETOOLONG).
+    constexpr int segments = 9;
+#else
+    constexpr int segments = 39;
+#endif
+    for (int i = 0; i < segments; ++i) {
       target /= std::string(100, static_cast<char>('a' + (i % 26)));
     }
     target /= "gtopt";
@@ -355,22 +375,26 @@ TEST_CASE("sparse LU: exe_dir and the plugin search path")  // NOLINT
     CHECK_FALSE(detail::exe_dir().empty());
   }
 
-  SUBCASE("plugin_dirs: GTOPT_PLUGIN_DIR first, exe-relative, then system")
+  SUBCASE("the search path is closed: an external GTOPT_PLUGIN_DIR is out")
   {
-    const fs::path exe {"/x/bin"};
-    CHECK(detail::plugin_dirs("/p", exe)
-          == std::vector<fs::path> {
-              "/p",
-              exe / ".." / "lib" / "gtopt" / "plugins",
-              exe / "plugins",
-              exe / ".." / "plugins",
-              exe,
-              "/usr/local/lib/gtopt/plugins",
-          });
-    CHECK(detail::plugin_dirs("", exe).front()
-          == exe / ".." / "lib" / "gtopt" / "plugins");
-    CHECK(detail::plugin_dirs("", "")
-          == std::vector<fs::path> {"/usr/local/lib/gtopt/plugins"});
+    // gtoptTests runs in its build tree; the scratch dir lies outside it.
+    REQUIRE_FALSE(path_inside(dir, running_own_tree().root));
+    const test::config::ScopedEnv env {"GTOPT_PLUGIN_DIR", dir.string()};
+    const test::config::ScopedEnv allow {"GTOPT_ALLOW_EXTERNAL_PLUGINS",
+                                         std::nullopt};
+    const auto dirs = detail::plugin_search_dirs();
+    CHECK(std::ranges::find(dirs, dir) == dirs.end());
+    CHECK(std::ranges::find(dirs, fs::path {"/usr/local/lib/gtopt/plugins"})
+          == dirs.end());
+  }
+
+  SUBCASE("opt-in: GTOPT_ALLOW_EXTERNAL_PLUGINS=1 searches it first")
+  {
+    const test::config::ScopedEnv env {"GTOPT_PLUGIN_DIR", dir.string()};
+    const test::config::ScopedEnv allow {"GTOPT_ALLOW_EXTERNAL_PLUGINS", "1"};
+    const auto dirs = detail::plugin_search_dirs();
+    REQUIRE_FALSE(dirs.empty());
+    CHECK(dirs.front() == dir);
   }
   fs::remove_all(dir);
 }

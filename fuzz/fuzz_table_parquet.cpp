@@ -23,7 +23,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
 {
   const auto file = gtopt::fuzz::write_input("table.parquet", data, size);
   try {
-    (void)gtopt::parquet_read_table(file.parent_path() / "table");
+    [[maybe_unused]] const auto result =
+        gtopt::parquet_read_table(file.parent_path() / "table");
   } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
   }
   return 0;

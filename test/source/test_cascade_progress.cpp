@@ -14,6 +14,8 @@
 #include <doctest/doctest.h>
 #include <gtopt/cascade_progress.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -29,7 +31,7 @@ struct TempDir
   TempDir()
   {
     namespace fs = std::filesystem;
-    auto p = fs::temp_directory_path() / "gtopt_cascade_progress_test";
+    auto p = gtopt::test::unique_test_path("gtopt_cascade_progress_test");
     p /= std::to_string(static_cast<std::int64_t>(std::random_device {}()));
     fs::create_directories(p);
     path = std::move(p);
@@ -178,5 +180,10 @@ TEST_CASE(
   REQUIRE(save_cascade_progress(p, file).has_value());
 
   CHECK(std::filesystem::exists(file));
-  CHECK_FALSE(std::filesystem::exists(tmp_file));
+  // The writer uses its own unique temporary (write_file_atomic): a stale
+  // file under the old fixed name is neither read nor renamed over the
+  // target, and the target holds the new document.
+  const auto loaded = load_cascade_progress(file);
+  REQUIRE(loaded.has_value());
+  CHECK(loaded->run_id == "x");
 }

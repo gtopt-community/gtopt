@@ -29,6 +29,7 @@
 #include <gtopt/contingency_check.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/gtopt_json_io.hpp>
+#include <gtopt/json/json_planning.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
@@ -587,4 +588,169 @@ TEST_CASE("Contingency IEEE 14-bus all-line N-1")  // NOLINT
   // the independent dense DC N-1 flow of the secure dispatch
   CHECK(lazy.max_dense_overload <= 1e-3 + 1e-6);
   CHECK(full.max_dense_overload <= 1e-3 + 1e-6);
+}
+
+namespace
+{
+namespace ctg_refine_test
+{
+
+/// `json3` plus a FutureCost with one state-independent boundary cut
+/// `α >= 1000` (the `rsv1` coefficient is 0 and there is no reservoir:
+/// skip_coeff drops it).  The lone cut is installed as the equality
+/// `α = 1000`, so the objective rises by exactly 1000.
+std::string json3_with_cut(const Case3& c, const std::filesystem::path& csv)
+{
+  {
+    std::ofstream ofs(csv);
+    ofs << "iteration,scene,rhs,rsv1\n1,1,1000.0,0.0\n";
+  }
+  auto text = json3(c);
+  const std::string anchor = R"("contingency_array")";
+  const auto pos = text.find(anchor);
+  REQUIRE(pos != std::string::npos);
+  text.insert(pos,
+              std::format(R"("future_cost_array": [{{"uid": 1, "name": "fcf",
+      "cuts_file": "{}", "mean_shift": false, "mode": "combined"}}],
+    )",
+                          csv.generic_string()));
+  return text;
+}
+
+}  // namespace ctg_refine_test
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "Contingency preventive with a monolithic boundary cut")
+{
+  // The boundary cut is loaded before the first solve; the contingency
+  // rows come after it.  They used to throw "a structural row added after
+  // a cut cannot be replayed in place"; now the row moves ahead of the
+  // cut block and the optimum is the cut-free one + 1000.
+  using ctg_refine_test::Case3;
+  using ctg_refine_test::json3_with_cut;
+  using ctg_refine_test::run_refine;
+  const auto dir = gtopt::test::unique_test_dir("ctg_bc");
+  const auto csv = dir / "boundary_cuts.csv";
+
+  SUBCASE("off: the cut alone (LP unchanged by the fix)")
+  {
+    const auto r = run_refine(json3_with_cut({}, csv));
+    REQUIRE(r.error.empty());
+    CHECK(r.obj == doctest::Approx(1500.0 + 1000.0));
+    CHECK(r.stats.rows_added == 0);
+  }
+  SUBCASE("preventive: g1 <= 100, cost 3500 + 1000, dual 40")
+  {
+    const auto r = run_refine(
+        json3_with_cut({.opts = R"(, "contingency_mode": "preventive")"}, csv));
+    INFO(r.error);
+    REQUIRE(r.error.empty());
+    CHECK(r.obj == doctest::Approx(3500.0 + 1000.0));
+    CHECK(r.stats.rows_added == 1);
+    CHECK(r.stats.residual_violations == 0);
+    CHECK(r.stats.converged);
+    // The row dual is read at the index the record returned: wrong after
+    // the move, it would be the cut's dual (1).
+    CHECK(std::abs(r.row_dual) == doctest::Approx(40.0));
+  }
+  SUBCASE("full screening")
+  {
+    const auto r = run_refine(json3_with_cut(
+        {.opts =
+             R"(, "contingency_mode": "preventive", "contingency_screening": "full")"},
+        csv));
+    INFO(r.error);
+    REQUIRE(r.error.empty());
+    CHECK(r.obj == doctest::Approx(3500.0 + 1000.0));
+    CHECK(r.stats.rows_added >= 2);
+    CHECK(r.stats.converged);
+  }
+}
+
+TEST_CASE("Contingency.monitored: rows only for the listed lines")  // NOLINT
+{
+  // out_l13 overloads l12 (150 > 100); l23 stays within 200.  A per-
+  // contingency `monitored` list never adds pairs beyond the listed lines
+  // (an operator's exact outage × monitored security list).
+  using ctg_refine_test::Case3;
+  using ctg_refine_test::json3;
+  using ctg_refine_test::run_refine;
+  const auto ctg = [](std::string_view monitored)
+  {
+    return std::format(
+        R"([{{"uid": 1, "name": "out_l13", "lines": ["l13"],
+             "monitored": {}}}])",
+        monitored);
+  };
+  constexpr std::string_view preventive =
+      R"(, "contingency_mode": "preventive")";
+  constexpr std::string_view full =
+      R"(, "contingency_mode": "preventive", "contingency_screening": "full")";
+
+  SUBCASE("only l23 monitored: the l12 overload is not constrained")
+  {
+    const auto r = run_refine(
+        json3({.opts = std::string {preventive}, .ctg = ctg(R"(["l23"])")}));
+    REQUIRE(r.error.empty());
+    CHECK(r.obj == doctest::Approx(1500.0));
+    CHECK(r.stats.rows_added == 0);
+    CHECK(r.stats.residual_violations == 0);
+  }
+  SUBCASE("l12 monitored (by uid): same as the global list")
+  {
+    const auto r = run_refine(
+        json3({.opts = std::string {preventive}, .ctg = ctg("[1]")}));
+    REQUIRE(r.error.empty());
+    CHECK(r.obj == doctest::Approx(3500.0));
+    CHECK(r.stats.rows_added == 1);
+  }
+  SUBCASE("full screening: one row per listed pair, not per line")
+  {
+    const auto all = run_refine(json3({.opts = std::string {full}}));
+    REQUIRE(all.error.empty());
+    CHECK(all.stats.rows_added >= 2);  // l12 and l23
+    const auto sub = run_refine(
+        json3({.opts = std::string {full}, .ctg = ctg(R"(["l12"])")}));
+    REQUIRE(sub.error.empty());
+    CHECK(sub.stats.rows_added == 1);
+    CHECK(sub.obj == doctest::Approx(3500.0));
+  }
+  SUBCASE("an empty list monitors nothing")
+  {
+    const auto r =
+        run_refine(json3({.opts = std::string {full}, .ctg = ctg("[]")}));
+    REQUIRE(r.error.empty());
+    CHECK(r.stats.rows_added == 0);
+    CHECK(r.obj == doctest::Approx(1500.0));
+  }
+  SUBCASE("report mode honours the list")
+  {
+    const auto r =
+        run_refine(json3({.opts = R"(, "contingency_mode": "report")",
+                          .ctg = ctg(R"(["l23"])")}));
+    REQUIRE(r.error.empty());
+    CHECK(r.stats.residual_violations == 0);
+  }
+  SUBCASE("an unknown monitored line is an error")
+  {
+    const auto r = run_refine(
+        json3({.opts = std::string {preventive}, .ctg = ctg(R"(["nope"])")}));
+    CHECK(r.error.contains("unknown monitored line"));
+  }
+  SUBCASE("JSON round trip")
+  {
+    auto planning = parse_planning_json(
+        json3({.opts = std::string {preventive}, .ctg = ctg(R"(["l12", 2])")}));
+    const auto& c = planning.system.contingency_array.front();
+    REQUIRE(c.monitored.has_value());
+    CHECK(c.monitored.value_or(Array<SingleId> {}).size() == 2);
+    const auto again = parse_planning_json(daw::json::to_json(planning));
+    CHECK(again.system.contingency_array.front()
+              .monitored.value_or(Array<SingleId> {})
+              .size()
+          == 2);
+    auto unset = parse_planning_json(json3({}));
+    CHECK_FALSE(unset.system.contingency_array.front().monitored.has_value());
+  }
 }

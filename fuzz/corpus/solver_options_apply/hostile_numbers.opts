@@ -1,0 +1,7 @@
+# hostile: resource / numeric extremes (threads must be clamped)
+threads = 1000000000
+large_matrix_value = 1e30
+simplex_max_concurrency = 2147483647
+time_limit = 1e30
+mip_rel_gap = -1
+simplex_strategy = 999999

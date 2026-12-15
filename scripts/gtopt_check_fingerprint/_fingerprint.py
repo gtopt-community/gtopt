@@ -206,23 +206,25 @@ def _read_lp_file(path: Path) -> tuple[list[str], list[str]]:
     import gzip
     import lzma
 
+    from gtopt_shared.input_limits import limit_stream
+
     text: str
     p = Path(path)
     if p.suffix == ".gz":
-        with gzip.open(p, "rt") as f:
-            text = f.read()
+        with limit_stream(gzip.open(p, "rb"), str(p)) as f:
+            text = f.read().decode()
     elif p.suffix in (".zst",):
         try:
             import zstandard as zstd
-
-            with open(p, "rb") as fb:
-                dctx = zstd.ZstdDecompressor()
-                text = dctx.decompress(fb.read()).decode()
         except ImportError as exc:
             raise ImportError("zstandard package required for .zst files") from exc
+        fb = open(p, "rb")  # pylint: disable=consider-using-with
+        reader = zstd.ZstdDecompressor().stream_reader(fb, closefd=True)
+        with limit_stream(reader, str(p)) as f:
+            text = f.read().decode()
     elif p.suffix == ".xz":
-        with lzma.open(p, "rt") as f:
-            text = f.read()
+        with limit_stream(lzma.open(p, "rb"), str(p)) as f:
+            text = f.read().decode()
     else:
         with open(p, encoding="utf-8") as f:
             text = f.read()

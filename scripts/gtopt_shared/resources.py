@@ -124,8 +124,22 @@ REQUIRED_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("gtopt_shared", "data/gtopt-defaults.conf"),
     ("gtopt_shared", "data/emissions/cen_chile.json"),
     ("gtopt_shared", "data/cogen/cen_chile_cogen.csv"),
+    *(
+        ("gtopt_shared", f"data/hydro_network/{name}")
+        for name in (
+            # >= 4 KiB: stored as .csv.zst (committed-CSV size rule); the
+            # loaders resolve the logical .csv name to it
+            "water_travel_times.csv.zst",
+            "regulation_ponds.csv.zst",
+            "topology_override.csv.zst",
+            "own_inflow_ratio.csv",
+            "plexos_hydro_map.csv.zst",
+        )
+    ),
     ("opendss2gtopt", "data/vad_params.json"),
     ("infotec2gtopt", "templates/overrides.csv"),
+    ("gtopt_check_system", "data/bar_anchors.csv"),
+    ("gtopt_check_system", "data/name_aliases.csv"),
     *(
         ("gtopt_shared", f"data/countries/{cc}.toml")
         for cc in ("au", "cl", "co", "gt", "pe")
@@ -138,6 +152,7 @@ REQUIRED_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("gtopt_operators", "cen/certs/rapidssl_tls_rsa_ca_g1.pem"),
     *(("plexos2gtopt", f"solvers/{n}") for n in _SOLVER_PARAM_FILES),
     *(("plp2gtopt", f"solvers/{n}") for n in _SOLVER_PARAM_FILES),
+    ("plp2gtopt", "data/cl_pst.csv"),
     ("gtopt_expand", "templates/laja.tampl"),
     ("gtopt_expand", "templates/laja.tson"),
     ("gtopt_expand", "templates/maule.tampl"),
@@ -147,6 +162,7 @@ REQUIRED_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("gtopt_expand", "templates/ror_equivalence.csv"),
     ("gtopt_expand", "templates/pmin_as_flowright.csv"),
     ("dlr2gtopt", "data/line_defaults.json"),
+    ("ose2gtopt", "data/plp_bus_aliases.csv"),
 )
 
 

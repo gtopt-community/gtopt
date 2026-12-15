@@ -220,10 +220,15 @@ struct SolverOptions
    *
    *  Backend mapping:
    *  - CPLEX: `CPX_PARAM_ADVIND = 1` + `CPX_PARAM_LPMETHOD = primal|dual`,
-   *    applied AFTER any `.prm` file so it wins over a pinned `LPMethod`.
-   *  - Others (HiGHS/CLP/CBC/OSI/MindOpt/Gurobi): not yet wired — the
-   *    field is ignored and the solve proceeds normally (still correct,
-   *    just not warm).  This is the documented extension point.
+   *    applied AFTER any `.prm` file so it wins over a pinned `LPMethod`,
+   *    then the `cplex_warmstart.prm` sibling (the warm param file).
+   *  - HiGHS: simplex, presolve and crossover off, then
+   *    `highs_warmstart.opts` (only when a basis is resident, see
+   *    `cold_solve_without_basis`).
+   *  - Gurobi / MindOpt / OSI: force a simplex method (their own
+   *    `<solver>_warmstart` siblings where supported).
+   *  The flag survives `overlay`, so it reaches the backend through every
+   * `LinearInterface` solve (it used to be dropped there).
    *
    *  Default: false (no warm start; preserves legacy behaviour).
    */
@@ -250,6 +255,16 @@ struct SolverOptions
 
   /** @brief Path to a backend-native parameter file applied before the
    *  fields above (so the typed gtopt fields keep priority on conflict).
+   *
+   *  Consequence for CPLEX: `presolve` is a plain bool, so it ALWAYS
+   *  overwrites a `.prm` `CPXPARAM_Preprocessing_Presolve`; a typed
+   *  `algorithm` other than `default` (the SDDP forward / backward passes
+   *  resolve `default` to `barrier`) overwrites `CPXPARAM_LPMethod`; and
+   *  `threads > 0` / `deterministic_parallel` overwrite `CPXPARAM_Threads` /
+   *  `CPXPARAM_Parallel`.  The backend warns once per file and key about
+   *  such dead lines (`cplex_param_file_overrides`).  Keep method /
+   *  presolve / threads choices in the typed options and the `.prm` for
+   *  the parameters gtopt has no typed field for (tolerances, cuts, ...).
    *
    *  Backend mapping:
    *  - CPLEX: the standard CPLEX ``.prm`` format (one
@@ -472,6 +487,55 @@ struct SolverOptions
     return accept_optimal_infeas.value_or(true);
   }
 
+  /** @brief Dual simplex pricing rule (`DualPricing`).
+   *
+   *  Unset (default) ⇒ no parameter is written: the backend default, or
+   *  the value a `param_file` / warm-start sibling sets, stands — the
+   *  behaviour before this option.  Set ⇒ written with the typed fields,
+   *  on every solve this bundle reaches (cold and warm), i.e. after the
+   *  main `param_file` and BEFORE the warm-start sibling, which still wins
+   *  for the keys it lists.  Only dual simplex reads it, so a barrier
+   *  cold solve is unaffected; to confine it to the SDDP aperture chain
+   *  set it in `sddp_options.backward_solver_options` only.
+   *
+   *  Backend mapping:
+   *  - CPLEX: `CPXPARAM_Simplex_DGradient` (auto 0, dantzig 1, steepest
+   *    2, devex 5).
+   *  - HiGHS: `simplex_dual_edge_weight_strategy` (auto -1, dantzig 0,
+   *    devex 1, steepest 2).
+   *  - Every other backend: ignored, one warning per process.
+   */
+  std::optional<DualPricing> dual_pricing {};
+
+  /** @brief Reset the native parameters before each apply (default true).
+   *
+   *  A backend keeps one native parameter set per solver instance, and
+   *  one instance runs many solves (SDDP passes, MIP then fixed-LP duals,
+   *  robust retries).  `apply_options` writes only the parameters these
+   *  options name, so a setting an earlier bundle wrote and this one
+   *  leaves unset (a MIP gap, a time limit, a barrier tolerance, a
+   *  scaling or memory switch, a MIP root algorithm) stays in force.
+   *
+   *  - `true` (default): every apply first restores the solver defaults,
+   *    then applies the `param_file` and the typed fields, so each solve
+   *    runs exactly the bundle it was given.  Plugin session settings
+   *    (screen output, an engaged robust solve) are kept.
+   *  - `false`: the behaviour before this option: no reset unless a
+   * `param_file` is set.
+   *
+   *  Backend mapping: CPLEX (`CPXsetdefaults`, keeping the screen
+   *  indicator and the disabled clone log); HiGHS (the options a bundle
+   *  may leave unset, back to their HiGHS defaults; `mip_heuristic_effort`
+   *  (a repair MIP start raises it) and `simplex_strategy` (the SDDP
+   * aperture chain depends on it) stay).
+   */
+  std::optional<bool> reset_native_params {};
+
+  [[nodiscard]] constexpr bool reset_native_params_enabled() const noexcept
+  {
+    return reset_native_params.value_or(true);
+  }
+
   /// Backend-side fallback only: options that reach a backend through
   /// `LinearInterface` already carry the resolved mode
   /// (`resolve_kappa_mode`: env / compiled default, `off` in release
@@ -493,12 +557,13 @@ struct SolverOptions
   }
 
   /**
-   * @brief Merge another SolverOptions into this one (first-value-wins for
-   * optional fields).
+   * @brief Merge the OPTIONAL fields of another SolverOptions into this
+   * one: a field set in @p other wins, an unset one keeps this value.
    *
-   * Only the optional tolerance / limit fields are merged; the non-optional
-   * fields (algorithm, threads, presolve, log_level) are not changed by
-   * merge — they keep their already-set values.
+   * The non-optional fields (algorithm, threads, presolve, log_level,
+   * crossover, ...) are not changed — they keep their already-set
+   * values.  Use `merge_pass` to layer those too (per-pass blocks and the
+   * multi-file `PlanningOptions::merge`).
    */
   void merge(const SolverOptions& other)
   {
@@ -520,7 +585,57 @@ struct SolverOptions
     merge_opt(cold_solve_without_basis, other.cold_solve_without_basis);
     merge_opt(deterministic_parallel, other.deterministic_parallel);
     merge_opt(accept_optimal_infeas, other.accept_optimal_infeas);
+    merge_opt(dual_pricing, other.dual_pricing);
+    merge_opt(reset_native_params, other.reset_native_params);
     merge_opt(param_file, other.param_file);
+  }
+
+  /**
+   * @brief Layer a PER-PASS block (SDDP forward / backward, monolithic,
+   *        cascade per-level) on top of these options.
+   *
+   * `merge` carries only the optional fields, so the per-pass
+   * `algorithm`, `crossover`, `presolve`, … were silently dropped.  This
+   * adds the non-optional fields with `overlay` sentinel semantics — a
+   * per-pass value wins only when it is not at its struct sentinel:
+   *  - `algorithm != default_algo`, `threads != 0`, `presolve == false`,
+   *    `crossover != automatic`, `log_level != 0`, `max_fallbacks != 2`,
+   *    `force_barrier_crossover == true`;
+   *  - `advanced_basis == true` also wins (explicit per-pass intent; unlike
+   *    the backend `overlay`, which leaves it to the `.prm` ADVIND).
+   *
+   * Per-pass JSON blocks are parsed with `PassSolverOptionsConstructor`
+   * (omitted fields stay at the sentinels), and `--set
+   * <pass>.solver_options.<field>` writes into a default-constructed
+   * struct, so an omitted field never overrides the base.
+   */
+  void merge_pass(const SolverOptions& pass)
+  {
+    merge(pass);
+    if (pass.algorithm != LPAlgo::default_algo) {
+      algorithm = pass.algorithm;
+    }
+    if (pass.threads != 0) {
+      threads = pass.threads;
+    }
+    if (!pass.presolve) {
+      presolve = false;
+    }
+    if (pass.crossover != CrossoverMode::automatic) {
+      crossover = pass.crossover;
+    }
+    if (pass.log_level != 0) {
+      log_level = pass.log_level;
+    }
+    if (pass.max_fallbacks != 2) {
+      max_fallbacks = pass.max_fallbacks;
+    }
+    if (pass.force_barrier_crossover) {
+      force_barrier_crossover = true;
+    }
+    if (pass.advanced_basis) {
+      advanced_basis = true;
+    }
   }
 
   /**
@@ -531,7 +646,8 @@ struct SolverOptions
    * always win over backend defaults.
    *
    * Sentinels: algorithm=default_algo, threads=0, log_level=0,
-   * max_fallbacks=2, presolve=true.
+   * max_fallbacks=2, presolve=true, crossover=automatic,
+   * force_barrier_crossover=false, advanced_basis=false.
    * Optional fields: has_value() means user specified.
    */
   void overlay(const SolverOptions& user)
@@ -561,12 +677,22 @@ struct SolverOptions
     // Cold-canonical flag (default false): only the explicit "user wants ON"
     // case overrides the base, mirroring the bool sentinels above.  Without
     // this the aperture pass's force_barrier_crossover request was silently
-    // dropped during overlay.  (advanced_basis is intentionally NOT overlaid
-    // here — the warm path already works via the .prm's ADVIND=1 + the resident
-    // basis, and overlaying it would reroute through apply_cplex_warmstart and
-    // change the tuned warm method.)
+    // dropped during overlay.
     if (user.force_barrier_crossover) {
       force_barrier_crossover = user.force_barrier_crossover;
+    }
+    // Warm (advanced-basis) request, same "user wants ON" sentinel.  Every
+    // LinearInterface solve builds its options as
+    // `optimal_options().overlay(user)`, so a flag dropped here never
+    // reaches the backend: until the SDDP warm aperture /
+    // seeded-forward / backward-target re-solves and the root-basis cache
+    // lost `advanced_basis`, and with it the backend's warm path — CPLEX
+    // `apply_cplex_warmstart` (ADVIND, STARTALG and the
+    // `cplex_warmstart.prm` sibling), HiGHS's warm block and
+    // `highs_warmstart.opts`.  Those callers all pin `algorithm`, so the
+    // warm method does not change.
+    if (user.advanced_basis) {
+      advanced_basis = true;
     }
     if (user.log_level != 0) {
       log_level = user.log_level;
@@ -593,6 +719,8 @@ struct SolverOptions
     merge_opt(cold_solve_without_basis, user.cold_solve_without_basis);
     merge_opt(deterministic_parallel, user.deterministic_parallel);
     merge_opt(accept_optimal_infeas, user.accept_optimal_infeas);
+    merge_opt(dual_pricing, user.dual_pricing);
+    merge_opt(reset_native_params, user.reset_native_params);
     merge_opt(param_file, user.param_file);
   }
 };

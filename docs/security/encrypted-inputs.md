@@ -287,7 +287,7 @@ be turned off from the command line or the JSON.
 | infeasibility diagnosis / conflict refinement (IIS rows and bounds in logs) | not run |
 | `sddp_options.fcut_log` / `--fcut-log` | **refused** |
 | `fingerprint_level >= 2`, `deterministic` (value digests of the LP) | **refused**; level 1 (structure only) is allowed |
-| debug / trace logging (`-v`, `--log-level debug`, `--trace-log`) | **refused** (start-up error when the first sealed file is opened) |
+| debug / trace logging (`-v`/`--verbose`, `SPDLOG_LEVEL=debug`, `-T`/`--trace-log`) | **refused** (start-up error when the first sealed file is opened) |
 | validation and book errors that would print a price, a capacity, θ or δ | the value is printed as `<redacted>` |
 | JSON parse errors of a sealed planning file | position and reason only, no context snippet |
 | Arrow errors on a decrypted table | the status code only |

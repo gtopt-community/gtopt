@@ -113,7 +113,11 @@ def fixture_planning(tmp_path: Path) -> dict:
     for f in d.glob("vminme*"):
         f.unlink()
     case = load_sddp_block_case(d)
-    planning, _sink = build_sddp_planning(case, name="topo")
+    # PSR routing (spill to VAA): the reservoir spill-to-sink default is
+    # covered by test_sddp_spillway.py
+    planning, _sink = build_sddp_planning(
+        case, name="topo", spill_destination="downstream"
+    )
     return planning
 
 

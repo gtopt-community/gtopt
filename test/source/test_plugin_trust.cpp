@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,6 +20,7 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -49,12 +51,12 @@ std::string sha_b()
 
 void set_env(std::string_view name, const char* value)
 {
-  ::setenv(std::string {name}.c_str(), value, 1);
+  platform::set_env(std::string {name}, value);
 }
 
 void unset_env(std::string_view name)
 {
-  ::unsetenv(std::string {name}.c_str());
+  platform::unset_env(std::string {name});
 }
 
 /// Restores an environment variable on scope exit.
@@ -76,9 +78,9 @@ struct EnvGuard
   ~EnvGuard()
   {
     if (saved) {
-      ::setenv(name.c_str(), saved->c_str(), 1);
+      platform::set_env(name, *saved);
     } else {
-      ::unsetenv(name.c_str());
+      platform::unset_env(name);
     }
   }
 };
@@ -89,6 +91,9 @@ TEST_CASE("parse_plugin_trust_mode")  // NOLINT
 {
   CHECK(parse_plugin_trust_mode("standard") == PluginTrustMode::standard);
   CHECK(parse_plugin_trust_mode("Default") == PluginTrustMode::standard);
+  // The solver-parameter escape hatch: plugin loading treats it as
+  // standard (solver_cfg.hpp reads the same variable separately).
+  CHECK(parse_plugin_trust_mode("permissive") == PluginTrustMode::standard);
   CHECK(parse_plugin_trust_mode("STRICT") == PluginTrustMode::strict);
   CHECK_FALSE(parse_plugin_trust_mode("paranoid").has_value());
   CHECK(to_string(PluginTrustMode::strict) == "strict");
@@ -222,18 +227,47 @@ TEST_CASE("SolverParamPolicy")  // NOLINT
       {"Threads", "4"},
   };
 
-  SUBCASE("inactive by default")
+  SUBCASE("default mode: inactive for operator files, restricts case files")
   {
     const SolverParamPolicy pol;
-    CHECK_FALSE(pol.active());
-    CHECK(filter_solver_params(pairs, "t.prm", pol).size() == pairs.size());
+    CHECK_FALSE(pol.strict);
+    CHECK_FALSE(pol.permissive);
+    // An operator-supplied parameter file (absolute path or
+    // working-directory fallback) keeps every entry.
+    CHECK_FALSE(pol.active(/*case_supplied=*/false));
+    CHECK(pol.refusal("log_file", /*case_supplied=*/false).empty());
+    CHECK(filter_solver_params(pairs, "t.prm", /*case_supplied=*/false, pol)
+              .size()
+          == pairs.size());
+    // A case-supplied parameter file loses the file/server entries.
+    CHECK(pol.active(/*case_supplied=*/true));
+    CHECK_FALSE(pol.refusal("log_file", /*case_supplied=*/true).empty());
+    CHECK(pol.refusal("Log_File", /*case_supplied=*/true)
+              .contains("case-supplied"));
+    CHECK(pol.refusal("threads", /*case_supplied=*/true).empty());
+    const auto kept = filter_solver_params(pairs,
+                                           "t.prm",
+                                           /*case_supplied=*/true,
+                                           pol);
+    REQUIRE(kept.size() == 2);
+    CHECK(kept[0].first == "time_limit");
+    CHECK(kept[1].first == "Threads");
+  }
+  SUBCASE("permissive keeps everything, even from a case file")
+  {
+    const SolverParamPolicy pol {.permissive = true};
+    CHECK_FALSE(pol.active(/*case_supplied=*/true));
+    CHECK(pol.refusal("log_file", /*case_supplied=*/true).empty());
+    CHECK(
+        filter_solver_params(pairs, "t.prm", /*case_supplied=*/true, pol).size()
+        == pairs.size());
   }
   SUBCASE("strict drops file and server parameters, case-insensitively")
   {
     const SolverParamPolicy pol {.strict = true};
-    CHECK(pol.active());
-    CHECK_FALSE(pol.refusal("Log_File").empty());
-    CHECK(pol.refusal("threads").empty());
+    CHECK(pol.active(/*case_supplied=*/false));
+    CHECK_FALSE(pol.refusal("Log_File", /*case_supplied=*/false).empty());
+    CHECK(pol.refusal("threads", /*case_supplied=*/false).empty());
     // CPLEX resolves the legacy CPX_PARAM_* aliases to the same parameter
     // numbers (verified with CPXgetparamnum on CPLEX 22.1): they used to
     // bypass the strict deny list.
@@ -243,12 +277,42 @@ TEST_CASE("SolverParamPolicy")  // NOLINT
                                     "cpx_param_workdir"})
     {
       CAPTURE(alias);
-      CHECK_FALSE(pol.refusal(alias).empty());
+      CHECK_FALSE(pol.refusal(alias, /*case_supplied=*/false).empty());
     }
-    const auto kept = filter_solver_params(pairs, "t.prm", pol);
+    const auto kept = filter_solver_params(pairs,
+                                           "t.prm",
+                                           /*case_supplied=*/false,
+                                           pol);
     REQUIRE(kept.size() == 2);
     CHECK(kept[0].first == "time_limit");
     CHECK(kept[1].first == "Threads");
+  }
+  SUBCASE("every cuOpt file parameter is dropped from a case file")
+  {
+    // cuOpt's string parameters that name a file (constants.h of 26.08 /
+    // 26.12): presolve_file was missing from the deny list, so a case's
+    // solvers/cuopt.cfg could make cuOpt write the presolved model to any
+    // path the gtopt user can write.
+    const SolverParamPolicy pol;
+    for (const auto* const name : {"log_file",
+                                   "solution_file",
+                                   "user_problem_file",
+                                   "presolve_file",
+                                   "Presolve_File"})
+    {
+      CAPTURE(name);
+      CHECK_FALSE(pol.refusal(name, /*case_supplied=*/true).empty());
+    }
+    const SolverCfgPairs cuopt_pairs {
+        {"method", "1"},
+        {"presolve_file", "/elsewhere/presolved.mps"},
+    };
+    const auto kept = filter_solver_params(cuopt_pairs,
+                                           "cuopt.cfg",
+                                           /*case_supplied=*/true,
+                                           pol);
+    REQUIRE(kept.size() == 1);
+    CHECK(kept[0].first == "method");
   }
   SUBCASE("allow-list keeps only the listed names, also under strict")
   {
@@ -257,7 +321,10 @@ TEST_CASE("SolverParamPolicy")  // NOLINT
         .allowlist = parse_solver_param_allowlist(
             "# allowed\n  threads \n; comment\nlog_file\n\n"),
     };
-    const auto kept = filter_solver_params(pairs, "t.prm", pol);
+    const auto kept = filter_solver_params(pairs,
+                                           "t.prm",
+                                           /*case_supplied=*/false,
+                                           pol);
     REQUIRE(kept.size() == 2);
     CHECK(kept[0].first == "log_file");
     CHECK(kept[1].first == "Threads");
@@ -265,7 +332,8 @@ TEST_CASE("SolverParamPolicy")  // NOLINT
   SUBCASE("empty allow-list keeps nothing")
   {
     const SolverParamPolicy pol {.allowlist = std::vector<std::string> {}};
-    CHECK(filter_solver_params(pairs, "t.prm", pol).empty());
+    CHECK(filter_solver_params(pairs, "t.prm", /*case_supplied=*/false, pol)
+              .empty());
   }
   SUBCASE("from_env")
   {
@@ -278,6 +346,7 @@ TEST_CASE("SolverParamPolicy")  // NOLINT
     set_env(k_solver_param_allowlist_env, list.c_str());
     const auto pol = SolverParamPolicy::from_env();
     CHECK(pol.strict);
+    CHECK_FALSE(pol.permissive);
     REQUIRE(pol.allowlist.has_value());
     CHECK(pol.allowlist.value_or(std::vector<std::string> {}).size() == 1);
     // Unreadable allow-list: fail closed.
@@ -285,26 +354,83 @@ TEST_CASE("SolverParamPolicy")  // NOLINT
     const auto closed = SolverParamPolicy::from_env();
     REQUIRE(closed.allowlist.has_value());
     CHECK(closed.allowlist.value_or(std::vector<std::string> {"x"}).empty());
+    // permissive is recognised; standard / unset select the default mode.
+    set_env(k_solver_param_allowlist_env, "");
+    unset_env(k_solver_param_allowlist_env);
+    set_env(k_plugin_trust_env, "permissive");
+    CHECK(SolverParamPolicy::from_env().permissive);
+    set_env(k_plugin_trust_env, "standard");
+    const auto standard = SolverParamPolicy::from_env();
+    CHECK_FALSE(standard.strict);
+    CHECK_FALSE(standard.permissive);
+    unset_env(k_plugin_trust_env);
+    const auto unset = SolverParamPolicy::from_env();
+    CHECK_FALSE(unset.strict);
+    CHECK_FALSE(unset.permissive);
     std::error_code ec;
     fs::remove_all(dir, ec);
   }
 }
 
-TEST_CASE("solver_plugins_status_json")  // NOLINT
+TEST_CASE("case-supplied solver parameter files")  // NOLINT
+{
+  const EnvGuard guard {std::string {k_case_solver_param_dirs_env}};
+  unset_env(k_case_solver_param_dirs_env);
+  const auto dir = gtopt::test::unique_test_dir("case_prm");
+
+  // Not recorded: nothing is case-supplied.
+  CHECK_FALSE(is_case_supplied_solver_param_file(dir / "highs_warmstart.opts"));
+
+  // gtopt writes the record during planning-option resolution; here the
+  // two entries stand in for it (a case dir with spaces exercises the
+  // list round-trip).
+  const auto spaced = dir / "with space";
+  std::error_code ec;
+  std::filesystem::create_directories(spaced, ec);
+  const std::string record = dir.lexically_normal().string() + ":"
+      + spaced.lexically_normal().string();
+  set_env(k_case_solver_param_dirs_env, record.c_str());
+
+  CHECK(is_case_supplied_solver_param_file(dir / "highs_warmstart.opts"));
+  // A file one directory deeper is NOT matched: the record is exact per
+  // directory, and parameter files live next to their siblings.
+  CHECK_FALSE(
+      is_case_supplied_solver_param_file(dir / "solvers" / "cplex.prm"));
+  CHECK(is_case_supplied_solver_param_file(spaced / "cuopt.cfg"));
+  // Any file in the directory matches (the record is per directory, so a
+  // parameter file and its warm-start siblings share the classification).
+  CHECK(is_case_supplied_solver_param_file(dir / "anything.opts"));
+
+  // The default policy mode drops file/server entries from a recorded
+  // directory and keeps them elsewhere.
+  const SolverCfgPairs pairs {
+      {"simplex_strategy", "1"},
+      {"log_file", "/tmp/x.log"},
+  };
+  const SolverParamPolicy pol;
+  const auto kept = filter_solver_params(
+      pairs,
+      "highs_warmstart.opts",
+      /*case_supplied=*/
+      is_case_supplied_solver_param_file(dir / "highs_warmstart.opts"),
+      pol);
+  REQUIRE(kept.size() == 1);
+  CHECK(kept.front().first == "simplex_strategy");
+
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("solver_plugins_status")  // NOLINT
 {
   auto& reg = SolverRegistry::instance();
-  const auto json = solver_plugins_status_json();
-  if (reg.plugin_reports().empty()) {
-    CHECK(json.empty());
-    return;
-  }
-  CHECK(json.starts_with("  \"solver_plugins\": [{\"name\": "));
-  CHECK(json.ends_with("}],\n"));
-  for (const auto& rep : reg.plugin_reports()) {
-    CHECK(json.contains(rep.path.string()));
-    if (!rep.sha256.empty()) {
-      CHECK(json.contains(std::format("\"sha256\": \"{}\"", rep.sha256)));
-    }
+  const auto plugins = solver_plugins_status();
+  const auto reports = reg.plugin_reports();
+  REQUIRE(plugins.size() == reports.size());
+  for (const auto& [rep, st] : std::views::zip(reports, plugins)) {
+    CHECK(st.name == rep.plugin_name);
+    CHECK(st.path == rep.path.string());
+    CHECK(st.sha256 == rep.sha256);
+    CHECK(st.build_id == rep.build_id);
   }
 }
 

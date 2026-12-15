@@ -20,7 +20,13 @@ import pandas as pd
 import pytest
 
 from plexos2gtopt import aemo_isp as isp_mod
-from plexos2gtopt.aemo_isp import IspCaseOptions, build_dispatch_case, main, write_case
+from plexos2gtopt.aemo_isp import (
+    IspCaseOptions,
+    MissingTraceError,
+    build_dispatch_case,
+    main,
+    write_case,
+)
 from plexos2gtopt.isp_traces import (
     TimesliceCalendar,
     TraceLocator,
@@ -386,7 +392,9 @@ def test_hydro_mapping(isp_case: tuple[Path, Path]) -> None:
     no_hydro = build_dispatch_case(
         IspCaseOptions(
             xml=xml,
-            trace_roots=[traces],
+            # the demand traces sit next to the XML: without that root they
+            # were silently zero-filled before 
+            trace_roots=[xml.parent, traces],
             start=date(2027, 1, 18),
             days=1,
             include_hydro=False,
@@ -428,6 +436,25 @@ def test_write_case_and_cli(isp_case: tuple[Path, Path], tmp_path: Path) -> None
     case = build_dispatch_case(_opts(xml, traces, date(2027, 1, 18), 1))
     path = write_case(case, tmp_path / "out2", "x")
     assert path.is_file()
+
+
+def test_missing_demand_trace_is_an_error(
+    isp_case: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """A referenced trace that is absent must not become 0 MW (#848, #871)."""
+    xml, traces = isp_case
+    (xml.parent / "Traces" / "demand" / "NTH_dem.csv").unlink()
+    with pytest.raises(MissingTraceError, match=r"Data File 'NTH'.*NTH_dem\.csv"):
+        build_dispatch_case(_opts(xml, traces, date(2027, 1, 18), 1))
+    out = tmp_path / "out"
+    args = [str(xml), "-t", str(traces), "-s", "2027-01-18", "-d", "1"]
+    args += ["-o", str(out), "-n", "wk"]
+    assert main(args) == 1
+    assert not (out / "wk.json").exists()
+    # opt-in zero-fill: converts, lists the trace in the stats
+    assert main([*args, "--missing-traces", "zero"]) == 0
+    stats = json.loads((out / "wk.stats.json").read_text())
+    assert stats["missing_traces"] == ["NTH"]
 
 
 def test_cli_writes_provenance(isp_case: tuple[Path, Path], tmp_path: Path) -> None:
@@ -559,3 +586,15 @@ def test_yearly_column(tmp_path: Path) -> None:
     assert read_yearly_column(p, 2030, "G1") == pytest.approx(11.0)
     assert read_yearly_column(p, 2010, "G1") == pytest.approx(10.0)
     assert read_yearly_column(p, 2021, "G9") is None
+
+
+@pytest.mark.parametrize("value", [None, 0.0])
+def test_dispatch_case_spill_om_cost(
+    isp_case: tuple[Path, Path], value: float | None
+) -> None:
+    """``model_options.spill_om_cost``: converter default 0.1, 0 = off."""
+    xml, traces = isp_case
+    opts = _opts(xml, traces, date(2027, 1, 18), 1)
+    opts.spill_om_cost = value
+    mo = build_dispatch_case(opts).planning["options"]["model_options"]
+    assert mo["spill_om_cost"] == pytest.approx(0.1 if value is None else value)

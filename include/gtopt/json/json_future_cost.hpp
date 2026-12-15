@@ -21,6 +21,7 @@
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_enum_option.hpp>
 #include <gtopt/json/json_field_sched.hpp>
+#include <gtopt/json/json_write.hpp>
 
 namespace daw::json
 {
@@ -54,7 +55,9 @@ struct FutureCostConstructor
                                       OptName cut_state_map,
                                       OptReal cut_source_discount_rate,
                                       OptReal cut_pv_offset_hours,
-                                      OptName cut_missing_state) const
+                                      OptName cut_missing_state,
+                                      OptName cut_target_discount,
+                                      OptBool load_feasibility_cuts) const
   {
     FutureCost fc {
         .uid = uid,
@@ -75,6 +78,8 @@ struct FutureCostConstructor
         .cut_source_discount_rate = cut_source_discount_rate,
         .cut_pv_offset_hours = cut_pv_offset_hours,
         .cut_missing_state = std::move(cut_missing_state),
+        .cut_target_discount = std::move(cut_target_discount),
+        .load_feasibility_cuts = load_feasibility_cuts,
     };
     if (sharing_str) {
       fc.sharing =
@@ -122,32 +127,36 @@ struct json_data_contract<FutureCost>
                        json_string_null<"cut_state_map", OptName>,
                        json_number_null<"cut_source_discount_rate", OptReal>,
                        json_number_null<"cut_pv_offset_hours", OptReal>,
-                       json_string_null<"cut_missing_state", OptName>>;
+                       json_string_null<"cut_missing_state", OptName>,
+                       json_string_null<"cut_target_discount", OptName>,
+                       json_bool_null<"load_feasibility_cuts", OptBool>>;
 
   static auto to_json_data(FutureCost const& fc)
   {
-    return std::make_tuple(fc.uid,
-                           fc.name,
-                           fc.active,
-                           fc.description,
-                           fc.cuts_file,
-                           fc.scale_alpha,
-                           fc.mean_shift,
-                           fc.single_cut_equality,
-                           detail::enum_to_opt_name(fc.sharing),
-                           detail::enum_to_opt_name(fc.mode),
-                           fc.iteration_limit,
-                           detail::enum_to_opt_name(fc.missing_cut_var_mode),
-                           detail::enum_to_opt_name(fc.valuation),
-                           fc.use_user_alpha,
-                           fc.user_alpha_uid,
-                           fc.cut_splice,
-                           fc.cut_scale,
-                           fc.cut_phase_map,
-                           fc.cut_state_map,
-                           fc.cut_source_discount_rate,
-                           fc.cut_pv_offset_hours,
-                           fc.cut_missing_state);
+    return gtopt::json_tuple(fc.uid,
+                             fc.name,
+                             fc.active,
+                             fc.description,
+                             fc.cuts_file,
+                             fc.scale_alpha,
+                             fc.mean_shift,
+                             fc.single_cut_equality,
+                             detail::enum_to_opt_name(fc.sharing),
+                             detail::enum_to_opt_name(fc.mode),
+                             fc.iteration_limit,
+                             detail::enum_to_opt_name(fc.missing_cut_var_mode),
+                             detail::enum_to_opt_name(fc.valuation),
+                             fc.use_user_alpha,
+                             fc.user_alpha_uid,
+                             fc.cut_splice,
+                             fc.cut_scale,
+                             fc.cut_phase_map,
+                             fc.cut_state_map,
+                             fc.cut_source_discount_rate,
+                             fc.cut_pv_offset_hours,
+                             fc.cut_missing_state,
+                             fc.cut_target_discount,
+                             fc.load_feasibility_cuts);
   }
 };
 

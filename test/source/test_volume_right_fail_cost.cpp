@@ -11,13 +11,13 @@
 #include <limits>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -64,7 +64,7 @@ double solve_obj(std::string_view system_json,
                  const Simulation& simulation,
                  const PlanningOptions& popts)
 {
-  const auto sys = daw::json::from_json<System>(system_json);
+  const auto sys = gtopt::test_json::system_from_json(system_json);
   const PlanningOptionsLP options(popts);
   SimulationLP simulation_lp(simulation, options);
   SystemLP system_lp(sys, simulation_lp);

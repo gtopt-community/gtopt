@@ -42,6 +42,7 @@
 #include <gtopt/json/json_cascade_options.hpp>
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_cut_store.hpp>
 #include <gtopt/sddp_cut_store_enums.hpp>
@@ -844,27 +845,22 @@ TEST_CASE(  // NOLINT
   CHECK(s1.lower_bound <= s1.upper_bound + 1e-6);
 
   // (e) Both phase-1 and phase-2 results are inserted into
-  // `all_results()`.  Under the post-2026-05 cascade accounting,
-  // ``s1.iterations`` is the "full level" stat
-  // (``phase1_iter_count_for_stats + level_iterations`` — see
-  // cascade_method.cpp:761-765), so the total record count equals
+  // `all_results()`.  ``s1.iterations`` is the "full level" stat
+  // (``phase1_iter_count_for_stats + level_iterations``).  Phase 1 of a
+  // forget pass skips the simulation pass (under
+  // low_memory != off that pass drops the cell snapshots the forget
+  // needs), so only phase 2 carries a sim entry.  The record count is
   //
-  //   level0_size           (= s0.iterations, intermediate-level no-sim)
-  //   + phase1_size         (= phase1_iters + 1 sim entry)
-  //   + phase2_size         (= level_iterations + 1 sim entry)
-  //   = s0.iterations + (phase1_iters + 1) + (level_iterations + 1)
-  //   = s0.iterations + s1.iterations + 2
+  //   s0.iterations + 1     (the historical level-0 headcount)
+  //   + phase1_iters        (training only, no sim entry)
+  //   + level_iterations + 1 (phase-2 training + its sim entry)
+  //   = s0.iterations + s1.iterations + 2 - 1
   //
-  // which is exactly the "naive" ``s0.iterations + 1 + s1.iterations
-  // + 1`` headcount.  The CHECK below pins the equality so a future
-  // regression that DROPS phase-1 results entirely (size shrinks by
-  // ``phase1_size``) or appends them twice (size grows) trips the
-  // test.  The earlier strict-greater form silently passed when no
-  // phase-1 was actually appended (size collapsed to baseline-2)
-  // because the regression set ``forget_threshold=0`` and the test
-  // saw "exactly baseline" as success.
+  // A regression that DROPS phase-1 results (size shrinks), appends
+  // them twice, or brings back the phase-1 sim entry (size + 1) trips
+  // the equality.
   const auto baseline = static_cast<size_t>(s0.iterations) + 1
-      + static_cast<size_t>(s1.iterations) + 1;
+      + static_cast<size_t>(s1.iterations);
   CHECK(solver.all_results().size() == baseline);
 }
 
@@ -1516,6 +1512,9 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "Cascade cut transfer uses a private temp dir, not a predictable path")
 {
+  if constexpr (gtopt::platform::is_windows) {
+    return;  // planting the symlink needs a privilege Windows users lack
+  }
   // The level-to-level cut file used to be
   // `$TMPDIR/cascade_cuts_<pid>_<level>.parquet`: a name another local
   // user can predict and pre-plant as a symlink.  Plant exactly that

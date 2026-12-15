@@ -222,3 +222,47 @@ def test_planning_omits_loss_cost_eps_by_default(synthetic_planning: dict) -> No
     """``loss_cost_eps`` is left to gtopt's default (0.1 $/MWh): not
     emitted in model_options nor on any line."""
     assert '"loss_cost_eps"' not in json.dumps(synthetic_planning)
+
+
+def test_swing_bus_is_reference(synthetic_planning: dict) -> None:
+    """: the IDE = 3 swing bus anchors the DC angles."""
+    refs = [
+        b for b in synthetic_planning["system"]["bus_array"] if "reference_theta" in b
+    ]
+    assert [b["uid"] for b in refs] == [1]
+    assert refs[0]["reference_theta"] == 0
+
+
+def test_rev36_planning_matches_rev33(synthetic_planning: dict, data_dir: Path) -> None:
+    """The rev-36 fixture converts to the rev-33 planning plus the breaker."""
+    p36 = build_planning(parse_raw(data_dir / "rev36_case.raw"), name="synthetic")
+    s33, s36 = synthetic_planning["system"], p36["system"]
+    assert s36["bus_array"] == s33["bus_array"]
+    assert s36["generator_array"] == s33["generator_array"]
+    assert s36["demand_array"] == s33["demand_array"]
+    extra = [ln for ln in s36["line_array"] if ln["name"].startswith("l3_6_B1")]
+    assert len(extra) == 1 and extra[0]["tmax_ab"] == pytest.approx(500.0)
+    assert len(s36["line_array"]) == len(s33["line_array"]) + 1
+
+
+def test_no_swing_bus_warns(synthetic_raw: Path, caplog) -> None:
+    case = parse_raw(synthetic_raw)
+    for bus in case.buses:
+        if bus.ide == 3:
+            bus.ide = 2
+    with caplog.at_level("WARNING"):
+        planning = build_planning(case, name="noswing")
+    assert not any("reference_theta" in b for b in planning["system"]["bus_array"])
+    assert "no swing bus" in caplog.text
+
+
+def test_generator_rated_power_from_raw_mbase(synthetic_raw: Path) -> None:
+    """The RAW machine base becomes the generator's rated_power (the
+    planning-side source of truth paired with the DYR-sidecar H)."""
+    planning = build_planning(parse_raw(synthetic_raw), name="rp")
+    gens = {g["name"]: g for g in planning["system"]["generator_array"]}
+    # the synthetic case: MBASE 200 MVA on bus 1, 150 MVA on bus 2
+    assert gens["g1_1"]["rated_power"] == pytest.approx(200.0)
+    assert gens["g2_1"]["rated_power"] == pytest.approx(150.0)
+    # H stays on the DYR side for now (not part of the RAW record)
+    assert "inertia_constant" not in gens["g2_1"]

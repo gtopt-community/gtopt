@@ -1,0 +1,6 @@
+# Committed JSON files kept plain although they are >= 1 MiB (the rule of
+# tools/check_committed_json.py and docs/input-data.md, "Compressed JSON
+# files").  One entry per line: <path or glob> | <reason>
+
+# --- Upstream instance files, vendored in their published form ---
+tools/test_data/UnitCommitmentJl_*.json.gz | verbatim UnitCommitment.jl benchmark instances: upstream publishes them as .json.gz and ucjl2gtopt / its tests read that published form

@@ -90,11 +90,12 @@ C/Python-style precedence (highest to lowest):
 |------------|-----------|---------------|-------|
 | 1 (tightest) | `(` `)` | — | Grouping subexpressions |
 | 2 | unary `-`, unary `+` | right | `-(a - b)` distributes the sign |
-| 3 | `*`, `/` | left | Division is by numeric literals only |
+| 3 | `*`, `/` | left | Division is by numeric constants only |
 | 4 (loosest) | binary `+`, `-` | left | Term addition/subtraction |
 
 **Parentheses** let you factor out a shared coefficient or divisor:
 
+<!-- pampl-check: lines -->
 ```text
 2 * (generator('G1').generation + generator('G2').generation) <= 300
 (generator('G1').generation + generator('G2').generation) / 4 <= 25
@@ -105,22 +106,73 @@ literals is folded at parse time, so `(2 + 3) * x`, `2 * 3 * x` and
 `6/2 * x` all resolve to a coefficient of `5`, `6`, and `3`
 respectively.
 
-**Linearity is enforced.** The parser keeps constraints linear and
-rejects two classes of non-linear expressions:
+**Params are coefficients.** A named param (scalar, monthly or
+stage-indexed, see [PAMPL format](#pampl-format)) is data, never a decision
+variable. Each param is resolved per stage when the LP is built, so a param
+may multiply a variable, another param, or a parenthesised sum, on either
+side and in any order:
 
-- Product of two variable-bearing expressions:
-  `generator('G1').generation * generator('G2').generation` → error.
-- Division by a variable or parameter:
-  `generator('G1').generation / generator('G2').generation` → error.
-  Division by zero is also rejected at parse time.
+<!-- pampl-check: lines -->
+```text
+generator('G1').generation >= a * b                  # param x param
+a * generator('G1').generation <= 100                # param x variable
+generator('G1').generation * a <= 100                # variable x param
+a * b * generator('G1').generation <= 100            # param x param x variable
+(a + 2) * generator('G1').generation <= 100          # distributes: a*x + 2*x
+a * (generator('G1').generation - generator('G2').generation) <= 100
+generator('G1').generation <= pct_elec * seasonal    # monthly param: this stage's month
+waterway('W').flow >= a + k_dry * flow('F').flow     # k_dry monthly: k_dry[stage month]
+waterway('W').flow >= a + k_dry[month] * flow('F').flow
+k_dry * block.duration * waterway('W').flow <= 100   # param x duration x variable
+```
 
-At least one side of every `*` must collapse to a constant;
-every `/` divisor must collapse to a nonzero constant.
+On a stage whose calendar month is July, `k_dry * flow('F').flow` is the
+flow column with coefficient `k_dry[7]`; the next stage reads its own
+month's entry. A param also multiplies a wrapper (`a * sum(...)`,
+`a * abs(...)`, `a * max(...)`, `a * sum{b in stage} ...`).
+
+**Linearity is enforced.** A product is linear when at most one factor
+contains a decision variable. The parser rejects, with
+`Non-linear product: ...`:
+
+- A product of two variable-bearing expressions:
+  `generator('G1').generation * generator('G2').generation` is an error,
+  and so is `a * generator('G1').generation * line('L1').flow`. Element
+  attributes (`generator('G1').pmax`, even a parameter of the element) and
+  the scalars `options.X`, `system.X` and `stage.X` count as
+  variable-bearing here: the parser cannot tell a variable from a parameter
+  of the element, so write the number or a named param instead. The only
+  scalar that may multiply a variable is `block.duration`.
+- `block.duration * block.duration`, and a per-block profile `[...]` times
+  another profile or times a sum of several terms.
+- Division by a variable or by a parameter:
+  `generator('G1').generation / generator('G2').generation` and
+  `generator('G1').generation / a` are errors. Division by zero is also
+  rejected at parse time.
+
+<!-- pampl-check: rejected -->
+```text
+generator('G1').generation * generator('G2').generation <= 100
+a * generator('G1').generation * line('L1').flow <= 100
+generator('G1').pmax * generator('G1').generation <= 100
+stage.month * generator('G1').generation <= 100
+block.duration * block.duration * generator('G1').generation <= 100
+[1, 2] * [3, 4] * generator('G1').generation <= 100
+[1, 2] * (generator('G1').generation + generator('G2').generation) <= 100
+generator('G1').generation / generator('G2').generation <= 100
+generator('G1').generation / a <= 100
+generator('G1').generation / (2 - 2) <= 100
+```
+
+At least one side of every `*` must be free of decision variables (numbers,
+params and `[...]` profiles only). Every `/` divisor must collapse to a
+nonzero numeric constant.
 
 ### Range constraints
 
 Range constraints bound an expression from both sides:
 
+<!-- pampl-check: lines -->
 ```text
 100 <= generator('G1').generation <= 500
 ```
@@ -131,11 +183,13 @@ This creates a single LP row with both lower and upper bounds.
 
 The parser accepts three convex nonlinear shortcuts and lowers them
 into plain LP rows behind the scenes. You can use them in any
-single-sided constraint (range constraints are not supported for
-these). Arguments may be arbitrary linear expressions.
+single-sided constraint; `abs`, `max` and `min` are rejected inside a
+range constraint (parse error), `if ... then ... else` is linear and is
+allowed there. Arguments may be arbitrary linear expressions.
 
 #### `abs(expr)` — absolute value
 
+<!-- pampl-check: lines -->
 ```text
 abs(generator('G1').generation - 50) <= 50
 ```
@@ -156,6 +210,7 @@ construction time. Nested `abs(abs(...))` is rejected at parse time.
 
 #### `max(e1, e2, ...)` and `min(e1, e2, ...)`
 
+<!-- pampl-check: lines -->
 ```text
 max(generator('G1').generation, generator('G2').generation) <= 80
 min(generator('G1').generation, generator('G2').generation) >= 5
@@ -179,6 +234,7 @@ time (`max(3, 7)` → `7`).
 
 #### `if cond then A else B` — data-only conditional
 
+<!-- pampl-check: blocks -->
 ```text
 if stage = 1 then (generator('G1').generation)
              else (generator('G1').generation * 0.5)
@@ -250,49 +306,65 @@ of an ordinary LP attribute:
   for `generation_prev` (PLEXOS *Initial Generation*) — folded into the row,
   so `gen − gen_prev ≤ 60` with `initial_generation: 80` reads `gen ≤ 140`;
   otherwise 0;
-- at the first block of a **later phase** (SDDP / cascade): 0 — the plain
-  attribute carries no cross-phase state, and the horizon initial value is
-  never reused there. See the known limitation below.
+- at the first block of a **later phase**: no value by default — the plain
+  attribute carries no cross-phase state, so a row with a `_prev` term is
+  **not emitted** at that block (no ramp coupling across the boundary), and
+  the horizon initial value is never reused there. With
+  `model_options.prev_stage_link = "phase"` the term instead chains to the
+  previous phase's terminal value (see below).
 
-**Known limitation — `_prev` across a phase boundary.** Each phase is its own
-LP, and an ordinary attribute such as `generation` is not an SDDP state
-variable, so at the first block of phase 2, 3, … `x_prev` is the constant 0.
-A ramp row `gen − gen_prev ≤ R` then reads `gen ≤ R` there. That is tighter
-than the physics when the unit was running at the end of the previous phase
-(possibly infeasible with `pmin > R`), and a ramp-down row
-`gen_prev − gen ≤ R` is vacuous there. The LP build logs one WARN per
-affected constraint:
+**`_prev` across a phase boundary.** Each phase is its own LP, and an ordinary
+attribute such as `generation` is not an SDDP state variable, so at the first
+block of phase 2, 3, … `x_prev` has no value unless chaining is requested.
+Under the default `prev_stage_link = "stage"` the boundary is **free**: a row
+with a `_prev` term is not emitted at that block, so neither a ramp-up nor a
+ramp-down row couples the two phases there, and the native `Commitment` ramp
+rows (C4/C5) are not written at a later-phase start either (`initial_power`
+applies at the horizon start only).  Earlier builds read the constant 0
+there: a ramp row `gen − gen_prev ≤ R` became `gen ≤ R`, and with
+`pmin > R` the phase LP was infeasible (found by a CPLEX IIS
+of a CEN PCP validation case: the `pangueramp_constraint` row with
+`generation_prev` forced to 0). The LP build logs one WARN per affected
+constraint:
 
 ```text
 user_constraint 'PANGUEramp': 3 `_prev` term(s) at the first block of a later
-phase read 0 — the previous phase's value is not carried across phases …
+phase have no previous-block value …
 ```
 
 Single-phase runs (`monolithic` with one phase, the usual PCP / unit-commitment
-setup) are not affected. Workarounds today: put the ramp-coupled horizon in
-one phase, or model the coupled quantity as a `block_state`
-`decision_variable`, whose `prev(...)` *is* carried across phases.
+setup) are not affected. To keep the ramp across the boundary, use
+`prev_stage_link = "phase"` (below), put the ramp-coupled horizon in one
+phase, or model the coupled quantity as a `block_state` `decision_variable`,
+whose `prev(...)` *is* carried across phases.
 
-*Proposed fix (not implemented).* Register the last-block value of every
-column that a `_prev` term references at a phase start as an SDDP state
-variable, exactly as `block_state` decision variables and reservoir volumes
-already are:
+*Cross-phase chaining — `model_options.prev_stage_link = "phase"`.* The
+design proposed for this limitation is implemented behind that opt-in value
+(every chained attribute adds one SDDP cut dimension, hence the option):
 
-1. While lowering user constraints, collect the `(class, uid, attribute)`
-   triples whose `_prev` term falls on a later-phase start (the same test
-   that triggers the WARN).
-2. In the producing phase, register the attribute's column at the last block
-   of the last stage as a state *source* (`StateVariable` with the
-   element/attribute key).
-3. In the consuming phase, create an incoming column `x_in` (bounded by the
-   attribute's own bounds, e.g. `[0, pmax]`). The `_prev` term resolves to it,
-   and it is linked to the source as a state *target*. The forward pass fixes
-   it to the trial value, and the backward pass returns its reduced cost as
-   the cut coefficient, like any other state.
-4. The monolithic solver with several phases, and cascade, chain the same
-   pair through their existing state-propagation paths.
-5. Keep it behind an option (e.g. `prev_stage_link = "phase"` extending
-   `stage`), because every such state adds a cut dimension.
+1. Before the cells build, every user-constraint expression is scanned and the
+   `(class, element, attribute)` triples referenced as `<attr>_prev` are
+   recorded (the `_prev`-stripped base attribute; `prev(...)`-wrapped refs are
+   excluded — those already resolve to a `block_state` `value_in`).
+2. In the producing phase, the attribute's column at the **last block of the
+   last stage that carries one** is registered as a cross-phase state
+   *source* (`StateVariable` keyed by scenario / terminal stage / class /
+   element / attribute) — exactly as `block_state` decision variables and
+   reservoir volumes already are. Elements with no column at the phase tail
+   (inactive or zero-capacity there) register nothing.
+3. In the consuming phase, the `_prev` term resolves to an incoming column
+   `<attr>_in`, created **fixed at 0** and
+   linked to the source as a state *target* via the standard deferred state
+   link. The monolithic / cascade sequential solve pins it to the producing
+   column's value before the consuming LP solves; the SDDP forward pass does
+   the same per trial state, and the backward pass prices it like any other
+   state. When the link has no producer, the column stays 0 and the build
+   logs the commissioning WARN.
+4. The horizon start is untouched: it still reads `initial_<attr>` under
+   `"phase"`, and the first stage of a later phase never re-applies it.
+
+The chained boundary behaves exactly like an ordinary stage boundary: a
+multi-phase run dispatches as if the phases were one continuous horizon.
 
 **`block.duration`** — a singleton scalar giving the **current block's
 duration Δt (hours)**. Unlike `stage.duration` (the whole-stage total), it
@@ -309,8 +381,8 @@ generator('g').generation * block.duration   -- MWh drawn over the block
 > is exactly 1 hour long. For multi-hour blocks you **must** write the explicit
 > `* block.duration` factor — this mirrors the native reservoir, whose energy
 > balance scales each flow column by the block duration. (`block.duration` is
-> the only scalar allowed to multiply a variable; all other products of a
-> parameter and a variable are rejected as non-linear.)
+> the only singleton scalar allowed to multiply a variable; named params
+> may multiply variables too, see "Params are coefficients" above.)
 
 ### State variables: `state()`
 
@@ -337,6 +409,16 @@ row resolves to the column of the cell that contains the row's
 So `x <= decision_variable('g').value` written as an ordinary per-block
 constraint with a `global` `g` bounds `x` on every block by the same single
 column: the cell column is built before any block or stage row.
+
+**Variables bundled in a `UserModel`.** `decision_variable('X')` resolves a
+variable declared in a `UserModel`'s `variable_array` exactly like a
+standalone one, from the model's own constraints **and** from any standalone
+user constraint (top-level `user_constraint_array` or PAMPL file). The
+bundled columns are built before the first standalone constraint of each
+(scenario, stage), so the order of the arrays does not matter. A bundled
+variable is inactive where its own `active` (or, when it has none, the
+model's) says so; there its terms are an implicit 0, like any inactive
+element.
 
 **Non-anticipative (here-and-now) decisions.** A `phase`/`global` column is
 shared by *all scenarios of a scene*, so it cannot adapt to the scenario: it
@@ -506,9 +588,22 @@ column at a row's block, gtopt classifies why:
 | zero capacity | generator `pmax = 0` (or demand `lmax = 0`, line `tmax_ab = tmax_ba = 0`) on that block | implicit 0 |
 | no column at this block | per-block omission inside a stage that has the column on other blocks | implicit 0 |
 | `prev` at first block | `prev(x)` / `x_prev` on a stage's first block with no incoming value | implicit 0 (but see `x_prev` below) |
-| attribute not built | e.g. `line.lossp` on a lossless line, a generator with `pmax = 0` on every block | implicit 0 |
-| suppressed by mode | `line(...)` under `use_single_bus`, `bus.theta` without Kirchhoff | implicit 0 |
+| attribute not built | e.g. `line.loss` on a lossless line, a generator with `pmax = 0` on every block | implicit 0 |
+| suppressed by mode | `line(...)` under `use_single_bus`, `bus.theta` without Kirchhoff, `bus.vsq` / `generator.qgen` outside LinDistFlow | implicit 0 |
 | **scope mismatch** | the element is **active** with capacity here and its column was registered at an **earlier stage of the same LP**, but not at this one (e.g. a `reserve_provision.up` whose zone is inactive in this stage) | `strict`/`debug`: error; `normal`: warning once per term, term dropped |
+
+**Inactive element ⇒ implicit 0, for every element class.** A term on an
+element whose `active` schedule is off at the row's stage contributes 0 at
+that stage, whatever the class (generator, demand, line, battery,
+reservoir, thermal / hydrogen / ammonia / commodity storage, LNG terminal,
+converter, seepage, ...) and however it is referenced: by name
+(`battery('bat1').charge`), by bare uid (`battery(7).charge`), or as a
+`sum(...)` member.  This holds also when the element is inactive in the
+**first** stage(s) and has not built any column yet: at the stage where it
+becomes active the term is a normal term.  An attribute typo on such an
+element is reported at the first stage where it is active.  A name or uid
+that is not an element of the class at all still aborts the build
+(`unknown battery name 'nope'`, `unknown battery uid 99`).
 
 Implicit-0 drops are counted per constraint and reported once, at the end
 of the LP build, as one INFO line per constraint:
@@ -570,93 +665,293 @@ generator('uid:23').generation  -- by UID
 
 ## 3. Element Types and Attributes
 
-| Element type | Attributes | LP variable meaning |
-|-------------|------------|---------------------|
-| `generator` | `generation` | Generator power output (MW) |
-| `generator` | `cost` | Generation cost contribution ($/h) |
-| `demand` | `load` | Served demand (MW) |
-| `demand` | `fail` | Unserved demand / load curtailment (MW) |
-| `line` | `flow` | Active power flow on transmission line (MW) |
-| `line` | `flowp` | Positive-direction power flow (MW) |
-| `line` | `flown` | Negative-direction power flow (MW) |
-| `line` | `lossp` | Positive-direction line losses (MW) |
-| `line` | `lossn` | Negative-direction line losses (MW) |
-| `battery` | `energy` | Battery state of energy (MWh); scaled by energy scale from `variable_scales` |
-| `battery` | `charge` | Battery charging power (MW) |
-| `battery` | `discharge` | Battery discharging power (MW) |
-| `battery` | `spill` | Battery energy spillway / curtailment (MW); also accepts `drain` |
-| `converter` | `charge` | Converter charging power (MW) |
-| `converter` | `discharge` | Converter discharging power (MW) |
-| `reservoir` | `volume` | Reservoir water volume (dam³); also accepts `energy`; scaled by energy scale from `variable_scales` |
-| `reservoir` | `extraction` | Water extraction from reservoir (m³/s); scaled by energy scale from `variable_scales` |
-| `reservoir` | `drain` | Reservoir spillway discharge (m³/s); scaled by energy scale from `variable_scales`. Written `drain` — the resolver rejects `reservoir(...).spill` ("valid attributes are: volume, energy, efin, eini, extraction, drain") |
-| `bus` | `theta` | Voltage angle at bus (radians); also accepts `angle`; scaled by `1/scale_theta` |
-| `waterway` | `flow` | Water flow through waterway (m³/s) |
-| `turbine` | `generation` | Turbine power output (MW) |
-| `junction` | `drain` | Junction drain/spill variable (m³/s) |
-| `flow` | `flow` | Water discharge into junction (m³/s); also accepts `discharge` |
-| `filtration` | `flow` | Filtration flow variable (m³/s); also accepts `filtration` |
-| `reserve_provision` | `up` | Up-reserve provision variable (MW reserved up); also accepts `uprovision`, `up_provision` |
-| `reserve_provision` | `dn` | Down-reserve provision variable (MW reserved down); also accepts `dprovision`, `dn_provision`, `down` |
-| `reserve_zone` | `up` | Up-reserve requirement variable (MW of up-reserve); also accepts `urequirement`, `up_requirement` |
-| `reserve_zone` | `dn` | Down-reserve requirement variable (MW of down-reserve); also accepts `drequirement`, `dn_requirement`, `down` |
-| `gas_node` | `pi` | Squared pressure π = p² at the node (bar²) |
-| `gas_supply` | `flow` | Gas injection rate (km³/h) |
-| `gas_demand` | `fail` | Shed gas (km³/h); only when the demand has a `fail_cost` |
-| `gas_demand` | `served` | Served gas `load − fail` (km³/h); no LP column, the scheduled load rides on the RHS |
-| `gas_pipe` | `flow` | Pipe flow (km³/h); with `linepack: true` the mean `(flow_in + flow_out)/2` |
-| `gas_pipe` | `flow_in` / `flow_out` | Inlet / outlet flow of a line-pack pipe (km³/h) |
-| `gas_pipe` | `linepack` | Gas stored in a line-pack pipe (km³) |
-| `gas_compressor` | `flow` | Throughput (km³/h) |
-| `gas_compressor` | `fuel` | Fuel gas burnt (km³/h); `fuel_model: saldarriaga` only |
-| `gas_compressor` | `power` | Electric drive power (MW); `drive: electric` only |
-| `gas_turbine` | `generation` | Output of the linked generator (MW) — same column as `generator(...).generation` |
-| `gas_turbine` | `fuel` | Gas burnt `heat_rate · generation` (km³/h); no LP column |
-| `lng_terminal` | `volume` | Tank level (m³); also accepts `energy` |
-| `lng_terminal` | `delivery` | Scheduled LNG inflow rate (m³/h) |
-| `lng_terminal` | `drain` | Venting (m³/h); also `eini`, `efin` (stage tank levels) |
-| `lng_terminal` | `fuel` | LNG drawn by the linked generators `Σ heat_rate · generation` (m³/h); no LP column |
-| `hydrogen_demand` | `load` | Hydrogen offtake per block |
+An element reference `class("id").attr` names either an **LP variable**
+of the element (a decision column, or a fixed linear combination of
+columns) or one of its **input parameters** (a constant at the row's
+stage and block).  This section is the complete contract: the tables
+below list exactly what the resolver accepts, and
+`test_user_constraint_attr_catalogue.cpp` fails when code and tables
+drift apart.
+
+**Scope** says how often the variable exists: `block` = one value per
+block, `stage` = one value per stage, read by every block of the stage
+(state / expansion columns).  Every block attribute also accepts the
+`<attr>_prev` suffix (previous chronological block) and `prev(...)`
+(see §2, "Time-coupling").
+
+Resolution rules, identical for every class:
+
+- **Physical units.**  Every term is written in physical units; the
+  resolver reads each column's scale from the LP and converts (see
+  "Variable Scaling").
+- **Implicit 0.**  A known element without a column at the row's block
+  contributes 0, never an error: inactive at that stage (`active`),
+  zero capacity on that block or on the whole horizon, a column dropped
+  by `model_options.lp_reduction`, an optional column the element does
+  not build (`capainst` on a non-expandable unit, `drain` without a
+  spillway, `loss` on a lossless line), or a class switched off by the
+  planning mode (`line` under `use_single_bus`, `bus.theta` without
+  Kirchhoff, `bus.vsq` / `generator.qgen` outside LinDistFlow).  Drops
+  are counted per constraint and reported at INFO.
+- **Errors.**  An unknown class, an unknown element name or uid, or an
+  attribute that is neither a variable nor a parameter of the class is
+  a hard error naming the term, with a "did you mean" / "valid
+  attributes are" hint.  `drain` exists only on `reservoir`,
+  `lng_terminal` and `junction`: the other storages never build a
+  drain column, so `battery(...).drain` (or `volume_right`,
+  `allowance_pool`, the carrier storages) is an error too, and so is
+  `reserve_zone(...).up` / `.dn` on a hard requirement (no shortage
+  cost: the row has no "requirement met" column).  An optional parameter left unset is an error
+  too ("parameter ... has no value"), never a silent 0.
+- **Variables shadow parameters.**  When a name is both an LP variable
+  and a parameter of the class (`lng_terminal.delivery`: a rate in m³/h
+  as a variable, a volume per stage in m³ as a parameter;
+  `allowance_pool.free_allocation`, the legacy spelling of the
+  `delivery` parameter), the reference is always the variable, and the
+  implicit-0 rule applies where it has no column.  The parameter is
+  never substituted.
+- **Aliases.**  The spellings in the "Also accepted" column are folded
+  onto the canonical attribute by the parser.  Two class aliases are
+  accepted as well: `simple_commitment` (= `commitment`) and
+  `filtration` (= `seepage`).
+
+### LP variables
+
+| Element type | Variable | Also accepted | Scope | Meaning |
+|--------------|----------|---------------|-------|---------|
+| `generator` | `generation` | | block | Power output (MW) |
+| `generator` | `qgen` | | block | Reactive output (MVAr); `network_model = "lindistflow"` units with a `qmin`/`qmax` range or an inverter capability (a fixed `power_factor` unit has no column) |
+| `generator` | `capainst` | | stage | Installed capacity of an expandable unit (MW) |
+| `generator` | `capacost` | | stage | Annualized expansion cost of the stage ($/h: annual cost / 8760) |
+| `generator` | `expmod` | | stage | Expansion modules built (count, integer when `integer_expansion`) |
+| `demand` | `load` | | block | Served load (MW) |
+| `demand` | `fail` | | block | Unserved load / curtailment (MW) |
+| `demand` | `capainst` | | stage | Installed capacity of an expandable demand (MW) |
+| `demand` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `demand` | `expmod` | | stage | Expansion modules built |
+| `line` | `flow` | | block | Signed active power flow A→B (MW), `flowp − flown` |
+| `line` | `loss` | | block | Total line losses, both directions (MW); the same value as `Line/loss_sol` for the active loss mode |
+| `line` | `capainst` | | stage | Installed transfer capacity of an expandable line (MW) |
+| `line` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `line` | `expmod` | | stage | Expansion modules built |
+| `line` | `phase_shift_angle` | | block | Angle α of a controllable phase shifter (degrees; `phase_shift_mode = "controllable"` only) |
+| `line_commitment` | `status` | | block | Line in service (switching / OTS status, 0–1) |
+| `bus` | `theta` | `angle` | block | Voltage angle (rad); Kirchhoff (`node_angle`) mode only |
+| `bus` | `vsq` | | block | Squared voltage magnitude `w` (p.u.²); `network_model = "lindistflow"` only (a DC-zone bus of the mixed model: its fixed set point) |
+| `battery` | `energy` | | block | State of charge at the end of the block (MWh) |
+| `battery` | `eini` | | stage | State of charge at the start of the stage (MWh) |
+| `battery` | `efin` | | stage | State of charge at the end of the stage (MWh) |
+| `battery` | `soft_emin` | | stage | Shortfall below the soft minimum SoC (MWh) |
+| `battery` | `charge` | | block | Charging power (MW); `battery_flow_mode = split` |
+| `battery` | `discharge` | | block | Discharging power (MW); `battery_flow_mode = split` |
+| `battery` | `flow` | | block | Signed power, + = discharge (MW); `battery_flow_mode = single` |
+| `battery` | `throughput` | | block | Cycling throughput, the absolute value of `flow` (MW); `single` mode with a cycling cost |
+| `battery` | `capainst` | | stage | Installed energy capacity of an expandable battery (MWh) |
+| `battery` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `battery` | `expmod` | | stage | Expansion modules built |
+| `converter` | `charge` | | block | Charging power drawn from the grid (MW) |
+| `converter` | `discharge` | | block | Discharging power fed to the grid (MW) |
+| `converter` | `flow` | | block | `discharge − charge` (MW) |
+| `converter` | `capainst` | | stage | Installed power capacity of an expandable converter (MW) |
+| `converter` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `converter` | `expmod` | | stage | Expansion modules built |
+| `capacitor` | `capainst` | | stage | Installed capacitor bank size of an expandable capacitor (MVAr) |
+| `capacitor` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `capacitor` | `expmod` | | stage | Expansion modules built |
+| `commitment` | `status` | | block | Unit on/off `u` (0–1; binary unless `relax`) |
+| `commitment` | `startup` | | block | Start-up `v` (0–1) |
+| `commitment` | `shutdown` | | block | Shut-down `w` (0–1) |
+| `commitment` | `power` | | block | Output above the committed minimum (MW); segment formulation |
+| `reserve_provision` | `up` | `uprovision`, `up_provision` | block | Up-reserve provided (MW) |
+| `reserve_provision` | `dn` | `dprovision`, `dn_provision`, `down` | block | Down-reserve provided (MW) |
+| `reserve_zone` | `up` | `urequirement`, `up_requirement` | block | Up-reserve requirement met (MW); priced zones only (`urcost` or `reserve_shortage_cost`): on a hard requirement it is an error, not 0 |
+| `reserve_zone` | `dn` | `drequirement`, `dn_requirement`, `down` | block | Down-reserve requirement met (MW); priced zones only (`drcost` or `reserve_shortage_cost`): on a hard requirement it is an error, not 0 |
+| `inertia_zone` | `req` | | block | Inertia requirement met (MW·s) |
+| `inertia_provision` | `prov` | | block | Inertia-providing capacity committed (MW) |
+| `reservoir` | `volume` | | block | Stored water at the end of the block (hm³) |
+| `reservoir` | `energy` | | block | Same column as `volume` (storage-generic name) |
+| `reservoir` | `eini` | | stage | Volume at the start of the stage (hm³) |
+| `reservoir` | `efin` | | stage | Volume at the end of the stage (hm³) |
+| `reservoir` | `drain` | `spill` | block | Spillway discharge (m³/s) |
+| `reservoir` | `soft_emin` | | stage | Shortfall below the soft minimum volume (hm³) |
+| `reservoir` | `extraction` | | block | Water extracted from the reservoir (m³/s) |
+| `waterway` | `flow` | | block | Water flow (m³/s) |
+| `turbine` | `generation` | | block | Power output of the turbine's generator (MW) |
+| `turbine` | `flow` | | block | Turbined flow (m³/s); flow-connected turbines |
+| `junction` | `drain` | | block | Junction drain / spill (m³/s) |
+| `flow` | `flow` | `discharge` | block | Inflow (+) or outflow (−) at the junction (m³/s) |
+| `seepage` | `flow` | `seepage`, `filtration` | block | Reservoir seepage flow (m³/s) |
+| `flow_right` | `flow` | | block | Flow delivered to the right (m³/s) |
+| `flow_right` | `bypass` | | block | Pass-through flow `junction_a → junction_b` (m³/s); opt-in |
+| `volume_right` | `energy` | | block | Right's balance at the end of the block (hm³) |
+| `volume_right` | `eini` | | stage | Balance at the start of the stage (hm³) |
+| `volume_right` | `efin` | | stage | Balance at the end of the stage (hm³) |
+| `volume_right` | `soft_emin` | | stage | Shortfall below the soft minimum balance (dam³) |
+| `volume_right` | `extraction` | `fout` | block | Water drawn against the right (m³/s) |
+| `volume_right` | `flow` | | block | Same column as `extraction` |
+| `volume_right` | `saving` | | block | Water saved into the right (m³/s) |
+| `volume_right` | `forfeit` | | block | Saving forfeited (m³/s) |
+| `fuel` | `offtake` | | block | Fuel burnt by the linked generators, `Σ heat_rate · duration · generation` (fuel units per block); no LP column |
+| `emission_source` | `emissions` | | block | Emissions of the source (t per block) |
+| `allowance_pool` | `energy` | | block | Allowances held at the end of the block (tCO₂) |
+| `allowance_pool` | `eini` | | stage | Allowances at the start of the stage (tCO₂) |
+| `allowance_pool` | `efin` | | stage | Allowances at the end of the stage (tCO₂) |
+| `allowance_pool` | `soft_emin` | | stage | Shortfall below the soft minimum holding (tCO₂) |
+| `allowance_pool` | `free_allocation` | | block | Free allocation inflow (tCO₂/h); a constant under `lp_reduction` |
+| `allowance_pool` | `auction` | | block | Allowances bought at auction (tCO₂) |
+| `lng_terminal` | `volume` | | block | Tank level at the end of the block (m³) |
+| `lng_terminal` | `energy` | | block | Same column as `volume` |
+| `lng_terminal` | `eini` | | stage | Tank level at the start of the stage (m³) |
+| `lng_terminal` | `efin` | | stage | Tank level at the end of the stage (m³) |
+| `lng_terminal` | `drain` | `spill` | block | Venting (m³/h) |
+| `lng_terminal` | `soft_emin` | | stage | Shortfall below the soft minimum level (m³) |
+| `lng_terminal` | `delivery` | | block | Scheduled LNG inflow rate (m³/h); a constant under `lp_reduction` |
+| `lng_terminal` | `fuel` | | block | LNG drawn by the linked generators `Σ heat_rate · generation` (m³/h); no LP column |
+| `lng_terminal` | `spot` | | stage | Spot cargoes bought in the stage (cargoes) |
+| `lng_terminal` | `regas` | | block | Send-out into the attached `gas_node` (m³/h of LNG; injects `regas_factor · regas` km³/h) |
+| `gas_node` | `pi` | | block | Squared pressure π = p² (bar²) |
+| `gas_supply` | `flow` | | block | Gas injection (km³/h) |
+| `gas_demand` | `served` | | block | Served gas `load − fail` (km³/h); no LP column, the load rides on the RHS |
+| `gas_demand` | `fail` | | block | Shed gas (km³/h); demands with a `fail_cost` |
+| `gas_pipe` | `flow` | | block | Pipe flow (km³/h); with `linepack: true` the mean `(flow_in + flow_out)/2` |
+| `gas_pipe` | `flow_in` | | block | Inlet flow of a line-pack pipe (km³/h) |
+| `gas_pipe` | `flow_out` | | block | Outlet flow of a line-pack pipe (km³/h) |
+| `gas_pipe` | `linepack` | | block | Gas stored in a line-pack pipe (km³) |
+| `gas_compressor` | `flow` | | block | Throughput (km³/h) |
+| `gas_compressor` | `fuel` | | block | Fuel gas burnt (km³/h); `fuel_model: saldarriaga` |
+| `gas_compressor` | `power` | | block | Electric drive power (MW); `drive: electric` |
+| `gas_turbine` | `generation` | | block | Output of the linked generator (MW) — the `generator(...).generation` column |
+| `gas_turbine` | `fuel` | | block | Gas burnt `heat_rate · generation` (km³/h); no LP column |
+| `thermal_storage` | `energy` | | block | Stored heat at the end of the block (MWh_th) |
+| `thermal_storage` | `eini` | | stage | Stored heat at the start of the stage |
+| `thermal_storage` | `efin` | | stage | Stored heat at the end of the stage |
+| `thermal_storage` | `soft_emin` | | stage | Shortfall below the soft minimum |
+| `thermal_storage` | `charge` | | block | Charging flow from the node |
+| `thermal_storage` | `discharge` | | block | Discharging flow to the node |
+| `thermal_storage` | `capainst` | | stage | Installed capacity of an expandable storage |
+| `thermal_storage` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `thermal_storage` | `expmod` | | stage | Expansion modules built |
+| `hydrogen_storage` | `energy` | | block | Stored hydrogen at the end of the block |
+| `hydrogen_storage` | `eini` | | stage | Stored hydrogen at the start of the stage |
+| `hydrogen_storage` | `efin` | | stage | Stored hydrogen at the end of the stage |
+| `hydrogen_storage` | `soft_emin` | | stage | Shortfall below the soft minimum |
+| `hydrogen_storage` | `charge` | | block | Injection from the node |
+| `hydrogen_storage` | `discharge` | | block | Withdrawal to the node |
+| `hydrogen_storage` | `capainst` | | stage | Installed capacity of an expandable storage |
+| `hydrogen_storage` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `hydrogen_storage` | `expmod` | | stage | Expansion modules built |
+| `ammonia_storage` | `energy` | | block | Stored ammonia at the end of the block |
+| `ammonia_storage` | `eini` | | stage | Stored ammonia at the start of the stage |
+| `ammonia_storage` | `efin` | | stage | Stored ammonia at the end of the stage |
+| `ammonia_storage` | `soft_emin` | | stage | Shortfall below the soft minimum |
+| `ammonia_storage` | `charge` | | block | Injection from the node |
+| `ammonia_storage` | `discharge` | | block | Withdrawal to the node |
+| `ammonia_storage` | `capainst` | | stage | Installed capacity of an expandable storage |
+| `ammonia_storage` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `ammonia_storage` | `expmod` | | stage | Expansion modules built |
+| `commodity_storage` | `energy` | | block | Stock at the end of the block |
+| `commodity_storage` | `eini` | | stage | Stock at the start of the stage |
+| `commodity_storage` | `efin` | | stage | Stock at the end of the stage |
+| `commodity_storage` | `soft_emin` | | stage | Shortfall below the soft minimum |
+| `commodity_storage` | `charge` | | block | Injection from the node |
+| `commodity_storage` | `discharge` | | block | Withdrawal to the node |
+| `commodity_storage` | `capainst` | | stage | Installed capacity of an expandable storage |
+| `commodity_storage` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `commodity_storage` | `expmod` | | stage | Expansion modules built |
+| `hydrogen_demand` | `load` | | block | Hydrogen offtake |
+| `commodity_demand` | `load` | | block | Commodity offtake |
+| `carrier_converter` | `input` | | block | Input-carrier flow drawn by the converter |
+| `carrier_converter` | `capainst` | | stage | Installed capacity of an expandable converter |
+| `carrier_converter` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `carrier_converter` | `expmod` | | stage | Expansion modules built |
+| `carrier_process` | `activity` | | block | Activity of the process (mode 1) |
+| `carrier_process` | `activity_2` | | block | Activity in mode 2 (likewise `activity_3` … `activity_8`) |
+| `carrier_process` | `activity_3` | | block | Activity in mode 3 |
+| `carrier_process` | `activity_4` | | block | Activity in mode 4 |
+| `carrier_process` | `activity_5` | | block | Activity in mode 5 |
+| `carrier_process` | `activity_6` | | block | Activity in mode 6 |
+| `carrier_process` | `activity_7` | | block | Activity in mode 7 |
+| `carrier_process` | `activity_8` | | block | Activity in mode 8 |
+| `carrier_process` | `capainst` | | stage | Installed capacity of an expandable process |
+| `carrier_process` | `capacost` | | stage | Annualized expansion cost ($/h: annual cost / 8760) |
+| `carrier_process` | `expmod` | | stage | Expansion modules built |
+| `decision_variable` | `value` | | block (or the variable's `scope`) | The user variable (§2, "Decision variables") |
+| `decision_variable` | `value_in` | | stage | Incoming value of a `block_state` variable (written `prev(...)` at the first block) |
+| `user_constraint` | `slack` | | block | Violation of a soft constraint (`penalty` set) |
+| `user_constraint` | `slack_pos` | | block | Positive-side violation of a soft equality / range |
+| `user_constraint` | `slack_neg` | | block | Negative-side violation of a soft equality / range |
+
+Classes with parameters or names but no LP variable of their own:
+`emission_zone`, `reservoir_discharge_limit`, the carrier nodes
+(`thermal_node`, `hydrogen_node`, `ammonia_node`, `commodity_node`)
+and `simple_commitment` (= `commitment`).  `sum(...)` iterates them all.
 
 ### Element parameters
 
-Besides LP variables, an expression may reference an element's **input
-parameters**; they resolve to constants at the (stage, block) of the
-row, e.g. `gas_pipe('S_A').flow <= 0.8 * gas_pipe('S_A').fmax`.  An
-unset optional parameter is an error, not a silent zero.  Parameters of
-the gas network, the LNG terminal and the hydrogen demand:
+Parameters resolve to constants at the (stage, block) of the row, e.g.
+`gas_pipe('S_A').flow <= 0.8 * gas_pipe('S_A').fmax`.  Parameter names
+also accept the input-key aliases of the naming dialects
+(`share/gtopt/naming_dialects.json`, e.g. `tmax` → `tmax_ab`).
 
 | Element type | Parameters |
 |--------------|------------|
+| `generator` | `pmax`, `pmin`, `gcost`, `lossfactor`, `heat_rate`, `emission_rate`, `initial_generation` |
+| `demand` | `lmax`, `fcost`, `lossfactor`, `qload` |
+| `line` | `tmax_ab`, `tmax_ba`, `max_flow` (= `tmax_ab`), `min_flow`, `max_rating`, `min_rating`, `overload_max_rating`, `overload_min_rating`, `outage_max_rating`, `outage_min_rating`, `units_out`, `conductor_rating_ab`, `conductor_rating_ba`, `equipment_rating_ab`, `equipment_rating_ba`, `security_limit_ab`, `security_limit_ba`, `ste_rating_ab`, `ste_rating_ba`, `lte_rating_ab`, `lte_rating_ba`, `loss_envelope`, `tcost`, `reactance`, `voltage`, `tap_ratio`, `phase_shift_deg`, `lossfactor`, `resistance` |
+| `battery` | `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency` |
+| `reservoir` | `emin`, `emax`, `ecost`, `capacity` |
+| `turbine` | `production_factor`, `efficiency`, `capacity` |
+| `waterway` | `fmin`, `fmax`, `capacity`, `lossfactor`, `fcost` |
+| `flow_right` | `fmin`, `fmax`, `target`, `fcost`, `uvalue` |
+| `volume_right` | `fmax`, `emin`, `emax`, `demand`, `saving_rate`, `fail_cost` |
+| `fuel` | `price`, `heat_content`, `combustion_emission_factor`, `upstream_emission_factor`, `max_offtake`, `max_offtake_cost`, `min_offtake`, `min_offtake_cost` |
+| `emission_zone` | `cap`, `cap_cost`, `price` |
+| `emission_source` | `rate`, `upstream_rate`, `fuel_rate`, `upstream_fuel_rate` |
+| `allowance_pool` | `emin`, `emax`, `ecost`, `delivery`, `auction_price`, `auction_cap` |
+| `lng_terminal` | `emin`, `emax` (m³), `ecost`, `delivery` (m³ per stage), `delivery_cost`, `spot_cargo_max`, `spot_cost`, `diversion_cost`, `diversion_value` ($/m³) |
 | `gas_node` | `pmin`, `pmax` (bar), `pressure_cost` |
 | `gas_supply` | `fmin`, `fmax` (km³/h), `cost` ($/km³), `volume` (km³ per stage) |
 | `gas_demand` | `load` (scheduled, km³/h), `fail_cost` |
 | `gas_pipe` | `fmax` |
 | `gas_compressor` | `fmax`, `max_ratio`, `power_max` |
 | `gas_turbine` | `heat_rate` (km³/MWh) |
-| `lng_terminal` | `emin`, `emax` (m³), `ecost`, `delivery` (m³ per stage) |
-| `hydrogen_demand` | `lmax`, `lmin`, `price`, `min_energy`, `max_energy` |
+| `thermal_storage` | `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency` |
+| `hydrogen_storage` | `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency` |
+| `ammonia_storage` | `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency` |
+| `commodity_storage` | `emin`, `emax`, `ecost`, `input_efficiency`, `output_efficiency` |
+| `hydrogen_demand` | `lmax`, `lmin`, `price`, `min_energy`, `max_energy`, `min_energy_cost` |
+| `commodity_demand` | `lmax`, `lmin`, `price`, `min_energy`, `max_energy`, `min_energy_cost` |
+| `carrier_converter` | `efficiency`, `ocost` |
+| `carrier_process` | `vcost`, `capacity_factor`, `capacity_to_activity`, `annual_fixed_cost`, `capmin` |
+| `user_constraint` | `rhs` |
+
+Singleton scalars (no element id): `options.annual_discount_rate`,
+`options.scale_objective`, `options.scale_theta`,
+`options.kirchhoff_threshold`, `options.use_kirchhoff`,
+`options.use_single_bus`, `options.use_line_losses` (booleans as 0/1),
+`stage.month`, `stage.uid`, `stage.duration` and `block.duration`.
 
 ### Variable Scaling
 
-Some LP variables are internally scaled to improve solver numerical conditioning.
-User constraints are written in **physical units**; the constraint resolver
-automatically applies the appropriate scale factor so that the LP constraint
-is dimensionally correct.
+Some LP columns are scaled to improve the solver's numerical
+conditioning (physical = LP × scale).  User constraints are written in
+**physical units**: the resolver reads every column's scale from the LP
+(`LinearProblem::get_col_scale`) when the row is flattened, so every
+attribute above — including weighted combinations such as `line.flow`,
+`line.loss` and `fuel.offtake` — is physical whatever its scale.  The
+usual scaled columns:
 
 | Variable | Scale factor (physical = LP × scale) | Default |
 |----------|--------------------------------------|---------|
-| `reservoir.volume` / `reservoir.energy` | energy scale (from `variable_scales`) | 1000 |
-| `reservoir.extraction` | flow scale (from `variable_scales`) | 1000 |
-| `reservoir.drain` | flow scale (from `variable_scales`) | 1000 |
-| `battery.energy` | energy scale (from `variable_scales`) | 1.0 |
-| `battery.spill` / `battery.drain` | flow scale (from `variable_scales`) | 1.0 |
-| `bus.theta` / `bus.angle` | `1 / scale_theta` (θ_LP = scale_theta · θ) | 3·median(X/V²) |
-| All other variables | 1.0 (no scaling) | — |
+| `reservoir.volume` / `energy` / `eini` / `efin` / `soft_emin` | energy scale (`energy_scale`, `energy_scale_mode`, `variable_scales`) | auto from capacity |
+| `reservoir.extraction`, `reservoir.drain` | flow scale (`variable_scales`) | 1 |
+| `battery.energy` / `eini` / `efin` / `soft_emin` | energy scale (`variable_scales`) | 1 |
+| `bus.theta` | `1 / scale_theta` (θ_LP = scale_theta · θ) | 3·median(X/V²) |
+| LinDistFlow area power columns | `power_scale_mode = area` per-area base | 1 |
+| All other variables | 1.0 (no scaling) unless set in `variable_scales` | — |
 
-For example, `reservoir("R1").volume >= 5000` (in dam³) is automatically
-translated to the LP constraint `scale × volume_LP ≥ 5000`, accounting
-for the fact that the LP variable stores `volume_physical / scale`.
+For example, `reservoir("R1").volume >= 5000` (dam³) becomes
+`scale × volume_LP ≥ 5000` in the LP.
 
 ---
 
@@ -682,6 +977,7 @@ battery(1).energy              -- equivalent to battery('uid:1')
 
 **Mixing name and UID references** in the same expression is allowed:
 
+<!-- pampl-check: lines -->
 ```text
 generator('G1').generation + generator(5).generation <= 300
 ```
@@ -706,6 +1002,7 @@ Where `id_list` is one of:
 
 ### Examples
 
+<!-- pampl-check: lines -->
 ```text
 # Sum generation over specific generators (by name)
 sum(generator('G1', 'G2', 'G3').generation) <= 500
@@ -735,6 +1032,7 @@ sum(generator(all).generation) - sum(demand(all).load) = 0
 whose metadata matches a conjunction of predicates.  Predicates are
 separated by `and` (or `&&`) and all must hold (AND semantics):
 
+<!-- pampl-check: lines -->
 ```text
 # All thermal generators
 sum(generator(all : type = 'thermal').generation) <= 150
@@ -743,7 +1041,7 @@ sum(generator(all : type = 'thermal').generation) <= 150
 sum(generator(all : type = 'thermal' and bus = 1).generation) <= 150
 
 # AC lines (anything not of type "dc")
-sum(line(all : type != 'dc').flowp) <= 1000
+sum(line(all : type != 'dc').flow) <= 1000
 
 # Numeric comparisons on metadata
 sum(generator(all : bus >= 10).generation) <= 300
@@ -761,7 +1059,7 @@ each element registers during LP assembly; currently available keys:
 
 | element    | metadata keys            |
 |------------|--------------------------|
-| generator  | `type`, `bus`            |
+| generator  | `type`, `bus`, `fuel`    |
 | demand     | `type`, `bus`            |
 | line       | `type`, `bus_a`, `bus_b` |
 | battery    | `type`                   |
@@ -771,10 +1069,19 @@ each element registers during LP assembly; currently available keys:
 | gas_pipe   | `type`, `gas_node_a`, `gas_node_b` |
 | gas_compressor | `type`, `gas_node_in`, `gas_node_out` |
 | gas_turbine | `type`, `gas_node`, `generator` |
+| carrier_converter, carrier_process | `type` |
+| thermal_storage, hydrogen_storage, ammonia_storage, commodity_storage | `type` |
 
-Elements without a registered metadata key for the predicate's
-attribute (or without any metadata at all) are silently excluded from
-the sum — the predicate is treated as unsatisfied.  The legacy
+A generator's `fuel` is its `Generator.fuel` reference: `fuel = "GAS"`
+matches by the Fuel's name, `fuel = 3` by its uid (the per-block
+`fuel_per_block` override is not consulted).
+
+An element that does not set a key of its class (an untyped generator
+under `type = 'thermal'`, a generator without a fuel under
+`fuel != 'GAS'`) is excluded from the sum: the predicate is
+unsatisfied.  A key that is not in the table for the class (`fual`,
+`fuel` on a demand, any key on a class without metadata) is a build
+error naming the key and the valid keys, never an empty sum.  The legacy
 shortcut `sum(generator(all, type='thermal').generation)` still
 parses and lowers to a single-predicate filter.
 
@@ -834,6 +1141,7 @@ for(block in 1..24)       -- all scenarios, all stages, blocks 1-24
 Expressions support line comments using `#` or `//`. Everything after the
 comment marker to the end of the line is ignored:
 
+<!-- pampl-check: blocks -->
 ```text
 generator('G1').generation <= 100   # limit gen output
 
@@ -845,6 +1153,7 @@ generator('G1').generation          // first gen
 Multi-line expressions with comments are useful for documenting complex
 constraints:
 
+<!-- pampl-check: blocks -->
 ```text
 # Total system generation capacity constraint
 sum(generator(all).generation)    # MW total
@@ -1174,8 +1483,10 @@ stages and phases. The release here is a hydro generator; the
 }
 ```
 
-Here `inflow` is a named user parameter (per the
-[Constraint Directives](#12-constraint-directives) `params` section); set it to
+Here `inflow` is a named user parameter (a `param inflow = ...;` line of a
+[PAMPL file](#pampl-format), or an entry of the JSON `user_param_array`);
+`inflow * block.duration` on the right-hand side is the inflow volume of the
+block, folded into the row's bound per block. Set it to
 `0` for a pure-drawdown reservoir. The terminal `vol >= 150` plays the role of
 the native reservoir's `efin`. Stages carrying multiple blocks must set
 `"chronological": true` so the within-stage `prev(...)` lag is well-defined.
@@ -1231,6 +1542,37 @@ constraint seasonal_limit:
   generator('G1').generation <= pct_elec * seasonal[month];
 ```
 
+#### Monthly params
+
+`param p[month] = [v_jan, ..., v_dec];` declares a monthly param. It takes
+exactly 12 values, January first. A constraint refers to it as `p[month]`
+or by its bare name `p`; both forms give the same value. On each stage the
+value is the entry for that stage's calendar month (`Stage.month`).
+`month` is the only index a constraint may use: `p[1]` and `p[stage]` are
+parse errors. `p[month]` also checks that `p` is monthly. If `p` is
+written that way but is a scalar or stage-indexed param, the LP build
+stops with `parameter 'p' is written 'p[month]' but it is not a monthly
+param`.
+
+A monthly param needs `Stage.month`. When a constraint uses a monthly param
+on a stage with no `month`, the LP build stops with an error that names
+the param and the stage, for example:
+
+```text
+UserConstraint monthly parameter 'seasonal' requires stage.month to be set
+on stage uid=1 but the stage has no calendar month. ...
+```
+
+gtopt never falls back to a default month. Set `"month": "january"` (and
+so on) on every stage in `simulation.stage_array` where the constraint is
+active. Alternatively, restrict the constraint with `for(stage in {...})`
+to stages that have a month.
+
+Monthly and stage-indexed params may appear anywhere a param may: alone,
+multiplied by other params, or as the coefficient of a variable
+(`seasonal[month] * generator('G1').generation <= 40`). Each factor uses
+its value for the stage being built.
+
 #### Stage sets and stage-indexed params
 
 A param can take one value per stage, following AMPL syntax: declare a
@@ -1259,7 +1601,8 @@ indexed_param:= 'param' IDENT '{' SET_IDENT '}' ['default' VALUE_EXPR]
   data section.  Data values are numeric literals.
 - `within stage` is required.  It states that the elements are stage
   uids.  Stage is the only axis supported.
-- A constraint refers to the param by its bare name (`cap` above).  On
+- A constraint refers to the param by its bare name (`cap` above; `[month]`
+  indexes monthly params only).  On
   each stage it resolves to that stage's entry.  A stage that has no
   entry takes the `default` value.  If there is no `default`, the LP
   build stops with an error that names the param and the stage.
@@ -1281,8 +1624,22 @@ colon, in any order:
 | Clause | Effect |
 |--------|--------|
 | `penalty <value>` | Soft constraint with a per-unit slack cost (`UserConstraint.penalty`) |
-| `rhs [v0, v1, ...]` | Per-block scheduled right-hand side (`UserConstraint.rhs`) |
+| `rhs [v]` | Right-hand side `v` in every stage and block (`UserConstraint.rhs` as a scalar) |
+| `rhs [v0, v1, ...]` | Per-block scheduled right-hand side (`UserConstraint.rhs` as `[[v0, v1, ...]]`): one value per block of a single stage.  On a multi-stage case the build fails naming the stage with no value; restrict the constraint with `for(stage in {...})` or use the nested form below |
+| `rhs [[s1b1, s1b2, ...], [s2b1, ...], ...]` | Multi-stage scheduled right-hand side: one inner list per stage (in stage order), one value per block of that stage -- the JSON TB matrix `[[stage 1 blocks], [stage 2 blocks], ...]` verbatim.  Entries are value expressions (literals, params, arithmetic).  Rows may differ in length; a stage or block without a value fails the build naming the constraint and the (stage, block) |
+| `rhs "field"` | Right-hand side read from an input table, exactly as the JSON string form `"rhs": "field"` (`UserConstraint/<field>.parquet`, or the `file@column` grammar of every field schedule); the name is also the AMPL param of `user_constraint("X").rhs` |
 | `scope block\|stage\|phase\|global` | Row granularity (`UserConstraint.scope`); `stage` emits one row per (scenario, stage) and per-block terms must be wrapped in `sum{b in stage}` |
+
+```pampl
+# Hourly cap over two daily stages of 3 blocks each (one row per stage)
+param base = 40;
+constraint g1_cap rhs [[base, base, 60], [50, 50, 2*base]]:
+  generator('g1').generation <= 0;
+
+# The same schedule from an input table
+constraint g1_cap_file rhs "g1_cap":
+  generator('g1').generation <= 0;
+```
 
 ```pampl
 # Stage-average cap: mean of q over the stage <= mean of qmax
@@ -1375,16 +1732,24 @@ primary        := number
                |  state_expr            -- state-column typing assertion
                |  element_ref
                |  scalar_ref            -- options.X / system.X / stage.X / block.duration
-               |  IDENT                 -- bare parameter reference
+               |  IDENT [ '[' 'month' ']' ]   -- parameter reference
 
 -- Linearity rules (enforced at parse time):
---   * At least one operand of every '*' must fold to a numeric constant,
---     EXCEPT `block.duration` which may multiply a single variable term
---     (recorded as a per-block Δt weight).
---   * The right operand of every '/' must fold to a nonzero constant.
+--   * At most one operand of every '*' may contain a decision variable;
+--     the other must be free of variables: numbers, named params (scalar,
+--     monthly, stage-indexed — resolved per stage at LP build) and
+--     `[...]` profiles.  Element attributes and options./system./stage.
+--     scalars count as variable-bearing; `block.duration` is the one
+--     scalar that may multiply a single variable term (recorded as a
+--     per-block Δt weight).
+--   * The right operand of every '/' must fold to a nonzero numeric
+--     constant (no variable, no param).
+--   * `IDENT[month]` is a synonym of the bare IDENT for a monthly param
+--     (the stage's calendar month picks the entry); no other index.
 --   * Any subexpression made of numeric literals is constant-folded.
---   * abs / max / min / if are not allowed inside a RANGE constraint
+--   * abs / max / min are not allowed inside a RANGE constraint
 --     (`lo <= expr <= hi`): only single-sided `<=` / `>=` are convex.
+--     if-then-else is linear and may appear in a range.
 --   * prev(...) and state(...) take a single element_ref and do not nest.
 
 element_ref    := element_type '(' element_id ')' '.' IDENT
@@ -1395,7 +1760,16 @@ prev_expr      := 'prev' '(' element_ref ')'
 
 state_expr     := 'state' '(' element_ref ')'
 
-sum_expr       := 'sum' '(' element_type '(' id_list ')' '.' IDENT ')'
+sum_expr       := 'sum' '(' element_type '(' id_list [':' predicates] ')'
+                  '.' IDENT ')'
+               |  'sum' '{' IDENT 'in' ('stage' | 'day') '}'
+                  [ 'dur' '[' IDENT ']' '*' ] add_expr   -- time aggregation
+
+predicates     := predicate (('and' | '&&') predicate)*
+
+predicate      := IDENT pred_op (number | STRING | '{' value_list '}')
+
+pred_op        := '=' | '==' | '!=' | '<>' | '<' | '<=' | '>' | '>=' | 'in'
 
 abs_expr       := 'abs' '(' add_expr ')'
 
@@ -1420,11 +1794,9 @@ id_list        := 'all'
 element_id     := STRING          -- name: 'G1' or 'uid:3'
                |  number          -- bare UID: 3 → uid:3
 
-element_type   := 'generator' | 'demand' | 'line' | 'battery'
-               |  'converter' | 'reservoir' | 'bus'
-               |  'waterway' | 'turbine'
-               |  'junction' | 'flow' | 'filtration'
-               |  'reserve_provision' | 'reserve_zone'
+element_type   := <any class of §3>  -- generator, demand, line, battery,
+                                     -- reservoir, lng_terminal, gas_pipe, …
+                                     -- (+ simple_commitment, filtration)
 
 comp_op        := '<=' | '>=' | '='
 
@@ -1448,13 +1820,15 @@ comment        := ('#' | '//') <anything to end of line>
 
 STRING         := '"' <characters> '"' | "'" <characters> "'"
 IDENT          := [a-zA-Z_][a-zA-Z0-9_]*
-number         := [0-9]+ ('.' [0-9]+)?
+number         := ( [0-9]+ ['.' [0-9]*] | '.' [0-9]+ )
+                  [ ('e' | 'E') ['+' | '-'] [0-9]+ ]   -- 1, 2.5, .5, 1e-05
 ```
 
 **Reserved keywords.** The tokens `abs`, `max`, `min`, `if`, `then`,
-`else`, `and`, `in`, `all`, `sum`, `for`, `scenario`, `stage`, and
-`block` are reserved by the grammar above — they cannot appear as
-element names or parameter names inside an expression.
+`else`, `and`, `in`, `all`, `sum`, `for`, `state`, `prev`, `dur`, `day`,
+`month`, `scenario`, `options`, `system`, `stage`, `block` and every
+element class name of §3 are reserved by the grammar above — they cannot
+be used as parameter or set names.
 
 ---
 
@@ -1473,11 +1847,13 @@ For example, the non-linear product
 `generator('G1').generation * generator('G2').generation <= 100` yields:
 
 ```text
-Parse error at column 29: Non-linear product: both sides of '*' contain
-variables or parameters; only scalar-by-expression products are allowed
+Parse error at column 28: Non-linear product: both sides of '*' contain
+decision variables; a product is linear only when at most one factor is a
+variable (constants and params are coefficients)
   generator('G1').generation * generator('G2').generation <= 100
-                              ^
-  hint: at least one operand of '*' must be a constant
+                             ^
+  hint: at least one operand of '*' must be a constant or a param (no
+  decision variable)
 ```
 
 Division by zero, division by a variable, unterminated string literals,
@@ -1710,10 +2086,14 @@ LP-relax can absorb.
 ```json
 {
   "name": "uc_regrange_e1",
-  "expression": "α * commitment(\"g\").status - reserve_provision(\"g\", ResUp).up - reserve_provision(\"g\", ResDn).dn >= 0",
+  "expression": "alpha * commitment(\"uc_g\").status - reserve_provision(\"rp_g\").up - reserve_provision(\"rp_g\").dn >= 0",
   "directive": { "kind": "regrange", "penalty": 1000.0 }
 }
 ```
+
+Here `alpha` is a named param (the PLEXOS regulation-range coefficient)
+and `rp_g` the reserve provision of unit `g`; a `reserve_provision`
+reference takes one id and exposes `.up` and `.dn`.
 
 ### 12.3 `reserve_prov_sum` — pure reserve aggregator
 
@@ -1748,6 +2128,11 @@ self-describes which PLEXOS fuel-owner group the row consolidates.
   "directive": { "kind": "daily_budget", "scope": "gas_maxopday:Enel" }
 }
 ```
+
+`fuel` filters on each generator's `Generator.fuel` reference (the Fuel
+named `GAS`, or `fuel = <uid>`).  The filter keys are those of the
+[§5 metadata table](#filtering-sumall-with-predicates); a predicate on
+any other key is a build error.
 
 ### 12.5 `hydro_floor` — gated reservoir floor
 

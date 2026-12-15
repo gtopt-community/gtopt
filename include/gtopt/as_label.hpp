@@ -49,6 +49,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <iterator>
@@ -1023,6 +1024,54 @@ template<detail::string_like T>
 [[nodiscard]] constexpr SnakeCaseView snake_case(T&& sv) noexcept
 {
   return SnakeCaseView(detail::to_string_view(std::forward<T>(sv)));
+}
+
+// ── ASCII-fication of element names for LP labels (issue #508) ──────────────
+
+namespace detail
+{
+
+/// Byte -> LP-name-safe character: `[A-Za-z0-9_]` kept verbatim, every
+/// other byte (punctuation, spaces, every UTF-8 lead / continuation byte)
+/// becomes `_`.  Built at compile time: one table load per byte.
+/// See the LP extended-labels design note §4.3 / §6.8.3.
+inline constexpr auto label_ascii_lut = []() consteval
+{
+  std::array<char, 256> table {};
+  for (std::size_t i = 0; i < table.size(); ++i) {
+    const auto c = static_cast<char>(i);
+    const bool keep = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')
+        || (c >= 'a' && c <= 'z') || c == '_';
+    table.at(i) = keep ? c : '_';
+  }
+  return table;
+}();
+
+}  // namespace detail
+
+/**
+ * @brief Append the ASCII-fied form of @p in to @p out.
+ *
+ * Every byte of @p in becomes exactly one byte of output: kept when it is
+ * in `[A-Za-z0-9_]`, else `_`.  Case is preserved and runs of `_` are not
+ * collapsed, so a multi-byte UTF-8 character becomes one `_` per byte
+ * (`"Jadresic220_II→MonteMina220"` -> `"Jadresic220_II___MonteMina220"`),
+ * which keeps similar names apart.
+ */
+inline void asciify_into(std::string& out, std::string_view in)
+{
+  out.reserve(out.size() + in.size());
+  for (const char ch : in) {
+    out.push_back(detail::label_ascii_lut.at(static_cast<unsigned char>(ch)));
+  }
+}
+
+/// The ASCII-fied form of @p in (same length as @p in); see `asciify_into`.
+[[nodiscard]] inline std::string asciify(std::string_view in)
+{
+  std::string out;
+  asciify_into(out, in);
+  return out;
 }
 
 }  // namespace gtopt

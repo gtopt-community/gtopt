@@ -41,6 +41,7 @@ from gtopt_shared.dataframe import to_wide_layout
 from gtopt_shared.water_values import WaterValueResolver
 
 from .base_writer import BaseWriter
+from .plpmat_parser import PLP_DAM3_PER_FLOW_HOUR
 
 _logger = logging.getLogger(__name__)
 
@@ -65,13 +66,14 @@ _DEFAULT_FAIL_COST: float = 10000.0
 #: Truthy values for the ``enabled`` column of the whitelist CSV.
 _TRUTHY: frozenset[str] = frozenset({"1", "true", "t", "yes", "y", "on"})
 
-#: PLP-to-gtopt fail-cost unit conversion factor.  PLP's ``CCaudFalla`` is
-#: scaled internally by ``FactTiempoH = 3.6`` (``leemat.f:118``)
-#: before the objective coefficient is built in ``genpdago.f:101`` as
-#: ``CCaudFalla_scaled × BloDur / FPhi``.  gtopt's ``FlowRight.fail_cost`` is
-#: $/(m³/s·h), so the equivalent gtopt value for any PLP-native $/Hm³
-#: quantity is ``value × 3.6``.
-_PLP_TO_GTOPT_FAIL_COST: float = 3.6
+#: PLP $/dam³ → gtopt $/(m³/s·h) factor (``FactTiempoH = 3.6``, see
+#: :data:`~plp2gtopt.plpmat_parser.PLP_DAM3_PER_FLOW_HOUR`).  Applies to
+#: ``plpmat.dat`` ``CCauFal`` / ``CVert`` and the CLI override, which PLP
+#: reads in $/dam³ and scales by 3.6 in ``leemat.f:118-119`` before
+#: building ``FO(qaf) = CCaudFalla·BloDur/FPhi`` (``genpdago.f:101``).
+#: NOT applied to ``plpvrebemb.dat`` ``Costo de Rebalse``, which PLP
+#: already prices per (m³/s·h) (``genpdreb.f:146``).
+_PLP_TO_GTOPT_FAIL_COST: float = PLP_DAM3_PER_FLOW_HOUR
 
 
 def resolve_flow_right_fail_cost(
@@ -84,14 +86,20 @@ def resolve_flow_right_fail_cost(
     Shared by the waterway-fmin transform
     (:meth:`PminFlowRightWriter._resolve_fail_cost`) and the
     irrigation-diversion FlowRights emitted by ``JunctionWriter`` so both
-    pick the SAME number — no new value is invented.  Resolution order
-    (every PLP-native $/Hm³ value is multiplied by
-    :data:`_PLP_TO_GTOPT_FAIL_COST` before being returned):
+    pick the SAME number — no new value is invented.  Resolution order,
+    each source converted from its own PLP unit:
 
-    0. CLI override ``--flow-right-fail-cost`` ($/Hm³).
-    1. ``plpmat.dat`` ``CCauFal`` flow-failure cost ($/Hm³).
-    2. ``2 × max(rebalse_cost)`` over plpvrebemb.dat entries ($/Hm³).
-    3. ``2 × CVert`` plpmat default vert cost ($/Hm³).
+    0. CLI override ``--flow-right-fail-cost`` ($/dam³, same unit as
+       ``CCauFal``) × 3.6.
+    1. ``plpmat.dat`` ``CCauFal`` flow-failure cost ($/dam³,
+       ``leemat.f:118``) × 3.6.  CEN: 7000 $/dam³ → 25 200 $/(m³/s·h).
+    2. ``2 × max(rebalse_cost)`` over plpvrebemb.dat entries.  The
+       ``Costo de Rebalse`` is already $/(m³/s·h): PLP charges it as
+       ``EmbCReb · edur / FPhi`` on the qrb flow column with ``edur`` in
+       hours (``genpdreb.f:146``, ``pdmatvar.f:129-134``), with no
+       ``FactTiempo`` scaling — so × 1.
+    3. ``2 × CVert`` plpmat default vert cost ($/dam³,
+       ``leemat.f:119``) × 3.6.
     4. :data:`_DEFAULT_FAIL_COST` (already in gtopt units — no conversion).
     """
     opts = options or {}
@@ -112,7 +120,8 @@ def resolve_flow_right_fail_cost(
             cost = float(entry.get("cost", 0.0) or 0.0)
             max_rebalse = max(max_rebalse, cost)
     if max_rebalse > 0.0:
-        return 2.0 * max_rebalse * _PLP_TO_GTOPT_FAIL_COST
+        # Costo de Rebalse is already $/(m³/s·h) (genpdreb.f:146).
+        return 2.0 * max_rebalse
 
     cvert = 0.0
     if plpmat_parser is not None:
@@ -324,33 +333,25 @@ class PminFlowRightWriter(BaseWriter):
     def _resolve_fail_cost(self) -> float:
         """Return the internal ``fail_cost`` (in gtopt's $/(m³/s·h)).
 
-        User-facing convention is **PLP-native ``$/Hm³``** — the same
-        units an engineer reads in ``plpmat.dat`` ``CCauFal``.  Internally
-        gtopt's ``FlowRight.fail_cost`` is per-block ``$/(m³/s·h)``, so
-        every PLP-native value is multiplied by ``FactTiempoH = 3.6`` to
-        produce the value emitted into JSON.
-
-        Resolution order (all values *returned* are gtopt-internal):
+        gtopt's ``FlowRight.fail_cost`` is a per-flow price $/(m³/s·h).
+        The PLP sources come in two units (verified in the PLP Fortran,
+        CEN65/src):
 
         0. CLI override ``--flow-right-fail-cost VALUE`` (read from
            ``self.options['flow_right_fail_cost']``) wins over every
-           data-derived value.  **Interpreted as $/Hm³** (PLP convention)
-           and converted via ``× 3.6`` before being emitted.  Example:
+           data-derived value.  Interpreted in $/dam³ — the unit of
+           ``plpmat.dat`` ``CCauFal`` — and multiplied by 3.6.  Example:
            ``--flow-right-fail-cost 5000`` → ``18000`` in JSON.
-
-        1. ``plpmat.dat`` ``CCauFal`` (= flow-failure cost, parsed as
-           ``plpmat_parser.flow_fail_cost``, native unit $/Hm³).
-           In PLP (``genpdago.f:101``):
-              ``FO(qaf) = CCaudFalla_scaled × BloDur / FPhi``
-           where ``CCaudFalla_scaled = CCauFal × FactTiempoH`` (set in
-           ``leemat.f:118``).  Returned as ``CCauFal × 3.6``.  E.g.
-           the full CEN PLP case's ``CCauFal = 7000 $/Hm³`` →
-           ``25,200 $/(m³/s·h)``.
-        2. ``2 × max(rebalse_cost)`` over plpvrebemb.dat entries (also
-           PLP-native $/Hm³) — same ``× 3.6`` conversion.  Used when
-           ``CCauFal`` unavailable.
-        3. ``2 × CVert`` (plpmat.dat default vert cost, $/Hm³) — same
-           conversion.
+        1. ``plpmat.dat`` ``CCauFal`` ($/dam³).  PLP scales it by
+           ``FactTiempoH = 3.6`` (``leemat.f:118``, ``pxp.fpp:366``) and
+           builds ``FO(qaf) = CCaudFalla·BloDur/FPhi`` (``genpdago.f:101``)
+           on a m³/s column whose balance coefficient is
+           ``BloDur·FactTiempo`` dam³ (``pdmatinv.f:228``).  Returned as
+           ``CCauFal × 3.6``: CEN 7000 $/dam³ → 25 200 $/(m³/s·h).
+        2. ``2 × max(rebalse_cost)`` over plpvrebemb.dat entries.  Already
+           $/(m³/s·h) (``genpdreb.f:146``: ``EmbCReb·edur/FPhi``, ``edur``
+           in hours, no FactTiempo) — returned unscaled.
+        3. ``2 × CVert`` (plpmat.dat, $/dam³, ``leemat.f:119``) × 3.6.
         4. :data:`_DEFAULT_FAIL_COST` final fallback (already in gtopt
            ``$/(m³/s·h)`` units — no further conversion).
 

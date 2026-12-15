@@ -1,0 +1,5 @@
+CPLEX Parameter File Version 22.1.1.0
+CPXPARAM_LPMethod 2
+CPXPARAM_WorkDir /tmp/fuzz_workdir
+CPXPARAM_Threads 999999999
+CPXPARAM_Preprocessing_Presolve 0

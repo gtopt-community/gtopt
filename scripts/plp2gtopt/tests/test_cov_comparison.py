@@ -138,3 +138,57 @@ def test_element_counts_without_centrals() -> None:
     assert counts["hydrologies"] == 2
     counts = _plp_element_counts(_parser())  # type: ignore[arg-type]
     assert counts["sub_embalse"] == 2
+
+
+def test_battery_capacity_follows_full_horizon_maintenance() -> None:
+    """A battery whose plpmance covers every block counts at the
+    maintenance PotMax (as gtopt's pmax_discharge schedule); a partial
+    maintenance keeps the nameplate; non-batteries ignore plpmance."""
+    from plp2gtopt._comparison import _available_pmax  # noqa: PLC0415
+
+    mances = {
+        "BAT_OUT": {"block": [1, 2, 3], "pmax": [0.0, 0.0, 0.0]},
+        "BAT_PART": {"block": [1], "pmax": [10.0]},
+        "BAT_EMPTY": {"block": [1, 2, 3], "pmax": []},
+        "TH": {"block": [1, 2, 3], "pmax": [5.0, 5.0, 5.0]},
+    }
+    mp = SimpleNamespace(get_mance_by_name=mances.get)
+    assert _available_pmax(141.0, "BAT_OUT", mp, 3) == 0.0
+    assert _available_pmax(141.0, "BAT_PART", mp, 3) == 141.0
+    assert _available_pmax(141.0, "BAT_EMPTY", mp, 3) == 141.0
+    assert _available_pmax(141.0, "NONE", mp, 3) == 141.0
+    assert _available_pmax(141.0, "BAT_OUT", None, 3) == 141.0
+    assert _available_pmax(141.0, "BAT_OUT", mp, 0) == 141.0
+    centrals = [
+        {"name": "BAT_OUT", "type": "bateria", "bus": 1, "pmax": 141.0},
+        {"name": "TH", "type": "termica", "bus": 1, "pmax": 100.0},
+    ]
+    parser = SimpleNamespace(
+        parsed_data={
+            "central_parser": SimpleNamespace(
+                centrals=centrals, avg_falla_cost=lambda: 0.0
+            ),
+            "mance_parser": mp,
+            "block_parser": SimpleNamespace(num_blocks=3),
+        }
+    )
+    ind = _plp_indicators(parser)  # type: ignore[arg-type]
+    assert ind["total_gen_capacity_mw"] == 100.0
+
+
+def test_plp_line_capacity_skips_unbounded_placeholders() -> None:
+    """PLP 9999 "no limit" ratings are no capacity.
+    LineWriter omits tmax for a rating >= UNBOUNDED_RATING, so the PLP
+    side of the indicator must not count it either: here only the 10 MW
+    of L1, the 120 / 80 MW of L2 and the 8999 MW of L3 (just below the
+    threshold) are capacity; L4's 9999 / 0 and L5's 9000 / 9999 are not.
+    """
+    parser = _parser()
+    parser.parsed_data["line_parser"].lines += [
+        {"name": "L2", "bus_a": 2, "bus_b": 3, "tmax_ab": 120.0, "tmax_ba": 80.0},
+        {"name": "L3", "bus_a": 2, "bus_b": 3, "tmax_ab": 8999.0, "tmax_ba": 0.0},
+        {"name": "L4", "bus_a": 3, "bus_b": 4, "tmax_ab": 9999.0, "tmax_ba": 0.0},
+        {"name": "L5", "bus_a": 3, "bus_b": 4, "tmax_ab": 9000, "tmax_ba": 9999.0},
+    ]
+    ind = _plp_indicators(parser, None, None)  # type: ignore[arg-type]
+    assert ind["total_line_capacity_mw"] == pytest.approx(10.0 + 200.0 + 8999.0)

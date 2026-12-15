@@ -49,6 +49,9 @@ cen2gtopt heat-rate apply --patch ~/tmp/cen-hr/out/heat_rate_patch.json \
   - `heat_rate_summary.csv`, which flags non-convex inputs and reports the
     maximum deviation of the declared points from the hull;
   - `heat_rate_segments.csv`;
+  - (the CSV tables of `parse` / `emit` are written as `.csv.zst` when
+    >= 4 KiB, `--compress-csv {auto,never,always}` before the
+    subcommand, default `auto`; readers resolve `x.csv` to it);
   - `heat_rate_patch.json`, keyed by unit (`--name-map` CSV
     `cen_unit,configuration,fuel,generator`).
 

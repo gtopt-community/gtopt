@@ -1,5 +1,9 @@
 # nrel2gtopt — NREL test systems → gtopt
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 `nrel2gtopt` converts NREL test systems; `--case` picks the dataset.
 The only case today is `nrel118` (the default), so a plain `nrel2gtopt`
 call converts NREL-118.  Other NREL datasets are added as case entries

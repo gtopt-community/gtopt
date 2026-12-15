@@ -8,6 +8,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("ReservoirDischargeLimit construction and default values")
@@ -1323,8 +1325,7 @@ TEST_CASE("ReservoirDischargeLimitLP - add_to_output via write_out")  // NOLINT
       .scenario_array = {{.uid = Uid {0}}},
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_ddl_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_ddl_out");
   std::filesystem::create_directories(tmpdir);
 
   const System system = {

@@ -10,13 +10,17 @@
  * functionality.
  */
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <thread>
 
 #include <doctest/doctest.h>
 #include <gtopt/as_label.hpp>
+#include <gtopt/hardware_info.hpp>
 #include <gtopt/json/json_solver_options.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning_options.hpp>
@@ -961,6 +965,31 @@ TEST_CASE("SolverOptions - log_mode detailed writes log file")  // NOLINT
   }
 }
 
+namespace
+{
+
+// Thread count the solver backend will actually report for a request.
+// The HiGHS backend clamps a request to the machine,
+// max(hardware_concurrency, detected_physical_concurrency)
+// (highs_solver_backend.cpp, issue #1079), never to the
+// $GTOPT_TEST_THREADS budget that ctest sets.  Other backends pass the
+// requested count through.
+[[nodiscard]] auto expected_threads(std::string_view solver_name, int requested)
+    -> int
+{
+  if (solver_name != "highs") {
+    return requested;
+  }
+  const int machine = std::max({
+      1,
+      static_cast<int>(std::thread::hardware_concurrency()),
+      static_cast<int>(gtopt::detected_physical_concurrency()),
+  });
+  return std::min(requested, machine);
+}
+
+}  // namespace
+
 TEST_CASE("SolverOptions - query methods reflect applied options")  // NOLINT
 {
   using namespace gtopt;
@@ -995,7 +1024,7 @@ TEST_CASE("SolverOptions - query methods reflect applied options")  // NOLINT
         CHECK(lp.is_optimal());
 
         CHECK(lp.get_algorithm() == LPAlgo::barrier);
-        CHECK(lp.get_threads() == 4);
+        CHECK(lp.get_threads() == expected_threads(solver_name, 4));
         CHECK(lp.get_presolve() == false);
         CHECK(lp.get_log_level() == 2);
       }
@@ -1044,7 +1073,7 @@ TEST_CASE("SolverOptions - query methods reflect applied options")  // NOLINT
         CHECK(r1.has_value());
 
         CHECK(lp.get_algorithm() == LPAlgo::barrier);
-        CHECK(lp.get_threads() == 4);
+        CHECK(lp.get_threads() == expected_threads(solver_name, 4));
         CHECK(lp.get_presolve() == false);
         CHECK(lp.get_log_level() == 1);
 

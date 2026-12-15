@@ -25,6 +25,15 @@ int MinUpDownRule::apply(std::span<double> values,
     if (n < 2 || (c.min_up_hours <= 0.0 && c.min_down_hours <= 0.0)) {
       continue;
     }
+    // Defensive: status_cols holds internal raw indices, but never index
+    // outside the value vector (a negative or past-the-end index would be
+    // UB) — skip the unit, as the sibling rules' guards do.
+    const bool cols_in_range = std::ranges::all_of(
+        c.status_cols,
+        [&](int col) { return static_cast<std::size_t>(col) < values.size(); });
+    if (!cols_in_range) {
+      continue;
+    }
     const auto val = [&](std::size_t t) -> double&
     { return values[static_cast<std::size_t>(c.status_cols[t])]; };
 
@@ -64,6 +73,9 @@ int PeakInjectionRule::apply(std::span<double> values,
       if (inj.is_peak[t] == 0) {
         continue;  // off-peak block — leave the rounded value untouched
       }
+      if (static_cast<std::size_t>(inj.status_cols[t]) >= values.size()) {
+        continue;  // defensive: never index outside the value vector
+      }
       auto& v = values[static_cast<std::size_t>(inj.status_cols[t])];
       // Conservative: only nudge an idle/ambiguous unit ON; never turn a
       // committed (>= 0.5) unit OFF, so a decisive LP-relaxation signal stands.
@@ -89,6 +101,9 @@ int CommitmentLogicRule::apply(std::span<double> values,
     }
     double prev_u = (c.initial_status >= 0.5) ? 1.0 : 0.0;
     for (std::size_t t = 0; t < n; ++t) {
+      if (static_cast<std::size_t>(c.status_cols[t]) >= values.size()) {
+        continue;  // defensive: never index outside the value vector
+      }
       const double u =
           (values[static_cast<std::size_t>(c.status_cols[t])] >= 0.5) ? 1.0
                                                                       : 0.0;
@@ -165,6 +180,9 @@ int SeedCommitmentRule::apply(std::span<double> values,
                    // keep the rounded-relaxation value ("existing elements")
       }
       const bool want_on = (it->second >= 0.5);
+      if (static_cast<std::size_t>(c.status_cols[t]) >= values.size()) {
+        continue;  // defensive: never index outside the value vector
+      }
       auto& v = values[static_cast<std::size_t>(c.status_cols[t])];
       if ((v >= 0.5) != want_on) {
         ++flipped;

@@ -588,6 +588,30 @@ def test_chain_inactive_intermediate_plant_passes_water():
     assert chain_epf_per_reservoir(s)["R"] == pytest.approx(3.0)
 
 
+@pytest.mark.parametrize("flag", [False, 0])
+def test_chain_inactive_plant_bool_or_int(flag):
+    """``active: false`` (gtopt accepts booleans) disables the plant like 0."""
+    from gtopt_shared.hydro_epf import chain_epf_per_reservoir
+
+    s = _sys(
+        ["j0", "j1"],
+        turbines=[
+            {
+                "name": "Toff",
+                "junction_a": "j0",
+                "junction_b": "j1",
+                "production_factor": 5.0,
+                "active": flag,
+            },
+            {"name": "T1", "junction_a": "j1", "production_factor": 2.0},
+        ],
+        reservoirs=[{"name": "R", "junction": "j0"}],
+    )
+    assert chain_epf_per_reservoir(s)["R"] == pytest.approx(2.0)
+    s["turbine_array"][0]["active"] = True
+    assert chain_epf_per_reservoir(s)["R"] == pytest.approx(7.0)
+
+
 def test_chain_parallel_units_not_multiplied():
     """PSR parallel units (turbine to sea, spill to the next unit): the
     turbined path of unit 1 is pf1 only, not pf1 + pf2 + pf3."""

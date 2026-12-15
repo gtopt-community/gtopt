@@ -13,6 +13,20 @@
  * no legitimate long or large run is ever cut short unless the operator
  * asks for it.  A limit `<= 0` also means unlimited.
  *
+ * The one exception is the size of a single input TEXT file (a planning
+ * JSON, a `system_file`, a JSON `user_constraint_file`, a merged case, a
+ * CSV): those are read into memory whole and may be stored compressed,
+ * so an UNSET `max_input_file_size` does not mean "unlimited" at read
+ * time — the readers cap the DECOMPRESSED content at
+ * `ResourceLimits::default_max_input_file_size` (8 GiB, generous on
+ * purpose: legitimate planning JSON files reach hundreds of MB; the cap
+ * only stops decompression bombs, where a ~1 KB gzip expands towards 1
+ * TB).  Setting `max_input_file_size` overrides the default; a value
+ * `<= 0` (or beyond uint64) restores the historical unlimited
+ * behaviour.  See `input_file_cap()` / `planning_input_file_cap()` and
+ * the readers (`read_json_input_text`, `read_text_file`,
+ * `slurp_text_file`).
+ *
  * Limits:
  *  - `max_scenarios`, `max_stages`, `max_blocks`: simulation size,
  *    checked by `validate_planning` (a validation error);
@@ -23,7 +37,9 @@
  *    is checked before it is read; the planning JSON files too when the
  *    limit is given on the command line
  *    (`--set resource_limits.max_input_file_size=N`), since the case
- *    options are only known after the JSON is parsed.
+ *    options are only known after the JSON is parsed.  At READ time the
+ *    text readers above apply the finite
+ *    `default_max_input_file_size` when it is unset.
  *
  * Memory / CPU-time ceilings belong to the OS (`prlimit`, systemd
  * `MemoryMax=` / cgroups); see docs/security.md.
@@ -54,6 +70,16 @@ public:
 
 struct ResourceLimits
 {
+  /// Default read-time cap on ONE input text file (planning JSON,
+  /// `system_file`, JSON user constraint, merged case, CSV), in bytes,
+  /// applied to the DECOMPRESSED content when the file is stored
+  /// compressed.  Generous on purpose: legitimate planning JSON files
+  /// reach hundreds of MB, and this only stops decompression bombs
+  /// (a ~1 KB `.zst` can expand towards 1 TB).  Override with
+  /// `max_input_file_size`; `<= 0` restores "unlimited".
+  static constexpr std::uint64_t default_max_input_file_size = std::uint64_t {8}
+      << 30U;  // 8 GiB
+
   OptInt max_scenarios {};  ///< scenario_array size
   OptInt max_stages {};  ///< stage_array size
   OptInt max_blocks {};  ///< block_array size
@@ -95,6 +121,23 @@ struct ResourceLimits
     }
     return static_cast<std::uint64_t>(*max_input_file_size);
   }
+
+  /// The cap the text readers enforce on the (decompressed) content of
+  /// one input file: `effective_max_input_file_size()` when the option is
+  /// set, else the finite `default_max_input_file_size`.  Unlike
+  /// `effective_max_input_file_size()`, an UNSET option yields the
+  /// default (decompression-bomb protection); an explicit value `<= 0`
+  /// (or beyond uint64) still means unlimited.  Pass the result to
+  /// `read_json_input_text` / `read_text_file` / `slurp_text_file`
+  /// (a nullopt there means "no cap").
+  [[nodiscard]] constexpr std::optional<std::uint64_t> input_file_cap()
+      const noexcept
+  {
+    if (!max_input_file_size.has_value()) {
+      return default_max_input_file_size;
+    }
+    return effective_max_input_file_size();
+  }
 };
 
 /// Error message when the simulation exceeds a limit, else nullopt.
@@ -122,10 +165,23 @@ struct ResourceLimits
 /// on the command line as `--set resource_limits.max_input_file_size=N`
 /// (looked up in @p set_options; the case options are not parsed yet).
 /// A planning file named without its `.json` extension is also tried with
-/// it.  Returns the first error, or nullopt (also when no limit is set or
+/// it; a `.json.gz` / `.json.zst` file (named, or read in place of a
+/// missing `x.json`) is checked on its DECOMPRESSED size.  Returns the
+/// first error, or nullopt (also when no limit is set or
 /// the value does not parse).
 [[nodiscard]] std::optional<std::string> check_planning_file_sizes(
     const std::vector<std::string>& planning_files,
+    const std::vector<std::string>& set_options);
+
+/// The read-time cap of the planning JSON files of one run (the value the
+/// readers pass to `read_json_input_text`): the
+/// `resource_limits.max_input_file_size` given on the command line
+/// (`--set`, looked up in @p set_options — the case options are not
+/// parsed yet), or the finite `ResourceLimits::default_max_input_file_size`
+/// when it is not given.  An explicit value `<= 0` (or beyond uint64)
+/// means unlimited; a value that does not parse falls back to the default
+/// (`apply_set_options` reports the bad value later).
+[[nodiscard]] std::optional<std::uint64_t> planning_input_file_cap(
     const std::vector<std::string>& set_options);
 
 }  // namespace gtopt

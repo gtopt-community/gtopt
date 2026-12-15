@@ -85,7 +85,11 @@ def planning_phases(
     ``discount_factor``): the annual factor at the phase end times the
     override of the first stage after the phase, or of the phase's last
     stage at the horizon end (PLP discounts its planes with the last
-    stage's ``1/FactTasa``).  Default phase: one phase uid 0 over every
+    stage's ``1/FactTasa``); and ``discount_factor_last`` -- the same
+    annual factor times the override of the phase's OWN last stage (the
+    rule a target applies at its horizon end, which a boundary splice
+    compares against; equal to ``discount_factor_end`` for the last
+    phase).  Default phase: one phase uid 0 over every
     stage, as gtopt builds it.
     """
     sim = planning.get("simulation", {})
@@ -115,13 +119,15 @@ def planning_phases(
             continue
         end = spans[last - 1][1]
         ov = overrides[last] if last < len(overrides) else overrides[last - 1]
+        annual_end = _annual_df(rate, end)
         out.append(
             {
                 "uid": int(ph.get("uid", i)),
                 "start_hours": spans[first][0],
                 "end_hours": end,
                 "num_stages": last - first,
-                "discount_factor_end": _annual_df(rate, end) * ov,
+                "discount_factor_end": annual_end * ov,
+                "discount_factor_last": annual_end * overrides[last - 1],
             }
         )
     return out, has_overrides

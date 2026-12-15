@@ -20,6 +20,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared import output_reader
+
 from .acflow import radial_power_flow
 from .cases import Benchmark, same_configuration
 from .matpower import MpCase
@@ -73,14 +75,16 @@ def _rows(path: Path) -> list[dict[str, str]]:
 
 
 def _values(out: Path, cls: str, field_name: str) -> dict[int, float]:
-    """``uid -> value`` of ``out/<cls>/<field_name>[_s<i>_p<j>].csv``.
+    """``uid -> value`` of stream ``<cls>/<field_name>`` of @p out.
 
-    One block, one scene and phase: gtopt writes ``<field>_s0_p0.csv``
-    (or ``<field>.csv``), long form, and leaves out zero values.
+    One block, one scene and phase; read through
+    :mod:`gtopt_shared.output_reader`, so every ``output_partition`` /
+    format layout works.  gtopt leaves out zero values.
     """
-    paths = sorted((out / cls).glob(f"{field_name}_s*_p*.csv"))
-    paths.append(out / cls / f"{field_name}.csv")
-    return {int(r["uid"]): float(r["value"]) for path in paths for r in _rows(path)}
+    df = output_reader.read_stream_pandas(out, f"{cls}/{field_name}")
+    if df is None:
+        return {}
+    return {int(u): float(v) for u, v in zip(df["uid"], df["value"], strict=True)}
 
 
 def read_solution(

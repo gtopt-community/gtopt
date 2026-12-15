@@ -19,7 +19,7 @@ gtopt_check_topology case.json --strict-direction-lines sd.json
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `--json-out PATH` | — | Write the full report as JSON |
-| `--strict-direction-lines PATH` | — | Write the lines on dangerous KVL loops |
+| `--strict-direction-lines PATH` | — | Write the lines on dangerous KVL loops (`--emit-sos1 PATH` is the deprecated alias) |
 | `--directions` | off | Classify radial lines (bridges) as one-way `ab` / `ba`, dead-end or both from the injection signs on each side, as `model_options.line_direction_mode = structural` would; suggestions only |
 | `--directions-out PATH` | — | Write the `--directions` classification as JSON (implies `--directions`) |
 | `--danger-threshold N` | 5 | Cycle danger-score cut-off |

@@ -21,6 +21,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtopt/cascade_options.hpp>
@@ -80,5 +81,35 @@ struct InheritedModelOption
     const ModelOptions& previous,
     const std::optional<ModelOptions>& level)
     -> std::vector<InheritedModelOption>;
+
+/// True when @p declared asks for line losses (`use_line_losses = true`)
+/// without naming a `line_losses_mode`, while @p merged — the options
+/// @p declared was merged onto — carries an INHERITED
+/// `line_losses_mode = "none"`.  The named mode beats
+/// the bool in `PlanningOptionsLP::line_losses_mode_of`, so without the
+/// repair below the layer that declared the losses would run lossless.
+[[nodiscard]] bool inherited_line_loss_mode_defeats(
+    const ModelOptions& declared, const ModelOptions& merged) noexcept;
+
+/// Repairs the line-losses trap of a level that asks for losses while an
+/// inherited mode defeats them: when @p level explicitly sets
+/// `use_line_losses = true` without naming a `line_losses_mode`, but the
+/// resolved @p effective carries an INHERITED `line_losses_mode = "none"`
+/// (from the cascade base or an earlier level under `cumulative`), the
+/// level would silently run lossless.  Returns @p effective with that
+/// inherited `"none"` dropped, so `PlanningOptionsLP::line_losses_mode_of`
+/// falls back to the next layer (the run's own mode, else the default)
+/// and the level gets the losses it declared.  A `line_losses_mode` the
+/// level itself declares always wins — including an intentional `"none"`
+/// (`use_line_losses = true` + `line_losses_mode = "none"` stays lossless
+/// by design).
+[[nodiscard]] auto resolve_inherited_line_loss_mode(
+    const std::optional<ModelOptions>& level, ModelOptions effective)
+    -> ModelOptions;
+
+/// The warning logged for a repaired trap (see above): @p layer is the
+/// level (or the cascade base) that declared `use_line_losses = true`.
+[[nodiscard]] auto inherited_line_loss_mode_message(std::string_view layer)
+    -> std::string;
 
 }  // namespace gtopt

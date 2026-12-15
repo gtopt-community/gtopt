@@ -40,7 +40,7 @@ namespace
 /// non-bit-exact GPU branch-and-bound).
 [[nodiscard]] std::vector<std::string> mip_solvers()
 {
-  return gtopt::solver_test::exact_mip_solvers();
+  return gtopt::solver_test::sweep_mip_solvers();
 }
 
 // ── Shared fixtures ─────────────────────────────────────────────────────────
@@ -115,7 +115,8 @@ const Simulation three_block_simulation = {
 // 1. Integer expansion modules — all MIP solvers
 // ═══════════════════════════════════════════════════════════════════════════
 
-TEST_CASE("MIP solvers — integer_expmod gives integer expansion modules")
+TEST_CASE("MIP solvers — integer_expmod gives integer expansion modules"
+          * doctest::test_suite("solver_matrix"))
 {
   const auto solvers = mip_solvers();
   if (solvers.empty()) {
@@ -197,7 +198,8 @@ TEST_CASE("MIP solvers — integer_expmod gives integer expansion modules")
 // ═══════════════════════════════════════════════════════════════════════════
 
 TEST_CASE(  // NOLINT
-    "MIP solvers — commitment u/v/w binary values for startup profile")
+    "MIP solvers — commitment u/v/w binary values for startup profile"
+    * doctest::test_suite("solver_matrix"))
 {
   const auto solvers = mip_solvers();
   if (solvers.empty()) {
@@ -330,7 +332,8 @@ TEST_CASE(  // NOLINT
 // ═══════════════════════════════════════════════════════════════════════════
 
 TEST_CASE(  // NOLINT
-    "MIP solvers — simple commitment status u binary when pmin exceeds demand")
+    "MIP solvers — simple commitment status u binary when pmin exceeds demand"
+    * doctest::test_suite("solver_matrix"))
 {
   const auto solvers = mip_solvers();
   if (solvers.empty()) {

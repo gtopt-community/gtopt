@@ -37,6 +37,10 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "output_stream_paths.hpp"
+#include "test_csv_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -287,15 +291,17 @@ TEST_CASE(  // NOLINT
     "Nonanticipative DV: output keeps one shard per original scene")
 {
   const auto out_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_dv_nonant_out";
+      gtopt::test::unique_test_path("gtopt_test_dv_nonant_out");
   std::filesystem::remove_all(out_dir);
   const auto out_str = out_dir.generic_string();
   PlanningLP plp(make_planning({.output_dir = out_str}));
   REQUIRE(plp.resolve().has_value());
   plp.write_out();
 
-  const auto gen1 = out_dir / "Generator" / "generation_sol_s1_p0.csv";
-  const auto gen2 = out_dir / "Generator" / "generation_sol_s2_p0.csv";
+  // Scene 1 / 2 shards (phase 0) of either `output_partition` layout.
+  const auto gen_stem = out_dir / "Generator" / "generation_sol";
+  const auto gen1 = gtopt::test::osp_csv_shard_file(gen_stem, 1, 0);
+  const auto gen2 = gtopt::test::osp_csv_shard_file(gen_stem, 2, 0);
   CHECK(std::filesystem::exists(gen1));
   CHECK(std::filesystem::exists(gen2));
 
@@ -324,23 +330,22 @@ TEST_CASE(  // NOLINT
   // solution.csv: ONE row for the merged LP (scene uid 1), whose objective
   // is the whole extensive form — the probability-weighted cost of both
   // original scenes plus the shared cargo, charged once (4500).
-  const auto sol = rows_of(out_dir / "solution.csv");
-  REQUIRE(sol.size() == 1);
-  const auto field = [](const std::string& row, std::size_t n)
+  auto sol = read_csv_output_table(out_dir / "solution");
+  REQUIRE(sol.has_value());
+  const auto sol_table = (*sol)->CombineChunks().ValueOrDie();
+  REQUIRE(sol_table->num_rows() == 1);
+  const auto sol_value = [&](const char* name)
   {
-    std::size_t pos = 0;
-    for (std::size_t i = 0; i < n; ++i) {
-      pos = row.find(',', pos) + 1;
-    }
-    return row.substr(pos, row.find(',', pos) - pos);
+    const auto col = sol_table->GetColumnByName(name);
+    REQUIRE_MESSAGE(col != nullptr, name);
+    return gtopt::test_helpers::chunk_value_at(col->chunk(0), 0);
   };
-  CHECK(field(sol.front(), 0) == "1");  // scene
-  CHECK(std::stod(field(sol.front(), 4)) == doctest::Approx(4500.0));
+  CHECK(sol_value("scene") == doctest::Approx(1.0));
+  CHECK(sol_value("obj_value") == doctest::Approx(4500.0));
   CHECK(total_obj(plp) == doctest::Approx(4500.0));
 
   // No shard under the merged-scene-only layout besides the originals.
-  CHECK_FALSE(std::filesystem::exists(out_dir / "Generator"
-                                      / "generation_sol_s0_p0.csv"));
+  CHECK_FALSE(gtopt::test::osp_csv_shard_exists(gen_stem, 0, 0));
   std::filesystem::remove_all(out_dir);
 }
 

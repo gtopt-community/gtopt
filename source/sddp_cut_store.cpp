@@ -10,8 +10,10 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <format>
+#include <limits>
 #include <map>
 #include <ranges>
 #include <set>
@@ -19,6 +21,7 @@
 #include <vector>
 
 #include <gtopt/label_maker.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_cut_io.hpp>
@@ -28,14 +31,37 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/utils.hpp>
 
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
-
 namespace gtopt
 {
+
+// ── same_stored_cut ────────────────────────────────────────────────────────
+
+bool same_stored_cut(const SparseRow& cut,
+                     CutType type,
+                     PhaseUid phase_uid,
+                     const StoredCut& stored) noexcept
+{
+  if (stored.type != type || stored.phase_uid != phase_uid
+      || stored.coefficients.size() != cut.cmap.size()
+      || cut.uppb < LinearProblem::DblMax)
+  {
+    return false;
+  }
+  constexpr double tol =
+      kDuplicateCutRoundoffFactor * std::numeric_limits<double>::epsilon();
+  const auto same = [](double a, double b) noexcept
+  { return std::abs(a - b) <= tol * std::max(std::abs(a), std::abs(b)); };
+  if (!same(cut.lowb, stored.rhs)) {
+    return false;
+  }
+  // Both coefficient lists are in column order (`cmap` is a sorted
+  // flat_map; `StoredCut::coefficients` is copied from it).
+  return std::ranges::equal(
+      cut.cmap,
+      stored.coefficients,
+      [&same](const auto& x, const auto& y)
+      { return x.first == y.first && same(x.second, y.second); });
+}
 
 // ── store_cut ──────────────────────────────────────────────────────────────
 
@@ -142,76 +168,105 @@ void SDDPCutManager::forget_first_cuts(std::ptrdiff_t count,
   if (count <= 0) {
     return;
   }
-
-  const auto phase_map = build_phase_uid_map(planning_lp);
-  const auto scene_map = build_scene_uid_map(planning_lp);
-
-  using ScenePhaseKey = std::pair<SceneIndex, PhaseIndex>;
-
-  auto resolve_key = [&](const StoredCut& cut) -> std::optional<ScenePhaseKey>
-  {
-    const auto pit = phase_map.find(cut.phase_uid);
-    const auto sit = scene_map.find(cut.scene_uid);
-    if (pit == phase_map.end() || sit == scene_map.end()) {
-      return std::nullopt;
+  // `count` is a per-scene cap: the keys of the first `count` cuts of
+  // each scene.
+  std::set<CutKey> keys;
+  for (const auto& sc : m_scene_cuts_) {
+    for (const auto& cut : sc | std::views::take(count)) {
+      keys.insert(cut.key());
     }
-    return ScenePhaseKey {sit->second, pit->second};
-  };
+  }
+  std::ignore = forget_cuts(keys, planning_lp);
+}
 
-  std::map<ScenePhaseKey, std::vector<int>> rows_to_delete;
-  // Forgotten cut identities for cross-scene cleanup.  Uses the full
-  // ``CutKey`` (5-tuple) so multi-cut feasibility siblings and
-  // cross-scene shared copies are distinguished correctly — see
-  // :class:`CutKey` for the uniqueness contract.
-  std::set<CutKey> cuts_to_forget;
+auto SDDPCutManager::stored_cut_counts() const -> std::vector<std::ptrdiff_t>
+{
+  std::vector<std::ptrdiff_t> counts;
+  counts.reserve(m_scene_cuts_.size());
+  for (const auto& sc : m_scene_cuts_) {
+    counts.push_back(std::ssize(sc));
+  }
+  return counts;
+}
 
-  // `count` is a per-scene cap: forget the first `count` cuts of each
-  // scene (covering inherited cuts transferred across cascade levels,
-  // which are prepended to each per-scene vector in the same order).
-  std::ptrdiff_t n = 0;
-  for (auto& sc : m_scene_cuts_) {
-    const auto take = std::min(count, std::ssize(sc));
-    for (const auto& cut : sc | std::views::take(take)) {
-      cuts_to_forget.insert(cut.key());
-      if (auto key = resolve_key(cut)) {
-        rows_to_delete[*key].push_back(static_cast<int>(cut.row));
-      }
+auto SDDPCutManager::stored_cut_keys_since(
+    std::span<const std::ptrdiff_t> first) const -> std::set<CutKey>
+{
+  std::set<CutKey> keys;
+  for (auto&& [si, sc] : enumerate<SceneIndex>(m_scene_cuts_)) {
+    const auto i = static_cast<std::size_t>(si);
+    const auto from = i < first.size() ? first[i] : std::ptrdiff_t {0};
+    for (const auto& cut : sc | std::views::drop(from)) {
+      keys.insert(cut.key());
     }
-    sc.forget_first(count);
-    n = std::max(n, take);
+  }
+  return keys;
+}
+
+auto SDDPCutManager::forget_cuts(const std::set<CutKey>& keys,
+                                 PlanningLP& planning_lp) -> std::ptrdiff_t
+{
+  if (keys.empty()) {
+    return 0;
   }
 
-  std::map<ScenePhaseKey, int> deleted_count;
+  const auto phase_map = build_phase_uid_map(planning_lp);
+
+  // A stored cut lives on the LP cell (owning scene, its phase): the
+  // scene is the per-scene store it sits in, as in `clear_with_lp`.
+  using ScenePhaseKey = std::pair<SceneIndex, PhaseIndex>;
+  std::map<ScenePhaseKey, std::vector<int>> rows_to_delete;
+  std::ptrdiff_t n = 0;
+  for (auto&& [si, sc] : enumerate<SceneIndex>(m_scene_cuts_)) {
+    for (const auto& cut : sc) {
+      if (!keys.contains(cut.key())) {
+        continue;
+      }
+      ++n;
+      if (const auto pit = phase_map.find(cut.phase_uid);
+          pit != phase_map.end())
+      {
+        rows_to_delete[ScenePhaseKey {si, pit->second}].push_back(
+            static_cast<int>(cut.row));
+      }
+    }
+  }
+
   int total_deleted = 0;
   for (auto& [key, rows] : rows_to_delete) {
     auto& sys = planning_lp.system(key.first, key.second);
-    auto& li = sys.linear_interface();
     std::ranges::sort(rows);
-    li.delete_rows(rows);
+    sys.linear_interface().delete_rows(rows);
     sys.record_cut_deletion(rows);
-    const auto n = static_cast<int>(std::ssize(rows));
-    deleted_count[key] = n;
-    total_deleted += n;
+    total_deleted += static_cast<int>(std::ssize(rows));
   }
 
-  const auto shift_row = [&](StoredCut& cut)
-  {
-    if (auto key = resolve_key(cut)) {
-      if (const auto it = deleted_count.find(*key); it != deleted_count.end()) {
-        cut.row -= RowIndex {it->second};
-      }
-    }
-  };
-
+  // Erase the forgotten cuts; every kept cut of a touched cell moves
+  // down by the number of deleted rows below it (the forgotten rows
+  // need not be the leading ones: a hot-start file loaded before the
+  // inherited cuts keeps its rows in front of them).
   for (auto&& [si, sc] : enumerate<SceneIndex>(m_scene_cuts_)) {
     std::erase_if(sc.cuts(),
-                  [&](const StoredCut& c)
-                  { return cuts_to_forget.contains(c.key()); });
-    std::ranges::for_each(sc.cuts(), shift_row);
+                  [&](const StoredCut& c) { return keys.contains(c.key()); });
+    for (auto& cut : sc.cuts()) {
+      const auto pit = phase_map.find(cut.phase_uid);
+      if (pit == phase_map.end()) {
+        continue;
+      }
+      const auto it = rows_to_delete.find(ScenePhaseKey {si, pit->second});
+      if (it == rows_to_delete.end()) {
+        continue;
+      }
+      const auto below =
+          std::ranges::lower_bound(it->second, static_cast<int>(cut.row))
+          - it->second.begin();
+      cut.row -= RowIndex {static_cast<Index>(below)};
+    }
   }
 
   SPDLOG_INFO(
       "SDDP: forgot {} inherited cuts ({} LP rows deleted)", n, total_deleted);
+  return n;
 }
 
 // ── SceneCutStore::clear_with_lp ───────────────────────────────────────────
@@ -233,12 +288,18 @@ void SDDPCutManager::forget_first_cuts(std::ptrdiff_t count,
 
 std::ptrdiff_t SceneCutStore::clear_with_lp(PlanningLP& planning_lp,
                                             SceneIndex scene_index,
-                                            bool keep_feasibility)
+                                            bool keep_feasibility,
+                                            bool keep_optimality)
 {
   if (m_cuts_.empty()) {
     return 0;
   }
 
+  // A cut survives the rollback when its kind is exempt.
+  const auto kept = [keep_feasibility, keep_optimality](const StoredCut& c)
+  {
+    return c.type == CutType::Feasibility ? keep_feasibility : keep_optimality;
+  };
   const auto phase_map = build_phase_uid_map(planning_lp);
   std::map<PhaseIndex, std::vector<int>> rows_to_delete;
   for (const auto& cut : m_cuts_) {
@@ -247,7 +308,9 @@ std::ptrdiff_t SceneCutStore::clear_with_lp(PlanningLP& planning_lp,
     // independently of the iteration that produced them (PLP keeps
     // them for the whole run) — exempt them from the rollback and
     // delete only the optimality rows of the distrusted trajectory.
-    if (keep_feasibility && cut.type == CutType::Feasibility) {
+    // `keep_optimality` (`forward_infeas_rollback_scope = fcuts_only`)
+    // likewise exempts the optimality rows.
+    if (kept(cut)) {
       continue;
     }
     const auto pit = phase_map.find(cut.phase_uid);
@@ -267,18 +330,16 @@ std::ptrdiff_t SceneCutStore::clear_with_lp(PlanningLP& planning_lp,
     total_deleted += std::ssize(rows);
   }
 
-  if (!keep_feasibility) {
+  if (!keep_feasibility && !keep_optimality) {
     m_cuts_.clear();
     return total_deleted;
   }
 
-  // Selective erase: drop the deleted (non-Feasibility) entries, then
+  // Selective erase: drop the deleted entries, then
   // shift each kept cut's LP row index down by the number of deleted
   // rows below it on the same phase cell — same shift bookkeeping as
   // `forget_first_cuts`.
-  std::erase_if(m_cuts_,
-                [](const StoredCut& c)
-                { return c.type != CutType::Feasibility; });
+  std::erase_if(m_cuts_, [&kept](const StoredCut& c) { return !kept(c); });
   for (auto& cut : m_cuts_) {
     const auto pit = phase_map.find(cut.phase_uid);
     if (pit == phase_map.end()) {
@@ -298,7 +359,8 @@ std::ptrdiff_t SceneCutStore::clear_with_lp(PlanningLP& planning_lp,
 
 std::ptrdiff_t SDDPCutManager::clear_scene_cuts(SceneIndex scene_index,
                                                 PlanningLP& planning_lp,
-                                                bool keep_feasibility)
+                                                bool keep_feasibility,
+                                                bool keep_optimality)
 {
   // Forwarder — see `SceneCutStore::clear_with_lp` above for the
   // implementation.  Bounds-check kept here because the forwarder must
@@ -307,7 +369,7 @@ std::ptrdiff_t SDDPCutManager::clear_scene_cuts(SceneIndex scene_index,
     return 0;
   }
   return m_scene_cuts_[scene_index].clear_with_lp(
-      planning_lp, scene_index, keep_feasibility);
+      planning_lp, scene_index, keep_feasibility, keep_optimality);
 }
 
 // ── prune_inactive_cuts ────────────────────────────────────────────────────

@@ -46,7 +46,9 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "lp_file_helpers.hpp"
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -342,6 +344,7 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "SDDP fcut audit — LP file contains installed fcut row(s)")
 {
+  const test::PlainLpFiles plain_lp_files;
   auto planning = make_forced_infeasibility_planning();
   // Enable row/col names so every added cut gets a searchable label on
   // both the solver backend (row_name_map) and the serialised LP file.
@@ -405,7 +408,7 @@ TEST_CASE(  // NOLINT
                           .linear_interface();
 
   const auto lp_path =
-      std::filesystem::temp_directory_path() / "gtopt_fcut_audit_cut_phase";
+      gtopt::test::unique_test_path("gtopt_fcut_audit_cut_phase");
   {
     auto wr = li_with_cut.write_lp(lp_path.string());
     REQUIRE(wr.has_value());
@@ -469,8 +472,8 @@ TEST_CASE(  // NOLINT
   //
   // Scratch directory for this test; clean it before + after to keep
   // the run hermetic under -j parallel ctest.
-  const auto dbg_dir = std::filesystem::temp_directory_path()
-      / "gtopt_fcut_persistence_lp_debug";
+  const auto dbg_dir =
+      gtopt::test::unique_test_path("gtopt_fcut_persistence_lp_debug");
   std::error_code ec;
   std::filesystem::remove_all(dbg_dir, ec);
   std::filesystem::create_directories(dbg_dir, ec);

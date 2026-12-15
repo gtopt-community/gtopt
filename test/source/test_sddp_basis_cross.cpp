@@ -42,15 +42,28 @@ TEST_CASE("SddpOptions::basis_cross_mode defaults to nullopt")  // NOLINT
   CHECK_FALSE(opts.basis_cross_mode.has_value());
 }
 
-TEST_CASE(
-    "PlanningOptionsLP::sddp_basis_cross_mode defaults to full_cross")  // NOLINT
+TEST_CASE("PlanningOptionsLP::sddp_basis_cross_mode defaults to off")  // NOLINT
 {
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
-  // Default flipped off→full_cross (2026-07-03): warm-start everywhere +
-  // forward basis fed into the backward/aperture solves is the optimal SDDP
-  // config; convergence-safe (valid vertex-dual cuts).
-  CHECK(plp.options().sddp_basis_cross_mode() == BasisCrossMode::full_cross);
+  // Default flipped full_cross→off (2026-12): on CEN 2y (CPLEX) the
+  // forward-basis seed of the first aperture cost as much as a cold dual
+  // and the crossed forward was ~2x slower; `off` (barrier forward without
+  // crossover, barrier+crossover aperture anchor) is faster overall.
+  CHECK(plp.options().sddp_basis_cross_mode() == BasisCrossMode::off);
+  // The runtime SDDPOptions default agrees with the resolved one.
+  const SDDPOptions rt;
+  CHECK(rt.basis_cross_mode == BasisCrossMode::off);
+}
+
+TEST_CASE(
+    "PlanningOptionsLP::sddp_aperture_warm_presolve defaults to false")  // NOLINT
+{
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  PlanningLP plp(std::move(planning));
+  CHECK_FALSE(plp.options().sddp_aperture_warm_presolve());
+  const SDDPOptions rt;
+  CHECK_FALSE(rt.aperture_warm_presolve);
 }
 
 TEST_CASE(

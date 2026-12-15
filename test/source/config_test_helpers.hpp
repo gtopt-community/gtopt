@@ -27,11 +27,10 @@
 #include <string_view>
 #include <system_error>
 
-#include <daw/json/daw_json_link.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning.hpp>
-#include <stdlib.h>  // NOLINT(modernize-deprecated-headers) setenv/unsetenv
+#include <gtopt/platform/process.hpp>
+
+#include "json_parse_helpers.hpp"
 
 namespace gtopt::test::config
 {
@@ -57,18 +56,18 @@ public:
   void set(const std::optional<std::string>& value) const
   {
     if (value.has_value()) {
-      ::setenv(m_name_.c_str(), value->c_str(), 1);
+      platform::set_env(m_name_, *value);
     } else {
-      ::unsetenv(m_name_.c_str());
+      platform::unset_env(m_name_);
     }
   }
 
   ~ScopedEnv()
   {
     if (m_old_.has_value()) {
-      ::setenv(m_name_.c_str(), m_old_->c_str(), 1);
+      platform::set_env(m_name_, *m_old_);
     } else {
-      ::unsetenv(m_name_.c_str());
+      platform::unset_env(m_name_);
     }
   }
 
@@ -207,7 +206,7 @@ inline void write_text(const fs::path& file, std::string_view text)
 [[nodiscard]] inline Planning read_planning(const fs::path& file)
 {
   const auto text = slurp(file);
-  return daw::json::from_json<Planning>(text, StrictParsePolicy);
+  return gtopt::test_json::planning_from_json_strict(text);
 }
 
 }  // namespace gtopt::test::config

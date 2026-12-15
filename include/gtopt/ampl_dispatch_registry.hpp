@@ -33,8 +33,17 @@ class SimulationLP;
 /// parameter (i.e., a `param_X` accessor on the matching `*LP` class).
 void register_ampl_param_dispatchers(SimulationLP& sim);
 
+/// Declare on @p sim every (class, attribute) a user constraint may
+/// reference as an LP variable (`SimulationLP::is_ampl_variable_attribute`).
+void register_ampl_variable_attributes(SimulationLP& sim);
+
 /// Populate `class_name -> AmplIterFn` on @p sim with one entry per LP
 /// class that supports `sum(class(all)...)` enumeration.
 void register_ampl_iterator_dispatchers(SimulationLP& sim);
+
+/// Declare the filter-key schema of every class whose elements publish
+/// `sum(class(all : key ...))` metadata (`AmplFilterKeyMap`).  Called by
+/// `register_ampl_iterator_dispatchers`.
+void register_ampl_filter_key_schemas(SimulationLP& sim);
 
 }  // namespace gtopt

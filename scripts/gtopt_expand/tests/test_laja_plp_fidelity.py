@@ -179,12 +179,20 @@ class TestLedgers:
 class TestCosts:
     """Usage and deficit costs (plplajam.dat; genpdlajam.f:163-165)."""
 
-    def test_electric_usage_cost_monthly(self, laja):
-        """CQVar(IQDE) = 1150 x FactMen: a COST (negative uvalue)."""
+    def test_electric_usage_cost_monthly(self, cfg):
+        """CQVar(IQDE) = 1150 x FactMen: a COST (negative uvalue) under
+        rules_mode legacy."""
+        laja = LajaAgreement({**cfg, "rules_mode": "legacy"}, stage_parser=_Stages())
         factors = [1.1, 0, 0, 0, 0, 0, 0, 0, 1.5, 1.5, 1.2, 1.1]
         expected = [-1150.0 * f for f in factors]
         got = _sched(_flow(laja, "laja_der_electrico")["uvalue"])
         assert got == pytest.approx(expected)
+
+    def test_electric_usage_cost_dropped_hard_first(self, laja):
+        """hard_first (default): CQVar(IQDE) is PLP steering, not an
+        agreement term -> no uvalue; mixed / anticipado stay."""
+        assert "uvalue" not in _flow(laja, "laja_der_electrico")
+        assert "uvalue" in _flow(laja, "laja_der_mixto")
 
     def test_mixed_and_anticipado_usage_costs(self, laja):
         """CQVar(IQDM) = 0.1, CQVar(IQGA) = 1.0 (flat factors)."""

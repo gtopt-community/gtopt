@@ -44,7 +44,9 @@
 
 #include "fixture_helpers.hpp"
 #include "log_capture.hpp"
+#include "lp_file_helpers.hpp"
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -164,8 +166,9 @@ auto make_phase0_infeasible_planning() -> Planning
 TEST_CASE(  // NOLINT
     "SDDP forward: unrecoverable infeasibility at phase 0 returns error")
 {
+  const test::PlainLpFiles plain_lp_files;
   const auto log_dir =
-      std::filesystem::temp_directory_path() / "gtopt_sddp_err_lp_branchA";
+      gtopt::test::unique_test_path("gtopt_sddp_err_lp_branchA");
   std::error_code ec;
   std::filesystem::remove_all(log_dir, ec);
   std::filesystem::create_directories(log_dir, ec);
@@ -184,6 +187,10 @@ TEST_CASE(  // NOLINT
   sddp_opts.log_directory = log_dir.string();
   sddp_opts.enable_api = false;  // keep the test hermetic
   sddp_opts.lp_debug = true;  // gate for error-LP dump (sddp_forward_pass)
+  // The fixture has no state variable: pin the training so the forward
+  // pass runs the elastic filter this test is about (`auto` would take
+  // the stateless single pass, which has no elastic repair).
+  sddp_opts.stateless_mode = StatelessMode::stationary;
 
   gtopt::test::LogCapture logs;
 
@@ -219,8 +226,9 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "SDDP forward: lp_error writes the error LP without lp_debug")
 {
+  const test::PlainLpFiles plain_lp_files;
   const auto log_dir =
-      std::filesystem::temp_directory_path() / "gtopt_sddp_err_lp_lperror";
+      gtopt::test::unique_test_path("gtopt_sddp_err_lp_lperror");
   std::error_code ec;
   std::filesystem::remove_all(log_dir, ec);
   std::filesystem::create_directories(log_dir, ec);
@@ -237,6 +245,7 @@ TEST_CASE(  // NOLINT
   sddp_opts.enable_api = false;
   sddp_opts.lp_debug = false;  // explicitly off
   sddp_opts.lp_error = true;  // lp_error alone gates the error-LP dump
+  sddp_opts.stateless_mode = StatelessMode::stationary;  // see above
 
   SDDPMethod sddp(planning_lp, sddp_opts);
   auto results = sddp.solve();
@@ -249,8 +258,7 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "SDDP forward: no error LP when both lp_error and lp_debug are off")
 {
-  const auto log_dir =
-      std::filesystem::temp_directory_path() / "gtopt_sddp_err_lp_off";
+  const auto log_dir = gtopt::test::unique_test_path("gtopt_sddp_err_lp_off");
   std::error_code ec;
   std::filesystem::remove_all(log_dir, ec);
   std::filesystem::create_directories(log_dir, ec);
@@ -317,8 +325,8 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "SDDP forward: unrecoverable infeasibility returns error with diagnostic")
 {
-  const auto log_dir = std::filesystem::temp_directory_path()
-      / "gtopt_sddp_err_lp_unrecoverable";
+  const auto log_dir =
+      gtopt::test::unique_test_path("gtopt_sddp_err_lp_unrecoverable");
   std::error_code ec;
   std::filesystem::remove_all(log_dir, ec);
   std::filesystem::create_directories(log_dir, ec);

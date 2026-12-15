@@ -83,7 +83,8 @@ constexpr auto k_literals = std::to_array<std::string_view>({
 
 }  // namespace
 
-TEST_CASE("JSON reals parse exactly in every input mode")  // NOLINT
+TEST_CASE("JSON reals parse exactly in every input mode"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   for (const auto lit : k_literals) {
     CAPTURE(lit);

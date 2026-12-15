@@ -97,10 +97,9 @@ TEST_CASE(
   })";
 
   const auto s = daw::json::from_json<EmissionSource>(src);
-  // When JSON omits `uid`, daw::json default-constructs the field
-  // (Uid{0} — NOT the struct's brace-init `unknown_uid` sentinel).
-  // `System::expand_emission_sources()` collision-detects this and
-  // assigns a fresh uid at expansion time, so this is harmless.
+  // A missing `uid` is the `unknown_uid` sentinel, so
+  // `System::expand_emission_sources()` assigns a fresh one.
+  CHECK(s.uid == unknown_uid);
   CHECK(s.name.empty());
   CHECK_FALSE(s.generator.has_value());
   CHECK(std::get<Name>(s.zone) == "global_co2");
@@ -686,4 +685,79 @@ TEST_CASE(
   const auto slack_col = slack_cols.at({scen_uid, stg_uid});
   const auto col_sol = lp.get_col_sol();
   CHECK(col_sol[slack_col] == doctest::Approx(0.0).epsilon(1e-9));
+}
+
+TEST_CASE("EmissionSource uid JSON round trip: 0 is a number")  // NOLINT
+{
+  SUBCASE("uid 0 is written as 0, not null")
+  {
+    EmissionSource s;
+    s.uid = Uid {0};
+    s.name = "s0";
+    s.zone = Uid {1};
+    s.emission = Uid {1};
+    const auto json = daw::json::to_json(s);
+    CHECK(json.contains(R"("uid":0)"));
+    CHECK_FALSE(json.contains(R"("uid":null)"));
+    const auto back = daw::json::from_json<EmissionSource>(json);
+    CHECK(back.uid == Uid {0});
+    CHECK(back.name == "s0");
+  }
+
+  SUBCASE("unknown uid is null and reads back as unknown")
+  {
+    EmissionSource s;
+    s.zone = Uid {1};
+    s.emission = Uid {1};
+    const auto json = daw::json::to_json(s);
+    CHECK_FALSE(json.contains(R"("uid":-1)"));
+    CHECK(daw::json::from_json<EmissionSource>(json).uid == unknown_uid);
+    CHECK(daw::json::from_json<EmissionSource>(
+              R"({"uid": null, "zone": 1, "emission": 1})")
+              .uid
+          == unknown_uid);
+  }
+
+  SUBCASE("explicit uids and the other fields survive")
+  {
+    constexpr std::string_view src = R"({
+      "uid": 7, "name": "c", "generator": "g", "zone": "z",
+      "emission": "co2", "rate": 0.4, "upstream_rate": 0.1
+    })";
+    const auto s = daw::json::from_json<EmissionSource>(src);
+    const auto back =
+        daw::json::from_json<EmissionSource>(daw::json::to_json(s));
+    CHECK(back.uid == Uid {7});
+    CHECK(back.name == "c");
+    CHECK(std::get<Name>(back.generator.value_or(SingleId {Uid {0}})) == "g");
+    CHECK(std::get<Name>(back.zone) == "z");
+    CHECK(std::get<Real>(back.upstream_rate.value_or(Real {0.0}))
+          == doctest::Approx(0.1));
+  }
+
+  SUBCASE(
+      "inline sources of a parsed System get uids 1..N, written as"
+      " numbers")
+  {
+    constexpr std::string_view src = R"({
+      "name": "s",
+      "generator_array": [
+        {"uid": 1, "name": "coal", "bus": 1, "capacity": 100,
+         "emissions": [{"zone": "z", "emission": "co2", "rate": 1.0}]},
+        {"uid": 2, "name": "gas", "bus": 1, "capacity": 100,
+         "emissions": [{"zone": "z", "emission": "co2", "rate": 0.4}]}
+      ]
+    })";
+    auto sys = daw::json::from_json<System>(src);
+    sys.expand_emission_sources();
+    REQUIRE(sys.emission_source_array.size() == 2);
+    CHECK(sys.emission_source_array[0].uid == Uid {1});
+    CHECK(sys.emission_source_array[1].uid == Uid {2});
+    const auto json = daw::json::to_json(sys);
+    CHECK_FALSE(json.contains(R"("uid":null)"));
+    const auto back = daw::json::from_json<System>(json);
+    REQUIRE(back.emission_source_array.size() == 2);
+    CHECK(back.emission_source_array[0].uid == Uid {1});
+    CHECK(back.emission_source_array[1].uid == Uid {2});
+  }
 }

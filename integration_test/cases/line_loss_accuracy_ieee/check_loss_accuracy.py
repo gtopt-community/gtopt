@@ -4,7 +4,7 @@
 usage: check_loss_accuracy.py --gtopt GTOPT --case {case118,case300}
                               [--pwl secant,centered] [--work DIR]
 
-Solves the rated MATPOWER case (``<case>_rated.json.gz``) with
+Solves the rated MATPOWER case (``<case>_rated.json``) with
 ``line_losses_mode = tangent_signed_flow``, ``loss_segments = 8`` and each
 ``line_losses_pwl`` shape, then checks against the bands measured in
 docs/methods/line-loss-tsf-lower-bound.md:
@@ -22,13 +22,14 @@ from __future__ import annotations
 
 import argparse
 import csv
-import gzip
 import json
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import pyarrow.csv as pacsv
 
 HERE = Path(__file__).resolve().parent
 
@@ -134,10 +135,23 @@ def main() -> int:
     ap.add_argument("--work", type=Path, default=None)
     args = ap.parse_args()
 
-    with gzip.open(HERE / f"{args.case}_rated.json.gz", "rt", encoding="utf-8") as f:
+    # Plain JSON: committed JSON below 1 MiB stays plain (docs/input-data.md).
+    with open(HERE / f"{args.case}_rated.json", encoding="utf-8") as f:
         base = json.load(f)
-    with (HERE / f"{args.case}_acopf_lmp.csv").open(encoding="utf-8") as f:
-        ref = {int(r["bus"]): float(r["lmp_ac"]) for r in csv.DictReader(f)}
+    # Committed CSVs >= 4 KiB are .csv.zst (docs/input-data.md); pyarrow
+    # decompresses by extension.
+    ref_csv = HERE / f"{args.case}_acopf_lmp.csv"
+    if not ref_csv.exists():
+        ref_csv = ref_csv.with_name(ref_csv.name + ".zst")
+    ref_table = pacsv.read_csv(ref_csv)
+    ref = {
+        int(b): float(v)
+        for b, v in zip(
+            ref_table["bus"].to_pylist(),
+            ref_table["lmp_ac"].to_pylist(),
+            strict=True,
+        )
+    }
 
     work = args.work or Path(
         tempfile.mkdtemp(prefix=f"loss_acc_{args.case}_", dir=os.environ.get("TMPDIR"))

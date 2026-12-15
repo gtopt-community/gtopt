@@ -36,7 +36,7 @@ del Río Maule, a private users' association), read at
 | Fact | gtopt element | Test |
 |---|---|---|
 | Savings in Colbún ≤ 250 hm3 | — | savings model |
-| Upper / intermediate boundary at 670 hm3 | zone thresholds (data) | MISSING (open gap) |
+| Upper / intermediate boundary at 670 hm3 | irrigation option `maule_zone_thresholds=curve2025` or `maule_upper_min_hm3=670` (opt-in; default: the PLP data) | `test_irrigation_model.py::TestMauleZoneThresholds`, `test_irrigation_model_e2e.py::TestZoneThresholds` |
 | New DGA capacity curve | Laguna del Maule volume–level table (data) | MISSING (open gap) |
 | Invernada pass-through in deficit | `maule.tampl` Invernada rows | `invernada_boundary` |
 
@@ -53,5 +53,11 @@ del Río Maule, a private users' association), read at
 
 ## 5. Gaps
 
-1. Laguna del Maule zone thresholds and volume data after the 2026
-   DGA capacity curve: an open gap.
+1. Laguna del Maule zone thresholds after the 2026 DGA capacity
+   curve: selectable (`maule_zone_thresholds = plp | design1947 |
+   curve2025` and per-threshold overrides; threshold table in
+   [irrigation-agreements.md §10.6](../../irrigation-agreements.md#106-agreement-text-vs-plp-difference-table-and-options)).
+   The default stays on the PLP data: this report is the only source
+   of 670 hm3 under the new curve.
+2. The new volume–elevation table itself: still an open gap (not
+   published).

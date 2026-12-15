@@ -35,6 +35,7 @@ from typing import Any, Optional
 import pandas as pd
 
 from gtopt_marginal_units._lp_duals import _read_long
+from gtopt_shared.json_input import load_json, resolve_json_path
 
 _LOG = logging.getLogger("gtopt_marginal_units.storage_impact")
 
@@ -256,13 +257,14 @@ def summarise(
 
 
 def _load_planning(output_dir: Path, planning: Optional[Path]) -> dict[str, Any]:
-    path = planning if planning is not None else output_dir / "planning.json"
+    path = resolve_json_path(
+        planning if planning is not None else output_dir / "planning.json"
+    )
     if not path.exists():
         raise FileNotFoundError(
             f"{path} not found; pass --planning (the case JSON) explicitly"
         )
-    with path.open(encoding="utf-8") as fh:
-        return json.load(fh)
+    return load_json(path)
 
 
 def build_parser() -> argparse.ArgumentParser:

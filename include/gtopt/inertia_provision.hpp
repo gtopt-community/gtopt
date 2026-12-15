@@ -18,7 +18,10 @@
  * into MWs of inertia: FE = H * S / Pmin [MWs/MW].  The user may
  * specify either:
  * - `inertia_constant` (H [s]) + `rated_power` (S [MVA]) — the LP class
- *   computes FE = H * S / Pmin automatically.
+ *   computes FE = H * S / Pmin automatically.  Each field falls back to
+ *   the linked Generator's (`Generator.inertia_constant` /
+ *   `Generator.rated_power`, the unit's source of truth) when unset
+ *   here; see `effective_inertia`.
  * - `provision_factor` directly [MWs/MW].
  *
  * Pmin is the unit's committed minimum: max(Generator.pmin,
@@ -36,6 +39,7 @@
 
 #pragma once
 
+#include <gtopt/generator.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object.hpp>
 #include <gtopt/single_id.hpp>
@@ -67,8 +71,10 @@ struct InertiaProvision
   SingleId generator {unknown_uid};  ///< FK to the providing generator
   Array<SingleId> inertia_zones {};  ///< Typed array of InertiaZone IDs / names
 
-  OptReal inertia_constant {};  ///< Machine inertia constant H [seconds]
-  OptReal rated_power {};  ///< Rated apparent power S [MVA]
+  OptReal inertia_constant {};  ///< Machine inertia constant H [seconds];
+                                ///< unset inherits Generator.inertia_constant
+  OptReal rated_power {};  ///< Rated apparent power S [MVA]; unset inherits
+                           ///< Generator.rated_power
 
   OptTBRealFieldSched provision_max {};  ///< Max inertia provision [MW]
   OptTBRealFieldSched
@@ -79,5 +85,37 @@ struct InertiaProvision
   OptTBRealFieldSched cost {};  ///< Provision cost [$/MW] —
                                 ///< per-(stage, block).
 };
+
+/// Effective inertia data of one provision: each field is the
+/// provision's own value when set, otherwise the linked Generator's
+/// (the unit's source of truth).  `inherited_*` records the origin for
+/// diagnostics — the V3 coherence message names it ("inherited from
+/// Generator" vs "set on InertiaProvision").
+struct EffectiveInertia
+{
+  OptReal inertia_constant {};  ///< H [s] (effective)
+  OptReal rated_power {};  ///< S [MVA] (effective)
+  bool inherited_h {false};  ///< H came from the Generator
+  bool inherited_s {false};  ///< S came from the Generator
+};
+
+/// The effective `(H, S)` of @p provision: a set field wins; an unset
+/// field inherits @p generator's.  Both unset → both nullopt (the
+/// provision contributes no H·S term; a set `provision_factor` still
+/// applies).
+[[nodiscard]] inline EffectiveInertia effective_inertia(
+    const InertiaProvision& provision, const Generator& generator) noexcept
+{
+  EffectiveInertia out;
+  out.inertia_constant = provision.inertia_constant.or_else(
+      [&] { return generator.inertia_constant; });
+  out.inherited_h = !provision.inertia_constant.has_value()
+      && generator.inertia_constant.has_value();
+  out.rated_power =
+      provision.rated_power.or_else([&] { return generator.rated_power; });
+  out.inherited_s =
+      !provision.rated_power.has_value() && generator.rated_power.has_value();
+  return out;
+}
 
 }  // namespace gtopt

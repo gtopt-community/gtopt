@@ -13,9 +13,9 @@
 #include <string>
 #include <variant>
 
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/system.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -104,9 +104,12 @@ void System::expand_ac_reserve(const PlanningOptionsLP& options)
   }
   const bool use_reserve = zones == "reserve" && !reserve_zone_array.empty();
   // a calibrated requirement must stay feasible: priced at the global
-  // reserve shortage cost, else at the demand fail cost
+  // reserve shortage cost, else at the system VOLL (the demand fail cost,
+  // else the largest per-demand fcost), else 1000 USD/MWh
   const auto cost = options.reserve_shortage_cost().value_or(
-      options.demand_fail_cost() > 0.0 ? options.demand_fail_cost() : 1000.0);
+      options.system_voll() > 0.0
+          ? options.system_voll()
+          : PlanningOptionsLP::default_demand_fail_cost.value());
   auto prov_uid = next_free_uid(reserve_provision_array);
 
   if (use_reserve) {

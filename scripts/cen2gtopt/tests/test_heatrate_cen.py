@@ -23,6 +23,7 @@ from cen2gtopt import _heatrate_cen as hc
 from cen2gtopt import _heatrate_fetch as hf
 from cen2gtopt import heat_rate as hr
 from cen2gtopt.main import cli
+from gtopt_shared import case_csv
 
 # ---------------------------------------------------------------------------
 # synthetic letters
@@ -975,3 +976,26 @@ class TestParseEdges:
                 action.set_defaults(func=fake_fetch)
         assert hr.main(["fetch", "--cache", str(tmp_path), "--pause", "0.5"]) == 0
         assert seen["pause"] == 2.0
+
+
+@pytest.mark.parametrize("mode", ["auto", "always", "never"])
+def test_write_csv_compress_csv_round_trip(tmp_path: Path, mode: str) -> None:
+    """--compress-csv: tables follow the size rule and read back the same."""
+    rows = [{"a": str(i), "b": "x" * 40} for i in range(200)]  # > 4 KiB
+    small = [{"a": "1", "b": "y"}]
+    case_csv.configure(mode)
+    assert hr._write_csv(tmp_path / "big.csv", rows, ["a", "b"]) == 200
+    assert hr._write_csv(tmp_path / "small.csv", small, ["a", "b"]) == 1
+    big_zst = (tmp_path / "big.csv.zst").exists()
+    small_zst = (tmp_path / "small.csv.zst").exists()
+    assert big_zst == (mode != "never")
+    assert small_zst == (mode == "always")
+    assert hr._read_csv(tmp_path / "big.csv") == rows
+    assert hr._read_csv(tmp_path / "small.csv") == small
+
+
+def test_cli_compress_csv_option() -> None:
+    args = hr.build_parser().parse_args(
+        ["--compress-csv", "never", "parse", "--cache", "c", "--out", "o"]
+    )
+    assert args.compress_csv == "never"

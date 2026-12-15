@@ -17,10 +17,10 @@
 #include <vector>
 
 #include <gtopt/json_canonicalize.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/unit_registry.hpp>
 #include <gtopt/units.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -90,7 +90,7 @@ void warn_deprecated_once(std::string_view alias, std::string_view canonical)
       return;
     }
   }
-  spdlog::warn("deprecated JSON key '{}': use '{}' instead", alias, canonical);
+  SPDLOG_WARN("deprecated JSON key '{}': use '{}' instead", alias, canonical);
 }
 
 /// Throw when the JSON object `object_text` (from its `{` to its `}`)
@@ -280,7 +280,7 @@ std::string canonicalize_json_keys(std::string_view json_text,
                         && *src_unit != *tgt_unit
                         && (!factor || *factor != 1.0))
                     {
-                      spdlog::error(
+                      SPDLOG_ERROR(
                           "naming-dialect: UNIT MISMATCH on input alias "
                           "'{}' (dialect '{}', unit '{}') vs "
                           "--naming-dialect '{}' (unit '{}') for canonical "
@@ -296,7 +296,7 @@ std::string canonicalize_json_keys(std::string_view json_text,
                                  : std::format("no conversion exists ({})",
                                                factor.error().message));
                     } else {
-                      spdlog::warn(
+                      SPDLOG_WARN(
                           "naming-dialect: input alias '{}' belongs to dialect "
                           "'{}' but --naming-dialect is '{}' (canonical: '{}')",
                           content,

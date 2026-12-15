@@ -15,12 +15,13 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <stop_token>
 #include <thread>
+#include <tuple>
 #include <utility>
 
+#include <gtopt/log_async.hpp>
 #include <gtopt/log_flush.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/logging.hpp>
 
 namespace gtopt
 {
@@ -31,6 +32,20 @@ namespace
 /// Periodic flusher of one logger, on a gtopt-owned thread (see the
 /// header for why not `spdlog::flush_every`).  The thread starts on the
 /// first positive interval and stops when the interval drops to zero.
+///
+/// The flusher is a function-local static, so a run that never sets the
+/// interval back to zero stops it from the static destructor, i.e. from
+/// the CRT's exit handlers.  The stop protocol is therefore a plain flag
+/// + `std::condition_variable` + `std::thread::join`, never
+/// `std::jthread::request_stop` with a `stop_token` wait: libstdc++
+/// implements the latter with `std::counting_semaphore` (stop-callback
+/// removal), whose atomic wait/notify lazily builds a function-local
+/// static waiter table.  On Windows (MinGW/UCRT) the exit handlers run
+/// under the CRT's onexit lock; when that static is first touched at
+/// exit, the flusher thread blocks registering its destructor
+/// (`_register_onexit_function` needs the onexit lock) while the main
+/// thread waits for that static's initialisation: a deadlock (gdb of the
+/// Windows run 48509179894, `gtopt_main - strict bound check ...`).
 class LogFlusher
 {
 public:
@@ -60,8 +75,10 @@ public:
       m_interval_ = interval;
       ++m_generation_;
       if (!m_thread_.joinable()) {
-        m_thread_ =
-            std::jthread {[this](const std::stop_token& st) { run(st); }};
+        m_stop_ = false;
+        const auto epoch = ++m_epoch_;
+        ++m_running_;
+        m_thread_ = std::thread {[this, epoch] { run(epoch); }};
         return;
       }
     }
@@ -75,35 +92,59 @@ public:
   }
 
 private:
+  /// Stop the thread, waiting for it at most `k_stop_wait`: under the
+  /// `sync` / `block` policies a flush can hang on a stalled sink, and a
+  /// stop must never hang with it.  A thread that does not come back is
+  /// detached (the flusher object is never destroyed, see
+  /// `log_flusher()`) and exits on its own once the flush returns.
   void stop()
   {
-    std::jthread thread;
+    static constexpr std::chrono::seconds k_stop_wait {2};
+    std::thread thread;
     {
       const std::scoped_lock lock(m_mutex_);
       thread = std::move(m_thread_);
+      m_stop_ = true;
+      ++m_epoch_;
     }
-    if (thread.joinable()) {
-      thread.request_stop();
+    m_cv_.notify_all();
+    if (!thread.joinable()) {
+      return;
+    }
+    bool exited = false;
+    {
+      std::unique_lock lock(m_mutex_);
+      exited = m_exit_cv_.wait_for(
+          lock, k_stop_wait, [this] { return m_running_ == 0; });
+    }
+    if (exited) {
       thread.join();
+    } else {
+      thread.detach();
+      note_log_error(
+          "the periodic log flusher is stuck in a flush (stalled log "
+          "sink): left behind");
     }
   }
 
-  void run(const std::stop_token& st)
+  void run(std::uint64_t epoch)
   {
     std::unique_lock lock(m_mutex_);
-    while (!st.stop_requested()) {
+    while (!m_stop_ && m_epoch_ == epoch) {
       const auto interval = m_interval_;
       if (interval <= std::chrono::milliseconds::zero()) {
-        return;
+        break;
       }
       const auto generation = m_generation_;
       // Wakes early on stop or on a reconfigure (new generation).
-      const bool woken = m_cv_.wait_for(
-          lock,
-          st,
-          interval,
-          [this, generation] { return m_generation_ != generation; });
-      if (woken || st.stop_requested()) {
+      const bool woken = m_cv_.wait_for(lock,
+                                        interval,
+                                        [this, generation, epoch]
+                                        {
+                                          return m_stop_ || m_epoch_ != epoch
+                                              || m_generation_ != generation;
+                                        });
+      if (woken) {
         continue;
       }
       auto logger = m_target_.lock();
@@ -111,27 +152,38 @@ private:
       if (logger) {
         try {
           logger->flush();
-        } catch (...) {
+        } catch (...) {  // NOLINT(bugprone-empty-catch)
           // Best effort: a failed flush must never take the run down.
         }
       }
       logger.reset();
       lock.lock();
     }
+    --m_running_;
+    lock.unlock();
+    m_exit_cv_.notify_all();
   }
 
   std::mutex m_mutex_;
-  std::condition_variable_any m_cv_;
+  std::condition_variable m_cv_;
+  std::condition_variable m_exit_cv_;
   std::weak_ptr<spdlog::logger> m_target_;
   std::chrono::milliseconds m_interval_ {0};
   std::uint64_t m_generation_ {0};
-  std::jthread m_thread_;
+  std::uint64_t m_epoch_ {0};
+  int m_running_ {0};
+  bool m_stop_ {false};
+  std::thread m_thread_;
 };
 
 [[nodiscard]] LogFlusher& log_flusher()
 {
-  static LogFlusher flusher;
-  return flusher;
+  // Never destroyed: no join at exit of a thread that may be stuck in a
+  // flush on a stalled sink (and no static destructor racing the CRT's
+  // exit handlers, see above).
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  static auto* const flusher = new LogFlusher;
+  return *flusher;
 }
 
 // Active interval in milliseconds (0 = disabled); atomic so the
@@ -190,18 +242,18 @@ void log_flush_retarget(const std::shared_ptr<spdlog::logger>& logger)
 void flush_log_phase_boundary() noexcept
 {
   if (log_flush_enabled()) {
-    flush_default_logger_best_effort();
+    flush_default_logger_best_effort(log_phase_flush_timeout);
   }
 }
 
-void flush_default_logger_best_effort() noexcept
+void flush_default_logger_best_effort(
+    std::chrono::milliseconds timeout) noexcept
 {
-  try {
-    if (const auto logger = spdlog::default_logger()) {
-      logger->flush();
-    }
-  } catch (...) {
-  }
+  // Waits for the async worker (bounded; no wait at all once a flush has
+  // timed out, see gtopt/log_async.hpp): `logger->flush()` alone only
+  // posts a request on an async logger, and the callers are about to
+  // abort, terminate or return from main.
+  std::ignore = flush_default_logger_and_wait(timeout);
 }
 
 }  // namespace gtopt

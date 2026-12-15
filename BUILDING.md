@@ -23,7 +23,16 @@ including dependency installation, build configuration, and verification steps.
 ## One-line installer
 
 `install.sh` (repository root) installs gtopt on Ubuntu 24.04+ and
-Debian 13+ (x86_64, arm64), the fast way when it can:
+Debian 13+ (x86_64, arm64) into **one self-contained directory**,
+`GTOPT_HOME`: `~/opt/gtopt` for a user, `/opt/gtopt` as root or with
+`--system` (`--prefix DIR` or an exported `$GTOPT_HOME` choose another).
+gtopt, the HiGHS / cuOpt it builds, the solver-tool links, the Python
+tools venv and launchers all go there, nothing into `~/.local` or
+`/usr/local`; then it adds one marked block to your shell's rc file that
+sources `$GTOPT_HOME/env` (`env.csh`, `env.fish`).  Layout, env scripts,
+shell setup, `--uninstall` and the migration from the old `~/.local`
+layout: [docs/install-layout.md](docs/install-layout.md).  It installs the
+fast way when it can:
 
 - **Prebuilt release** (about a minute): on Ubuntu LTS (24.04 or newer)
   x86_64, native or WSL, when only HiGHS and CBC/CLP are selected (the
@@ -42,10 +51,26 @@ runs the C++ unit tests after a source build (about an hour on 4 cores).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh | bash
-curl -fsSL .../install.sh | bash -s -- --prefix "$HOME/.local" --python
+curl -fsSL .../install.sh | bash -s -- --python          # + Python tools
+curl -fsSL .../install.sh | bash -s -- --system          # /opt/gtopt (sudo)
+curl -fsSL .../install.sh | bash -s -- --no-shell-setup  # rc left alone
+curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.4.0  # side install: rc left alone
+curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.4.0 --shell-setup rc  # ... and make it the default
 curl -fsSL .../install.sh | bash -s -- --help      # all options
 curl -fsSL .../install.sh | bash -s -- --dry-run   # show the plan only
 ```
+
+With `--python` the Python tools go into their own venv
+(`$GTOPT_HOME/share/gtopt/venv`) and get **isolated launchers** in
+`$GTOPT_HOME/bin`: each runs `<venv>/bin/python3 -I`, so `PYTHONPATH`, the
+user site-packages and the current directory can never shadow gtopt's
+packages, and the tools run this install's `gtopt`, never one found on
+`PATH`.  `GTOPT_ALLOW_EXTERNAL_PYTHON=1` opens one run and
+`--open-launchers` writes the old, open launchers; both warn.
+`install.sh --check` reports stray gtopt distributions in the user or
+system site-packages (a stale `pip --user` copy shadowed the tools once)
+and open launchers left by an older install (closed by default,
+[docs/security.md](docs/security.md#closed-by-default)).
 
 Re-running a source build updates the checkout (`~/.cache/gtopt/src`) and
 rebuilds incrementally.  When a commercial solver is found or an NVIDIA GPU
@@ -78,7 +103,7 @@ How each solver is obtained:
 - **cuOpt** (NVIDIA GPU detected via `nvidia-smi` or
   `/proc/driver/nvidia`): the PyPI wheel `libcuopt-cu13` (driver CUDA
   13+) or `libcuopt-cu12`, in a dedicated venv `PREFIX/lib/gtopt/cuopt`;
-  (~3.5 GB with its CUDA libraries; `>=26.8`; from 26.10 the headers
+  (~3.5 GB with its CUDA libraries; `>=26.10`; the headers
   and C API come from the `libcuopt_mathopt` wheel that `libcuopt`
   pulls in, and `FindCuOpt.cmake` searches both layouts).  An existing
   install (`CUOPT_HOME`, or `libcuopt_mathopt`/`libcuopt` importable)
@@ -149,7 +174,7 @@ runs it and the full installer in clean containers.
 | clang-tidy | 23 | Pre-commit tidy; CI `clang-tidy.yml` runs 23 (`tools/run_tidy.sh` picks the newest installed) | apt.llvm.org `clang-23 clang-tidy-23` |
 | ctcache | pinned | clang-tidy result cache for `tools/run_tidy.sh` | `bash tools/install_ctcache.sh` |
 | Python tools | see `scripts/pyproject.toml` | ruff, ty (exact pin), actionlint, shellcheck, pre-commit | `uv tool install <name>` (fallback `pip install --user`) |
-| Python test/lint env | see `scripts/pyproject.toml` | pylint, mypy, pytest(-cov,-xdist) + scripts deps | `uv pip install -e "./scripts[dev]"` |
+| Python test/lint env | see `scripts/pyproject.toml` | pylint, mypy, pytest(-cov,-xdist) + scripts deps (pandas, pyarrow, numpy: also needed by the integration-test validators) | `uv pip install -e "./scripts[dev]"` |
 | Doxygen + TeX Live | — | API docs; white paper via `latexmk` (optional, alt. to tectonic) | `bash tools/setup_sandbox.sh --with-docs` |
 | Julia | 1.10+ | `tools/*.jl` golden generators (optional) | `bash tools/setup_sandbox.sh --with-julia` |
 | KLU / SuperLU / Eigen | SuiteSparse 7, SuperLU 5+, Eigen 3.3+ | Optional sparse LU backends of the AC power flow (`ac_check_linear_solver`); the builtin LU is always there and is the `auto` choice | `bash tools/setup_sandbox.sh --with-sparse-lu` (`libsuitesparse-dev libsuperlu-dev libeigen3-dev`) |
@@ -157,15 +182,17 @@ runs it and the full installer in clean containers.
 `bash tools/setup_sandbox.sh --check` lists what is missing on the current
 host (and the exact install commands) without installing anything.
 
-**LP Solver Backends**: GTOpt loads LP solver backends as dynamic plugins at
+**LP Solver Backends**: gtopt loads LP solver backends as dynamic plugins at
 runtime. The default is auto-detected by priority: CPLEX > HiGHS > MindOpt >
 CBC > CLP (Gurobi, SCIP and cuOpt are opt-in via `--solver`).
 Installing `coinor-libcbc-dev` provides CLP/CBC. HiGHS must be built from
 source on Ubuntu 24.04 (it is available via apt starting with Ubuntu 25.04).
-Use `--lp-solvers` to list available backends, or
-`--lp-solver highs` to select a specific one. Set `GTOPT_PLUGIN_DIR` to point to
-a custom
-plugin directory.
+Use `--solvers` to list available backends, or
+`--solver highs` to select a specific one. `GTOPT_PLUGIN_DIR` adds a
+plugin directory inside the install prefix or the build tree; one outside
+it is ignored with a warning unless `--allow-external-plugins` (or
+`GTOPT_ALLOW_EXTERNAL_PLUGINS=1`) is given (closed by default,
+[docs/security.md](docs/security.md#closed-by-default)).
 
 **Sparse LU backends** (AC power flow): `include/gtopt/sparse_lu.hpp` is a
 backend-independent layer (analyze → shareable `Symbolic`, per-thread
@@ -185,7 +212,7 @@ with `--configure` / `--build`, passes the three options.  An option set
 `ON` whose library is not found stops the configure with the package to
 install.  A build dir configured before the default became `OFF` keeps
 `ON` in its cache: pass `=OFF` (or use a fresh dir) to drop a backend.
-The plugins are found on the LP solver plugins' path (`$GTOPT_PLUGIN_DIR`, `<exe>/../lib/gtopt/plugins`, ...);
+The plugins are found on the LP solver plugins' path (`<exe>/../lib/gtopt/plugins`, the build tree, `$GTOPT_PLUGIN_DIR` inside the own tree; [solvers.md](docs/solvers.md#plugin-search-path));
 `gtopt --list-linear-solvers` shows what a binary can use.
 
 **xxHash dispatch**: `-DGTOPT_XXHASH_DISPATCH=ON` (default; x86-64 only,
@@ -404,8 +431,9 @@ has different shared libraries: at best it fails to start
 resolves a different, unaudited library.  Build on each host.  The only
 binaries meant to move between machines are the **release artifacts**
 (`gtopt-<tag>-linux-x86_64.tar.gz`, `.github/workflows/release.yml`):
-they ship the non-system libraries next to the binary (`$ORIGIN`:
-spdlog, the pinned HiGHS) and need on the target only the distro
+they are an install tree (`bin/gtopt`, spdlog in `lib/` via
+`$ORIGIN/../lib`, the pinned HiGHS with HiPO next to its plugin in
+`lib/gtopt/plugins/`, `share/gtopt/`) and need on the target only the distro
 libraries plus Arrow/Parquet at the pinned major from the Apache APT
 repository (Route A).
 
@@ -423,68 +451,120 @@ Verify:
 pkg-config --modversion cbc
 ```
 
-#### HiGHS Solver (optional)
+#### HiGHS Solver (with HiPO, required since 1.4.0)
 
-HiGHS is a high-performance open-source LP/MIP solver. It is **not
-packaged** in Ubuntu 24.04 (Noble); apt packages (`libhighs-dev`,
-`libhighs1`) are available starting with Ubuntu 25.04 (Plucky).
+HiGHS is a high-performance open-source LP/MIP solver, and the default
+open solver of gtopt.  **gtopt 1.4.0 requires HiGHS built with HiPO**
+(below), so every build and every shipped package can run HiPO.  The
+default barrier is still IPX in every method; HiPO is the opt-in
+`barrier_solver: hipo` (it stalled the eflow SDDP
+forward pass).  Distribution packages (`libhighs-dev`,
+Ubuntu 25.04+ / Debian 13) are built without HiPO and are therefore not
+used; build the pinned release from source.
 
-On Ubuntu 25.04+:
+Easiest: `bash tools/build_highs_hipo.sh --prefix ~/opt/highs-1.16.1`
+(commit-verified clone, HiPO + OpenBLAS, g++-15 when installed;
+`tools/setup_sandbox.sh` and `install.sh` do the same).  By hand:
 
 ```bash
-sudo apt-get install -y libhighs-dev highs   # `highs` is needed by the package's CMake config
-```
-
-On Ubuntu 24.04, build from source:
-
-```bash
-git clone --depth 1 --branch v1.16.1 https://github.com/ERGO-Code/HiGHS.git /tmp/HiGHS
-cmake -S /tmp/HiGHS -B /tmp/HiGHS/build \
+git clone --depth 1 --branch v1.16.1 https://github.com/ERGO-Code/HiGHS.git ~/tmp/HiGHS
+cmake -S ~/tmp/HiGHS -B ~/tmp/HiGHS/build \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
   -DHIPO=ON -DBUILD_OPENBLAS=ON -DCMAKE_INSTALL_LIBDIR=lib \
-  -DCMAKE_INSTALL_PREFIX=/usr/local
-cmake --build /tmp/HiGHS/build -j$(nproc)
-sudo cmake --install /tmp/HiGHS/build
-sudo ldconfig
-rm -rf /tmp/HiGHS
+  -DCMAKE_INSTALL_PREFIX=$HOME/opt/highs-1.16.1
+cmake --build ~/tmp/HiGHS/build -j$(nproc)
+cmake --install ~/tmp/HiGHS/build
+rm -rf ~/tmp/HiGHS
 ```
 
 Verify:
 
 ```bash
-ls /usr/local/include/highs/Highs.h
-grep '#define HIPO' /usr/local/include/highs/HConfig.h   # HiPO compiled in
+bash tools/build_highs_hipo.sh --check ~/opt/highs-1.16.1   # rc 0 = HiPO
+grep '#define HIPO' ~/opt/highs-1.16.1/include/highs/HConfig.h
+ldd ~/opt/highs-1.16.1/lib/libhighs_extras.so | grep openblas
 ```
 
 **HiPO (parallel interior point).**  `-DHIPO=ON` builds HiGHS's
 factorisation-based interior-point solver, the one gtopt runs for
-`algorithm: barrier` (HiGHS option `solver=ipm` picks HiPO when it is
-available, otherwise the older, serial IPX).  HiPO needs BLAS:
+`algorithm: barrier` with `barrier_solver: hipo` (the default `auto` runs
+the older, serial IPX).  HiPO needs BLAS:
 `-DBUILD_OPENBLAS=ON` fetches OpenBLAS 0.3.30 from GitHub and builds it
 (DYNAMIC_ARCH, so the result runs on any x86-64; it adds a few minutes to
-the build).  To use an installed OpenBLAS instead, drop
-`-DBUILD_OPENBLAS=ON` and pass `-DBLAS_LIBRARIES=/path/libopenblas.so`.
-HiPO's dependencies go into `libhighs_extras.so`, loaded at run time from
-the directory of `libhighs.so` (with `libopenblas.so`), so keep the three
-together.  Without HiPO everything still works; `barrier` then runs IPX.
-Licensing: a HiGHS built with HiPO is Apache-2.0 (it embeds METIS and AMD)
-instead of MIT; both are compatible with gtopt's licences.  The apt
-`libhighs-dev` package has no usable HiPO (the HiGHS docs advise against
-it: its METIS is not thread safe); CI and `install.sh`'s source build use
-the flags above (`install.sh` still takes a distribution package that is
-at least the pinned release, which then runs `barrier` with IPX).
+the build).  HiPO's code goes into `libhighs_extras.so`, which
+`libhighs.so` loads at run time from its own directory; it finds
+`libopenblas.so.0` next to itself (both carry RUNPATH `$ORIGIN`), so
+**keep the three libraries together** -- the release tarball and the
+sealed package ship them side by side.  A HiGHS built without HiPO still
+ships a stub `libhighs_extras.so` and `#undef HIPO`.
+
+How gtopt enforces it:
+
+- configure prints `Solver plugin: HiGHS enabled (1.16.1) with HiPO`; a
+  HiGHS without HiPO is a CMake warning, and a FATAL_ERROR when
+  `GTOPT_HIGHS_REQUIRE_HIPO=ON` (the default for
+  `CMAKE_BUILD_TYPE=Release`, i.e. the release workflow and
+  `install.sh`);
+- at run time, when HiPO is requested, the plugin logs once `HiGHS
+  barrier: HiPO (parallel interior point)`, or a warning that the serial
+  IPX stands in;
+- `tools/check_hipo_smoke.sh <gtopt> cases/ieee_9b` solves the IEEE 9-bus
+  case with `barrier` and `barrier_solver=hipo` and requires HiGHS's own `Running HiPO` banner
+  (release workflow, sealed package).
+
+Licensing: HiGHS itself is MIT.  HiPO adds METIS and QDLDL (Apache-2.0),
+AMD (BSD-3-Clause; HiGHS's own copy, not SuiteSparse's LGPL KLU), RCM
+(MIT) and OpenBLAS (BSD-3-Clause), all compatible with gtopt's licences;
+they are listed in `THIRD_PARTY_NOTICES.md` and the SBOM.
+
+**Sealed static build.**  `tools/build_sealed_deps.sh` builds HiGHS
+static with HiPO (`-DBUILD_SHARED_EXTRAS_LIB=OFF`, OpenBLAS cloned and
+commit-verified, `--openblas-src DIR` for offline builds);
+`cmake_local/FindHiGHS.cmake` then links `libhighs_extras.a` and
+`libopenblas.a` after `libhighs.a`.
+
+**TSan.**  `tools/build_tsan_highs.sh` keeps `-DHIPO=OFF`: the
+instrumented HiGHS exists to see races of HiGHS's own MIP workers; an
+OpenBLAS thread pool built without TSan instrumentation would only add
+false reports.  TSan barrier runs therefore use IPX.
 
 **Reference version: HiGHS 1.16.1.**  CI (`ubuntu.yml`, via
-`.github/actions/install-highs`) builds exactly this tag, and `install.sh`
-builds it whenever the distribution package is older (Ubuntu 26.04 /
-Debian 13 ship `libhighs-dev` 1.12.0).  Tests that compare HiGHS primal
+`.github/actions/install-highs`) builds exactly this tag with HiPO, and
+`install.sh` builds it unless an installed HiGHS at least this release
+already has HiPO (Ubuntu 26.04 / Debian 13 ship `libhighs-dev` 1.12.0,
+without HiPO).  Tests that compare HiGHS primal
 values (goldens) are only guaranteed against 1.16.1: other releases may
 return a different vertex of the same optimal face or different duals.
 The `cases/*/output_highs/` goldens are checked against 1.16.1, and CI
 re-runs the e2e cases with
 `GTOPT_SOLVER=highs` against them.  Bump all three places together and
 regenerate the `output_highs/` goldens with the new version.
+
+**Which HiGHS `install.sh` builds against.**  An explicit
+`HIGHS_ROOT_DIR` (or `HiGHS_ROOT`) environment variable wins; it must hold
+a HiGHS with HiPO (`include/highs/HConfig.h` with `#define HIPO`, and
+`lib/libhighs_extras.so`), else `install.sh` stops, and nothing is built.
+Otherwise an installed distribution `libhighs-dev` (`/usr`) is used only
+when it is at least the pin and has HiPO, else the HiGHS found / built
+(with HiPO) in the install prefix is used.  `install.sh` passes it to every configure (the
+main build and `--with-tests`) as `-DHIGHS_ROOT_DIR`, `-DHiGHS_ROOT` (the
+CMake package root, searched first) and `-Dhighs_DIR`, puts it ahead of
+the prefix in `CMAKE_PREFIX_PATH`, and drops HiGHS paths cached by an
+earlier configure.  Before 1.4.0 a stray older HiGHS in
+the prefix (e.g. 1.13.1 in `~/.local/include/highs` and
+`~/.local/lib/cmake/highs`) silently beat `HIGHS_ROOT_DIR`, because CMake
+searches `CMAKE_PREFIX_PATH` before a `find_path` hint.  When the prefix
+holds a HiGHS of another version, `install.sh` warns and names both paths
+and versions; it never deletes anything there.  Remove such a leftover by
+hand when nothing else uses it.  An installed solver plugin searches
+`$ORIGIN`, then the directories of the solver library it was linked
+against, and `<prefix>/lib` last (`cmake_local/InstallRpath.cmake`), so
+a stray `libhighs.so.1` in the prefix is not loaded; plugins built before
+that fix searched `<prefix>/lib` first and loaded it (ctest
+`gtopt.plugin_runpath` checks the order).  The final report prints the
+`libhighs` the installed plugin resolves to (path and version) and warns
+when it is not the one the build used.
 
 ### macOS
 
@@ -728,7 +808,7 @@ see docs/security.md).  Configure
 with an empty
 `-DGTOPT_HIGHS_PIN_VERSION=` to build an unpinned plugin.
 
-LP solver backends are selected at runtime via `--lp-solver`, not at build
+LP solver backends are selected at runtime via `--solver`, not at build
 time. All detected solver plugins (`libgtopt_solver_*.so`) are built
 automatically when their dependencies are found.
 
@@ -750,6 +830,7 @@ binary, the solver plugins and the tests, whatever the toolchain defaults:
 | `GTOPT_HARDENING` | `ON` | `-fstack-protector-strong`, `-fstack-clash-protection`, `-fcf-protection=full` (x86), `_FORTIFY_SOURCE=3` in optimised builds (`Release`, `RelWithDebInfo`, `MinSizeRel`; not under ASan/MSan), PIE, `-z relro -z now -z noexecstack` |
 | `GTOPT_GLIBCXX_ASSERTIONS` | `AUTO` | libstdc++ bounds checks (`_GLIBCXX_ASSERTIONS`): `AUTO` = every configuration except `Release`; `ON` / `OFF` force it |
 | `GTOPT_TEST_HOOKS` | `AUTO` | Compile the `GTOPT_TEST_*` environment hooks (`GTOPT_TEST_FORCE_SOS_BAIL`, `GTOPT_TEST_FORCE_PRICING_FAIL`, `GTOPT_TEST_FAIL_SOLVER_PROBE`, the test-only policy key `GTOPT_TEST_POLICY_PUBKEY_FILE`) that force failure branches for the test suite: `AUTO` = every configuration except `Release` and `MinSizeRel`; `ON` / `OFF` force it.  When compiled out the variables are inert (a set one is logged as ignored) and the tests that need them skip |
+| `GTOPT_LOG_ACTIVE_LEVEL` | `trace` | Lowest log level compiled in (`SPDLOG_ACTIVE_LEVEL`, set once on `gtopt_core`, see `include/gtopt/logging.hpp`): `trace` keeps every `SPDLOG_DEBUG` / `SPDLOG_TRACE` line, so `--log-level debug` / `-T` work; `info` (or higher) compiles them out, arguments included, for a lean Release build.  At any value the `SPDLOG_*` macros evaluate their arguments only when the line is emitted (`tools/check_lazy_logging.py`) |
 
 `Release` leaves the libstdc++ assertions off to keep the LP-assembly inner
 loops branch-free; CI and developer builds (`CIFast`, `Debug`) and
@@ -812,7 +893,7 @@ Each release (`.github/workflows/release.yml`) attaches:
 
 | Asset | What it is |
 |-------|------------|
-| `gtopt-<tag>-linux-x86_64.tar.gz` | `gtopt` + the HiGHS plugin, flat layout (unpack anywhere) |
+| `gtopt-<tag>-linux-x86_64.tar.gz` | Install tree (unpack anywhere, run `<dir>/bin/gtopt`): `bin/gtopt`, `lib/libspdlog.so.1.17`, `lib/gtopt/plugins/` (HiGHS plugin + `libhighs.so.1`, `libhighs_extras.so` (HiPO), `libopenblas.so.0`), `share/gtopt/` (defaults file, install manifest); made by `tools/package_release_tarball.sh` (`cmake --install`), which solves `cases/ieee_9b` on HiPO from the extracted tarball. Up to 1.3.0 it was a flat layout, which 1.4.0's fixed `<exe_dir>/../share/gtopt` defaults path cannot use |
 | `gtopt-<tag>-linux-x86_64-sealed.tar.zst` | The sealed install tree (`GTOPT_SEALED=ON`, relinked from the same objects): every plugin the release build produced (HiGHS today) with the libraries it loads, verified against the signed install manifest; a proprietary plugin or SCIP fails the release. Other solvers: site builds |
 | `gtopt.cdx.json` | CycloneDX SBOM |
 | `SHA256SUMS`, `*.minisig` | Checksums and minisign signatures (when the release key is configured) |
@@ -837,7 +918,11 @@ never redistributed
 ### Non-root user install (default)
 
 When configuring as a non-root user, `CMAKE_INSTALL_PREFIX` automatically
-defaults to `~/.local` (the XDG user prefix).  No `sudo` is needed:
+defaults to `~/.local` (the XDG user prefix) for a plain `cmake --install`.
+(`install.sh` instead installs into its own directory, `~/opt/gtopt`, with
+environment scripts and shell setup: [docs/install-layout.md](docs/install-layout.md);
+`cmake --install build --prefix ~/opt/gtopt` gives the same tree without
+the scripts.)  No `sudo` is needed:
 
 ```bash
 cmake --install build

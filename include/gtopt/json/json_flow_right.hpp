@@ -45,27 +45,33 @@ using gtopt::RightBoundRule;
 /// back-compat with existing fixtures.
 struct FlowRightConstructor
 {
-  [[nodiscard]] FlowRight operator()(Uid uid,
-                                     Name name,
-                                     OptActive active,
-                                     OptName purpose,
-                                     OptSingleId junction_a,
-                                     OptInt direction,
-                                     OptTBRealFieldSched fmin,
-                                     OptTBRealFieldSched fmax,
-                                     OptTBRealFieldSched target,
-                                     OptTBRealFieldSched discharge,
-                                     OptName flow_mode,
-                                     OptBool use_average,
-                                     OptTBRealFieldSched fcost,
-                                     OptTBRealFieldSched uvalue,
-                                     OptReal priority,
-                                     std::optional<RightBoundRule> bound_rule,
-                                     OptSingleId junction_b,
-                                     OptBool use_bypass,
-                                     OptReal bypass_cost,
-                                     OptReal bypass_fmax,
-                                     OptBool consumptive) const
+  [[nodiscard]] FlowRight operator()(
+      Uid uid,
+      Name name,
+      OptActive active,
+      OptName purpose,
+      OptSingleId junction_a,
+      OptInt direction,
+      OptTBRealFieldSched fmin,
+      OptTBRealFieldSched fmax,
+      OptTBRealFieldSched target,
+      OptTBRealFieldSched discharge,
+      OptName flow_mode,
+      OptBool use_average,
+      OptTBRealFieldSched fcost,
+      OptTBRealFieldSched uvalue,
+      OptReal priority,
+      std::optional<RightBoundRule> bound_rule,
+      OptSingleId junction_b,
+      OptBool use_bypass,
+      OptReal bypass_cost,
+      OptReal bypass_fmax,
+      OptBool consumptive,
+      OptReal travel_time,
+      OptName travel_mode,
+      OptInt travel_buffers,
+      OptReal initial_transit_flow,
+      std::optional<RightBoundRule> fmin_rule) const
   {
     // Back-compat alias: `discharge` is the legacy name of `target`.
     // Setting both is a JSON error — pick one.
@@ -99,6 +105,11 @@ struct FlowRightConstructor
         .bypass_cost = bypass_cost,
         .bypass_fmax = bypass_fmax,
         .consumptive = consumptive,
+        .travel_time = travel_time,
+        .travel_mode = std::move(travel_mode),
+        .travel_buffers = travel_buffers,
+        .initial_transit_flow = initial_transit_flow,
+        .fmin_rule = std::move(fmin_rule),
     };
   }
 };
@@ -131,7 +142,12 @@ struct json_data_contract<FlowRight>
       json_bool_null<"use_bypass", OptBool>,
       json_number_null<"bypass_cost", OptReal>,
       json_number_null<"bypass_fmax", OptReal>,
-      json_bool_null<"consumptive", OptBool>>;
+      json_bool_null<"consumptive", OptBool>,
+      json_number_null<"travel_time", OptReal>,
+      json_string_null<"travel_mode", OptName>,
+      json_number_null<"travel_buffers", OptInt>,
+      json_number_null<"initial_transit_flow", OptReal>,
+      json_class_null<"fmin_rule", std::optional<RightBoundRule>>>;
 
   constexpr static auto to_json_data(FlowRight const& fr)
   {
@@ -159,7 +175,12 @@ struct json_data_contract<FlowRight>
                                  fr.use_bypass,
                                  fr.bypass_cost,
                                  fr.bypass_fmax,
-                                 fr.consumptive);
+                                 fr.consumptive,
+                                 fr.travel_time,
+                                 fr.travel_mode,
+                                 fr.travel_buffers,
+                                 fr.initial_transit_flow,
+                                 fr.fmin_rule);
   }
 };
 }  // namespace daw::json

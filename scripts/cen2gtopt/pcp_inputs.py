@@ -46,7 +46,7 @@ import re
 import sys
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -60,8 +60,12 @@ from cen2gtopt.pcp_archive import (
     fetch_index,
 )
 from gtopt_shared import safe_archive
+from gtopt_shared.csv_dialect import CsvSettings, read_csv_with_dialect
 
 _LOG = logging.getLogger("cen2gtopt.pcp_inputs")
+
+#: Hour of the merit-order snapshot when no period is given (18:00).
+DEFAULT_MERIT_PERIOD = 18
 
 
 #: Per-fuel CO₂ emission factor (kg CO₂ / GJ).  IPCC 2006 GL Vol. 2
@@ -240,6 +244,7 @@ class PcpInputs:
     date_iso: str
     datos_dir: Path
     period: int | None = None  # PID re-solve period (1..24); None for PCP
+    csv_settings: CsvSettings = field(default_factory=CsvSettings)
 
     def _model_root(self) -> Path:
         """The folder that actually contains ``Gen_HeatRate.csv``.
@@ -264,11 +269,29 @@ class PcpInputs:
         return (self._model_root() / "Acople_PCP").exists()
 
     def _read_csv(self, name: str, *, subdir: str | None = None) -> pd.DataFrame:
+        """One bundle CSV; an absent file is an empty frame + a WARNING.
+
+        Bundles of different years carry different file sets, so an
+        absent file is not fatal, but it changes the numbers derived
+        from it (no VOM, no fuel price, NaN pmax), so it is never silent
+        . The ``Acople_PCP/`` files exist only in PID
+        bundles: their absence in a PCP bundle is expected (DEBUG).
+        Files are checked against:attr:`csv_settings`.
+        """
         root = self._model_root()
         path = (root / subdir / name) if subdir else (root / name)
         if not path.exists():
+            if subdir == "Acople_PCP" and not self.is_pid:
+                _LOG.debug("PCP bundle: no %s (PID-only file)", path)
+            else:
+                _LOG.warning(
+                    "PCP/PID bundle %s: input file %s not found; the values "
+                    "derived from it are missing (empty table)",
+                    self.datos_dir,
+                    path,
+                )
             return pd.DataFrame()
-        return pd.read_csv(path)
+        return read_csv_with_dialect(path, self.csv_settings)
 
     # ---- Generators ---------------------------------------------------------
 
@@ -544,7 +567,7 @@ class PcpInputs:
     def marginal_cost_per_unit(
         self,
         *,
-        period: int = 18,
+        period: int = DEFAULT_MERIT_PERIOD,
     ) -> pd.DataFrame:
         """Compute per-unit short-run marginal cost (USD/MWh) at one
         period.
@@ -951,7 +974,10 @@ def _cmd_merit(args: argparse.Namespace) -> int:
         source=args.source,
         period=args.period,
     )
-    mc = inputs.marginal_cost_per_unit(period=args.period)
+    # `--period` unset keeps the merit snapshot at its default hour,
+    # never `period=None` (which matches no heat-rate period).
+    period = DEFAULT_MERIT_PERIOD if args.period is None else args.period
+    mc = inputs.marginal_cost_per_unit(period=period)
     if mc.empty:
         print("no input data found")
         return 1
@@ -966,7 +992,7 @@ def _cmd_merit(args: argparse.Namespace) -> int:
         "mc_usd_mwh",
         "pmax",
     ]
-    print(f"=== merit order at period={args.period} ({args.date}) ===")
+    print(f"=== merit order at period={period} ({args.date}) ===")
     print(mc[cols].head(args.limit).round(3).to_string(index=False))
     print()
     print(f"  total units with derived MC: {len(mc)}")

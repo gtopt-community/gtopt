@@ -16,8 +16,9 @@ Reads the parsed PLP aperture index files (``plpidape.dat`` /
    set, requiring separate affluent data.
 """
 
+import collections
 import logging
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from pathlib import Path
 
@@ -25,6 +26,15 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from gtopt_shared.aperture_merge import (
+    DEFAULT_SNOWMELT_APERTURES,
+    hydrology_apertures,
+    hydrology_weights,
+    merged_probabilities,
+    rebuild_repeated_block,
+    set_phase_apertures,
+)
+from gtopt_shared.aperture_order import order_wettest_first, wetness_sort_key
 from gtopt_shared.csv_io import write_csv
 from gtopt_shared.dataframe import to_long_layout
 from gtopt_shared.safe_archive import require_plain_name
@@ -32,23 +42,6 @@ from gtopt_shared.parquet import (
     DEFAULT_COMPRESSION as _DEFAULT_COMPRESSION,
     probe_parquet_codec as _probe_parquet_codec,
 )
-
-
-def _make_wetness_sort_key(
-    wetness: Dict[int, float],
-) -> Callable[[int], Tuple[float, int]]:
-    """Return a sort key over aperture UIDs: wettest first, then uid asc.
-
-    The returned key produces ``(-wetness, uid)`` so ``sorted(...)``
-    yields apertures **wettest → driest** (descending wetness) with
-    deterministic uid-ascending tiebreak.  Hydrologies missing from
-    ``wetness`` are treated as zero.
-    """
-
-    def key(uid: int) -> Tuple[float, int]:
-        return (-wetness.get(uid, 0.0), uid)
-
-    return key
 
 
 _LOG = logging.getLogger(__name__)
@@ -72,6 +65,43 @@ def _unique_hydro_indices(
             indices.update(entry["indices"])
 
     return indices
+
+
+def warn_repeated_apertures(
+    idap2_parser: Any,
+    *,
+    skip_stages: Optional[set[int]] = None,
+) -> List[str]:
+    """Report the hydrologies an operator repeats in ``plpidap2.dat``.
+
+    ``plpidap2.dat`` is the list gtopt's apertures are built from.  A
+    hydrology listed several times in a stage (e.g. a dry year repeated
+    to reinforce a condition) is ONE aperture whose probability is the
+    number of repeats over the list length
+    (``Phase.aperture_probabilities``): logged as information.  The
+    deshielo stages (*skip_stages*) are left out: they have their own
+    warning (:func:`plp2gtopt.snowmelt.report_deshielo`).
+    """
+    skip = skip_stages or set()
+    messages: List[str] = []
+    for entry in idap2_parser.items if idap2_parser is not None else []:
+        if int(entry["stage"]) in skip:
+            continue
+        indices = list(entry.get("indices", []))
+        counts = collections.Counter(indices)
+        repeats = sorted((h, n) for h, n in counts.items() if n > 1)
+        if not repeats:
+            continue
+        listed = ", ".join(
+            f"hydrology {h} {n} times (weight {n}/{len(indices)})" for h, n in repeats
+        )
+        messages.append(
+            f"plpidap2.dat stage {int(entry['stage'])}: aperture list repeats "
+            f"{listed}: merged into one aperture with that probability."
+        )
+    for text in messages:
+        _LOG.info("%s", text)
+    return messages
 
 
 class ApertureResult:
@@ -218,7 +248,7 @@ def build_aperture_array(
             num_stages,
         )
         if global_wetness:
-            unique_hydros.sort(key=_make_wetness_sort_key(global_wetness))
+            unique_hydros.sort(key=wetness_sort_key(global_wetness))
 
     num_apertures = len(unique_hydros)
     prob = 1.0 / num_apertures
@@ -471,51 +501,44 @@ def build_phase_apertures(
     num_stages: int,
     aflce_parser: Any = None,
     block_parser: Any = None,
+    *,
+    snowmelt_stages: Optional[set[int]] = None,
+    snowmelt_mode: str = DEFAULT_SNOWMELT_APERTURES,
+    scenario_array: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Populate ``apertures`` on each phase from per-stage PLP aperture data.
 
-    PLP's ``plpidap2.dat`` stores aperture indices **per stage**.  Since each
-    gtopt phase maps to one or more PLP stages, this function computes the
-    union of all aperture hydrology indices across the stages in each phase
-    and maps them to the corresponding aperture UIDs from ``aperture_array``.
+    PLP's ``plpidap2.dat`` stores aperture indices **per stage**; a gtopt
+    phase covers one or more PLP stages.  Per stage, the list is merged
+    (:func:`gtopt_shared.aperture_merge.merged_probabilities`): a
+    hydrology listed *k* times is one aperture with probability *k / n*.
+    In an ``FDesh`` (snowmelt) stage under ``snowmelt_mode = rebuild``
+    (default) the repeated block is replaced by every PLP hydrology
+    (:func:`~gtopt_shared.aperture_merge.rebuild_repeated_block`, weights
+    from *scenario_array* when it weighs them all, else uniform);
+    ``keep`` (``--legacy-profile cen``) only merges.  The phase
+    probability of a hydrology is the entry-weighted mean over its stages
+    (``sum n_s p_s / sum n_s``), i.e. the old multiplicity weight when
+    nothing is rebuilt.
 
-    Per-phase aperture lists are sorted **wettest → driest** (total
-    ``flow × duration`` over the phase's blocks) when ``aflce_parser`` and
-    ``block_parser`` are provided; ties break on aperture UID ascending
-    for determinism.  This pairs with ``SddpOptions.num_apertures`` at the
-    C++ side: ``num_apertures = N`` takes the first N entries per phase,
-    naturally selecting the wettest N.  When either parser is ``None``
-    (thermal-only, or callers that don't pass them), the sort falls back
-    to ascending UID order.
+    Each phase lists every hydrology ONCE, sorted **wettest → driest**
+    (total ``flow × duration`` over the phase's blocks; ties on uid
+    ascending; plain uid order without ``aflce_parser`` /
+    ``block_parser``), so ``SddpOptions.num_apertures = N`` keeps the N
+    wettest.  ``aperture_probabilities`` is written only on a phase whose
+    probabilities are not uniform (gtopt's default weight).
 
-    The function modifies ``phase_array`` **in place**, adding an
-    ``"apertures"`` key to each phase dict.  Compaction: the per-phase
-    array is omitted when every phase's ordered list equals its
-    **projection onto the global** ``aperture_array`` **order** AND
-    contains no duplicates — in that case the C++ fallback path (empty
-    ``Phase.apertures`` → iterate ``aperture_array``) produces identical
-    behaviour, so the explicit list is redundant.  Otherwise the
-    per-phase ``apertures`` field is emitted on every phase to preserve
-    the wetness-ranked order.
+    Compaction: the per-phase fields are omitted when every phase's list
+    equals its projection onto the global ``aperture_array`` order and
+    carries no ``aperture_probabilities`` — the C++ fallback (empty
+    ``Phase.apertures`` → iterate ``aperture_array``) is then identical.
 
-    Parameters
-    ----------
-    idap2_parser
-        Parsed ``plpidap2.dat`` data, or ``None``.
-    aperture_array : list of dict
-        The global aperture definitions (output of :func:`build_aperture_array`).
-    phase_array : list of dict
-        The phase definitions to update in place.
-    num_stages : int
-        Number of output stages.
-    aflce_parser, block_parser
-        Parsed affluent / block data.  Optional — passing ``None``
-        disables the wetness sort and falls back to UID order, preserving
-        the historical behaviour for thermal-only cases or callers that
-        don't have the data wired through.
+    The function modifies ``phase_array`` **in place**.
     """
     if idap2_parser is None or not aperture_array or not phase_array:
         return
+    snow = snowmelt_stages or set()
+    rebuild = snowmelt_mode == "rebuild"
 
     # Build a mapping: 1-based hydrology index → aperture UID
     # We need to reconstruct which hydro each aperture references.
@@ -549,66 +572,68 @@ def build_phase_apertures(
         if hydro_1based in declared_aperture_uids:
             hydro_to_aperture_uid[hydro_1based] = hydro_1based
 
-    # For each phase, collect the aperture hydros across its stages.
-    # Duplicates are preserved: if the same hydro index appears in multiple
-    # stages of a phase, the corresponding aperture UID is listed once per
-    # occurrence.  The C++ solver then solves each unique aperture LP once
-    # and scales its weight by the repetition count N.
-    # (PLP stages are 1-based; phase["first_stage"] is 0-based).
-    #
-    # Sort each phase's aperture list by per-phase wetness (total flow ×
-    # duration) **descending** — wettest first → driest last.  Aperture
-    # UID == 1-based hydro index by PLP convention (see
-    # build_aperture_array), so the wetness lookup keys by uid directly.
-    # Ties (and the no-wetness-data fallback) break on uid ascending for
-    # determinism.  ``sorted`` is stable, so duplicate UIDs land adjacent —
-    # matching the gtopt chunk-local UID memo's expectation.
-    phase_sets: List[List[int]] = []
+    by_uid = {int(a["uid"]): a for a in aperture_array}
+    hydrologies, hydrology_weight = hydrology_weights(
+        aperture_array, scenario_array or []
+    )
+    representative = hydrology_apertures(aperture_array)
+
+    # (PLP stages are 1-based; phase["first_stage"] is 0-based.)
+    phase_sets: List[Tuple[List[int], Dict[int, float]]] = []
     for phase in phase_array:
         first_stage_0 = phase["first_stage"]
         count = phase["count_stage"]
-        phase_hydros: list[int] = []
+        mass: Dict[int, float] = {}
+        entries = 0
         for stage_0 in range(first_stage_0, first_stage_0 + count):
             plp_stage = stage_0 + 1  # convert to 1-based PLP stage
             if plp_stage > num_stages:
                 break
-            aps = idap2_parser.get_apertures(plp_stage)
-            if aps:
-                phase_hydros.extend(aps)
-        wetness = compute_phase_wetness(aflce_parser, block_parser, phase, num_stages)
-        ap_uids = sorted(
-            (
+            uids = [
                 hydro_to_aperture_uid[h]
-                for h in phase_hydros
+                for h in idap2_parser.get_apertures(plp_stage) or []
                 if h in hydro_to_aperture_uid
-            ),
-            key=_make_wetness_sort_key(wetness),
-        )
-        phase_sets.append(ap_uids)
+            ]
+            if not uids:
+                continue
+            probs, counts = merged_probabilities(uids, by_uid)
+            if rebuild and plp_stage in snow:
+                probs = rebuild_repeated_block(
+                    probs, counts, hydrologies, hydrology_weight
+                )
+            for src, p in probs.items():
+                mass[src] = mass.get(src, 0.0) + len(uids) * p
+            entries += len(uids)
+        uid_prob = {
+            representative.get(src, src): m / entries for src, m in mass.items()
+        }
+        wetness = compute_phase_wetness(aflce_parser, block_parser, phase, num_stages)
+        phase_sets.append((order_wettest_first(uid_prob, wetness), uid_prob))
 
     # Omit per-phase apertures only when the C++ fallback (empty
-    # Phase.apertures → iterate aperture_array in order) would produce
-    # identical behaviour.  That requires:
-    #   1. No duplicates in any phase (fallback can't replicate repetition).
-    #   2. Each phase's ordered list equals its projection onto the
-    #      global aperture_array order — i.e. dropping the per-phase
-    #      lookup wouldn't reorder its apertures.
-    # Otherwise emit Phase.apertures on every phase so the wetness-ranked
-    # order survives JSON serialisation.
+    # Phase.apertures → iterate aperture_array in order, default
+    # weights) would produce identical behaviour.
     global_order = [a["uid"] for a in aperture_array]
 
     def _projected(uids: List[int]) -> List[int]:
         s = set(uids)
         return [u for u in global_order if u in s]
 
-    has_duplicates = any(len(s) != len(set(s)) for s in phase_sets)
-    all_match_global = (not has_duplicates) and all(
-        s == _projected(s) for s in phase_sets
+    probe: Dict[str, Any] = {}
+    all_match_global = all(
+        uids == _projected(uids) and not set_phase_apertures(probe, uids, prob, by_uid)
+        for uids, prob in phase_sets
     )
-
-    if not all_match_global:
-        for phase, ap_set in zip(phase_array, phase_sets):
-            phase["apertures"] = ap_set
+    if all_match_global:
+        return
+    for phase, (uids, prob) in zip(phase_array, phase_sets):
+        if set_phase_apertures(phase, uids, prob, by_uid):
+            _LOG.info(
+                "phase %s: %d aperture(s) with merged probabilities %s",
+                phase.get("uid"),
+                len(uids),
+                ", ".join(f"{u}:{prob[u]:.4g}" for u in uids),
+            )
 
 
 def write_aperture_afluents(

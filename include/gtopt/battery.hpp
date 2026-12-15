@@ -93,6 +93,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include <gtopt/cycle_close.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object.hpp>
@@ -269,11 +271,10 @@ struct Battery
   ///< Counterpart to ``discharge_cost``: ``discharge_cost`` prices
   ///< energy injected into the grid, ``charge_cost`` prices energy
   ///< absorbed from it.  Wired through ``System::expand_batteries()``
-  ///< onto the synthetic charge-side Demand element by encoding the
-  ///< cost as a negative ``Demand.fcost`` — the demand-LP substitution
-  ///< (``demand_lp.cpp:249``) then stamps the column with the correct
-  ///< positive coefficient (``lcol_cost = -block_ecost``).  When
-  ///< unset (default), charging is free at the LP level (only the
+  ///< onto the synthetic charge-side Demand element as a negative
+  ///< ``Demand.sink_price``: the sink column pays ``+charge_cost`` per
+  ///< MWh charged, with no failure variable and no objective constant.
+  ///< When unset (default), charging is free at the LP level (only the
   ///< discharge cost is paid).
 
   OptTRealFieldSched capacity {};  ///< Installed energy capacity [MWh]
@@ -473,15 +474,62 @@ struct Battery
   OptTBRealFieldSched offtake {};
 
   /// Per-MWh throughput cost ε_b [$/MWh] on both this battery's charge
-  /// and discharge columns.  Unset → the planning-wide
-  /// ``model_options.battery_cost_eps`` (default 0, off; 0.1 $/MWh
-  /// recommended); ``0`` disables it for this battery.
+  /// and discharge columns (`split`), or on |p| through one extra column
+  /// u ≥ ±p per block (`single`, built only when ε_b > 0; a spill then
+  /// pays only below a bus price of −ε_b, battery_flow_mode.hpp).
+  /// Unset → the planning-wide ``model_options.battery_cost_eps``
+  /// (default 0, off; 0.1 $/MWh recommended); ``0`` disables it for
+  /// this battery.
   OptReal cost_eps {};
 
   /// Charge/discharge formulation of this battery: `"split"` or
   /// `"single"` (see `model_options.battery_flow_mode` and
   /// battery_flow_mode.hpp).  Unset → the planning-wide option.
   OptName flow_mode {};
+
+  /// Optional geographic position, WGS84 decimal degrees (EPSG:4326).
+  /// Pure metadata for maps and exports: never read by the LP.
+  OptReal lat {};  ///< Latitude [deg], -90..90 (north positive)
+  OptReal lon {};  ///< Longitude [deg], -180..180 (east positive)
+
+  /// Cyclic window [h] inside a closing stage (no state variable): the
+  /// level at every window boundary returns to the stage start level,
+  /// e.g. 24 = one cycle per day inside a chronological week
+  /// (StorageOptions::cycle_window_hours).  Unset / 0 = stage close only.
+  OptReal cycle_window {};
+  /// Energy-equivalent factor [MWh/MWh]: deliverable MWh per stored unit.
+  /// Prices the SDDP elastic slack (VOLL =
+  /// `demand_fail_cost` × factor) and picks the LP energy scale.  Unset:
+  /// validation fills it with the discharge (output) efficiency.
+  OptReal energy_equivalent_factor {};
 };
+
+/**
+ * @brief Finite discharge-power ceiling [MW] of a bus-form battery, from
+ *        its power axis, for a battery that sets no ``pmax_discharge``.
+ *
+ * ``System::expand_batteries()`` gives the synthetic ``<bat>_gen`` this
+ * value as ``Generator.pmax`` when ``pmax_discharge`` is unset.  The
+ * synthesised ``uc_<bat>_gen`` Commitment uses the generator's upper
+ * bound as the big-M of ``gen ≤ Pmax·u``: an unbounded generator would
+ * stamp the DblMax sentinel into a matrix coefficient.
+ *
+ * The bound is the largest per-stage ceiling of the converter's power
+ * capacity, so it never binds where the converter capacity row
+ * ``discharge + charge ≤ capainst`` already holds:
+ *
+ *   * ``power_capmax`` set: its value (the capacity column bound);
+ *   * expandable (``power_expcap·power_expmod > 0`` in some stage):
+ *     ``power_capacity`` (0 when unset) ``+ power_expcap·power_expmod``;
+ *   * otherwise the fixed ``power_capacity``.
+ *
+ * Only inline schedules (scalar, or one value per stage) are read.
+ * Returns nullopt when no finite bound follows from the inline data: a
+ * stage without any rating, a file-backed field, or a non-finite value.
+ * The caller must then not invent a number (validate_planning reports
+ * the battery and the missing field).
+ */
+[[nodiscard]] std::optional<double> battery_discharge_power_bound(
+    const Battery& battery);
 
 }  // namespace gtopt

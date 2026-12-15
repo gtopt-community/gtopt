@@ -79,6 +79,10 @@ def build(days: int, start_day: int, cache: Path) -> dict:
             bus["reference_theta"] = 0
         if num(b["MVAR Shunt B"]) != 0.0:
             bus["shunt_q"] = num(b["MVAR Shunt B"])
+        if b.get("lat") and b.get("lng"):
+            # map metadata (bus.csv lat / lng, WGS84); not read by the LP
+            bus["lat"] = num(b["lat"])
+            bus["lon"] = num(b["lng"])
         buses.append(bus)
 
     lines = []

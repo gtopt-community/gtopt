@@ -27,7 +27,7 @@ Without plants, one ``import`` unit per source is added (pilot cases).
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -57,6 +57,9 @@ class CaseOptions:  # pylint: disable=too-many-instance-attributes
     loss_segments: int = 8
     network_model: str = "lindistflow"
     ac_check: str = "report"
+    #: mixed variant: the whole-system ``ac_check`` too
+    #: (``ac_check_lindistflow = "system"``)
+    system_ac_check: bool = False
     variant: str = "ldf"
     #: on-load tap range of the boundary branches ``hd_<sub>`` [p.u.]
     head_tap: tuple[float, float] | None = None
@@ -70,6 +73,46 @@ class CaseOptions:  # pylint: disable=too-many-instance-attributes
     )
     #: block durations [h] (default 1 h each)
     durations: Mapping[str, float] | None = None
+    #: stage uid of each block, in block order (consecutive runs, e.g.
+    #: one stage per month); None: one stage holds every block
+    stages: Sequence[int] | None = None
+    #: write the WGS84 ``lat`` / ``lon`` of the buses (map metadata for
+    #: the GUI map view; not read by the LP)
+    geo: bool = True
+
+
+def stage_split(
+    values: Sequence[float], stages: Sequence[int] | None
+) -> list[list[float]]:
+    """Per-block ``values`` as the ``[stage][block]`` rows of a gtopt
+    schedule (each stage's blocks in order); one row without ``stages``."""
+    if stages is None:
+        return [list(values)]
+    if len(stages) != len(values):
+        raise ValueError(f"{len(values)} block values for {len(stages)} blocks")
+    rows: list[list[float]] = []
+    last = None
+    for st, v in zip(stages, values):
+        if st != last:
+            rows.append([])
+            last = st
+        rows[-1].append(v)
+    return rows
+
+
+def stage_array(stages: Sequence[int] | None, nblocks: int) -> list[dict[str, Any]]:
+    """gtopt ``stage_array``: one stage per run of equal ``stages``."""
+    if stages is None:
+        return [{"uid": 1, "first_block": 0, "count_block": nblocks, "active": 1}]
+    out: list[dict[str, Any]] = []
+    for i, st in enumerate(stages):
+        if out and out[-1]["uid"] == st:
+            out[-1]["count_block"] += 1
+            continue
+        if any(o["uid"] == st for o in out):
+            raise ValueError(f"stage {st}: its blocks must be consecutive")
+        out.append({"uid": int(st), "first_block": i, "count_block": 1, "active": 1})
+    return out
 
 
 @dataclass(frozen=True)
@@ -154,6 +197,19 @@ def _branch(
     return out
 
 
+def _geo(
+    opts: CaseOptions,
+    xy: tuple[float, float] | None,
+    to_lonlat: Callable[[float, float], tuple[Any, Any]] | None,
+) -> dict[str, Any]:
+    """WGS84 ``lat`` / ``lon`` of a projected tree node (empty when
+    geo output is off or the projection is unknown)."""
+    if not opts.geo or to_lonlat is None or xy is None:
+        return {}
+    lon, lat = to_lonlat(*xy)
+    return {"lat": round(float(lat), 7), "lon": round(float(lon), 7)}
+
+
 def _node_names(tree: FeederTree, head_bus: str) -> dict[str, str]:
     """Bus names: the head bus for the head, ``tx<id>`` for transformers,
     ``j<feeder>_<k>`` (k in BFS order, deterministic) for junctions."""
@@ -202,7 +258,9 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
                 "uid": len(self.demands) + 1,
                 "name": name,
                 "bus": bus,
-                "lmax": [[round(peak * f, 6) for f in self.factors]],
+                "lmax": stage_split(
+                    [round(peak * f, 6) for f in self.factors], self.opts.stages
+                ),
                 "power_factor": self.opts.power_factor,
             }
         )
@@ -220,6 +278,8 @@ def build_case(  # pylint: disable=too-many-arguments,too-many-locals,too-many-b
     slack: str | None = None,
     regulators: Sequence[Regulator] = (),
     head_tx: Mapping[str, BackboneLine] | None = None,
+    positions: Mapping[str, tuple[float, float]] | None = None,
+    to_lonlat: Callable[[float, float], tuple[Any, Any]] | None = None,
 ) -> dict[str, Any]:
     """The gtopt planning dict.
 
@@ -229,6 +289,9 @@ def build_case(  # pylint: disable=too-many-arguments,too-many-locals,too-many-b
     only that bus is the reference; without it every substation is its
     own island.  ``head_tx`` gives the boundary branch of a substation
     (its HV/MV transformer) when published; otherwise ``opts.head_*``.
+    With ``opts.geo``, ``positions`` (bus name -> (lon, lat)) and
+    ``to_lonlat`` (the inverse projection of the tree coordinates) give
+    the buses their WGS84 ``lat`` / ``lon``.
     """
     if opts.variant not in VARIANTS:
         raise ValueError(f"variant {opts.variant!r} not in {VARIANTS}")
@@ -285,14 +348,14 @@ def build_case(  # pylint: disable=too-many-arguments,too-many-locals,too-many-b
                     _branch(f"hd_{sub}", hb, opts.kv, uid=len(b.lines) + 1, a=sub, b=mv)
                 )
             names = _node_names(tree, mv)
-            for n in tree.xy:
-                b.bus(names[n])
+            for n, xy in tree.xy.items():
+                b.bus(names[n], **_geo(opts, xy, to_lonlat))
             for seg in segments[tree.feeder]:
                 parent = names[seg.parent]
                 reg = regs.get((tree.feeder, seg.child))
                 if reg is not None:
                     rb = f"reg{tree.feeder}"
-                    b.bus(rb)
+                    b.bus(rb, **_geo(opts, tree.xy.get(seg.parent), to_lonlat))
                     b.lines.append(
                         _branch(
                             f"reg_{tree.feeder}",
@@ -342,6 +405,10 @@ def build_case(  # pylint: disable=too-many-arguments,too-many-locals,too-many-b
                     "qmax": 1000.0,
                 }
             )
+    if opts.geo:
+        for name, (lon, lat) in (positions or {}).items():
+            if name in b.buses:
+                b.bus(name, lat=round(float(lat), 7), lon=round(float(lon), 7))
     for g in generators:
         if g["bus"] not in b.buses:
             raise ValueError(f"generator {g['name']}: unknown bus {g['bus']}")
@@ -373,10 +440,23 @@ def _planning(
             # unmarked (feeder) buses in the LinDistFlow zone
             model["ldf_voltage_max"] = opts.kv
             model["ldf_boundary_q"] = "pf_band"
+            if opts.system_ac_check:
+                # one AC power flow of backbone + feeders;
+                # an undispatched unit holds no voltage
+                model["ac_check"] = "report"
+                model["ac_check_lindistflow"] = "system"
+                model["ac_check_pv_dispatched"] = True
     elif opts.ac_check != "off":
         # DC network: AC validation of the DC dispatch on every block
         model["ac_check"] = "report"
         model["ac_check_blocks"] = "all"
+        if opts.system_ac_check:
+            # the same unit voltage control as the mixed check: an
+            # undispatched unit holds no voltage, and a PV unit that cannot
+            # hold its bus (end of a resistive line) is released at its Q
+            # limit 
+            model["ac_check_pv_dispatched"] = True
+            model["ac_check_q_limits_retry"] = True
     return {
         "options": {
             "annual_discount_rate": 0.0,
@@ -389,14 +469,7 @@ def _planning(
                 {"uid": i + 1, "name": n, "duration": float(dur.get(n, 1.0))}
                 for i, n in enumerate(opts.blocks)
             ],
-            "stage_array": [
-                {
-                    "uid": 1,
-                    "first_block": 0,
-                    "count_block": len(opts.blocks),
-                    "active": 1,
-                }
-            ],
+            "stage_array": stage_array(opts.stages, len(opts.blocks)),
             "scenario_array": [{"uid": 1, "probability_factor": 1}],
         },
         "system": {

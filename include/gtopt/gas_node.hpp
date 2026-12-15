@@ -17,6 +17,18 @@
  * the pressures of the exact Weymouth equation from the sources down,
  * instead of an arbitrary degenerate vertex at ``pmin``.
  *
+ * ``combustion_co2_factor`` [tCO2/km³] is the CO2 emitted by burning the
+ * gas of this node.  A ``GasTurbine`` whose generator has no emission of
+ * its own (no ``Generator.emissions``, ``emission_rate`` or Fuel factor)
+ * emits ``heat_rate × combustion_co2_factor`` [tCO2/MWh]
+ * (``System::expand_gas_turbine_emission_sources``).  Default
+ * 2.113 tCO2/km³ = 56.1 tCO2/TJ (IPCC 2006 natural gas, NET calorific
+ * value) × 37.67 GJ/km³ (LHV of the gas, the LNG default 22.6 GJ/m³_LNG
+ * / 0.6 km³ per m³_LNG): the same LHV convention as
+ * ``LngTerminal::default_combustion_co2_factor`` (1.268 tCO2/m³_LNG =
+ * 0.6 × 2.113).  A gas with a known HHV uses LHV ≈ 0.9 HHV.  0 = the
+ * turbines of this node emit nothing automatically.
+ *
  * ### JSON example
  * ```json
  * {"uid": 1, "name": "S", "pmin": 30, "pmax": 70, "p_init": 70,
@@ -63,6 +75,13 @@ struct GasNode
   /// Elevation above the datum [m] (default 0): enters the pipe
   /// equation of the attached pipes through ``e^s``.
   OptReal elevation {};
+  /// CO2 of burning this node's gas [tCO2/km³, LHV basis].  Unset =
+  /// ``default_combustion_co2_factor``; 0 = no automatic emission of
+  /// the gas turbines fed from this node.
+  OptReal combustion_co2_factor {};
+
+  /// 56.1 tCO2/TJ (IPCC, net calorific value) × 37.67 GJ/km³ (LHV).
+  static constexpr Real default_combustion_co2_factor = 2.113;
 };
 
 }  // namespace gtopt

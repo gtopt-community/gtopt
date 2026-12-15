@@ -146,3 +146,22 @@ TEST_CASE("ConstraintParser errors - index set size limit")  // NOLINT
       "for(block in {2147483646..2147483647})");
   CHECK(ok.domain.blocks.values.size() == 2);
 }
+
+TEST_CASE("ConstraintParser errors - abs/max/min inside a range")  // NOLINT
+{
+  // Convex on one side only: rejected at parse time, as the docs say
+  // (it used to pass the parser and fail later as a generic convexity
+  // error at LP build).
+  cpe_reject("1 <= abs(generator('g').generation) <= 5",
+             "cannot appear in a range constraint");
+  cpe_reject("5 >= max(generator('g').generation, 2) >= 1",
+             "cannot appear in a range constraint");
+  cpe_reject("1 <= 2 * min(generator('g').generation, 9) <= 5",
+             "cannot appear in a range constraint");
+  // if-then-else is linear: allowed in a range.
+  const auto ok = ConstraintParser::parse(
+      "1 <= if stage = 1 then (generator('g').generation) else "
+      "(generator('h').generation) <= 5");
+  CHECK(ok.constraint_type == ConstraintType::RANGE);
+  CHECK(ok.terms.size() == 1);
+}

@@ -12,71 +12,69 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bit>
 #include <charconv>
-#include <concepts>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
-#include <semaphore>
+#include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
-#include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
+#include <arrow/api.h>
+#include <arrow/array/util.h>
 #include <arrow/csv/api.h>
 #include <arrow/io/api.h>
 #include <arrow/io/compressed.h>
+#include <arrow/ipc/writer.h>
+#include <arrow/util/byte_size.h>
 #include <arrow/util/compression.h>
 #include <arrow/util/key_value_metadata.h>
 #include <gtopt/confidential_mode.hpp>
+#include <gtopt/file_io.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/map_reserve.hpp>
 #include <gtopt/output_cert.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/output_scene_sink.hpp>
+#include <gtopt/output_write_status.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/system_lp.hpp>
+#include <gtopt/table_file_writer.hpp>
 #include <parquet/arrow/writer.h>
 #include <parquet/types.h>
-#include <spdlog/spdlog.h>
-
-template<typename T>
-concept ArrowBuildable = requires {
-  {
-    arrow::CTypeTraits<T>::type_singleton()
-  } -> std::same_as<std::shared_ptr<arrow::DataType>>;
-};
 
 namespace
 {
 
 using namespace gtopt;
 
-template<ArrowBuildable Type = arrow::DoubleType,
-         typename Values,
-         typename Valids = std::vector<bool>>
-auto make_array(Values&& values, Valids&& valids = {})
+// Zero-copy Arrow array over a moved `std::vector`: the vector's heap
+// block becomes the array's value buffer (`Buffer::FromVector`), so the
+// column is never copied into a builder.  No validity bitmap: every
+// row of the long table is valid (the former builder path also
+// produced null_count = 0 and no bitmap).
+template<typename CType>
+[[nodiscard]] auto long_vector_array(std::vector<CType>&& values) -> ArrowArray
 {
-  typename arrow::CTypeTraits<Type>::BuilderType builder;
-
-  const auto st = valids.empty()
-      ? builder.AppendValues(std::forward<Values>(values))
-      : builder.AppendValues(std::forward<Values>(values),
-                             std::forward<Valids>(valids));
-  if (!st.ok()) {
-    SPDLOG_CRITICAL("Cannot append values: {}", st.ToString());
-  }
-
-  ArrowArray array;
-  const auto fs = builder.Finish(&array);
-  if (!fs.ok()) {
-    SPDLOG_CRITICAL("Cannot build values: {}", fs.ToString());
-  }
-
-  return array;
+  using ArrowType = arrow::CTypeTraits<CType>::ArrowType;
+  const auto length = static_cast<int64_t>(values.size());
+  return std::make_shared<arrow::NumericArray<ArrowType>>(
+      length, arrow::Buffer::FromVector(std::move(values)));
 }
 
 // Slot → (scenario, stage, block) uid row labels for the long-form
@@ -167,64 +165,78 @@ auto make_array(Values&& values, Valids&& valids = {})
 // aggregations are invariant under dropped zeros).  Dual (`_dual`) files
 // keep their zeros (`keep_zeros`): a zero marginal price is information
 // (an uncongested bus, a slack constraint), and readers that average or
-// count prices per (scenario, stage, block) must see every cell.
-template<typename Type = double, typename FieldVector>
+// count prices per (scenario, stage, block) must see every cell.  So do
+// the `_sol` streams of integer / binary columns (`FieldEntry::dense`,
+// `options.output_dense_integer`, default true): a 0 status is an off
+// unit or an open line, and a missing row would hide it.
+//
+// Identifier columns use `int32_t`, the underlying type of `Uid`
+// (`uid_t`), so every element / scenario / stage / block uid
+// round-trips losslessly (they were `uint16_t` until 2026-11, which
+// wrapped uids >= 65536).  The key columns keep parquet's default
+// dictionary/RLE encoding, so constant runs cost almost nothing.
+//
+// Value-column type (2026-05-19):
+//   * `round_digits ∈ [1, 7]` → `float` (4 bytes/value): round in
+//     double first, then narrow — lands every value on the decimal
+//     grid so BYTE_STREAM_SPLIT finds shared high bytes.
+//   * `round_digits ≥ 8` → `double`, explicitly rounded.
+//   * `round_digits ≤ 0` → `double`, no rounding.
+// That is the rule with `output_precision` unset; `float32` forces the
+// first, `full` the last, and `bits` stores a double whose mantissa is
+// rounded to `output_mantissa_bits` (`output_stored_value`).
+//
+// Rows are emitted in the natural insertion order (uid, scenario,
+// stage, block): a re-sort by (uid, stage, block) was measured on
+// 2026-05-19 and INCREASED the 2-year case from 265 MB to 274 MB.
+//
+// Hot path (per cell × per stream): the kept rows are counted first,
+// so every column is allocated once at its exact size and filled by
+// index (no push_back growth, no over-capacity pinned while a
+// `per_scene` cell waits in the sink); the filled vectors then become
+// the Arrow value buffers without a copy (`long_vector_array`).  @p
+// phase_uid (per_scene only) appends the int32 `phase` column, last.
+template<typename FieldVector>
 auto make_field_arrays_long(const FieldVector& field_vector,
-                            int round_digits = 0,
-                            bool keep_zeros = false)
+                            const OutputValueRule& rule,
+                            bool keep_zeros = false,
+                            std::optional<Uid> phase_uid = std::nullopt)
+    -> std::vector<ArrowArray>
 {
-  // Identifier columns use `int32_t`, the underlying type of `Uid`
-  // (`uid_t`), so every element / scenario / stage / block uid
-  // round-trips losslessly.  They were `uint16_t` until 2026-11: that
-  // silently wrapped uids >= 65536 (e.g. reservoir uid 101333 was
-  // written as 35797, colliding with other elements) and block uids of
-  // long hourly horizons (8760 blocks/year) overflow 16 bits after ~7
-  // years.  The width costs little on disk: the key columns keep
-  // parquet's default dictionary/RLE encoding, so long constant runs
-  // compress to almost nothing regardless of the physical width.
-  // Value-column type specialization (2026-05-19):
-  //
-  //   * `round_digits ∈ [1, 7]` → store as `float` (4 bytes/value).
-  //     Float32's ~7 significant decimal digits cover any rounding
-  //     target in this range *exactly*; an explicit `round_to_digits`
-  //     is redundant because the cast to float already trims the
-  //     bottom mantissa bits to ~7-digit precision.  Halves the raw
-  //     value-column footprint before `BYTE_STREAM_SPLIT + zstd`
-  //     does its thing.
-  //
-  //   * `round_digits ≥ 8` → keep `double` (8 bytes/value) and
-  //     `round_to_digits` explicitly.  Float32 cannot represent 8+
-  //     decimals losslessly, so the user is asking for double-grade
-  //     precision and we honour it.
-  //
-  //   * `round_digits ≤ 0` → keep `double` with no rounding.  The
-  //     "no rounding, verify all digits" opt-out.
-  //
-  // Boolean below threads `use_float32` into the per-row loop and
-  // the column-type selector.  Implementation note: we keep the
-  // template `Type` parameter wired through for callers that want
-  // double explicitly (today every caller passes `double`), and
-  // overlay a runtime flag for the float32 specialization — adding
-  // a second template instantiation would double compile time on
-  // every TU that calls `make_field_arrays_long`.
-  const bool use_float32 = (round_digits >= 1 && round_digits <= 7);
-  std::vector<int32_t> long_scenario;
-  std::vector<int32_t> long_stage;
-  std::vector<int32_t> long_block;
-  std::vector<int32_t> long_uid;
-  std::vector<Type> long_value;
-  std::vector<float> long_value_f32;
+  const bool use_float32 = output_value_float32(rule);
 
-  // Fields whose name carries no valid int32 `uid:<n>` suffix are
-  // written with uid = -1; reported once per table (not per field).
+  // Pass 1: exact row count (same skip rules as pass 2).
+  std::size_t n_rows_total = 0;
+  for (const auto& field : field_vector) {
+    if (field.entries.empty() || field.prelude == nullptr) [[unlikely]] {
+      continue;
+    }
+    const auto n_rows = field.prelude->stage_uids.size();
+    const bool keep_all = keep_zeros || field.dense;
+    for (const auto& [slot, sample] : field.entries) {
+      n_rows_total += static_cast<std::size_t>(
+          slot < n_rows && (keep_all || output_keeps_sparse_row(sample, rule)));
+    }
+  }
+
+  std::vector<int32_t> long_scenario(n_rows_total);
+  std::vector<int32_t> long_stage(n_rows_total);
+  std::vector<int32_t> long_block(n_rows_total);
+  std::vector<int32_t> long_uid(n_rows_total);
+  std::vector<double> long_value(use_float32 ? 0 : n_rows_total);
+  std::vector<float> long_value_f32(use_float32 ? n_rows_total : 0);
+
+  // Streams whose uid is -1 (no valid int32 `uid:<n>` label; see
+  // `OutputContext::FieldEntry::uid`) are reported once per table.
   int bad_uid_fields = 0;
   std::string_view bad_uid_first;
+  std::size_t row = 0;
   for (const auto& field : field_vector) {
     if (field.entries.empty() || field.prelude == nullptr) [[unlikely]] {
       continue;
     }
 
-    const Uid uid_val = detail::parse_uid_suffix(field.name);
+    const Uid uid_val = field.uid;
     if (uid_val < 0) [[unlikely]] {
       if (bad_uid_fields++ == 0) {
         bad_uid_first = field.name;
@@ -235,48 +247,34 @@ auto make_field_arrays_long(const FieldVector& field_vector,
     const auto& stage_uids = field.prelude->stage_uids;
     const auto& block_uids = field.prelude->block_uids;
     const auto n_rows = stage_uids.size();
+    const bool has_scenario = !scenario_uids.empty();
+    const bool has_block = !block_uids.empty();
+    const bool keep_all = keep_zeros || field.dense;
 
     for (const auto& [slot, sample] : field.entries) {
-      if (slot >= n_rows) [[unlikely]] {
-        // Slot beyond the prelude's row span — mirrors the historical
-        // `min(values.size(), prelude rows)` truncation of the dense
-        // writer.
+      // Slot beyond the prelude's row span — mirrors the historical
+      // `min(values.size(), prelude rows)` truncation of the dense
+      // writer.  Exact zeros (and, with `output_drop_rounded_zeros`,
+      // values stored as 0) are dropped unless the stream keeps them
+      // (duals, dense integer `_sol`); see the function docstring.
+      if (slot >= n_rows
+          || (!keep_all && !output_keeps_sparse_row(sample, rule)))
+      {
         continue;
       }
-      const Type v = static_cast<Type>(sample);
-      // Drop exact zeros to keep the file small on the typical 0.1 %
-      // dense gtopt output.  See function docstring above for the
-      // semantic implications.  Invalid grid slots never reach this
-      // loop at all: the sparse entries carry only the holder's own
-      // samples (that sparsity IS the long form's `valid` semantic).
-      if (v == Type {0} && !keep_zeros) {
-        continue;
-      }
-      // `Uid` is `int32_t`, the Arrow column type: every uid is stored
-      // as-is (`uid_val` is -1 on a malformed field name).
-      long_scenario.push_back(scenario_uids.empty() ? Uid {0}
-                                                    : scenario_uids[slot]);
-      long_stage.push_back(stage_uids[slot]);
-      long_block.push_back(block_uids.empty() ? Uid {0} : block_uids[slot]);
-      long_uid.push_back(uid_val);
-      // Round in double-precision first, *then* narrow.  Float32 has
-      // ~7 *binary*-significant digits; that is not the same as a
-      // decimal-grid round.  Without the explicit round_to_digits
-      // step the float32 holds whatever 24-bit mantissa is closest
-      // to the full-precision double — the low mantissa bytes vary
-      // chaotically across consecutive samples and BYTE_STREAM_SPLIT
-      // cannot exploit a shared decimal alignment.  Rounding first
-      // lands every value on the requested decimal grid, then the
-      // cast picks the nearest float32 to that grid point.  Result:
-      // consecutive samples share many more high bits → better BSS
-      // compression.
-      const double rounded =
-          round_to_digits(static_cast<double>(v), round_digits);
+      long_scenario[row] = has_scenario ? scenario_uids[slot] : Uid {0};
+      long_stage[row] = stage_uids[slot];
+      long_block[row] = has_block ? block_uids[slot] : Uid {0};
+      long_uid[row] = uid_val;
+      // The stored value (rounding / narrowing / mantissa trim of
+      // `output_precision`); a float32 one is exactly representable.
+      const double stored = output_stored_value(sample, rule);
       if (use_float32) {
-        long_value_f32.push_back(static_cast<float>(rounded));
+        long_value_f32[row] = static_cast<float>(stored);
       } else {
-        long_value.push_back(static_cast<Type>(rounded));
+        long_value[row] = stored;
       }
+      ++row;
     }
   }
 
@@ -289,129 +287,144 @@ auto make_field_arrays_long(const FieldVector& field_vector,
         bad_uid_first);
   }
 
-  // Note for future readers: we deliberately do NOT sort the
-  // accumulated rows.  The natural insertion order is already
-  // (uid, scenario, stage, block) — each outer field iteration
-  // emits one uid's worth of rows in the prelude's order, which is
-  // (scenario, stage, block).  That order is compression-friendly:
-  // long monotonic `uid` runs (3 600 rows per uid on the 2-year
-  // case), and within each uid block the `value` column is a
-  // single-scenario timeline (consecutive blocks have correlated
-  // dispatch → BSS finds shared high bytes).
-  //
-  // A re-sort by (uid, stage, block) was tried on 2026-05-19 and
-  // INCREASED the disk size from 265 MB to 274 MB on the 2-year
-  // case — that order interleaves scenarios within each (stage,
-  // block) slot, breaking the within-scenario value smoothness.
-  // If you ever consider re-introducing a sort, measure on a real
-  // case first; the natural order is the right one for this data.
-
-  std::vector<ArrowField> fields {
-      arrow::field("scenario", arrow::int32()),
-      arrow::field("stage", arrow::int32()),
-      arrow::field("block", arrow::int32()),
-      arrow::field("uid", arrow::int32()),
-      arrow::field("value",
-                   use_float32 ? arrow::float32() : ArrowTraits<Type>::type()),
-  };
-  std::vector<ArrowArray> arrays {
-      make_array<int32_t>(long_scenario),
-      make_array<int32_t>(long_stage),
-      make_array<int32_t>(long_block),
-      make_array<int32_t>(long_uid),
-      use_float32 ? make_array<float>(long_value_f32)
-                  : make_array<Type>(long_value),
-  };
-
-  return std::pair {std::move(fields), std::move(arrays)};
+  std::vector<ArrowArray> arrays;
+  arrays.reserve(6);
+  arrays.push_back(long_vector_array(std::move(long_scenario)));
+  arrays.push_back(long_vector_array(std::move(long_stage)));
+  arrays.push_back(long_vector_array(std::move(long_block)));
+  arrays.push_back(long_vector_array(std::move(long_uid)));
+  arrays.push_back(use_float32 ? long_vector_array(std::move(long_value_f32))
+                               : long_vector_array(std::move(long_value)));
+  if (phase_uid.has_value()) {
+    arrays.push_back(long_vector_array(
+        std::vector<int32_t>(n_rows_total, static_cast<int32_t>(*phase_uid))));
+  }
+  return arrays;
 }
 
-template<typename Type = double, typename FieldVector>
+// The long-table schema, built once per process per shape (value
+// type × optional trailing `phase` column) instead of five
+// `arrow::field` + one `arrow::schema` allocations per table.
+[[nodiscard]] auto long_table_schema(bool use_float32, bool with_phase)
+    -> const std::shared_ptr<arrow::Schema>&
+{
+  constexpr auto index = [](bool f32, bool phase) -> std::size_t
+  { return (f32 ? std::size_t {2} : std::size_t {0}) + (phase ? 1 : 0); };
+  static const std::array<std::shared_ptr<arrow::Schema>, 4> kSchemas = [index]
+  {
+    std::array<std::shared_ptr<arrow::Schema>, 4> out;
+    for (const bool f32 : {false, true}) {
+      for (const bool phase : {false, true}) {
+        std::vector<ArrowField> fields {
+            arrow::field("scenario", arrow::int32()),
+            arrow::field("stage", arrow::int32()),
+            arrow::field("block", arrow::int32()),
+            arrow::field("uid", arrow::int32()),
+            arrow::field("value", f32 ? arrow::float32() : arrow::float64()),
+        };
+        if (phase) {
+          fields.push_back(arrow::field("phase", arrow::int32()));
+        }
+        out[index(f32, phase)] = arrow::schema(std::move(fields));
+      }
+    }
+    return out;
+  }();
+  return kSchemas[index(use_float32, with_phase)];
+}
+
+template<typename FieldVector>
 auto make_table(const FieldVector& field_vector,
-                int round_digits = 0,
-                bool keep_zeros = false)
+                const OutputValueRule& rule,
+                bool keep_zeros = false,
+                std::optional<Uid> phase_uid = std::nullopt)
     -> arrow::Result<std::shared_ptr<arrow::Table>>
 {
   // Output is long-only: one row per (scenario, stage, block, uid) cell —
   // non-zero cells only unless `keep_zeros` (dual files).  Wide output is no
   // longer supported — convert long files externally if a wide shape is
-  // needed.
-  auto [fields, arrays] =
-      make_field_arrays_long<Type>(field_vector, round_digits, keep_zeros);
-
-  return arrow::Table::Make(arrow::schema(std::move(fields)),
-                            std::move(arrays));
+  // needed.  `phase_uid` (per_scene): explicit int32 `phase` column, last
+  // in the file.  A hive-dataset read of either layout yields the same
+  // column SET (`scenario, stage, block, uid, value` + `scene`, `phase`):
+  // under `per_phase` pyarrow appends `scene, phase` from the directory
+  // names, under `per_scene` it appends `scene` after the file's `phase`.
+  const bool use_float32 = output_value_float32(rule);
+  const auto arrays =
+      make_field_arrays_long(field_vector, rule, keep_zeros, phase_uid);
+  return arrow::Table::Make(
+      long_table_schema(use_float32, phase_uid.has_value()), arrays);
 }
 
 // Translate a pre-validated codec name to a parquet::Compression enum value.
 //
 // The codec has already been probed for availability by probe_parquet_codec()
 // at program startup and stored in Options::output_compression.  This
-// function only does the name→enum translation; no runtime availability
-// check is needed here.
+// function only does the name→enum translation (`parquet_codec_from_name`,
+// table_file_writer.hpp); an unknown name writes uncompressed.
 [[nodiscard]] auto resolve_parquet_codec(std::string_view zfmt)
 {
-  using codec_t = decltype(parquet::Compression::UNCOMPRESSED);
-  // Small fixed table — linear scan is cheaper than a hash lookup and
-  // avoids constructing a std::string from the string_view key.
-  //
-  // Keep in lock-step with `probe_parquet_codec` (see below) and with
-  // the JSON-side `CompressionCodec` enum in `planning_enums.hpp`.
-  // Pre-2026-05-19 this table was missing entries for `snappy`, `lz4`,
-  // `lz4_raw`, and `brotli`: the codecs all parsed clean in
-  // `probe_parquet_codec` (so the log printed `Output compression
-  // codec: lz4`) but `resolve_parquet_codec` then fell off the loop
-  // and returned UNCOMPRESSED.  Result: every parquet column was
-  // written uncompressed even though the user had asked for snappy
-  // or lz4.  See the plp_2y (gtopt-cases) bloat regression.
-  static constexpr std::array<std::pair<std::string_view, codec_t>, 9>
-      codec_map {
-          {
-              {"", parquet::Compression::UNCOMPRESSED},
-              {"none", parquet::Compression::UNCOMPRESSED},
-              {"uncompressed", parquet::Compression::UNCOMPRESSED},
-              {"snappy", parquet::Compression::SNAPPY},
-              {"gzip", parquet::Compression::GZIP},
-              {"brotli", parquet::Compression::BROTLI},
-              {"zstd", parquet::Compression::ZSTD},
-              // Parquet rejects `LZ4_FRAME` (an Arrow-level frame
-              // wrapper) — use `LZ4` (the legacy Hadoop variant) for
-              // the JSON/CLI keyword `lz4`, which parquet writers
-              // accept.  The "raw" parquet LZ4 codec is `LZ4_RAW` but
-              // it is not in the Arrow enum at this version, and
-              // `LZ4` is the codec downstream Spark / Arrow readers
-              // expect for any "lz4"-tagged file.
-              {"lz4", parquet::Compression::LZ4},
-              {"lzo", parquet::Compression::LZO},
-          },
-      };
-  for (const auto& [name, codec] : codec_map) {
-    if (name == zfmt) {
-      return codec;
-    }
-  }
-  return parquet::Compression::UNCOMPRESSED;
+  return parquet_codec_from_name(zfmt).value_or(
+      arrow::Compression::UNCOMPRESSED);
 }
 
-auto parquet_write_table(const auto& fpath,
-                         const auto& table,
-                         const auto& zfmt,
-                         bool confidential = false) -> arrow::Status
+/// Writer properties of every result-stream Parquet file.  @p per_scene
+/// (the `per_scene` layout: one file per scene, one row group per phase)
+/// keeps min/max statistics on the `phase` and `stage` key columns so a
+/// reader filtering one phase or stage prunes whole row groups, and lifts
+/// the row-group length cap so a phase is never split.
+/// The level handed to Arrow for codec @p codec: `0` (or a codec
+/// without levels) = the codec's default, else @p level clamped to the
+/// codec's range (`output_compression_level`).
+[[nodiscard]] auto output_codec_level(arrow::Compression::type codec, int level)
+    -> int
 {
-  auto filename = std::format("{}.parquet", fpath.string());
-  // Output certificate: hash the bytes while they are written (the
-  // ciphertext when every output is sealed, confidential_mode.hpp).
-  auto maybe_output = gtopt::open_output_stream(filename, confidential);
-  if (!maybe_output) {
-    SPDLOG_CRITICAL("Cannot open Parquet output file '{}': {}",
-                    filename,
-                    maybe_output.error());
-    return arrow::Status::IOError(maybe_output.error());
-  }
-  const auto output = std::move(*maybe_output);
+  return table_codec_level(codec, level);
+}
 
+/// True when @p schema has a float32 `value` column.
+[[nodiscard]] auto output_value_is_float32(const arrow::Schema& schema) -> bool
+{
+  const auto field = schema.GetFieldByName("value");
+  return field != nullptr && field->type()->id() == arrow::Type::FLOAT;
+}
+
+/// The encoding of the `value` column: `auto` = plain for float32 (the
+/// element-major rows repeat whole 4-byte words that zstd matches),
+/// byte_stream_split for float64.
+[[nodiscard]] auto output_value_parquet_encoding(const OutputEncoding& encoding,
+                                                 bool float32) noexcept
+    -> parquet::Encoding::type
+{
+  switch (encoding.value_encoding) {
+    case OutputValueEncoding::plain:
+      return parquet::Encoding::PLAIN;
+    case OutputValueEncoding::byte_stream_split:
+      return parquet::Encoding::BYTE_STREAM_SPLIT;
+    case OutputValueEncoding::auto_select:
+      break;
+  }
+  // The split only pays when the low mantissa bytes are zeroed (a
+  // trimmed float64): measured on CEN 2y, see `OutputEncoding`.
+  return !float32 && encoding.float64_bits <= OutputEncoding::kAutoSplitMaxBits
+      ? parquet::Encoding::BYTE_STREAM_SPLIT
+      : parquet::Encoding::PLAIN;
+}
+
+auto make_parquet_props(std::string_view zfmt,
+                        bool per_scene,
+                        const OutputEncoding& encoding,
+                        bool float32_value)
+    -> std::shared_ptr<parquet::WriterProperties>
+{
   parquet::WriterProperties::Builder props_builder;
-  props_builder.compression(resolve_parquet_codec(zfmt));
+  const auto codec = resolve_parquet_codec(zfmt);
+  props_builder.compression(codec);
+  if (const auto level = output_codec_level(codec, encoding.compression_level);
+      level != arrow::util::kUseDefaultCompressionLevel)
+  {
+    props_builder.compression_level(level);
+  }
+
   // Trim per-column parquet footer metadata.  Two on-by-default features
   // add per-column footer bytes for no benefit here:
   //
@@ -447,92 +460,126 @@ auto parquet_write_table(const auto& fpath,
   // Arrow accepts the property silently.  See also `make_field_arrays_long`
   // for the matching round-to-1e-8 step that maximises the benefit (more
   // zero bytes in the mantissa tail → better zstd ratio).
-  props_builder.encoding("value", parquet::Encoding::BYTE_STREAM_SPLIT);
+  //
+  // `output_value_encoding` (default `auto`) picks PLAIN for a float32
+  // column instead: inside a phase the rows are element-major, so one
+  // unit at the same output in consecutive blocks repeats whole 4-byte
+  // words, long matches for zstd that the split cuts into four streams
+  // (CEN 2y, float32: plain 10 % smaller).  The split stays for float64.
+  props_builder.encoding(
+      "value", output_value_parquet_encoding(encoding, float32_value));
   props_builder.disable_dictionary("value");
 
-  const auto props = props_builder.build();
+  // Key columns (`output_key_encoding = delta`): DELTA_BINARY_PACKED
+  // instead of a dictionary page per column and row group.  Sorted or
+  // slowly varying int32 runs pack into a few bits per row, with no
+  // per-row-group dictionary to repeat.  A column a table lacks (`phase`
+  // under per_phase) is a harmless no-op, as for `value` above.
+  if (encoding.key_encoding == OutputKeyEncoding::delta) {
+    for (const auto* key : {"scenario", "stage", "block", "uid", "phase"}) {
+      props_builder.disable_dictionary(key);
+      props_builder.encoding(key, parquet::Encoding::DELTA_BINARY_PACKED);
+    }
+  }
 
+  if (per_scene) {
+    props_builder.enable_statistics("phase");
+    props_builder.enable_statistics("stage");
+    // One row group per phase: never split a phase's rows (2^30).
+    constexpr std::int64_t max_rows_per_group = 1'073'741'824;
+    props_builder.max_row_group_length(max_rows_per_group);
+  }
+  return props_builder.build();
+}
+
+/// The generic writer's options for one result-stream file: staged,
+/// bulk, the parent directory already created by the caller.
+[[nodiscard]] auto result_stream_options(bool confidential) -> TableWriteOptions
+{
+  return TableWriteOptions {
+      .csv_quoting = TableCsvQuoting::arrow_default,
+      .confidential = confidential,
+      .critical = false,
+      .create_parent = false,
+  };
+}
+
+/// `write_*_table_file` result as an Arrow status.
+[[nodiscard]] auto as_arrow_status(
+    const std::expected<std::filesystem::path, std::string>& written)
+    -> arrow::Status
+{
+  return written ? arrow::Status::OK()
+                 : arrow::Status::IOError(written.error());
+}
+
+auto parquet_write_table(const auto& fpath,
+                         const auto& table,
+                         const auto& zfmt,
+                         const OutputEncoding& encoding,
+                         bool confidential = false) -> arrow::Status
+{
+  const auto filename = std::format("{}.parquet", fpath.string());
+  const auto props =
+      make_parquet_props(zfmt,
+                         /*per_scene=*/false,
+                         encoding,
+                         output_value_is_float32(*table->schema()));
+  // Output certificate: the bytes are hashed while they are written (the
+  // ciphertext when every output is sealed, confidential_mode.hpp).
+  //
   // Run manifest: tag the file with the run that wrote it
-  // (`gtopt.manifest_id` footer key-value metadata).  parquet::arrow
-  // drops Arrow schema metadata unless `store_schema` is set, so the key
-  // goes into the footer via `FileWriter::AddKeyValueMetadata`.  With
-  // the manifest off the original one-call `WriteTable` path runs.
-  arrow::Status status;
-  if (const auto id = active_manifest_id(); id.empty()) {
-    status = parquet::arrow::WriteTable(
-        *table, arrow::default_memory_pool(), output, 4 * 1024 * 1024, props);
-  } else {
-    status = [&] -> arrow::Status
-    {
-      ARROW_ASSIGN_OR_RAISE(
-          auto writer,
-          parquet::arrow::FileWriter::Open(
-              *table->schema(), arrow::default_memory_pool(), output, props));
-      ARROW_RETURN_NOT_OK(writer->WriteTable(*table, 4 * 1024 * 1024));
-      ARROW_RETURN_NOT_OK(
-          writer->AddKeyValueMetadata(arrow::KeyValueMetadata::Make(
-              {std::string {RunManifest::metadata_key}}, {id})));
-      return writer->Close();
-    }();
+  // (`gtopt.manifest_id` footer key-value metadata).  With the manifest
+  // off the original one-call `WriteTable` path runs.
+  auto options = result_stream_options(confidential);
+  if (const auto id = active_manifest_id(); !id.empty()) {
+    options.footer_metadata.emplace_back(
+        std::string {RunManifest::metadata_key}, id);
   }
-  if (!status.ok()) {
+  const auto written =
+      write_parquet_table_file(*table, filename, props, options);
+  if (!written) {
     SPDLOG_CRITICAL(
-        "Parquet file write failed for '{}': {}", filename, status.ToString());
+        "Parquet file write failed for '{}': {}", filename, written.error());
   }
-  return status;
+  return as_arrow_status(written);
 }
 
 auto csv_write_table_plain(const auto& fpath,
                            const auto& table,
                            bool confidential = false)
 {
-  auto filename = std::format("{}.csv", fpath.string());
-  auto maybe_output = gtopt::open_output_stream(filename, confidential);
-  if (!maybe_output) {
-    return arrow::Status::IOError(maybe_output.error());
-  }
-  const auto output = std::move(*maybe_output);
-
-  const auto write_options = arrow::csv::WriteOptions::Defaults();
-  auto status = WriteCSV(*table.get(), write_options, output.get());
-  if (status.ok()) {
-    status = output->Close();
-  }
-  if (!status.ok()) {
+  const auto filename = std::format("{}.csv", fpath.string());
+  const auto written =
+      write_csv_table_file(*table,
+                           filename,
+                           arrow::Compression::UNCOMPRESSED,
+                           result_stream_options(confidential));
+  if (!written) {
     SPDLOG_CRITICAL(
-        "CSV file write failed for '{}': {}", filename, status.ToString());
+        "CSV file write failed for '{}': {}", filename, written.error());
   }
-  return status;
+  return as_arrow_status(written);
 }
 
 auto csv_write_table_compressed(const auto& fpath,
                                 const auto& table,
                                 arrow::Compression::type compression,
                                 const std::string& ext,
+                                int level,
                                 bool confidential = false)
 {
-  auto filename = std::format("{}.csv.{}", fpath.string(), ext);
-  auto maybe_output = gtopt::open_output_stream(filename, confidential);
-  if (!maybe_output) {
-    return arrow::Status::IOError(maybe_output.error());
-  }
-  const auto file_output = std::move(*maybe_output);
-  ARROW_ASSIGN_OR_RAISE(const auto codec,
-                        arrow::util::Codec::Create(compression));
-  ARROW_ASSIGN_OR_RAISE(
-      const auto compressed_output,
-      arrow::io::CompressedOutputStream::Make(codec.get(), file_output));
-
-  const auto write_options = arrow::csv::WriteOptions::Defaults();
-  ARROW_RETURN_NOT_OK(
-      WriteCSV(*table.get(), write_options, compressed_output.get()));
-  ARROW_RETURN_NOT_OK(compressed_output->Close());
-  return file_output->Close();
+  const auto filename = std::format("{}.csv.{}", fpath.string(), ext);
+  auto options = result_stream_options(confidential);
+  options.compression_level = level;
+  return as_arrow_status(
+      write_csv_table_file(*table, filename, compression, options));
 }
 
 auto csv_write_table(const auto& fpath,
                      const auto& table,
                      const auto& zfmt,
+                     const OutputEncoding& encoding,
                      bool confidential = false)
 {
   // The codec has already been validated by probe_parquet_codec() at startup.
@@ -540,12 +587,20 @@ auto csv_write_table(const auto& fpath,
     return csv_write_table_plain(fpath, table, confidential);
   }
   if (zfmt == "zstd") {
-    return csv_write_table_compressed(
-        fpath, table, arrow::Compression::ZSTD, "zst", confidential);
+    return csv_write_table_compressed(fpath,
+                                      table,
+                                      arrow::Compression::ZSTD,
+                                      "zst",
+                                      encoding.compression_level,
+                                      confidential);
   }
   if (zfmt == "gzip") {
-    return csv_write_table_compressed(
-        fpath, table, arrow::Compression::GZIP, "gz", confidential);
+    return csv_write_table_compressed(fpath,
+                                      table,
+                                      arrow::Compression::GZIP,
+                                      "gz",
+                                      encoding.compression_level,
+                                      confidential);
   }
   // Unknown codec — should not reach here after probe_parquet_codec().
   SPDLOG_WARN("CSV compression '{}' is not recognised; writing uncompressed",
@@ -557,25 +612,26 @@ auto write_table(std::string_view fmt,
                  const auto& fpath,
                  const auto& table,
                  std::string_view zfmt,
+                 const OutputEncoding& encoding,
                  bool confidential = false)
 {
   arrow::Status status;
   if (fmt == "parquet") {
-    status = parquet_write_table(fpath, table, zfmt, confidential);
+    status = parquet_write_table(fpath, table, zfmt, encoding, confidential);
   } else {
-    status = csv_write_table(fpath, table, zfmt, confidential);
+    status = csv_write_table(fpath, table, zfmt, encoding, confidential);
   }
 
   return status;
 }
 
-template<typename Type = double>
 auto create_tables(std::string_view fmt,
                    SceneUid scene_uid,
                    PhaseUid phase_uid,
                    auto&& output_directory,
                    auto&& field_vector_map,
-                   int round_digits = 0)
+                   const OutputValueRule& rule,
+                   bool per_scene = false)
 {
   using PathTable =
       std::pair<std::filesystem::path, std::shared_ptr<arrow::Table>>;
@@ -585,7 +641,11 @@ auto create_tables(std::string_view fmt,
   const auto dirpath = std::filesystem::path(output_directory);
   const auto scene_part = std::format("scene={}", scene_uid);
   const auto phase_part = std::format("phase={}", phase_uid);
-  const auto csv_shard_suffix = std::format("_s{}_p{}", scene_uid, phase_uid);
+  // `per_scene` drops the phase from the path (one file per scene, the
+  // phase becomes a column and a row group).
+  const auto csv_shard_suffix = per_scene
+      ? std::format("_s{}", scene_uid)
+      : std::format("_s{}_p{}", scene_uid, phase_uid);
 
   for (auto&& [class_fname, vfields] : field_vector_map) {
     // Key is std::array<std::string_view, 3> = (cname, fname, sname).
@@ -598,19 +658,27 @@ auto create_tables(std::string_view fmt,
     // Dual files are dense: every (scenario, stage, block, uid) cell of
     // a row that exists in the LP is written, zeros included.
     const bool keep_zeros = class_fname[2] == "dual";
-    const auto mtable = make_table<Type>(vfields, round_digits, keep_zeros);
+    auto mtable = make_table(
+        vfields,
+        rule,
+        keep_zeros,
+        per_scene ? std::optional<Uid> {Uid {phase_uid}} : std::nullopt);
 
     const auto cname_dir = dirpath / cname;
 
     // Parquet: hive-partitioned directory
-    //   {cname}/{fname_stem}.parquet/scene=<N>/phase=<M>/part{.parquet}
-    // CSV: per-(scene, phase) shard in the class directory
-    //   {cname}/{fname_stem}_s<N>_p<M>{.csv,.csv.zst,.csv.gz}
+    //   per_phase: {cname}/{fname_stem}.parquet/scene=<N>/phase=<M>/part
+    //   per_scene: {cname}/{fname_stem}.parquet/scene=<N>/part
+    // CSV: shard in the class directory
+    //   per_phase: {cname}/{fname_stem}_s<N>_p<M>{.csv,.csv.zst,.csv.gz}
+    //   per_scene: {cname}/{fname_stem}_s<N>{.csv,.csv.zst,.csv.gz}
     std::filesystem::path dir_to_create;
     std::filesystem::path fpath;
     if (fmt == "parquet") {
-      dir_to_create =
-          cname_dir / (fname_stem + ".parquet") / scene_part / phase_part;
+      dir_to_create = cname_dir / (fname_stem + ".parquet") / scene_part;
+      if (!per_scene) {
+        dir_to_create /= phase_part;
+      }
       fpath = dir_to_create / "part";
     } else {
       fpath = cname_dir / (fname_stem + csv_shard_suffix);
@@ -622,20 +690,25 @@ auto create_tables(std::string_view fmt,
       dir_to_create = fpath.parent_path();
     }
 
+    // per_scene: the scene's writer creates the directory once, when it
+    // opens the file; creating it here would cost one mkdir per stream
+    // per cell (~52x the files).
     std::error_code ec;
-    sandbox_create_directories(dir_to_create, ec);
+    if (!per_scene) {
+      sandbox_create_directories(dir_to_create, ec);
+    }
     if (ec) {
-      SPDLOG_CRITICAL("Cannot create output directory '{}': {}",
-                      dir_to_create.string(),
-                      ec.message());
+      gtopt::record_output_write_failure(
+          dir_to_create.string(),
+          std::format("cannot create the output directory: {}", ec.message()));
       continue;
     }
 
     if (!mtable.ok()) {
-      SPDLOG_CRITICAL("Cannot create table '{}/{}': {}",
-                      cname,
-                      fname_stem,
-                      mtable.status().ToString());
+      gtopt::record_output_write_failure(
+          std::format("{}/{}", cname, fname_stem),
+          std::format("cannot build the table: {}",
+                      mtable.status().ToString()));
       continue;
     }
     path_tables.emplace_back(std::move(fpath), *mtable);
@@ -648,6 +721,68 @@ auto create_tables(std::string_view fmt,
 
 namespace gtopt
 {
+
+double trim_mantissa(double v, int bits) noexcept
+{
+  constexpr int kDoubleBits = 53;  // significant bits of a double
+  const int keep = std::clamp(bits, 1, kDoubleBits);
+  if (keep == kDoubleBits || !std::isfinite(v)) {
+    return v;
+  }
+  const auto drop = static_cast<unsigned>(kDoubleBits - keep);
+  const auto raw = std::bit_cast<std::uint64_t>(v);
+  const std::uint64_t unit = std::uint64_t {1} << drop;
+  const std::uint64_t mask = unit - 1;
+  const std::uint64_t half = unit >> 1U;
+  const std::uint64_t rest = raw & mask;
+  std::uint64_t out = raw & ~mask;
+  // Round to nearest, ties to even (on the kept last bit).  The
+  // sign / exponent / mantissa bit pattern is monotone in |v|, so the
+  // carry into the exponent is the correct round-up to the next binade.
+  if (rest > half || (rest == half && (out & unit) != 0)) {
+    out += unit;
+  }
+  const auto trimmed = std::bit_cast<double>(out);
+  return std::isfinite(trimmed) ? trimmed : std::bit_cast<double>(raw & ~mask);
+}
+
+bool output_value_float32(const OutputValueRule& rule) noexcept
+{
+  if (rule.precision.has_value()) {
+    return *rule.precision == OutputPrecision::float32;
+  }
+  return rule.round_digits >= 1 && rule.round_digits <= 7;
+}
+
+double output_stored_value(double v, const OutputValueRule& rule) noexcept
+{
+  if (rule.precision == OutputPrecision::full) {
+    return v;
+  }
+  if (rule.precision == OutputPrecision::bits) {
+    const double trimmed = trim_mantissa(v, rule.mantissa_bits);
+    // `output_round_decimals` as the absolute zero floor: noise below
+    // half the decimal grid is stored as 0.
+    if (rule.round_digits > 0
+        && std::abs(trimmed) < 0.5 * std::pow(10.0, -rule.round_digits))
+    {
+      return 0.0;
+    }
+    return trimmed;
+  }
+  const double rounded = round_to_digits(v, rule.round_digits);
+  return output_value_float32(rule)
+      ? static_cast<double>(static_cast<float>(rounded))
+      : rounded;
+}
+
+bool output_keeps_sparse_row(double v, const OutputValueRule& rule) noexcept
+{
+  if (v == 0.0) {
+    return false;
+  }
+  return !rule.drop_rounded_zeros || output_stored_value(v, rule) != 0.0;
+}
 
 auto detail::parse_uid_suffix(std::string_view fname) noexcept -> Uid
 {
@@ -671,7 +806,8 @@ arrow::Status write_output_table(std::string_view format,
                                  const std::filesystem::path& stem,
                                  const ArrowTable& table,
                                  std::string_view compression,
-                                 bool confidential)
+                                 bool confidential,
+                                 const OutputEncoding& encoding)
 {
   std::error_code ec;
   // false also means "already there": only the error code tells a failure.
@@ -680,7 +816,7 @@ arrow::Status write_output_table(std::string_view format,
     return arrow::Status::IOError(
         std::format("cannot create '{}'", stem.parent_path().string()));
   }
-  return write_table(format, stem, table, compression, confidential);
+  return write_table(format, stem, table, compression, encoding, confidential);
 }
 
 std::string probe_parquet_codec(std::string_view requested)
@@ -716,7 +852,7 @@ std::string probe_parquet_codec(std::string_view requested)
   // whether the codec was actually compiled into the linked Arrow library,
   // unlike parquet::IsCodecSupported() which only validates the enum value.
   if (arrow::util::Codec::IsAvailable(it->second)) {
-    spdlog::info("Output compression codec: {}", requested);
+    SPDLOG_INFO("Output compression codec: {}", requested);
     return std::string(requested);
   }
 
@@ -738,35 +874,230 @@ std::string probe_parquet_codec(std::string_view requested)
   return "";
 }
 
-void OutputContext::write() const
+namespace
+{
+
+/// Remove one leaf (and its sealed twin) of the other layout; true when a
+/// file was removed.  Errors are ignored: a leaf that cannot be removed is
+/// reported by the reader's mixed-layout check.
+bool remove_layout_leaf(const std::filesystem::path& file) noexcept
+{
+  bool removed = false;
+  for (const auto* suffix : {"", ".gtseal"}) {
+    std::error_code ec;
+    removed = std::filesystem::remove(file.string() + suffix, ec) || removed;
+  }
+  return removed;
+}
+
+/// `<base><ext>` for every CSV extension gtopt writes.
+bool remove_csv_leaves(const std::string& base) noexcept
+{
+  bool removed = false;
+  for (const auto* ext : {".csv", ".csv.zst", ".csv.gz"}) {
+    removed = remove_layout_leaf(base + ext) || removed;
+  }
+  return removed;
+}
+
+/// Remove the file of @p stem (`.parquet` or `.csv[.zst|.gz]`, sealed
+/// or not) that an earlier run left, so a stream that is empty in this
+/// run (`output_write_empty = false`: no file) leaves no stale data.
+bool remove_stale_output_leaf(std::string_view format,
+                              const std::filesystem::path& stem) noexcept
+{
+  return format == "parquet" ? remove_layout_leaf(stem.string() + ".parquet")
+                             : remove_csv_leaves(stem.string());
+}
+
+/// Index of the `_p<digits>` suffix of a per_phase CSV stem, or npos.
+std::size_t per_phase_suffix(std::string_view name) noexcept
+{
+  const auto pos = name.rfind("_p");
+  if (pos == std::string_view::npos || pos + 2 == name.size()) {
+    return std::string_view::npos;
+  }
+  const auto digits = name.substr(pos + 2);
+  return std::ranges::all_of(digits,
+                             [](char c) { return c >= '0' && c <= '9'; })
+      ? pos
+      : std::string_view::npos;
+}
+
+/// Files of the other layout removed so far (`other_layout_leaves_removed`).
+std::atomic<std::size_t>& other_layout_removed_counter() noexcept
+{
+  static std::atomic<std::size_t> removed {0};
+  return removed;
+}
+
+}  // namespace
+
+PerSceneFdBudget per_scene_fd_budget(std::size_t streams,
+                                     std::size_t scene_slots,
+                                     std::size_t cap,
+                                     std::size_t max_expansion) noexcept
+{
+  PerSceneFdBudget out;
+  out.streams_budget = streams + (streams / 4) + 8;
+  out.open_scenes = std::min(
+      scene_slots, (cap + 1) * std::max<std::size_t>(max_expansion, 1));
+  out.needed = (static_cast<std::uint64_t>(out.streams_budget)
+                * static_cast<std::uint64_t>(out.open_scenes))
+      + per_scene_reserved_fds;
+  return out;
+}
+
+std::vector<std::size_t> per_scene_probe_cells(
+    std::span<const std::uint8_t> skipped, std::size_t num_phases)
+{
+  std::vector<std::size_t> probes;
+  const auto first = std::ranges::find(skipped, std::uint8_t {0});
+  if (first == skipped.end() || num_phases == 0) {
+    return probes;
+  }
+  const auto i = static_cast<std::size_t>(first - skipped.begin());
+  probes.push_back(i);
+  // Scene-major: the probe scene's cells are [row, row + num_phases).
+  const auto row = i - (i % num_phases);
+  const auto end = std::min(row + num_phases, skipped.size());
+  for (auto k = end; k-- > i + 1;) {
+    if (skipped[k] == 0) {
+      probes.push_back(k);
+      break;
+    }
+  }
+  return probes;
+}
+
+std::size_t other_layout_leaves_removed() noexcept
+{
+  return other_layout_removed_counter().load(std::memory_order_relaxed);
+}
+
+namespace
+{
+
+void clear_other_layout_leaves_impl(std::string_view format,
+                                    const std::filesystem::path& stem,
+                                    bool per_scene,
+                                    std::span<const Uid> phase_uids)
+{
+  std::size_t removed = 0;
+  if (format == "parquet") {
+    if (per_scene) {
+      // <field>.parquet/scene=<S>/part -> scene=<S>/phase=*/part.parquet
+      const auto scene_dir = stem.parent_path();
+      std::error_code ec;
+      std::vector<std::filesystem::path> phase_dirs;
+      for (const auto& entry :
+           std::filesystem::directory_iterator(scene_dir, ec))
+      {
+        if (entry.path().filename().string().starts_with("phase=")) {
+          phase_dirs.push_back(entry.path());
+        }
+      }
+      for (const auto& dir : phase_dirs) {
+        if (remove_layout_leaf(dir / "part.parquet")) {
+          ++removed;
+        }
+        std::error_code rm_ec;
+        std::filesystem::remove(dir, rm_ec);  // only when now empty
+      }
+    } else if (remove_layout_leaf(stem.parent_path().parent_path()
+                                  / "part.parquet"))
+    {
+      // <field>.parquet/scene=<S>/phase=<P>/part -> scene=<S>/part.parquet
+      ++removed;
+    }
+  } else if (per_scene) {
+    // <field>_s<S> -> <field>_s<S>_p<P>.csv[.zst|.gz] of every phase
+    const auto base = stem.string();
+    for (const auto uid : phase_uids) {
+      if (remove_csv_leaves(std::format("{}_p{}", base, uid))) {
+        ++removed;
+      }
+    }
+  } else {
+    // <field>_s<S>_p<P> -> <field>_s<S>.csv[.zst|.gz]
+    const auto name = stem.filename().string();
+    if (const auto pos = per_phase_suffix(name);
+        pos != std::string_view::npos
+        && remove_csv_leaves(
+            (stem.parent_path() / name.substr(0, pos)).string()))
+    {
+      ++removed;
+    }
+  }
+  if (removed > 0) {
+    other_layout_removed_counter().fetch_add(removed,
+                                             std::memory_order_relaxed);
+    SPDLOG_DEBUG(
+        "  output: removed {} file(s) of the {} layout left by an earlier "
+        "run for '{}'",
+        removed,
+        per_scene ? "per_phase" : "per_scene",
+        stem.string());
+  }
+}
+
+}  // namespace
+
+void clear_other_layout_leaves(std::string_view format,
+                               const std::filesystem::path& stem,
+                               bool per_scene,
+                               std::span<const Uid> phase_uids) noexcept
+{
+  try {
+    clear_other_layout_leaves_impl(format, stem, per_scene, phase_uids);
+  } catch (const std::exception& ex) {
+    try {
+      SPDLOG_WARN("  output: cannot clear the other layout of '{}': {}",
+                  stem.string(),
+                  ex.what());
+    } catch (...) {  // NOLINT(bugprone-empty-catch): logging is best effort
+    }
+  } catch (...) {  // NOLINT(bugprone-empty-catch): never throws
+  }
+}
+
+void OutputContext::write(OutputSceneSink* sink) const
 {
   const auto fmt = options().output_format();
   const auto zfmt = options().output_compression();
-  const auto round_digits = options().output_round_decimals();
+  const auto encoding = options().output_encoding();
+  const auto value_rule = options().output_value_rule();
+  // `per_scene` needs the run's sink to order the phases of each file;
+  // a cell written without one (a direct `SystemLP::write_out()` call)
+  // falls back to the `per_phase` files.
+  const bool per_scene = sink != nullptr
+      && options().output_partition() == OutputPartition::per_scene;
   // A nonanticipative scene merge solves several input scenes as ONE LP
   // scene; split this cell's rows back into the original scenes so the
   // `scene=<uid>` partitions (CSV `_s<uid>` shards) keep the layout of an
   // unmerged run.  Streams without a scenario axis (stage-only) go to every
   // original scene, as each scene LP would have written its own copy.
   const auto& scene_merge = sc.get().simulation().scene_merge();
-  auto path_tables = [&]
+  using PathTables = decltype(create_tables(fmt,
+                                            m_scene_uid_,
+                                            m_phase_uid_,
+                                            options().output_directory(),
+                                            field_vector_map,
+                                            value_rule,
+                                            per_scene));
+  std::vector<std::pair<Uid, PathTables>> scene_tables;
+  if (!scene_merge.has_value()
+      || scene_merge->merged_scene.uid != m_scene_uid_.value())
   {
-    if (!scene_merge.has_value()
-        || scene_merge->merged_scene.uid != m_scene_uid_.value())
-    {
-      return create_tables(fmt,
-                           m_scene_uid_,
-                           m_phase_uid_,
-                           options().output_directory(),
-                           field_vector_map,
-                           round_digits);
-    }
-    decltype(create_tables(fmt,
-                           m_scene_uid_,
-                           m_phase_uid_,
-                           options().output_directory(),
-                           field_vector_map,
-                           round_digits)) all_tables;
+    scene_tables.emplace_back(Uid {m_scene_uid_},
+                              create_tables(fmt,
+                                            m_scene_uid_,
+                                            m_phase_uid_,
+                                            options().output_directory(),
+                                            field_vector_map,
+                                            value_rule,
+                                            per_scene));
+  } else {
     for (const auto& scene : scene_merge->original_scenes) {
       const auto keep = [&](Uid scenario_uid)
       {
@@ -793,9 +1124,11 @@ void OutputContext::write() const
           }
           if (!entries.empty()) {
             scene_fields.push_back(FieldEntry {
-                .name = field.name,
+                .uid = field.uid,
                 .entries = std::move(entries),
                 .prelude = field.prelude,
+                .dense = field.dense,
+                .name = field.name,
             });
           }
         }
@@ -803,79 +1136,79 @@ void OutputContext::write() const
           scene_map.emplace(key, std::move(scene_fields));
         }
       }
-      auto tables = create_tables(fmt,
-                                  make_uid<Scene>(scene.uid),
-                                  m_phase_uid_,
-                                  options().output_directory(),
-                                  scene_map,
-                                  round_digits);
-      std::ranges::move(tables, std::back_inserter(all_tables));
+      scene_tables.emplace_back(scene.uid,
+                                create_tables(fmt,
+                                              make_uid<Scene>(scene.uid),
+                                              m_phase_uid_,
+                                              options().output_directory(),
+                                              scene_map,
+                                              value_rule,
+                                              per_scene));
     }
-    return all_tables;
-  }();
+  }
+
+  // `output_write_empty = false`: a stream without rows gets no file
+  // (a Parquet file of a schema and a footer only, ~1 KB each); an
+  // earlier run's file of the same leaf is removed instead.  The
+  // per_scene sink applies the same rule per scene file.
+  if (!per_scene && !encoding.write_empty) {
+    for (auto& [scene_uid, tables] : scene_tables) {
+      std::erase_if(tables,
+                    [&](const auto& path_table)
+                    {
+                      const auto& [path, table] = path_table;
+                      if (table->num_rows() > 0) {
+                        return false;
+                      }
+                      clear_other_layout_leaves(fmt, path, /*per_scene=*/false);
+                      std::ignore = remove_stale_output_leaf(fmt, path);
+                      if (fmt == "parquet") {
+                        // the `phase=<P>` directory, only when now empty
+                        std::error_code ec;
+                        std::filesystem::remove(path.parent_path(), ec);
+                      }
+                      return true;
+                    });
+    }
+  }
 
   SPDLOG_DEBUG(
-      "  Writing {} output tables to '{}' "
-      "(scene={}, phase={}, format={}, compression={})",
-      path_tables.size(),
+      "  Writing output tables of {} scene(s) to '{}' "
+      "(scene={}, phase={}, format={}, compression={}, layout={})",
+      scene_tables.size(),
       options().output_directory(),
       m_scene_uid_,
       m_phase_uid_,
       fmt,
-      zfmt);
+      zfmt,
+      per_scene ? "per_scene" : "per_phase");
 
-  // Per-cell shard-write throttle.  Earlier the per-(scene, phase)
-  // ``OutputContext::write`` spawned one ``std::jthread`` per shard
-  // (one per element class' parquet file).  Combined with the
-  // parent ``PlanningLP::write_out`` cell pool (cpu_factor=1.0 →
-  // ~20 cells in flight on a 20-core host) and ~55 shards per cell,
-  // ~1100 jthreads piled into Arrow's default memory pool and
-  // parquet encoders simultaneously, producing pathological lock
-  // contention (observed on the large hydrothermal case: 60s+ per-cell
-  // ``oc.write`` wall time when the inner storm peaked).  A static
-  // ``std::counting_semaphore`` bounds total in-flight shard writes
-  // ACROSS every cell currently running ``write()`` — independent
-  // of how many cells the parent pool dispatched in parallel.
-  //
-  // Slot count: ``hardware_concurrency()`` is the natural ceiling
-  // (one slot per core).  Bound below at 4 so a 2-core CI host
-  // still gets some parallelism; bound above at 32 so very wide
-  // hosts don't immediately re-introduce the lock pathology.
-  //
-  // The semaphore is constructed exactly once (static local) — its
-  // capacity is intentionally independent of the parent pool's
-  // dispatch concurrency.
-  static std::counting_semaphore<> shard_throttle {
-      static_cast<std::ptrdiff_t>(
-          std::clamp<unsigned>(std::thread::hardware_concurrency(), 4U, 32U)),
-  };
-
-  std::vector<std::jthread> tasks;
-  tasks.reserve(path_tables.size());
-  for (auto& [path, table] : path_tables) {
-    tasks.emplace_back(
-        [path = std::move(path), table = std::move(table), fmt, zfmt]
-        {
-          shard_throttle.acquire();
-          struct ReleaseGuard
-          {
-            ReleaseGuard() = default;
-            ReleaseGuard(const ReleaseGuard&) = delete;
-            ReleaseGuard(ReleaseGuard&&) = delete;
-            ReleaseGuard& operator=(const ReleaseGuard&) = delete;
-            ReleaseGuard& operator=(ReleaseGuard&&) = delete;
-            ~ReleaseGuard() { shard_throttle.release(); }
-          } const guard {};
-          SPDLOG_DEBUG("Writing table to '{}'", path.string());
-          const auto st = write_table(fmt, path, table, zfmt);
-          if (!st.ok()) {
-            SPDLOG_CRITICAL(
-                "File write failed for '{}': {}", path.string(), st.ToString());
-          }
-        });
+  if (per_scene) {
+    // Hand the tables to the run's sink: it writes them as this phase's
+    // row group once every earlier phase of the scene is written.
+    for (auto& [scene_uid, tables] : scene_tables) {
+      std::vector<OutputShard> shards;
+      shards.reserve(tables.size());
+      for (auto& [path, table] : tables) {
+        shards.push_back({.stem = std::move(path), .table = std::move(table)});
+      }
+      sink->add(scene_uid, Uid {m_phase_uid_}, std::move(shards));
+    }
+    return;
   }
-  for (auto&& t : tasks) {
-    t.join();
+
+  // Every file of the cell is written on the calling thread: the write-out
+  // pool already runs one cell task per core.
+  for (auto& [scene_uid, tables] : scene_tables) {
+    for (const auto& [path, table] : tables) {
+      SPDLOG_DEBUG("Writing table to '{}'", path.string());
+      clear_other_layout_leaves(fmt, path, /*per_scene=*/false);
+      if (const auto st = write_table(fmt, path, table, zfmt, encoding);
+          !st.ok())
+      {
+        record_output_write_failure(path.string(), st.ToString());
+      }
+    }
   }
 }
 
@@ -892,6 +1225,7 @@ OutputContext::OutputContext(const SystemContext& psc,
     , col_sol_span(linear_interface.get_col_sol())
     , col_cost_span(linear_interface.get_col_cost())
     , row_dual_span(linear_interface.get_row_dual())
+    , m_declared_integer_cols_(linear_interface.declared_integer_cols())
     , col_cost_scale_types(linear_interface.col_cost_scale_types())
     , row_cost_scale_types(linear_interface.row_cost_scale_types())
     , stb_prelude(make_prelude(psc.stb_uids()))
@@ -906,6 +1240,1157 @@ OutputContext::OutputContext(const SystemContext& psc,
   // iterates keys in any order.
   constexpr std::size_t map_reserve_size = 256;
   map_reserve(field_vector_map, map_reserve_size);
+}
+
+OutputContext::OutputContext(const SystemContext& psc,
+                             LinearInterface& linear_interface,
+                             SceneUid scene_uid,
+                             PhaseUid phase_uid,
+                             bool is_continuous_phase,
+                             OutputPlan& plan)
+    : sc(psc)
+    , m_scene_uid_(scene_uid)
+    , m_phase_uid_(phase_uid)
+    , m_is_continuous_phase_(is_continuous_phase)
+    , m_output_selection_(psc.options().write_out())
+    // No value spans: the LP is not solved yet, and under a deferred
+    // initial load (low_memory) the backend does not exist.  The integer
+    // list and scale types may not be loaded either; the plan records
+    // references and resolves them at replay.
+    , m_declared_integer_cols_(linear_interface.declared_integer_cols())
+    , col_cost_scale_types(linear_interface.col_cost_scale_types())
+    , row_cost_scale_types(linear_interface.row_cost_scale_types())
+    , stb_prelude(make_prelude(psc.stb_uids()))
+    , st_prelude(make_prelude(psc.st_uids()))
+    , t_prelude(make_prelude(psc.t_uids()))
+    , m_capture_(&plan)
+{
+}
+
+const SceneLP& OutputContext::cell_scene() const noexcept
+{
+  return sc.get().system().scene();
+}
+
+const PhaseLP& OutputContext::cell_phase() const noexcept
+{
+  return sc.get().system().phase();
+}
+
+std::uint32_t OutputContext::capture_key(std::string_view cname,
+                                         std::string_view fname,
+                                         std::string_view sname)
+{
+  auto& plan = *m_capture_;
+  const ClassFieldName probe {cname, fname, sname};
+  if (const auto it = m_capture_keys_.find(probe); it != m_capture_keys_.end())
+  {
+    return it->second;
+  }
+  const auto index = static_cast<std::uint32_t>(plan.keys.size());
+  const auto& owned = plan.keys.emplace_back(std::array<std::string, 3> {
+      std::string {cname},
+      std::string {fname},
+      std::string {sname},
+  });
+  // Key the interning map by the OWNED strings (stable in the deque).
+  m_capture_keys_.emplace(ClassFieldName {owned[0], owned[1], owned[2]}, index);
+  return index;
+}
+
+void OutputContext::capture_identity(OutputPlan::Stream& stream, const Id& id)
+{
+  // Same rules as `make_field_entry`.
+  const Uid uid = get_uid(id);
+  auto& plan = *m_capture_;
+  const auto add_name = [&](std::string label)
+  {
+    stream.name = static_cast<std::uint32_t>(plan.names.size());
+    plan.names.push_back(std::move(label));
+  };
+  stream.uid = Uid {-1};
+  if (uid >= 0) {
+    stream.uid = uid;
+  } else if (options().use_uid_fname()) {
+    add_name(as_label<':'>("uid", uid));
+  } else {
+    add_name(as_label<':'>(get_name(id), uid));
+  }
+}
+
+void OutputContext::capture_constant(std::string_view cname,
+                                     std::string_view fname,
+                                     std::string_view sname,
+                                     const Id& id,
+                                     const SparseEntries& entries,
+                                     const PreludeUids* prelude)
+{
+  auto& plan = *m_capture_;
+  OutputPlan::Stream stream {};
+  stream.key = capture_key(cname, fname, sname);
+  capture_identity(stream, id);
+  stream.source = OutputPlan::Source::constant;
+  stream.prelude = prelude_kind_of(prelude);
+  stream.begin = static_cast<std::uint32_t>(plan.slots.size());
+  stream.aux_begin = static_cast<std::uint32_t>(plan.values.size());
+  for (const auto& [slot, value] : entries) {
+    plan.slots.push_back(slot);
+    plan.values.push_back(value);
+  }
+  stream.end = static_cast<std::uint32_t>(plan.slots.size());
+  plan.streams.push_back(stream);
+}
+
+void OutputContext::replay(const OutputPlan& plan, std::size_t type_index)
+{
+  const auto& seg = plan.types[type_index];
+  const auto& helper = sc.get();
+  const bool dense_option = options().output_dense_integer();
+  for (auto si = seg.stream_begin; si < seg.stream_end; ++si) {
+    const auto& st = plan.streams[si];
+    const ScaledView* span = nullptr;
+    switch (st.source) {
+      case OutputPlan::Source::col_sol:
+        span = &col_sol_span;
+        break;
+      case OutputPlan::Source::col_cost:
+        span = &col_cost_span;
+        break;
+      case OutputPlan::Source::row_dual:
+        span = &row_dual_span;
+        break;
+      case OutputPlan::Source::constant:
+        break;
+    }
+    // `add_field` emits nothing over an empty value span (no duals / rc
+    // under the dual-recovery bail).
+    if (span != nullptr && span->empty()) {
+      continue;
+    }
+
+    const block_factor_matrix_t* block_f = nullptr;
+    const scenario_stage_factor_matrix_t* ss_f = nullptr;
+    const stage_factor_matrix_t* stage_f = nullptr;
+    const auto scale_type = [&]
+    {
+      return detail::cost_scale_type_at(
+          st.scale_ref_is_col ? col_cost_scale_types : row_cost_scale_types,
+          Index {st.scale_ref});
+    };
+    switch (st.factor_mode) {
+      case OutputPlan::FactorMode::none:
+        break;
+      case OutputPlan::FactorMode::block_power:
+        block_f = &helper.block_icost_factors();
+        break;
+      case OutputPlan::FactorMode::block_discount:
+        block_f = &helper.block_discount_icost_factors();
+        break;
+      case OutputPlan::FactorMode::family_block:
+        block_f = &block_factor_for(scale_type());
+        break;
+      case OutputPlan::FactorMode::family_ss:
+        ss_f = &ss_factor_for(scale_type());
+        break;
+      case OutputPlan::FactorMode::family_stage:
+        stage_f = &stage_factor_for(scale_type());
+        break;
+    }
+    if (block_f != nullptr && block_f->empty()) {
+      block_f = nullptr;
+    }
+    if (ss_f != nullptr && ss_f->empty()) {
+      ss_f = nullptr;
+    }
+    if (stage_f != nullptr && stage_f->empty()) {
+      stage_f = nullptr;
+    }
+
+    const auto n = static_cast<std::size_t>(st.end - st.begin);
+    SparseEntries entries;
+    entries.reserve(n);
+    for (std::size_t k = 0; k < n; ++k) {
+      const auto slot = plan.slots[st.begin + k];
+      double value = 0.0;
+      if (span == nullptr) {
+        value = plan.values[st.aux_begin + k];
+      } else if (st.sum) {
+        const auto start =
+            static_cast<std::size_t>(plan.refs[st.aux_begin + k]);
+        const auto stop = k + 1 < n
+            ? static_cast<std::size_t>(plan.refs[st.aux_begin + k + 1])
+            : static_cast<std::size_t>(st.sum_end);
+        double sum = 0.0;
+        for (auto c = start; c < stop; ++c) {
+          sum += (*span)[static_cast<std::size_t>(plan.sum_cols[c])];
+        }
+        value = sum;
+      } else {
+        value = (*span)[static_cast<std::size_t>(plan.refs[st.aux_begin + k])];
+      }
+      // Constants were recorded with their (fixed) factor applied.
+      if (span != nullptr) {
+        if (block_f != nullptr) {
+          const auto c = helper.decode_block_slot(slot);
+          value = value * (*block_f)[c.si][c.stage_pos][c.bi];
+        } else if (ss_f != nullptr) {
+          const auto [s, t] = helper.decode_stage_slot(slot);
+          value = value * (*ss_f)[s][t];
+        } else if (stage_f != nullptr) {
+          value = value * (*stage_f)[slot];
+        }
+      }
+      if (st.snap) {
+        value = std::round(value);
+      }
+      entries.emplace_back(slot, value);
+    }
+    if (entries.empty()) {
+      continue;
+    }
+    const bool dense = st.force_dense
+        || (st.dense_ref >= 0 && !m_declared_integer_cols_.empty()
+            && dense_option
+            && std::ranges::binary_search(m_declared_integer_cols_,
+                                          Index {st.dense_ref}));
+    const auto& key = plan.keys[st.key];
+    field_vector_map[ClassFieldName {key[0], key[1], key[2]}].push_back(
+        FieldEntry {
+            .uid = st.uid,
+            .entries = std::move(entries),
+            .prelude = prelude_of(st.prelude),
+            .dense = dense,
+            .name =
+                st.name == OutputPlan::kNoName ? Name {} : plan.names[st.name],
+        });
+  }
+}
+
+// ── OutputSceneSink ───────────────────────────────────────────────────────
+
+/// One open result file of the `per_scene` layout (Parquet or CSV).
+struct OutputSceneSink::StreamWriter
+{
+  /// The final file name (`.gtseal` appended when sealed); the bytes go
+  /// to its hidden staging sibling until `close(commit=true)`.
+  std::string filename;
+  StagedOutputStream staged;
+  std::shared_ptr<arrow::Schema> schema;
+  std::shared_ptr<arrow::io::OutputStream> file;  ///< hashed / sealed
+  /// CSV codec: owned here because `compressed` keeps using it for the
+  /// whole life of the file (one write per phase), not only in `Make`.
+  std::unique_ptr<arrow::util::Codec> codec;
+  std::shared_ptr<arrow::io::OutputStream> compressed;  ///< CSV codec
+  std::unique_ptr<parquet::arrow::FileWriter> parquet;
+  std::shared_ptr<arrow::ipc::RecordBatchWriter> csv;
+  /// Parquet: close a row group once it holds this many rows (whole
+  /// phases only); `<= 0` = one row group per `write` (per phase).
+  std::int64_t row_group_rows {0};
+  /// Rows / Arrow bytes written into the open buffered row group.
+  std::int64_t rg_rows {0};
+  std::int64_t rg_bytes {0};
+  /// The open row group reached `row_group_rows`: the next phase starts
+  /// a new one.
+  bool rg_full {false};
+  /// Row groups started in this file.
+  std::size_t row_groups_started {0};
+
+  StreamWriter() = default;
+  StreamWriter(const StreamWriter&) = delete;
+  StreamWriter& operator=(const StreamWriter&) = delete;
+  StreamWriter(StreamWriter&&) = delete;
+  StreamWriter& operator=(StreamWriter&&) = delete;
+  /// A writer never closed (a failure, `discard`) leaves nothing behind.
+  ~StreamWriter() { abandon(); }
+
+  static auto open(std::string_view format,
+                   std::string_view compression,
+                   const std::filesystem::path& stem,
+                   const std::shared_ptr<arrow::Schema>& schema,
+                   std::span<const Uid> phase_uids,
+                   const OutputEncoding& encoding)
+      -> arrow::Result<std::unique_ptr<StreamWriter>>
+  {
+    auto w = std::make_unique<StreamWriter>();
+    w->schema = schema;
+    w->row_group_rows = encoding.row_group_rows;
+    std::string ext;
+    arrow::Compression::type csv_codec = arrow::Compression::UNCOMPRESSED;
+    if (format == "parquet") {
+      ext = ".parquet";
+    } else if (compression == "zstd") {
+      ext = ".csv.zst";
+      csv_codec = arrow::Compression::ZSTD;
+    } else if (compression == "gzip") {
+      ext = ".csv.gz";
+      csv_codec = arrow::Compression::GZIP;
+    } else {
+      ext = ".csv";
+    }
+    std::error_code ec;
+    (void)sandbox_create_directories(stem.parent_path(), ec);
+    if (ec) {
+      return arrow::Status::IOError(
+          std::format("cannot create '{}'", stem.parent_path().string()));
+    }
+    // A rerun into the same directory: drop the per_phase leaves an
+    // earlier run left for this (stream, scene), so a reader never sees
+    // both layouts of one stream.
+    clear_other_layout_leaves(format, stem, /*per_scene=*/true, phase_uids);
+    auto opened = gtopt::open_staged_output_stream(stem.string() + ext);
+    if (!opened) {
+      return arrow::Status::IOError(opened.error());
+    }
+    w->staged = std::move(*opened);
+    w->filename = w->staged.path;
+    w->file = w->staged.stream;
+    // Any failure below: the destructor drops the staging file.
+    if (format == "parquet") {
+      ARROW_ASSIGN_OR_RAISE(
+          w->parquet,
+          parquet::arrow::FileWriter::Open(
+              *schema,
+              arrow::default_memory_pool(),
+              w->file,
+              make_parquet_props(compression,
+                                 /*per_scene=*/true,
+                                 encoding,
+                                 output_value_is_float32(*schema))));
+      return w;
+    }
+    std::shared_ptr<arrow::io::OutputStream> target = w->file;
+    if (csv_codec != arrow::Compression::UNCOMPRESSED) {
+      ARROW_ASSIGN_OR_RAISE(
+          w->codec,
+          arrow::util::Codec::Create(
+              csv_codec,
+              output_codec_level(csv_codec, encoding.compression_level)));
+      ARROW_ASSIGN_OR_RAISE(
+          w->compressed,
+          arrow::io::CompressedOutputStream::Make(w->codec.get(), w->file));
+      target = w->compressed;
+    }
+    ARROW_ASSIGN_OR_RAISE(
+        w->csv,
+        arrow::csv::MakeCSVWriter(
+            target, schema, arrow::csv::WriteOptions::Defaults()));
+    return w;
+  }
+
+  /// Write @p table as ONE row group (Parquet) / its rows (CSV).
+  [[nodiscard]] arrow::Status write(const arrow::Table& table)
+  {
+    if (!table.schema()->Equals(*schema, /*check_metadata=*/false)) {
+      return arrow::Status::Invalid(
+          std::format("schema changed between phases: '{}' vs '{}'",
+                      table.schema()->ToString(),
+                      schema->ToString()));
+    }
+    if (table.num_rows() == 0) {
+      return arrow::Status::OK();
+    }
+    if (parquet) {
+      if (row_group_rows <= 0) {
+        ++row_groups_started;
+        return parquet->WriteTable(table, table.num_rows());
+      }
+      // Buffered row group: the phases are appended until it holds at
+      // least `row_group_rows` rows; the next phase then starts a new
+      // one (closing this one), so a row group always holds whole
+      // phases and the `phase` / `stage` statistics still prune.
+      if (rg_rows == 0 || rg_full) {
+        // Closes the full row group (its pages leave the memory).
+        ARROW_RETURN_NOT_OK(parquet->NewBufferedRowGroup());
+        ++row_groups_started;
+        rg_rows = 0;
+        rg_bytes = 0;
+        rg_full = false;
+      }
+      arrow::TableBatchReader reader(table);
+      std::shared_ptr<arrow::RecordBatch> batch;
+      while (true) {
+        ARROW_RETURN_NOT_OK(reader.ReadNext(&batch));
+        if (batch == nullptr) {
+          break;
+        }
+        ARROW_RETURN_NOT_OK(parquet->WriteRecordBatch(*batch));
+      }
+      rg_rows += table.num_rows();
+      rg_bytes += arrow::util::TotalBufferSize(table);
+      // Full: still buffered until the next phase or the footer closes
+      // it, so it stays counted in `rg_rows` / `rg_bytes`.
+      rg_full = rg_rows >= row_group_rows;
+      return arrow::Status::OK();
+    }
+    return csv->WriteTable(table);
+  }
+
+  /// Finish the file (Parquet footer, CSV codec frame) and close it.
+  /// @p commit: rename it to its final name (every phase is in it);
+  /// false keeps the complete-but-partial file under its hidden staging
+  /// name (an interrupted write-out). On an error the
+  /// caller abandons the writer.
+  [[nodiscard]] arrow::Status close(bool commit)
+  {
+    if (parquet) {
+      std::vector<std::string> keys {"gtopt.output_partition"};
+      std::vector<std::string> values {"per_scene"};
+      if (const auto id = active_manifest_id(); !id.empty()) {
+        keys.emplace_back(RunManifest::metadata_key);
+        values.emplace_back(id);
+      }
+      ARROW_RETURN_NOT_OK(parquet->AddKeyValueMetadata(
+          arrow::KeyValueMetadata::Make(std::move(keys), std::move(values))));
+      ARROW_RETURN_NOT_OK(parquet->Close());
+    } else {
+      ARROW_RETURN_NOT_OK(csv->Close());
+      if (compressed && !compressed->closed()) {
+        ARROW_RETURN_NOT_OK(compressed->Close());
+      }
+    }
+    if (!file->closed()) {
+      ARROW_RETURN_NOT_OK(file->Close());
+    }
+    if (commit) {
+      // fsync only under `output_fsync = all` (bulk result stream)
+      if (auto done = fio::commit_staged(staged, fio::FileClass::bulk); !done) {
+        return arrow::Status::IOError(done.error().message());
+      }
+    } else if (fio::keep_partial_outputs()) {
+      // `keep_partial_outputs = true`: the complete-but-partial file
+      // stays under its hidden staging name
+      if (auto kept = keep_staged_output(staged); !kept) {
+        return arrow::Status::IOError(kept.error());
+      }
+    } else {
+      // default: an interrupted file leaves no trace
+      abandon_staged_output(staged);
+    }
+    staged.staging.clear();  // committed, kept or removed
+    return arrow::Status::OK();
+  }
+
+  /// A failed stream: close without a footer and delete the staging
+  /// file, so no partial file is left under any name.
+  void abandon() noexcept
+  {
+    if (staged.staging.empty()) {
+      return;
+    }
+    // Tear the writer chain down top-first, each layer exactly once: a
+    // CompressedOutputStream left open would flush into the closed file
+    // in its destructor ("Invalid operation on closed file").
+    csv.reset();
+    if (compressed && !compressed->closed()) {
+      std::ignore = compressed->Abort();
+    }
+    compressed.reset();
+    parquet.reset();  // may write a footer: the file is deleted below
+    abandon_staged_output(staged);
+    staged.staging.clear();
+  }
+};
+
+/// One (scene, stream) file of the `per_scene` layout and its queue of
+/// phase tables.  `writer` and the encoding are touched only by the thread
+/// that set `flushing` (one writer per file, phases in order).
+struct OutputSceneSink::FileQueue
+{
+  std::filesystem::path stem;
+  std::vector<std::vector<ArrowTable>> tables;  ///< per phase index
+  std::size_t next {0};  ///< first phase index not yet written
+  bool flushing {false};
+  bool scheduled {false};  ///< handed to the flush executor, not yet run
+  bool failed {false};
+  bool closed {false};
+  /// `output_write_empty = false`: the stale file of an earlier run was
+  /// removed (once, at this stream's first empty phase).
+  bool stale_cleared {false};
+  std::unique_ptr<StreamWriter> writer;
+};
+
+/// The cells of one (original) scene: per phase index, whether the cell
+/// is done, how many of its tables still wait, and its pending state.
+struct OutputSceneSink::Scene
+{
+  std::vector<std::uint8_t> done;
+  std::vector<std::size_t> unwritten;
+  std::vector<std::uint8_t> counted;  ///< counted in m_pending_
+  std::vector<std::uint8_t> buffered;  ///< counted in m_buffered_
+  std::vector<std::uint8_t> retired;  ///< written: no longer pending
+  /// When each phase's cell was marked done (queue-time statistics).
+  std::vector<std::chrono::steady_clock::time_point> done_at;
+  std::map<std::string, std::unique_ptr<FileQueue>> files;
+  /// `finish` marked a phase done that no cell finished: the scene's
+  /// files are partial and are not renamed to their final names.
+  bool incomplete {false};
+};
+
+OutputSceneSink::OutputSceneSink(
+    std::string format,
+    std::string compression,
+    std::vector<Uid> phase_uids,
+    std::unordered_map<Uid, std::vector<Uid>> scene_expansion,
+    bool hold,
+    OutputEncoding encoding)
+    : m_format_(std::move(format))
+    , m_compression_(std::move(compression))
+    , m_encoding_(encoding)
+    , m_phase_uids_(std::move(phase_uids))
+    , m_scene_expansion_(std::move(scene_expansion))
+    , m_hold_(hold)
+{
+  for (std::size_t i = 0; i < m_phase_uids_.size(); ++i) {
+    m_phase_index_.emplace(m_phase_uids_[i], i);
+  }
+}
+
+OutputSceneSink::~OutputSceneSink()
+{
+  finish();
+}
+
+void OutputSceneSink::set_write_observer(
+    std::function<void(std::string_view)> observer)
+{
+  const std::scoped_lock lock {m_mutex_};
+  m_write_observer_ = std::move(observer);
+}
+
+void OutputSceneSink::set_flush_executor(FlushExecutor executor)
+{
+  const std::scoped_lock lock {m_mutex_};
+  m_flush_executor_ = std::move(executor);
+}
+
+auto OutputSceneSink::scene_locked(Uid scene_uid) -> Scene&
+{
+  auto& slot = m_scenes_[scene_uid];
+  if (!slot) {
+    const auto n = m_phase_uids_.size();
+    slot = std::make_unique<Scene>();
+    slot->done.assign(n, 0);
+    slot->unwritten.assign(n, 0);
+    slot->counted.assign(n, 0);
+    slot->buffered.assign(n, 0);
+    slot->retired.assign(n, 0);
+    slot->done_at.assign(n, std::chrono::steady_clock::time_point {});
+  }
+  return *slot;
+}
+
+std::size_t OutputSceneSink::phase_index(Uid phase_uid) const
+{
+  const auto it = m_phase_index_.find(phase_uid);
+  return it == m_phase_index_.end() ? m_phase_uids_.size() : it->second;
+}
+
+std::vector<Uid> OutputSceneSink::targets(Uid lp_scene_uid) const
+{
+  const auto it = m_scene_expansion_.find(lp_scene_uid);
+  return it != m_scene_expansion_.end() ? it->second
+                                        : std::vector<Uid> {lp_scene_uid};
+}
+
+void OutputSceneSink::count_pending_locked(Scene& sc, std::size_t idx)
+{
+  if (sc.counted[idx] != 0 || sc.retired[idx] != 0) {
+    return;
+  }
+  sc.counted[idx] = 1;
+  ++m_pending_;
+  m_stats_.max_pending_cells = std::max(m_stats_.max_pending_cells, m_pending_);
+}
+
+void OutputSceneSink::retire_locked(Scene& sc, std::size_t idx)
+{
+  if (sc.done[idx] == 0 || sc.unwritten[idx] != 0 || sc.retired[idx] != 0) {
+    return;
+  }
+  sc.retired[idx] = 1;
+  if (sc.counted[idx] != 0) {
+    sc.counted[idx] = 0;
+    --m_pending_;
+  }
+  if (sc.buffered[idx] != 0) {
+    sc.buffered[idx] = 0;
+    --m_buffered_;
+  }
+  m_room_.notify_all();
+}
+
+void OutputSceneSink::begin_cell(Uid scene_uid, Uid phase_uid)
+{
+  const auto idx = phase_index(phase_uid);
+  if (idx >= m_phase_uids_.size()) {
+    return;
+  }
+  const std::scoped_lock lock {m_mutex_};
+  for (const auto target : targets(scene_uid)) {
+    count_pending_locked(scene_locked(target), idx);
+  }
+}
+
+void OutputSceneSink::add(Uid scene_uid,
+                          Uid phase_uid,
+                          std::vector<OutputShard> shards)
+{
+  const auto idx = phase_index(phase_uid);
+  if (idx >= m_phase_uids_.size()) {
+    record_output_write_failure(
+        std::format("scene {} phase {}", scene_uid, phase_uid),
+        std::format("not a planning phase; {} table(s) dropped",
+                    shards.size()));
+    const std::scoped_lock lock {m_mutex_};
+    m_stats_.dropped_tables += shards.size();
+    return;
+  }
+  std::unique_lock lock {m_mutex_};
+  auto& sc = scene_locked(scene_uid);
+  if (sc.done[idx] != 0) {
+    m_stats_.dropped_tables += shards.size();
+    lock.unlock();
+    record_output_write_failure(
+        std::format("scene {} phase {}", scene_uid, phase_uid),
+        std::format("{} table(s) arrived after the cell was done; dropped",
+                    shards.size()));
+    return;
+  }
+  count_pending_locked(sc, idx);
+  for (auto& shard : shards) {
+    if (!shard.table) {
+      continue;
+    }
+    auto& fq = sc.files[shard.stem.string()];
+    if (!fq) {
+      fq = std::make_unique<FileQueue>();
+      fq->stem = shard.stem;
+      fq->tables.resize(m_phase_uids_.size());
+    }
+    if (fq->failed) {
+      ++m_stats_.dropped_tables;  // a failed stream is never reopened
+      continue;
+    }
+    fq->tables[idx].push_back(std::move(shard.table));
+    ++sc.unwritten[idx];
+  }
+}
+
+void OutputSceneSink::cell_done(Uid scene_uid, Uid phase_uid)
+{
+  const auto idx = phase_index(phase_uid);
+  if (idx >= m_phase_uids_.size()) {
+    return;
+  }
+  std::unique_lock lock {m_mutex_};
+  std::vector<Scene*> marked;
+  for (const auto target : targets(scene_uid)) {
+    auto& sc = scene_locked(target);
+    if (sc.done[idx] != 0) {
+      continue;  // already done: idempotent
+    }
+    count_pending_locked(sc, idx);
+    sc.done[idx] = 1;
+    sc.done_at[idx] = std::chrono::steady_clock::now();
+    if (sc.unwritten[idx] > 0) {
+      sc.buffered[idx] = 1;
+      ++m_buffered_;
+      m_stats_.max_buffered_cells =
+          std::max(m_stats_.max_buffered_cells, m_buffered_);
+    }
+    retire_locked(sc, idx);
+    marked.push_back(&sc);
+  }
+  if (m_hold_) {
+    return;
+  }
+  for (auto* sc : marked) {
+    drain_locked(lock, sc);
+  }
+}
+
+void OutputSceneSink::drain()
+{
+  std::unique_lock lock {m_mutex_};
+  if (m_hold_) {
+    return;
+  }
+  drain_locked(lock, nullptr);
+}
+
+bool OutputSceneSink::can_advance_locked(const Scene& sc,
+                                         const FileQueue& fq) const
+{
+  const auto num_phases = m_phase_uids_.size();
+  return !fq.flushing && !fq.scheduled && !fq.closed
+      && (fq.next == num_phases || sc.done[fq.next] != 0);
+}
+
+bool OutputSceneSink::drain_locked(std::unique_lock<std::mutex>& lock,
+                                   Scene* only)
+{
+  const auto for_scenes = [&](const auto& fn)
+  {
+    if (only != nullptr) {
+      fn(*only);
+    } else {
+      for (auto& entry : m_scenes_) {
+        fn(*entry.second);
+      }
+    }
+  };
+  bool any = false;
+  if (!m_flush_executor_) {
+    // Every ready file on the calling thread, one after the other; files
+    // another thread is writing are skipped.  std::map iterators stay
+    // valid while the lock is released inside `flush_file_locked`
+    // (nothing is ever erased before `finish`).
+    bool progress = true;
+    while (progress) {
+      progress = false;
+      for_scenes(
+          [&](Scene& sc)
+          {
+            for (auto it = sc.files.begin(); it != sc.files.end(); ++it) {
+              if (can_advance_locked(sc, *it->second)) {
+                flush_file_locked(lock, sc, *it->second);
+                progress = true;
+              }
+            }
+          });
+      any = any || progress;
+    }
+    return any;
+  }
+  // `output_flush_parallel`: every ready file is claimed (`scheduled`)
+  // under the lock; all but one go to the executor BEFORE the calling
+  // thread writes the one it kept, so the files are written in parallel.
+  using Job = std::pair<Scene*, FileQueue*>;
+  for (;;) {
+    std::vector<Job> ready;
+    for_scenes(
+        [&](Scene& sc)
+        {
+          for (auto& [key, fq] : sc.files) {
+            if (can_advance_locked(sc, *fq)) {
+              fq->scheduled = true;
+              ++m_scheduled_;
+              ready.emplace_back(&sc, fq.get());
+            }
+          }
+        });
+    if (ready.empty()) {
+      return any;
+    }
+    any = true;
+    std::vector<Job> local {ready.front()};
+    if (ready.size() > 1) {
+      m_stats_.flush_tasks += ready.size() - 1;
+      const auto executor = m_flush_executor_;
+      lock.unlock();
+      for (const auto& job : std::span {ready}.subspan(1)) {
+        bool accepted = false;
+        try {
+          accepted =
+              executor([this, job] { run_flush_job(*job.first, *job.second); });
+        } catch (...) {  // NOLINT(bugprone-empty-catch): run it here instead
+        }
+        if (!accepted) {
+          local.push_back(job);
+        }
+      }
+      lock.lock();
+      m_stats_.flush_tasks -= local.size() - 1;
+    }
+    for (const auto& [sc, fq] : local) {
+      fq->scheduled = false;
+      --m_scheduled_;
+      if (can_advance_locked(*sc, *fq)) {
+        flush_file_locked(lock, *sc, *fq);
+      }
+    }
+    m_room_.notify_all();
+  }
+}
+
+void OutputSceneSink::run_flush_job(Scene& sc, FileQueue& fq) noexcept
+{
+  try {
+    std::unique_lock lock {m_mutex_};
+    // Same lock hold as the flush's `++m_writing_`: `finish` never sees
+    // both counters at zero while this file is still to be written.
+    fq.scheduled = false;
+    --m_scheduled_;
+    if (can_advance_locked(sc, fq)) {
+      flush_file_locked(lock, sc, fq);
+    }
+    m_room_.notify_all();
+  } catch (const std::exception& ex) {
+    record_output_write_failure(fq.stem.string(), ex.what());
+  } catch (...) {  // noexcept boundary of a pool task
+    record_output_write_failure(fq.stem.string(), "unknown error");
+  }
+}
+
+void OutputSceneSink::flush_file_locked(std::unique_lock<std::mutex>& lock,
+                                        Scene& sc,
+                                        FileQueue& fq)
+{
+  const auto num_phases = m_phase_uids_.size();
+  fq.flushing = true;
+  ++m_writing_;
+  m_stats_.max_parallel_writes =
+      std::max(m_stats_.max_parallel_writes, m_writing_);
+  const auto observer = m_write_observer_;
+
+  while (fq.next < num_phases && sc.done[fq.next] != 0) {
+    const auto idx = fq.next++;
+    auto tables = std::move(fq.tables[idx]);
+    fq.tables[idx].clear();
+    if (tables.empty()) {
+      continue;
+    }
+    const auto taken = tables.size();
+    bool failed = fq.failed;
+    const bool had_writer = fq.writer != nullptr;
+    std::size_t row_groups = 0;
+    std::size_t errors = 0;
+    std::size_t dropped = 0;
+    using Clock = std::chrono::steady_clock;
+    const auto seconds_since = [](Clock::time_point t0)
+    { return std::chrono::duration<double>(Clock::now() - t0).count(); };
+    if (sc.done_at[idx] != Clock::time_point {}) {
+      const auto queued = seconds_since(sc.done_at[idx]);
+      m_stats_.queue_seconds += queued;
+      m_stats_.max_queue_seconds = std::max(m_stats_.max_queue_seconds, queued);
+    }
+    double open_s = 0.0;
+    double encode_s = 0.0;
+    // Change of the rows / bytes held in this file's open row group.
+    std::int64_t buf_rows_delta = 0;
+    std::int64_t buf_bytes_delta = 0;
+    std::size_t rg_started = 0;
+    lock.unlock();
+    // ── no lock held: open / encode / write this phase of the file ──
+    for (const auto& table : tables) {
+      if (failed) {
+        ++dropped;
+        continue;
+      }
+      if (!fq.writer && table->num_rows() == 0 && !m_encoding_.write_empty) {
+        // No rows yet: the file is opened by the first phase that has
+        // some; a stream empty in every phase leaves no file.  An
+        // earlier run's file of this stream must not survive it.
+        if (!fq.stale_cleared) {
+          fq.stale_cleared = true;
+          clear_other_layout_leaves(
+              m_format_, fq.stem, /*per_scene=*/true, m_phase_uids_);
+          std::ignore = remove_stale_output_leaf(m_format_, fq.stem);
+        }
+        continue;
+      }
+      if (!fq.writer) {
+        const auto t_open = Clock::now();
+        // A throw here (OOM, a filesystem error from the staging open)
+        // is a failed stream, not a reason to corrupt the sink state:
+        // the catch keeps the run going exactly like a bad Status.
+        try {
+          auto opened = StreamWriter::open(m_format_,
+                                           m_compression_,
+                                           fq.stem,
+                                           table->schema(),
+                                           m_phase_uids_,
+                                           m_encoding_);
+          open_s += seconds_since(t_open);
+          if (!opened.ok()) {
+            // Marked failed for the run: never reopened (a reopen would
+            // truncate whatever an earlier phase wrote).
+            record_output_write_failure(fq.stem.string(),
+                                        opened.status().ToString());
+            failed = true;
+            ++errors;
+            ++dropped;
+            continue;
+          }
+          fq.writer = std::move(*opened);
+        } catch (const std::exception& e) {
+          open_s += seconds_since(t_open);
+          record_output_write_failure(fq.stem.string(),
+                                      std::format("exception: {}", e.what()));
+          failed = true;
+          ++errors;
+          ++dropped;
+          continue;
+        } catch (...) {
+          open_s += seconds_since(t_open);
+          record_output_write_failure(fq.stem.string(), "exception: unknown");
+          failed = true;
+          ++errors;
+          ++dropped;
+          continue;
+        }
+      }
+      if (observer) {
+        observer(fq.writer->filename);
+      }
+      const auto t_write = Clock::now();
+      const auto rows_before = fq.writer->rg_rows;
+      const auto bytes_before = fq.writer->rg_bytes;
+      const auto started_before = fq.writer->row_groups_started;
+      // The Arrow write is Status-based, but an exception (OOM, a throw
+      // from the encoding path) must not escape with the mutex unlocked
+      // and fq.flushing / m_writing_ pending: the sink state would be
+      // corrupt and finish()/discard() would hang.  It is a failed write.
+      arrow::Status st = arrow::Status::OK();
+      try {
+        st = fq.writer->write(*table);
+      } catch (const std::exception& e) {
+        st = arrow::Status::IOError(std::format("exception: {}", e.what()));
+      } catch (...) {
+        st = arrow::Status::IOError("exception: unknown");
+      }
+      encode_s += seconds_since(t_write);
+      buf_rows_delta += fq.writer->rg_rows - rows_before;
+      buf_bytes_delta += fq.writer->rg_bytes - bytes_before;
+      rg_started += fq.writer->row_groups_started - started_before;
+      if (!st.ok()) {
+        record_output_write_failure(fq.writer->filename, st.ToString());
+        failed = true;
+        ++errors;
+        ++dropped;
+      } else if (table->num_rows() > 0) {
+        ++row_groups;
+      }
+    }
+    tables.clear();
+    // A failed stream leaves no file at all: the staging file is deleted
+    // now, never finished with a footer.
+    bool abandoned = false;
+    if (failed && fq.writer) {
+      buf_rows_delta -= fq.writer->rg_rows;
+      buf_bytes_delta -= fq.writer->rg_bytes;
+      fq.writer->abandon();
+      fq.writer.reset();
+      abandoned = true;
+    }
+    lock.lock();
+    // A full row group stays counted until the next phase or the
+    // footer closes it (the writer holds its pages until then).
+    m_rg_buffer_rows_ += buf_rows_delta;
+    m_rg_buffer_bytes_ += buf_bytes_delta;
+    m_stats_.max_row_group_buffer_rows =
+        std::max(m_stats_.max_row_group_buffer_rows, m_rg_buffer_rows_);
+    m_stats_.max_row_group_buffer_bytes =
+        std::max(m_stats_.max_row_group_buffer_bytes, m_rg_buffer_bytes_);
+    m_stats_.file_row_groups += rg_started;
+    if (!had_writer && (fq.writer || abandoned)) {
+      ++m_stats_.files;
+      ++m_open_files_;
+      m_stats_.max_open_files =
+          std::max(m_stats_.max_open_files, m_open_files_);
+    }
+    if (abandoned) {
+      --m_open_files_;
+    }
+    if (failed && !fq.failed) {
+      fq.failed = true;
+      ++m_stats_.failed_streams;
+    }
+    m_stats_.row_groups += row_groups;
+    m_stats_.open_seconds += open_s;
+    m_stats_.encode_seconds += encode_s;
+    m_stats_.errors += errors;
+    m_stats_.dropped_tables += dropped;
+    sc.unwritten[idx] -= std::min(sc.unwritten[idx], taken);
+    retire_locked(sc, idx);
+  }
+
+  if (fq.next == num_phases && !fq.closed) {
+    fq.closed = true;
+    if (auto writer = std::move(fq.writer); writer) {
+      // Only a file whose every phase was really written gets its final
+      // name; a scene that `finish` had to cut short (a fast stop, a cell
+      // never finished) keeps it under the hidden staging name.
+      const bool commit = !sc.incomplete;
+      m_rg_buffer_rows_ -= writer->rg_rows;
+      m_rg_buffer_bytes_ -= writer->rg_bytes;
+      lock.unlock();
+      const auto t_close = std::chrono::steady_clock::now();
+      // close() is Status-based, but an exception escaping here would
+      // leave the lock open and m_writing_ pending — finish() and
+      // discard() would hang on the corrupted counters.
+      auto st = arrow::Status::OK();
+      try {
+        st = writer->close(commit);
+      } catch (const std::exception& e) {
+        st = arrow::Status::IOError(std::format("exception: {}", e.what()));
+      } catch (...) {
+        st = arrow::Status::IOError("exception: unknown");
+      }
+      const auto close_s = std::chrono::duration<double>(
+                               std::chrono::steady_clock::now() - t_close)
+                               .count();
+      std::string kept;
+      if (!st.ok()) {
+        record_output_write_failure(writer->filename, st.ToString());
+        writer->abandon();
+      } else if (!commit) {
+        kept = staging_path_of(writer->filename).string();
+        // listed in the log and the manifest whether kept or removed
+        record_partial_output(fio::keep_partial_outputs() ? kept
+                                                          : writer->filename
+                                      + " (incomplete, removed)");
+      }
+      writer.reset();
+      lock.lock();
+      --m_open_files_;
+      m_stats_.close_seconds += close_s;
+      if (!st.ok()) {
+        ++m_stats_.errors;
+      } else if (!kept.empty()) {
+        ++m_stats_.partial_files;
+      }
+    }
+  }
+  fq.flushing = false;
+  --m_writing_;
+  m_room_.notify_all();
+}
+
+void OutputSceneSink::wait_for_room(std::size_t cap)
+{
+  const auto limit = std::max<std::size_t>(cap, 1);
+  std::unique_lock lock {m_mutex_};
+  const auto room = [&] { return m_pending_ < limit || m_finished_; };
+  if (room()) {
+    return;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  m_room_.wait(lock, room);
+  ++m_stats_.wait_blocks;
+  m_stats_.wait_seconds +=
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count();
+}
+
+std::size_t OutputSceneSink::pending_cells() const
+{
+  const std::scoped_lock lock {m_mutex_};
+  return m_pending_;
+}
+
+std::size_t OutputSceneSink::max_streams_per_scene() const
+{
+  const std::scoped_lock lock {m_mutex_};
+  std::size_t out = 0;
+  for (const auto& [uid, sc] : m_scenes_) {
+    out = std::max(out, sc->files.size());
+  }
+  return out;
+}
+
+void OutputSceneSink::release(bool drain)
+{
+  std::unique_lock lock {m_mutex_};
+  m_hold_ = false;
+  if (drain) {
+    std::ignore = drain_locked(lock, nullptr);
+  }
+}
+
+void OutputSceneSink::discard() noexcept
+{
+  std::size_t open_count = 0;
+  try {
+    std::unique_lock lock {m_mutex_};
+    m_room_.wait(lock, [this] { return m_writing_ == 0 && m_scheduled_ == 0; });
+    std::vector<std::unique_ptr<StreamWriter>> open;
+    for (auto& [uid, sc] : m_scenes_) {
+      for (auto& [key, fq] : sc->files) {
+        for (auto& tables : fq->tables) {
+          m_stats_.dropped_tables += tables.size();
+          tables.clear();
+        }
+        fq->closed = true;
+        if (fq->writer) {
+          open.push_back(std::move(fq->writer));
+        }
+      }
+      std::ranges::fill(sc->unwritten, std::size_t {0});
+      std::ranges::fill(sc->counted, std::uint8_t {0});
+      std::ranges::fill(sc->buffered, std::uint8_t {0});
+      std::ranges::fill(sc->retired, std::uint8_t {1});
+      std::ranges::fill(sc->done, std::uint8_t {1});
+    }
+    m_pending_ = 0;
+    m_buffered_ = 0;
+    m_hold_ = false;
+    m_finished_ = true;
+    m_room_.notify_all();
+    lock.unlock();
+    // Dropped output leaves no file behind.
+    for (auto& writer : open) {
+      writer->abandon();
+    }
+    open_count = open.size();
+    open.clear();
+    const std::scoped_lock relock {m_mutex_};
+    m_open_files_ -= std::min(m_open_files_, open_count);
+  } catch (const std::exception& ex) {
+    record_output_write_failure("per-scene output files", ex.what());
+  } catch (...) {  // noexcept boundary
+    record_output_write_failure("per-scene output files", "unknown error");
+  }
+}
+
+void OutputSceneSink::finish() noexcept
+{
+  try {
+    const auto start = std::chrono::steady_clock::now();
+    std::unique_lock lock {m_mutex_};
+    if (m_finished_) {
+      return;
+    }
+    m_hold_ = false;
+    // Every remaining phase in order: cells never marked done (an
+    // exception between `add` and `cell_done`, an unsolved cell) are
+    // written with whatever they queued.
+    for (auto& [uid, sc] : m_scenes_) {
+      for (std::size_t idx = 0; idx < sc->done.size(); ++idx) {
+        if (sc->done[idx] == 0) {
+          sc->done[idx] = 1;
+          sc->done_at[idx] = start;
+          sc->incomplete = true;  // its files keep the staging name
+          retire_locked(*sc, idx);
+        }
+      }
+    }
+    // A file another thread is still writing (or a handed-off flush not
+    // run yet) finishes its run first; repeat until nothing is left.
+    const auto idle = [this] { return m_writing_ == 0 && m_scheduled_ == 0; };
+    for (;;) {
+      m_room_.wait(lock, idle);
+      if (!drain_locked(lock, nullptr)) {
+        break;
+      }
+    }
+    m_room_.wait(lock, idle);
+    m_finished_ = true;
+    m_stats_.finish_seconds +=
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+            .count();
+    m_room_.notify_all();
+  } catch (const std::exception& ex) {
+    record_output_write_failure("per-scene output files", ex.what());
+  } catch (...) {  // noexcept boundary
+    record_output_write_failure("per-scene output files", "unknown error");
+  }
+}
+
+OutputSceneSinkStats OutputSceneSink::stats() const
+{
+  const std::scoped_lock lock {m_mutex_};
+  return m_stats_;
 }
 
 }  // namespace gtopt

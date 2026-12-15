@@ -9,7 +9,6 @@ writes the output.
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import sys
 import textwrap
@@ -36,6 +35,7 @@ from gtopt_diagram._renderers import (
     render_mermaid,
 )
 from gtopt_diagram._svg_constants import _PALETTE, _PALETTE_COLORBLIND
+from gtopt_shared.json_input import load_json, logical_json_path, resolve_json_path
 
 logger = logging.getLogger(__name__)
 
@@ -359,13 +359,13 @@ Examples (my_case: a plp2gtopt output directory):
     planning: dict = {}
     case_name = "gtopt"
     if args.json_file:
-        jp = Path(args.json_file)
+        # x.json falls back to x.json.gz / x.json.zst (the plain file wins).
+        jp = resolve_json_path(args.json_file)
         if not jp.exists():
             logger.error("File not found: %s", jp)
             return 1
-        with jp.open(encoding="utf-8") as fh:
-            planning = json.load(fh)
-        case_name = planning.get("system", {}).get("name", jp.stem)
+        planning = load_json(jp)
+        case_name = planning.get("system", {}).get("name", logical_json_path(jp).stem)
 
     fmt = args.format
     sfx = {

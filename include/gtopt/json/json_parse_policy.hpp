@@ -83,6 +83,27 @@ constexpr auto BoundedParsePolicy = daw::json::options::parse_flags<
     daw::json::options::ExecModeTypes::runtime,
     daw::json::options::MustVerifyEndOfDataIsValid::yes>;
 
+/// Policy of `JsonValue`: daw's defaults plus ``IEEE754Precise::yes``.
+/// daw's default real parser is not correctly rounded: through a plain
+/// ``daw::json::json_value``, 0.86 % of the numbers in cases/ (0.17 % of
+/// a CEN case) came back off by an ulp or more, e.g.
+/// ``0.23076923076923078`` -> ``0.2307692307692307``.
+/// Only the number rule changes; every other default stays, so the
+/// walkers accept exactly what they accepted before.
+/// ``-DGTOPT_JSON_VALUE_PRECISE=OFF`` restores the old default policy for
+/// one release cycle.
+#if defined(GTOPT_JSON_VALUE_PRECISE) && !GTOPT_JSON_VALUE_PRECISE
+constexpr auto JsonValuePolicy = daw::json::options::parse_flags<>;
+#else
+constexpr auto JsonValuePolicy =
+    daw::json::options::parse_flags<daw::json::options::IEEE754Precise::yes>;
+#endif
+
+/// The lazy JSON value of every gtopt document walker (policies,
+/// manifests, certificates, cut audits): use it, never a bare
+/// ``daw::json::json_value``, whose reals are not exact.
+using JsonValue = daw::json::basic_json_value<decltype(JsonValuePolicy)::value>;
+
 /// The view daw must parse (see `StrictParsePolicy`): a ``std::string``
 /// argument would select daw's zero-terminated input mode, whose scans
 /// ignore the end of the buffer.

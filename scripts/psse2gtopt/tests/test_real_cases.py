@@ -78,10 +78,13 @@ def test_real_case_solves(
     status = json.loads((out_dir / "solver_status.json").read_text(encoding="utf-8"))
     assert status["status"] == "done"
 
-    import pandas as pd  # pylint: disable=import-outside-toplevel
+    from gtopt_shared import (  # pylint: disable=import-outside-toplevel
+        output_reader,
+    )
 
-    load = pd.read_csv(out_dir / "Demand" / "load_sol_s0_p0.csv")
-    served = load[load.columns[-1]].sum()
+    load = output_reader.read_stream_pandas(out_dir, "Demand/load_sol")
+    assert load is not None
+    served = load["value"].sum()
     assert served == pytest.approx(expected_served, abs=1.0)
 
 

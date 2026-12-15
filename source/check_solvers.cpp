@@ -20,16 +20,17 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <gtopt/as_label.hpp>
 #include <gtopt/check_solvers.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_file_format.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -989,8 +990,10 @@ SolverTestResult test_write_lp(std::string_view solver)
     // on disk with the extension of the format asked for.
     int written = 0;
     for (const auto format : {LpFileFormat::lp, LpFileFormat::mps}) {
-      const auto result =
-          lp.write_lp(tmp_stem, format, LpFormatFallback::strict);
+      // Plain file: this probes the backend's native writer, not the
+      // codec (the staged raw temporary is renamed, never compressed).
+      const auto result = lp.write_lp(
+          tmp_stem, format, LpFormatFallback::strict, fio::FileCodec::none);
       if (!result.has_value()) {
         continue;
       }
@@ -998,8 +1001,7 @@ SolverTestResult test_write_lp(std::string_view solver)
       const std::filesystem::path file = *result;
       TC_CHECK(ctx, result->ends_with(lp_file_extension(format)));
       TC_CHECK(ctx, std::filesystem::exists(file));
-      std::error_code ec;
-      std::filesystem::remove(file, ec);
+      std::ignore = fio::remove_file(file);
     }
     TC_CHECK(ctx, written > 0);
 

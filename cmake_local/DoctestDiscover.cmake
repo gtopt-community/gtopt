@@ -8,7 +8,28 @@ test, like doctest's ``doctest_discover_tests``, but cheaper.
 Usage::
 
   include(DoctestDiscover)
-  gtopt_doctest_discover_tests(<target> [PROPERTIES <prop> <value> ...])
+  gtopt_doctest_discover_tests(<target> [PROPERTIES <prop> <value> ...]
+                               [ENVIRONMENT <VAR=value> ...]
+                               [COST_FILE <table>] [COST_DATA <file>])
+
+``ENVIRONMENT``: the ENVIRONMENT property of every test case, as a list
+(several variables; a list value inside ``PROPERTIES`` would be split
+into separate property arguments).
+
+Labels: every ``doctest::test_suite("x")`` becomes the ctest label ``x``
+(as doctest's ``ADD_LABELS``), found with one ``--list-test-suites`` call
+plus one ``--list-test-cases --test-suite=<x>`` call per suite, never one
+process per test case.
+
+Costs (``COST_FILE`` / ``COST_DATA``): ctest cannot read back its own
+``Testing/Temporary/CTestCostData.txt`` for test names holding a space
+(every doctest name: it splits the line at the first space), so the
+longest test cases were never started first.  The script sets the
+``COST`` property instead: from ``COST_DATA`` (that file, parsed from the
+end of each line) when it holds the test, else from ``COST_FILE``
+(``<seconds> <test name>`` per line, ``#`` comments).  A ``COST_FILE``
+name that matches no test case gives a warning, so the table does not
+go stale silently.
 
 ``GTOPT_DOCTEST_DISCOVERY`` (cache string) picks the mode:
 
@@ -44,10 +65,24 @@ set(_GTOPT_DOCTEST_FAST_SCRIPT
     "${CMAKE_CURRENT_LIST_DIR}/DoctestAddTestsFast.cmake")
 
 function(gtopt_doctest_discover_tests target)
-  cmake_parse_arguments(ARG "" "" "PROPERTIES" ${ARGN})
+  cmake_parse_arguments(ARG "" "COST_FILE;COST_DATA"
+                        "PROPERTIES;ENVIRONMENT" ${ARGN})
 
   if(GTOPT_DOCTEST_DISCOVERY STREQUAL "doctest")
-    doctest_discover_tests(${target} PROPERTIES ${ARG_PROPERTIES})
+    # doctest's script splits a list-valued property: one variable only.
+    set(_env)
+    list(LENGTH ARG_ENVIRONMENT _n_env)
+    if(_n_env GREATER 0)
+      list(GET ARG_ENVIRONMENT 0 _env0)
+      set(_env ENVIRONMENT "${_env0}")
+      if(_n_env GREATER 1)
+        message(WARNING "GTOPT_DOCTEST_DISCOVERY=doctest applies only "
+                        "'${_env0}' of the test ENVIRONMENT "
+                        "'${ARG_ENVIRONMENT}'; use lazy or post_build")
+      endif()
+    endif()
+    doctest_discover_tests(${target} ADD_LABELS 1
+                           PROPERTIES ${ARG_PROPERTIES} ${_env})
     return()
   endif()
   if(NOT GTOPT_DOCTEST_DISCOVERY MATCHES "^(lazy|post_build)$")
@@ -72,6 +107,9 @@ function(gtopt_doctest_discover_tests target)
 set(TEST_WORKING_DIR [==[${_dir}]==])
 set(TEST_PROPERTIES${_props_q})
 set(CTEST_FILE [==[${_tests_file}]==])
+set(TEST_ENVIRONMENT [==[${ARG_ENVIRONMENT}]==])
+set(TEST_COST_FILE [==[${ARG_COST_FILE}]==])
+set(TEST_COST_DATA [==[${ARG_COST_DATA}]==])
 ")
 
   if(GTOPT_DOCTEST_DISCOVERY STREQUAL "post_build")
@@ -96,7 +134,9 @@ endif()
 if(EXISTS \"\${TEST_EXECUTABLE}\")
   if(NOT EXISTS [==[${_tests_file}]==]
      OR \"\${TEST_EXECUTABLE}\" IS_NEWER_THAN [==[${_tests_file}]==]
-     OR [==[${_args_file}]==] IS_NEWER_THAN [==[${_tests_file}]==])
+     OR [==[${_args_file}]==] IS_NEWER_THAN [==[${_tests_file}]==]
+     OR (NOT \"\${TEST_COST_FILE}\" STREQUAL \"\"
+         AND \"\${TEST_COST_FILE}\" IS_NEWER_THAN [==[${_tests_file}]==]))
     set(ARGS_FILE [==[${_args_file}]==])
     include([==[${_GTOPT_DOCTEST_FAST_SCRIPT}]==])
   endif()

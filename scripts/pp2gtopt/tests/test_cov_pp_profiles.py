@@ -225,9 +225,22 @@ def test_element_base_mw_falls_back_to_p_mw() -> None:
 def test_bus_lookup_without_names() -> None:
     net = pn.case9()
     net.bus["name"] = None
-    lookup, named = _bus_lookup(net)
-    assert not named
+    lookup, key = _bus_lookup(net)
+    assert key == "index"
     assert lookup["0"] == 0
+
+
+def test_bus_lookup_blank_names_are_no_names() -> None:
+    """pandapower >= 3.4 names MATPOWER buses ``""``: no ``""`` key."""
+    net = pn.case9()
+    net.bus["name"] = ""
+    net.bus.loc[3, "name"] = "  "
+    lookup, key = _bus_lookup(net)
+    assert key == "index"
+    assert "" not in lookup
+    net.bus.loc[1, "name"] = "north"
+    lookup, key = _bus_lookup(net)
+    assert (key, lookup) == ("name", {"north": 1})
 
 
 def test_resolve_target_selectors() -> None:
@@ -277,7 +290,9 @@ def test_resolve_profiles_errors_and_zero_base_share() -> None:
     with pytest.raises(ProfileError, match="negative values"):
         resolve_profiles(net, pd.DataFrame({"load:0": [-1.0]}), ProfileSpec())
     with pytest.raises(ProfileError, match="no column matched"):
-        resolve_profiles(net, pd.DataFrame({"zzz": [1.0]}), ProfileSpec())
+        resolve_profiles(
+            net, pd.DataFrame({"zzz": [1.0]}), ProfileSpec(), allow_unmatched=True
+        )
     dead = int(net.sgen.index[net.sgen["name"] == "dead"][0])
     out = resolve_profiles(
         net, pd.DataFrame({f"sgen:{dead}": [5.0, 6.0]}), ProfileSpec()
@@ -292,5 +307,7 @@ def test_resolve_profiles_accumulates_repeated_targets() -> None:
     out = resolve_profiles(net, wide, spec)
     assert out.load_mw[0][0] > 10.0
     many = pd.DataFrame({f"x{i}": [1.0] for i in range(12)} | {"load:0": [1.0]})
-    out = resolve_profiles(net, many, ProfileSpec())
+    with pytest.raises(ProfileError, match=r"12 column.* …"):
+        resolve_profiles(net, many, ProfileSpec())
+    out = resolve_profiles(net, many, ProfileSpec(), allow_unmatched=True)
     assert len(out.unmatched_columns) == 12

@@ -13,9 +13,9 @@
 
 #include <gtopt/capacity_profile_lp.hpp>
 #include <gtopt/capacity_profile_traits.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/system_context.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {

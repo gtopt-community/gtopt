@@ -54,6 +54,12 @@ inline constexpr StorageStateDefaults ammonia_storage {
     .use_state_variable = true,
     .daily_cycle = false,
 };
+// A commodity stock (fuel tank, stockpile, the reservoir of a pumped
+// storage in an energy-system model) carries its level across stages.
+inline constexpr StorageStateDefaults commodity_storage {
+    .use_state_variable = true,
+    .daily_cycle = false,
+};
 inline constexpr StorageStateDefaults volume_right {
     .use_state_variable = true,
     .daily_cycle = false,

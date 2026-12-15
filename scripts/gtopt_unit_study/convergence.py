@@ -10,13 +10,14 @@ which a hot start from cuts of another system can produce.
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+
+from gtopt_shared.status import read_status
 
 STATUS_FILE = "solver_status.json"
 
@@ -28,6 +29,9 @@ class RunSummary:  # pylint: disable=too-many-instance-attributes
     label: str
     iterations: int = 0
     lower_bound: float = float("nan")
+    #: master value of the last iteration before the ``best`` running
+    #: max (``lower_bound_mode``; NaN for runs that predate it)
+    lower_bound_raw: float = float("nan")
     upper_bound: float = float("nan")
     gap: float = float("nan")
     converged: bool = False
@@ -65,12 +69,14 @@ def summarize_status(
     out.elapsed_s = _f(status.get("elapsed_s"))
     out.converged = bool(status.get("converged", False))
     out.lower_bound = _f(status.get("lower_bound"))
+    out.lower_bound_raw = _f(status.get("lower_bound_raw"))
     out.upper_bound = _f(status.get("upper_bound"))
     out.gap = _f(status.get("gap"))
     if hist:
         out.iterations = len(hist)
         last = hist[-1]
         out.lower_bound = _f(last.get("lower_bound"))
+        out.lower_bound_raw = _f(last.get("lower_bound_raw"))
         out.upper_bound = _f(last.get("upper_bound"))
         out.gap = _f(last.get("gap"))
         bd = last.get("boundary")
@@ -100,13 +106,16 @@ def read_run(out_dir: str | Path, label: str, tol: float = 1e-3) -> RunSummary:
     path = Path(out_dir) / STATUS_FILE
     if not path.is_file():
         return RunSummary(label=label, status="missing")
-    with path.open(encoding="utf-8") as fh:
-        status = json.load(fh)
+    # The shared tolerant reader: size cap, regular files only, never
+    # raises on a half-written or malformed document.
+    status = read_status(path)
+    if status is None:
+        return RunSummary(label=label, status="unreadable")
     return summarize_status(status, label, tol)
 
 
 def history_frame(runs: list[RunSummary]) -> pd.DataFrame:
-    """Long frame ``run, iteration, lower_bound, upper_bound, gap, time``."""
+    """Long frame ``run, iteration, lower_bound(_raw), upper_bound, gap, time``."""
     rows = []
     for run in runs:
         for k, h in enumerate(run.history, start=1):
@@ -115,6 +124,7 @@ def history_frame(runs: list[RunSummary]) -> pd.DataFrame:
                     "run": run.label,
                     "iteration": k,
                     "lower_bound": _f(h.get("lower_bound")),
+                    "lower_bound_raw": _f(h.get("lower_bound_raw")),
                     "upper_bound": _f(h.get("upper_bound")),
                     "gap": _f(h.get("gap")),
                     "cuts_added": h.get("cuts_added"),
@@ -127,6 +137,7 @@ def history_frame(runs: list[RunSummary]) -> pd.DataFrame:
             "run",
             "iteration",
             "lower_bound",
+            "lower_bound_raw",
             "upper_bound",
             "gap",
             "cuts_added",

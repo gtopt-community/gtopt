@@ -15,14 +15,14 @@
 
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/carrier_converter_lp.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -161,7 +161,7 @@ TEST_CASE(  // NOLINT
 {
   // H₂ needed: 50 (storage efin) + 30 (demand) = 80 MWh_LHV
   //   → 80 / 0.5 = 160 MWh_e ≤ 2 h × 100 MW_e.  Cost 160 × 10 = 1600.
-  const auto planning = daw::json::from_json<Planning>(mcc_h2_chain_json);
+  const auto planning = gtopt::test_json::planning_from_json(mcc_h2_chain_json);
   REQUIRE(planning.system.hydrogen_storage_array.size() == 1);
   CHECK_FALSE(
       planning.system.hydrogen_storage_array.front().use_state_variable);

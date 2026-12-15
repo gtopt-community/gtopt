@@ -48,6 +48,8 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -185,7 +187,7 @@ struct GurobiTrivialLP3
     std::string_view tag)
 {
   namespace fs = std::filesystem;
-  auto dir = fs::temp_directory_path() / "gtopt_gurobi_log_test";
+  auto dir = gtopt::test::unique_test_path("gtopt_gurobi_log_test");
   fs::create_directories(dir);
   return dir / std::string(tag);
 }
@@ -204,7 +206,7 @@ TEST_CASE("Gurobi default ctor is silent (no stray *.log)")  // NOLINT
   }
 
   namespace fs = std::filesystem;
-  const auto dir = fs::temp_directory_path() / "gtopt_gurobi_silent_default";
+  const auto dir = gtopt::test::unique_test_path("gtopt_gurobi_silent_default");
   fs::create_directories(dir);
   for (const auto& entry : fs::directory_iterator {dir}) {
     if (entry.is_regular_file() && entry.path().extension() == ".log") {

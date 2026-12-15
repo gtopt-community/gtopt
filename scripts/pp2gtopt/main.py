@@ -3,6 +3,7 @@
 
 import argparse
 import logging
+import math
 import os
 import sys
 from pathlib import Path
@@ -17,6 +18,8 @@ from gtopt_config import (
     configure_logging,
     get_version,
 )
+from gtopt_shared.case_csv import add_compress_csv_argument
+from gtopt_shared.case_csv import configure as configure_compress_csv
 from gtopt_shared.json_utils import strip_internal_keys
 from gtopt_shared.source_versions import (
     add_source_version_argument,
@@ -48,6 +51,8 @@ from gtopt_shared.time_grid import (
 )
 
 from .convert import (
+    BATTERY_STATE_MODES,
+    DEFAULT_BATTERY_STATE_HOURS,
     DEFAULT_SOLVER,
     LineLossOptions,
     SUPPORTED_SOLVERS,
@@ -359,6 +364,20 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    parser.add_argument(
+        "--ac",
+        action="store_true",
+        default=False,
+        help=(
+            "also write the AC data for gtopt's AC check / AC-OPF: branches "
+            "in physical units (voltage kV, R / X in ohm) with charging "
+            "shunt_q, smax and angle_max_deg; bus kV, vmin_pu / vmax_pu and "
+            "shunt_q; Demand.qload; Generator qmin / qmax / vset.  The "
+            "resistances also activate gtopt's line-loss model in the DC "
+            "LP unless --line-losses-mode none (default: off, DC data only)"
+        ),
+    )
+
     add_source_version_argument(parser, SOURCE_FORMAT)
     add_log_level_argument(parser)
     add_color_argument(parser)
@@ -380,8 +399,19 @@ def _add_profile_arguments(parser: argparse.ArgumentParser) -> None:
         help=(
             "hourly profile table (.csv or .parquet; wide = one column per "
             "profile, or long = time/id/value rows). Columns map to elements "
-            "as load:<ref>, sgen:<ref>, gen:<ref>, load@bus:<b>, "
-            "load@zone:<z>, load@all, or a bare element name"
+            "as load:<ref>, sgen:<ref>, gen:<ref>, load@bus:<b> (<b> = "
+            "MATPOWER bus number / bus name), load@bus_index:<i>, "
+            "load@zone:<z>, load@all, or a bare element name; a column "
+            "matching nothing is an error"
+        ),
+    )
+    grp.add_argument(
+        "--allow-unmatched",
+        action="store_true",
+        default=False,
+        help=(
+            "drop profile columns that match no network element with a "
+            "warning instead of failing"
         ),
     )
     grp.add_argument(
@@ -503,13 +533,35 @@ def _add_profile_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     grp.add_argument(
+        "--battery-state",
+        choices=list(BATTERY_STATE_MODES),
+        default="auto",
+        help=(
+            "which batteries carry their state of charge between phases: "
+            "auto (default) = those with emax / pmax_discharge >= "
+            "--battery-state-hours (use_state_variable, like a reservoir), "
+            "the others close within each phase (daily_cycle); daily = all "
+            "close within each phase; carry = all carry state"
+        ),
+    )
+    grp.add_argument(
+        "--battery-state-hours",
+        type=float,
+        metavar="H",
+        default=DEFAULT_BATTERY_STATE_HOURS,
+        help=(
+            "duration threshold [h] of --battery-state auto "
+            f"(default: {DEFAULT_BATTERY_STATE_HOURS:g}; 0 = all carry)"
+        ),
+    )
+    grp.add_argument(
         "--sddp-max-iterations",
         type=int,
         metavar="N",
         default=None,
         help=(
-            "sddp_options.max_iterations (default: 100 with storage, 0 = "
-            "forward pass only without storage)"
+            "sddp_options.max_iterations (default: 100 when a battery "
+            "carries state between phases, 0 = forward pass only otherwise)"
         ),
     )
     grp.add_argument(
@@ -628,9 +680,14 @@ def _build_timeseries(net: Any, args: argparse.Namespace) -> TimeSeriesData:
     wide = pd.concat(tables, axis=1)
     wide = wide.loc[:, ~wide.columns.duplicated(keep="first")]
 
+    state_hours = float(args.battery_state_hours)
+    if not (math.isfinite(state_hours) and state_hours >= 0.0):
+        raise ProfileError(
+            f"--battery-state-hours must be a finite value >= 0, got {state_hours:g}"
+        )
     start, stop = parse_hour_range(args.hours, len(wide))
     wide = wide.iloc[start:stop].reset_index(drop=True)
-    resolved = resolve_profiles(net, wide, spec)
+    resolved = resolve_profiles(net, wide, spec, allow_unmatched=args.allow_unmatched)
     if args.start_date is not None:
         times = hour_timestamps(len(wide), args.start_date)
         times = times + pd.Timedelta(hours=start)
@@ -648,6 +705,8 @@ def _build_timeseries(net: Any, args: argparse.Namespace) -> TimeSeriesData:
         hour_offset=start,
         storage=args.storage,
         storage_efficiency=args.storage_efficiency,
+        battery_state=args.battery_state,
+        battery_state_hours=state_hours,
     )
     ts.summary = {
         "hour_window": [start, stop],
@@ -715,13 +774,16 @@ def _log_summary(summary: dict[str, Any]) -> None:
         else f"(up to {summary['blocks_per_stage_max']} per stage)"
     )
     logger.info(
-        "time series: hours [%d, %d) -> %d block(s) %s, %d stage(s), %d battery(ies)",
+        "time series: hours [%d, %d) -> %d block(s) %s, %d stage(s), "
+        "%d battery(ies) (%d carry state between phases, %d daily cycle)",
         summary["hour_window"][0],
         summary["hour_window"][1],
         summary["blocks"],
         block_txt,
         summary["stages"],
         summary["batteries"],
+        summary["batteries_carry"],
+        summary["batteries_daily"],
     )
     logger.info(
         "  loads: %d profiled, %d constant; energy %.1f MWh "
@@ -762,7 +824,9 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = make_parser()
     cli_argv = list(argv) if argv is not None else sys.argv[1:]
+    add_compress_csv_argument(parser)
     args = parser.parse_args(cli_argv)
+    configure_compress_csv(args)
     if args.from_state is not None:
         args = _apply_from_state(parser, args, cli_argv)
     configure_logging(args)
@@ -822,15 +886,16 @@ def main(argv: list[str] | None = None) -> int:
             loss_segments=args.loss_segments,
             line_thermal_limit_mode=args.line_thermal_limit_mode,
         ),
+        ac=args.ac,
     )
     if timeseries is not None and solver_type == "monolithic":
         logger.info(
             "monolithic: %d phase(s) solved serially%s",
             timeseries.grid.n_stages if not args.single_phase else 1,
             ""
-            if timeseries.summary["batteries"]
-            else " (no storage: phases are independent; --method sddp gives "
-            "the same result with max_iterations=0)",
+            if timeseries.summary["batteries_carry"]
+            else " (no state between phases: phases are independent; "
+            "--method sddp gives the same result with max_iterations=0)",
         )
     if timeseries is not None:
         _log_summary(timeseries.summary)

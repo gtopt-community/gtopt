@@ -230,6 +230,104 @@ def _zones_to_step_segments(
     return segments
 
 
+#: hm³ per (m³/s · h).
+_HM3_PER_M3S_H = 0.0036
+#: Hours of a period without stage metadata (one hydro month).
+_MONTH_HOURS = 730.0
+#: Priority of the lake-charged district categories under the hard-first
+#: screen (2017 Acuerdo: the first irrigators' emergency volume comes
+#: first, then the second irrigators, then Saltos del Laja).  The primary
+#: (1o_reg) category is netted by the tributary inflows and filtration
+#: (PLP GetQsLajaM) and never charges the lake in the qdefm accounting.
+_SCREEN_PRIORITY = ("emergencia", "2o_reg", "saltos")
+
+
+def _riego_right_floor(cfg: dict[str, Any]) -> float:
+    """Riego-side seasonal right at the LOWEST lake state [hm³].
+
+    The irrigation right (with the mixed-base transfer) plus the mixed
+    right, both evaluated at the dead volume (bottom of the lower
+    cushion): 570 + 30 = 600 hm³ with the CEN data, the 2017 Acuerdo's
+    "<= 600 hm³ per season" of the lower cushion.  The anticipado is a
+    loan on the next season and is not counted.  The rights only grow
+    with the lake volume, so a requirement under this floor is
+    deliverable in every lake state.
+    """
+    vol_muerto = float(cfg["vol_muerto"])
+    irr = _zones_to_bound_rule_segments(
+        cfg["irr_base"],
+        cfg["irr_factors"],
+        cfg["zone_widths"],
+        vol_muerto,
+        transfer_base=cfg["mixed_base"],
+        transfer_factors=cfg["mixed_factors"],
+    )[0]
+    mixed = _zones_to_step_segments(
+        cfg["mixed_base"], cfg["mixed_factors"], cfg["zone_widths"], vol_muerto
+    )[0]
+    return float(irr["constant"] + irr["slope"] * vol_muerto) + float(mixed["constant"])
+
+
+def _lake_requirement(
+    periods: list[dict[str, float]], factors: dict[str, float]
+) -> float:
+    """Net lake requirement of one season [hm³] (PLP qdefm, scaled).
+
+    ``periods`` carry the gross category flows ``1o_reg`` / ``2o_reg`` /
+    ``emergencia`` / ``saltos``, the tributary inflow ``hoya``, the
+    filtration ``filt`` [m³/s], the ``hours`` and ``netted`` (hoya data
+    present: the primary is netted, else charged gross like the LP's
+    fallback cap); ``factors`` scales the lake-charged categories.  The
+    result is the most the season can charge against the riego-side
+    rights, whatever order the LP spends them in.
+    """
+    total = 0.0
+    for p in periods:
+        if not p.get("usable", 1.0):
+            continue
+        # The cap the LP actually carries (laja_retiro_maximo): netted
+        # by the tributaries + filtration with hoya-intermedia data,
+        # else the GROSS deliveries, the primary included.
+        primary = (
+            min(p["1o_reg"] - p["hoya"] - p["filt"], 0.0)
+            if p.get("netted", 1.0)
+            else p["1o_reg"]
+        )
+        lake = primary + sum(factors.get(c, 1.0) * p[c] for c in _SCREEN_PRIORITY)
+        total += max(lake, 0.0) * p["hours"] * _HM3_PER_M3S_H
+    return total
+
+
+def _screen_season(periods: list[dict[str, float]], right: float) -> dict[str, float]:
+    """Deliverable share of each lake-charged category in one season.
+
+    Greedy in :data:`_SCREEN_PRIORITY` order: a category keeps share 1
+    while the requirement fits under *right*; the first that does not
+    gets the largest share that fits (bisection, the requirement is
+    monotone in it) and the later ones 0.
+    """
+    factors = {c: 1.0 for c in _SCREEN_PRIORITY}
+    if _lake_requirement(periods, factors) <= right + 1e-9:
+        return factors
+    for c in _SCREEN_PRIORITY:
+        factors[c] = 0.0
+    for c in _SCREEN_PRIORITY:
+        factors[c] = 1.0
+        if _lake_requirement(periods, factors) <= right + 1e-9:
+            continue
+        lo, hi = 0.0, 1.0
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            factors[c] = mid
+            if _lake_requirement(periods, factors) <= right + 1e-9:
+                lo = mid
+            else:
+                hi = mid
+        factors[c] = lo
+        break
+    return factors
+
+
 class LajaAgreement(_RightsAgreementBase):
     """Stage-2 transform: laja.json → FlowRight/VolumeRight/UserConstraint.
 
@@ -249,6 +347,9 @@ class LajaAgreement(_RightsAgreementBase):
 
     _ARTIFACT = "laja"
     _UID_START = 2000  # avoid collisions with Maule (1000..)
+    #: Per-stage deliverable share of each district category (hard_first
+    #: screen); ``None`` under legacy.
+    _district_factors: dict[str, list[float]] | None = None
 
     def __init__(
         self,
@@ -370,7 +471,7 @@ class LajaAgreement(_RightsAgreementBase):
 
         PLP NumCaudalToro (genpdlajam.f): stages ``<= N`` cap the El
         Toro generation at CaudalToro and drop the retiro-max row.  Not
-        modelled by gtopt.
+        agreement terms: dropped unless ``laja_forced_flows = apply``.
         """
         forced = [
             f for f in (self._cfg.get("forced_flows") or []) if float(f["flow"]) != 0
@@ -378,10 +479,53 @@ class LajaAgreement(_RightsAgreementBase):
         if forced:
             _logger.warning(
                 "laja: %d forced El Toro flow stage(s) in plplajam.dat"
-                " (PLP NumCaudalToro) are NOT modelled and are DROPPED: %s",
+                " (PLP NumCaudalToro) are NOT modelled and are DROPPED"
+                " (irrigation option laja_forced_flows=apply keeps them): %s",
                 len(forced),
                 forced[:5],
             )
+
+    def _forced_flows_context(self) -> tuple[Any, list[int] | None]:
+        """El Toro ``fmax`` and the riego-cap stages under forced flows.
+
+        ``laja_forced_flows = apply`` reproduces PLP NumCaudalToro: for
+        the first N stages of the run (PLP indexes CaudalToro by the
+        stage position, genpdlajam.f:761-766) the El Toro generation is
+        capped at CaudalToro and the retiro-max row is not emitted
+        (genpdlajam.f:290).  PLP caps the stage-average IQGTH; gtopt
+        caps every block (a block cap implies the average).  Returns
+        ``(vol_max, None)`` when not applied.
+        """
+        cfg = self._cfg
+        vol_max = cfg["vol_max"]
+        if self._variant["laja_forced_flows"] != "apply":
+            self._warn_forced_flows()
+            return vol_max, None
+        forced = list(cfg.get("forced_flows") or [])
+        if not forced:
+            return vol_max, None
+        if self._stage_parser is None:
+            _logger.warning(
+                "laja: laja_forced_flows=apply needs stage metadata; the"
+                " %d forced El Toro flow(s) are DROPPED.",
+                len(forced),
+            )
+            return vol_max, None
+        stages = self._get_stages()
+        caps = [
+            float(forced[i]["flow"]) if i < len(forced) else float(vol_max)
+            for i in range(len(stages))
+        ]
+        cap_stages = [
+            int(st.get("number", i + 1))
+            for i, st in enumerate(stages)
+            if i >= len(forced)
+        ]
+        _logger.info(
+            "laja: applying %d forced El Toro flow stage(s) (PLP NumCaudalToro)",
+            min(len(forced), len(stages)),
+        )
+        return self._to_tb_sched(caps), cap_stages
 
     def _convenio_1958(self) -> bool:
         """True when the 1958 convenio (economy accumulators) is modelled.
@@ -482,6 +626,20 @@ class LajaAgreement(_RightsAgreementBase):
         # keys (`cost_mixed`) as fallback for old canonical JSONs.
         cost_irr_uso = float(cfg.get("cost_irr_uso", 0.0))
         cost_elec_uso = float(cfg.get("cost_elec_uso", 0.0))
+        if self._rules.hard_first and cost_elec_uso != 0.0:
+            # CQVar(IQDE) (1150 in the CEN data) is PLP steering: the
+            # 1958 Convenio and the 2017 Acuerdo fix volumes and zones
+            # for the electric rights, never a cost of using them.
+            self.rules_report.append(
+                {
+                    "kind": "laja_electric_use_cost",
+                    "element": "laja_der_electrico",
+                    "action": "dropped",
+                    "legacy_value": cost_elec_uso,
+                    "note": "PLP CQVar(IQDE); no cost in the agreement text",
+                }
+            )
+            cost_elec_uso = 0.0
         cost_mixed_uso = float(cfg.get("cost_mixed_uso", cfg.get("cost_mixed", 0.0)))
         cost_antic_uso = float(cfg.get("cost_antic_uso", 0.0))
 
@@ -559,9 +717,28 @@ class LajaAgreement(_RightsAgreementBase):
         reset_month_rights = _hydro_month_name(cfg.get("mes_inicio_riego", 9))
         reset_month_antic = _hydro_month_name(cfg.get("mes_inicio_anticipos", 6))
 
-        self._warn_forced_flows()
+        turbinado_fmax, cap_stages = self._forced_flows_context()
+        if cap_stages is None:
+            self._cfg.pop("laja_cap_stages", None)
+        else:
+            self._cfg["laja_cap_stages"] = cap_stages
+
+        # --- 1958 reserve economies (cl. 6, PLP FijaLaja IVERF) ---
+        # cancel: the reserve economies vanish when the lake rises above
+        # the lower cushion — a stage-start gate carrier caps the ledger
+        # at 0 there (free disposal drops the balance).
+        convenio_1958 = self._convenio_1958()
+        econ_reserve_cancel = (
+            convenio_1958 and self._variant["laja_reserve_economy"] == "cancel"
+        )
+        self._cfg["econ_reserve_cancel"] = econ_reserve_cancel
+        widths = list(cfg.get("zone_widths") or [])
+        colchon_top = float(vol_muerto) + (float(widths[0]) if widths else 0.0)
 
         # --- District flow rights (pre-computed) ---
+        self._district_factors = (
+            self._screen_districts() if self._rules.hard_first else None
+        )
         district_flow_rights = self._compute_district_flow_rights(cost_irr_ns)
 
         # --- qdefm netting (PLP GetQsLajaM, genpdlajam.f:403-473) ---
@@ -646,6 +823,7 @@ class LajaAgreement(_RightsAgreementBase):
         return {
             # FlowRight: laja_q_turbinado
             "vol_max": cfg["vol_max"],
+            "turbinado_fmax": turbinado_fmax,
             # FlowRight: laja_der_riego
             "fmax_irr": fmax_irr,
             "use_value_irr": use_value_irr,
@@ -683,7 +861,9 @@ class LajaAgreement(_RightsAgreementBase):
             "max_anticipated": cfg["max_anticipated"],
             "qmax_anticipated": cfg.get("qmax_anticipated", 0.0),
             # VolumeRight: economy
-            "convenio_1958": self._convenio_1958(),
+            "convenio_1958": convenio_1958,
+            "econ_reserve_cancel": econ_reserve_cancel,
+            "colchon_top": colchon_top,
             "ini_econ_endesa": cfg.get("ini_econ_endesa", 0),
             "ini_econ_reserve": cfg.get("ini_econ_reserve", 0),
             "ini_econ_polcura": cfg.get("ini_econ_polcura", 0),
@@ -724,6 +904,192 @@ class LajaAgreement(_RightsAgreementBase):
             ]
         q_hoya = cfg.get("q_hoya_inter")
         return [float(v) for v in q_hoya] if q_hoya else None
+
+    # --------------------------------------------- hard-first district screen
+    def _screen_periods(self) -> list[tuple[int, dict[str, float]]]:
+        """``(season, period)`` of every stage (or hydro month) [m³/s, h].
+
+        Seasons start at the rights re-provision month
+        (``mes_inicio_riego``, December in the 2017 regime).  Without a
+        stage parser the 12 hydro months form one season of 730 h each.
+        """
+        cfg = self._cfg
+        seasonal = {
+            c: self._hydro_to_stage_schedule(cfg[f"seasonal_{c}"])
+            for c in ("1o_reg", "2o_reg", "emergencia", "saltos")
+        }
+        gross = {
+            c: self._category_stage_demand(
+                c, [float(cfg[f"demand_{c}"]) * v for v in seasonal[c]]
+            )
+            for c in seasonal
+        }
+        n = len(gross["1o_reg"])
+        usage = self._hydro_to_stage_schedule(cfg["monthly_usage_irr"])
+        hoya = self._hoya_series() if self._stage_parser is not None else None
+        stages = self._get_stages() if self._stage_parser is not None else []
+        reset_cal = (int(cfg.get("mes_inicio_riego", 9)) + 2) % 12 + 1
+        out: list[tuple[int, dict[str, float]]] = []
+        season = 0
+        prev_month: int | None = None
+        for i in range(n):
+            hours = _MONTH_HOURS
+            if i < len(stages):
+                stg = stages[i]
+                month = int(stg.get("month", 0) or 0)
+                if i > 0 and month == reset_cal and prev_month != reset_cal:
+                    season += 1
+                prev_month = month
+                hours = float(stg.get("duration") or _MONTH_HOURS)
+            q_h = 0.0
+            if hoya and i < len(stages):
+                idx = int(stages[i].get("number", i + 1)) - 1
+                q_h = float(hoya[idx]) if 0 <= idx < len(hoya) else 0.0
+            period = {c: float(gross[c][i]) for c in gross}
+            period.update(
+                hoya=q_h,
+                filt=float(cfg.get("filtracion_laja", 0.0)),
+                hours=hours,
+                netted=1.0 if hoya else 0.0,
+                usable=1.0 if i < len(usage) and float(usage[i]) > 0.0 else 0.0,
+            )
+            out.append((season, period))
+        return out
+
+    def _screen_districts(self) -> dict[str, list[float]]:
+        """Per-stage deliverable share of each district category.
+
+        The district deliveries charge the lake's riego-side rights
+        (attribution cap, PLP ``qdrh + qdmh + qgah <= qdefm``).  Those
+        rights scale with the lake volume (bound_rule), so the lowest
+        lake state gives the smallest one (:func:`_riego_right_floor`).
+        A category whose seasonal net lake requirement fits under that
+        floor is deliverable in every lake state: hard.  Otherwise the
+        lake-charged categories are shared out in priority order
+        (:data:`_SCREEN_PRIORITY`) and the remainder is undeliverable.
+        The requirement is the most the season can charge (the LP's
+        own attribution cap, the primary included when there is no
+        hoya-intermedia data), so a hard row cannot be starved by
+        earlier charging in any spending order (SDDP forward passes
+        included).  Physical water at the
+        district junctions is not screened here (plp2gtopt's
+        ``rules_policy`` screens the junction flows).
+        """
+        right = _riego_right_floor(self._cfg)
+        periods = self._screen_periods()
+        by_season: dict[int, list[dict[str, float]]] = {}
+        for season, period in periods:
+            by_season.setdefault(season, []).append(period)
+        # A season already running at the first stage (the case starts
+        # after the re-provision) has only the ledger balances left.
+        first_right = right
+        first = periods[0][1] if periods else None
+        stages = self._get_stages() if self._stage_parser is not None else []
+        reset_cal = (int(self._cfg.get("mes_inicio_riego", 9)) + 2) % 12 + 1
+        if first is not None and (
+            not stages or int(stages[0].get("month", 0) or 0) != reset_cal
+        ):
+            first_right = float(self._cfg.get("ini_irr", right) or 0.0) + float(
+                self._cfg.get("ini_mixed", 0.0) or 0.0
+            )
+        season_factors = {
+            season: _screen_season(ps, first_right if season == 0 else right)
+            for season, ps in by_season.items()
+        }
+        # Outside the riego usage months (monthly_usage_irr = 0, e.g.
+        # Sep-Nov before the December provision) no riego right can be
+        # charged: those deliveries depend on the natural flow or the
+        # electric rights, which this screen cannot prove -> share 0
+        # (the category keeps its deficit accounting there).
+        factors = {
+            c: [
+                season_factors[season][c] if p.get("usable", 1.0) else 0.0
+                for season, p in periods
+            ]
+            for c in _SCREEN_PRIORITY
+        }
+        # The primary (1o_reg) is served by the tributaries and the
+        # lake's filtration (PLP nets it to min(gross, hoya + filt)): it
+        # charges no lake right, and whether the natural flow carries it
+        # is a physical question this screen cannot answer, so it keeps
+        # its deficit accounting (not hardened).
+        self.rules_report.append(
+            {
+                "kind": "laja_district_category",
+                "element": "1o_reg",
+                "action": "kept_accounting",
+                "note": (
+                    "natural-flow category (tributaries + filtration), not a"
+                    " lake right: physical delivery not screened here"
+                ),
+            }
+        )
+        for season, ps in by_season.items():
+            need = _lake_requirement(ps, {})
+            avail = first_right if season == 0 else right
+            entry: dict[str, Any] = {
+                "kind": "laja_district_season",
+                "element": f"season_{season + 1}",
+                "right_floor_hm3": round(first_right if season == 0 else right, 6),
+                "requirement_hm3": round(need, 6),
+                "shares": {c: round(v, 6) for c, v in season_factors[season].items()},
+            }
+            entry["action"] = (
+                "hard"
+                if all(v >= 1.0 for v in season_factors[season].values())
+                else ("split" if self._rules.split else "adjusted")
+            )
+            self.rules_report.append(entry)
+            if entry["action"] != "hard":
+                _logger.info(
+                    "laja (hard_first): season %d lake requirement %.1f hm3 >"
+                    " right floor %.1f hm3; shares %s (%s)",
+                    season + 1,
+                    need,
+                    avail,
+                    entry["shares"],
+                    entry["action"],
+                )
+        return factors
+
+    def _apply_district_rule(
+        self, fr: dict[str, Any], category: str, target_values: list[float]
+    ) -> None:
+        """Make one district category hard (hard_first), per the screen.
+
+        ``target`` (the full demand) and the deficit ``fcost`` stay in
+        every case, so the deficit column is still reported.
+        """
+        factors = (self._district_factors or {}).get(category)
+        if factors is None:
+            return
+        shares = [
+            factors[i] if i < len(factors) else 1.0 for i in range(len(target_values))
+        ]
+        if all(
+            f >= 1.0 or v <= 0.0 for f, v in zip(shares, target_values, strict=True)
+        ):
+            # Deliverable in every lake state: hard.  target / fcost stay
+            # so the deficit column (bounded at 0) is still reported.
+            fr["fmin"] = fr["target"]
+            return
+        if self._rules.split:
+            # the undeliverable remainder is priced at the tie-breaker
+            fr["fcost"] = self._rules.split_cost
+        if not any(
+            f > 0.0 and v > 0.0 for f, v in zip(shares, target_values, strict=True)
+        ):
+            return  # nothing provable: deficit accounting only
+        deliverable = self._to_tb_sched(
+            [v * f for v, f in zip(target_values, shares, strict=True)]
+        )
+        # Hard at the share every lake state delivers.  The remainder
+        # stays a deficit of the right holders: the rights grow with
+        # the lake, so wetter states deliver it.  ``adjust`` keeps the
+        # agreement's deficit accounting on it (CRiegoNS x factor, the
+        # compensation the district is owed, as for Maule); ``split``
+        # prices it at the small tie-breaker instead.
+        fr["fmin"] = deliverable
 
     def _compute_district_flow_rights(
         self,
@@ -842,6 +1208,7 @@ class LajaAgreement(_RightsAgreementBase):
                     "target": target_sched,
                     "fcost": fail_cost,
                 }
+                self._apply_district_rule(fr_district, category, target_values)
                 anchor_junction = district.get("anchor_junction")
                 if anchor_junction and cfg.get("enable_physical_anchoring", True):
                     # Pure irrigation withdrawal (no diversion central,

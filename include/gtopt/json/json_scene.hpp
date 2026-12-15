@@ -27,7 +27,8 @@ struct json_data_contract<Scene>
                                 json_string_null<"name", OptName>,
                                 json_number_null<"active", OptBool>,
                                 json_number<"first_scenario", Size>,
-                                json_number<"count_scenario", Size>>;
+                                json_number<"count_scenario", Size>,
+                                json_number_null<"exchange_group", OptInt>>;
 
   [[nodiscard]] constexpr static auto to_json_data(Scene const& scene)
   {
@@ -35,7 +36,8 @@ struct json_data_contract<Scene>
                                  scene.name,
                                  scene.active,
                                  scene.first_scenario,
-                                 scene.count_scenario);
+                                 scene.count_scenario,
+                                 scene.exchange_group);
   }
 };
 }  // namespace daw::json

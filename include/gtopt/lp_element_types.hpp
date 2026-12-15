@@ -23,6 +23,8 @@
 #include <tuple>
 #include <type_traits>
 
+#include <gtopt/std_compat.hpp>
+
 namespace gtopt
 {
 
@@ -33,9 +35,14 @@ class AmmoniaNodeLP;
 class AmmoniaStorageLP;
 class BatteryLP;
 class CapacitorLP;
+class DataCenterLP;
 class BusLP;
 class CarrierConverterLP;
 class HydrogenNodeLP;
+class CommodityNodeLP;
+class CommodityStorageLP;
+class CommodityDemandLP;
+class CarrierProcessLP;
 class HydrogenDemandLP;
 class HydrogenStorageLP;
 class ThermalNodeLP;
@@ -113,6 +120,8 @@ class WaterwayLP;
 // CommitmentLP also run BEFORE FuelLP and
 // EmissionSourceLP, whose rows include the no-load fuel burn
 // `Commitment.noload_fuel · u` (status columns must already exist).
+// GasNodeLP runs BEFORE LngTerminalLP: an attached terminal
+// (`LngTerminal.gas_node`) stamps its send-out into the node balance.
 using lp_element_types_t = std::tuple<BusLP,
                                       DemandLP,
                                       GeneratorLP,
@@ -120,6 +129,7 @@ using lp_element_types_t = std::tuple<BusLP,
                                       GeneratorProfileLP,
                                       DemandProfileLP,
                                       CapacityProfileLP,
+                                      DataCenterLP,
                                       BatteryLP,
                                       CapacitorLP,
                                       ThermalNodeLP,
@@ -130,6 +140,10 @@ using lp_element_types_t = std::tuple<BusLP,
                                       AmmoniaNodeLP,
                                       AmmoniaStorageLP,
                                       CarrierConverterLP,
+                                      CommodityNodeLP,
+                                      CommodityStorageLP,
+                                      CommodityDemandLP,
+                                      CarrierProcessLP,
                                       AllowancePoolLP,
                                       ReserveZoneLP,
                                       ReserveProvisionLP,
@@ -153,8 +167,8 @@ using lp_element_types_t = std::tuple<BusLP,
                                       ReservoirProductionFactorLP,
                                       FlowRightLP,
                                       VolumeRightLP,
-                                      LngTerminalLP,
                                       GasNodeLP,
+                                      LngTerminalLP,
                                       GasSupplyLP,
                                       GasDemandLP,
                                       GasPipeLP,
@@ -185,7 +199,7 @@ template<typename T, typename... Ts>
   const std::array<bool, sizeof...(Ts)> same = {
       std::is_same_v<T, Ts>...,
   };
-  for (auto [i, v] : std::views::enumerate(same)) {
+  for (auto [i, v] : gtopt::compat::enumerate(same)) {
     if (v) {
       return i;
     }

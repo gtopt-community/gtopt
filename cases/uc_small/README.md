@@ -16,8 +16,8 @@ builds the same system in code.
 
 | Unit | Range | Cost | Commitment |
 |------|-------|------|------------|
-| `g_base` | 20–60 MW | 20 $/MWh | no-load 30 $/h, start-up 200 $, on at the start |
-| `g_mid` | 30–80 MW | 40 $/MWh | no-load 40 $/h, start-up 400 $, min. up/down 2 h, off at the start |
+| `g_base` | 20–60 MW | 20 \$/MWh | no-load 30 \$/h, start-up 200 \$, on at the start |
+| `g_mid` | 30–80 MW | 40 \$/MWh | no-load 40 \$/h, start-up 400 \$, min. up/down 2 h, off at the start |
 | `g_peak` | 15–60 MW | 80 $/MWh | no-load 20 $/h, start-up 150 $ |
 
 Demand: 20, 60, 120, 120, 60 and 20 MW.  The blocks are marked
@@ -42,5 +42,7 @@ default GTOpt writes to `output/`, which here holds the reference
 results.  `--write-out all` writes every result (costs and duals
 included), as the tests do; without it GTOpt writes the main ones.
 The objective value is in `results/solution.csv` (`obj_value`), and the
-per-element results in `results/<Element>/<field>_s0_p0.csv` (scene 0,
-phase 0), which correspond to `output/<Element>/<field>.csv`.
+per-element results in `results/<Element>/<field>_s0.csv` (scene 0,
+every phase; `_s0_p0.csv` per phase under
+`--set output_partition=per_phase`), which correspond to
+`output/<Element>/<field>.csv`.

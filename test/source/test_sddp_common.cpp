@@ -18,12 +18,15 @@
  *    `r"SDDP (\w+) \[i(\d+) s(\d+) p(\d+)(?:\s+a(\d+))?\]"`.
  */
 
+#include <cstdint>
 #include <format>
 #include <regex>
 #include <string>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/sddp_common.hpp>
+#include <gtopt/solver_status_document.hpp>
 
 using namespace gtopt;
 
@@ -113,6 +116,22 @@ namespace
 [[nodiscard]] inline auto p_uid(gtopt::uid_t v) noexcept
 {
   return make_uid<Phase>(v);
+}
+
+/// Cells of the (iteration, scene) row of a phase-grid snapshot as
+/// "uid=letter" items in emitted order; empty when the row is absent.
+[[nodiscard]] inline std::vector<std::string> grid_row_cells(
+    const StatusPhaseGrid& grid, std::int64_t iter, std::int64_t scene)
+{
+  std::vector<std::string> out;
+  for (const auto& row : grid.rows) {
+    if (row.i == iter && row.s == scene) {
+      for (const auto& [uid, letter] : row.cells) {
+        out.push_back(std::format("{}={}", uid, letter));
+      }
+    }
+  }
+  return out;
 }
 }  // namespace
 
@@ -285,19 +304,23 @@ TEST_CASE("PhaseGridRecorder: priority semantics — std::max wins")  // NOLINT
   // Idle → Backward: higher wins.
   recorder.record(iu, su, pu, GridCell::Idle);
   recorder.record(iu, su, pu, GridCell::Backward);
-  CHECK(recorder.to_json().contains(R"("1": "B")"));
+  CHECK(grid_row_cells(recorder.to_status(), 1, 1)
+        == std::vector<std::string> {"1=B"});
 
   // Backward → Forward: 'F' > 'B' so Forward wins.
   recorder.record(iu, su, pu, GridCell::Forward);
-  CHECK(recorder.to_json().contains(R"("1": "F")"));
+  CHECK(grid_row_cells(recorder.to_status(), 1, 1)
+        == std::vector<std::string> {"1=F"});
 
   // Forward → Backward: 'B' < 'F' so Forward holds.
   recorder.record(iu, su, pu, GridCell::Backward);
-  CHECK(recorder.to_json().contains(R"("1": "F")"));
+  CHECK(grid_row_cells(recorder.to_status(), 1, 1)
+        == std::vector<std::string> {"1=F"});
 
   // Forward → Infeasible: 'X' is highest, must overwrite.
   recorder.record(iu, su, pu, GridCell::Infeasible);
-  CHECK(recorder.to_json().contains(R"("1": "X")"));
+  CHECK(grid_row_cells(recorder.to_status(), 1, 1)
+        == std::vector<std::string> {"1=X"});
 
   // Infeasible → Forward / Backward / Aperture / Elastic / Idle: none
   // overwrite — `Infeasible` is the absorbing state.
@@ -305,7 +328,8 @@ TEST_CASE("PhaseGridRecorder: priority semantics — std::max wins")  // NOLINT
   recorder.record(iu, su, pu, GridCell::Aperture);
   recorder.record(iu, su, pu, GridCell::Elastic);
   recorder.record(iu, su, pu, GridCell::Idle);
-  CHECK(recorder.to_json().contains(R"("1": "X")"));
+  CHECK(grid_row_cells(recorder.to_status(), 1, 1)
+        == std::vector<std::string> {"1=X"});
 }
 
 TEST_CASE(
@@ -324,25 +348,10 @@ TEST_CASE(
   recorder.record(iu, su, p_uid(3), GridCell::Forward);
   recorder.record(iu, su, p_uid(7), GridCell::Backward);
 
-  const auto json = recorder.to_json();
-  // Recorded UIDs present, ordered ascending by integer key.
-  CHECK(json.contains(R"("3": "F")"));
-  CHECK(json.contains(R"("7": "B")"));
-  // Phantom slots between 3 and 7 must NOT appear (pre-fix would have
-  // emitted "..F...B" with '.' fillers).
-  CHECK_FALSE(json.contains(R"("4": ".")"));
-  CHECK_FALSE(json.contains(R"("5": ".")"));
-  CHECK_FALSE(json.contains(R"("6": ".")"));
-  // No UID 1 / 2 either.
-  CHECK_FALSE(json.contains(R"("1": ".")"));
-  CHECK_FALSE(json.contains(R"("2": ".")"));
-
-  // Sort order — "3" precedes "7" in the emitted JSON.
-  const auto pos3 = json.find(R"("3": "F")");
-  const auto pos7 = json.find(R"("7": "B")");
-  REQUIRE(pos3 != std::string::npos);
-  REQUIRE(pos7 != std::string::npos);
-  CHECK(pos3 < pos7);
+  // Only the recorded UIDs, ascending by integer key ("3" before "7");
+  // no '.' filler for the phantom slots 1, 2, 4, 5, 6.
+  CHECK(grid_row_cells(recorder.to_status(), 1, 1)
+        == std::vector<std::string> {"3=F", "7=B"});
 }
 
 TEST_CASE(
@@ -354,19 +363,10 @@ TEST_CASE(
   recorder.record(i_uid(1), s_uid(1), p_uid(1), GridCell::Forward);
   recorder.record(i_uid(2), s_uid(0), p_uid(1), GridCell::Backward);
 
-  const auto json = recorder.to_json();
-  // Three (iter, scene) keys → three row objects.
-  std::size_t count = 0;
-  for (std::size_t pos = 0;
-       (pos = json.find(R"("i":)", pos)) != std::string::npos;
-       ++pos)
-  {
-    ++count;
-  }
-  CHECK(count == 3);
-  // Each row's iter/scene values are present.
-  CHECK(json.contains(R"("i": 1)"));
-  CHECK(json.contains(R"("i": 2)"));
-  CHECK(json.contains(R"("s": 0)"));
-  CHECK(json.contains(R"("s": 1)"));
+  const auto grid = recorder.to_status();
+  // Three (iter, scene) keys -> three rows.
+  REQUIRE(grid.rows.size() == 3);
+  CHECK(grid_row_cells(grid, 1, 0) == std::vector<std::string> {"1=F"});
+  CHECK(grid_row_cells(grid, 1, 1) == std::vector<std::string> {"1=F"});
+  CHECK(grid_row_cells(grid, 2, 0) == std::vector<std::string> {"1=B"});
 }

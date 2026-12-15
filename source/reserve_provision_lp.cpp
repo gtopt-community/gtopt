@@ -16,12 +16,13 @@
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
+#include <gtopt/sparse_col.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace
 {
@@ -801,12 +802,14 @@ bool ReserveProvisionLP::add_to_output(OutputContext& out) const
       return;
     }
     STBIndexHolder<double> values;
+    map_reserve(values, coefs.size());
     for (const auto& [st_key, bcoefs] : coefs) {
       const auto cit = cols.find(st_key);
       if (cit == cols.end()) {
         continue;
       }
       auto& vst = values[st_key];
+      map_reserve(vst, bcoefs.size());
       for (const auto& [buid, coef] : bcoefs) {
         if (const auto it = cit->second.find(buid); it != cit->second.end()) {
           vst[buid] = coef * out.primal(it->second);
@@ -824,6 +827,31 @@ bool ReserveProvisionLP::add_to_output(OutputContext& out) const
 
   return true;
 }
+
+namespace
+{
+/// The u-gated headroom row's big-M (the unit's Pmax) must be finite:
+/// an unbounded generator would put the DblMax / solver-infinity
+/// sentinel into a matrix coefficient.  CommitmentLP already rejects an
+/// unbounded committed generator before gating; this keeps the rule
+/// local to the row that stamps the value.
+void require_finite_gate_pmax(const ReserveProvisionLP& rprov,
+                              const LinearProblem& lp,
+                              double pmax,
+                              BlockUid buid)
+{
+  const auto inf_lim = std::min(lp.infinity(), LinearProblem::DblMax);
+  if (!std::isfinite(pmax) || pmax >= 1e19 || is_infinity(pmax, inf_lim)) {
+    throw std::runtime_error(std::format(
+        "ReserveProvision '{}': the u-gated up-reserve headroom row of "
+        "block {} needs a finite generator Pmax (set the generator's "
+        "pmax or capacity); got {}",
+        rprov.object().name,
+        buid,
+        pmax));
+  }
+}
+}  // namespace
 
 void gate_reserve_provisions_by_status(
     const SystemContext& sc,
@@ -905,6 +933,7 @@ void gate_reserve_provisions_by_status(
           const auto gcol_it = generation_cols.find(buid);
           if (gcol_it != generation_cols.end()) {
             const auto gen_pmax = lp.get_col_uppb(gcol_it->second);
+            require_finite_gate_pmax(rprov, lp, gen_pmax, buid);
             auto grow =
                 SparseRow {
                     .class_name = ReserveProvisionLP::Element::class_name,
@@ -926,6 +955,7 @@ void gate_reserve_provisions_by_status(
         } else {
           auto& row = lp.row_at(*urow);
           const auto pmax = row.uppb;  // original Pmax was stored as uppb
+          require_finite_gate_pmax(rprov, lp, pmax, buid);
           lp.set_coeff(*urow, ucol, -pmax);
           row.uppb = 0.0;
         }

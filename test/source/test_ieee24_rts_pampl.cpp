@@ -48,6 +48,8 @@
 #include <gtopt/pampl_parser.hpp>
 #include <gtopt/planning_lp.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 // Unique-named outer namespace avoids unity-build helper-name collisions;
@@ -466,7 +468,7 @@ TEST_CASE("RTS-24 PAMPL - .pampl file round-trips through parse_file()")
   // gtopt_main): write a small .pampl, read it back via parse_file(), attach
   // its constraints, then build + solve the DC-OPF.
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_rts_pampl_roundtrip";
+      gtopt::test::unique_test_path("gtopt_rts_pampl_roundtrip");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
   const auto pampl_path = tmpdir / "uc_limits.pampl";

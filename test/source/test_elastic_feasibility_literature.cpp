@@ -92,7 +92,6 @@ using Point = std::vector<std::pair<ColIndex, double>>;
           .phase_index = PhaseIndex {0},
       },
       source_col,
-      /*scost=*/0.0,
       /*var_scale=*/1.0,
       LpContext {},
   };

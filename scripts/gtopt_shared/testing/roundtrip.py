@@ -17,10 +17,12 @@ from __future__ import annotations
 import csv
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from gtopt_shared.gtopt_binary import find_gtopt_binary
+from gtopt_shared.json_input import load_json
 
 
 def run_module(
@@ -44,10 +46,7 @@ def run_module(
 
 def gtopt_binary() -> str | None:
     """Path of the gtopt solver, or ``None``."""
-    env = os.environ.get("GTOPT_BIN")
-    if env and Path(env).is_file():
-        return env
-    return shutil.which("gtopt")
+    return find_gtopt_binary()
 
 
 def solve_cost(
@@ -60,7 +59,7 @@ def solve_cost(
     """Solve ``case_json`` with HiGHS and return its total cost."""
     out_dir.mkdir(parents=True, exist_ok=True)
     if method is None:
-        planning = json.loads(case_json.read_text(encoding="utf-8"))
+        planning = load_json(case_json)
         method = (planning.get("options") or {}).get("method") or "monolithic"
         if method == "cascade":
             method = "sddp"

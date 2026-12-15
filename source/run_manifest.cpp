@@ -9,11 +9,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iterator>
 #include <random>
 #include <ranges>
@@ -23,15 +24,53 @@
 #include <utility>
 #include <vector>
 
+#include <daw/json/daw_json_link.h>
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/build_info.hpp>
 #include <gtopt/builtin_defaults.hpp>
+#include <gtopt/constraint_parser.hpp>
 #include <gtopt/cut_audit.hpp>
-#include <gtopt/path_sandbox.hpp>
+#include <gtopt/json/json_write.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/output_write_status.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sha256.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/std_compat.hpp>
 #include <unistd.h>
+
+namespace daw::json
+{
+template<>
+struct json_data_contract<gtopt::NetworkFingerprintEntry>
+{
+  using type =
+      json_member_list<json_number<"scene_uid", int>,
+                       json_number<"phase_uid", int>,
+                       json_number<"stage_uid", int>,
+                       json_string<"network", std::string>,
+                       json_number<"buses", std::size_t>,
+                       json_number<"ac_lines", std::size_t>,
+                       json_number<"dc_lines", std::size_t>,
+                       json_number<"zero_impedance_branches", std::size_t>,
+                       json_string<"zero_impedance_mode", std::string>>;
+
+  [[nodiscard]] static auto to_json_data(
+      const gtopt::NetworkFingerprintEntry& e)
+  {
+    return std::forward_as_tuple(e.scene_uid,
+                                 e.phase_uid,
+                                 e.stage_uid,
+                                 e.network,
+                                 e.buses,
+                                 e.ac_lines,
+                                 e.dc_lines,
+                                 e.zero_impedance_branches,
+                                 e.zero_impedance_mode);
+  }
+};
+}  // namespace daw::json
 
 namespace gtopt
 {
@@ -66,6 +105,19 @@ namespace fs = std::filesystem;
   return (ec ? path : abs).lexically_normal().string();
 }
 
+/// One warning per repaired string, at most 20 per process (argv and
+/// environment values are written on every manifest update).
+void warn_utf8_repaired_text(std::string_view repaired)
+{
+  static std::atomic<int> left {20};
+  if (left.fetch_sub(1, std::memory_order_relaxed) > 0) {
+    constexpr std::size_t max_shown = 80;
+    SPDLOG_WARN("JSON output: invalid UTF-8 replaced by U+FFFD in '{}'",
+                printable_for_diagnostic(
+                    repaired.substr(0, std::min(repaired.size(), max_shown))));
+  }
+}
+
 [[nodiscard]] std::string json_quote(std::string_view s)
 {
   return std::format("\"{}\"", json_escape_string(s));
@@ -91,6 +143,15 @@ void append_entry(std::string& out,
 
 std::string json_escape_string(std::string_view s)
 {
+  // Writers repair, loaders reject: a path, argv or
+  // environment value, or a name read from Parquet, may hold bytes that
+  // are not UTF-8; the JSON written stays valid UTF-8.
+  std::string repaired;
+  if (find_invalid_utf8(s)) {
+    repaired = repaired_utf8(s);
+    warn_utf8_repaired_text(repaired);
+    s = repaired;
+  }
   std::string out;
   out.reserve(s.size() + 2);
   for (const char c : s) {
@@ -159,9 +220,15 @@ void RunManifest::begin_run()
     m_solver_name_.clear();
     m_solver_version_.clear();
     m_fingerprints_.clear();
+    m_network_fingerprints_.clear();
     m_policy_json_.clear();
     m_case_credential_id_.clear();
     m_case_credential_json_.clear();
+    m_output_partition_.clear();
+    // Failures / partial files recorded before this run (an earlier run
+    // in the same process) are not this run's.
+    m_output_failures_base_ = output_write_failures().size();
+    m_partial_outputs_base_ = partial_outputs().size();
   }
   cuts::CutLineage::instance().reset();
   if (!config.empty()) {
@@ -174,9 +241,8 @@ void RunManifest::enable()
   if (m_enabled_.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
-  std::error_code ec;
-  const auto exe = fs::read_symlink("/proc/self/exe", ec);
-  if (!ec && !exe.empty()) {
+  const auto exe = platform::executable_path();
+  if (!exe.empty()) {
     record_process_input(manifest_role::binary, exe);
   }
   hash_pending();
@@ -295,6 +361,24 @@ void RunManifest::set_fingerprint(int scene_uid,
   m_fingerprints_[{scene_uid, phase_uid}] = std::move(json_object);
 }
 
+void RunManifest::set_network_fingerprint(NetworkFingerprintEntry entry)
+{
+  const std::scoped_lock lock(m_mutex_);
+  const int key = entry.stage_uid;
+  m_network_fingerprints_[key] = std::move(entry);
+}
+
+std::vector<NetworkFingerprintEntry> RunManifest::network_fingerprints() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  std::vector<NetworkFingerprintEntry> out;
+  out.reserve(m_network_fingerprints_.size());
+  for (const auto& e : m_network_fingerprints_ | std::views::values) {
+    out.push_back(e);
+  }
+  return out;
+}
+
 void RunManifest::set_policy_json(std::string json_object)
 {
   const std::scoped_lock lock(m_mutex_);
@@ -306,6 +390,12 @@ void RunManifest::set_case_credential(std::string id, std::string json_object)
   const std::scoped_lock lock(m_mutex_);
   m_case_credential_id_ = std::move(id);
   m_case_credential_json_ = std::move(json_object);
+}
+
+void RunManifest::set_output_partition(std::string partition)
+{
+  const std::scoped_lock lock(m_mutex_);
+  m_output_partition_ = std::move(partition);
 }
 
 std::string RunManifest::case_credential_id() const
@@ -376,19 +466,17 @@ std::string RunManifest::inputs_digest() const
   return h.hex_digest();
 }
 
-std::string RunManifest::audit_json_member(std::string_view indent) const
+std::optional<RunAuditRef> RunManifest::audit_ref() const
 {
   if (!enabled()) {
-    return {};
+    return std::nullopt;
   }
   const std::scoped_lock lock(m_mutex_);
-  return std::format(
-      "{0}\"audit\": {{\"manifest_id\": {1}, \"manifest_file\": {2}, "
-      "\"model_input_hash\": {3}}}",
-      indent,
-      json_quote(m_manifest_id_),
-      json_quote(file_name),
-      json_quote(m_model_input_hash_));
+  return RunAuditRef {
+      .manifest_id = m_manifest_id_,
+      .manifest_file = std::string {file_name},
+      .model_input_hash = m_model_input_hash_,
+  };
 }
 
 std::string RunManifest::to_json(std::string_view status) const
@@ -434,13 +522,13 @@ std::string RunManifest::to_json(std::string_view status) const
   out += std::format("  \"cwd\": {},\n", json_quote(m_cwd_));
 
   out += "  \"argv\": [";
-  for (const auto& [i, a] : std::views::enumerate(m_argv_)) {
+  for (const auto& [i, a] : gtopt::compat::enumerate(m_argv_)) {
     out += std::format("{}{}", i == 0 ? "" : ", ", json_quote(a));
   }
   out += "],\n";
 
   out += "  \"environment\": {";
-  for (const auto& [i, kv] : std::views::enumerate(env)) {
+  for (const auto& [i, kv] : gtopt::compat::enumerate(env)) {
     out += std::format("{}{}: {}",
                        i == 0 ? "" : ", ",
                        json_quote(kv.first),
@@ -481,10 +569,47 @@ std::string RunManifest::to_json(std::string_view status) const
     out += ",\n";
   }
 
+  // How the result streams ended up on disk: the
+  // layout actually written (per_scene may fall back to per_phase), the
+  // writes that failed, and the files kept partial under a staging name.
+  if (!m_output_partition_.empty()) {
+    out += std::format("  \"output_partition_effective\": {},\n",
+                       json_quote(m_output_partition_));
+  }
+  const auto since = [](std::vector<std::string> all, std::size_t base)
+  {
+    all.erase(
+        all.begin(),
+        all.begin() + static_cast<std::ptrdiff_t>(std::min(base, all.size())));
+    return all;
+  };
+  if (const auto failures =
+          since(output_write_failures(), m_output_failures_base_);
+      !failures.empty())
+  {
+    out += std::format("  \"output_failures\": {},\n",
+                       to_json_text(failures, "run manifest"));
+  }
+  if (const auto partial = since(partial_outputs(), m_partial_outputs_base_);
+      !partial.empty())
+  {
+    out += std::format("  \"output_partial_files\": {},\n",
+                       to_json_text(partial, "run manifest"));
+  }
+
   if (!m_policy_json_.empty()) {
     out += "  \"policy\": ";
     out += m_policy_json_;
     out += ",\n";
+  }
+
+  if (!m_network_fingerprints_.empty()) {
+    std::vector<NetworkFingerprintEntry> nets;
+    for (const auto& e : m_network_fingerprints_ | std::views::values) {
+      nets.push_back(e);
+    }
+    out += std::format("  \"network_fingerprints\": {},\n",
+                       daw::json::to_json_array(nets));
   }
 
   if (!m_fingerprints_.empty()) {
@@ -534,25 +659,11 @@ fs::path RunManifest::write(const fs::path& output_dir, std::string_view status)
   // flight are complete by now; anything still unhashed is retried.
   hash_pending();
 
-  std::error_code ec;
-  sandbox_create_directories(output_dir, ec);
   auto path = output_dir / file_name;
-  const auto tmp = output_dir / std::format("{}.tmp.{}", file_name, ::getpid());
-  {
-    // Under a path sandbox: confined, no symlink, mode 0640.
-    auto out = sandbox_ofstream(tmp, std::ios::trunc);
-    out << to_json(status);
-    if (!out) {
-      spdlog::warn("manifest: cannot write {}", tmp.string());
-      return {};
-    }
-  }
-  fs::rename(tmp, path, ec);
-  if (ec) {
-    spdlog::warn("manifest: cannot rename {} to {}: {}",
-                 tmp.string(),
-                 path.string(),
-                 ec.message());
+  // Shared atomic writer: unique temporary, confined by the path sandbox
+  // (mode 0640 with one), fsync, rename; creates output_dir.
+  if (auto written = write_file_atomic(path, to_json(status)); !written) {
+    SPDLOG_WARN("manifest: {}", written.error());
     return {};
   }
   return path;

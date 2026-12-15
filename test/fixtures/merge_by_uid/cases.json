@@ -1,0 +1,521 @@
+{
+  "description": "Merge-by-uid rule (include/gtopt/merge_by_uid.hpp, gtopt::merge_by_uid) as data: the C++ engine (test_merge_by_uid.cpp) and gtopt_shared.merge_by_uid (which calls `gtopt --dump-case`) run every case.  Each case merges `files` in order (each a JSON object) and expects `ok` (no issue), when given the merged `count` of `array` (a dotted path), the issue `kinds` in order, and the exact RFC 8785 text `merged` of the merged document.",
+  "cases": [
+    {
+      "name": "identical repeat is one element",
+      "array": "event_array",
+      "files": [
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        },
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        }
+      ],
+      "ok": true,
+      "count": 1
+    },
+    {
+      "name": "null member equals an absent one",
+      "array": "event_array",
+      "files": [
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        },
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2,
+              "delay": null
+            }
+          ]
+        }
+      ],
+      "ok": true,
+      "count": 1
+    },
+    {
+      "name": "integral float equals the integer",
+      "array": "event_array",
+      "files": [
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        },
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1,
+              "bus": 2
+            }
+          ]
+        }
+      ],
+      "ok": true,
+      "count": 1
+    },
+    {
+      "name": "member order does not matter",
+      "array": "event_array",
+      "files": [
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        },
+        {
+          "event_array": [
+            {
+              "bus": 2,
+              "time": 1.0,
+              "type": "bus_fault",
+              "name": "f",
+              "uid": 1
+            }
+          ]
+        }
+      ],
+      "ok": true,
+      "count": 1
+    },
+    {
+      "name": "a different value of one uid is a conflict",
+      "array": "event_array",
+      "files": [
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        },
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 2.0,
+              "bus": 2
+            }
+          ]
+        }
+      ],
+      "ok": false
+    },
+    {
+      "name": "one name on two uids is a conflict",
+      "array": "event_array",
+      "files": [
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        },
+        {
+          "event_array": [
+            {
+              "uid": 3,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        }
+      ],
+      "ok": false
+    },
+    {
+      "name": "distinct uids and names are kept",
+      "array": "event_array",
+      "files": [
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        },
+        {
+          "event_array": [
+            {
+              "uid": 3,
+              "name": "g",
+              "type": "bus_fault",
+              "time": 1.0,
+              "bus": 2
+            }
+          ]
+        }
+      ],
+      "ok": true,
+      "count": 2
+    },
+    {
+      "name": "one name in two different arrays is legal",
+      "array": "system.generator_array",
+      "files": [
+        {
+          "system": {
+            "bus_array": [
+              {
+                "uid": 1,
+                "name": "b1"
+              }
+            ]
+          }
+        },
+        {
+          "system": {
+            "generator_array": [
+              {
+                "uid": 1,
+                "name": "b1",
+                "bus": 1
+              }
+            ]
+          }
+        }
+      ],
+      "ok": true,
+      "count": 1,
+      "merged": "{\"system\":{\"bus_array\":[{\"name\":\"b1\",\"uid\":1}],\"generator_array\":[{\"bus\":1,\"name\":\"b1\",\"uid\":1}]}}"
+    },
+    {
+      "name": "arrays merge at any object depth",
+      "array": "system.bus_array",
+      "files": [
+        {
+          "system": {
+            "bus_array": [
+              {
+                "uid": 1,
+                "name": "b1"
+              }
+            ]
+          }
+        },
+        {
+          "system": {
+            "bus_array": [
+              {
+                "uid": 1,
+                "name": "b1"
+              },
+              {
+                "uid": 2,
+                "name": "b2"
+              }
+            ]
+          }
+        }
+      ],
+      "ok": true,
+      "count": 2,
+      "merged": "{\"system\":{\"bus_array\":[{\"name\":\"b1\",\"uid\":1},{\"name\":\"b2\",\"uid\":2}]}}"
+    },
+    {
+      "name": "a repeat inside one file is the same rule",
+      "array": "event_array",
+      "files": [
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "time": 1.0
+            },
+            {
+              "uid": 1,
+              "name": "f",
+              "time": 1
+            }
+          ]
+        }
+      ],
+      "ok": true,
+      "count": 1
+    },
+    {
+      "name": "annotation arrays repeat on purpose",
+      "array": "provenance_array",
+      "files": [
+        {
+          "provenance_array": [
+            {
+              "uid": 1,
+              "source": "a"
+            }
+          ]
+        },
+        {
+          "provenance_array": [
+            {
+              "uid": 1,
+              "source": "b"
+            }
+          ]
+        }
+      ],
+      "ok": true,
+      "count": 2
+    },
+    {
+      "name": "elements without uid are appended",
+      "array": "note_array",
+      "files": [
+        {
+          "note_array": [
+            "x",
+            {
+              "text": "y"
+            }
+          ]
+        },
+        {
+          "note_array": [
+            {
+              "text": "y"
+            }
+          ]
+        }
+      ],
+      "ok": true,
+      "count": 3
+    },
+    {
+      "name": "options: later file wins field by field",
+      "array": "options",
+      "files": [
+        {
+          "options": {
+            "a": 1,
+            "sub": {
+              "x": 1,
+              "y": 2
+            }
+          }
+        },
+        {
+          "options": {
+            "sub": {
+              "y": 3
+            },
+            "b": "s"
+          }
+        }
+      ],
+      "ok": true,
+      "merged": "{\"options\":{\"a\":1,\"b\":\"s\",\"sub\":{\"x\":1,\"y\":3}}}"
+    },
+    {
+      "name": "null never overrides or deletes",
+      "array": "options",
+      "files": [
+        {
+          "options": {
+            "a": 1
+          }
+        },
+        {
+          "options": {
+            "a": null,
+            "b": null
+          }
+        }
+      ],
+      "ok": true,
+      "merged": "{\"options\":{\"a\":1}}"
+    },
+    {
+      "name": "object against scalar is a type conflict",
+      "array": "options",
+      "files": [
+        {
+          "options": {
+            "a": {
+              "x": 1
+            }
+          }
+        },
+        {
+          "options": {
+            "a": 2
+          }
+        }
+      ],
+      "ok": false,
+      "kinds": [
+        "type_conflict"
+      ]
+    },
+    {
+      "name": "uid array against an object is a type conflict",
+      "array": "bus_array",
+      "files": [
+        {
+          "bus_array": [
+            {
+              "uid": 1,
+              "name": "b1"
+            }
+          ]
+        },
+        {
+          "bus_array": {
+            "uid": 1
+          }
+        }
+      ],
+      "ok": false,
+      "kinds": [
+        "type_conflict"
+      ]
+    },
+    {
+      "name": "scalars of different JSON types replace each other",
+      "array": "options",
+      "files": [
+        {
+          "options": {
+            "pmax": 10
+          }
+        },
+        {
+          "options": {
+            "pmax": "pmax_file"
+          }
+        }
+      ],
+      "ok": true,
+      "merged": "{\"options\":{\"pmax\":\"pmax_file\"}}"
+    },
+    {
+      "name": "every conflict is reported, the first definition is kept",
+      "array": "event_array",
+      "files": [
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "time": 1.0
+            },
+            {
+              "uid": 2,
+              "name": "g",
+              "time": 1.0
+            }
+          ]
+        },
+        {
+          "event_array": [
+            {
+              "uid": 1,
+              "name": "f",
+              "time": 2.0
+            },
+            {
+              "uid": 3,
+              "name": "g",
+              "time": 1.0
+            }
+          ]
+        }
+      ],
+      "ok": false,
+      "count": 2,
+      "kinds": [
+        "uid_conflict",
+        "name_conflict"
+      ],
+      "merged": "{\"event_array\":[{\"name\":\"f\",\"time\":1,\"uid\":1},{\"name\":\"g\",\"time\":1,\"uid\":2}]}"
+    },
+    {
+      "name": "integers keep their digits beyond 2^53",
+      "array": "options",
+      "files": [
+        {
+          "options": {
+            "seed": 12345678901234567890
+          }
+        }
+      ],
+      "ok": true,
+      "merged": "{\"options\":{\"seed\":12345678901234567890}}"
+    },
+    {
+      "name": "a top level that is not an object is invalid",
+      "array": "x",
+      "files": [
+        [
+          1,
+          2
+        ]
+      ],
+      "ok": false,
+      "kinds": [
+        "invalid_json"
+      ]
+    }
+  ]
+}

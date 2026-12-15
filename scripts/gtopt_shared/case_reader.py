@@ -27,7 +27,6 @@ by preflight checks.
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,9 +34,12 @@ from typing import Any, Mapping
 
 import numpy as np
 
+from gtopt_shared.csv_dialect import csv_settings_from_options
+from gtopt_shared.json_input import load_json
 from gtopt_shared.field_sched import (
     build_table_path,
     find_table_file,
+    read_table_file,
     planning_input_root,
 )
 
@@ -169,6 +171,7 @@ class GtoptCase:
         self.input_root = planning_input_root(planning, case_dir)
         options = planning.get("options", {}) or {}
         self.input_format = str(options.get("input_format") or "parquet")
+        self.csv_settings = csv_settings_from_options(options)
         self.grid = TimeGrid.from_planning(planning)
         self._tables: dict[str, _Table | None] = {}
         self.missing: set[str] = set()
@@ -177,8 +180,7 @@ class GtoptCase:
     def load(cls, json_path: str | Path) -> GtoptCase:
         """Load a planning JSON file."""
         path = Path(json_path)
-        with path.open(encoding="utf-8") as fh:
-            planning = json.load(fh)
+        planning = load_json(path)
         return cls(planning, path.parent)
 
     # ── system access ──────────────────────────────────────────────────
@@ -289,9 +291,8 @@ class GtoptCase:
         return self._tables[base]
 
     def _load_table(self, path: Path) -> _Table:
-        import pandas as pd  # pylint: disable=import-outside-toplevel
 
-        df = pd.read_parquet(path) if ".parquet" in path.name else pd.read_csv(path)
+        df = read_table_file(path, self.csv_settings)
         index_cols = [c for c in ("scenario", "stage", "block") if c in df.columns]
         if "uid" not in df.columns or "value" not in df.columns:
             uid_cols = [c for c in df.columns if str(c).startswith("uid:")]

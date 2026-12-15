@@ -26,6 +26,11 @@ CapacitorLP::CapacitorLP(const Capacitor& capacitor, const InputContext& ic)
 {
 }
 
+bool CapacitorLP::is_built(const SystemContext& sc, const StageLP& stage) const
+{
+  return is_active(stage) && sc.element<BusLP>(bus_sid()).is_active(stage);
+}
+
 bool CapacitorLP::add_to_lp(SystemContext& sc,
                             const ScenarioLP& scenario,
                             const StageLP& stage,
@@ -73,6 +78,10 @@ bool CapacitorLP::add_to_lp(SystemContext& sc,
   const auto suid = stage.uid();
   BIndexHolder<ColIndex> scols;
   BIndexHolder<RowIndex> crows;
+  map_reserve(scols, stage.blocks().size());
+  if (capacity_col) {
+    map_reserve(crows, stage.blocks().size());
+  }
   for (const auto& block : stage.blocks()) {
     const auto buid = block.uid();
     const auto qit = qrows.find(buid);

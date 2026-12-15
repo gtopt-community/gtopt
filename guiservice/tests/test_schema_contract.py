@@ -93,14 +93,14 @@ def test_unmapped_arrays_survive_round_trip() -> None:
         "system": {
             "bus_array": [{"uid": 1, "name": "b1"}],
             "future_cost_array": [{"uid": 1, "name": "fcf", "cuts_file": "c.csv"}],
-            "pump_array": [{"uid": 1, "name": "p1"}],
+            "widget_array": [{"uid": 1, "name": "p1"}],
         },
     }
     case = _planning_json_to_case_data(planning, "rt")
     assert case["system"]["future_cost"][0]["cuts_file"] == "c.csv"
-    assert "pump_array" in case["system_extra"]
+    assert "widget_array" in case["system_extra"]
     out = _build_case_json(case)
-    assert out["system"]["pump_array"] == planning["system"]["pump_array"]
+    assert out["system"]["widget_array"] == planning["system"]["widget_array"]
     assert out["system"]["future_cost_array"][0]["cuts_file"] == "c.csv"
     assert out["options"] == planning["options"]
 

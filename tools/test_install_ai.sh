@@ -66,7 +66,7 @@ sysbin="$work/sysbin"
 mkdir -p "$sysbin"
 for t in bash sh env git awk sed grep cmp mktemp tar find sort cat cp mv rm \
   mkdir rmdir ln chmod dirname basename date uname head tail tr diff ls \
-  python3 readlink sleep kill cut wc touch setsid; do
+  python3 readlink sleep kill cut wc touch setsid install tee id getent; do
   p=$(command -v "$t") && ln -sf "$p" "$sysbin/$t"
 done
 PATHBASE="$bin:$sysbin"
@@ -221,6 +221,8 @@ check "minimal run: smoke ok" "$out" 'smoke case ieee_4b_ori: ok'
 check "minimal run: no python step" "$out" 'Python tools' !
 check "minimal run: login command printed, not run" "$out" 'Install Claude Code \(optional\)'
 check "minimal run: nothing installed without --install-tools" "$(cat "$work/calls" 2>/dev/null)" 'apt-get|curl' !
+ok "minimal run: gtopt kept elsewhere -> no GTOPT_HOME created" test ! -e "$H/opt/gtopt"
+ok "minimal run: no shell rc written" test ! -e "$H/.bashrc"
 for f in AGENTS.md CLAUDE.md .cursor/rules/gtopt.mdc README.md .gitattributes \
   cases/README.md .gtopt-ai-env.json; do
   ok "minimal run: $f exists" test -f "$ws/$f"
@@ -402,6 +404,16 @@ check "analyst: MCP server offered" "$out" 'Also install the gtopt MCP server.*\
 check "analyst, --yes, no --mcp: plain scripts" "$(cat "$work/calls")" 'scripts\[mcp\]' !
 check "analyst: guiservice requirements" "$(cat "$work/calls")" 'guiservice/requirements.txt'
 
+# Default layout: the venv under GTOPT_HOME, launchers in GTOPT_HOME/bin,
+# nothing in ~/.local; uv (if installed) goes to the build cache.
+: >"$work/calls"
+out=$(fn "$work/h7" 'prefix=$HOME/opt/gtopt AI_YES=1 AI_PROFILE=minimal AI_SRC=/src; ai_step_python; echo "LB=$(launcher_dir)"' PATH="$uvb:$PATHBASE")
+check "layout: venv under GTOPT_HOME" "$(cat "$work/calls")" "uv venv -q $work/h7/opt/gtopt/share/gtopt/venv"
+check "layout: launchers in GTOPT_HOME/bin" "$out" "^LB=$work/h7/opt/gtopt/bin$"
+ok "layout: nothing in ~/.local" test ! -e "$work/h7/.local"
+out=$(fn "$work/h8" 'prefix=$HOME/opt/gtopt AI_YES=1 AI_INSTALL_TOOLS=1 AI_PROFILE=minimal AI_SRC=/src; ai_step_python' PATH="$PATHBASE")
+check "layout: uv prompt names the cache dir" "$out" "into $work/h8/.cache/gtopt/uv"
+
 # ---- prebuilt release platform check -----------------------------------------------
 osr() {  # osr ID VERSION_ID ARCH -> yes|no
   local r="$work/os-$1-$2-$3"
@@ -419,11 +431,19 @@ check "prebuilt: Ubuntu 24.04 arm64" "$(osr ubuntu 24.04 aarch64)" '^no$'
 
 # ---- --dry-run ------------------------------------------------------------------------
 H4="$work/h4"
-out=$(inst "$H4" -- --ai --yes --dry-run --profile analyst --workspace "$H4/ws" --skip gtopt)
+out=$(inst "$H4" SHELL=/bin/zsh -- --ai --yes --dry-run --profile analyst --workspace "$H4/ws" --skip gtopt)
 check "dry-run: exit ok" "$?" '^0$'
 check "dry-run: prints commands" "$out" '\+ (git|mkdir|cp)'
 ok "dry-run: no workspace created" test ! -e "$H4/ws"
 ok "dry-run: no venv created" test ! -e "$H4/.local/share/gtopt"
+check "dry-run: venv under GTOPT_HOME" "$out" "$H4/opt/gtopt/share/gtopt/venv"
+check "dry-run: rc block printed for zsh" "$out" "Would write this block into $H4/\.zshrc"
+check "dry-run: block sources env" "$out" "if \[ -f '$H4/opt/gtopt/env' \]; then \. '$H4/opt/gtopt/env'; fi"
+ok "dry-run: no GTOPT_HOME created" test ! -e "$H4/opt"
+ok "dry-run: no rc written" test ! -e "$H4/.zshrc"
+out=$(inst "$H4" -- --ai --yes --dry-run --legacy-layout --profile analyst --workspace "$H4/ws" --skip gtopt)
+check "--legacy-layout --ai: venv in ~/.local/share" "$out" "$H4/\.local/share/gtopt/venv"
+check "--legacy-layout --ai: no shell setup" "$out" 'Would write this block' !
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 ((fail == 0))

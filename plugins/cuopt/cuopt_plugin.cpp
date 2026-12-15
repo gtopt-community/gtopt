@@ -9,6 +9,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include <gtopt/solver_backend.hpp>
 
@@ -57,8 +58,16 @@ gtopt::SolverBackend* gtopt_create_backend(  // NOLINT
     // before the first CUDA call — cuOpt initialises CUDA lazily on the
     // first solve, well after backend creation.  overwrite=0 respects a
     // user-provided value.
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv("CUDA_MODULE_LOADING", "LAZY", 0);
+    // Once per process: SolverRegistry::create calls this from several
+    // work-pool threads at once, and a concurrent setenv that grows
+    // `environ` races every other thread's getenv.
+    static std::once_flag lazy_loading;
+    std::call_once(lazy_loading,
+                   []
+                   {
+                     // NOLINTNEXTLINE(concurrency-mt-unsafe)
+                     ::setenv("CUDA_MODULE_LOADING", "LAZY", 0);
+                   });
     return new gtopt::CuOptSolverBackend();  // NOLINT
   }
   return nullptr;
@@ -101,28 +110,31 @@ int gtopt_solver_resource_descriptor(  // NOLINT
 // FindCuOpt (GTOPT_CUOPT_COMPILED_VERSION_*), the runtime one from
 // cuOptGetVersion() of the loaded libcuopt.
 int gtopt_solver_build_info(const char* solver_name,  // NOLINT
-                            gtopt::SolverBuildInfo* out)
+                            gtopt::SolverBuildInfo* out,
+                            int out_size)
 {
-  if (out == nullptr || std::strcmp(solver_name, "cuopt") != 0) {
+  if (std::strcmp(solver_name, "cuopt") != 0) {
     return 0;
   }
   cuopt_int_t major = -1;
   cuopt_int_t minor = -1;
   cuopt_int_t patch = -1;
   cuOptGetVersion(&major, &minor, &patch);
-  *out = gtopt::SolverBuildInfo {
-      .struct_version = gtopt::k_solver_build_info_version,
+  return gtopt::versioned_pod_write(
+      gtopt::SolverBuildInfo {
+          .struct_version = gtopt::k_solver_build_info_version,
 #ifdef GTOPT_CUOPT_COMPILED_VERSION_MAJOR
-      .compiled_major = GTOPT_CUOPT_COMPILED_VERSION_MAJOR,
-      .compiled_minor = GTOPT_CUOPT_COMPILED_VERSION_MINOR,
-      .compiled_patch = GTOPT_CUOPT_COMPILED_VERSION_PATCH,
+          .compiled_major = GTOPT_CUOPT_COMPILED_VERSION_MAJOR,
+          .compiled_minor = GTOPT_CUOPT_COMPILED_VERSION_MINOR,
+          .compiled_patch = GTOPT_CUOPT_COMPILED_VERSION_PATCH,
 #endif
-      .runtime_major = static_cast<int>(major),
-      .runtime_minor = static_cast<int>(minor),
-      .runtime_patch = static_cast<int>(patch),
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      .library_anchor = reinterpret_cast<const void*>(&cuOptGetVersion),
-  };
-  return gtopt::k_solver_build_info_version;
+          .runtime_major = static_cast<int>(major),
+          .runtime_minor = static_cast<int>(minor),
+          .runtime_patch = static_cast<int>(patch),
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+          .library_anchor = reinterpret_cast<const void*>(&cuOptGetVersion),
+      },
+      out,
+      out_size);
 }
 }

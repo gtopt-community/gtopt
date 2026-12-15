@@ -35,7 +35,8 @@ std::string output_directory_of(std::string_view doc)
 
 }  // namespace
 
-TEST_CASE("daw known-bounds string scan stays inside the value")  // NOLINT
+TEST_CASE("daw known-bounds string scan stays inside the value"  // NOLINT
+          * doctest::test_suite("daw_regression"))
 {
   // A string option holding a number, parsed from its cached bounds (a
   // member declared ahead of it is searched first).  With daw's

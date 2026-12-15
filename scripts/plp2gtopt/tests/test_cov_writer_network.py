@@ -52,14 +52,12 @@ def _dem(name: str) -> dict[str, Any]:
 
 
 class _Centrals:
-    def __init__(self, centrals: list[dict[str, Any]], avg: Any) -> None:
+    def __init__(self, centrals: list[dict[str, Any]]) -> None:
         self.centrals = centrals
-        self._avg = avg
 
-    def avg_falla_cost(self) -> Any:
-        if isinstance(self._avg, Exception):
-            raise self._avg
-        return self._avg
+
+def _falla(bus: int, gcost: float) -> dict[str, Any]:
+    return {"type": "falla", "bus": bus, "name": f"F{bus}_{gcost:g}", "gcost": gcost}
 
 
 def test_demands_early_returns() -> None:
@@ -73,16 +71,22 @@ def test_demands_early_returns() -> None:
 @pytest.mark.parametrize(
     ("centrals", "expected"),
     [
-        (None, {1: 1000.0, 2: 1000.0}),
-        (_Centrals([], TypeError("mock")), {1: 1000.0, 2: 1000.0}),
-        (_Centrals([], 0.0), {1: 1000.0, 2: 1000.0}),
+        # No falla at all (explicit --demand-fail-cost): every demand
+        # inherits the global.
+        (None, {}),
+        (_Centrals([]), {}),
+        # Uniform falla equal to the global: nothing per demand.
+        (_Centrals([_falla(1, 300.0), _falla(2, 300.0)]), {}),
+        # By bus: only the dearer bus keeps its own fcost.
+        (_Centrals([_falla(1, 300.0), _falla(2, 450.0)]), {2: 450.0}),
+        # By escalon: the cheapest escalon of each bus is its cost.
         (
-            _Centrals([{"type": "falla", "bus": 1, "gcost": 300.0}], 250.0),
-            {1: 300.0, 2: 250.0},
+            _Centrals([_falla(1, 700.0), _falla(1, 300.0), _falla(2, 500.0)]),
+            {2: 500.0},
         ),
     ],
 )
-def test_demand_fcost_fallbacks(
+def test_demand_fcost_only_where_it_differs(
     tmp_path: Path, centrals: Any, expected: dict[int, float]
 ) -> None:
     parsed: dict[str, Any] = {
@@ -92,9 +96,60 @@ def test_demand_fcost_fallbacks(
     if centrals is not None:
         parsed["central_parser"] = centrals
     w = _writer(parsed)
+    w.planning["options"] = {"model_options": {"demand_fail_cost": 300.0}}
     w.process_demands({"output_dir": tmp_path})
-    got = {d["bus"]: d["fcost"] for d in w.planning["system"]["demand_array"]}
+    got = {
+        d["bus"]: d["fcost"]
+        for d in w.planning["system"]["demand_array"]
+        if "fcost" in d
+    }
     assert got == pytest.approx(expected)
+
+
+def test_demand_fcost_stage_schedule(tmp_path: Path) -> None:
+    """A falla with a varying plpcosce schedule → ``Demand/fcost`` file."""
+
+    class _Costs:
+        @staticmethod
+        def get_cost_by_name(name: str) -> Any:
+            if name != "F2_450":
+                return None
+            return {"stage": np.array([2]), "cost": np.array([900.0])}
+
+    parsed: dict[str, Any] = {
+        "demand_parser": _Demands([_dem("B1"), _dem("B2")]),
+        "bus_parser": _Buses(),
+        "central_parser": _Centrals([_falla(1, 300.0), _falla(2, 450.0)]),
+        "cost_parser": _Costs(),
+        "stage_parser": SimpleNamespace(items=[{"number": 1}, {"number": 2}]),
+    }
+    w = _writer(parsed)
+    w.planning["options"] = {"model_options": {"demand_fail_cost": 300.0}}
+    w.process_demands({"output_dir": tmp_path})
+    got = {d["bus"]: d.get("fcost") for d in w.planning["system"]["demand_array"]}
+    assert got == {1: None, 2: "fcost"}
+    assert (tmp_path / "Demand" / "fcost.parquet").exists()
+
+
+def test_load_on_bus_without_falla_is_warned(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """PLP has no curtailment there; the global VOLL applies, with a warning."""
+    idle = _dem("B2")
+    idle["values"] = np.array([0.0])
+    for second, warned in ((_dem("B2"), True), (idle, False)):
+        parsed: dict[str, Any] = {
+            "demand_parser": _Demands([_dem("B1"), second]),
+            "bus_parser": _Buses(),
+            "central_parser": _Centrals([_falla(1, 300.0)]),
+        }
+        w = _writer(parsed)
+        w.planning["options"] = {"model_options": {"demand_fail_cost": 300.0}}
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            w.process_demands({"output_dir": tmp_path})
+        assert ("without a FALLA central" in caplog.text) is warned
+        assert all("fcost" not in d for d in w.planning["system"]["demand_array"])
 
 
 def test_battery_extra_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

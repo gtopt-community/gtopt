@@ -301,8 +301,80 @@ TEST_CASE(
   }
   pool.shutdown();
 
-  // One token ⇒ at most one GPU task in flight at any instant.  (The
-  // universal idle-admit and the post-pop race fallback can never exceed
-  // the token count within a single pool.)
+  // One token ⇒ at most one GPU task in flight at any instant.  A hard
+  // invariant within one pool: the worker returns its token inside the
+  // same `queue_mutex_` critical section as the active-count decrement,
+  // so the universal idle-admit never sees `active == 0` while the token
+  // is still held (which let a ticketless task overlap a freshly
+  // admitted one: peak == 2 under `ctest -j20`).
   CHECK(peak.load() == 1);
+
+  // Every ticket is back after teardown: shutdown() joins the workers and
+  // each one returns its token in the completion block.
+  CHECK(ResourceGovernor::instance().gpu_in_use() == 0);
+}
+
+TEST_CASE(  // NOLINT
+    "AdaptiveWorkPool - GPU token held by every GPU body, never overlapped")
+{
+  using namespace resource_governor_test;
+  const GovernorConfigGuard guard(1, 1);  // one device, one token
+
+  // Many short GPU tasks on a wide pool: the completion -> idle-admit
+  // window is hit far more often than with a few long tasks.
+  AdaptiveWorkPool pool(WorkPoolConfig {
+      8,  // max_threads
+      95.0,  // max_cpu_threshold
+      64.0,  // min_free_memory_mb
+      99.0,  // max_memory_percent
+      0.0,  // max_process_rss_mb (off)
+      std::chrono::milliseconds(1),  // scheduler_interval
+      "test-gpu-token-stress",
+      /*enable_periodic_stats_=*/false,  // enable_periodic_stats
+  });
+  pool.start();
+
+  std::atomic<int> concurrent {0};
+  std::atomic<int> peak {0};
+  // A body that runs ticketless sees the one token free (0 in use) or
+  // held by someone else once its own work overlaps another admission.
+  std::atomic<int> bodies_without_token {0};
+  constexpr int k_tasks = 64;
+
+  std::vector<std::future<void>> futs;
+  futs.reserve(k_tasks);
+  for (int i = 0; i < k_tasks; ++i) {
+    TaskRequirements req;
+    req.resource_class = ResourceClass::gpu;
+    auto fut = pool.submit(
+        [&concurrent, &peak, &bodies_without_token]
+        {
+          const int now =
+              concurrent.fetch_add(1, std::memory_order_acq_rel) + 1;
+          int prev = peak.load(std::memory_order_relaxed);
+          while (prev < now
+                 && !peak.compare_exchange_weak(
+                     prev, now, std::memory_order_relaxed))
+          {}
+          if (ResourceGovernor::instance().gpu_in_use() != 1) {
+            bodies_without_token.fetch_add(1, std::memory_order_relaxed);
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+          if (ResourceGovernor::instance().gpu_in_use() != 1) {
+            bodies_without_token.fetch_add(1, std::memory_order_relaxed);
+          }
+          concurrent.fetch_sub(1, std::memory_order_acq_rel);
+        },
+        req);
+    REQUIRE(fut.has_value());
+    futs.push_back(std::move(*fut));
+  }
+  for (auto& f : futs) {
+    f.get();
+  }
+  pool.shutdown();
+
+  CHECK(peak.load() == 1);
+  CHECK(bodies_without_token.load() == 0);
+  CHECK(ResourceGovernor::instance().gpu_in_use() == 0);
 }

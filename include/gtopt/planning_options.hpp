@@ -38,6 +38,7 @@
 
 #include <gtopt/cascade_options.hpp>
 #include <gtopt/gas_options.hpp>
+#include <gtopt/input_options.hpp>
 #include <gtopt/integrity_options.hpp>
 #include <gtopt/lp_matrix_options.hpp>
 #include <gtopt/model_options.hpp>
@@ -99,11 +100,17 @@ struct PlanningOptions
   OptName output_directory {};
   /** @brief Format for output files: parquet (default) or csv */
   std::optional<DataFormat> output_format {};
-  /** @brief Compression codec for Parquet output (default: lz4).
+  /** @brief Compression codec for Parquet output (default: zstd).
    *  Supported: lz4, snappy, zstd, gzip, uncompressed.  See
    *  `PlanningOptionsLP::default_output_compression` for the
    *  rationale behind the default. */
   std::optional<CompressionCodec> output_compression {};
+  /** @brief Level of the output codec (Parquet result streams and
+   *  compressed CSV).  Unset = 3 for zstd (Arrow's default is 1) and the
+   *  codec's own default otherwise; `0` = the codec's default (the former
+   *  writer); any other value is clamped to the codec's range.  Codecs
+   *  without levels (snappy, lz4) ignore it. */
+  OptInt output_compression_level {};
   /** @brief Round the on-disk value columns to N decimal places before
    *  writing.  Default `7` (see `default_output_round_decimals` in
    *  planning_options_lp.hpp; 1..7 store float32, >= 8 store double) —
@@ -112,6 +119,87 @@ struct PlanningOptions
    * (`0` or `-1`) to disable rounding and store the full IEEE-754 binary, e.g.
    * when verifying bit-for-bit reproducibility of dispatch outputs. */
   OptInt output_round_decimals {};
+  /** @brief Sparse result streams (`_sol`, `_cost`; not duals, not dense
+   *  integer streams) drop a row whose STORED value is 0 after rounding /
+   *  narrowing, not only an exact solver 0 (default true).  Solver noise
+   *  below the rounding grid (1e-13 MW of unserved load, 1e-59 costs)
+   *  otherwise becomes explicit 0 rows.  `false` = the former writer. */
+  OptBool output_drop_rounded_zeros {};
+  /** @brief Write a result file for a stream without rows (schema +
+   *  footer only; default true, as before).  `false` (opt-in): no file,
+   *  and a stale one of an earlier run is removed. */
+  OptBool output_write_empty {};
+  /** @brief How result values are stored: `float32` (decimals grid +
+   *  float32, today's default), `bits` (float64, mantissa rounded to
+   *  `output_mantissa_bits`), `full` (float64 unrounded).  Unset = the
+   *  former rule of `output_round_decimals` alone. */
+  std::optional<OutputPrecision> output_precision {};
+  /** @brief Significant mantissa bits kept with `output_precision = bits`
+   *  (counting the implicit 1; default 24 = float32 precision, relative
+   *  error <= 2^-24 ~ 6e-8; 20 bits -> 9.5e-7, 53 = all). */
+  OptInt output_mantissa_bits {};
+  /** @brief On-disk layout of the per-element result streams:
+   *  `per_scene` (default, one file per (stream, scene), one row group
+   *  per phase, explicit `phase` column) or `per_phase` (one file per
+   *  (stream, scene, phase), the default until 2026-12).  See
+   *  `OutputPartition`. */
+  std::optional<OutputPartition> output_partition {};
+  /** @brief `per_scene` layout: most (scene, phase) cells pending at once
+   *  during the write-out — dispatched and not yet fully written, i.e.
+   *  being produced or queued behind an earlier phase of their files.
+   *  Bounds the memory of the queued tables and the files open at once.
+   *  Unset or `<= 0` = auto (`2 x` physical cores, at least 4). */
+  OptInt output_buffer_cells {};
+  /** @brief `per_scene` layout: rows of a Parquet row group.  A row
+   *  group holds whole phases and is closed once it has at least this
+   *  many rows (default 65536), so small phases share one compression
+   *  context and one set of column dictionaries.  `0` (or negative) =
+   *  one row group per phase, the former writer. */
+  OptInt output_row_group_rows {};
+  /** @brief Parquet encoding of the int32 key columns of the result
+   *  streams: `delta` (default, DELTA_BINARY_PACKED) or `dictionary`
+   *  (the former writer).  Both layouts.  See `OutputKeyEncoding`. */
+  std::optional<OutputKeyEncoding> output_key_encoding {};
+  /** @brief Parquet encoding of the result-stream `value` column:
+   *  `auto` (default: plain; byte_stream_split for a float64 trimmed to
+   *  <= 20 mantissa bits),
+   *  `plain` or `byte_stream_split` (the former writer).  See
+   *  `OutputValueEncoding`. */
+  std::optional<OutputValueEncoding> output_value_encoding {};
+  /** @brief `per_scene` layout: dispatch the first cells of the
+   *  write-out together with the probe cells, so the pool rebuilds them
+   *  while the probes run (default true).  `false` writes the probes
+   *  alone, on the calling thread, before any other cell (the former
+   *  behaviour). */
+  OptBool output_probe_overlap {};
+  /** @brief `per_scene` layout: write the files that are ready in
+   *  parallel, one pool task per file, instead of one after the other on
+   *  the thread that finished a cell (default false: on CEN 2y the
+   *  encoding is 1-3 thread-seconds in all and the parallel drain gained
+   *  nothing measurable). */
+  OptBool output_flush_parallel {};
+  /** @brief fsync policy of the output files: `none`, `critical`
+   *  (default: solution.csv, state JSON, manifest / certificate, final
+   *  cut save) or `all`.  See `OutputFsync`. */
+  std::optional<OutputFsync> output_fsync {};
+  /** @brief Pre-flight check of the output directory before the LP
+   *  build (default true): it is created and a probe file written,
+   *  fsync'ed and removed; an unwritable directory stops the run (exit 2)
+   *  before any solve.  O(1). */
+  OptBool output_preflight {};
+  /** @brief Free space (MiB) below which the pre-flight logs a WARNING
+   *  (default 1024; `0` = no free-space warning).  Never fatal. */
+  OptInt output_min_free_mb {};
+  /** @brief Keep a result file cut short by an interrupted write-out
+   *  under its hidden staging name `.<name>.tmp` (default false: it is
+   *  removed like every other temporary).  Refused in confidential mode. */
+  OptBool keep_partial_outputs {};
+  /** @brief Stage result files as anonymous `O_TMPFILE` inodes, named
+   *  only at the commit (default false; always on in confidential mode):
+   *  nothing is visible in the output tree before a file is complete, and
+   *  a SIGKILL leaves no trace.  Falls back to named staging where the
+   *  file system lacks O_TMPFILE (NFS), with one WARNING. */
+  OptBool output_anonymous_staging {};
   /** @brief Emit the per-block usage-accounting streams (default false).
    *
    *  Output only — the LP is unchanged.  Adds `Generator/usage_on_sol`
@@ -124,8 +212,30 @@ struct PlanningOptions
    *  hours, EOH, starts, reserve MW·h and BESS cycles.  See
    *  docs/output-data.md "Usage accounting". */
   OptBool output_usage_metrics {};
+  /** @brief Write the `_sol` streams of integer / binary LP columns
+   *  DENSE, zeros included (default true).
+   *
+   *  Primal `_sol` / `_cost` tables omit exact zeros (a missing row means
+   *  zero).  For a binary stream that hides the information: an off unit
+   *  (`Commitment/status`) or an open line (`LineCommitment/status`) has
+   *  no row at all.  With this option on, every `_sol` stream whose LP
+   *  column was declared integer (plus the binary-domain commitment
+   *  streams of a relaxed element / continuous phase) keeps its zero
+   *  rows, like the dual tables.  Continuous streams stay sparse.
+   *  `false` restores the former all-sparse output byte for byte. */
+  OptBool output_dense_integer {};
   /** @brief Use element UIDs instead of names in output filenames */
   OptBool use_uid_fname {};
+
+  /** @brief Signal handling of the standalone binary: `graceful`
+   *  (default, SIGTERM = save and stop) or `os` (operating-system
+   *  defaults).  See `SignalHandling` and docs/usage.md. */
+  std::optional<SignalHandling> signal_handling {};
+  /** @brief Whether the wall-clock budgets gtopt measures itself (the
+   *  `time_limit` share left for MIP-start / fallback attempts) count the
+   *  time the process spent suspended (Ctrl-Z / SIGSTOP).  Default
+   *  false: a suspended run resumes with the budget it had. */
+  OptBool time_limits_count_suspended {};
 
   /** @brief Planning solver type: monolithic (default), sddp, or cascade.
    *
@@ -250,9 +360,11 @@ struct PlanningOptions
    *                                    "feasible_eps": 1e-8 } } }
    * ```
    *
-   * Individual top-level fields (@c lp_algorithm, @c lp_threads,
-   * @c lp_presolve) are still respected for backward compatibility and take
-   * precedence over the corresponding @c solver_options sub-fields.
+   * Fields omitted in the JSON stay at their struct sentinels
+   * (`default_algo`, `threads = 0`, `scaling` unset, ...): the backend /
+   * per-method defaults fill them.  With several planning files a field a
+   * later file sets wins and an omitted one keeps the earlier value (see
+   * `merge`).
    */
   SolverOptions solver_options {};
 
@@ -301,6 +413,18 @@ struct PlanningOptions
    * ```
    */
   ResourceLimits resource_limits {};
+
+  // ── Input reading (CSV dialect, null cells, holes, cuts file) ──────────────
+  /** @brief How input tables are read: CSV separator / decimal mark of
+   * spreadsheet exports, empty cells, elements with missing rows in a long
+   * table, a missing FutureCost `cuts_file`.  Defaults are strict (an
+   * error, never a silent 0).  See input_options.hpp.
+   *
+   * ```json
+   * { "options": { "input_options": { "csv_delimiter": "semicolon" } } }
+   * ```
+   */
+  InputOptions input_options {};
 
   // ── Run integrity (manifest, fingerprint level, deterministic) ─────────────
   /** @brief Opt-in integrity records: the per-run input manifest
@@ -376,10 +500,30 @@ struct PlanningOptions
     merge_opt(output_directory, std::move(opts.output_directory));
     merge_opt(output_format, opts.output_format);
     merge_opt(output_compression, opts.output_compression);
+    merge_opt(output_compression_level, opts.output_compression_level);
     merge_opt(output_round_decimals, opts.output_round_decimals);
+    merge_opt(output_drop_rounded_zeros, opts.output_drop_rounded_zeros);
+    merge_opt(output_write_empty, opts.output_write_empty);
+    merge_opt(output_precision, opts.output_precision);
+    merge_opt(output_mantissa_bits, opts.output_mantissa_bits);
+    merge_opt(output_partition, opts.output_partition);
+    merge_opt(output_buffer_cells, opts.output_buffer_cells);
+    merge_opt(output_row_group_rows, opts.output_row_group_rows);
+    merge_opt(output_key_encoding, opts.output_key_encoding);
+    merge_opt(output_value_encoding, opts.output_value_encoding);
+    merge_opt(output_probe_overlap, opts.output_probe_overlap);
+    merge_opt(output_flush_parallel, opts.output_flush_parallel);
+    merge_opt(output_fsync, opts.output_fsync);
+    merge_opt(output_preflight, opts.output_preflight);
+    merge_opt(output_min_free_mb, opts.output_min_free_mb);
+    merge_opt(keep_partial_outputs, opts.keep_partial_outputs);
+    merge_opt(output_anonymous_staging, opts.output_anonymous_staging);
     merge_opt(output_usage_metrics, opts.output_usage_metrics);
+    merge_opt(output_dense_integer, opts.output_dense_integer);
 
     merge_opt(use_uid_fname, opts.use_uid_fname);
+    merge_opt(signal_handling, opts.signal_handling);
+    merge_opt(time_limits_count_suspended, opts.time_limits_count_suspended);
     merge_opt(annual_discount_rate, opts.annual_discount_rate);
 
     // Merge solver settings
@@ -410,9 +554,18 @@ struct PlanningOptions
     // Merge Cascade-specific options
     cascade_options.merge(std::move(opts.cascade_options));
 
-    // Merge LP solver options (only optional tolerance fields are merged;
-    // non-optional fields in the first file win)
-    solver_options.merge(opts.solver_options);
+    // Merge LP solver options with overlay semantics: a field the later
+    // file sets explicitly wins, an omitted one keeps the earlier value.
+    // The planning JSON parses `solver_options` with the per-pass
+    // constructor (omitted non-optional fields stay at their sentinels),
+    // so `merge_pass` can tell set from omitted.  `merge` alone dropped
+    // threads / algorithm / presolve / log_level / crossover of every
+    // planning file (gtopt_main merges even the first one into a default
+    // Planning).  Limitation shared with the per-pass blocks: an explicit
+    // value equal to its sentinel (`threads: 0`, `presolve: true`,
+    // `algorithm: "default"`, `crossover: "automatic"`, ...) cannot undo
+    // an earlier file's non-sentinel value.
+    solver_options.merge_pass(opts.solver_options);
 
     // Merge LP build options
     lp_matrix_options.merge(opts.lp_matrix_options);
@@ -422,6 +575,7 @@ struct PlanningOptions
     // Merge sanity-check thresholds
     sanity_options.merge(opts.sanity_options);
     resource_limits.merge(opts.resource_limits);
+    input_options.merge(opts.input_options);
     integrity_options.merge(opts.integrity_options);
 
     // Merge constraint mode

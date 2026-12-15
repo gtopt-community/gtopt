@@ -98,8 +98,10 @@ class TestReadAndResolve:
         net = _case9_with_sgens()
         wide = read_profile_table(wide_csv, ProfileSpec())
         assert "hour" not in wide.columns
+        with pytest.raises(ProfileError, match="1 column.*nomatch.*allow-unmatched"):
+            resolve_profiles(net, wide, ProfileSpec())
         with caplog.at_level(logging.WARNING):
-            res = resolve_profiles(net, wide, ProfileSpec())
+            res = resolve_profiles(net, wide, ProfileSpec(), allow_unmatched=True)
         assert res.unmatched_columns == ["nomatch"]
         assert "nomatch" in caplog.text
         assert sorted(res.load_mw) == [0, 1, 2]
@@ -148,8 +150,10 @@ class TestReadAndResolve:
 
     def test_nothing_matched_errors(self) -> None:
         wide = pd.DataFrame({"foo": [1.0, 2.0]})
-        with pytest.raises(ProfileError, match="no column matched"):
+        with pytest.raises(ProfileError, match="match no network element: foo"):
             resolve_profiles(pn.case9(), wide, ProfileSpec())
+        with pytest.raises(ProfileError, match="no column matched"):
+            resolve_profiles(pn.case9(), wide, ProfileSpec(), allow_unmatched=True)
 
     def test_load_all_splits_by_base(self) -> None:
         net = pn.case9()
@@ -207,7 +211,7 @@ class TestSpec:
             {"5": [90.0], "9": [125.0], "W": [1.0], "total": [999.0], "77": [1.0]}
         )
         wide = wide.drop(columns=spec.ignore)
-        res = resolve_profiles(_case9_with_sgens(), wide, spec)
+        res = resolve_profiles(_case9_with_sgens(), wide, spec, allow_unmatched=True)
         assert sorted(res.load_mw) == [0, 2]  # buses named 5 and 9
         assert res.unmatched_columns == ["77"]
         np.testing.assert_allclose(next(iter(res.gen_mw.values())), [50.0])
@@ -242,7 +246,12 @@ class TestSpec:
 class TestConvertTimeSeries:
     def _convert(self, tmp_path: Path, grid: TimeGrid) -> tuple[dict, Path]:
         net = _case9_with_sgens()
-        res = resolve_profiles(net, _wide_frame().drop(columns="hour"), ProfileSpec())
+        res = resolve_profiles(
+            net,
+            _wide_frame().drop(columns="hour"),
+            ProfileSpec(),
+            allow_unmatched=True,
+        )
         ts = TimeSeriesData(
             grid=grid, load_mw=res.load_mw, gen_factor=res.generator_factors(net)
         )
@@ -338,6 +347,7 @@ class TestCli:
                 str(net_json),
                 "--profiles",
                 str(wide_csv),
+                "--allow-unmatched",
                 "--hours",
                 "24:48",
                 "--block-hours",
@@ -365,7 +375,15 @@ class TestCli:
         self, tmp_path: Path, wide_csv: Path, net_json: Path, monkeypatch
     ) -> None:
         out = tmp_path / "a" / "c9.json"
-        argv = ["-f", str(net_json), "--profiles", str(wide_csv), "-o", str(out)]
+        argv = [
+            "-f",
+            str(net_json),
+            "--profiles",
+            str(wide_csv),
+            "--allow-unmatched",
+            "-o",
+            str(out),
+        ]
         argv += ["--stage-hours", "24", "--block-hours", "3"]
         assert _run_cli(argv) == 0
         first_json = out.read_text()
@@ -393,7 +411,15 @@ class TestCli:
         self, tmp_path: Path, wide_csv: Path, net_json: Path
     ) -> None:
         out = tmp_path / "c9.json"
-        argv = ["-f", str(net_json), "--profiles", str(wide_csv), "-o", str(out)]
+        argv = [
+            "-f",
+            str(net_json),
+            "--profiles",
+            str(wide_csv),
+            "--allow-unmatched",
+            "-o",
+            str(out),
+        ]
         assert _run_cli(argv) == 0
         state = tmp_path / "c9" / "pp2gtopt_state.json"
         assert _run_cli(["--from-state", str(state), "--block-hours", "4"]) == 0
@@ -473,7 +499,15 @@ def test_e2e_gtopt_lp_only_and_solve(
     if binary is None:
         pytest.skip("gtopt binary not found (set GTOPT_BIN)")
     out = tmp_path / "c9.json"
-    argv = ["-f", str(net_json), "--profiles", str(wide_csv), "-o", str(out)]
+    argv = [
+        "-f",
+        str(net_json),
+        "--profiles",
+        str(wide_csv),
+        "--allow-unmatched",
+        "-o",
+        str(out),
+    ]
     assert _run_cli([*argv, "--stage-hours", "24", "--block-hours", "2"]) == 0
     lp_only = subprocess.run(
         [binary, out.name, "--lp-only"],

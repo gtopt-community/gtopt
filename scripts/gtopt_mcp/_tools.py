@@ -67,6 +67,13 @@ from gtopt_mcp._models import (
 )
 from gtopt_mcp._patch import apply_edits
 from gtopt_mcp._policy import Policy, PolicyError
+from gtopt_shared.json_input import (
+    is_json_name,
+    json_files_in,
+    logical_json_path,
+    open_json_binary,
+    resolve_json_path,
+)
 
 #: Public example-case repository fetched by ``fetch_examples`` (fixed:
 #: the tool takes no URL) and the release tag it is pinned to.
@@ -157,9 +164,9 @@ def _sniff_planning(path: Path, max_bytes: int) -> bool:
     try:
         if path.stat().st_size > max_bytes:
             return False
-        with path.open("rb") as fh:
+        with open_json_binary(path) as fh:
             head = fh.read(_SNIFF_BYTES)
-    except OSError:
+    except Exception:  # pylint: disable=broad-exception-caught  # OSError, zstd
         return False
     return b'"system"' in head or b'"simulation"' in head
 
@@ -237,7 +244,11 @@ class GtoptTools:
         """(gtopt path, where it came from)."""
         if self.gtopt_bin:
             return self.gtopt_bin, "--gtopt-bin"
-        from gtopt_shared.gtopt_binary import find_gtopt_binary  # noqa: PLC0415
+        from gtopt_shared.gtopt_binary import (  # noqa: PLC0415
+            _standard_build_paths as standard_build_paths,
+            find_gtopt_binary,
+            path_lookup_allowed,
+        )
 
         found = find_gtopt_binary()
         if found is None:
@@ -245,16 +256,19 @@ class GtoptTools:
         env_bin = os.environ.get("GTOPT_BIN")
         if env_bin and found == env_bin:
             return found, "GTOPT_BIN"
-        if found == shutil.which("gtopt"):
+        if found in {str(p) for p in standard_build_paths()}:
+            return found, "build directory"
+        if path_lookup_allowed() and found == shutil.which("gtopt"):
             return found, "PATH"
-        return found, "build directory"
+        return found, "this install"
 
     def _require_binary(self) -> str:
         found, _ = self.binary()
         if found is None:
             raise PolicyError(
-                "gtopt binary not found: set GTOPT_BIN, put gtopt on PATH or "
-                "start gtopt-mcp with --gtopt-bin"
+                "gtopt binary not found: set GTOPT_BIN or start gtopt-mcp "
+                "with --gtopt-bin (a gtopt on PATH is not used unless "
+                "GTOPT_ALLOW_PATH_TOOLS=1)"
             )
         return found
 
@@ -313,12 +327,14 @@ class GtoptTools:
 
     def _planning_json(self, directory: Path) -> Path | None:
         """The planning JSON of a case directory (``run_gtopt`` rules)."""
-        canonical = directory / f"{directory.name}.json"
+        # Each name also matches its .json.gz / .json.zst variant.
+        canonical = resolve_json_path(directory / f"{directory.name}.json")
         cap = self.policy.max_json_bytes
         if canonical.is_file() and _sniff_planning(canonical, cap):
             return canonical
-        for cand in sorted(directory.glob("*.json")):
-            if cand.stem.endswith("_sanitized") or cand.name == "planning.json":
+        for cand in json_files_in(directory):
+            logical = logical_json_path(cand)
+            if logical.stem.endswith("_sanitized") or logical.name == "planning.json":
                 continue
             if cand.is_file() and _sniff_planning(cand, cap):
                 return cand
@@ -332,10 +348,13 @@ class GtoptTools:
             if found is None:
                 raise PolicyError(f"{path!r}: no planning JSON in this directory")
             case_json, case_dir = found, real
-        elif real.suffix.lower() == ".json":
+        elif is_json_name(real.name.lower()):
             case_json, case_dir = real, real.parent
         else:
-            raise PolicyError(f"{path!r}: expected a case directory or a .json file")
+            raise PolicyError(
+                f"{path!r}: expected a case directory or a .json "
+                "(.json.gz, .json.zst) file"
+            )
         planning = self.policy.read_json(case_json, what="planning JSON")
         if not isinstance(planning, dict):
             raise PolicyError(f"{case_json.name}: a planning JSON must be an object")
@@ -515,7 +534,9 @@ class GtoptTools:
                     action=finding.action,
                 )
             )
-        report = build_sanity_report(case.planning, case.dir, case=case.json.stem)
+        report = build_sanity_report(
+            case.planning, case.dir, case=logical_json_path(case.json).stem
+        )
         for category, fnd in report.flagged.items():
             for off in fnd.offenders:
                 details = {k: v for k, v in off.items() if k != "score"}
@@ -953,7 +974,11 @@ class GtoptTools:
 
         shutil.copytree(src.dir, target, symlinks=False, ignore=ignore)
         try:
-            case_json = target / src.json.name
+            # The derived planning is written plain: drop the copied
+            # compressed original so x.json is the only variant.
+            case_json = target / logical_json_path(src.json).name
+            if case_json.name != src.json.name:
+                (target / src.json.name).unlink(missing_ok=True)
             case_json.write_text(
                 json.dumps(planning, indent=2) + "\n", encoding="utf-8"
             )

@@ -33,6 +33,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -42,6 +43,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include <gtopt/solver_status_document.hpp>
 
 namespace gtopt
 {
@@ -66,6 +69,24 @@ inline constexpr std::string_view binary = "binary";
 inline constexpr std::string_view data_file = "data_file";
 inline constexpr std::string_view model_input = "model_input";
 }  // namespace manifest_role
+
+/// Network fingerprint of one stage: the SHA-256 of the
+/// canonical network table in physical units (`acpf::network_rows`),
+/// the hash gtopt-stability compares before it simulates a block.
+struct NetworkFingerprintEntry
+{
+  int scene_uid {0};
+  int phase_uid {0};
+  int stage_uid {0};
+  std::string network {};  ///< "sha256:<hex>"
+  std::size_t buses {0};
+  std::size_t ac_lines {0};
+  std::size_t dc_lines {0};
+  /// zero-impedance AC branches and how this run's AC check treats the
+  /// LP's ties (`ac_check_tie_mode`: `merge` or `floor`)
+  std::size_t zero_impedance_branches {0};
+  std::string zero_impedance_mode {"floor"};
+};
 
 /// One file in the manifest.
 struct ManifestEntry
@@ -131,12 +152,20 @@ public:
   void set_solver(std::string name, std::string version);
   /// Fingerprint summaries `(scene, phase) -> hashes JSON object`.
   void set_fingerprint(int scene_uid, int phase_uid, std::string json_object);
+  /// Network fingerprint of a stage (keyed by stage uid; the last set
+  /// wins).  Written as `"network_fingerprints"`.
+  void set_network_fingerprint(NetworkFingerprintEntry entry);
+  [[nodiscard]] std::vector<NetworkFingerprintEntry> network_fingerprints()
+      const;
   /// The `"policy"` JSON object of the signed run policy (see
   /// run_policy.hpp); empty = no policy (member omitted).
   void set_policy_json(std::string json_object);
   /// The case credential(s) of the run: `case_credential_id` and
   /// the `"case_credential"` JSON object (empty = members omitted).
   void set_case_credential(std::string id, std::string json_object);
+  /// The layout the result streams were written in (`per_scene`, or
+  /// `per_phase` also after a fallback): `output_partition_effective`.
+  void set_output_partition(std::string partition);
   [[nodiscard]] std::string case_credential_id() const;
   /// Fingerprint summaries recorded so far, `(scene, phase) -> JSON`.
   [[nodiscard]] std::map<std::pair<int, int>, std::string> fingerprints() const;
@@ -156,9 +185,9 @@ public:
   /// from the same places.
   [[nodiscard]] std::string inputs_digest() const;
 
-  /// `"audit": {...}` member (no trailing comma, given indent) for
-  /// solver_status.json; empty when the manifest is disabled.
-  [[nodiscard]] std::string audit_json_member(std::string_view indent) const;
+  /// The `"audit"` reference of solver_status.json (manifest id, file
+  /// and model input hash); empty when the manifest is disabled.
+  [[nodiscard]] std::optional<RunAuditRef> audit_ref() const;
 
   /// Serialise the manifest with run status @p status.
   [[nodiscard]] std::string to_json(std::string_view status) const;
@@ -196,8 +225,12 @@ private:
   std::string m_solver_name_;
   std::string m_solver_version_;
   std::map<std::pair<int, int>, std::string> m_fingerprints_;
+  std::map<int, NetworkFingerprintEntry> m_network_fingerprints_;
   std::string m_policy_json_;
   std::string m_case_credential_id_;
+  std::string m_output_partition_;
+  std::size_t m_output_failures_base_ {0};
+  std::size_t m_partial_outputs_base_ {0};
   std::string m_case_credential_json_;
 };
 

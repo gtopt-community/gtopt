@@ -18,7 +18,8 @@ gtopt ac_check_rts_gmlc.json --set model_options.ac_check_blocks=selected
 
 What the conversion keeps:
 
-- buses with base kV, shunts and the reference bus; 120 branches with
+- buses with base kV, shunts, the reference bus and their `lat` / `lng`
+  position (bus `lat` / `lon`, map metadata for the GUI map view); 120 branches with
   R, X, B (p.u. on 100 MVA, converted to ohm on the from-bus kV), taps,
   `Cont Rating` as both the MW limit and the MVA rating (`smax`);
 - thermal, nuclear, hydro and synchronous-condenser units with their

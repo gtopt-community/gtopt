@@ -1,0 +1,4 @@
+CenINum,CenNom,CenFOpe,CenFecOpeIni,CenFecOpeFin,CenBar,CenPotMax,CenPotMin,CenCosVar,CenRenTer,CenCosOpe,CenDisEne,CenEtaCVar,CenConPro%,CenFInv,CenFecInv,CenVI,CenCOMA,CenVidUti,CenEmp,CenAux,CenGrp
+1,Carbon Norte,T,*,*,Norte 220,150,30,60,0.4,3,0.9,Carbon CNE,0,F,*,0,0,25,X,Carbón,Carbon Norte
+2,Diesel Centro,T,*,*,Centro 220,100,0,700,0.25,5,1,*,0,F,*,0,0,25,X,Diésel,Diesel Centro
+3,Gas Futuro,T,MesMar-2007,*,Centro 220,50,0,8,7,2,1,*,0,F,*,0,0,25,X,GNL,Gas Futuro

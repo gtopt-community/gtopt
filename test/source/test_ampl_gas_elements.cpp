@@ -21,7 +21,10 @@
 
 #include <algorithm>
 #include <map>
+#include <ranges>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/constraint_parser.hpp>
@@ -32,11 +35,12 @@
 #include <gtopt/gas_supply_lp.hpp>
 #include <gtopt/gas_turbine_lp.hpp>
 #include <gtopt/generator_lp.hpp>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/lng_terminal_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -127,7 +131,7 @@ PlanningOptionsLP ampl_gas_options()
 
 System with_ucs(std::string_view json, std::vector<std::string> exprs)
 {
-  auto sys = daw::json::from_json<System>(json);
+  auto sys = gtopt::test_json::system_from_json(json);
   int uid = 1;
   for (auto& e : exprs) {
     sys.user_constraint_array.push_back({
@@ -464,6 +468,28 @@ TEST_CASE("AMPL gas elements - bad references give clear errors")  // NOLINT
     CHECK(msg.find("unknown attribute 'flw'") != std::string::npos);
     CHECK(msg.find("gas_supply") != std::string::npos);
     CHECK(msg.find("flow") != std::string::npos);
+  }
+
+  SUBCASE("the valid attributes are listed in sorted order")
+  {
+    // The hint is built from a hash-map registry: it must not depend on
+    // the hash iteration order (gtopt::hash_map.hpp, "Iteration order").
+    const auto msg = ampl_gas_build_error(
+        with_ucs(kAmplGas, {"gas_turbine('G_T_gas').flw <= 10"}));
+    CAPTURE(msg);
+    constexpr std::string_view kHint = "valid attributes are: ";
+    const auto pos = msg.find(kHint);
+    REQUIRE(pos != std::string::npos);
+    auto rest = std::string_view {msg}.substr(pos + kHint.size());
+    rest = rest.substr(0, rest.find_first_of("\n;("));
+    std::vector<std::string> names;
+    for (const auto part : std::views::split(rest, std::string_view {", "})) {
+      names.emplace_back(std::string_view {part.begin(), part.end()});
+    }
+    CAPTURE(names.size());
+    REQUIRE(names.size() >= 2);
+    CHECK(std::ranges::is_sorted(names));
+    CHECK(std::ranges::adjacent_find(names) == names.end());
   }
 
   SUBCASE("misspelled turbine attribute")

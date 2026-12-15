@@ -42,6 +42,9 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_expand import __version__ as _pkg_version
+from gtopt_expand import irrigation_model
+from gtopt_expand.irrigation_model import help_text as irrigation_help_text
+from gtopt_expand.irrigation_model import parse_option as parse_irrigation_option
 from gtopt_expand.laja_agreement import LajaAgreement
 from gtopt_expand.lng_expand import expand_lng_from_file
 from gtopt_expand.maule_agreement import MauleAgreement
@@ -53,6 +56,7 @@ from gtopt_expand.pmin_flowright_expand import (
 from gtopt_expand.pumped_storage_expand import expand_pumped_storage_from_file
 from gtopt_expand.ror_expand import DEFAULT_ROR_CSV, expand_ror_from_file
 from gtopt_shared import safe_archive
+from gtopt_shared.json_input import find_json_file, load_json, resolve_json_path
 
 
 class _StageList:
@@ -189,8 +193,9 @@ def _autodetect_planning_path(input_path: Path) -> Path | None:
     """Return a sibling planning JSON next to ``input_path`` if any exists."""
     parent = input_path.parent
     for candidate in _PLANNING_CANDIDATES:
-        candidate_path = parent / candidate
-        if candidate_path.is_file():
+        # Each candidate also matches its .json.gz / .json.zst variant.
+        candidate_path = find_json_file(parent / candidate)
+        if candidate_path is not None:
             return candidate_path
     return None
 
@@ -208,15 +213,14 @@ def _load_reservoir_names(
       to the pasada default.
     """
     if planning_path is not None:
-        path = Path(planning_path)
+        path = resolve_json_path(planning_path)
         if not path.is_file():
             raise FileNotFoundError(f"--planning file not found: {planning_path}")
     else:
         path = _autodetect_planning_path(input_path) or Path("")
         if not path or not path.is_file():
             return set()
-    with open(path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
+    data = load_json(path)
     return _extract_reservoir_names(data)
 
 
@@ -285,8 +289,7 @@ def _maybe_build_water_value_resolver(
 def _load_stages(path: str | None) -> _StageList | None:
     if path is None:
         return None
-    with open(path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
+    data = load_json(path)
     stages = _extract_stage_list(data)
     if stages is None:
         raise ValueError(
@@ -336,6 +339,14 @@ def _emit(
         json.dump(entities, fh, indent=2, sort_keys=False)
         fh.write("\n")
     return entities_path
+
+
+def _irrigation_option(text: str) -> tuple[str, str]:
+    """argparse type of ``--irrigation-option ITEM=VALUE``."""
+    try:
+        return parse_irrigation_option(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -444,6 +455,56 @@ def _build_parser() -> argparse.ArgumentParser:
                 " flags are no-ops (legacy PLP costs preserved)."
             ),
         )
+        sp.add_argument(
+            "--irrigation-model",
+            dest="irrigation_model",
+            choices=("agreement", "plp", "legacy"),
+            default=None,
+            help=(
+                "agreement (default) or plp (alias legacy): the variant of"
+                " every mechanism whose PLP form differs from the agreement"
+                " text; overrides irrigation_model in the input JSON"
+            ),
+        )
+        sp.add_argument(
+            "--rules-mode",
+            dest="rules_mode",
+            choices=irrigation_model.RULES_MODES,
+            default=None,
+            help=(
+                "hard_first (default): binding agreement rules are hard rows"
+                " (SDDP feasibility cuts), PLP steering costs that are not"
+                " agreement terms are dropped; legacy: the earlier output."
+                " Overrides rules_mode in the input JSON"
+            ),
+        )
+        sp.add_argument(
+            "--infeasible-rules",
+            dest="infeasible_rules",
+            choices=irrigation_model.INFEASIBLE_RULES,
+            default=None,
+            help=(
+                "a rule no operation can meet: adjust (default, clip to the"
+                " deliverable level) or split (hard at that level + a small"
+                " tie-breaker on the remainder)"
+            ),
+        )
+        sp.add_argument(
+            "--rule-split-cost",
+            dest="rule_split_cost",
+            type=float,
+            default=None,
+            help="tie-breaker of --infeasible-rules split [$/(m3/s.h)] (default 0.1)",
+        )
+        sp.add_argument(
+            "--irrigation-option",
+            dest="irrigation_option",
+            action="append",
+            metavar="ITEM=VALUE",
+            type=_irrigation_option,
+            default=None,
+            help="override one item (repeatable). Items: " + irrigation_help_text(),
+        )
         if name == "maule":
             sp.add_argument(
                 "--planning",
@@ -502,6 +563,15 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         help="first UID to assign to LNG terminals (default: 1)",
+    )
+    lng_sp.add_argument(
+        "--allow-venting",
+        dest="allow_venting",
+        action="store_true",
+        help=(
+            "keep PLP's priced LNG vent (spillway_cost = CVer); default:"
+            " no vent column, LNG is burned, never vented"
+        ),
     )
 
     # ── RoR daily-cycle promotion subcommand ─────────────────────────────
@@ -662,8 +732,7 @@ def _run_pumped_storage(args: argparse.Namespace) -> Path:
     UID ranges are spaced 16 apart per unit so the contiguous 7-element
     block never collides.
     """
-    with open(args.planning_path, "r", encoding="utf-8") as fh:
-        planning = json.load(fh)
+    planning = load_json(args.planning_path)
     system = planning.get("system", planning)
     reservoirs_list = system.get("reservoir_array", [])
     reservoirs = reservoirs_list if isinstance(reservoirs_list, list) else []
@@ -723,6 +792,7 @@ def _run_lng(args: argparse.Namespace) -> Path:
         args.input_path,
         num_stages=args.num_stages,
         uid_start=args.uid_start,
+        allow_venting=args.allow_venting,
     )
     entities_path = out_dir / "lng_entities.json"
     with open(entities_path, "w", encoding="utf-8") as fh:
@@ -753,6 +823,12 @@ def _run(args: argparse.Namespace) -> Path:
     # ``--plp-case-dir`` is missing (warning logged in the latter case);
     # the agreement classes treat ``None`` as "preserve legacy costs".
     water_value_resolver = _maybe_build_water_value_resolver(args)
+    irrigation_options = dict(args.irrigation_option or [])
+    rules_kw = {
+        key: getattr(args, key)
+        for key in ("rules_mode", "infeasible_rules", "rule_split_cost")
+        if getattr(args, key, None) is not None
+    }
 
     if args.subcommand == "laja":
         agreement: Any = LajaAgreement.from_json(
@@ -760,6 +836,9 @@ def _run(args: argparse.Namespace) -> Path:
             stage_parser=stages,
             options=options,
             water_value_resolver=water_value_resolver,
+            irrigation_model=args.irrigation_model,
+            irrigation_options=irrigation_options,
+            **rules_kw,
         )
         artifact = "laja"
     else:
@@ -781,6 +860,9 @@ def _run(args: argparse.Namespace) -> Path:
             stage_parser=stages,
             options=options,
             water_value_resolver=water_value_resolver,
+            irrigation_model=args.irrigation_model,
+            irrigation_options=irrigation_options,
+            **rules_kw,
         )
         artifact = "maule"
 

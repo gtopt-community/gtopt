@@ -494,6 +494,8 @@ class TestCascadeOptionKeys:
             "level_array",
             "write_level_outputs",
             "model_options_inherit",
+            "reenter_changed_levels",
+            "lazy_base_build",
         }
         assert expected == cpp_fields, (
             f"CascadeOptions fields mismatch: expected {expected}, got {cpp_fields}"
@@ -576,6 +578,12 @@ class TestCascadeOptionKeys:
             "inherit_cuts_state_map_file",
             "inherit_cuts_max_loss",
             "inherit_cuts_lb_tol",
+            # What a level does when that check fails (warn / purge /
+            # error).
+            "inherit_cuts_lb_failed",
+            # Feasibility-cut inheritance (separate from the optimality
+            # cuts above).
+            "inherit_feasibility_cuts",
         }
         assert expected == cpp_fields, (
             f"CascadeTransition fields mismatch: expected {expected}, got {cpp_fields}"
@@ -612,6 +620,10 @@ class TestCascadeOptionKeys:
             "stationary_window",
             # Per-level stationary stop signal (ub_best / ub / lb / ...).
             "stationary_bound",
+            # Best-UB filter and window scope (#975).
+            "stationary_ub_best_filter",
+            "stationary_ub_best_max_gap",
+            "stationary_window_scope",
             # Elastic-filter knobs (also long-standing).
             "elastic_penalty",
             "elastic_mode",
@@ -630,10 +642,18 @@ class TestCascadeOptionKeys:
             "aperture_infeasibility",
             "aperture_fcut_sharing",
             "aperture_fcut_after_drops",
+            "aperture_fcut_reduced_iterations",
             # Per-level LP solver options for the forward / backward
             # passes (HiGHS barrier / crossover per cascade level).
             "forward_solver_options",
             "backward_solver_options",
+            # Per-level cut input file (loaded into that level only).
+            "cuts_input_file",
+            # Per-level forward-only level.
+            "simulation_mode",
+            # Per-level mixed LP algorithm schedule (barrier -> dual).
+            "algorithm_switch_iteration",
+            "algorithm_after_switch",
         }
         assert expected == cpp_fields, (
             f"CascadeLevelMethod fields mismatch: expected {expected}, got {cpp_fields}"

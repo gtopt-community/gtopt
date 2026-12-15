@@ -188,6 +188,18 @@ Status solve(const void* sp, void* np, double* rhs) noexcept
       : status_of(num->c);
 }
 
+Status solve_transpose(const void* sp, void* np, double* rhs) noexcept
+{
+  const auto* sym = static_cast<const Sym*>(sp);
+  auto* num = static_cast<Num*>(np);
+  if (!num->factored || num->f == nullptr) {
+    return Status::failed;
+  }
+  return klu_tsolve(sym->s, num->f, num->n, 1, rhs, &num->c) != 0
+      ? Status::ok
+      : status_of(num->c);
+}
+
 void free_numeric(void* np) noexcept
 {
   const std::unique_ptr<Num> num {static_cast<Num*>(np)};
@@ -237,6 +249,7 @@ constexpr Symbolic::Ops k_ops {
     .free_numeric = free_numeric,
     .numeric_bytes = numeric_bytes,
     .fill_nnz = fill_nnz,
+    .solve_transpose = solve_transpose,
 };
 
 }  // namespace

@@ -1,9 +1,13 @@
 # mpdist2gtopt — MATPOWER distribution reconfiguration benchmarks
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 `mpdist2gtopt` builds the published radial-distribution reconfiguration
 benchmarks as gtopt LinDistFlow MIPs, solves them with gtopt and scores
 the chosen configuration with an exact AC power flow
-(backward / forward sweep) against the published optimum.
+(the Newton of `gtopt_shared.acflow`) against the published optimum.
 
 | Benchmark | System |
 |-----------|--------|

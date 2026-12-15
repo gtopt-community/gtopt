@@ -22,9 +22,12 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
+from gtopt_shared.water_travel import is_seepage_name
+from gtopt_shared.element_options import parse_name_values
 from gtopt_shared.bus_kv import parse_bus_kv
 from gtopt_shared.cen_cogen import is_cen_cogen
 from gtopt_shared.cli_flags import DEFAULT_WRITE_OUT as _DEFAULT_WRITE_OUT_FALLBACK
+from gtopt_shared.cli_flags import apply_spill_om_cost
 from gtopt_shared.csv_io import write_csv
 from gtopt_shared.json_planning import write_planning as shared_write_planning
 from gtopt_shared.pampl_ident import (
@@ -33,7 +36,7 @@ from gtopt_shared.pampl_ident import (
 )
 from gtopt_shared.resources import REINSTALL_HINT, MissingDataFileError
 from gtopt_shared.system_builder import checked_item
-from gtopt_shared.pampl_rhs import pampl_rhs_vector as _pampl_rhs_vector
+from gtopt_shared.pampl_rhs import pampl_rhs_clause as _pampl_rhs_clause
 from gtopt_shared.water_values import (
     WaterValueResolver,
     cut_lower_bound,
@@ -107,6 +110,14 @@ DEFAULT_BLOCK_DURATION_H = 1.0
 # stays consistent with the rest of the objective.
 _DEFAULT_OBJ_SCALE = 1000.0
 
+#: Fallback price [USD/MWh] of every penalty derived from the VoLL (soft
+#: forced-pmin / line-overload band, the reserve shortage cost written as
+#: ``demand_fail_cost - 1``): the price floor used when the VoLL is absent
+#: or too low, since ``VoLL - 1`` would price the slack at <= 0 (free or
+#: rewarded) for a VoLL <= 2 USD/MWh.  Not a default; the same fallback
+#: price as gtopt's (``PlanningOptionsLP::voll_fallback_price``).
+VOLL_FALLBACK_PRICE = 1.0
+
 # Soft end-of-horizon penalty ($/MWh) for a daily-cycle battery's return to
 # its initial SoC (``vol_end + slack >= efin``).  Batteries carry no
 # boundary-cut water value, so a fixed moderate price is used: high enough
@@ -172,6 +183,7 @@ def build_options(
     line_losses_pwl: str | None = None,
     write_out: str | None = None,
     reserve_shortage_cost: float | None | str = "default",
+    spill_om_cost: float | None = None,
 ) -> dict[str, Any]:
     """Map :class:`BundleSpec` onto gtopt's ``options`` block.
 
@@ -188,7 +200,7 @@ def build_options(
     Central-Southern and Northern regions.
     """
     _ = bundle  # reserved for future use (bundle date stamps, calendar tags)
-    return {
+    options: dict[str, Any] = {
         "annual_discount_rate": 0.0,
         # ``input_directory`` is "." so all relative paths in the JSON
         # (parquet input files under ``Generator/`` etc. AND the
@@ -253,7 +265,11 @@ def build_options(
             # PLEXOS's VoRS DVs are excluded feasibility switches); a
             # float is the explicit ``--soft-unpenalised-constraints`` P.
             **(
-                {"reserve_shortage_cost": max(demand_fail_cost - 1.0, 0.0)}
+                {
+                    "reserve_shortage_cost": max(
+                        demand_fail_cost - 1.0, VOLL_FALLBACK_PRICE
+                    )
+                }
                 if reserve_shortage_cost == "default"
                 else {}
                 if reserve_shortage_cost is None
@@ -326,6 +342,10 @@ def build_options(
             "param_file": "solvers/cplex.prm",
         },
     }
+    # Reservoir-gate spill O&M tie-break [USD/hm3] (--spill-om-cost, default
+    # 0.1; 0 = off), on top of the Vert_ waterway fcost (--spill-fcost).
+    apply_spill_om_cost(options["model_options"], spill_om_cost)
+    return options
 
 
 def build_simulation(
@@ -487,7 +507,9 @@ def soft_penalty_cost(
     volls = list(_flatten_positive(voll_values))
     if volls:
         penalty = min(penalty, min(volls) - 1.0)
-    return penalty
+    # Fallback price: a VoLL <= 2 USD/MWh would leave the soft band free
+    # (<= 0 USD/MWh, i.e. the violation rewarded): never below 1 USD/MWh.
+    return max(penalty, VOLL_FALLBACK_PRICE)
 
 
 # CEN cogen reference list — shared loader in gtopt_shared.cen_cogen
@@ -690,23 +712,12 @@ def build_generator_array(
         else:
             entry["pmax"] = gen.pmax
 
-        # PLEXOS ``Auxiliary Use`` (Gen_AuxUse.csv) → gtopt
-        # ``Generator.lossfactor``: the LP injects ``(1 − lossfactor) ×
-        # generation`` to the bus (generator_lp: ``brow[gcol] = 1 −
-        # lossfactor``), so station-service self-consumption is modelled
-        # exactly — gross generation is still dispatched and costed at
-        # ``gcost``, but only the net reaches the grid.  Preferred over a
-        # ``pmax`` derate, which would wrongly shrink the gross cap and
-        # price fuel on net output.
-        #
-        # Note: ``gen.aux_use`` is ALREADY in p.u. fraction here —
-        # ``parsers.extract_*`` divides the raw CSV value (PLEXOS ships
-        # it in PERCENT, 0-100) by 100 and clamps to ≤ 0.50, so any
-        # value reaching this writer is in the physical envelope
-        # (0, 0.50].  The 0 < val ≤ 0.50 guard is defence-in-depth in
-        # case an upstream skips the conversion.
-        if 0.0 < gen.aux_use <= 0.50:
-            entry["lossfactor"] = gen.aux_use
+        # Generator auxiliary use → ``Generator.lossfactor``: only when
+        # ``--generation-aux-use`` applies it (``_aux_use``).  lossfactor
+        # is a loss factor, used here as an APPROXIMATION of station
+        # service: the LP injects ``(1 − lossfactor) × generation``.
+        if gen.aux_lossfactor > 0.0:
+            entry["lossfactor"] = gen.aux_lossfactor
 
         # PLEXOS ``Generator.Fixed Load`` (Gen_FixedLoad.csv): per-period
         # *required generation* (PLEXOS fixes the generation variable to
@@ -985,13 +996,31 @@ def _needs_virtual_fuel(generators: tuple[GeneratorSpec, ...]) -> bool:
     )
 
 
+def el1_soft_caps_enabled() -> bool:
+    """``--el1-soft-caps`` (``GTOPT_EL1_SOFT_CAPS``): soften the PLEXOS-hard
+    EL=1 lines too (off by default: they stay hard, as in PLEXOS)."""
+    import os as _os_el1  # noqa: PLC0415
+
+    return _os_el1.environ.get("GTOPT_EL1_SOFT_CAPS", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 def augment_el1_with_soft_caps(
     line_entries: list[dict[str, Any]],
     *,
     overload_penalty: float,
     headroom_factor: float = 3.0,
+    skip: frozenset[str] = frozenset(),
 ) -> int:
     """Convert every EL=1 line into a soft-capped line.
+
+    Lines named in ``skip`` keep their hard cap: the writer passes the
+    PLEXOS-hard EL=1 lines (at or above the Constraint Voltage Threshold)
+    unless ``--el1-soft-caps`` asks to soften them too.
 
     Uses gtopt's native ``Line.tmax_normal_*`` + ``overload_penalty``
     primitive (line_lp.cpp emits an overload-slack column per direction
@@ -1032,7 +1061,7 @@ def augment_el1_with_soft_caps(
     """
     n_softened = 0
     for ln in line_entries:
-        if ln.get("enforce_level") != 1:
+        if ln.get("enforce_level") != 1 or ln.get("name") in skip:
             continue
         rated_ab = ln.get("tmax_ab")
         if rated_ab is None:
@@ -1806,6 +1835,71 @@ def _aggregate_commit_status(
         top = max(c for _, c in counts)
         winners = [v for v, c in counts if c == top]
         out.append(_commit_status_code(winners[0]) if len(winners) == 1 else -1.0)
+    return out
+
+
+def generator_unavailable_blocks(
+    generator_array: list[dict[str, Any]],
+) -> dict[str, list[bool] | bool]:
+    """Per emitted generator whose ``pmax`` is 0 MW somewhere: the mask.
+
+    Reads the FINAL emitted ``Generator.pmax`` (after the Fixed Load
+    override and the degenerate-floor clamp), so the mask matches what
+    gtopt bounds the unit with.  Value per name: ``list[bool]`` (one flag
+    per block, ``True`` where ``pmax <= 0``) for a per-block ``[[...]]``
+    pmax, or ``True`` for a scalar ``pmax <= 0`` (never available).
+    Generators with a positive pmax everywhere, a piecewise capacity
+    (``pmax_segments``) or a non-inline pmax (file reference) are left
+    out.
+    """
+    out: dict[str, list[bool] | bool] = {}
+    for g in generator_array:
+        if g.get("pmax_segments"):
+            continue
+        pmax = g.get("pmax")
+        name = str(g.get("name"))
+        if isinstance(pmax, (int, float)):
+            if pmax <= 0.0:
+                out[name] = True
+        elif isinstance(pmax, list) and pmax and isinstance(pmax[0], list):
+            mask = [float(v) <= 0.0 for v in pmax[0]]
+            if any(mask):
+                out[name] = mask
+    return out
+
+
+def _unpin_unavailable_blocks(
+    gen_name: str,
+    fixed: list[float],
+    off: list[bool] | bool,
+) -> list[float]:
+    """Drop the forced-ON pin on the blocks where *gen_name* has no capacity.
+
+    *fixed* is the per-block ``fixed_status`` (1.0 pins ``u = 1``, 0.0
+    pins ``u = 0``, -1.0 free); *off* the
+    :func:`generator_unavailable_blocks` mask (``True`` = all blocks).  A
+    forced-ON block with ``pmax = 0`` MW becomes -1.0 (free): the unit is
+    never forced on while unavailable, and leaving ``u`` free (rather than
+    pinning 0) adds no new restriction — with ``pmax = 0`` the LP drives
+    ``u`` to 0 itself whenever ``Commitment.pmin > 0``, and min up / down
+    times are not turned into a forced shutdown.  Forced-OFF and free
+    blocks are kept.  A mask shorter than *fixed* leaves the trailing
+    blocks untouched.
+    """
+    mask = [off] * len(fixed) if isinstance(off, bool) else off
+    out = [
+        -1.0 if v == 1.0 and i < len(mask) and mask[i] else v
+        for i, v in enumerate(fixed)
+    ]
+    unpinned = sum(1 for a, b in zip(fixed, out, strict=True) if a != b)
+    if unpinned:
+        logger.info(
+            "commitment uc_%s: forced-ON (must-run) pin dropped on %d of %d "
+            "block(s) with pmax = 0 MW (u left free there)",
+            gen_name,
+            unpinned,
+            len(fixed),
+        )
     return out
 
 
@@ -2599,6 +2693,7 @@ def build_reservoir_array(
         # C++ default (DblMax upper bound) applies — no ``1e30`` sentinel
         # (it was removed as a free-column source).
         if res.never_drain:
+            entry.pop("spill_junction", None)
             # never_drain (a hard zero spill limit): disable the drain
             # (spill) variable so water leaves ONLY through turbines.  Leave
             # ``spillway_cost`` UNSET so ``storage_lp`` adds no drain column,
@@ -2828,6 +2923,12 @@ def build_waterway_array(
         # inactivated zero-pinned arcs).
         if ww.fmin_fcost > 0.0 and not ww.inactive:
             entry["fmin_fcost"] = ww.fmin_fcost
+        # PLEXOS ``Traversal Time`` -> pure lag (0 h emits nothing).  Never
+        # on seepage (``Filt_*``): the owner rule is no lag on seepage, for
+        # every reservoir (gtopt_shared.water_travel.is_seepage_name).
+        if ww.travel_time > 0.0 and not ww.inactive and not is_seepage_name(ww.name):
+            entry["travel_time"] = ww.travel_time
+            entry["travel_mode"] = "lag"
         out.append(entry)
     return out
 
@@ -3359,6 +3460,25 @@ def build_plant_array(
     return out
 
 
+def synthetic_battery_commitment_refs(system: Mapping[str, Any]) -> list[str]:
+    """Batteries whose ``uc_<bat>_gen`` a user constraint references.
+
+    Only batteries without ``commitment: true`` count: those get their
+    ``uc_<bat>_gen`` from gtopt anyway.  For the rest the reference
+    resolves only under ``model_options.battery_commitment_synthetic``
+    (the legacy always-on relaxed commitment, monolithic only).
+    """
+    blob = json.dumps(system.get("user_constraint_array", []))
+    names: list[str] = []
+    for bat in system.get("battery_array", []):
+        name = str(bat.get("name", ""))
+        if not name or bat.get("commitment") is True:
+            continue
+        if re.search(rf"uc_{re.escape(name)}_gen(?![A-Za-z0-9_])", blob):
+            names.append(name)
+    return names
+
+
 def build_user_constraint_array(
     constraints: tuple[UserConstraintSpec, ...],
     *,
@@ -3818,8 +3938,15 @@ def build_commitment_array(
     relax_generators: Mapping[str, str] | None = None,
     fixed_load: Mapping[str, list[bool]] | None = None,
     startup_ramp_mode: str = "duration",
+    unavailable: Mapping[str, list[bool] | bool] | None = None,
 ) -> list[dict[str, Any]]:
     """One ``Commitment`` per :class:`CommitmentSpec`.
+
+    ``unavailable`` (from :func:`generator_unavailable_blocks`) lists the
+    blocks on which a generator's emitted ``pmax`` is 0 MW (``True`` =
+    the whole horizon).  A PLEXOS must-run / forced-ON ``Gen_Commit`` pin
+    is never kept there: gtopt would otherwise force ``u = 1`` on a unit
+    with no capacity and refuse the case at the bound check.
 
     ``startup_ramp_mode`` (:data:`STARTUP_RAMP_MODES`, see
     :func:`startup_ramp_field`) scales the start-up envelope to the block
@@ -3964,12 +4091,21 @@ def build_commitment_array(
         #   * any forced period → per-block ``fixed_status`` (1.0 pins
         #     u=1, 0.0 pins u=0, -1.0 leaves the block free).
         #   * all -1 (endogenous) → nothing (gtopt decides).
+        #   * blocks where the emitted ``Generator.pmax`` is 0 MW
+        #     (``unavailable``) are never pinned ON: a forced-ON pin
+        #     there becomes -1.0 (u free; the unit is out of service),
+        #     and an all-+1 unit with such blocks ships per-block
+        #     ``fixed_status`` instead of ``must_run`` — see
+        #     :func:`_unpin_unavailable_blocks`.
         prof = c.commit_status_profile
         if prof:
-            if all(v == 1 for v in prof):
+            off = (unavailable or {}).get(c.generator_name)
+            if all(v == 1 for v in prof) and off is None:
                 entry["must_run"] = True
             elif any(v in (0, 1) for v in prof):
                 fixed = _aggregate_commit_status(prof, block_layout)
+                if off is not None:
+                    fixed = _unpin_unavailable_blocks(c.generator_name, fixed, off)
                 if any(v >= 0.0 for v in fixed):  # at least one pinned block
                     entry["fixed_status"] = [fixed]
         # PLEXOS ``Initial Generation`` (Gen_IniGeneration.csv) →
@@ -4122,7 +4258,14 @@ def build_reserve_provision_array(
                 entry[key] = cap
         for key in ("ur_energy_usage", "dr_energy_usage"):
             usage = getattr(p, key)
-            if usage is not None:
+            if isinstance(usage, tuple):
+                # hourly Provision Coefficient (pattern Data File): block mean
+                entry[key] = [
+                    _aggregate_to_blocks(usage, block_layout, reducer="mean")
+                    if block_layout
+                    else list(usage)
+                ]
+            elif usage is not None:
                 entry[key] = usage
         for flag in ("shared_headroom", "offline", "symmetric"):
             val = getattr(p, flag)
@@ -4411,6 +4554,7 @@ def build_planning(  # pylint: disable=too-many-arguments
     fcf_coeff_divisor: float = 1.0,
     loss_cost_eps: float | None = None,
     loss_secant_segments: int | None = None,
+    spill_om_cost: float | None = None,
     line_losses_mode: str | None = None,
     line_losses_pwl: str | None = None,
     write_out: str | None = None,
@@ -4558,6 +4702,7 @@ def build_planning(  # pylint: disable=too-many-arguments
             relax_generators=_commitment_relax_plan(case, uc_relax).reasons,
             fixed_load=fixed_load_blocks(case.generators, case.bundle.block_layout),
             startup_ramp_mode=startup_ramp_mode,
+            unavailable=generator_unavailable_blocks(generator_array),
         ),
         "flow_right_array": build_flow_right_array(
             case.flow_rights,
@@ -4634,9 +4779,30 @@ def build_planning(  # pylint: disable=too-many-arguments
             system["generator_array"],
             override=soft_penalty_override,
         )
-        n_softened = augment_el1_with_soft_caps(
-            system["line_array"], overload_penalty=penalty
+        # PLEXOS enforces EL=1 lines at / above the Constraint Voltage
+        # Threshold as HARD caps (the ones below it were read as EL=0 by
+        # ``extract_lines``): keep them hard unless --el1-soft-caps.
+        hard_el1 = (
+            frozenset()
+            if el1_soft_caps_enabled()
+            else frozenset(
+                ln.name
+                for ln in case.lines
+                if ln.enforce_limits == 1
+                and not ln.soft_cap
+                and not getattr(ln, "unenforced", False)
+            )
         )
+        n_softened = augment_el1_with_soft_caps(
+            system["line_array"], overload_penalty=penalty, skip=hard_el1
+        )
+        if hard_el1:
+            logger.info(
+                "%d EL=1 line(s) at or above the Constraint Voltage Threshold "
+                "kept HARD at their rating (PLEXOS semantics; "
+                "--el1-soft-caps softens them)",
+                len(hard_el1),
+            )
         if n_softened > 0:
             logger.info(
                 "augment_el1_with_soft_caps: softened %d EL=1 line(s) "
@@ -4691,6 +4857,7 @@ def build_planning(  # pylint: disable=too-many-arguments
         demand_fail_cost=case.bundle.demand_fail_cost,
         loss_cost_eps=loss_cost_eps,
         loss_secant_segments=loss_secant_segments,
+        spill_om_cost=spill_om_cost,
         line_losses_mode=line_losses_mode,
         line_losses_pwl=line_losses_pwl,
         write_out=write_out,
@@ -4706,6 +4873,13 @@ def build_planning(  # pylint: disable=too-many-arguments
     # charge/discharge facets (LP, global switch).
     if any(b.exclusive_mode == "envelope" for b in case.batteries):
         options["model_options"]["battery_energy_envelope"] = True
+    # Battery unit commitment is opt-in in gtopt: a plain battery gets no
+    # ``uc_<bat>_gen``.  PLEXOS Battery ``Units`` coefficients (``Reserve
+    # Units`` / ``Units Generating`` ...) are routed to
+    # ``commitment("uc_<bat>_gen")``, so request the legacy relaxed
+    # synthetic commitment exactly when such a reference is emitted.
+    if synthetic_battery_commitment_refs(system):
+        options["model_options"]["battery_commitment_synthetic"] = True
     return {
         "options": options,
         "simulation": build_simulation(case.bundle),
@@ -4761,8 +4935,9 @@ def install_solver_param_files(output_dir: Path) -> list[Path]:
 def parse_water_value_factor(spec: str | None) -> dict[str, float]:
     """Parse a ``--water-value-factor`` spec into ``{reservoir: factor}``.
 
-    Spec form: ``"COLBUN:0.9,RALCO:0.85"`` — a comma-separated list of
-    ``<reservoir-name>:<factor>`` pairs.  Each factor multiplies that
+    Spec form: ``"COLBUN=0.9,RALCO=0.85"`` — comma-separated
+    ``<reservoir-name>=<factor>`` pairs (the old ``COLBUN:0.9`` spelling
+    is still read, with a deprecation warning).  Each factor multiplies that
     reservoir's terminal water-value slope in ``boundary_cuts.csv`` (the
     coefficient gtopt applies to the reservoir's terminal-volume state
     variable), moving the terminal valuation of stored water up (``>1``)
@@ -4770,36 +4945,15 @@ def parse_water_value_factor(spec: str | None) -> dict[str, float]:
     rewarding, releasing the LP to turbine it; ``>1`` does the reverse.
 
     Returns an empty dict for an empty / ``None`` spec.  Raises
-    :class:`ValueError` on a malformed pair or a non-positive / non-numeric
+    :class:`ValueError` on a malformed pair or a negative / non-numeric
     factor so a CLI typo fails loudly rather than silently no-op'ing.
     """
-    if not spec:
-        return {}
-    out: dict[str, float] = {}
-    for token in spec.split(","):
-        token = token.strip()
-        if not token:
-            continue
-        if ":" not in token:
-            raise ValueError(
-                f"water-value-factor: '{token}' is not a "
-                f"<reservoir>:<factor> pair (e.g. COLBUN:0.9)"
-            )
-        name, _, factor_s = token.partition(":")
-        name = name.strip()
-        try:
-            factor = float(factor_s.strip())
-        except ValueError as exc:
-            raise ValueError(
-                f"water-value-factor: factor '{factor_s}' for '{name}' is not a number"
-            ) from exc
-        if not name:
-            raise ValueError(f"water-value-factor: empty reservoir name in '{token}'")
+    out = parse_name_values(spec, float, option="water-value-factor", legacy_colon=True)
+    for name, factor in out.items():
         if factor < 0.0:
             raise ValueError(
                 f"water-value-factor: factor {factor} for '{name}' is negative"
             )
-        out[name] = factor
     return out
 
 
@@ -5394,9 +5548,10 @@ def write_user_constraint_pampl(
     per-block ``rhs`` profile in TB-matrix form (``[[v0, v1, ...]]`` — the
     day-scoped gas caps, curtailment shifts, hydro daily-ramp rows like
     ``RALCOramp_max_e1``) are emitted with a ``rhs [v0, v1, ...]`` header
-    clause so they round-trip through ``.pampl`` too.  Any other RHS shape
-    (scalar / per-stage / string / multi-stage matrix) has no ``.pampl``
-    encoding yet, so those stay inline in the JSON.  Returns
+    clause, a multi-stage matrix with ``rhs [[...], [...]]`` and a field
+    reference with ``rhs "name"``, so they round-trip through ``.pampl``
+    too.  Scalar / per-stage RHS shapes have no ``.pampl`` encoding, so
+    those stay inline in the JSON.  Returns
     ``(pampl_filenames, json_remaining)``.
 
     ``mode`` (from ``--pampl-uc-mode``) controls the hard/soft/off policy:
@@ -5448,11 +5603,11 @@ def write_user_constraint_pampl(
             json_remaining.append(uc)
             continue
         # A per-block RHS profile in TB-matrix form (``[[v0, v1, ...]]`` — the
-        # shape ``build_user_constraint_array`` emits) maps onto the PAMPL
-        # ``rhs [v0, v1, ...]`` header clause, so it can now round-trip
-        # through ``.pampl``.  Scalar / per-stage / string RHS forms have no
-        # scalar ``.pampl`` encoding yet, so those stay inline in the JSON.
-        if "rhs" in uc and _pampl_rhs_vector(uc["rhs"]) is None:
+        # shape ``build_user_constraint_array`` emits, one row per stage)
+        # maps onto the PAMPL ``rhs [...]`` / ``rhs [[...], ...]`` header
+        # clause, a field name onto ``rhs "name"``.  Scalar / per-stage RHS
+        # forms have no ``.pampl`` encoding, so those stay inline in the JSON.
+        if "rhs" in uc and _pampl_rhs_clause(uc["rhs"]) is None:
             json_remaining.append(uc)
             continue
         by_family.setdefault(_uc_dict_family(uc, families), []).append(uc)
@@ -5567,11 +5722,11 @@ def write_user_constraint_pampl(
             pen_txt = f" penalty {pen_names[round(pen, 6)]}" if pen > 0.0 else ""
             rhs_txt = ""
             if "rhs" in uc:
-                rhs_vec = _pampl_rhs_vector(uc["rhs"])
-                # Rows whose ``rhs`` has no vector form were routed to
-                # ``json_remaining`` above, so the vector always exists here.
-                assert rhs_vec is not None  # noqa: S101 - invariant / type narrowing
-                rhs_txt = " rhs [" + ", ".join(fmt_exact(v) for v in rhs_vec) + "]"
+                rhs_clause = _pampl_rhs_clause(uc["rhs"], fmt_exact)
+                # Rows whose ``rhs`` has no PAMPL form were routed to
+                # ``json_remaining`` above, so the clause always exists here.
+                assert rhs_clause is not None  # noqa: S101 - invariant / type narrowing
+                rhs_txt = f" rhs {rhs_clause}"
             lines.append(f"{prefix}constraint {ident}{pen_txt}{rhs_txt}:")
             lines.append(f"  {uc['expression']};")
             lines.append("")

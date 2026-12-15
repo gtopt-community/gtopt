@@ -81,7 +81,10 @@ The main contributions of this work are:
       \item a day-ahead reserve market with an offer book,
         pivotal-supplier caps, bidder priority and a pay-as-bid
         settlement;
-      \item LNG terminals and hydrogen, ammonia and heat chains;
+      \item LNG terminals and hydrogen, ammonia and heat chains, and
+        generic commodities with OSeMOSYS-style conversion
+        technologies (any number of input and output carriers per
+        unit of activity, several modes per capacity);
       \item a natural-gas network with Weymouth pipes in squared
         pressure, elevation, compressor fuel, line pack, and
         gas-fired units limited by their fuel-gas pressure, with
@@ -116,12 +119,15 @@ The main contributions of this work are:
         manifests, signed run policies and certified cut files;
       \item an input and plugin security model: strict input
         validation, an optional path sandbox, plugin trust controls,
+        closed-by-default loading of plugins, Python code and helper
+        programs,
         fuzzed parsers, a software bill of materials and signed
         releases, an optional sealed installation and encrypted
         market inputs;
       \item converters from PLP, PLEXOS, PSR SDDP, PSS/E, pandapower,
-        OpenDSS, MATPOWER and open test-system formats, and exporters
-        to PLP, PSR SDDP and PLEXOS;
+        OpenDSS, MATPOWER, OSeMOSYS, LEAP, the OSE2000 databases of
+        the Chilean energy regulator and open test-system formats, and
+        exporters to PLP, PSR SDDP and PLEXOS;
       \item command-line, terminal-dashboard, browser and web-service
         interfaces.
     \end{itemize}

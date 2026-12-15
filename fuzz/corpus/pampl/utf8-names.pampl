@@ -1,0 +1,14 @@
+﻿# Límites de centrales del Maule y del Biobío (UTF-8 con BOM)
+set CENTRALES within stage := 1 2;
+param tope = 300;
+param tope_estacional[month] = [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100];
+var slack_holgura;
+constraint lim_colbun "Límite Colbún — Ñuble; con punto y coma" penalty 5000 scope block:
+  generator("Colbún").generation + generator('Ñuble').generation  # comentario: Peñuelas
+    <= tope, for(stage in {1..3}, block in 1..24);
+constraint mayus "COLBÚN y Colbún": generator('COLBÚN').generation - generator('Colbún').generation <= 0;
+constraint nfc_nfd "Concepción / Concepción": generator("Concepción").generation + generator("Concepción").generation <= 10;
+constraint espacio: generator('Peñuelas ').generation <= generator('Peñuelas').generation;
+inactive constraint linea: line('Alto Jahuel → Charrúa').flow <= 200;
+constraint estacional scope stage: sum{b in stage} dur[b] * reservoir('Río Malleco').efin <= tope_estacional[month];
+constraint suma: sum(generator(all : name in {"Antuco", "Pangue", "Cañete", "Güemes"}).generation) <= 1000;

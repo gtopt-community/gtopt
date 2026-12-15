@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+import pytest
+
 import numpy as np
 
 from ..junction_writer import JunctionWriter
@@ -173,7 +175,8 @@ def test_soft_storage_bounds_emits_efin_cost_from_vrebemb():
     [reservoir] = system["reservoir_array"]
 
     assert reservoir.get("efin") == 120.0
-    assert reservoir.get("efin_cost") == 250.0
+    # Costo de Rebalse is $/(m3/s.h): 250 / 0.0036 $/hm3
+    assert reservoir.get("efin_cost") == pytest.approx(250.0 / 0.0036)
 
 
 def test_soft_storage_bounds_falls_back_to_cvert_when_no_vrebemb():
@@ -189,7 +192,8 @@ def test_soft_storage_bounds_falls_back_to_cvert_when_no_vrebemb():
     [system] = writer.to_json_array()
     [reservoir] = system["reservoir_array"]
 
-    assert reservoir.get("efin_cost") == 42.0
+    # CVert is $/dam3: x 1000 -> $/hm3
+    assert reservoir.get("efin_cost") == pytest.approx(42000.0)
 
 
 def test_soft_storage_bounds_falls_back_to_cli_when_no_files():
@@ -204,7 +208,8 @@ def test_soft_storage_bounds_falls_back_to_cli_when_no_files():
     [system] = writer.to_json_array()
     [reservoir] = system["reservoir_array"]
 
-    assert reservoir.get("efin_cost") == 7.5
+    # --soft-emin-cost is $/dam3 like CVert
+    assert reservoir.get("efin_cost") == pytest.approx(7500.0)
 
 
 def test_soft_storage_bounds_uses_hard_fallback_when_all_sources_zero():
@@ -269,7 +274,7 @@ def test_vert_cost_cap_zero_disables_cap():
     [system] = writer.to_json_array()
     [reservoir] = system["reservoir_array"]
 
-    assert reservoir.get("efin_cost") == 5000.0
+    assert reservoir.get("efin_cost") == pytest.approx(5000.0 / 0.0036)
 
 
 def test_vert_cost_cap_passthrough_when_below_cap():
@@ -279,11 +284,32 @@ def test_vert_cost_cap_passthrough_when_below_cap():
     writer = JunctionWriter(
         central_parser=parser,
         stage_parser=MockStageParser(num=4),
-        vrebemb_parser=MockVrebembParser({"RsvA": 250.0}),
+        vrebemb_parser=MockVrebembParser({"RsvA": 1.0}),
         options={"soft_storage_bounds": True, "vert_cost_cap": 500.0},
     )
     [system] = writer.to_json_array()
     [reservoir] = system["reservoir_array"]
 
-    # 250 < 500 → unchanged.
-    assert reservoir.get("efin_cost") == 250.0
+    # 1 $/(m3/s.h) = 277.8 $/hm3 < 500 → unchanged.
+    assert reservoir.get("efin_cost") == pytest.approx(1.0 / 0.0036)
+
+
+def test_storage_bound_cost_units_hm3():
+    """Every source lands in $/hm3: rebalse /0.0036, CVert and CLI x1000.
+
+    Regression: the Costo de Rebalse ($/(m3/s.h)) and CVert ($/dam3) were
+    used unchanged as $/hm3 prices (277.8x and 1000x too cheap).
+    """
+    central = _make_reservoir_central(vol_fin=120.0)
+    for kwargs, expected in (
+        ({"vrebemb_parser": MockVrebembParser({"RsvA": 0.36})}, 100.0),
+        ({"plpmat_parser": MockPlpmatParser(vert_cost=0.01)}, 10.0),
+    ):
+        writer = JunctionWriter(
+            central_parser=MockCentralParser([central]),
+            stage_parser=MockStageParser(num=4),
+            options={"soft_storage_bounds": True},
+            **kwargs,
+        )
+        cost = writer._resolve_storage_bound_cost("RsvA")  # pylint: disable=protected-access
+        assert cost == pytest.approx(expected)

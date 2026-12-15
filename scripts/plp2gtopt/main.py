@@ -5,10 +5,16 @@ import argparse
 import logging
 import sys
 from pathlib import Path
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from gtopt_config import DEFAULT_CONFIG_PATH, get_version, load_config, save_section
-from gtopt_shared.cli_flags import apply_legacy_profile
+from gtopt_shared.cli_flags import DEFAULT_LIFT_LINE_CAPS_FACTOR as _SHARED_LIFT_FACTOR
+from gtopt_shared.cli_flags import (
+    DEFAULT_CONVERTER_SPILL_OM_COST,
+    apply_legacy_profile,
+)
+from gtopt_shared.element_options import parse_name_values
 from gtopt_shared.operator import add_operator_argument, select_operator
 from gtopt_shared.results_writer import (
     RESULTS_AUTO,
@@ -47,8 +53,10 @@ from .plp2gtopt import (
 )
 from ._parsers import DEFAULT_METHOD
 from .line_writer import DEFAULT_LOSS_TANGENTS, DEFAULT_SINGLE_TRAMO_SEGMENTS
+from .pst_table import build_pst_table
 from .info_display import display_plp_info
 from .source_version import SOURCE_FORMAT, detect_version
+from .snowmelt import DEFAULT_SNOWMELT_APERTURES
 
 __version__ = get_version()
 
@@ -112,10 +120,10 @@ examples:
 
   # Reservoir/battery energy scaling: gtopt auto-scales from emax by default.
   # Override specific reservoirs:
-  plp2gtopt -i input/ --reservoir-energy-scale 'RAPEL:500,COLBUN:15000'
+  plp2gtopt -i input/ --reservoir-energy-scale RAPEL=500,COLBUN=15000
 
   # Override specific battery energy scales:
-  plp2gtopt -i input/ --battery-energy-scale 'BESS1:100'
+  plp2gtopt -i input/ --battery-energy-scale BESS1=100
 
   # Load additional variable scales from a JSON file (lowest priority):
   plp2gtopt -i input/ --variable-scales-file scales.json
@@ -133,62 +141,55 @@ examples:
 """
 
 
-def _parse_name_value_pairs(spec: str) -> dict[str, float]:
-    """Parse a comma-separated 'name:value' specification into a dict.
+def _parse_name_value_pairs(
+    spec: str | Mapping[str, Any] | Iterable[str], option: str = "--energy-scale"
+) -> dict[str, float]:
+    """Parse ``NAME=VALUE`` pairs (comma list or occurrences) into a dict.
 
-    Example: ``"RAPEL:500,COLBUN:15000"`` returns
-    ``{"RAPEL": 500.0, "COLBUN": 15000.0}``.
+    Example: ``"RAPEL=500,COLBUN=15000"`` returns
+    ``{"RAPEL": 500.0, "COLBUN": 15000.0}``.  The old ``NAME:VALUE``
+    spelling is still read, with a deprecation warning.  A dict (what the
+    ``ElementValueAction`` stores) is returned as floats.
 
     Raises:
-        ValueError: If a token cannot be parsed as ``name:number``.
+        ValueError: If a token is not ``NAME=number``.
     """
-    result: dict[str, float] = {}
-    for token in spec.split(","):
-        token = token.strip()
-        if not token:
-            continue
-        if ":" not in token:
-            raise ValueError(
-                f"Invalid name:value pair '{token}'; expected 'name:number'"
-            )
-        name, val_str = token.split(":", maxsplit=1)
-        name = name.strip()
-        try:
-            result[name] = float(val_str.strip())
-        except ValueError as exc:
-            raise ValueError(f"Invalid numeric value in '{token}': {exc}") from exc
-    return result
+    if isinstance(spec, Mapping):
+        return {str(k): float(v) for k, v in spec.items()}
+    return parse_name_values(spec, float, option=option, legacy_colon=True)
 
 
-DEFAULT_LIFT_LINE_CAPS_FACTOR = 2.0
+DEFAULT_LIFT_LINE_CAPS_FACTOR = _SHARED_LIFT_FACTOR
 
 
-def _parse_lift_line_caps(spec: str) -> dict[str, float]:
+def _parse_lift_line_caps(
+    spec: str | Mapping[str, Any] | Iterable[str],
+) -> dict[str, float]:
     """Parse a --lift-line-caps spec into ``{line_name: factor}``.
 
-    Accepts either ``L1:F1,L2:F2`` (per-line override factor) or
-    ``L1,L2`` (uses the default factor 2.0). The factor multiplies
-    ``tmax_ab`` to produce ``loss_envelope``.
+    Accepts ``L1=F1,L2=F2`` (per-line factor; ``L1:F1`` deprecated) or
+    ``L1,L2`` (the default factor 2.0), or the dict the argparse action
+    stores.  The factor multiplies ``tmax_ab`` to produce
+    ``loss_envelope``.
 
     Raises ``ValueError`` if a numeric factor cannot be parsed.
     """
-    result: dict[str, float] = {}
-    for token in spec.split(","):
-        token = token.strip()
-        if not token:
-            continue
-        if ":" in token:
-            name, val_str = token.split(":", maxsplit=1)
-            name = name.strip()
-            try:
-                result[name] = float(val_str.strip())
-            except ValueError as exc:
-                raise ValueError(
-                    f"Invalid factor in --lift-line-caps token '{token}': {exc}"
-                ) from exc
-        else:
-            result[token] = DEFAULT_LIFT_LINE_CAPS_FACTOR
-    return result
+    if isinstance(spec, Mapping):
+        return {str(k): float(v) for k, v in spec.items()}
+    return parse_name_values(
+        spec,
+        float,
+        option="--lift-line-caps",
+        legacy_colon=True,
+        bare_value=DEFAULT_LIFT_LINE_CAPS_FACTOR,
+    )
+
+
+def _names_text(value: Any) -> str | None:
+    """A subset option (list of tokens or comma string) as a comma string."""
+    if value is None or isinstance(value, str):
+        return value
+    return ",".join(str(x) for x in value)
 
 
 # ``signal_handler`` is re-exported from gtopt_shared.cli_signals at the
@@ -245,8 +246,8 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "SDDP/cascade only: configure the forward+backward LP solves for "
-            "barrier WITHOUT crossover (crossover=false) and retune the "
-            "bundled cplex.prm to match.  Makes the solve reproducible across "
+            "barrier WITHOUT crossover (crossover=false); the bundled "
+            "cplex.prm stays method-neutral.  Makes the solve reproducible across "
             "memory-saving modes (low_memory off == compress): barrier reaches "
             "the unique analytic-center point and the cut path keeps the unique "
             "interior duals, so the degenerate-vertex selection that dual "
@@ -306,9 +307,9 @@ def _import_results(args: argparse.Namespace, opts: dict[str, Any]) -> int:
 # Keys and hard-coded defaults for the [plp2gtopt] config section.
 #
 # IMPORTANT: do NOT add ``demand_fail_cost`` here.  When unset (``None``)
-# the writer emits ``DEFAULT_GLOBAL_DEMAND_FAIL_COST`` and prices real
-# demands per bus from the FALLA centrals in plpcnfce.dat; a conf value
-# would silently override that global — see _parsers.py:add_model_arguments.
+# the writer emits the cheapest FALLA cost of plpcnfce.dat (the VOLL);
+# a conf value would silently override it — see
+# _parsers.py:add_model_arguments.
 _SECTION_DEFAULTS: dict[str, str] = {
     "compression": "zstd",
     # "zstd" matches the gtopt C++ default
@@ -330,7 +331,6 @@ _SECTION_DEFAULTS: dict[str, str] = {
     # `cascade` is the production-grade default since 2026-05-15.  See
     # ``_parsers.py``'s ``--method`` default for the rationale.
     "method": DEFAULT_METHOD,
-    "state_fail_cost": "1000.0",
     # 1000 for every method, matching the C++ default and PLP's
     # ``ScaleObj = 1000`` (2026-11-29; from 2026-05 to then it
     # was 1.0 for sddp/cascade).  ``--scale-objective 1`` stays available
@@ -397,8 +397,34 @@ def _apply_plp_legacy_bundle(args: argparse.Namespace) -> None:
       | pasada_mode         | auto                   | flow-turbine       |
       | soft_storage_bounds | false                  | false (=)          |
       | seepage_fix         | adjust                 | raw                |
-      | seepage_mode        | unset (→max_of_lines)  | segment_at_start   |
+      | coupler_mode        | tie                    | raw                |
+      | seepage_mode        | unset (→convex_hull)   | segment_at_start   |
+      | irrigation_model    | agreement              | plp                |
+      | expand_water_rights | false                  | true               |
+      | snowmelt_apertures  | rebuild                | keep               |
+      | controllable_pst    | on (cl_pst.csv)        | off                |
+      | cenpmax_mode        | off                    | discharge_limit    |
+      | relocate_centrals   | default (#1031 table)  | none               |
+      | fix_battery_bus     | cnfce                  | cenbat             |
+      | fix_battery_charge  | on                     | off                |
       | plp_legacy (writer) | false                  | true               |
+
+    ``irrigation_model = plp`` selects the PLP form of every Laja /
+    Maule agreement item that differs from the agreement texts
+    (``gtopt_expand.irrigation_model``; ``--irrigation-option`` still
+    overrides single items).
+
+    ``expand_water_rights = true`` turns the Laja / Maule irrigation
+    agreements on (PLP runs with ``PLP_CONVLAJA_MODE`` /
+    ``PLP_CONVMAULE_MODE``); without it the case has no agreement rows.
+
+    ``snowmelt_apertures = keep`` reproduces PLP's snowmelt-stage
+    apertures (plpeta ``FDesh`` / plpcnfce ``Hid_Indep``, with
+    ``dependent_hydrology_mode = persistent``): a modelling flaw of the
+    source (one hydrology repeated across the apertures), kept only for
+    parity and reachable only through the profile (no plain option).
+    The clean default rebuilds the stochasticity: every aperture re-draws
+    every inflow (see plp2gtopt.snowmelt).
 
     ``use_kirchhoff`` / ``discount_rate`` already match PLP;
     ``reservoir_scale_mode`` is intentionally left alone.
@@ -455,6 +481,15 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         "management_factor": args.management_factor,
         "zip_output": args.zip_output,
         "excel_output": args.excel_output,
+        "travel_time_table": getattr(args, "travel_time_table", None),
+        "regulation_ponds_table": getattr(args, "regulation_ponds_table", None),
+        "regulation_default_hours": getattr(args, "regulation_default_hours", 4.0),
+        "regulation_default_scope": getattr(args, "regulation_default_scope", "named"),
+        "regulation_ponds": getattr(args, "regulation_ponds", "off"),
+        "topology_subtract_min_share": getattr(
+            args, "topology_subtract_min_share", 0.95
+        ),
+        "topology_override": getattr(args, "topology_override", None),
         "excel_file": args.excel_file,
         "name": name,
         "sys_version": args.sys_version,
@@ -527,6 +562,15 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         # JunctionWriter._spillway_fields.  ``getattr`` keeps minimal-
         # Namespace test fixtures working.
         "plp_spill_costs": getattr(args, "plp_spill_costs", False),
+        # Snowmelt (plpeta FDesh) treatment, no plain option: ``rebuild``
+        # (default, stagewise-independent apertures) or ``keep``
+        # (``--legacy-profile cen``: Stage.dependent_hydrology,
+        # Flow.independent_hydrology, dependent_hydrology_mode =
+        # persistent).  See plp2gtopt.snowmelt.  ``getattr`` keeps
+        # minimal-Namespace test fixtures working (-> rebuild).
+        "snowmelt_apertures": getattr(
+            args, "snowmelt_apertures", DEFAULT_SNOWMELT_APERTURES
+        ),
         # ``--falla-segments {first,all}`` (default "first"): see
         # plp2gtopt/falla_segments.py.
         "falla_segments": getattr(args, "falla_segments", "first"),
@@ -563,13 +607,6 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     # Model-specific options nested under model_options.
     model_opts: dict[str, Any] = {
         "demand_fail_cost": args.demand_fail_cost,
-        # Renamed per §11.10 (docs/analysis/naming-conventions.md): the
-        # gtopt canonical option is `state_violation_cost`; the legacy
-        # `state_fail_cost` JSON key is still accepted via the
-        # naming-dialects registry for back-compat. CLI arg keeps the
-        # legacy `--state-fail-cost` spelling for unchanged user
-        # invocation.
-        "state_violation_cost": args.state_fail_cost,
         "scale_objective": args.scale_objective,
         "use_single_bus": args.use_single_bus,
         "use_kirchhoff": args.use_kirchhoff,
@@ -579,6 +616,12 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         # sparse per-line rows are preferable to the dense per-cycle loop
         # rows of cycle_basis (see --kirchhoff-mode help).
         "kirchhoff_mode": args.kirchhoff_mode,
+        # Reservoir-gate spill O&M tie-break [USD/hm3] (--spill-om-cost,
+        # default 0.1; 0 = off).  Independent of --plp-spill-costs: the
+        # CVert drain prices stay as they are, this cost is added on top.
+        "spill_om_cost": getattr(
+            args, "spill_om_cost", DEFAULT_CONVERTER_SPILL_OM_COST
+        ),
     }
     if args.scale_theta is not None:
         model_opts["scale_theta"] = args.scale_theta
@@ -598,6 +641,8 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         model_opts["line_losses_mode"] = args.line_losses_mode
     if getattr(args, "loss_cost_eps", None) is not None:
         model_opts["loss_cost_eps"] = args.loss_cost_eps
+    if getattr(args, "battery_cost_eps", None) is not None:
+        model_opts["battery_cost_eps"] = args.battery_cost_eps
     if getattr(args, "loss_secant_segments", None) is not None:
         model_opts["loss_secant_segments"] = args.loss_secant_segments
     # The loss-row PWL shape only matters under tangent_signed_flow.
@@ -620,17 +665,18 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     # (``lp_reduction``, ~-19% wall) + dual aperture warm-start
     # (``aperture_solve_mode = warm`` with ``aperture_chunk_mode =
     # per_scene`` — every aperture of a scene warm-chained on one clone) +
-    # dual simplex on the forward/backward
-    # passes with an advanced (warm) basis.  The ``tangent_signed_flow``
+    # gtopt's per-pass solver defaults (barrier forward, barrier + crossover
+    # anchor then warm dual per aperture chain).  The ``tangent_signed_flow``
     # loss model is the default (see ``line_losses_mode`` above).  All are
     # overridable.  Applied to BOTH ``sddp`` and ``cascade``: these top-level
     # ``sddp_options`` become the cascade base options (``m_base_opts_`` in
     # cascade_method.cpp), which every cascade level copies wholesale via
     # ``build_level_sddp_opts`` (it never overrides aperture/solver fields), so
-    # the same warm/dual/reduction config flows through L0..L3.  The bundled
-    # ``cplex.prm`` is rewritten to dual / no-presolve for these methods (see
-    # ``install_solver_param_files``); without that the prm's ``LPMethod 4``
-    # (barrier) would override the JSON algorithm since it is read last.
+    # the same warm/reduction config flows through L0..L3.  The bundled
+    # ``cplex.prm`` is made method-neutral for these methods (see
+    # ``install_solver_param_files``): gtopt applies the prm FIRST and its
+    # typed per-pass options on top, so method / presolve lines there were
+    # dead anyway.
     if args.method in FAST_PATH_METHODS:
         sddp_opts = opts.setdefault("sddp_options", {})
         apply_iterative_fast_path(
@@ -655,6 +701,16 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     )
     if getattr(args, "lift_line_caps", None):
         opts["lift_line_caps"] = _parse_lift_line_caps(args.lift_line_caps)
+    # bar relocation (clean default; off under
+    # --legacy-profile cen).  `getattr`: hand-built Namespaces in tests.
+    opts["relocate_centrals"] = getattr(args, "relocate_centrals", "default")
+    opts["relocate_min_confidence"] = getattr(args, "relocate_min_confidence", "high")
+    opts["fix_battery_bus"] = getattr(args, "fix_battery_bus", "cnfce")
+    opts["fix_battery_charge"] = getattr(args, "fix_battery_charge", "on")
+    pst_spec = getattr(args, "controllable_pst", "on")
+    pst_table = build_pst_table(pst_spec, getattr(args, "pst", None))
+    if pst_table:
+        opts["controllable_pst"] = pst_table
     if getattr(args, "line_override", None):
         opts["line_overrides"] = parse_line_overrides(args.line_override)
     opts["trafo_rating_repair"] = getattr(args, "trafo_rating_repair", "off")
@@ -679,6 +735,7 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     opts["cut_manifest"] = getattr(args, "cut_manifest", True)
     opts["cut_format"] = getattr(args, "cut_format", "text") or "text"
     opts["case_credential"] = getattr(args, "case_credential", True)
+    opts["compress_csv"] = getattr(args, "compress_csv", None)
     if getattr(args, "author", None):
         opts["author"] = args.author
     if getattr(args, "case_sign_key", None):
@@ -715,12 +772,12 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     opts["reservoir_scale_mode"] = args.reservoir_scale_mode
     if args.reservoir_energy_scale is not None:
         opts["reservoir_energy_scale"] = _parse_name_value_pairs(
-            args.reservoir_energy_scale
+            args.reservoir_energy_scale, "--reservoir-energy-scale"
         )
     opts["auto_reservoir_energy_scale"] = args.auto_reservoir_energy_scale
     if args.battery_energy_scale is not None:
         opts["battery_energy_scale"] = _parse_name_value_pairs(
-            args.battery_energy_scale
+            args.battery_energy_scale, "--battery-energy-scale"
         )
     opts["auto_battery_energy_scale"] = args.auto_battery_energy_scale
     if args.variable_scales_file is not None:
@@ -729,13 +786,48 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     opts["embed_reservoir_constraints"] = args.embed_reservoir_constraints
     opts["plp_legacy"] = args.plp_legacy
     opts["seepage_fix"] = getattr(args, "seepage_fix", "adjust") or "adjust"
+    opts["coupler_mode"] = getattr(args, "coupler_mode", "tie") or "tie"
+    opts["seepage_anchor"] = getattr(args, "seepage_anchor", "floor") or "floor"
+    opts["seepage_auto_scope"] = getattr(args, "seepage_auto_scope", "on") or "on"
+    opts["cenpmax_mode"] = getattr(args, "cenpmax_mode", "off") or "off"
+    opts["cenpmax_check"] = bool(getattr(args, "cenpmax_check", False))
+    opts["seepage_overflow"] = getattr(args, "seepage_overflow", "sink") or "sink"
+    opts["seepage_orphan_target"] = (
+        getattr(args, "seepage_orphan_target", "drain") or "drain"
+    )
     opts["legacy_profile"] = getattr(args, "legacy_profile", None)
+    # Hard-first hydro rules (plp2gtopt.rules_policy).
+    opts["rules_mode"] = getattr(args, "rules_mode", None) or "hard_first"
+    opts["infeasible_rules"] = getattr(args, "infeasible_rules", None) or "adjust"
+    opts["rule_split_cost"] = getattr(args, "rule_split_cost", None)
+    opts["pmin_min_flow"] = getattr(args, "pmin_min_flow", None) or "on"
+    opts["soft_efin"] = getattr(args, "soft_efin", None) or "on"
+    opts["invernada_embalsar"] = getattr(args, "invernada_embalsar", None) or "priced"
+    # plpmanqeco.dat ecological minimum flows (plp2gtopt.eco_flow_writer).
+    opts["eco_flow_mode"] = getattr(args, "eco_flow_mode", None) or "cap"
+    opts["eco_flow_fcost"] = getattr(args, "eco_flow_fcost", None)
+    opts["eco_flow_mode_for"] = getattr(args, "eco_flow_mode_for", None)
+    opts["eco_flow_vol_ref"] = getattr(args, "eco_flow_vol_ref", None)
+    opts["eco_flow_vol_threshold"] = getattr(args, "eco_flow_vol_threshold", None)
+    opts["eco_flow_vol_threshold_for"] = getattr(
+        args, "eco_flow_vol_threshold_for", None
+    )
     opts["legacy_toggles"] = list(getattr(args, "legacy_toggles", None) or ())
     # Auto water-shortfall pricing (see plp2gtopt._water_value).
     opts["auto_water_fail_cost"] = getattr(args, "auto_water_fail_cost", False)
     opts["water_fail_cost"] = getattr(args, "water_fail_cost", None)
+    opts["cenpmax_form"] = getattr(args, "cenpmax_form", "range") or "range"
+    opts["spill_destination"] = getattr(args, "spill_destination", "sink") or "sink"
+    opts["spill_downstream"] = _names_text(getattr(args, "spill_downstream", None))
+    opts["spill_mode"] = getattr(args, "spill_mode", "free") or "free"
+    opts["spillway_capacity"] = getattr(args, "spillway_capacity", "source")
+    opts["pehuenche_spill_route"] = getattr(args, "pehuenche_spill_route", "direct")
+    opts["cipreses_outlet"] = getattr(args, "cipreses_outlet", "plp")
+    opts["ralco_net_drawdown"] = bool(getattr(args, "ralco_net_drawdown", False))
     if getattr(args, "disable_discharge_limit_for", None):
-        opts["disable_discharge_limit_for"] = args.disable_discharge_limit_for
+        opts["disable_discharge_limit_for"] = _names_text(
+            args.disable_discharge_limit_for
+        )
     # ``--pmin-as-flowright`` may be:
     #   - absent (None): feature disabled
     #   - flag without value (""): use bundled default CSV
@@ -750,6 +842,10 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     if getattr(args, "maule_agreements", None):
         opts["maule_agreements"] = args.maule_agreements
     opts["pin_agreement_costs"] = getattr(args, "pin_agreement_costs", True)
+    # Agreement-text vs PLP variants (gtopt_expand.irrigation_model):
+    # None leaves the canonical config / the agreement default.
+    opts["irrigation_model"] = getattr(args, "irrigation_model", None)
+    opts["irrigation_options"] = dict(getattr(args, "irrigation_option", None) or [])
     opts["expand_lng"] = args.expand_lng
     opts["expand_ror"] = args.expand_ror
     ps_files = getattr(args, "pumped_storage_files", None)
@@ -759,6 +855,7 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
         opts["ror_as_reservoirs"] = args.ror_as_reservoirs
     if args.ror_as_reservoirs_file is not None:
         opts["ror_as_reservoirs_file"] = args.ror_as_reservoirs_file
+    opts["ror_as_reservoirs_min_mwh"] = getattr(args, "ror_as_reservoirs_min_mwh", 0.5)
     opts["run_check"] = args.run_check
     opts["sanity_report"] = getattr(args, "sanity_report", None)
     # Technology detection
@@ -774,13 +871,18 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     if args.tech_overrides is not None:
         from .tech_detect import load_overrides  # noqa: PLC0415
 
-        opts["tech_overrides"] = load_overrides(args.tech_overrides)
+        specs = args.tech_overrides
+        merged: dict[str, str] = {}
+        for spec in [specs] if isinstance(specs, str) else specs:
+            merged.update(load_overrides(spec))
+        opts["tech_overrides"] = merged
     # Pasada mode: "hydro", "flow-turbine", or "profile"
     pasada_mode = getattr(args, "pasada_mode", "flow-turbine") or "flow-turbine"
     opts["pasada_mode"] = pasada_mode
     # Backward compat: pasada_hydro = True when mode is "hydro", "flow-turbine", or "auto"
     opts["pasada_hydro"] = pasada_mode in ("hydro", "flow-turbine", "auto")
     opts["log_file"] = getattr(args, "log_file", None)
+    opts["strict_names"] = bool(getattr(args, "strict_names", False))
     return opts
 
 

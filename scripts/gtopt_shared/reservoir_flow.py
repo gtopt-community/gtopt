@@ -84,6 +84,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
+
 logger = logging.getLogger(__name__)
 
 #: Values with magnitude at or above this are gtopt's effective-infinity
@@ -665,7 +667,7 @@ def _read_csv_peaks_by_uid(path: Path) -> dict[int, float] | None:
         import csv  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
         peaks: dict[int, float] = {}
-        with open(path, newline="", encoding="utf-8") as fh:
+        with open_csv_text(path) as fh:
             reader = csv.DictReader(fh)
             if reader.fieldnames is None or "uid" not in reader.fieldnames:
                 return None
@@ -707,6 +709,8 @@ def _locate_and_read_table(
         input_dir / subdir / f"{table_name}.csv",
         input_dir / f"{table_name}.csv",
     ):
+        # x.csv, else x.csv.gz / x.csv.zst (committed CSVs >= 4 KiB).
+        path = resolve_csv_path(path)
         if path.exists():
             return _read_csv_peaks_by_uid(path)
     logger.warning(

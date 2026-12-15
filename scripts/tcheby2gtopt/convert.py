@@ -53,6 +53,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import numpy as np
+from gtopt_shared.cli_flags import (
+    DEFAULT_CONVERTER_SPILL_OM_COST,
+    apply_spill_om_cost,
+)
 from gtopt_shared.point_sampling import (
     POINT_STORAGE_INTEGRATION,
     commitment_breaks_options,
@@ -92,6 +96,8 @@ class ConvertOptions:
     line_losses: bool = False
     demand_fail_cost: float | None = None
     scale_objective: float = 1.0
+    #: ``model_options.spill_om_cost`` [USD/hm3] (``--spill-om-cost``; 0 = off)
+    spill_om_cost: float = DEFAULT_CONVERTER_SPILL_OM_COST
     #: per-unit ``commitment_period`` [h] overrides on point stages
     #: (commitment name → hours); others follow ``commitment_period_class``
     commitment_periods: dict[str, float] = field(default_factory=dict)
@@ -301,6 +307,7 @@ def convert(  # pylint: disable=too-many-locals,too-many-statements,too-many-bra
                 "use_kirchhoff": True,
                 "demand_fail_cost": _r(fail),
                 "scale_objective": _r(o.scale_objective),
+                **apply_spill_om_cost({}, o.spill_om_cost),
                 **(
                     point_storage_options(o.point_storage_integration)
                     if grid.mode == "point"

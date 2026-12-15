@@ -55,6 +55,15 @@ public:
   std::string api_status_file {};
   /// Interval between background monitoring samples.
   std::chrono::milliseconds api_update_interval {500};
+  /// API stop-request file (`<output>/sddp_stop_request.json`; empty =
+  /// none).  Polled every `api_update_interval` during the solve; a
+  /// trusted file raises a graceful stop (ProcessControl), so a running
+  /// LP / MIP returns its incumbent.
+  std::string api_stop_request_file {};
+  /// `sddp_options.sentinel_file`, honoured the same way (empty = none).
+  std::string sentinel_file {};
+  /// Trust policy of both files (`sddp_options.api_stop_auth`).
+  ApiStopAuth api_stop_auth {ApiStopAuth::owner};
   /// When true, write LP debug files to lp_debug_directory before solving.
   bool lp_debug {false};
   /// When true, write an error LP file when a cell is infeasible (independent

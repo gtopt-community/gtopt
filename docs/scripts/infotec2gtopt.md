@@ -1,5 +1,9 @@
 # infotec2gtopt — SEN AC network from CEN Infotécnica
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 `infotec2gtopt` reads the public REST API of the CEN technical registry
 ([Infotécnica](https://infotecnica.coordinador.cl/),
 `https://api-infotecnica.coordinador.cl/v1`, no login) and builds the
@@ -126,7 +130,9 @@ runs.  Without it, every block of every scenario is processed.
 ## Option reference
 
 `infotec2gtopt [-v] fetch|build|oppoint|acflow ...`; each sub-command
-prints the details with `--help`.
+prints the details with `--help`.  `-v, --verbose` (before the
+sub-command) enables verbose logs; `-o, --output DIR` (required) is
+the output directory of `build` and `oppoint`.
 
 | Sub-command | Options |
 |-------------|---------|

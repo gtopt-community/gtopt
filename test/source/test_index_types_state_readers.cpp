@@ -267,7 +267,7 @@ TEST_CASE(
 
 TEST_CASE("StateVariable - has_col_sol distinguishes 0 from unset")  // NOLINT
 {
-  const StateVariable sv {LPKey {}, ColIndex {0}, 0.0, 1.0, LpContext {}};
+  const StateVariable sv {LPKey {}, ColIndex {0}, 1.0, LpContext {}};
   CHECK_FALSE(sv.has_col_sol());
   sv.set_col_sol(0.0);
   CHECK(sv.has_col_sol());

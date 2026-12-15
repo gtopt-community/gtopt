@@ -70,6 +70,18 @@ struct Phase
   /// `truncate_apertures` (see `sddp_aperture_pass.cpp`).
   Array<Uid> apertures {};
 
+  /// Optional per-phase aperture probabilities, parallel to `apertures`
+  /// (same length, one weight per entry) [p.u.].  When set, the weight of
+  /// an aperture in THIS phase's backward expectation is the sum of the
+  /// values given for its uid, normalised over the phase's (selected)
+  /// entries; the aperture's global `probability_factor` and the number of
+  /// times its uid is listed no longer enter.  When empty (default) the
+  /// weight is `probability_factor × multiplicity`, as before.  Values must
+  /// be finite and non-negative with a positive sum; an entry with weight
+  /// 0 is not solved.  `num_apertures = N` keeps the first N entries (per
+  /// `aperture_selection_mode`) with their weights and renormalises.
+  Array<Real> aperture_probabilities {};
+
   /// Optional per-phase override of the SDDP backward-pass **aperture
   /// system**: a path to a Planning JSON whose `.system` (and its
   /// `.options.model_options`) replaces the regular forward system when
@@ -80,6 +92,23 @@ struct Phase
   /// must keep the same reservoir/storage/α inter-phase state elements
   /// (matched by `uid`).  When unset, the global resolution applies.
   OptName aperture_system_file {};
+
+  /// Snowmelt (hydro-dependent) phase, PLP `FDesh = T` on the phase's LAST
+  /// stage.  Phase-level spelling of `Stage.dependent_hydrology`: it flags
+  /// the last active stage of the phase (an explicit flag on that stage
+  /// wins).  With `sddp_options.dependent_hydrology_mode = persistent` and
+  /// `cut_sharing_mode = multicut` the phase LP of scene s prices only its
+  /// own future-cost column (identity transition out of the phase, PLP
+  /// `FijaVar`); in every active mode the backward apertures of that stage
+  /// re-draw only the flows marked `Flow.independent_hydrology`, and the
+  /// resampled forward keeps the scene's own hydrology.  Default: false.
+  OptBool hydro_dependent {};
+
+  /// True when the phase carries explicit per-phase aperture weights.
+  [[nodiscard]] constexpr auto has_aperture_probabilities() const noexcept
+  {
+    return !aperture_probabilities.empty();
+  }
 
   /// Class name constant used for serialisation/deserialisation
   static constexpr std::string_view class_name = "phase";
@@ -92,6 +121,11 @@ struct Phase
   [[nodiscard]] constexpr auto is_continuous() const noexcept
   {
     return continuous.value_or(false);
+  }
+
+  [[nodiscard]] constexpr auto is_hydro_dependent() const noexcept
+  {
+    return hydro_dependent.value_or(false);
   }
 };
 

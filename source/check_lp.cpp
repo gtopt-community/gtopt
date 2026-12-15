@@ -21,15 +21,23 @@
 #include <string_view>
 #include <vector>
 
-#include <fcntl.h>  // O_CLOEXEC for pipe2()
-
-// POSIX process-spawning without a command processor (replaces popen/system).
+// Process spawning without a command processor (replaces popen/system):
+// posix_spawn on POSIX, CreateProcessW (platform::spawn_and_wait) on
+// Windows.
 #include <gtopt/check_lp.hpp>
+#include <gtopt/compressed_text_file.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/platform/process.hpp>
+#include <gtopt/platform/spawn.hpp>
 #include <gtopt/process_util.hpp>
-#include <spawn.h>  // posix_spawn, posix_spawn_file_actions_t
-#include <spdlog/spdlog.h>
-#include <sys/wait.h>  // waitpid
-#include <unistd.h>  // pipe2, read, close, STDOUT_FILENO, STDERR_FILENO
+#include <gtopt/signal_manager.hpp>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <fcntl.h>  // O_CLOEXEC for pipe2()
+#  include <spawn.h>  // posix_spawn, posix_spawn_file_actions_t
+#  include <sys/wait.h>  // waitpid
+#  include <unistd.h>  // pipe2, read, close, STDOUT_FILENO, STDERR_FILENO
+#endif
 
 namespace gtopt
 {
@@ -37,6 +45,7 @@ namespace gtopt
 namespace
 {
 
+#if GTOPT_PLATFORM_POSIX
 /**
  * @brief RAII wrapper for @c posix_spawn_file_actions_t.
  *
@@ -101,6 +110,7 @@ struct UniqueFd
     }
   }
 };
+#endif
 
 /// Maximum bytes of child output captured before truncation.
 constexpr std::size_t kMaxCapturedOutput = 64UZ * 1024UZ;  // 64 KB
@@ -138,7 +148,7 @@ struct SpawnResult
 [[nodiscard]] SpawnResult spawn_tool(std::string_view tool_name,
                                      const std::vector<std::string>& extra_args,
                                      bool capture_output,
-                                     int timeout_seconds)
+                                     [[maybe_unused]] int timeout_seconds)
 {
   const std::string bin = find_trusted_executable(tool_name);
   if (bin.empty()) {
@@ -147,6 +157,26 @@ struct SpawnResult
         tool_name);
     return {};
   }
+
+#if GTOPT_PLATFORM_WINDOWS
+  // No `timeout` wrapper: Windows' timeout.exe is a different tool (it
+  // sleeps), and the diagnostic tools run to completion.
+  SPDLOG_DEBUG("spawn_tool: spawning {} (capture={})", bin, capture_output);
+  auto out =
+      platform::spawn_and_wait(bin,
+                               extra_args,
+                               capture_output ? platform::SpawnStdio::capture
+                                              : platform::SpawnStdio::inherit,
+                               kMaxCapturedOutput);
+  if (!out.started) {
+    SPDLOG_DEBUG("spawn_tool: CreateProcessW failed: {}", out.error);
+    return {};
+  }
+  return SpawnResult {
+      .exited_ok = out.exit_code == 0,
+      .output = std::move(out.output),
+  };
+#else
 
   // Build the argument list — no shell is involved.
   // When a timeout is requested and the `timeout` utility is available,
@@ -188,7 +218,7 @@ struct SpawnResult
   if (capture_output) {
     // ── Capture mode: pipe stdout+stderr back to the parent ────────────
     std::array<int, 2> pipefd {};
-    if (::pipe2(pipefd.data(), O_CLOEXEC) != 0) {
+    if (platform::pipe_cloexec(pipefd) != 0) {
       SPDLOG_DEBUG("spawn_tool: pipe2() failed");
       return {};
     }
@@ -211,10 +241,12 @@ struct SpawnResult
         ::posix_spawn_file_actions_addclose(&fa.value, pipefd[1]));
 
     pid_t pid = 0;
+    // Default signal mask / dispositions in the child (signal manager).
+    const SignalManager::SpawnAttr sig_attr;
     const int spawn_rc = ::posix_spawn(&pid,
                                        exec_bin.c_str(),
                                        &fa.value,
-                                       nullptr,
+                                       sig_attr.get(),
                                        argv_ptrs.data(),
                                        spawn_environment());
 
@@ -249,11 +281,12 @@ struct SpawnResult
   } else {
     // ── Inherit mode: child writes directly to the parent's stdio ──────
     pid_t pid = 0;
+    const SignalManager::SpawnAttr sig_attr;
     const int spawn_rc = ::posix_spawn(
         &pid,
         exec_bin.c_str(),
         nullptr,  // no file-action redirects; inherit parent stdio
-        nullptr,
+        sig_attr.get(),
         argv_ptrs.data(),
         spawn_environment());
 
@@ -268,6 +301,7 @@ struct SpawnResult
   }
 
   return result;
+#endif
 }
 
 }  // namespace
@@ -343,9 +377,9 @@ void log_diagnostic_lines(std::string_view level,
 {
   const bool is_error = (level == "error");
   if (is_error) {
-    spdlog::error("LP infeasibility diagnostic for {}:", header);
+    SPDLOG_ERROR("LP infeasibility diagnostic for {}:", header);
   } else {
-    spdlog::info("LP diagnostic for {}:", header);
+    SPDLOG_INFO("LP diagnostic for {}:", header);
   }
 
   // Collect non-empty lines
@@ -363,19 +397,19 @@ void log_diagnostic_lines(std::string_view level,
 
   if (truncate) {
     if (is_error) {
-      spdlog::error(
+      SPDLOG_ERROR(
           "  ... ({} lines total, showing last {}) ...", total, kDiagTailLines);
     } else {
-      spdlog::info(
+      SPDLOG_INFO(
           "  ... ({} lines total, showing last {}) ...", total, kDiagTailLines);
     }
   }
 
   for (int i = start; i < total; ++i) {
     if (is_error) {
-      spdlog::error("  {}", lines[static_cast<std::size_t>(i)]);
+      SPDLOG_ERROR("  {}", lines[static_cast<std::size_t>(i)]);
     } else {
-      spdlog::info("  {}", lines[static_cast<std::size_t>(i)]);
+      SPDLOG_INFO("  {}", lines[static_cast<std::size_t>(i)]);
     }
   }
 }
@@ -388,7 +422,8 @@ std::string run_check_json_info(const std::vector<std::string>& json_files,
   }
 
   // Build extra args: --info --no-color <file1.json> [<file2.json> ...]
-  // Normalise each path to carry a .json extension.
+  // Normalise each path to carry a .json extension, and name the file
+  // actually read (`case.json` stored as `case.json.zst`).
   std::vector<std::string> args {"--info", "--no-color"};
   args.reserve(args.size() + json_files.size());
   for (const auto& stem : json_files) {
@@ -396,6 +431,7 @@ std::string run_check_json_info(const std::vector<std::string>& json_files,
     if (!p.has_extension()) {
       p.replace_extension(".json");
     }
+    p = resolve_json_file(p);
     args.push_back(p.string());
   }
 

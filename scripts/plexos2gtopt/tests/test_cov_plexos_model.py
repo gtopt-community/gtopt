@@ -277,8 +277,11 @@ def test_data_file_reader(tmp_path: Path) -> None:
     one.write_text("Year,Month,Day,Period,Value\n\n2025,1,1,1,3.5\n")
     df = pm._DataFile(one)
     assert df.value(datetime(2025, 1, 1), 1, "7") == 3.5
+    # A dated row holds until the next one (PLEXOS step semantics) ...
+    assert df.value(datetime(2025, 1, 2), 1, "1") == 3.5
+    # ... but nothing precedes the first row.
     with pytest.raises(KeyError, match="no row"):
-        df.value(datetime(2025, 1, 2), 1, "1")
+        df.value(datetime(2024, 12, 31), 1, "1")
 
     two = tmp_path / "two.csv"
     two.write_text("Year,Month,Day,Period,1,2\n2025,1,1,1,3,4\n")
@@ -389,7 +392,8 @@ def test_resolver_actions_and_missing_operands(tmp_path: Path) -> None:
     (tmp_path / "d.csv").write_text(
         "Year,Month,Day,Period,1\n" + "".join(f"2025,1,1,{p},2\n" for p in range(1, 25))
     )
-    (tmp_path / "loss.csv").write_text("Name,Pattern,Value\nA,M1,1\n")
+    # Neither dated nor a timeslice table: not a readable Data File.
+    (tmp_path / "loss.csv").write_text("Name,Value\nA,1\n")
     xml = b.write(tmp_path / "m.xml")
     root = ET.parse(xml).getroot()
     db = pm._Db(root)
@@ -711,3 +715,26 @@ def test_missing_data_file_on_converted_property_raises(tmp_path: Path) -> None:
     b.sd("Battery", "BT", "Capacity", 1.0, tags=(("Cap", None),))
     with pytest.raises(pm.MissingDataFileError, match="cap.csv"):
         materialise_model(b.write(tmp_path / "x.xml"), _opts(), tmp_path / "o")
+
+
+def test_data_file_xz_bomb_is_capped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``.xz`` Data File expanding past the limit raises while read."""
+    import lzma  # pylint: disable=import-outside-toplevel
+
+    from gtopt_shared.input_limits import (  # pylint: disable=import-outside-toplevel
+        ENV_MAX_INPUT_FILE_SIZE,
+        DecompressedSizeError,
+    )
+
+    monkeypatch.setenv(ENV_MAX_INPUT_FILE_SIZE, str(64 * 1024))
+    bomb = tmp_path / "bomb.csv.xz"
+    bomb.write_bytes(
+        lzma.compress(b"Year,Month,Day,Period,A\n" + b"2026,1,1,1,0\n" * 200_000)
+    )
+    with pytest.raises(DecompressedSizeError, match="bomb.csv.xz"):
+        pm._DataFile(bomb)
+    ok = tmp_path / "ok.csv.xz"
+    ok.write_bytes(lzma.compress(b"Year,Month,Day,Period,A\n2026,1,1,1,5\n"))
+    assert pm._DataFile(ok).columns == ["A"]

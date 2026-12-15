@@ -244,6 +244,42 @@ def test_path1_aggregates_across_multiple_sources_with_zone_weights():
     assert rate == pytest.approx(expected, rel=1e-9)
 
 
+def test_path1_resolves_foreign_keys_given_by_name():
+    """gtopt accepts a uid or a name for every foreign key of a source
+    (generator, zone, emission, also inside the zone's emission list);
+    rows by name used to be dropped as malformed."""
+    sys_ = _base_system_factored()
+    sys_["emission_array"] = [{"uid": 1, "name": "co2"}, {"uid": 2, "name": "ch4"}]
+    zone = sys_["emission_zone_array"][0]
+    zone["emissions"] = [
+        {"emission": 1, "weight": 1.0},
+        {"emission": "ch4", "weight": 28.0},
+    ]
+    gen = sys_["generator_array"][0]
+    sys_["emission_source_array"] = [
+        {"uid": 1, "generator": gen["name"], "zone": zone["name"],
+         "emission": "co2", "rate": 0.9},
+        {"uid": 2, "generator": "uid:10", "zone": zone["uid"],
+         "emission": 2, "rate": 0.0002},
+    ]  # fmt: skip
+    rate = _gen_emission_rate({"system": sys_})
+    assert rate == pytest.approx(0.9 + 28.0 * 0.0002, rel=1e-9)
+
+
+def test_path1_folded_source_with_null_uid_and_zone_shortcut():
+    """The output planning writes the folded source uid 0 as null (it is
+    the row position) and an input zone may use the legacy single
+    ``emission`` shortcut (weight 1)."""
+    sys_ = _base_system_factored()
+    zone = sys_["emission_zone_array"][0]
+    zone.pop("emissions", None)
+    zone["emission"] = "co2"
+    sys_["emission_source_array"] = [
+        {"uid": None, "generator": 10, "zone": 1, "emission": "co2", "rate": 0.5},
+    ]
+    assert _gen_emission_rate({"system": sys_}) == pytest.approx(0.5, rel=1e-9)
+
+
 # ---------------------------------------------------------------------------
 # Equivalence — paths produce identical numbers on identical physics
 # ---------------------------------------------------------------------------

@@ -42,6 +42,8 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "solver_test_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -150,12 +152,10 @@ constexpr double kTol = 1e-6;
 // ── T1: pointer-getter contract under off mode ─────────────────────────────
 
 TEST_CASE(  // NOLINT
-    "SolverBackend - T1 pointer-getter values under LowMemoryMode::off")
+    "SolverBackend - T1 pointer-getter values under LowMemoryMode::off"
+    * doctest::test_suite("solver_matrix"))
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(solver);
     try {
       LinearInterface li(solver);
@@ -193,12 +193,10 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "SolverBackend - T1 pointer-getter refills after mutate + resolve")
+    "SolverBackend - T1 pointer-getter refills after mutate + resolve"
+    * doctest::test_suite("solver_matrix"))
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(solver);
     try {
       LinearInterface li(solver);
@@ -232,12 +230,10 @@ TEST_CASE(  // NOLINT
 // ── T2: pointer-getter survives release/reconstruct under compress ─────────
 
 TEST_CASE(  // NOLINT
-    "SolverBackend - T2 pointer-getter under LowMemoryMode::compress")
+    "SolverBackend - T2 pointer-getter under LowMemoryMode::compress"
+    * doctest::test_suite("solver_matrix"))
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(solver);
     try {
       LinearInterface li(solver);
@@ -295,12 +291,10 @@ TEST_CASE(  // NOLINT
 // ── T4: LI cache identity under compress ───────────────────────────────────
 
 TEST_CASE(  // NOLINT
-    "SolverBackend - T4 LI cache is the single source of truth in compress")
+    "SolverBackend - T4 LI cache is the single source of truth in compress"
+    * doctest::test_suite("solver_matrix"))
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(solver);
     try {
       LinearInterface li(solver);
@@ -335,12 +329,10 @@ TEST_CASE(  // NOLINT
 // ── T5: span-out fill_* matches pointer-getter ────────────────────────────
 
 TEST_CASE(  // NOLINT
-    "SolverBackend - T5 fill_col_sol/cost/dual matches pointer-getter")
+    "SolverBackend - T5 fill_col_sol/cost/dual matches pointer-getter"
+    * doctest::test_suite("solver_matrix"))
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(solver);
     try {
       LinearInterface li(solver);
@@ -385,12 +377,10 @@ TEST_CASE(  // NOLINT
 
 // ── T6: span-out tolerates empty span ─────────────────────────────────────
 
-TEST_CASE("SolverBackend - T6 fill_* with empty span is a no-op")  // NOLINT
+TEST_CASE("SolverBackend - T6 fill_* with empty span is a no-op"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(solver);
     try {
       LinearInterface li(solver);
@@ -415,12 +405,10 @@ TEST_CASE("SolverBackend - T6 fill_* with empty span is a no-op")  // NOLINT
 // ── T8: off-mode I6 invariant — fill_* doesn't accidentally cache ──────────
 
 TEST_CASE(  // NOLINT
-    "SolverBackend - T8 off-mode LI cache stays empty after fill_*")
+    "SolverBackend - T8 off-mode LI cache stays empty after fill_*"
+    * doctest::test_suite("solver_matrix"))
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(solver);
     try {
       LinearInterface li(solver);  // default mode is off
@@ -450,19 +438,17 @@ TEST_CASE(  // NOLINT
 
 // ── T10: cross-backend equivalence on the canonical LP ─────────────────────
 
-TEST_CASE("SolverBackend - T10 every backend produces the same LP optimum")
+TEST_CASE("SolverBackend - T10 every backend produces the same LP optimum"
+          * doctest::test_suite("solver_matrix"))
 // NOLINT
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
   // Solve the Wolsey LP with every loaded backend, collect the objective
   // values, and assert pairwise agreement.  This catches plugin-side
   // mistakes that happen to round-trip a single solver but disagree
   // across solvers (e.g. row-dual sign flip, swapped fill bindings).
   std::vector<double> objs;
   std::vector<std::string> names;
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     try {
       LinearInterface li(solver);
       [[maybe_unused]] const auto lp = build_wolsey(li);
@@ -502,12 +488,10 @@ TEST_CASE("SolverBackend - T10 every backend produces the same LP optimum")
 
 TEST_CASE(  // NOLINT
     "SolverBackend - release_backend_scratch frees getter scratch, values "
-    "unchanged")
+    "unchanged"
+    * doctest::test_suite("solver_matrix"))
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(solver);
     try {
       LinearInterface li(solver);
@@ -571,12 +555,10 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "SolverBackend - release_backend_scratch is a no-op on a released "
-    "compress backend")
+    "compress backend"
+    * doctest::test_suite("solver_matrix"))
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
-  for (const auto& solver : reg.available_solvers()) {
+  for (const auto& solver : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(solver);
     try {
       LinearInterface li(solver);

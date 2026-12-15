@@ -12,7 +12,13 @@ Subcommands (one result per line on stdout; exit 1 = policy violation):
   targets DIR            their CMake target names (libgtopt_x.so -> gtopt_x)
   deps PLUGIN...         libraries the plugins load that the package must
                          carry: "<soname>\\t<path>" (from ldd; the C/C++
-                         runtime and glibc are left to the system)
+                         runtime and glibc are left to the system), plus
+                         the libraries they dlopen() by name next to
+                         themselves (libhighs -> libhighs_extras.so, HiPO)
+  hipo-libs LIBDIR       HiGHS files the release ships next to the plugin:
+                         libhighs.so.1, libhighs_extras.so (HiPO) and the
+                         OpenBLAS it links from LIBDIR ("<name>\\t<real
+                         path>", symlinks resolved on both sides)
   publish-check PREFIX   proprietary / unpublished plugins or libraries
                          in an install tree marked for publication
   unlisted PREFIX        files under bin/ and lib/ that the install
@@ -127,6 +133,64 @@ def dependency_libs(ldd_outputs: list[str]) -> list[tuple[str, str]]:
                 continue
             seen.setdefault(soname, path)
     return sorted(seen.items())
+
+
+# Libraries a packaged library dlopen()s by name from its own directory
+# (no DT_NEEDED, so ldd never lists them): libhighs loads HiPO's
+# libhighs_extras.so (gtopt 1.4.0 requires HiPO).
+DLOPEN_COMPANIONS: dict[str, tuple[str, ...]] = {
+    "libhighs.so": ("libhighs_extras.so",),
+}
+
+
+def companion_libs(
+    libs: list[tuple[str, str]], ldd: Callable[[str], str]
+) -> list[tuple[str, str]]:
+    """``libs`` plus the dlopen companions next to them and their deps.
+
+    A companion is taken from the directory of the library that loads it
+    (that is where HiGHS looks); its own dependencies come from ``ldd``.
+    """
+    seen = dict(libs)
+    for soname, path in libs:
+        for prefix, names in DLOPEN_COMPANIONS.items():
+            if not soname.startswith(prefix):
+                continue
+            for name in names:
+                comp = Path(path).resolve().parent / name
+                if name in seen or not comp.exists():
+                    continue
+                seen[name] = str(comp)
+                for dep, dep_path in dependency_libs([ldd(str(comp))]):
+                    seen.setdefault(dep, dep_path)
+    return sorted(seen.items())
+
+
+def hipo_stage_libs(libdir: Path, ldd: Callable[[str], str]) -> list[tuple[str, str]]:
+    """Files to ship next to the HiGHS plugin: ``(name, real path)``.
+
+    ``libhighs.so.1``, ``libhighs_extras.so`` (HiPO, dlopen()ed by
+    libhighs from its own directory) and every library libhighs_extras
+    needs from the same HiGHS lib dir (``libopenblas.so.0``).  Paths are
+    compared after resolving symlinks: ldd prints real paths, and a HiGHS
+    prefix may sit behind a symlink (``~/opt`` -> ``/srv/opt``).
+    Raises ValueError when a file is missing or no OpenBLAS is linked.
+    """
+    real = libdir.resolve()
+    out: list[tuple[str, str]] = []
+    for name in ("libhighs.so.1", "libhighs_extras.so"):
+        path = real / name
+        if not path.exists():
+            raise ValueError(f"{libdir}/{name} missing (HiGHS built without HiPO?)")
+        out.append((name, str(path.resolve())))
+    deps = []
+    for soname, dep in dependency_libs([ldd(str(real / "libhighs_extras.so"))]):
+        dep_real = Path(dep).resolve()
+        if dep_real.is_relative_to(real):
+            deps.append((soname, str(dep_real)))
+    if not any(soname.startswith("libopenblas") for soname, _ in deps):
+        raise ValueError(f"{libdir}/libhighs_extras.so links no OpenBLAS from {real}")
+    return out + sorted(deps)
 
 
 def publish_problems(plugin_names: list[str], lib_names: list[str]) -> list[str]:
@@ -291,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     for cmd in ("plugins", "targets"):
         sub.add_parser(cmd).add_argument("dir", type=Path)
     sub.add_parser("deps").add_argument("plugins", nargs="+")
+    sub.add_parser("hipo-libs").add_argument("libdir", type=Path)
     for cmd in ("publish-check", "unlisted"):
         sub.add_parser(cmd).add_argument("prefix", type=Path)
     sub.add_parser("solvers")
@@ -309,12 +374,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "deps":
         try:
-            libs = dependency_libs([_ldd(p) for p in args.plugins])
+            libs = companion_libs(
+                dependency_libs([_ldd(p) for p in args.plugins]), _ldd
+            )
         except ValueError as exc:
             print(f"sealed_package: {exc}", file=sys.stderr)
             return 1
         for soname, path in libs:
             print(f"{soname}\t{path}")
+        return 0
+    if args.cmd == "hipo-libs":
+        try:
+            staged = hipo_stage_libs(args.libdir, _ldd)
+        except ValueError as exc:
+            print(f"sealed_package: {exc}", file=sys.stderr)
+            return 1
+        for name, path in staged:
+            print(f"{name}\t{path}")
         return 0
     if args.cmd == "publish-check":
         plugin_dir = args.prefix / "lib" / "gtopt" / "plugins"

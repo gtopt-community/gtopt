@@ -65,7 +65,8 @@ struct json_data_contract<HydrogenStorage>
                         jvtl_TRealFieldSched>,
       json_bool_null<"integer_expmod", OptBool>,
       json_bool_null<"use_state_variable", OptBool>,
-      json_bool_null<"daily_cycle", OptBool>>;
+      json_bool_null<"daily_cycle", OptBool>,
+      json_number_null<"energy_equivalent_factor", OptReal>>;
 
   [[nodiscard]] constexpr static auto to_json_data(
       HydrogenStorage const& hs) noexcept
@@ -94,7 +95,8 @@ struct json_data_contract<HydrogenStorage>
                                  hs.annual_derating,
                                  hs.integer_expmod,
                                  hs.use_state_variable,
-                                 hs.daily_cycle);
+                                 hs.daily_cycle,
+                                 hs.energy_equivalent_factor);
   }
 };
 }  // namespace daw::json

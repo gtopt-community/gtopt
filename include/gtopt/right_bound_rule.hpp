@@ -62,7 +62,8 @@ namespace gtopt
  * @brief The driving axis for a `RightBoundRule` piecewise function.
  *
  * - `reservoir_volume` (default): the rule input is a referenced
- *   reservoir's current volume in `hm³`.  This preserves the
+ *   reservoir's current volume in `hm³`, or the SUM of the volumes of
+ *   the reservoirs listed in `RightBoundRule::reservoirs`.  This preserves the
  *   Maule/Laja cushion-zone behaviour and is the only axis required by
  *   existing test fixtures.
  * - `stage_month`: the rule input is the calendar month of the active
@@ -70,22 +71,88 @@ namespace gtopt
  *   carry a 12-segment monthly modulation table directly, without
  *   precomputing per-stage schedules.  Future: per-block axes such as
  *   `demand_minus_inflow` for La Invernada conditional rules.
+ * - `inflow`: the rule input is the SAME-STAGE natural inflow, the sum
+ *   of the `discharge` of the Flows named in `RightBoundRule::flows`
+ *   (per block, or the stage duration-weighted mean; see
+ *   `InflowAggregate`).  The inflow is exogenous data, so the rule is
+ *   evaluated as DATA (a column-bound / RHS delta) per scenario, per
+ *   SDDP aperture and per sampled forward realization — any function of
+ *   it, capped or not, keeps every LP convex and non-anticipative.
+ *   Only valid on the `fmin_rule` fields (`Waterway.fmin_rule`,
+ *   `FlowRight.fmin_rule`); see `inflow_bound_rule.hpp`.
  */
 enum class BoundRuleAxis : uint8_t
 {
   reservoir_volume = 0,
   stage_month = 1,
+  inflow = 2,
 };
 
 inline constexpr auto bound_rule_axis_entries =
     std::to_array<EnumEntry<BoundRuleAxis>>({
         {.name = "reservoir_volume", .value = BoundRuleAxis::reservoir_volume},
         {.name = "stage_month", .value = BoundRuleAxis::stage_month},
+        {.name = "inflow", .value = BoundRuleAxis::inflow},
     });
 
 [[nodiscard]] constexpr auto enum_entries(BoundRuleAxis /*tag*/) noexcept
 {
   return std::span {bound_rule_axis_entries};
+}
+
+/**
+ * @brief How the `inflow` axis aggregates the named Flows over a stage.
+ *
+ * - `block` (default): the rule input of block b is Σ_f discharge_f(b);
+ *   every block gets its own bound.
+ * - `stage_mean`: the rule input is the stage duration-weighted mean
+ *   Σ_b (dur_b / dur_stage) Σ_f discharge_f(b); every block of the stage
+ *   gets the same bound.
+ */
+enum class InflowAggregate : uint8_t
+{
+  block = 0,
+  stage_mean = 1,
+};
+
+inline constexpr auto inflow_aggregate_entries =
+    std::to_array<EnumEntry<InflowAggregate>>({
+        {.name = "block", .value = InflowAggregate::block},
+        {.name = "stage_mean", .value = InflowAggregate::stage_mean},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(InflowAggregate /*tag*/) noexcept
+{
+  return std::span {inflow_aggregate_entries};
+}
+
+/**
+ * @brief How an `fmin_rule` value combines with the element's own `fmin`.
+ *
+ * - `replace` (default): the rule value IS the floor (the element's
+ *   `fmin` is ignored wherever the rule is active).
+ * - `max`: the floor is `max(fmin, rule value)` — the rule can only
+ *   raise the element's own minimum.
+ *
+ * Either way the floor stays capped by the block's `fmax` / capacity,
+ * and in a stage where the rule is inactive (`RightBoundSegment::months`)
+ * the element's own `fmin` applies unchanged.
+ */
+enum class RuleCombine : uint8_t
+{
+  replace = 0,
+  max = 1,
+};
+
+inline constexpr auto rule_combine_entries =
+    std::to_array<EnumEntry<RuleCombine>>({
+        {.name = "replace", .value = RuleCombine::replace},
+        {.name = "max", .value = RuleCombine::max},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(RuleCombine /*tag*/) noexcept
+{
+  return std::span {rule_combine_entries};
 }
 
 /**
@@ -109,6 +176,13 @@ struct RightBoundSegment
   Real constant {
       0.0,
   };  ///< Y-intercept: bound at V=0 for this segment's linear equation
+
+  /// `fmin_rule` only: calendar months in which this segment exists
+  /// (empty = every month).  The rule of a stage is the piecewise
+  /// function of the segments listed for the stage's month; a month
+  /// with no segment leaves the rule INACTIVE there (the element's own
+  /// `fmin` applies).  Requires `Stage.month` on every stage.
+  std::vector<MonthType> months {};
 };
 
 /**
@@ -144,7 +218,71 @@ struct RightBoundRule
   /// existing fixtures (Laja, Maule) continue to use the source
   /// reservoir's volume without explicit opt-in.
   BoundRuleAxis axis {BoundRuleAxis::reservoir_volume};
+
+  /// `axis == inflow` only: the Flows (uid or name) whose same-stage
+  /// `discharge` is summed into the rule input.  Must be non-empty for
+  /// the inflow axis; ignored otherwise.  A Flow with `inflow_model`
+  /// (AR state-dependent inflow) is refused.
+  Array<SingleId> flows {};
+
+  /// `axis == inflow` only: per-block input or stage duration-weighted
+  /// mean (see `InflowAggregate`).
+  InflowAggregate aggregate {InflowAggregate::block};
+
+  /// `axis == reservoir_volume` only: several reservoirs (uid or name)
+  /// whose volumes are SUMMED into the rule input, in `hm³` — e.g. a
+  /// basin release plan driven by the total storage of a reservoir
+  /// chain.  Unset = the single `reservoir` field drives the rule
+  /// (legacy form); a one-element list is the same rule as that
+  /// reservoir alone.  Setting both `reservoir` and `reservoirs`, an
+  /// empty list, a duplicate or an unknown reservoir is a validation
+  /// error.  The sum is evaluated exactly like the single volume: the
+  /// sum of the reservoirs' stage-start volumes (see
+  /// `rule_reservoirs`).
+  std::optional<Array<SingleId>> reservoirs {};
+
+  /// `fmin_rule` only: how the rule value combines with the element's
+  /// own `fmin` (see `RuleCombine`; default `replace`).
+  RuleCombine combine {RuleCombine::replace};
 };
+
+/// Whether any segment of @p rule carries a `months` filter.
+[[nodiscard]] inline auto rule_has_months(const RightBoundRule& rule) noexcept
+    -> bool
+{
+  return std::ranges::any_of(rule.segments,
+                             [](const RightBoundSegment& seg)
+                             { return !seg.months.empty(); });
+}
+
+/// Whether segment @p seg exists in calendar month @p month.
+[[nodiscard]] inline auto segment_in_month(const RightBoundSegment& seg,
+                                           MonthType month) noexcept -> bool
+{
+  return seg.months.empty() || std::ranges::contains(seg.months, month);
+}
+
+/// Floor of an `fmin_rule`: the rule value @p rule_value combined with
+/// the element's own floor @p own (unset = no own floor) per @p mode.
+[[nodiscard]] constexpr auto combine_rule_floor(
+    RuleCombine mode, Real rule_value, std::optional<Real> own) noexcept -> Real
+{
+  if (mode == RuleCombine::max && own.has_value()) {
+    return std::max(rule_value, *own);
+  }
+  return rule_value;
+}
+
+/// The reservoirs whose volumes drive a `reservoir_volume` rule: the
+/// `reservoirs` list when set, else the single `reservoir`.
+[[nodiscard]] inline auto rule_reservoirs(const RightBoundRule& rule) noexcept
+    -> std::span<const SingleId>
+{
+  if (rule.reservoirs.has_value()) {
+    return std::span<const SingleId> {*rule.reservoirs};
+  }
+  return std::span<const SingleId> {&rule.reservoir, 1};
+}
 
 // -- Piecewise-linear evaluation ----------------------------------------
 
@@ -203,6 +341,52 @@ struct RightBoundRule
 }
 
 /**
+ * @brief Evaluate a rule whose segments may carry `months` filters.
+ *
+ * Without any `months` filter this is exactly `evaluate_bound_rule`.
+ * Otherwise only the segments existing in @p month take part (same
+ * range selection, floor and cap); when none does, the rule is inactive
+ * in that month and `std::nullopt` is returned.
+ *
+ * @throws std::runtime_error when the rule has a `months` filter and
+ *         @p month is unset (the stage carries no calendar month).
+ */
+[[nodiscard]] inline auto evaluate_bound_rule_in_month(
+    const RightBoundRule& rule, Real input, std::optional<MonthType> month)
+    -> std::optional<Real>
+{
+  if (!rule_has_months(rule)) {
+    return evaluate_bound_rule(rule, input);
+  }
+  if (!month.has_value()) {
+    throw std::runtime_error(
+        "RightBoundRule segments with a \"months\" filter require every "
+        "stage to carry a calendar month, but stage.month is unset. Fix: "
+        "add `month` to the Stages of the simulation, or drop the filter.");
+  }
+  const RightBoundSegment* active = nullptr;
+  for (const auto& seg : rule.segments) {
+    if (!segment_in_month(seg, *month)) {
+      continue;
+    }
+    if (active == nullptr || seg.volume <= input) {
+      active = &seg;
+    } else {
+      break;
+    }
+  }
+  if (active == nullptr) {
+    return std::nullopt;
+  }
+  auto result = active->constant + (active->slope * input);
+  result = std::max(result, rule.floor.value_or(0.0));
+  if (rule.cap.has_value()) {
+    result = std::min(result, *rule.cap);
+  }
+  return result;
+}
+
+/**
  * @brief Resolve the rule's input value by axis dispatch.
  *
  * Each axis is sourced differently and the call sites in
@@ -241,6 +425,14 @@ template<typename VolumeGetter>
             "`reservoir_volume`."));
       }
       return static_cast<Real>(std::to_underlying(*stage_month));
+    case BoundRuleAxis::inflow:
+      // The inflow axis is per-(scenario, stage, block) DATA and is
+      // evaluated by `InflowRuleSource` (inflow_bound_rule.hpp), never
+      // through this scalar per-stage dispatch.
+      throw std::runtime_error(
+          "RightBoundRule with axis=inflow is only supported on "
+          "`fmin_rule` (Waterway.fmin_rule, FlowRight.fmin_rule); "
+          "`bound_rule` accepts axis=reservoir_volume or stage_month.");
     case BoundRuleAxis::reservoir_volume:
       return std::forward<VolumeGetter>(volume_getter)();
   }

@@ -14,6 +14,8 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/user_constraint.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("LngTerminal default construction")  // NOLINT
@@ -35,8 +37,7 @@ TEST_CASE("LngTerminal default construction")  // NOLINT
   CHECK_FALSE(t.spillway_cost.has_value());
   CHECK_FALSE(t.spillway_capacity.has_value());
   CHECK_FALSE(t.use_state_variable.has_value());
-  CHECK_FALSE(t.mean_production_factor.has_value());
-  CHECK_FALSE(t.scost.has_value());
+  CHECK_FALSE(t.energy_equivalent_factor.has_value());
   CHECK_FALSE(t.soft_emin.has_value());
   CHECK_FALSE(t.soft_emin_cost.has_value());
   CHECK_FALSE(t.flow_conversion_rate.has_value());
@@ -94,7 +95,7 @@ struct LngTestFixture
                   .uid = gen_uid,
                   .name = "g1",
                   .bus = bus_uid,
-                  .gcost = 10.0,
+                  .gcost = 3.0,  // non-fuel VOM: tank gas paid on the ship
                   .capacity = gen_capacity,
               },
           },
@@ -392,8 +393,7 @@ TEST_CASE("LngTerminalLP - add_to_output via write_out")  // NOLINT
   // resolving the LP.
   LngTestFixture f;
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_lng_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_lng_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;

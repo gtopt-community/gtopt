@@ -180,9 +180,22 @@ gtopt_gui
 
 ### 2. Edit the Case
 
-- Add/edit buses, generators, storage, demands, etc.
+- Add/edit buses, generators, storage, demands, etc.  The navigation
+  lists every element type of the model (generated from the JSON
+  contract, `guiservice/data/element_catalog.json`), grouped by domain,
+  with a filter box; types the case does not use are hidden until
+  "show all types" is ticked or the filter matches.
+- Each card shows the main fields with units and a tooltip (description
+  and default); the other fields sit under "More fields".  Reference
+  fields (`bus`, `junction`, ...) suggest the names of the case's
+  elements.  Schedules accept a number, a JSON array or a file name.
 - Configure simulation parameters (horizon, intervals, etc.)
-- Set solver options
+- Set solver options; "All options" lists every option section of the
+  contract.
+
+After a JSON contract change, regenerate the catalog with
+`python -m guiservice.catalog_gen --update` (the GUI tests fail while it
+is stale).
 
 ### 3. Submit for Optimization
 
@@ -202,6 +215,72 @@ gtopt_gui
 - See charts and tables in the GUI
 
 All of this happens seamlessly without any manual configuration!
+
+## Map view
+
+The **Map** tab draws the case on a geographic map (Leaflet 1.9.4,
+bundled in `static/vendor/leaflet`, no CDN).  Positions are the optional
+geographic metadata of the input model (`docs/input-data.md` §3.0):
+WGS84 decimal degrees `lat` / `lon` on buses and point elements and
+the `waypoints` (route) of lines: interior vertices from `bus_a` to
+`bus_b`, each a plain point or a tower.  They never change the LP.  An element without a
+position is drawn faded at its bus (generator, demand, battery,
+capacitor), its generator (turbine) or its junction (reservoir).
+
+- **Layers**: lines and transformers coloured by voltage class
+  (OpenInfraMap palette), generators by technology, demands, storage,
+  hydro; colour by feeder or island instead of voltage.  A line is drawn
+  along its waypoints; every tower (`kind: "tower"`) gets a
+  small marker whose tooltip shows the tower id and line and whose
+  popup lists all its attributes (plain route points get no marker).
+- **Layout checks** (side panel, highlighted on the map): elements
+  without a position, invalid coordinates, islands, loops in the radial
+  (distribution) part — buses at or below `dist_kv_max` kV (default 36)
+  or with `network_model: lindistflow`; switchable lines are excluded
+  from the loop check — and lines whose reactance per km is more than
+  4x off the median of their voltage class (wrong coordinates or wrong
+  impedance).
+- **Results** (after a solve or "View Results"): bus prices
+  (`Bus/balance_dual`) with an optional interpolated price surface,
+  voltages, line loading [%] with flow arrows, unserved demand,
+  generation, curtailment and storage state, one (scenario, stage,
+  block) at a time with a block slider and play button.
+- **Export**: GeoJSON (RFC 7946, with the layout checks as a foreign
+  member; 2-D `[lon, lat]` coordinates; lines as LineStrings from the
+  `bus_a` position through the waypoints to the `bus_b` position, towers
+  as `tower` Point features with `line`, `seq`, `name`, `elevation`,
+  `structure_type`, `attachment`, `structure_height`) and Google Earth KMZ (folders per
+  element kind incl. Towers, technology sub-folders, styles by voltage) — `POST /api/map/export/geojson`,
+  `POST /api/map/export/kmz`.
+
+### Base maps and tile licences
+
+Tiles are fetched by the browser directly from the tile server, only
+for the visible view (no proxy, no prefetch, no bulk download), with
+the attribution always shown and the page origin sent as Referer, as
+the [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/)
+requires.  The page's Content-Security-Policy admits images from the
+configured tile origins only.
+
+| Preset | Source | Licence |
+|--------|--------|---------|
+| `osm` (default) | OpenStreetMap standard tiles | ODbL data, OSMF tile usage policy |
+| `s2cloudless_2016` (default) | EOX Sentinel-2 cloudless 2016 | CC BY 4.0 |
+| `s2cloudless_latest` | EOX Sentinel-2 cloudless 2025 | CC BY-NC-SA 4.0 — non-commercial only |
+| `esri_imagery` | Esri World Imagery | Esri terms (attribution; check your use case) |
+| `opentopomap` | OpenTopoMap | CC BY-SA 3.0 |
+| `none` | no base map (always offered) | — |
+
+Choose them with `GTOPT_GUI_TILE_LAYERS` (comma list of presets and/or
+JSON files with custom layers `[{"id", "name", "url", "attribution",
+"max_zoom", "licence"}]`, e.g. a self-hosted tile server for offline
+networks).  `GTOPT_GUI_TILES=off` disables every remote layer.
+
+```bash
+GTOPT_GUI_TILE_LAYERS=osm,opentopomap gtopt_gui
+GTOPT_GUI_TILE_LAYERS=$HOME/tiles.json gtopt_gui   # own tile server
+GTOPT_GUI_TILES=off gtopt_gui                      # no remote tiles
+```
 
 ## Working with Config Files
 

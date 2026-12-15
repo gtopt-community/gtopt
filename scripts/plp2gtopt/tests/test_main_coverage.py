@@ -50,11 +50,11 @@ class TestParseNameValuePairs:
         assert result == {"A": 1.0}
 
     def test_missing_colon_raises(self):
-        with pytest.raises(ValueError, match="Invalid name:value pair"):
+        with pytest.raises(ValueError, match="expected NAME=VALUE"):
             _parse_name_value_pairs("NOCOLON")
 
     def test_invalid_number_raises(self):
-        with pytest.raises(ValueError, match="Invalid numeric value"):
+        with pytest.raises(ValueError, match="bad value in"):
             _parse_name_value_pairs("NAME:abc")
 
 
@@ -178,7 +178,6 @@ class TestBuildOptions:
             "num_apertures": None,
             "aperture_directory": None,
             "demand_fail_cost": 1000.0,
-            "state_fail_cost": 1000.0,
             "scale_objective": 1000.0,
             "scale_theta": None,
             "use_single_bus": False,
@@ -332,19 +331,15 @@ class TestBuildOptions:
     def test_sddp_method_fast_path_defaults(self):
         # method=sddp gets the benchmarked iterative fast-path defaults:
         # lp_reduction + dual aperture warm-start over all-apertures-per-phase
-        # chunks (-1) + dual simplex w/ advanced basis on fwd/bwd passes.
+        # chunks; no per-pass algorithm (gtopt's pass
+        # defaults apply — barrier, crossover resolved from basis_cross_mode).
         args = self._make_args(method="sddp")
         opts = build_options(args)
         assert opts["model_options"]["lp_reduction"] is True
         assert opts["sddp_options"]["aperture_solve_mode"] == "warm"
         assert opts["sddp_options"]["aperture_chunk_mode"] == "per_scene"
-        assert opts["sddp_options"]["forward_solver_options"] == {
-            "algorithm": "dual",
-            "advanced_basis": True,
-        }
-        assert opts["sddp_options"]["backward_solver_options"] == {
-            "algorithm": "dual",
-        }
+        assert "forward_solver_options" not in opts["sddp_options"]
+        assert "backward_solver_options" not in opts["sddp_options"]
 
     def test_cascade_method_fast_path_defaults(self):
         # method=cascade now also gets the iterative fast-path defaults: they
@@ -355,8 +350,8 @@ class TestBuildOptions:
         assert opts["model_options"]["lp_reduction"] is True
         assert opts["sddp_options"]["aperture_solve_mode"] == "warm"
         assert opts["sddp_options"]["aperture_chunk_mode"] == "per_scene"
-        assert opts["sddp_options"]["forward_solver_options"]["algorithm"] == "dual"
-        assert opts["sddp_options"]["backward_solver_options"]["algorithm"] == "dual"
+        assert "forward_solver_options" not in opts["sddp_options"]
+        assert "backward_solver_options" not in opts["sddp_options"]
 
     def test_monolithic_method_no_fast_path_defaults(self):
         # monolithic (non-iterative) gets none of the iterative fast-path knobs.
@@ -370,22 +365,16 @@ class TestBuildOptions:
     def test_sddp_fast_path_invariant(self):
         # --solver-invariant selects the HYBRID config (off==compress
         # reproducibility, far cheaper than all-barrier):
-        #   * forward  — barrier + primal crossover (deterministic vertex
-        #     duals) + presolve ON (cold barrier benefits from presolve);
-        #   * backward — warm dual + presolve OFF (fast; lp_reduction does the
-        #     build-time structural reduction in place of CPLEX presolve).
+        #   * forward  — primal crossover (deterministic vertex duals) on the
+        #     pass-default barrier with presolve on;
+        #   * backward — nothing emitted: the aperture chain already runs warm
+        # dual with presolve OFF.
         args = self._make_args(method="sddp", solver_invariant=True)
         opts = build_options(args)
         assert opts["sddp_options"]["forward_solver_options"] == {
-            "algorithm": "barrier",
             "crossover": "primal",
-            "presolve": True,
         }
-        assert opts["sddp_options"]["backward_solver_options"] == {
-            "algorithm": "dual",
-            "advanced_basis": True,
-            "presolve": False,
-        }
+        assert "backward_solver_options" not in opts["sddp_options"]
         # lp_reduction stays on (substitutes for CPLEX presolve on the backward)
         assert opts["model_options"]["lp_reduction"] is True
         # invariant couples with compress (memory savings WITH reproducibility)
@@ -394,11 +383,11 @@ class TestBuildOptions:
         assert "solver_invariant" not in opts["sddp_options"]
 
     def test_sddp_fast_path_default_not_invariant(self):
-        # Without --solver-invariant the default stays dual + warm-start, and
-        # no memory mode is written: gtopt's own default (compress) applies.
+        # Without --solver-invariant no per-pass block and no memory mode is
+        # written: gtopt's own defaults apply.
         args = self._make_args(method="sddp")
         opts = build_options(args)
-        assert opts["sddp_options"]["forward_solver_options"]["algorithm"] == "dual"
+        assert "forward_solver_options" not in opts["sddp_options"]
         assert "low_memory_mode" not in opts["sddp_options"]
 
     def test_sddp_method_defaults_cut_sharing_multicut(self):

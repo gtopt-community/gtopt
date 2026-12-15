@@ -15,8 +15,9 @@ Strategy:
    3-digit voltage suffix).  For irregular cases (D.ALMAGRO,
    L.ALMENDROS, A.MELIP) we ship a hand-curated override table.
 3. **Fetch each bar_transf via the cached** ``fetch_by_name`` path
-   with throttled parallelism (default 4 workers, 1-2 s between
-   submissions).  Calls that 404 are silently dropped; successes
+   with throttled parallelism (default 4 workers, ``--delay-ms`` 500 ms
+   between submissions, doubled on 429 / 5xx and decayed back after
+   sustained successes).  Calls that 404 are silently dropped; successes
    land in
    ``~/.cache/gtopt/cen2gtopt/sip/costo_marginal_real__v4__findByDate/``
    and persist for subsequent runs.

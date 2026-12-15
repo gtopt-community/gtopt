@@ -41,6 +41,8 @@
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "solver_test_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -50,15 +52,11 @@ namespace
 /// MIP) and the GPU cuOpt (no solution-limit knob; device-dependent).
 [[nodiscard]] std::vector<std::string> mip_backends()
 {
+  // One solver by default; GTOPT_TEST_SOLVERS=all sweeps every backend.
   auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-  std::vector<std::string> out;
-  for (const auto& name : reg.available_solvers()) {
-    if (name != "clp" && name != "cuopt" && reg.supports_mip(name)) {
-      out.push_back(name);
-    }
-  }
-  return out;
+  return solver_test::select_sweep_solvers(
+      [&](const std::string& name)
+      { return name != "clp" && name != "cuopt" && reg.supports_mip(name); });
 }
 
 constexpr double demand = 60.0;
@@ -186,7 +184,8 @@ TEST_CASE("polish_mip is a no-op on a pure LP")  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "polish_mip re-optimises a bad incumbent after a solution-limit stop")
+    "polish_mip re-optimises a bad incumbent after a solution-limit stop"
+    * doctest::test_suite("solver_matrix"))
 {
   const auto backends = mip_backends();
   if (backends.empty()) {
@@ -376,7 +375,8 @@ namespace
 }  // namespace
 
 TEST_CASE(  // NOLINT
-    "SystemLP::resolve polishes the MIP without dual output, opt-out")
+    "SystemLP::resolve polishes the MIP without dual output, opt-out"
+    * doctest::test_suite("solver_matrix"))
 {
   const auto backends = mip_backends();
   if (backends.empty()) {
@@ -400,7 +400,8 @@ TEST_CASE(  // NOLINT
     SimulationLP simulation_lp(simulation, options);
     LpMatrixOptions flat_opts;
     flat_opts.solver_name = solver;
-    SystemLP system_lp(polish_system(solver), simulation_lp, flat_opts);
+    const auto system = polish_system(solver);
+    SystemLP system_lp(system, simulation_lp, flat_opts);
 
     auto& li = system_lp.linear_interface();
     REQUIRE(li.has_integer_cols());
@@ -446,7 +447,8 @@ TEST_CASE(  // NOLINT
   SimulationLP simulation_lp(simulation, options);
   LpMatrixOptions flat_opts;
   flat_opts.solver_name = "cplex";
-  SystemLP system_lp(polish_system("cplex"), simulation_lp, flat_opts);
+  const auto system = polish_system("cplex");
+  SystemLP system_lp(system, simulation_lp, flat_opts);
   auto& li = system_lp.linear_interface();
 
   const auto result = system_lp.resolve(SolverOptions {

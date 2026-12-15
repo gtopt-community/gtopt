@@ -46,6 +46,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The JSON input readers of the scripts packages of this checkout (a case
+# may be stored as <name>.json.gz / <name>.json.zst).
+_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+# pylint: disable-next=wrong-import-position
+from gtopt_shared.json_input import load_json, logical_json_path, resolve_json_path
+
 SKIP = 77
 SKIP_MARKER = "SKIPPED"
 
@@ -100,7 +108,7 @@ def _truncate_phases(planning: dict, num_phases: int) -> None:
 def cmd_run(args: argparse.Namespace) -> int:
     output_dir = Path(args.output_dir).resolve()
     case_dir = Path(args.case_dir).resolve()
-    case_json = case_dir / args.case_json
+    case_json = resolve_json_path(case_dir / args.case_json)
 
     if output_dir.exists():
         for stale in (output_dir / SKIP_MARKER, output_dir / "out" / "solution.csv"):
@@ -115,9 +123,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     planning_file = case_json
     if args.phases > 0:
-        planning = json.loads(case_json.read_text(encoding="utf-8"))
+        planning = load_json(case_json)
         _truncate_phases(planning, args.phases)
-        planning_file = output_dir / f"{case_json.stem}_phases{args.phases}.json"
+        stem = logical_json_path(case_json).stem
+        planning_file = output_dir / f"{stem}_phases{args.phases}.json"
         planning_file.write_text(json.dumps(planning), encoding="utf-8")
 
     cmd = [

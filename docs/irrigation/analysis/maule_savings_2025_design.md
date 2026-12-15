@@ -394,8 +394,100 @@ unchanged.
 
 | Clause | gtopt primitive | Data | Approximation |
 |--------|-----------------|------|---------------|
-| Colbún reports a trajectory to reach ≥ 422.3 m.s.n.m. by 1 Oct, if hydrology allows; the savings stored in Colbún are not counted | UC `maule_ahorro_cota_colbun_1oct` (stage scope, soft): `reservoir('COLBUN').efin − volume_right('maule_vol_ahorro').efin ≥ V(422.3)` on the last September stage | `colbun_level.volume_422_3` [hm³] (required, from the DGA/Colbún elevation–volume curve), `colbun_level.penalty` (default `costo_riego_ns_maule / 0.0036` $/hm³) | soft because "siempre que la condición hidrológica así lo permita". The trajectory itself is not modelled, only its end point |
+| Colbún reports a trajectory to reach ≥ 422.3 m.s.n.m. by 1 Oct, if hydrology allows; the savings stored in Colbún are not counted | UC `maule_ahorro_cota_colbun_1oct` (stage scope): `reservoir('COLBUN').efin − volume_right('maule_vol_ahorro').efin ≥ V(422.3)` on the last September stage. **Hard** (no penalty) under `rules_mode = hard_first` (the default; owner decision 2026-12-10); priced (soft) only under `rules_mode = legacy` | `colbun_level.volume_422_3` [hm³] (required, from the DGA/Colbún elevation–volume curve), `colbun_level.penalty` (legacy only; default `costo_riego_ns_maule / 0.0036` $/hm³, ≈ 277,778 USD/hm³ at 1000 USD/(m³/s·h)) | the clause says "siempre que la condición hidrológica así lo permita"; the owner made the rule hard anyway: in dry states the SDDP feasibility cuts and the elastic filter carry it, as for the other hard_first rules. The `hard_first` report (`maule_rules_screen.json`) logs it as `maule_colbun_422_3` / action `hard`. The trajectory itself is not modelled, only its end point |
 | Best efforts to delay falling below 422.3 m | not modelled | — | — |
+
+**Reachability check (2026-12-10).**  Before making the row hard we
+checked whether any hydrology can make the level physically
+unreachable.  Method: an upper bound on Colbún's end-of-September volume
+net of the savings, `min(emax, V0 + I − seepage) − S`, per hydrology and
+season.  `V0` is the case `eini` for the first season (case start to
+September) and, for later seasons, Colbún on 1 April at `emax`
+(1504.4 hm³) or, as a stress test, at `emin` (381.6 hm³).  `I` is the
+natural inflow April–September of the whole basin that reaches Colbún
+(LMAULE, CIPRESES, B_LaMina, B_M_Isla, B_Maule, CMNTronco, Rio_Melado
+through Pehuenche, COLBUN; `plpaflce.dat`).  Seepage follows the Colbún
+filtration curve (≈ 3 m³/s at 915 hm³, ≈ 10 m³/s at 1500 hm³).  `S` is
+the largest September deposit, 0.98 × 60 m³/s × 720 h × 0.0036 ≈
+152 hm³.  `V(422.3 m)` = 915.0 hm³ (`VolColbLim`); 979.46 hm³ (the
+`Vol425` "423" label) was also checked.  Upstream storage was not
+counted (conservative).
+
+| PLP case | Hydrologies × seasons | Min. Apr–Sep inflow | Worst `V − S` at end Sep | Below 915 hm³ |
+|----------|-----------------------|---------------------|--------------------------|---------------|
+| plp_2y   | 68 × 3                | 914 hm³             | 1352 hm³                 | 0             |
+| plp_5y   | 65 × 4                | 1043 hm³            | 1352 hm³                 | 0             |
+| plp_23y  | 28 × 23               | 1934 hm³            | 1401 hm³                 | 0             |
+
+First season of plp_2y from `eini` = 778.2 hm³ in May: at least
+1504 hm³ (seepage only) and 1122 hm³ even if the Res. 105 maxima (Apr 80,
+May–Aug 40, Sep 60 m³/s) were mandatory, +207 hm³ above 915 hm³.  The
+level is reachable in 100 % of the (hydrology, season) pairs of the
+three cases, so the hard row is exact there.  Only the stress test
+(Colbún at `emin` on 1 April and Res. 105 mandatory) falls short: plp_2y
+in 5 pairs (−44 to −271 hm³) and plp_5y in 4 (−44 to −223 hm³).  Those
+pairs depend on the 1 April state, which earlier stages control.  The
+SDDP feasibility cuts carry them back to January–March, and the elastic
+filter handles the forward pass meanwhile.  On the three CEN cases no
+relaxation fires.
+
+**Safety net: relaxation to the hydrological bound (2026-12-10).**  The
+row stays hard wherever the level is physically reachable, so the SDDP
+feasibility cuts make earlier stages keep the water.  Only where the
+hydrology makes V(422.3 m) impossible for ANY decision is the row
+relaxed, per (scenario, end-of-September stage), to
+
+`RHS_{s,y} = min(V(422.3), UB_{s,y} − D_y)`
+
+with no penalty (a price would distort the level).  The bound uses only
+data the operator does not control, never the Colbún volume the model
+chooses (`gtopt_expand/colbun_reach.py`):
+
+* `UB` is a forward recursion from the case `eini` over the horizon with
+  the scenario's hydrology:
+  `W_{t+1} = min(emax_t + U, W_t + I_t − seepage − M_t)`,
+  `W_0 = eini + U_0`, Colbún ≤ `min(emax_t, W_t)`.  `I_t` is the natural
+  inflow of the basin that reaches Colbún (`colbun_level.basin_inflows`,
+  default the eight `plpaflce.dat` series above), `emax_t` Colbún's
+  per-stage maximum (`plpmanem.dat` over the reservoir `emax`), seepage
+  Colbún's ReservoirSeepage curve read at the lowest volume of each of 4
+  sub-steps per stage (never over-counted), `M_t` the mandatory releases:
+  the hard-fixed physical savings return only (Res. 105 stays out under
+  `hard_first`, as it is not a forced release).  `U` / `U_0` are the
+  usable storage (room above `emin` / water above `emin` at the start)
+  of the upstream reservoirs, default Laguna del Maule, La Invernada and
+  Melado (`colbun_level.upstream_reservoirs`, `[]` = plain Colbún
+  recursion): water they hold or catch can still reach Colbún, so
+  leaving them out would relax a reachable row.
+* `D_y` is the savings balance provably held at the end of September:
+  the credit (× 0.98) of the hard-fixed deposits of that saving window
+  (152.4 hm³ for a full September at 60 m³/s).  Deposits the LP may skip
+  (`savings_accumulation = optimised`, or a schedule above the §4.b
+  deficit caps) count 0, as does the initial balance.
+* `UB − D` is rounded down to 0.001 hm³.
+
+Emission: when `UB − D ≥ V(422.3)` for every pair the output is the
+single row above, byte-identical to the hard row of 8ee8e21fd3.
+Otherwise the end-of-September stages where every scenario reaches the
+level keep that row, and the others get rows scoped
+`for(scenario in {…}, stage in {…})` (`maule_ahorro_cota_colbun_1oct_<k>`,
+one per distinct RHS and scenario set; the reachable scenarios keep
+V(422.3)).  Each relaxed pair is logged in `maule_rules_screen.json` as
+`maule_colbun_422_3` / action `relaxed` with `scenario`, `hydrology`,
+`stage`, `year`, `ub`, `deduction` and `rhs` [hm³].
+
+Data: plp2gtopt injects `colbun_reach` into the Maule configuration
+(`scenarios`, `hydrologies`, per-scenario stage-mean basin `inflow`
+[m³/s], per-stage `emax`, `upstream_capacity` / `upstream_initial`
+[hm³]); `colbun_eini`, `colbun_vmax` and `colbun_seepage_segments` were
+already there.  Missing data never relaxes the rule: an absent basin
+inflow, a non-scalar upstream `emax`/`eini`, no Colbún `eini`, a short
+inflow table or a stage without duration keep the single hard row (with
+a warning).  `colbun_level.reachability = off` disables the net;
+`rules_mode = legacy` keeps the priced form unchanged.  In the SDDP
+backward pass the apertures of other hydrologies see the RHS of the
+forward scenario; a dry aperture that cannot meet it is handled by the
+elastic filter, as for any hard row.
 
 ### 3.7 DOH–Enel upper-portion seasonal agreement (DOH-E)
 
@@ -646,7 +738,7 @@ from the same kind of source).
 | Seasonal account with deposit/withdrawal windows and an expiry | VolumeRight `saving_rate` / FlowRight `fmax` schedules, `reset_month` + `reset_value = 0` |
 | State switch evaluated once a year (800 hm³ on 1 Sep) | VolumeRight `reset_month` + `bound_rule` provision (as the 1947 ordinary-reserve ledgers do every January); the step function makes the provision a 0/100 flag that a linear UC reads |
 | Level-dependent factor (1.6 below 422.3 m) | two columns, one gated by a FlowRight `bound_rule` on COLBUN |
-| End-of-September target net of the savings | stage-scope UC on `reservoir().efin` and `volume_right().efin` with a `penalty` |
+| End-of-September target net of the savings | stage-scope UC on `reservoir().efin` and `volume_right().efin`: hard under `hard_first`, with a `penalty` under `legacy` |
 | Per-stage volumes (DOH-E) | stage-scope UC with `for(stage = s)` and a `penalty` |
 
 One C++ change: a `stage_uniform` FlowRight is now visible to PAMPL as

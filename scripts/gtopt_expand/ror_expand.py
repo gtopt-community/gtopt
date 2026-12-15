@@ -28,16 +28,18 @@ Optional columns:
 
 * ``enabled`` — ``true`` / ``false`` (default ``true``).
 * ``pmax_mw`` — expected installed capacity in MW (sanity cross-check).
+* ``vmin_hm3`` — minimum pond volume in hm³ (``0 <= vmin < vmax``); the
+  promoted reservoir's ``emin`` (default 0).
 * ``description`` / ``comment`` — free-form annotation (ignored).
 """
 
 from __future__ import annotations
 
 import csv
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable
+from gtopt_shared.json_input import load_json
 
 _REQUIRED_COLUMNS: tuple[str, ...] = ("name", "vmax_hm3", "production_factor")
 _TRUTHY: frozenset[str] = frozenset({"1", "true", "t", "yes", "y", "on"})
@@ -61,11 +63,13 @@ class RorSpec:
         production_factor: Turbine production factor in MW/(m³/s).
         pmax_mw: Optional expected turbine installed capacity in MW
             (sanity cross-check only).
+        vmin_hm3: Minimum pond volume in hm³ (the reservoir ``emin``).
     """
 
     vmax_hm3: float
     production_factor: float
     pmax_mw: float | None = None
+    vmin_hm3: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -125,6 +129,25 @@ def _parse_optional_positive_float(
     return value
 
 
+def _parse_vmin(raw: str | None, *, name: str, line: int, vmax: float) -> float:
+    """Coerce the optional ``vmin_hm3`` cell: blank -> 0, else 0 <= v < vmax."""
+    text = (raw or "").strip()
+    if not text:
+        return 0.0
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise ValueError(
+            f"line {line}: non-numeric vmin_hm3 '{raw}' for central '{name}'"
+        ) from exc
+    if not 0.0 <= value < vmax:
+        raise ValueError(
+            f"line {line}: vmin_hm3 must be in [0, vmax_hm3={vmax}) for "
+            f"central '{name}' (got {value})"
+        )
+    return value
+
+
 def _rows_to_spec(
     reader: Iterable[Dict[str, str]], *, source: str
 ) -> Dict[str, RorSpec]:
@@ -155,10 +178,12 @@ def _rows_to_spec(
             line=offset,
             field="pmax_mw",
         )
+        vmin = _parse_vmin(row.get("vmin_hm3"), name=name, line=offset, vmax=vmax)
         spec[name] = RorSpec(
             vmax_hm3=vmax,
             production_factor=prod,
             pmax_mw=pmax,
+            vmin_hm3=vmin,
         )
     return spec
 
@@ -260,8 +285,7 @@ def expand_ror_from_file(
         requested = dict(whitelist)
 
     # Read the planning JSON to identify eligible centrals
-    with open(planning_path, "r", encoding="utf-8") as fh:
-        planning = json.load(fh)
+    planning = load_json(planning_path)
 
     system = planning.get("system", {})
     generators = system.get("generator_array", [])

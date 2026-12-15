@@ -118,6 +118,15 @@ struct Flow
   /// historical fixed-schedule behaviour, byte-identical LP.
   OptInflowModel inflow_model {};
 
+  /// Independent hydrology (PLP `Hid_Indep = T`, a rain-fed series).
+  ///
+  /// Only read in stages with `Stage.dependent_hydrology`: there the SDDP
+  /// backward apertures re-draw this inflow, while every Flow without the
+  /// flag keeps the inflow of the scene being solved.  In any other stage
+  /// every Flow follows the aperture and the flag has no effect.
+  /// Default false.
+  OptBool independent_hydrology {};
+
   /// @return true if flow is directed into the junction (inflow)
   [[nodiscard]] constexpr bool is_input() const noexcept
   {

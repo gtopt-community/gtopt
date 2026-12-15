@@ -423,3 +423,98 @@ TEST_CASE(  // NOLINT
   CHECK_FALSE(
       warm_start_method_pin("gurobi", parse("Presolve 0\n")).has_value());
 }
+
+TEST_CASE(  // NOLINT
+    "cplex main param file: keys the typed options override are reported")
+{
+  using P = SolverCfgPairs;
+  // plp2gtopt's former iterative cplex.prm, as every SDDP forward solve saw
+  // it: barrier from apply_sddp_pass_defaults, presolve at its default.
+  const P old_iterative {
+      {"CPXPARAM_LPMethod", "2"},
+      {"CPXPARAM_Advance", "1"},
+      {"CPXPARAM_Preprocessing_Presolve", "0"},
+  };
+  const CplexTypedParams forward {
+      .algorithm = LPAlgo::barrier,
+      .presolve = true,
+      .threads = 1,
+  };
+
+  SUBCASE("the SDDP forward pass overrides LPMethod and Presolve")
+  {
+    const auto ovs = cplex_param_file_overrides(old_iterative, forward);
+    REQUIRE(ovs.size() == 2);
+    CHECK(ovs[0].key == "CPXPARAM_LPMethod");
+    CHECK(ovs[0].value == "2");
+    CHECK(ovs[0].typed == "algorithm = barrier");
+    CHECK(ovs[1].key == "CPXPARAM_Preprocessing_Presolve");
+    CHECK(ovs[1].typed == "presolve = true");
+  }
+  SUBCASE("the warm aperture chain agrees with it: nothing reported")
+  {
+    const CplexTypedParams warm {
+        .algorithm = LPAlgo::dual,
+        .presolve = false,
+        .threads = 1,
+    };
+    CHECK(cplex_param_file_overrides(old_iterative, warm).empty());
+  }
+  SUBCASE("default algorithm leaves LPMethod to the file")
+  {
+    const auto ovs = cplex_param_file_overrides(
+        P {{"CPXPARAM_LPMethod", "4"}},
+        CplexTypedParams {.algorithm = LPAlgo::default_algo});
+    CHECK(ovs.empty());
+  }
+  SUBCASE("legacy spellings, threads and parallel mode")
+  {
+    const P legacy {
+        {"CPX_PARAM_LPMETHOD", "1"},
+        {"CPX_PARAM_PREIND", "1"},
+        {"CPXPARAM_Threads", "8"},
+        {"CPXPARAM_Parallel", "1"},
+    };
+    const auto ovs = cplex_param_file_overrides(legacy,
+                                                CplexTypedParams {
+                                                    .algorithm = LPAlgo::dual,
+                                                    .presolve = false,
+                                                    .threads = 2,
+                                                    .parallel_mode = -1,
+                                                });
+    REQUIRE(ovs.size() == 4);
+    CHECK(ovs[0].typed == "algorithm = dual");
+    CHECK(ovs[1].typed == "presolve = false");
+    CHECK(ovs[2].typed == "threads = 2");
+    CHECK(ovs[3].typed == "deterministic_parallel (-1)");
+  }
+  SUBCASE("unset threads, agreeing values and other keys are not reported")
+  {
+    const P agreeing {
+        {"CPXPARAM_Threads", "8"},
+        {"CPXPARAM_Preprocessing_Presolve", "1"},
+        {"CPXPARAM_LPMethod", "4"},
+        {"CPXPARAM_Parallel", "-1"},
+        {"CPXPARAM_MIP_Cuts_Gomory", "2"},
+        {"CPXPARAM_LPMethod", "dual"},
+    };
+    CHECK(cplex_param_file_overrides(agreeing,
+                                     CplexTypedParams {
+                                         .algorithm = LPAlgo::barrier,
+                                         .presolve = true,
+                                         .threads = 0,
+                                     })
+              .empty());
+  }
+  SUBCASE("the method-neutral iterative prm has nothing to override")
+  {
+    const P neutral {{"CPXPARAM_Simplex_Tolerances_Optimality", "1e-09"}};
+    CHECK(cplex_param_file_overrides(neutral, forward).empty());
+  }
+  SUBCASE("the once-logger tolerates repeats")
+  {
+    warn_cplex_param_file_overrides_once("once.prm", old_iterative, forward);
+    warn_cplex_param_file_overrides_once("once.prm", old_iterative, forward);
+    CHECK(true);
+  }
+}

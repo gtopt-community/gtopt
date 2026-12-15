@@ -544,7 +544,7 @@ default (`storage_valuation = cash`, every market):
   gas unit is charged for the gas it burns at the declared fuel price.
   The report adds the terminal / owner account (`storages` in the
   JSON): energy revenue of its units, VOM, the cargo purchases
-  (contract and spot) and the vent cost paid in cash.
+  (contract and spot) and the flare (vent) cost paid in cash.
 
 *Shadow diagnostic (opt-in).*  `--storage-valuation [TYPE=]shadow`
 (config key `storage_valuation`: one mode for every type or

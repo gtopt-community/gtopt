@@ -27,6 +27,19 @@ struct Scene
   Size first_scenario {0};
   Size count_scenario {std::dynamic_extent};
 
+  /// SDDP cut-sharing group of the scene (`cut_sharing_mode = one_phi |
+  /// exchangeable`).  Scenes with the same value are declared
+  /// EXCHANGEABLE: from every phase t >= 1 on they face the same future
+  /// (identical scenario-indexed data wherever no backward aperture
+  /// overwrites it, identical per-scene boundary cuts, proportional
+  /// in-scene scenario probabilities), so a cut of one is valid for the
+  /// other.  Written by the converters (plp2gtopt, sddp2gtopt,
+  /// gtopt_daily) from their source data; verified against the input
+  /// before the LP is built (`check_scene_exchangeability_input`), which
+  /// fills it in when no scene declares it.  Any integer label; only
+  /// equality matters.  Unset on every scene = computed from the input.
+  OptInt exchange_group {};
+
   static constexpr std::string_view class_name = "scene";
 
   [[nodiscard]] constexpr auto is_active() const noexcept

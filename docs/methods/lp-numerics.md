@@ -928,12 +928,17 @@ shunts in the reactive balance then set the minimum, so it stays opt-in
 | `lp_debug`, `log_directory` | false, `logs` | dump every LP before the solve |
 | `--lp-file`, `--lp-only`, `--lp-scales [summary\|full]` | off | write one model and its scale sidecar |
 | `sddp_options.cut_coeff_eps` | $`10^{-8}`$ | tiny cut coefficient filter |
+| `lp_matrix_options.validation.aggregate_warnings` | true | one LP_QUALITY / LP_VALIDATION summary line per kind and run |
 | `model_options.loss_cost_eps`, `loss_flow_abs_cost`, `loss_segments` | 0.1, 0.001, 1 | loss model |
 | `sanity_options.*` | on | data-quality warnings |
 
-`lp_debug` writes `logs/gtopt_lp_<scene>_<phase>.lp` (monolithic) or
-`gtopt_iter_<iter>_<scene>_<phase>.lp` (SDDP) before each solve
-([usage](../usage.md)).  The numerical-stability tests and baselines are
+`lp_debug` writes `logs/gtopt_lp_<scene>_<phase>.lp.zst` (monolithic) or
+`gtopt_iter_<iter>_<scene>_<phase>.lp.zst` (SDDP) before each solve
+([usage](../usage.md)); every model file is zstd-compressed by default
+(`.lp.gz` with `lp_compression=gzip`, plain `.lp` with `none`).
+`gtopt_check_lp`, `gtopt_check_fingerprint` and `gtopt_check_output
+--numerics` read the compressed files directly; `zstd -d` gives the
+plain LP for other tools.  The numerical-stability tests and baselines are
 described in the [monitor](../numerical-stability.md).
 
 ### 5.2 Existing monitoring and what is missing
@@ -999,7 +1004,8 @@ LP, and never reject it (`check_model_sanity`):
 
 | Check | Triggers when | Option (default) |
 |-------|---------------|------------------|
-| line X/R | $`|X|/R>`$ `line_xr_max` | 100 |
+| line X/R | $`|X|/R>`$ `line_xr_max` (same-kV branches) | 100 |
+| transformer X/R | $`|X|/R>`$ `transformer_xr_max` (`type` transformer or bus kV differ) | 300 |
 | line x p.u. | $`100|X|/V^2>`$ `line_x_pu_max` | 5.0 |
 | line x outlier | $`|X|/V^2`$ more than `line_x_outlier_factor` times the kV-class median | 50 (class of $`\ge5`$ lines) |
 | profile range | factors outside $`[0,1]`$ | `profile_tolerance` $`10^{-6}`$ |

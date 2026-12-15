@@ -861,7 +861,7 @@ listed in the zone's `emissions[]` contributes nothing to that zone.
 
 `model_options.emission_cost` and `model_options.emission_cap` were
 removed; `--set model_options.emission_cost=...` now fails with
-"unknown option or invalid value".  Replace them with a system-wide
+"unknown option" (exit code 2).  Replace them with a system-wide
 zone:
 
 | Before | After |
@@ -1148,6 +1148,17 @@ trajectories) are rejected.
 Either way `Battery.exclusive_charge_discharge` (default `true`) adds
 `u_charge + u_discharge <= 1` on the two mode statuses.
 
+Battery commitment is **opt-in**: a battery with none of the inputs above
+gets no `uc_<bat>_gen` and no commitment columns or rows (an explicit
+charge-mode Commitment alone also synthesises the relaxed `uc_<bat>_gen`,
+for the exclusivity row).  The legacy LP-relaxed, cost-free
+`uc_<bat>_gen` for every battery is `model_options.battery_commitment_synthetic
+= true` (monolithic only; ignored with a warning under `sddp` /
+`cascade`).  Under `sddp` / `cascade` battery commitment from
+`Battery.commitment` or an explicit Commitment stays the modeller's choice;
+a warning notes that it makes the phase LPs MIPs (LP-relaxed in continuous
+phases).
+
 | Field | Type | Required | Default | Unit | Description |
 |-------|------|----------|---------|------|-------------|
 | `uid` | integer | yes | — | — | Unique identifier |
@@ -1338,6 +1349,11 @@ The dispatch of a UC run is the MIP solution; the prices
 | `fixed` (default) | all integers fixed at the incumbent | a unit kept on at `pmin` prices below its cost (can be negative) |
 | `fast_start` | fixed, except fast-start units relaxed to [0, 1] | a committed peaker sets the price at its average cost |
 | `relaxed` | LP relaxation of the whole MIP | start-up / no-load costs of all units reflected; lowest uplift in practice |
+
+`model_options.price_convention` (CLI `--price-convention`) picks the
+mode of a market when `pricing_mode` is unset: `pjm` / `nyiso` →
+`fast_start`; `cl`, `pe`, `bo`, `ercot` → `fixed` (sources in
+[Market price conventions](market-price-conventions.md)).
 
 A commitment is fast-start when `fast_start: true`, or, when unset, if
 its `min_up_time` and `min_down_time` are both ≤

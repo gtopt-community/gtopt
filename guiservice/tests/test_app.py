@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 import pytest
 import requests
 
+from guiservice._zip_helpers import NoCaseJsonError
 from guiservice.app import (
     app,
     _build_case_json,
@@ -308,6 +309,32 @@ class TestParseUploadedZip:
         result = _parse_uploaded_zip(buf.read())
         assert "Demand/lmax" in result["data_files"]
         assert result["data_files"]["Demand/lmax"]["columns"][0] == "scenario"
+
+    def test_parse_with_compressed_csv_data(self):
+        """A committed input >= 4 KiB is .csv.zst; .csv.gz is still read."""
+        import gzip  # pylint: disable=import-outside-toplevel
+
+        import zstandard  # pylint: disable=import-outside-toplevel
+
+        text = b'"scenario","stage","block","uid:1"\n1,1,1,10\n'
+        buf = io.BytesIO()
+        case_json = {
+            "options": {"input_directory": "data"},
+            "system": {"name": "case_csv"},
+        }
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("case_csv.json", json.dumps(case_json))
+            zf.writestr(
+                "data/Demand/lmax.csv.zst",
+                zstandard.ZstdCompressor(level=19).compress(text),
+            )
+            zf.writestr("data/Generator/pmax.csv.gz", gzip.compress(text))
+        buf.seek(0)
+
+        result = _parse_uploaded_zip(buf.read())
+        for key in ("Demand/lmax", "Generator/pmax"):
+            assert result["data_files"][key]["columns"][0] == "scenario"
+            assert result["data_files"][key]["data"] == [["1", "1", "1", "10"]]
 
     def test_parse_parquet_preserves_integer_types(self):
         """Integer columns (int8/16/32/64) must remain ints after parsing."""
@@ -1589,17 +1616,48 @@ class TestPingWebserviceSavesConfig:
 
 
 class TestParseUploadedZipNoJson:
-    """_parse_uploaded_zip returns defaults when ZIP has no JSON file."""
+    """A ZIP without a planning JSON is an error, not an empty case."""
 
-    def test_no_json_in_zip_returns_defaults(self):
+    def test_no_json_in_zip_is_rejected(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("readme.txt", "hello")
-        buf.seek(0)
-        result = _parse_uploaded_zip(buf.read())
-        assert result["case_name"] == "uploaded_case"
-        assert not result["options"]
-        assert not result["system"]
+        with pytest.raises(NoCaseJsonError, match="no gtopt case JSON"):
+            _parse_uploaded_zip(buf.getvalue())
+
+    def test_upload_without_case_json_is_400(self, client):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("expected.json", json.dumps({"obj_value": 1.0}))
+        resp = client.post(
+            "/api/case/upload",
+            data={"file": (io.BytesIO(buf.getvalue()), "c.zip")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 400
+        assert "no gtopt case JSON" in resp.get_json()["error"]
+
+    def test_main_json_is_picked_over_side_files(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("gas_case6/expected.json", json.dumps({"obj_value": 1.0}))
+            zf.writestr("gas_case6/broken.json", "{not json")
+            zf.writestr("gas_case6/aaa.json", json.dumps({"system": {"name": "x"}}))
+            zf.writestr(
+                "gas_case6/gas_case6.json",
+                json.dumps({"system": {"name": "g", "bus_array": [{"uid": 1, "name": "b"}]}}),
+            )
+        result = _parse_uploaded_zip(buf.getvalue())
+        assert result["case_name"] == "gas_case6"
+        assert result["_system_file"] == "gas_case6/gas_case6.json"
+
+    def test_shallowest_planning_json_wins(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("x/y/deep.json", json.dumps({"options": {}}))
+            zf.writestr("top.json", json.dumps({"simulation": {}}))
+            zf.writestr("list.json", json.dumps([1, 2]))
+        assert _parse_uploaded_zip(buf.getvalue())["case_name"] == "top"
 
 
 class TestDownloadCase:
@@ -2416,9 +2474,12 @@ class TestSolveStop:
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["stopped"] is True
-        # Verify the mode=soft param is forwarded to the webservice
+        # The first stop request is one SIGTERM (webservice mode=force):
+        # gtopt treats it as a graceful save-and-stop.
         call_kwargs = mock_post.call_args
-        assert call_kwargs.kwargs.get("params", {}).get("mode") == "soft"
+        assert call_kwargs.kwargs.get("params", {}).get("mode") == "force"
+        assert data["stage"] == "graceful"
+        assert data["stop_requests"] == 1
 
     @patch("guiservice.app.http_requests.post")
     def test_stop_force_mode(self, mock_post, client):

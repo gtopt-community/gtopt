@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -21,10 +22,11 @@
 #include <utility>
 
 #include <gtopt/enum_option.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/solver_param_file.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -44,6 +46,33 @@ namespace
   std::error_code ec;
   const auto abs = std::filesystem::absolute(p, ec);
   return ec ? p : abs.lexically_normal();
+}
+
+/// True when @p p lies under @p dir (both absolutised first).
+[[nodiscard]] bool path_under_directory(
+    const std::filesystem::path& p, const std::filesystem::path& dir) noexcept
+{
+  std::error_code ec;
+  const auto rel =
+      std::filesystem::relative(to_absolute(p), to_absolute(dir), ec);
+  return !ec && !rel.empty() && *rel.begin() != "..";
+}
+
+/// Record the directory of a case-supplied parameter file so the solver
+/// plugins drop the entries that name files or servers from it in the
+/// default policy mode (issue #1079).  The record crosses the host ->
+/// plugin boundary through $GTOPT_CASE_SOLVER_PARAM_DIRS (the plugins
+/// hold their own copies of the core library); appending is idempotent
+/// for the reader and resolution runs single-threaded at startup.
+void note_case_supplied_solver_param_dir(const std::filesystem::path& dir)
+{
+  const auto normalized = dir.lexically_normal().string();
+  const auto* existing =
+      std::getenv(std::string {k_case_solver_param_dirs_env}.c_str());
+  const std::string all = existing != nullptr && *existing != '\0'
+      ? std::string {existing} + k_env_list_separator + normalized
+      : normalized;
+  platform::set_env(std::string {k_case_solver_param_dirs_env}, all);
 }
 
 std::optional<ResolvedParamFile> resolve_unconfined(
@@ -115,12 +144,24 @@ bool resolve_solver_param_file(SolverOptions& opts,
           resolve_solver_param_file_source(given, input_directory))
   {
     opts.param_file = resolved->path.string();
+    // A parameter file the case supplies — resolved against
+    // input_directory, or an auto-discovered
+    // <input_directory>/solvers/<solver>.prm handed in as an absolute
+    // path — is classified as case data: the solver plugins refuse the
+    // entries that name files or servers in it under the default policy
+    // mode (see solver_cfg.hpp).  Operator files (absolute paths outside
+    // input_directory, the working-directory fallback) are not recorded.
+    if (resolved->source == ParamFileSource::input_directory
+        || path_under_directory(resolved->path, input_directory))
+    {
+      note_case_supplied_solver_param_dir(resolved->path.parent_path());
+    }
     switch (resolved->source) {
       case ParamFileSource::absolute:
-        spdlog::info("{}.param_file: '{}'", where, given);
+        SPDLOG_INFO("{}.param_file: '{}'", where, given);
         break;
       case ParamFileSource::input_directory:
-        spdlog::info(
+        SPDLOG_INFO(
             "{}.param_file '{}' resolved against input_directory '{}': '{}'",
             where,
             given,
@@ -128,7 +169,7 @@ bool resolve_solver_param_file(SolverOptions& opts,
             *opts.param_file);
         break;
       case ParamFileSource::working_directory:
-        spdlog::info(
+        SPDLOG_INFO(
             "{}.param_file '{}' not found under input_directory '{}'; using "
             "the working-directory copy '{}'",
             where,
@@ -139,7 +180,7 @@ bool resolve_solver_param_file(SolverOptions& opts,
     }
     return true;
   }
-  spdlog::warn(
+  SPDLOG_WARN(
       "{}.param_file '{}' NOT FOUND (tried it relative to input_directory "
       "'{}' and to the working directory '{}') — the solver will run "
       "with its DEFAULT parameters, not the case's tuning",
@@ -306,7 +347,7 @@ int check_warmstart_algorithm(std::string_view param_file,
       continue;
     }
     ++conflicts;
-    spdlog::warn(
+    SPDLOG_WARN(
         "{}: warm-start file '{}' pins the {} method, but algorithm = {} "
         "selects {} for warm (advanced-basis) solves; the file is applied "
         "last and would override it.  Drop the method key from the file "

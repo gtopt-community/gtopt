@@ -162,6 +162,9 @@ public:
 
   // ---- coefficients ----
   [[nodiscard]] double get_coeff(int row, int col) const override;
+  void get_row_coeffs(int row,
+                      std::vector<int>& cols,
+                      std::vector<double>& vals) const override;
   void set_coeff(int row, int col, double value) override;
   [[nodiscard]] bool supports_set_coeff() const noexcept override;
 
@@ -246,11 +249,17 @@ public:
   [[nodiscard]] bool is_proven_dual_infeasible() const override;
   // ---- solver options ----
   void apply_options(const SolverOptions& opts) override;
+  [[nodiscard]] ParamStats param_stats() const noexcept override
+  {
+    return m_param_stats_;
+  }
   [[nodiscard]] SolverOptions optimal_options() const override;
   [[nodiscard]] LPAlgo get_algorithm() const override;
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<NativeOptionValue> get_native_option(
+      std::string_view name) const override;
   [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
@@ -295,6 +304,11 @@ private:
 
   /// Re-open env+lp from scratch with all cached preparation applied.
   void reset_env_lp();
+  /// After `load_problem` opened a fresh env: put back the session state
+  /// the prep cache does not hold (an engaged robust solve, an open log).
+  void restore_session_state();
+  /// Write the engaged robust-solve overrides onto the live env.
+  void reapply_robust_state();
 
   CplexEnvLp m_env_lp_;
   CplexPrep m_prep_;
@@ -347,6 +361,8 @@ private:
   /// (`CPXreadcopyparam`) that used to run before EVERY solve.
   /// Cleared by every path that changes env parameters directly.
   bool m_env_options_current_ {false};
+  /// `apply_options` bookkeeping (`param_stats`).
+  ParamStats m_param_stats_ {};
   int m_log_level_ {0};
   /// Native objective offset (raw/scaled units).  Absolute value set via
   /// `set_obj_offset`; re-applied after `CPXcopylp` (which resets it) and
@@ -384,9 +400,19 @@ private:
     int numerical_emphasis {};
     int perind {};
     int repeat_presolve {};
+    int scaind {};
+    double epmrk {};
     int engage_count {0};
+    /// Loosened tolerances currently in force (re-applied when
+    /// load_problem opens a fresh env while the solve is engaged).
+    double active_epopt {};
+    double active_eprhs {};
+    double active_barepcomp {};
   };
   std::optional<RobustState> m_saved_robust_state_;
+  /// `open_log` level in force (0 = closed); a fresh env starts with
+  /// SCRIND off, so load_problem re-applies it.
+  int m_open_log_level_ {0};
 };
 
 }  // namespace gtopt

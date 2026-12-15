@@ -46,8 +46,8 @@ import pandas as pd
 import requests
 
 from gtopt_operators.registry import endpoint_url
-from gtopt_shared.resources import package_data_file
 from gtopt_operators.tls import tls_verify
+from gtopt_shared.resources import package_data_file
 
 _LOG = logging.getLogger("cen2gtopt.scvic_api")
 

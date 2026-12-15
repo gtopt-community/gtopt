@@ -21,7 +21,16 @@
  * symmetric one, behind `model_options.auto_scale_batteries` /
  * `auto_scale_storage`.  An explicit `variable_scales` energy entry (per
  * element or class-wide) always wins, and `auto_scale = false`
- * (`--no-scale`) disables every rule.  Scales enter the LP through
+ * (`--no-scale`) disables every rule.
+ *
+ * That size rule is `energy_scale_mode = magnitude`.  The default
+ * `energy_scale_mode = energy` extends the same mechanism to carrier
+ * scaling: every storage with an `energy_equivalent_factor` f (filled by
+ * validation) gets s = 10^round(-log10 f), so one LP unit is about one
+ * MWh (water in hm³ at ~1000 MWh/hm³ → s = 1e-3; LNG at ~6 MWh/m³ →
+ * s = 0.1); `band` keeps the size rule but clamps it so f·s stays in
+ * [0.1, 100].  `check_energy_scale_band` warns about any state outside
+ * that range.  Scales enter the LP through
  * `VariableScaleMap`: bounds, costs, duals, outputs and SDDP cut
  * coefficients are converted with the column scale, so only the LP
  * conditioning changes.
@@ -30,8 +39,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <format>
 #include <initializer_list>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <variant>
@@ -40,15 +51,16 @@
 #include <gtopt/allowance_pool.hpp>
 #include <gtopt/ammonia_storage.hpp>
 #include <gtopt/battery.hpp>
+#include <gtopt/commodity_storage.hpp>
 #include <gtopt/hydrogen_storage.hpp>
 #include <gtopt/lng_terminal.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/reservoir.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/thermal_storage.hpp>
 #include <gtopt/variable_scale.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -123,12 +135,14 @@ template<typename OptFS>
 /// size (from @p magnitude_of) yields a scale other than 1.  Returns the
 /// number of entries added.
 template<typename Elements, typename MagnitudeFn>
-std::size_t add_energy_scales(Array<VariableScale>& scales,
-                              const Elements& elements,
-                              std::string_view class_name,
-                              const MagnitudeFn& magnitude_of,
-                              double solver_infinity,
-                              PlanningLP::StorageScaleBand band)
+std::size_t add_energy_scales(
+    Array<VariableScale>& scales,
+    const Elements& elements,
+    std::string_view class_name,
+    const MagnitudeFn& magnitude_of,
+    double solver_infinity,
+    PlanningLP::StorageScaleBand band,
+    PlanningLP::EnergyScaleMode mode = PlanningLP::EnergyScaleMode::magnitude)
 {
   std::size_t count = 0;
   for (const auto& el : elements) {
@@ -136,11 +150,24 @@ std::size_t add_energy_scales(Array<VariableScale>& scales,
       continue;
     }
     const std::optional<double> magnitude = magnitude_of(el);
-    if (!magnitude.has_value()) {
+    const double magnitude_scale = magnitude.has_value()
+        ? PlanningLP::storage_energy_scale(*magnitude, solver_infinity, band)
+        : 1.0;
+    const double eef = [&]
+    {
+      if constexpr (requires { el.energy_equivalent_factor; }) {
+        return el.energy_equivalent_factor.value_or(0.0);
+      } else {
+        return 0.0;
+      }
+    }();
+    if (!magnitude.has_value()
+        && (mode == PlanningLP::EnergyScaleMode::magnitude || eef <= 0.0))
+    {
       continue;
     }
     const double scale =
-        PlanningLP::storage_energy_scale(*magnitude, solver_infinity, band);
+        PlanningLP::energy_factor_scale(eef, magnitude_scale, mode);
     if (scale == 1.0) {
       continue;
     }
@@ -203,6 +230,137 @@ double PlanningLP::storage_energy_scale(double magnitude,
   return 1.0;
 }
 
+PlanningLP::EnergyScaleMode PlanningLP::energy_scale_mode(
+    const Planning& planning)
+{
+  const auto name = planning.options.model_options.energy_scale_mode.value_or(
+      std::string {PlanningOptionsLP::default_energy_scale_mode});
+  if (name == "magnitude") {
+    return EnergyScaleMode::magnitude;
+  }
+  if (name == "band") {
+    return EnergyScaleMode::band;
+  }
+  return EnergyScaleMode::energy;
+}
+
+double PlanningLP::energy_factor_scale(double eef,
+                                       double magnitude_scale,
+                                       EnergyScaleMode mode) noexcept
+{
+  constexpr double scale_lo = 1.0e-6;
+  constexpr double scale_hi = 1.0e6;
+  if (mode == EnergyScaleMode::magnitude || !std::isfinite(eef) || eef <= 0.0) {
+    return magnitude_scale;
+  }
+  double s = magnitude_scale;
+  if (mode == EnergyScaleMode::energy) {
+    // Nearest decade of 1 / eef: one LP unit ≈ one MWh.
+    s = std::pow(10.0, std::round(-std::log10(eef)));
+  } else {
+    // band: the decades d with eef·d in [band_lo, band_hi]; keep the size
+    // rule's scale when it is inside, else the nearest edge.
+    const double d_lo =
+        std::pow(10.0, std::ceil(std::log10(energy_factor_band_lo / eef)));
+    const double d_hi =
+        std::pow(10.0, std::floor(std::log10(energy_factor_band_hi / eef)));
+    s = std::clamp(magnitude_scale, d_lo, std::max(d_lo, d_hi));
+  }
+  return std::clamp(s, scale_lo, scale_hi);
+}
+
+namespace
+{
+
+/// Energy col_scale of element @p uid of @p class_name from
+/// `variable_scales` (per element first, then class-wide), else 1.
+[[nodiscard]] double energy_scale_entry(const Array<VariableScale>& scales,
+                                        std::string_view class_name,
+                                        Uid uid)
+{
+  std::optional<double> class_wide;
+  for (const auto& vs : scales) {
+    if (vs.class_name != class_name || vs.variable != energy_variable) {
+      continue;
+    }
+    if (vs.uid == uid) {
+      return vs.scale;
+    }
+    if (vs.uid == unknown_uid) {
+      class_wide = vs.scale;
+    }
+  }
+  return class_wide.value_or(1.0);
+}
+
+template<typename Elements>
+void check_band_of(std::vector<std::string>& out,
+                   const Array<VariableScale>& scales,
+                   const Elements& elements,
+                   std::string_view class_name)
+{
+  for (const auto& el : elements) {
+    const double eef = el.energy_equivalent_factor.value_or(0.0);
+    if (eef <= 0.0) {
+      continue;
+    }
+    const double scale = energy_scale_entry(scales, class_name, el.uid);
+    const double eff = eef * scale;
+    if (eff < PlanningLP::energy_factor_band_lo
+        || eff > PlanningLP::energy_factor_band_hi)
+    {
+      out.push_back(std::format(
+          "{} '{}' (uid {}): effective energy factor {:.4g} MWh per LP unit "
+          "(energy_equivalent_factor {:.4g} x energy scale {:.4g}) is outside "
+          "[{}, {}]; use energy_scale_mode = energy or set variable_scales",
+          class_name,
+          el.name,
+          el.uid,
+          eff,
+          eef,
+          scale,
+          PlanningLP::energy_factor_band_lo,
+          PlanningLP::energy_factor_band_hi));
+    }
+  }
+}
+
+}  // namespace
+
+std::vector<std::string> PlanningLP::check_energy_scale_band(
+    const Planning& planning)
+{
+  std::vector<std::string> out;
+  const auto& sys = planning.system;
+  const auto& scales = planning.options.variable_scales;
+  check_band_of(
+      out, scales, sys.reservoir_array, Reservoir::class_name.full_name());
+  check_band_of(
+      out, scales, sys.lng_terminal_array, LngTerminal::class_name.full_name());
+  check_band_of(
+      out, scales, sys.battery_array, Battery::class_name.full_name());
+  check_band_of(out,
+                scales,
+                sys.thermal_storage_array,
+                ThermalStorage::class_name.full_name());
+  check_band_of(out,
+                scales,
+                sys.hydrogen_storage_array,
+                HydrogenStorage::class_name.full_name());
+  check_band_of(out,
+                scales,
+                sys.ammonia_storage_array,
+                AmmoniaStorage::class_name.full_name());
+  check_band_of(out,
+                scales,
+                sys.commodity_storage_array,
+                CommodityStorage::class_name.full_name());
+  for (const auto& w : out) {
+    SPDLOG_WARN("{}", w);
+  }
+  return out;
+}
+
 // ── Reservoirs (upper branch only, historical rule) ─────────────────────
 
 void PlanningLP::auto_scale_reservoirs(Planning& planning,
@@ -226,10 +384,11 @@ void PlanningLP::auto_scale_reservoirs(Planning& planning,
       Reservoir::class_name.full_name(),
       [](const Reservoir& rsv) { return max_of(rsv.emax); },
       solver_infinity,
-      StorageScaleBand::upper_only);
+      StorageScaleBand::upper_only,
+      energy_scale_mode(planning));
 
   if (count > 0) {
-    spdlog::info(
+    SPDLOG_INFO(
         "  Auto scale_reservoir: {} energy per-element scale(s) computed",
         count);
   }
@@ -251,10 +410,11 @@ void PlanningLP::auto_scale_lng_terminals(Planning& planning,
       LngTerminal::class_name.full_name(),
       [](const LngTerminal& lng) { return max_of(lng.emax); },
       solver_infinity,
-      StorageScaleBand::upper_only);
+      StorageScaleBand::upper_only,
+      energy_scale_mode(planning));
 
   if (count > 0) {
-    spdlog::info(
+    SPDLOG_INFO(
         "  Auto scale_lng_terminal: computed energy scales for {} LNG "
         "terminals",
         count);
@@ -273,6 +433,9 @@ void PlanningLP::auto_scale_storage(Planning& planning, double solver_infinity)
   const auto& sys = planning.system;
   auto& scales = opts.variable_scales;
   constexpr auto band = StorageScaleBand::symmetric;
+  // AllowancePool has no energy factor: add_energy_scales keeps its size
+  // rule under every mode.
+  const auto mode = energy_scale_mode(planning);
 
   // emax, else installed capacity, else the expansion ceiling.
   const auto size_of = [](const auto& el)
@@ -293,7 +456,8 @@ void PlanningLP::auto_scale_storage(Planning& planning, double solver_infinity)
                                       Battery::class_name.full_name(),
                                       size_of,
                                       solver_infinity,
-                                      band);
+                                      band,
+                                      mode);
   }
 
   std::size_t storage_count = 0;
@@ -305,29 +469,40 @@ void PlanningLP::auto_scale_storage(Planning& planning, double solver_infinity)
                                        ThermalStorage::class_name.full_name(),
                                        size_of,
                                        solver_infinity,
-                                       band);
+                                       band,
+                                       mode);
     storage_count += add_energy_scales(scales,
                                        sys.hydrogen_storage_array,
                                        HydrogenStorage::class_name.full_name(),
                                        size_of,
                                        solver_infinity,
-                                       band);
+                                       band,
+                                       mode);
     storage_count += add_energy_scales(scales,
                                        sys.ammonia_storage_array,
                                        AmmoniaStorage::class_name.full_name(),
                                        size_of,
                                        solver_infinity,
-                                       band);
+                                       band,
+                                       mode);
+    storage_count += add_energy_scales(scales,
+                                       sys.commodity_storage_array,
+                                       CommodityStorage::class_name.full_name(),
+                                       size_of,
+                                       solver_infinity,
+                                       band,
+                                       mode);
     storage_count += add_energy_scales(scales,
                                        sys.allowance_pool_array,
                                        AllowancePool::class_name.full_name(),
                                        size_of,
                                        solver_infinity,
-                                       band);
+                                       band,
+                                       mode);
   }
 
   if (battery_count + storage_count > 0) {
-    spdlog::info(
+    SPDLOG_INFO(
         "  Auto scale_storage: {} battery and {} other storage energy "
         "scale(s) computed",
         battery_count,

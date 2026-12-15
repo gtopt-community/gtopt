@@ -37,6 +37,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from gtopt_shared.output_reader import read_stream_pandas
+from gtopt_shared.committed_csv import read_csv_frame
 from ts2gtopt.cases.bat4b_annual import (
     DEMAND_DAILY_PROFILE,
     D3_BASE_MW,
@@ -549,7 +551,9 @@ class TestWriteFiles:
         """write_bat4b_timeseries creates CSV files when requested."""
         result = write_bat4b_timeseries(tmp_path, year=_YEAR, output_format="csv")
         for path in result.values():
-            assert path.suffix == ".csv"
+            # --compress-csv auto: >= 4 KiB tables are .csv.zst
+            assert path.name.endswith((".csv", ".csv.zst"))
+            assert path.exists()
 
     @pytest.mark.integration
     def test_parquet_demand_schema(self, tmp_path):
@@ -629,7 +633,7 @@ class TestWriteFiles:
     def test_csv_demand_readable(self, tmp_path):
         """Demand CSV must be readable and in the long input layout."""
         write_bat4b_timeseries(tmp_path, year=_YEAR, output_format="csv")
-        df = pd.read_csv(tmp_path / "demand_lmax.csv")
+        df = read_csv_frame(tmp_path / "demand_lmax.csv")
         assert "scenario" in df.columns
         assert "uid" in df.columns
         assert "value" in df.columns
@@ -827,15 +831,18 @@ def _find_gtopt_binary() -> str | None:
 def _read_max_fail_sol(output_dir: Path) -> float:
     """Return the maximum unserved demand (MW) from the gtopt fail_sol output.
 
-    Returns 0.0 if the file does not exist or contains no uid columns.
-    Returns ``float("nan")`` if the output directory is missing entirely.
+    Reads ``Demand/fail_sol`` in any layout (per_scene / per_phase shards,
+    Parquet or CSV, long or wide) through ``gtopt_shared.output_reader``.
+    Returns 0.0 if the stream does not exist (gtopt drops exact zeros) and
+    ``float("nan")`` if the output directory is missing entirely.
     """
-    fail_path = output_dir / "Demand" / "fail_sol.csv"
     if not output_dir.exists():
         return float("nan")
-    if not fail_path.exists():
+    df = read_stream_pandas(output_dir, "Demand/fail_sol")
+    if df is None or df.empty:
         return 0.0
-    df = pd.read_csv(fail_path)
+    if "value" in df.columns:
+        return float(df["value"].abs().max())
     uid_cols = [c for c in df.columns if c.startswith("uid:")]
     if not uid_cols:
         return 0.0
@@ -1012,9 +1019,9 @@ class TestGtoptEndToEnd:
         assert rc == 0, f"gtopt crashed: {stderr}"
         out = tmp_path / "case" / "output"
 
-        # Output writer emits per-(scene,phase) files such as
-        # ``generation_sol_s0_p0.csv``; pick the first one (this case has
-        # exactly one scene × one phase).
+        # Output writer emits ``generation_sol_s0.csv`` (per_scene, the
+        # default) or ``generation_sol_s0_p0.csv`` (per_phase); pick the
+        # first one (this case has exactly one scene × one phase).
         gen_csvs = sorted((out / "Generator").glob("generation_sol*.csv"))
         load_csvs = sorted((out / "Demand").glob("load_sol*.csv"))
         assert gen_csvs, (

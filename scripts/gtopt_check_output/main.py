@@ -8,12 +8,20 @@ import json
 import logging
 import sys
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from gtopt_config import get_version
 from gtopt_shared import sealed_file as sf
+from gtopt_shared.checks import (
+    count_by_severity,
+    finding_line,
+    worst_by_check,
+    write_json_report,
+)
 from gtopt_shared.parallel import WORKERS_ENV, resolve_workers, workers_arg
+from gtopt_shared.json_input import json_files_in, resolve_json_path
 
 from ._battery_simultaneity import DEFAULT_TOL as DEFAULT_BATTERY_SIMULTANEITY_TOL
 from ._checks import Finding, OutputReport, run_all_checks
@@ -24,6 +32,17 @@ from ._negative_duals import (
     DEFAULT_NEG_DUAL_WARN_SHARE,
 )
 from . import _sealed
+from ._levels import (
+    Level,
+    check_aperture_repeats,
+    check_level_bounds,
+    compact_entry,
+    compact_line,
+    discover_levels,
+    level_planning,
+    level_report_path,
+    write_levels_summary,
+)
 from ._reader import load_planning
 
 log = logging.getLogger(__name__)
@@ -50,13 +69,7 @@ Examples:
                                                # numerical-stability monitor
 """
 
-_SEVERITY_COLORS = {
-    "CRITICAL": "\033[91m",
-    "WARNING": "\033[93m",
-    "INFO": "\033[0m",
-}
 _RESET = "\033[0m"
-_SEVERITY_RANK = {"INFO": 0, "WARNING": 1, "CRITICAL": 2}
 
 
 def _print_finding(
@@ -64,33 +77,26 @@ def _print_finding(
 ) -> None:
     if quiet and f.severity == "INFO":
         return
-    if use_color:
-        color = _SEVERITY_COLORS.get(f.severity, "")
-        tag = f"{color}[{f.severity:8s}]{_RESET}"
-    else:
-        tag = f"[{f.severity:8s}]"
-    print(f"  {tag} {f.message}", file=file)
+    print(finding_line(f.severity, f.message, use_color=use_color), file=file)
 
 
 def summary_dict(report: OutputReport) -> dict:
     """JSON-serialisable summary of *report*: finding counts, the
     per-check status, and the ``negative_duals`` / ``loss_eps_exposure`` /
     ``battery_simultaneity`` indicators."""
-    counts = {
-        sev: sum(1 for f in report.findings if f.severity == sev)
-        for sev in ("CRITICAL", "WARNING", "INFO")
-    }
-    checks: dict[str, str] = {}
-    for f in report.findings:
-        worst = checks.get(f.check, "INFO")
-        if _SEVERITY_RANK[f.severity] > _SEVERITY_RANK[worst]:
-            worst = f.severity
-        checks[f.check] = worst
+    counts = count_by_severity(
+        report.findings, ("CRITICAL", "WARNING", "INFO"), lambda f: f.severity
+    )
+    checks = worst_by_check(report.findings, lambda f: f.check, lambda f: f.severity)
     out: dict = {"ok": report.ok, "counts": counts, "checks": checks}
     for key in (
         "negative_duals",
         "loss_eps_exposure",
         "battery_simultaneity",
+        "hydro_negative_lmp",
+        "negative_lmp_impacts",
+        "level_bounds",
+        "aperture_repeats",
         "sealed_outputs",
     ):
         if key in report.indicators:
@@ -100,7 +106,7 @@ def summary_dict(report: OutputReport) -> dict:
 
 def write_summary_json(path: Path, report: OutputReport) -> None:
     """Write :func:`summary_dict` of *report* to *path*."""
-    path.write_text(json.dumps(summary_dict(report), indent=2) + "\n", encoding="utf-8")
+    write_json_report(path, summary_dict(report))
 
 
 @dataclass
@@ -123,6 +129,8 @@ def load_run_planning(
     propagate (a broken planning file is an error, not a skip)."""
     reason = None
     for path in candidates:
+        # x.json falls back to x.json.gz / x.json.zst (the plain file wins).
+        path = resolve_json_path(path)
         if not (path.is_file() or path.with_name(path.name + ".gtseal").is_file()):
             continue
         try:
@@ -139,13 +147,16 @@ def run_analysis(
     json_paths: Path | list[Path],
     *,
     key_file: str | Path | None = None,
-    **check_kwargs: object,
+    planning_hook: Callable[[dict], dict] | None = None,
+    **check_kwargs: Any,
 ) -> Analysis:
     """Load the key (``key_file`` or ``$GTOPT_DECRYPT_KEY_FILE``) and the
     planning, detect confidential mode, and run every check under the
     sealed-output context.  Raises :class:`._sealed.KeyFileError` when
     the key file is unusable or is not a recipient of the sealed
-    outputs; the message never holds key material."""
+    outputs; the message never holds key material.  ``planning_hook``
+    maps the loaded planning before the checks run (a cascade level's
+    model options, :func:`._levels.level_planning`)."""
     candidates = [json_paths] if isinstance(json_paths, Path) else list(json_paths)
     path_name = _sealed.key_file_from(key_file)
     key = _sealed.load_key(path_name) if path_name else None
@@ -154,13 +165,15 @@ def run_analysis(
         if mismatch:
             raise _sealed.KeyFileError(mismatch)
     planning, json_path, why = load_run_planning(candidates, results_dir, key)
+    if planning_hook is not None and planning:
+        planning = planning_hook(planning)
     ctx = _sealed.SealedContext(
         results_dir=results_dir,
         key=key,
         info=_sealed.detect_confidential(results_dir, planning),
     )
     with _sealed.using(ctx):
-        report = run_all_checks(results_dir, planning, **check_kwargs)  # type: ignore[arg-type]
+        report = run_all_checks(results_dir, planning, **check_kwargs)
     if why is not None:
         report.findings.insert(
             0,
@@ -227,6 +240,99 @@ def write_summary(
         encoding="utf-8",
     )
     return path
+
+
+#: Output-check tiers of ``--output-checks`` (run_gtopt) / ``--full``:
+#: ``cheap`` = the default check set, ``full`` = plus the negative-price
+#: pockets / forced injections / loss impacts, ``off`` = no check.
+OUTPUT_CHECK_MODES = ("cheap", "full", "off")
+DEFAULT_OUTPUT_CHECKS = "cheap"
+
+
+def mode_kwargs(mode: str) -> dict[str, Any]:
+    """``run_all_checks`` keyword arguments of an output-check tier."""
+    return {"negative_lmp_impacts": mode == "full"}
+
+
+@dataclass
+class LevelResult:
+    """The checks of one cascade level (or of the final output)."""
+
+    level: Level
+    entry: dict
+    analysis: Analysis | None = None
+    report_path: Path | None = None
+
+
+def check_level(
+    out_dir: Path,
+    level: Level,
+    candidates: list[Path],
+    *,
+    key_file: str | Path | None = None,
+    write: bool = True,
+    **check_kwargs: Any,
+) -> LevelResult:
+    """Run the output checks on *level* (with the model options it was
+    solved with), add its LB / UB / gap, and write
+    ``<out>/checks/<level>.json`` (unless *write* is false).  A failure of the analysis is recorded
+    in the entry (``error``), never raised -- except an unusable decrypt
+    key (:class:`._sealed.KeyFileError`), which the caller handles."""
+    try:
+        analysis = run_analysis(
+            level.results_dir,
+            candidates,
+            key_file=key_file,
+            planning_hook=lambda p: level_planning(p, level),
+            **check_kwargs,
+        )
+    except _sealed.KeyFileError:
+        raise
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        log.warning(
+            "check_output [%s] failed: %s: %s", level.name, type(exc).__name__, exc
+        )
+        entry = compact_entry(level, {"ok": None})
+        entry["error"] = f"{type(exc).__name__}: {exc}"
+        return LevelResult(level=level, entry=entry)
+    findings, bounds = check_level_bounds(level)
+    if bounds:
+        analysis.report.findings[0:0] = findings
+        analysis.report.indicators["level_bounds"] = bounds
+    rep_findings, repeats = check_aperture_repeats(level)
+    if repeats:
+        analysis.report.findings.extend(rep_findings)
+        analysis.report.indicators["aperture_repeats"] = repeats
+    entry = compact_entry(level, summary_dict(analysis.report))
+    if not write:
+        return LevelResult(level=level, entry=entry, analysis=analysis)
+    path = level_report_path(out_dir, level)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    written = write_summary(path, analysis)
+    entry["report"] = str(written)
+    return LevelResult(level=level, entry=entry, analysis=analysis, report_path=written)
+
+
+def check_all_levels(
+    out_dir: Path,
+    candidates: list[Path],
+    *,
+    key_file: str | Path | None = None,
+    levels: list[Level] | None = None,
+    on_level: Callable[[LevelResult], None] | None = None,
+    **check_kwargs: Any,
+) -> list[LevelResult]:
+    """Check every level of the run in *out_dir* (:func:`discover_levels`
+    unless *levels* is given), call *on_level* after each one, and write
+    ``<out>/checks/summary.json``."""
+    results = []
+    for level in levels if levels is not None else discover_levels(out_dir):
+        res = check_level(out_dir, level, candidates, key_file=key_file, **check_kwargs)
+        if on_level is not None:
+            on_level(res)
+        results.append(res)
+    write_levels_summary(out_dir, [r.entry for r in results])
+    return results
 
 
 def make_parser() -> argparse.ArgumentParser:
@@ -412,6 +518,28 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--all-levels",
+        action="store_true",
+        default=False,
+        help=(
+            "check every output set of the run: each cascade level dir "
+            "(<out>/<level>/ with a level_summary.json) and the final "
+            "output, with each level's model options and its LB / UB / "
+            "gap; writes <out>/checks/<level>.json and "
+            "<out>/checks/summary.json and prints one line per level"
+        ),
+    )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        default=False,
+        help=(
+            "full tier: add the negative-price pockets, the forced "
+            "injections below cost and the loss on lines with a negative "
+            "end (needs Line/loss_sol: --write-out ...,extras:Line)"
+        ),
+    )
+    parser.add_argument(
         "--summary-json",
         type=Path,
         default=None,
@@ -503,11 +631,12 @@ def _resolve_paths(
         if not (
             json_path.is_file() or (results_dir / "planning.json.gtseal").is_file()
         ):
-            # 2. case_dir/case_name.json (the original input)
-            json_path = case_dir / f"{case_dir.name}.json"
+            # 2. case_dir/case_name.json (the original input; or its
+            #    .json.gz / .json.zst variant)
+            json_path = resolve_json_path(case_dir / f"{case_dir.name}.json")
         if not json_path.is_file():
-            # 3. any .json in the case dir
-            for candidate in case_dir.glob("*.json"):
+            # 3. any .json (.json.gz, .json.zst) in the case dir
+            for candidate in json_files_in(case_dir):
                 json_path = candidate
                 break
 
@@ -571,6 +700,9 @@ def main(argv: list[str] | None = None) -> None:
     if case_json is not None and case_json != json_path:
         candidates.append(case_json)
 
+    if args.all_levels:
+        sys.exit(_main_all_levels(results_dir, candidates, args, use_color))
+
     # Run checks
     if not args.quiet:
         print()
@@ -626,6 +758,40 @@ def main(argv: list[str] | None = None) -> None:
     sys.exit(1 if n_critical > 0 else 0)
 
 
+def _main_all_levels(
+    results_dir: Path,
+    candidates: list[Path],
+    args: argparse.Namespace,
+    use_color: bool,
+) -> int:
+    """``--all-levels``: check every level, print the findings per level
+    and the compact summary; exit code 1 when any level is critical."""
+
+    def _show(res: LevelResult) -> None:
+        if not args.quiet:
+            print(f"== level {res.level.name} ({res.level.results_dir}) ==")
+            if res.analysis is not None:
+                _report_findings(res.analysis.report, args, use_color)
+            print()
+
+    try:
+        results = check_all_levels(
+            results_dir,
+            candidates,
+            key_file=args.decrypt_key_file,
+            on_level=_show,
+            **_check_kwargs(args),
+        )
+    except _sealed.KeyFileError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print("== output checks per level ==")
+    for res in results:
+        print(f"  {compact_line(res.entry)}")
+    print(f"  summary: {results_dir / 'checks' / 'summary.json'}")
+    return 1 if any(r.entry.get("ok") is False for r in results) else 0
+
+
 def _case_json(args: argparse.Namespace) -> Path | None:
     """The case-level planning JSON (``<case>/<case>.json``), if any."""
     if args.json_file or args.case_dir is None:
@@ -634,7 +800,7 @@ def _case_json(args: argparse.Namespace) -> Path | None:
     return path if path.is_file() else None
 
 
-def _check_kwargs(args: argparse.Namespace) -> dict[str, object]:
+def _check_kwargs(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "loss_arbitrage_tol": args.loss_tol,
         "circulation_factor": args.circulation_factor,
@@ -646,6 +812,7 @@ def _check_kwargs(args: argparse.Namespace) -> dict[str, object]:
         "loss_eps_exposure": args.loss_eps_exposure,
         "battery_simultaneity": args.battery_simultaneity,
         "battery_simultaneity_tol": args.battery_simultaneity_tol,
+        **mode_kwargs("full" if args.full else "cheap"),
         "workers": resolve_workers(getattr(args, "workers", None)),
     }
 

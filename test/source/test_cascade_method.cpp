@@ -614,9 +614,10 @@ public:
   /// Expose the private helper for white-box unit testing.
   [[nodiscard]] auto test_build_level_sddp_opts(
       const std::optional<CascadeLevelMethod>& level_solver,
-      int remaining_budget = -1) const -> SDDPOptions
+      int remaining_budget = -1,
+      std::size_t level_index = 0) const -> SDDPOptions
   {
-    return build_level_sddp_opts(level_solver, remaining_budget);
+    return build_level_sddp_opts(level_solver, remaining_budget, level_index);
   }
 };
 
@@ -717,6 +718,98 @@ TEST_CASE(  // NOLINT
 
     const auto opts = solver.test_build_level_sddp_opts(level, -1);
     CHECK(opts.max_iterations == 30);
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "CascadePlanningMethod build_level_sddp_opts level-0 iteration default")
+{
+  //: cascade level 0 builds the global lower bound from
+  // scratch; with no per-level cap and no global budget it gets a
+  // larger default iteration budget than later levels.  The value
+  // comes from the [sddp] max-iterations-level0 built-in default.
+
+  SUBCASE("level 0 without any cap gets the level-0 default")
+  {
+    SDDPOptions base;
+    base.max_iterations = 100;
+
+    CascadeOptions cascade;
+    TestableCascade solver(std::move(base), std::move(cascade));
+
+    const auto opts =
+        solver.test_build_level_sddp_opts(CascadeLevelMethod {}, -1, 0);
+    CHECK(opts.max_iterations == 500);
+  }
+
+  SUBCASE("level 1 keeps the base default")
+  {
+    SDDPOptions base;
+    base.max_iterations = 100;
+
+    CascadeOptions cascade;
+    TestableCascade solver(std::move(base), std::move(cascade));
+
+    const auto opts =
+        solver.test_build_level_sddp_opts(CascadeLevelMethod {}, -1, 1);
+    CHECK(opts.max_iterations == 100);
+  }
+
+  SUBCASE("explicit per-level cap wins at level 0")
+  {
+    SDDPOptions base;
+    base.max_iterations = 100;
+
+    CascadeOptions cascade;
+    TestableCascade solver(std::move(base), std::move(cascade));
+
+    CascadeLevelMethod level;
+    level.max_iterations = OptInt {30};
+
+    const auto opts = solver.test_build_level_sddp_opts(level, -1, 0);
+    CHECK(opts.max_iterations == 30);
+  }
+
+  SUBCASE("a set global budget keeps the base default at level 0")
+  {
+    // The global max_iterations is a budget, not a per-level default:
+    // when it is set, level 0 inherits the plain base default like
+    // every other level and the budget caps the total.
+    SDDPOptions base;
+    base.max_iterations = 100;
+
+    CascadeOptions cascade;
+    cascade.sddp_options.max_iterations = OptInt {200};
+    TestableCascade solver(std::move(base), std::move(cascade));
+
+    const auto opts =
+        solver.test_build_level_sddp_opts(CascadeLevelMethod {}, -1, 0);
+    CHECK(opts.max_iterations == 100);
+  }
+
+  SUBCASE("no level_solver keeps the base default")
+  {
+    SDDPOptions base;
+    base.max_iterations = 100;
+
+    CascadeOptions cascade;
+    TestableCascade solver(std::move(base), std::move(cascade));
+
+    const auto opts = solver.test_build_level_sddp_opts(std::nullopt, -1, 0);
+    CHECK(opts.max_iterations == 100);
+  }
+
+  SUBCASE("remaining budget still caps the level-0 default")
+  {
+    SDDPOptions base;
+    base.max_iterations = 100;
+
+    CascadeOptions cascade;
+    TestableCascade solver(std::move(base), std::move(cascade));
+
+    const auto opts =
+        solver.test_build_level_sddp_opts(CascadeLevelMethod {}, 10, 0);
+    CHECK(opts.max_iterations == 10);
   }
 }
 

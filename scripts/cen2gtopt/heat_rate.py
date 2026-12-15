@@ -48,6 +48,11 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.case_csv import add_compress_csv_argument
+from gtopt_shared.case_csv import configure as configure_compress_csv
+from gtopt_shared.case_csv import store_csv
+from gtopt_shared.committed_csv import read_csv_dicts
+
 from cen2gtopt._heatrate_cen import (
     FuelCurve,
     build_fuel_curve,
@@ -139,12 +144,13 @@ def _write_csv(path: Path, rows: Iterable[dict[str, Any]], columns: list[str]) -
         for r in rows:
             w.writerow(r)
             n += 1
+    store_csv(path)  # --compress-csv: >= 4 KiB -> .csv.zst
     return n
 
 
 def _read_csv(path: Path) -> list[dict[str, str]]:
-    with path.open(newline="", encoding="utf-8") as fh:
-        return list(csv.DictReader(fh))
+    """Rows of *path* (``x.csv`` or the ``x.csv.zst`` written for it)."""
+    return read_csv_dicts(path)
 
 
 # ---------------------------------------------------------------------------
@@ -808,6 +814,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("-v", "--verbose", action="store_true")
+    add_compress_csv_argument(p)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     pf = sub.add_parser("fetch", help="Download CEN letters from Infotécnica")
@@ -877,6 +884,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    configure_compress_csv(args)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",

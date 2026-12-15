@@ -13,51 +13,31 @@ Picks up *every* future C++ validator automatically with zero drift.
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from gtopt_check_json._checks_common import Finding, Severity
-from gtopt_shared.gtopt_binary import ci_bin_dir
+from gtopt_shared.gtopt_binary import find_gtopt_binary
 
 
-# ── Binary discovery (mirrors gtopt_check_solvers/_binary.py) ─────────────
-
-
-def _standard_build_paths() -> list[Path]:
-    """Return the standard build paths relative to the repo root."""
-    repo = Path(__file__).resolve().parent.parent.parent
-    return [
-        repo / "build" / "standalone" / "gtopt",
-        repo / "build" / "test" / "_deps" / "gtopt-build" / "standalone" / "gtopt",
-        ci_bin_dir() / "gtopt",
-    ]
+# ── Binary discovery: the shared, closed-by-default resolver ─────────────
 
 
 def _find_gtopt_binary() -> str | None:
-    """Locate the gtopt binary.
+    """Locate the gtopt binary (:func:`gtopt_shared.gtopt_binary.find_gtopt_binary`).
 
-    Search order: ``GTOPT_BIN`` env var → ``gtopt`` on ``PATH`` → standard
-    build directories.  Returns ``None`` if no binary is found.
+    ``GTOPT_BIN``, this install, the checkout's build tree; never a bare
+    ``PATH`` search. ``None`` if no binary is found.
     """
-    env_bin = os.environ.get("GTOPT_BIN")
-    if env_bin and Path(env_bin).is_file():
-        return env_bin
+    return find_gtopt_binary()
 
-    on_path = shutil.which("gtopt")
-    if on_path:
-        return on_path
 
-    for candidate in _standard_build_paths():
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-
-    return None
-
+# gtopt --lp-only exit codes of a run that reached validation: 0 = clean,
+# 1 = validation errors (reported through `Validation:` lines).
+_VALIDATION_EXIT_CODES = (0, 1)
 
 # ── Output parsing ────────────────────────────────────────────────────────
 
@@ -73,10 +53,26 @@ _VALIDATION_RE = re.compile(
 )
 
 
+# Matches a `[ts] [critical] <msg>` line: gtopt could not load the case
+# (e.g. a strict-JSON type error) and stopped before any validation ran.
+_CRITICAL_RE = re.compile(r"\[critical\]\s*(?:\[[^\]]*\]\s*)?(?P<msg>.+?)\s*$")
+
+
 def _parse_log_lines(log_text: str) -> list[Finding]:
-    """Convert ``Validation: …`` lines from a gtopt log into Findings."""
+    """Convert ``Validation: …`` and ``[critical]`` lines of a gtopt log
+    into Findings."""
     findings: list[Finding] = []
     for raw_line in log_text.splitlines():
+        c = _CRITICAL_RE.search(raw_line)
+        if c is not None:
+            findings.append(
+                Finding(
+                    check_id="engine_validate",
+                    severity=Severity.CRITICAL,
+                    message=f"gtopt could not load the case: {c.group('msg')}",
+                )
+            )
+            continue
         m = _VALIDATION_RE.search(raw_line)
         if m is None:
             continue
@@ -151,7 +147,7 @@ def check_engine_validate(
             f"log_directory={tmp}",
         ]
         try:
-            subprocess.run(  # noqa: S603
+            proc = subprocess.run(  # noqa: S603
                 cmd,
                 check=False,  # exit-1 on validation error is expected
                 stdout=subprocess.DEVNULL,
@@ -167,8 +163,11 @@ def check_engine_validate(
                 )
             ]
 
+        returncode = getattr(proc, "returncode", 0)
         log_files = sorted(tmp.glob("gtopt_*.log"))
         if not log_files:
+            if returncode not in _VALIDATION_EXIT_CODES:
+                return [_exit_finding(returncode)]
             return [
                 Finding(
                     check_id="engine_validate",
@@ -183,4 +182,23 @@ def check_engine_validate(
 
         log_text = log_files[-1].read_text(encoding="utf-8", errors="replace")
 
-    return _parse_log_lines(log_text)
+    findings = _parse_log_lines(log_text)
+    if returncode not in _VALIDATION_EXIT_CODES and not any(
+        f.severity == Severity.CRITICAL for f in findings
+    ):
+        # gtopt failed without a message we recognise: never report a case
+        # that does not load as clean.
+        findings.append(_exit_finding(returncode))
+    return findings
+
+
+def _exit_finding(returncode: int) -> Finding:
+    """CRITICAL finding for a gtopt run that ended with an unexpected code."""
+    return Finding(
+        check_id="engine_validate",
+        severity=Severity.CRITICAL,
+        message=(
+            f"gtopt --lp-only exited with code {returncode}: the case did not "
+            "load or build, so the engine validation did not run"
+        ),
+    )

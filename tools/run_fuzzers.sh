@@ -147,9 +147,14 @@ for t in "${TARGETS[@]}"; do
   fi
   # Grammar dictionary of the text parsers (keywords, operators, edge
   # literals): guides mutation towards well-formed statements.
-  case "$t" in
-    pampl|constraint_expr) [ "$REPLAY" = 1 ] || args+=(-dict="$SRC/fuzz/pampl.dict") ;;
-  esac
+  # Both carry Spanish UTF-8 element names (accents, ñ, NFC / NFD) and
+  # invalid UTF-8 byte sequences.
+  if [ "$REPLAY" != 1 ]; then
+    case "$t" in
+      pampl|constraint_expr) args+=(-dict="$SRC/fuzz/pampl.dict") ;;
+      planning_json) args+=(-dict="$SRC/fuzz/planning_json.dict") ;;
+    esac
+  fi
   "${NICE_CMD[@]}" "$bin" "${args[@]}" -print_final_stats=1 \
     -artifact_prefix="$ARTIFACTS/$t-" "$corpus" "$seeds" > "$log" 2>&1
   rc=$?

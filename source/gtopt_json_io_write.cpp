@@ -13,15 +13,15 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <string>
 
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_planning.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/json_canonicalize.hpp>
-#include <gtopt/path_sandbox.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/logging.hpp>
 #include <spdlog/stopwatch.h>
 
 namespace gtopt
@@ -43,12 +43,13 @@ namespace
   pub.options.reserve_market_options.delta_array.clear();
   std::string json_text;
   try {
-    json_text = daw::json::to_json(pub);
+    json_text = to_json_text(pub, "planning JSON");
     if (provenance != nullptr && !pub.provenance.has_value()
         && json_text.size() >= 2 && json_text.front() == '{')
     {
       const auto member =
-          std::format("\"provenance\":{}", daw::json::to_json(*provenance));
+          std::format("\"provenance\":{}",
+                      to_json_text(*provenance, "planning JSON provenance"));
       const bool empty_object =
           json_text.find_first_not_of(" \t\r\n", 1) == json_text.rfind('}');
       json_text.insert(1, empty_object ? member : member + ",");
@@ -68,8 +69,8 @@ namespace
   }
   const auto& mode = ConfidentialMode::instance();
   if (!mode.audit_sealed()) {
-    spdlog::info("  {}: confidential reserve-market data omitted",
-                 jpath.string());
+    SPDLOG_INFO("  {}: confidential reserve-market data omitted",
+                jpath.string());
     return {};
   }
   auto conf = jpath;
@@ -79,7 +80,7 @@ namespace
     return std::unexpected(
         std::format("cannot seal {}: {}", conf.string(), w.error()));
   }
-  spdlog::info("  confidential reserve-market data sealed to {}", w->string());
+  SPDLOG_INFO("  confidential reserve-market data sealed to {}", w->string());
   return {};
 }
 
@@ -87,7 +88,7 @@ namespace
 
 std::string planning_to_json_string(const Planning& planning)
 {
-  return daw::json::to_json(planning);
+  return to_json_text(planning, "planning JSON");
 }
 
 std::expected<void, std::string> write_json_output(const Planning& planning,
@@ -111,20 +112,15 @@ std::expected<void, std::string> write_json_output(const Planning& planning,
                     ex.what()));
   }
 
-  auto jfile = sandbox_ofstream(jpath);
-  if (!jfile) {
-    return std::unexpected(
-        std::format("Failed to create JSON output file '{}'", jpath.string()));
-  }
-
   try {
-    auto json_text = daw::json::to_json(planning);
+    auto json_text = to_json_text(planning, "planning JSON");
     if (provenance != nullptr && !planning.provenance.has_value()
         && json_text.size() >= 2 && json_text.front() == '{')
     {
       // Splice the member in as the first key of the top-level object.
       const auto member =
-          std::format("\"provenance\":{}", daw::json::to_json(*provenance));
+          std::format("\"provenance\":{}",
+                      to_json_text(*provenance, "planning JSON provenance"));
       const bool empty_object =
           json_text.find_first_not_of(" \t\r\n", 1) == json_text.rfind('}');
       json_text.insert(1, empty_object ? member : member + ",");
@@ -137,7 +133,22 @@ std::expected<void, std::string> write_json_output(const Planning& planning,
     if (dialect_opt.has_value() && !dialect_opt->empty()) {
       json_text = decanonicalize_json_keys(json_text, *dialect_opt);
     }
-    jfile << json_text << '\n';
+    json_text += '\n';
+    // Atomic replace: a full disk or a quota never leaves
+    // a truncated JSON file under the final name.  The directory must
+    // exist, as with the plain stream before.
+    if (auto written = write_file_atomic(jpath,
+                                         json_text,
+                                         AtomicFileOptions {
+                                             .create_parents = false,
+                                         });
+        !written)
+    {
+      return std::unexpected(
+          std::format("Failed to create JSON output file '{}': {}",
+                      jpath.string(),
+                      written.error()));
+    }
   } catch (const daw::json::json_exception& ex) {
     return std::unexpected(
         std::format("JSON serialization error for file '{}': {}",
@@ -145,7 +156,7 @@ std::expected<void, std::string> write_json_output(const Planning& planning,
                     ex.what()));
   }
 
-  spdlog::info("  Write system json file time {:.3f}s", sw.elapsed().count());
+  SPDLOG_INFO("  Write system json file time {:.3f}s", sw.elapsed().count());
   return {};
 }
 
@@ -154,9 +165,9 @@ std::string planning_options_to_json(const PlanningOptions& options)
   if (confidential_mode_active()) {
     PlanningOptions redacted = options;
     redact_confidential_options(redacted);
-    return daw::json::to_json(redacted);
+    return to_json_text(redacted, "planning options");
   }
-  return daw::json::to_json(options);
+  return to_json_text(options, "planning options");
 }
 
 }  // namespace gtopt

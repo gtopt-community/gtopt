@@ -149,6 +149,17 @@ does not apply.
   `--loss-tangents 12` (4 tangents per tramo for Num.Tramos = 3) reaches
   0.9-1.05× for about 6 more rows per line-block.
 
+## Running a case without losses
+
+Per-line values win over the global ones: a case whose lines carry
+`use_line_losses: true` (as `ose2gtopt` writes) keeps its losses under
+`--set model_options.use_line_losses=false` or
+`line_losses_mode=none`, and the build warns with the count of such
+lines.  To compare with a lossless run use `--no-line-losses`, i.e.
+`use_line_losses = false` plus `model_options.line_losses_override =
+true`, which applies the global switch to every line.  The override
+also forces a global `line_losses_mode` on every line.
+
 ## References
 
 [1] B. Eldridge, R. O'Neill, A. Castillo, "An Improved Method for the DCOPF

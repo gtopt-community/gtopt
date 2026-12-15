@@ -32,6 +32,7 @@ namespace gtopt
 // Forward declarations — only pointers/references are used in the API.
 struct Bus;
 struct Line;
+struct Generator;
 class PlanningOptionsLP;
 
 /**
@@ -88,5 +89,28 @@ auto detect_islands_and_fix_references(Array<Bus>& buses,
                                        const Array<Line>& lines,
                                        const PlanningOptionsLP& options)
     -> std::size_t;
+
+/**
+ * @brief LinDistFlow buses with no electrical path to a voltage source.
+ *
+ * Union-Find over every line (`bus_a != bus_b`, statically active, any
+ * reactance), then every island of LinDistFlow-zone buses without a
+ * source is isolated.  A source is a bus with `reference_voltage` or
+ * `reference_theta` (both user-set: the DC reference auto-pin never
+ * touches a LinDistFlow-zone bus), a bus with a generator, or a bus
+ * outside the LinDistFlow zone of the mixed model (its `w` is fixed at
+ * its set point).  Matpower / PowerModels treat such buses as isolated
+ * (bus type 4): their voltage is undefined, so the LinDistFlow voltage
+ * rows must not be emitted (`model_options.ldf_isolated_bus_mode`).
+ *
+ * Empty unless `network_model = "lindistflow"` on a multi-bus network.
+ *
+ * @return Indices into @p buses of the isolated buses, ascending.
+ */
+[[nodiscard]] auto detect_ldf_isolated_buses(const Array<Bus>& buses,
+                                             const Array<Line>& lines,
+                                             const Array<Generator>& generators,
+                                             const PlanningOptionsLP& options)
+    -> std::vector<std::size_t>;
 
 }  // namespace gtopt

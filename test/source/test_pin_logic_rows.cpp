@@ -15,15 +15,15 @@
 #include <tuple>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/lp_equilibration.hpp>
 #include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -273,7 +273,7 @@ namespace
 // Kirchhoff network, LP-relaxed so the duals are defined.
 Planning make_uc_planning(bool pin_rows)
 {
-  auto planning = daw::json::from_json<Planning>(R"json(
+  auto planning = gtopt::test_json::planning_from_json(R"json(
 {
   "options": {
     "annual_discount_rate": 0.0,

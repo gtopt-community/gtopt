@@ -32,6 +32,10 @@ public:
 private:
   FSched m_sched_;
   array_vector_uid_idx_v m_arrow_array_uid_;
+  /// Arrow values of a file-backed schedule, resolved once (see
+  /// `InputTraits::resolve_sched_values`); empty otherwise or when
+  /// `input_options.schedule_value_cache` is false.
+  sched_values_t<Type> m_values_ {};
 
 public:
   Schedule() = default;
@@ -49,13 +53,17 @@ public:
       : m_sched_(std::move(psched))
       , m_arrow_array_uid_(ic.template get_array_index<Type, FSched, Uid...>(
             m_sched_, cname, id))
+      , m_values_(schedule_value_cache_enabled(ic.system_context())
+                      ? resolve_sched_values<Type>(m_arrow_array_uid_)
+                      : sched_values_t<Type> {})
   {
     SPDLOG_DEBUG("Schedule: cname '{}' id '{} {}'", cname, id.first, id.second);
   }
 
   [[nodiscard]] constexpr Type at(Uid... uids) const
   {
-    return at_sched<Type>(m_sched_, m_arrow_array_uid_, uids...);
+    return at_sched_cached<Type>(
+        m_sched_, m_arrow_array_uid_, &m_values_, uids...);
   }
 
   /// Optional block-level lookup: returns std::nullopt when the key is
@@ -63,7 +71,8 @@ public:
   /// callers can skip missing entries without catching out_of_range.
   [[nodiscard]] constexpr std::optional<Type> optval(Uid... uids) const
   {
-    return optval_sched<Type>(m_sched_, m_arrow_array_uid_, uids...);
+    return optval_sched_cached<Type>(
+        m_sched_, m_arrow_array_uid_, &m_values_, uids...);
   }
 };
 
@@ -81,6 +90,10 @@ public:
 private:
   OptFSched m_sched_;
   array_vector_uid_idx_v m_arrow_array_uids_;
+  /// Arrow values of a file-backed schedule, resolved once (see
+  /// `InputTraits::resolve_sched_values`); empty otherwise or when
+  /// `input_options.schedule_value_cache` is false.
+  sched_values_t<Type> m_values_ {};
 
 public:
   OptSchedule() = default;
@@ -101,6 +114,9 @@ public:
     if (m_sched_) {
       m_arrow_array_uids_ = ic.template get_array_index<Type, FSched, Uid...>(
           m_sched_.value(), cname, id);
+      if (schedule_value_cache_enabled(ic.system_context())) {
+        m_values_ = resolve_sched_values<Type>(m_arrow_array_uids_);
+      }
     }
   }
 
@@ -114,7 +130,8 @@ public:
   [[nodiscard]] constexpr std::optional<Type> at(Uid... uids) const
   {
     if (m_sched_) {
-      return at_sched<Type>(*m_sched_, m_arrow_array_uids_, uids...);
+      return at_sched_cached<Type>(
+          *m_sched_, m_arrow_array_uids_, &m_values_, uids...);
     }
     return {};
   }
@@ -122,7 +139,8 @@ public:
   [[nodiscard]] constexpr std::optional<Type> optval(Uid... uids) const
   {
     if (m_sched_) {
-      return optval_sched<Type>(*m_sched_, m_arrow_array_uids_, uids...);
+      return optval_sched_cached<Type>(
+          *m_sched_, m_arrow_array_uids_, &m_values_, uids...);
     }
     return {};
   }

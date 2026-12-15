@@ -76,10 +76,11 @@ Usage
 -----
 ::
 
-    gtopt_check_lp problem.lp
+    gtopt_check_lp problem.lp.zst            # zstd LP file (gtopt's default)
     gtopt_check_lp problem.lp.gz             # gzip-compressed LP file
     gtopt_check_lp problem.lp.gzip           # alternative gzip extension
-    gtopt_check_lp --last                       # auto-find newest error*.lp[.gz]
+    gtopt_check_lp problem.lp                # plain LP (lp_compression=none)
+    gtopt_check_lp --last                       # newest error*.lp[.zst|.gz]
     gtopt_check_lp problem.lp --analyze-only
     gtopt_check_lp problem.lp --quiet           # non-failing, used by gtopt
     gtopt_check_lp problem.lp --solver coinor
@@ -291,10 +292,11 @@ def check_lp(  # pylint: disable=too-many-arguments
     Parameters
     ----------
     lp_path:
-        Path to the LP file to analyze.  Plain ``.lp`` files and
-        gzip-compressed ``.lp.gz`` / ``.lp.gzip`` files are both accepted.
-        When the exact path does not exist, the function automatically tries
-        ``lp_path + ".gz"`` and ``lp_path + ".gzip"`` as fallbacks.
+        Path to the LP file to analyze.  Plain ``.lp`` files, zstd
+        ``.lp.zst`` files (what gtopt writes by default) and gzip
+        ``.lp.gz`` / ``.lp.gzip`` files are all accepted.  When the exact
+        path does not exist, the function automatically tries
+        ``lp_path + ".zst"``, ``".gz"`` and ``".gzip"`` as fallbacks.
     analyze_only:
         When True, perform only static analysis (no solver invocation).
     solver:
@@ -364,7 +366,7 @@ def check_lp(  # pylint: disable=too-many-arguments
     # variable avoids shadowing the caller's `email` parameter.
     filtered_email = "" if no_neos else email
 
-    # Resolve LP path: if the given path doesn't exist, try .gz / .gzip
+    # Resolve LP path: if the given path doesn't exist, try .zst / .gz / .gzip
     # compressed variants automatically.
     resolved = resolve_lp_path(lp_path)
     if resolved is None:

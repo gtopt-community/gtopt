@@ -13,14 +13,17 @@
 
 #include <algorithm>
 #include <format>
+#include <stdexcept>
+#include <tuple>
 
 #include <gtopt/coupler_fail_closed.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/turbine_lp.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/water_travel.hpp>
 
 namespace gtopt
 {
@@ -31,6 +34,25 @@ TurbineLP::TurbineLP(const Turbine& pturbine, InputContext& ic)
     , efficiency(ic, Element::class_name, id(), std::move(turbine().efficiency))
     , capacity(ic, Element::class_name, id(), std::move(turbine().capacity))
 {
+  // Guard rail: an invalid travel-time setting must never be silently
+  // read as "no delay" (validate_planning reports the same message).
+  if (const auto err = water_travel_error(turbine()); !err.empty()) {
+    throw std::invalid_argument(err);
+  }
+}
+
+WaterTravelMode TurbineLP::travel_mode(const SystemContext& sc) const
+{
+  return resolve_water_travel_mode(
+      sc, turbine().water_travel(), uses_junctions() && has_junction_b());
+}
+
+bool TurbineLP::outlet_active(const SystemContext& sc,
+                              const StageLP& stage) const
+{
+  return is_active(stage)
+      && sc.element<JunctionLP>(junction_a_sid()).is_active(stage)
+      && sc.element<JunctionLP>(junction_b_sid()).is_active(stage);
 }
 
 /**
@@ -45,7 +67,7 @@ TurbineLP::TurbineLP(const Turbine& pturbine, InputContext& ic)
  * Adds constraints that enforce the relationship between water flow through
  * the turbine and electrical power generation based on the conversion rate.
  */
-bool TurbineLP::add_to_lp(const SystemContext& sc,
+bool TurbineLP::add_to_lp(SystemContext& sc,
                           const ScenarioLP& scenario,
                           const StageLP& stage,
                           LinearProblem& lp)
@@ -154,18 +176,27 @@ bool TurbineLP::add_to_lp(const SystemContext& sc,
     BIndexHolder<ColIndex> fcols;
     map_reserve(fcols, blocks.size());
 
+    // Water travel time of the outlet: the arrival (not the release)
+    // credits `junction_b` (WaterTravelRoute, after the block loop).
+    const auto routing =
+        balance_rows_b != nullptr ? travel_mode(sc) : WaterTravelMode::none;
     const auto use_drain = drain();
+    const bool generator_active = generator.is_active(stage);
     for (auto&& block : blocks) {
       const auto buid = block.uid();
       // Tolerate the zero-pmax P1 skip in generator_lp: no generation
-      // column means there is no power unknown to bind, so the whole
-      // flow arc + conversion row for this block is dropped.
+      // column means gen = 0.  A non-drain turbine (`gen = rate * flow`)
+      // then passes no water, so the whole flow arc + conversion row for
+      // this block is dropped.  A drain turbine (`gen <= rate * flow`)
+      // may still pass water with gen = 0, exactly as in the un-reduced
+      // LP: keep its flow column, without the (vacuous) conversion row.
+      // An INACTIVE generator keeps the old behaviour (no water through
+      // the turbine) in both modes.
       const auto gcol_opt =
           generator.lookup_generation_col(scenario, stage, buid);
-      if (!gcol_opt) {
+      if (!gcol_opt && !(use_drain && generator_active)) {
         continue;
       }
-      const auto gcol = *gcol_opt;
 
       // Turbine-owned flow variable.  Turbines have no expansion model
       // (plain ObjectLP, no CapacityBase), so the fixed per-stage capacity
@@ -188,9 +219,14 @@ bool TurbineLP::add_to_lp(const SystemContext& sc,
 
       // hydraulic balance: debit junction_a, credit junction_b (if any)
       lp.row_at(balance_rows_a.at(buid))[fc] = -1.0;
-      if (balance_rows_b != nullptr) {
+      if (balance_rows_b != nullptr && routing == WaterTravelMode::none) {
         lp.row_at(balance_rows_b->at(buid))[fc] = 1.0;
       }
+
+      if (!gcol_opt) {
+        continue;  // drain turbine, gen = 0: `0 <= rate * flow` holds
+      }
+      const auto gcol = *gcol_opt;
 
       // conversion: gen_power == conversion_rate × flow (≤ when draining)
       auto rrow = SparseRow {
@@ -204,6 +240,33 @@ bool TurbineLP::add_to_lp(const SystemContext& sc,
       rrow[gcol] = 1.0;
       rrows[buid] =
           lp.add_row(std::move(use_drain ? rrow.less_equal(0) : rrow.equal(0)));
+    }
+
+    if (routing != WaterTravelMode::none) {
+      WaterTravelRoute::SourceCols sources;
+      map_reserve(sources, fcols.size());
+      for (const auto& [buid, col] : fcols) {
+        sources[buid] = {col};
+      }
+      m_route_.add_to_lp(
+          sc,
+          scenario,
+          stage,
+          lp,
+          {
+              .class_name = Element::class_name,
+              .uid = uid(),
+              .names = &water_travel_names,
+              .buffer_classes = &turbine_buffer_classes,
+              .mode = routing,
+              .travel_time = turbine().travel_time.value_or(0.0),
+              .buffers = turbine().travel_buffers.value_or(1),
+              .initial_transit_flow = turbine().initial_transit_flow,
+          },
+          sources,
+          *balance_rows_b,
+          1.0,
+          [this, &sc](const StageLP& s) { return outlet_active(sc, s); });
     }
 
     const auto st_key = std::tuple {scenario.uid(), stage.uid()};
@@ -364,6 +427,8 @@ bool TurbineLP::add_to_output(OutputContext& out) const
   // Built-in waterway mode: emit the turbine-owned flow solution (empty
   // for waterway/flow-connected turbines, which own no flow column).
   out.add_col_sol(cname, FlowName, id(), flow_cols);
+  // Outlet travel time (empty unless a travel time is active).
+  m_route_.add_to_output(out, cname, id(), water_travel_names);
 
   return true;
 }

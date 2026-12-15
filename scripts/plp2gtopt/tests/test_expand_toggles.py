@@ -218,6 +218,7 @@ def writer_with_dummy_parsers(monkeypatch):
     writer.parser.parsed_data["stage_parser"] = SimpleNamespace(get_all=lambda: [])
 
     calls: dict[str, int] = {"laja": 0, "maule": 0, "lng": 0}
+    venting: list[bool] = []
 
     def _fake_laja(self, cfg, stage_parser, output_dir):
         calls["laja"] += 1
@@ -225,13 +226,15 @@ def writer_with_dummy_parsers(monkeypatch):
     def _fake_maule(self, cfg, stage_parser, output_dir):
         calls["maule"] += 1
 
-    def _fake_lng(self, cfg):
+    def _fake_lng(self, cfg, allow_venting=False):
         calls["lng"] += 1
+        venting.append(allow_venting)
 
     monkeypatch.setattr(GTOptWriter, "_expand_laja", _fake_laja)
     monkeypatch.setattr(GTOptWriter, "_expand_maule", _fake_maule)
     monkeypatch.setattr(GTOptWriter, "_expand_lng", _fake_lng)
 
+    writer.lng_venting_calls = venting
     return writer, calls
 
 
@@ -286,6 +289,16 @@ class TestProcessLngToggle:
         assert calls == {"laja": 0, "maule": 0, "lng": 1}
         # No intermediate lng_dat.json written.
         assert not (tmp_path / "lng_dat.json").exists()
+
+    def test_lng_vent_closed_by_default(self, writer_with_dummy_parsers, tmp_path):
+        writer, _ = writer_with_dummy_parsers
+        writer.process_lng({"output_dir": tmp_path})
+        assert writer.lng_venting_calls == [False]
+
+    def test_legacy_profile_keeps_lng_vent(self, writer_with_dummy_parsers, tmp_path):
+        writer, _ = writer_with_dummy_parsers
+        writer.process_lng({"output_dir": tmp_path, "plp_legacy": True})
+        assert writer.lng_venting_calls == [True]
 
     def test_no_expand_lng_skips(self, writer_with_dummy_parsers, tmp_path):
         writer, calls = writer_with_dummy_parsers

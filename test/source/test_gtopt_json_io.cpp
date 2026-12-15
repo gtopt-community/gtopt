@@ -28,6 +28,7 @@
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_strict.hpp>
 #include <gtopt/planning.hpp>
+#include <gtopt/platform/process.hpp>
 
 using namespace gtopt;
 // NOLINTBEGIN(readability-trailing-comma)
@@ -255,6 +256,115 @@ TEST_CASE(
   std::filesystem::remove_all(dir);
 }
 
+TEST_CASE(
+    "load_user_constraints: identical param re-declared across PAMPL "
+    "files loads once (#1000)")  // NOLINT
+{
+  // Legacy plexos2gtopt output declares `param soft_floor_penalty = 10;`
+  // in every uc_<family>.pampl file that uses the soft tier, and gtopt
+  // used to reject the whole batch with exit 3.  An identical
+  // re-declaration now loads with a warning and a single
+  // user_param_array entry; the constraints of every file keep their
+  // penalty because the ident is resolved at parse time.
+  const auto dir = unique_tmpdir("uc_pampl_dup_same");
+  const auto uc_a = (dir / "uc_operational.pampl").string();
+  const auto uc_b = (dir / "uc_reserve.pampl").string();
+  {
+    std::ofstream ofs(uc_a);
+    ofs << "param soft_floor_penalty = 10;\n"
+        << "constraint ucA penalty soft_floor_penalty: "
+        << "generator(\"G1\").generation >= 1;\n";
+  }
+  {
+    std::ofstream ofs(uc_b);
+    ofs << "param soft_floor_penalty = 10;\n"
+        << "constraint ucB penalty soft_floor_penalty: "
+        << "generator(\"G2\").generation >= 2;\n";
+  }
+
+  Planning planning {};
+  planning.system.user_constraint_files = {uc_a, uc_b};
+
+  const auto result = load_user_constraints(planning);
+  REQUIRE(result.has_value());
+  CHECK(planning.system.user_constraint_array.size() == 2);
+  REQUIRE(planning.system.user_param_array.size() == 1);
+  CHECK(planning.system.user_param_array[0].name == "soft_floor_penalty");
+  CHECK(planning.system.user_param_array[0].value.value_or(0.0)
+        == doctest::Approx(10.0));
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE(
+    "load_user_constraints: conflicting param value across PAMPL files "
+    "returns error")  // NOLINT
+{
+  // Same name, DIFFERENT value: the two definitions would fight over one
+  // name, so the batch is still rejected (the #1000 tolerance only
+  // covers identical re-declarations).
+  const auto dir = unique_tmpdir("uc_pampl_dup_conflict");
+  const auto uc_a = (dir / "a.pampl").string();
+  const auto uc_b = (dir / "b.pampl").string();
+  {
+    std::ofstream ofs(uc_a);
+    ofs << "param soft_floor_penalty = 10;\n";
+  }
+  {
+    std::ofstream ofs(uc_b);
+    ofs << "param soft_floor_penalty = 20;\n";
+  }
+
+  Planning planning {};
+  planning.system.user_constraint_files = {uc_a, uc_b};
+
+  const auto result = load_user_constraints(planning);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().contains("already defined"));
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("load_user_constraints: PAMPL param vs JSON user_param_array")
+// NOLINT
+{
+  const auto dir = unique_tmpdir("uc_pampl_vs_json_param");
+  const auto uc_a = (dir / "a.pampl").string();
+  {
+    std::ofstream ofs(uc_a);
+    ofs << "param soft_floor_penalty = 10;\n"
+        << "constraint ucA penalty soft_floor_penalty: "
+        << "generator(\"G1\").generation >= 1;\n";
+  }
+
+  SUBCASE("identical value is accepted")
+  {
+    Planning planning {};
+    planning.system.user_param_array = {
+        UserParam {.name = "soft_floor_penalty", .value = 10.0}};
+    planning.system.user_constraint_file = uc_a;
+
+    const auto result = load_user_constraints(planning);
+    REQUIRE(result.has_value());
+    CHECK(planning.system.user_param_array.size() == 1);
+    CHECK(planning.system.user_constraint_array.size() == 1);
+  }
+
+  SUBCASE("different value returns error")
+  {
+    Planning planning {};
+    planning.system.user_param_array = {
+        UserParam {.name = "soft_floor_penalty", .value = 20.0}};
+    planning.system.user_constraint_file = uc_a;
+
+    const auto result = load_user_constraints(planning);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().contains("already defined"));
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
 // ─── parse_planning_json / parse_planning_files extra coverage ─────────────
 
 TEST_CASE("parse_planning_json: direct string_view entry point")  // NOLINT
@@ -414,11 +524,9 @@ TEST_CASE("parse_planning_files: malformed JSON returns error")  // NOLINT
   // 1 byte before it whenever the error was within the first 50
   // characters).
   {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv(std::string {k_json_lenient_env}.c_str(), "1", 1);
+    platform::set_env(std::string {k_json_lenient_env}, "1");
     const auto lenient = parse_planning_files({bad_path});
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::unsetenv(std::string {k_json_lenient_env}.c_str());
+    platform::unset_env(std::string {k_json_lenient_env});
     REQUIRE_FALSE(lenient.has_value());
     CHECK(lenient.error().contains("bad.json"));
     CHECK(lenient.error().contains("near line: 1 col: "));

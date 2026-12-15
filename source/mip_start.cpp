@@ -21,14 +21,17 @@
 #include <arrow/csv/api.h>
 #include <arrow/io/api.h>
 #include <gtopt/confidential_mode.hpp>
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/domain_rules.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/mip_start.hpp>
 #include <gtopt/mip_start_dive.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/scope_exit.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/whole_number.hpp>
 
 namespace gtopt
 {
@@ -72,10 +75,10 @@ void apply_seed_and_domain_rules(const MipStartContext& ctx,
     if (auto loaded = load_seed_commitment(*sf)) {
       seed = std::move(*loaded);
     } else {
-      spdlog::warn("MIP-start[{}]: seed_solution_file '{}' not loaded: {}",
-                   generator_name,
-                   *sf,
-                   loaded.error().message);
+      SPDLOG_WARN("MIP-start[{}]: seed_solution_file '{}' not loaded: {}",
+                  generator_name,
+                  *sf,
+                  loaded.error().message);
     }
   }
   const DomainRulePipeline pipeline =
@@ -86,9 +89,9 @@ void apply_seed_and_domain_rules(const MipStartContext& ctx,
                                          .injections = ctx.injections,
                                      });
   if (flipped > 0) {
-    spdlog::info("MIP-start[{}]: domain rules flipped {} status values",
-                 generator_name,
-                 flipped);
+    SPDLOG_INFO("MIP-start[{}]: domain rules flipped {} status values",
+                generator_name,
+                flipped);
   }
 }
 
@@ -214,14 +217,14 @@ public:
   {
     const auto& path = ctx.opts.from_file;
     if (!path.has_value() || path->empty()) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "MIP-start[file]: no mip_start.from_file configured; nothing to "
           "replay");
       return std::nullopt;
     }
     auto in = sandbox_ifstream(*path);
     if (!in) {
-      spdlog::error("MIP-start[file]: cannot open '{}' for reading", *path);
+      SPDLOG_ERROR("MIP-start[file]: cannot open '{}' for reading", *path);
       return std::nullopt;
     }
     record_input_file(manifest_role::mip_start, *path);
@@ -242,7 +245,7 @@ public:
       start.assign(sol.begin(), sol.end());
     } else {
       if (!sol.empty()) {
-        spdlog::warn(
+        SPDLOG_WARN(
             "MIP-start[file]: relaxation primal size {} != ncols {}; using a "
             "zero base under the dumped values",
             sol.size(),
@@ -260,7 +263,7 @@ public:
       if (token == "ncols") {
         in >> file_ncols;
         if (file_ncols != ncols) {
-          spdlog::error(
+          SPDLOG_ERROR(
               "MIP-start[file]: column-count mismatch (dump ncols={}, this LP "
               "ncols={}); refusing to replay a start built for a different LP",
               file_ncols,
@@ -278,17 +281,23 @@ public:
         continue;
       }
       // Otherwise `token` is a column index; the next token is its value.
-      int idx = -1;
       double value = 0.0;
-      try {
-        idx = std::stoi(token);
-      } catch (const std::exception&) {
+      if (token.front() != '-' && (token.front() < '0' || token.front() > '9'))
+      {
         continue;  // not an index token; skip
       }
+      // The whole token: `std::stoi` read "12abc" as column 12.  A
+      // malformed index drops its value too, keeping the pairs aligned.
+      const auto parsed = parse_whole_number<int>(token);
       in >> value;
       if (in.fail()) {
         break;
       }
+      if (!parsed) {
+        ++skipped;
+        continue;
+      }
+      const int idx = *parsed;
       const auto u = static_cast<std::size_t>(idx);
       if (idx < 0 || u >= ncols) {
         ++skipped;
@@ -303,7 +312,7 @@ public:
     }
 
     if (placed_int == 0) {
-      spdlog::error(
+      SPDLOG_ERROR(
           "MIP-start[file]: dump '{}' yielded no usable integer values "
           "(continuous placed={}, out-of-range skipped={})",
           *path,
@@ -311,7 +320,7 @@ public:
           skipped);
       return std::nullopt;
     }
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[file]: replayed {} integer + {} continuous values from "
         "'{}' ({} skipped, {} integer cols in this LP)",
         placed_int,
@@ -329,7 +338,7 @@ void report_saturated_rows(LinearInterface& li, int max_items)
 {
   const auto duals = li.get_row_dual_raw();
   if (duals.empty()) {
-    spdlog::info("MIP-start: no row duals available; cannot report saturation");
+    SPDLOG_INFO("MIP-start: no row duals available; cannot report saturation");
     return;
   }
   constexpr double tol = 1e-7;
@@ -352,14 +361,14 @@ void report_saturated_rows(LinearInterface& li, int max_items)
     }
   }
   if (hits.empty()) {
-    spdlog::info("MIP-start: LP relaxation has no binding (saturated) rows");
+    SPDLOG_INFO("MIP-start: LP relaxation has no binding (saturated) rows");
     return;
   }
   std::ranges::sort(hits,
                     [](const Hit& a, const Hit& b) { return a.mag > b.mag; });
 
   const int n = std::min<int>(static_cast<int>(hits.size()), max_items);
-  spdlog::info(
+  SPDLOG_INFO(
       "MIP-start: {} binding (saturated) rows in LP relaxation (top {}):",
       hits.size(),
       n);
@@ -367,13 +376,13 @@ void report_saturated_rows(LinearInterface& li, int max_items)
     const auto& hit = hits[static_cast<std::size_t>(k)];
     const auto* lbl = li.row_label_at(RowIndex {hit.row});
     if (lbl != nullptr) {
-      spdlog::info("  [{}] {}:{} dual={:.6g}",
-                   hit.row,
-                   lbl->class_name,
-                   lbl->constraint_name,
-                   hit.dual);
+      SPDLOG_INFO("  [{}] {}:{} dual={:.6g}",
+                  hit.row,
+                  lbl->class_name,
+                  lbl->constraint_name,
+                  hit.dual);
     } else {
-      spdlog::info("  [{}] row_{} dual={:.6g}", hit.row, hit.row, hit.dual);
+      SPDLOG_INFO("  [{}] row_{} dual={:.6g}", hit.row, hit.row, hit.dual);
     }
   }
 }
@@ -469,7 +478,7 @@ void lift_floors(LinearInterface& li, std::vector<ServedLoadFloor>& floors)
   for (int r = 0;; ++r) {
     auto fx = solve_fixed_integer_lp(li, ctx.int_cols, cand, lp_opts);
     if (fx.feasible) {
-      spdlog::info(
+      SPDLOG_INFO(
           "MIP-start[guard]: start serves the relaxation's load after {} "
           "repair round(s) (fixed-integer LP obj={})",
           r,
@@ -481,7 +490,7 @@ void lift_floors(LinearInterface& li, std::vector<ServedLoadFloor>& floors)
     }
     const auto el = solve_elastic_lp(li, ctx.int_cols, cand, 0.0, elastic_opts);
     if (el.size() != cand.size()) {
-      spdlog::warn("MIP-start[guard]: elastic LP failed; stopping repair");
+      SPDLOG_WARN("MIP-start[guard]: elastic LP failed; stopping repair");
       break;
     }
     int moved = 0;
@@ -495,7 +504,7 @@ void lift_floors(LinearInterface& li, std::vector<ServedLoadFloor>& floors)
           (d > 0.0) ? std::ceil(el[j] - int_tol) : std::floor(el[j] + int_tol);
       ++moved;
     }
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[guard]: repair round {}: elastic LP moves {} "
         "integer cells",
         r + 1,
@@ -549,37 +558,32 @@ std::expected<void, Error> dump_integer_solution(const LinearInterface& li,
     }
   }
 
-  auto out = sandbox_ofstream(path, std::ios::trunc);
-  if (!out) {
-    return std::unexpected(Error {
-        .code = ErrorCode::FileIOError,
-        .message =
-            std::format("MIP-start dump: cannot open '{}' for writing", path),
-    });
-  }
   // The dump carries the COMPLETE solution — every column, integer AND
   // continuous — so a replay (`FileMipStart`) reconstructs a CONSISTENT
   // start.  Dumping only the integers forced the replay to complete the
   // start with the RELAXATION continuous, a mutually inconsistent vector
   // that strict backend feasibility checks (CPLEX CHECKFEAS) reject even
   // when the integers are the exact optimum.
-  out << "# gtopt mip_start complete solution (index value)\n";
-  out << std::format("ncols {}\n", ncols);
-  out << std::format("nint {}\n", nint);
+  std::string text;
+  text += "# gtopt mip_start complete solution (index value)\n";
+  text += std::format("ncols {}\n", ncols);
+  text += std::format("nint {}\n", nint);
   for (int i = 0; i < ncols; ++i) {
     // `{}` renders the shortest round-trippable representation of the double.
-    out << std::format("{} {}\n", i, sol[static_cast<std::size_t>(i)]);
+    text += std::format("{} {}\n", i, sol[static_cast<std::size_t>(i)]);
   }
-  if (!out) {
+  // Atomic: the former ofstream checked the stream before
+  // its close, so a full disk at the final flush left a truncated dump.
+  if (auto w = fio::write_atomic(path, text, fio::FileClass::bulk); !w) {
     return std::unexpected(Error {
         .code = ErrorCode::FileIOError,
-        .message = std::format("MIP-start dump: write to '{}' failed", path),
+        .message = std::format("MIP-start dump: {}", w.error().message()),
     });
   }
-  spdlog::info("MIP-start dump: wrote {} columns ({} integer) to '{}'",
-               ncols,
-               nint,
-               path);
+  SPDLOG_INFO("MIP-start dump: wrote {} columns ({} integer) to '{}'",
+              ncols,
+              nint,
+              path);
   return {};
 }
 
@@ -591,16 +595,18 @@ std::expected<SeedCommitmentMap, Error> load_seed_commitment(
   // skipping and type inference are handled by a battle-tested reader instead
   // of a bespoke parser.  Required header + columns: `generator_uid` (int),
   // `block_uid` (int), `u` (0/1 status).
-  auto maybe_infile = sandbox_open_readable(path);
-  if (!maybe_infile.ok()) {
+  // `x.csv` named but `x.csv.zst` / `x.csv.gz` present reads the
+  // compressed file; `.gz` / `.zst` are decompressed (resolve_csv_file).
+  const auto resolved = resolve_csv_file(path).string();
+  auto text = read_csv_file_text(resolved);
+  if (!text) {
     return std::unexpected(Error {
         .code = ErrorCode::FileIOError,
-        .message = std::format("MIP-start seed: cannot open '{}': {}",
-                               path,
-                               maybe_infile.status().ToString()),
+        .message = std::format(
+            "MIP-start seed: cannot open '{}': {}", path, text.error()),
     });
   }
-  record_input_file(manifest_role::mip_start, path, "seed_csv");
+  record_input_file(manifest_role::mip_start, resolved, "seed_csv");
 
   const auto read_options = arrow::csv::ReadOptions::Defaults();
   const auto parse_options = arrow::csv::ParseOptions::Defaults();
@@ -610,12 +616,13 @@ std::expected<SeedCommitmentMap, Error> load_seed_commitment(
   convert_options.column_types["u"] = arrow::float64();
   convert_options.include_missing_columns = false;
 
-  auto maybe_reader =
-      arrow::csv::TableReader::Make(arrow::io::default_io_context(),
-                                    *maybe_infile,
-                                    read_options,
-                                    parse_options,
-                                    convert_options);
+  auto maybe_reader = arrow::csv::TableReader::Make(
+      arrow::io::default_io_context(),
+      std::make_shared<arrow::io::BufferReader>(
+          arrow::Buffer::FromString(std::move(*text))),
+      read_options,
+      parse_options,
+      convert_options);
   if (!maybe_reader.ok()) {
     return std::unexpected(Error {
         .code = ErrorCode::FileIOError,
@@ -677,9 +684,9 @@ std::expected<SeedCommitmentMap, Error> load_seed_commitment(
       }
     }
   }
-  spdlog::info("MIP-start seed: loaded {} (generator,block) statuses from '{}'",
-               seed.size(),
-               path);
+  SPDLOG_INFO("MIP-start seed: loaded {} (generator,block) statuses from '{}'",
+              seed.size(),
+              path);
   return seed;
 }
 
@@ -760,7 +767,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
       source = "seed";
     }
     if (!start.has_value()) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "MIP-start[{}]: produced no start under skip_relaxation; skipping "
           "injection",
           source);
@@ -770,7 +777,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
         opts.inject.effort.value_or(MipStartEffort::solve_fixed);
     report.injected = li.set_mip_start(*start, effort);
     report.source = source;
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[{}]: {} ({} integer cols, effort={}, skip_relaxation — "
         "no relaxation solve)",
         source,
@@ -812,22 +819,22 @@ std::expected<MipStartReport, Error> apply_mip_start(
         opts.relax.on_infeasible.value_or(RelaxInfeasibleAction::stop);
     if (action == RelaxInfeasibleAction::feasopt) {
       if (auto conflicts = li.diagnose_infeasibility()) {
-        spdlog::error(
+        SPDLOG_ERROR(
             "MIP-start: LP relaxation INFEASIBLE — {} conflicting constraints "
             "(minimal infeasible subsystem):",
             conflicts->size());
         for (const auto& c : *conflicts) {
-          spdlog::error("  conflict: {}", c);
+          SPDLOG_ERROR("  conflict: {}", c);
         }
       } else {
-        spdlog::error(
+        SPDLOG_ERROR(
             "MIP-start: LP relaxation INFEASIBLE — backend cannot diagnose the "
             "conflict on this solver");
       }
     }
     restore_integrality();
     if (action == RelaxInfeasibleAction::warn) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "MIP-start: LP relaxation infeasible; proceeding to the MIP solve "
           "anyway (on_infeasible=warn)");
       return report;
@@ -924,7 +931,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
   const ScopeExit floors_guard {[&] { lift_floors(li, floors); }};
   const bool guarding = !floors.empty();
   if (guarding) {
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[guard]: start may not shed more load than the relaxation "
         "({} served-load columns floored)",
         floors.size());
@@ -951,13 +958,13 @@ std::expected<MipStartReport, Error> apply_mip_start(
     report.unserved_guard_ok = cand.start.has_value() && cand.verified;
     if (!*report.unserved_guard_ok) {
       if (gopts.drop_on_fail.value_or(false)) {
-        spdlog::warn(
+        SPDLOG_WARN(
             "MIP-start[guard]: no start serving the relaxation's load found; "
             "injecting nothing (unserved_guard.drop_on_fail)");
         restore_integrality();
         return report;
       }
-      spdlog::warn(
+      SPDLOG_WARN(
           "MIP-start[guard]: no start serving the relaxation's load found; "
           "falling back to the unguarded start (it may shed load)");
       report.start_verified = false;
@@ -978,7 +985,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
       start = std::move(repaired);
       source += "+scip";
     } else {
-      spdlog::warn(
+      SPDLOG_WARN(
           "MIP-start[scip]: repair stage produced no result; keeping the "
           "round+rules candidate from '{}'",
           source);
@@ -990,7 +997,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
   restore_integrality();
 
   if (!start) {
-    spdlog::warn("MIP-start[{}]: produced no start", source);
+    SPDLOG_WARN("MIP-start[{}]: produced no start", source);
     return report;
   }
 
@@ -1015,7 +1022,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
     // `start_obj`) may violate the SOS2 sets.  The backend re-solves the
     // fixed problem with the sets (`solve_fixed`), so the MIP stays
     // correct; only the "verified" objective below is a relaxation value.
-    spdlog::warn(
+    SPDLOG_WARN(
         "MIP-start[{}]: the fixed-integer LP ignores the {} SOS2 set(s); "
         "start_obj below is an SOS2-relaxed value, not a verified MIP "
         "objective",
@@ -1027,7 +1034,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
     const double sobj = report.start_obj.value_or(0.0);
     const double gap =
         (std::abs(sobj) > 0.0) ? 100.0 * (sobj - relax) / std::abs(sobj) : 0.0;
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[{}]: {} VERIFIED start ({} integer cols, effort={}, "
         "start_obj={}, relax_obj={}, gap={:.3f}%, repair_rounds={}, "
         "sub_mip={})",
@@ -1042,12 +1049,12 @@ std::expected<MipStartReport, Error> apply_mip_start(
         report.sub_mip_used);
     return report;
   }
-  spdlog::info("MIP-start[{}]: {} ({} integer cols, effort={}, relax_obj={})",
-               source,
-               report.injected ? "injected" : "backend declined",
-               int_cols.size(),
-               enum_name(effort),
-               confidential_value(report.relax_obj.value_or(0.0), 6));
+  SPDLOG_INFO("MIP-start[{}]: {} ({} integer cols, effort={}, relax_obj={})",
+              source,
+              report.injected ? "injected" : "backend declined",
+              int_cols.size(),
+              enum_name(effort),
+              confidential_value(report.relax_obj.value_or(0.0), 6));
   return report;
 }
 
@@ -1149,7 +1156,7 @@ std::expected<UnservedCheckReport, Error> check_unserved_after_mip(
     if (target_gap >= gap) {
       // The shedding costs more than the gap can hide: it is economic
       // within the requested tolerance (or the gap cannot go lower).
-      spdlog::info(
+      SPDLOG_INFO(
           "MIP unserved-check: {:.3f} MWh unserved {} (cost {:.6g}) exceed "
           "what the {:.4g} relative gap can hide (slack {:.6g}); kept",
           m.mwh,
@@ -1161,7 +1168,7 @@ std::expected<UnservedCheckReport, Error> check_unserved_after_mip(
     }
     if (!tighten || rep.rounds >= max_rounds) {
       rep.accepted_with_unserved = true;
-      spdlog::warn(
+      SPDLOG_WARN(
           "MIP unserved-check: the result sheds {:.3f} MWh {} (cost {:.6g}) "
           "inside the {:.4g} relative MIP gap (slack {:.6g}) — a commitment "
           "serving it may exist; {}",
@@ -1179,7 +1186,7 @@ std::expected<UnservedCheckReport, Error> check_unserved_after_mip(
     // from the current incumbent (an upper bound; the MIP is unchanged).
     const auto x0 = li.get_col_sol_raw();
     const std::vector<double> incumbent(x0.begin(), x0.end());
-    spdlog::warn(
+    SPDLOG_WARN(
         "MIP unserved-check: the result sheds {:.3f} MWh {} (cost {:.6g}) "
         "inside the {:.4g} relative MIP gap (slack {:.6g}); re-solving at "
         "gap {:.4g} (round {}/{})",
@@ -1202,7 +1209,7 @@ std::expected<UnservedCheckReport, Error> check_unserved_after_mip(
     if (auto r = li.resolve(cur); !r || !li.is_optimal()) {
       // Keep the run's verdict: restore the pre-round incumbent under the
       // caller's options (accepted at the root, already within that gap).
-      spdlog::warn(
+      SPDLOG_WARN(
           "MIP unserved-check: the tightened re-solve failed ({}); restoring "
           "the previous incumbent",
           r ? std::string {"non-optimal"} : r.error().message);
@@ -1215,7 +1222,7 @@ std::expected<UnservedCheckReport, Error> check_unserved_after_mip(
       break;
     }
     m = measure_unserved(li, served_load_cols, durations, relax_ref, tol);
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP unserved-check: round {} at gap {:.4g}: objective {}, "
         "{:.3f} MWh unserved {}",
         rep.rounds,

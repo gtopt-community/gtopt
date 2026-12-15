@@ -166,7 +166,7 @@ constexpr auto pool_system = R"({
   ],
   "allowance_pool_array": [{
     "uid": 1, "name": "co2", "emin": 0, "emax": 1000, "eini": 100,
-    "efin": 250, "delivery": 50, "capacity": 1000,
+    "efin": 250, "delivery": 50,
     "use_state_variable": true, "auction_price": 3
   }]
 })";

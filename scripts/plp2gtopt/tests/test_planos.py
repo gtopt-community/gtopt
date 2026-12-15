@@ -288,12 +288,16 @@ class TestFindPlanosFiles:
         assert result is None
 
     def test_partial_files(self, tmp_path):
-        """Should return None when only one of the pair exists."""
+        """One file of the pair is an error, not "no cuts" (#883)."""
         (tmp_path / "plpplem1.dat").write_text("1\n1 R1\n")
         # plpplem2.dat is missing
+        with pytest.raises(FileNotFoundError, match=r"plpplem1\.dat has no companion"):
+            find_planos_files(tmp_path)
 
-        result = find_planos_files(tmp_path)
-        assert result is None
+    def test_partial_files_second_only(self, tmp_path):
+        (tmp_path / "plpplaem2.dat").write_text("1\n")
+        with pytest.raises(FileNotFoundError, match=r"plpplaem1\.dat"):
+            find_planos_files(tmp_path)
 
 
 # ---------------------------------------------------------------------------

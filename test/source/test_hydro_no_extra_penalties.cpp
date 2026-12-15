@@ -9,7 +9,10 @@
  * the reservoir spills.  gtopt therefore ships every hydro cost as an
  * opt-in field (``spillway_cost``, ``drain_cost``, ``Waterway.fcost``,
  * ``efin_cost``, ``soft_emin_cost``, …) and the converters only emit
- * values that the source model publishes.
+ * values that the source model publishes.  The one exception is the
+ * small spill O&M cost (``model_options.spill_om_cost``, 1 $/hm³ =
+ * 1/E $/MWh < 0.01 $/MWh), a degeneracy breaker: its water value while
+ * spilling is about −1 $/hm³.
  *
  * These tests pin the mechanism on a one-block, one-bus case:
  *   - scarce water            → water value > 0 (reference sign);
@@ -36,6 +39,8 @@ struct WaterCase
   double inflow {0.0};  ///< natural inflow [m³/s]
   double demand {10.0};  ///< [MW]
   std::optional<double> spillway_cost {};  ///< unset ⇒ no drain column
+  /// `model_options.spill_om_cost` (unset = the default 1 $/hm³).
+  std::optional<double> spill_om_cost {};
   bool unset_fcr {false};  ///< leave flow_conversion_rate unset (JSON path)
 };
 
@@ -167,6 +172,7 @@ struct WaterCase
 
   PlanningOptions opts;
   opts.model_options.demand_fail_cost = 1000.0;
+  opts.model_options.spill_om_cost = wc.spill_om_cost;
   const PlanningOptionsLP options {opts};
   SimulationLP simulation_lp(simulation, options);
   SystemLP system_lp(system, simulation_lp);
@@ -212,9 +218,27 @@ TEST_CASE("Hydro defaults - spilling reservoir has zero water value")  // NOLINT
   {
     // `spillway_cost = 0` is what the converters emit to open the free
     // storage drain (an unset cost creates no drain column at all).
+    // With the spill O&M cost off the spill is free.
     auto wc = flood;
     wc.spillway_cost = 0.0;
+    wc.spill_om_cost = 0.0;
     CHECK(water_dual(wc) == doctest::Approx(0.0).epsilon(1e-9));
+  }
+
+  SUBCASE("default spill O&M cost - small negative water value")
+  {
+    // The one default hydro cost (spill_om_cost.hpp, 1 $/hm³): a spilling
+    // reservoir's water value is about -1 $/hm³, opposite to `scarce`,
+    // and much smaller in magnitude than a real spillway_cost of 5.
+    auto wc = flood;
+    wc.spillway_cost = 0.0;
+    const double dual = water_dual(wc);
+    REQUIRE(std::abs(dual) > 1e-12);
+    CHECK(std::signbit(dual) != std::signbit(scarce));
+    auto costly = flood;
+    costly.spillway_cost = 5.0;
+    costly.spill_om_cost = 0.0;
+    CHECK(std::abs(dual) < std::abs(water_dual(costly)));
   }
 
   SUBCASE("positive spillway_cost - water value turns negative")

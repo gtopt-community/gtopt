@@ -30,6 +30,8 @@
 #include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/confidential_mode.hpp>
+#include <gtopt/csv_table_writer.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_options_lp.hpp>
@@ -39,7 +41,6 @@
 #include <gtopt/secure_file.hpp>
 #include <gtopt/utils.hpp>
 #include <parquet/arrow/reader.h>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -226,7 +227,8 @@ struct TableReader
     auto t =
         try_read_table(path,
                        opts->input_format(),
-                       opts->resource_limits().effective_max_input_file_size());
+                       opts->resource_limits().effective_max_input_file_size(),
+                       opts->input_options());
     if (!t) {
       throw std::runtime_error(std::format("table '{}': {}", name, t.error()));
     }
@@ -420,7 +422,8 @@ void check_raw_schema(std::string_view tag,
 }
 
 /// Read the raw offer table `<name>`: `.parquet.gtseal`, `.csv.gtseal`,
-/// `.parquet` (standard reader) or `.csv` (typed raw CSV reader).
+/// `.parquet` (standard reader) or `.csv` / `.csv.gz` / `.csv.zst` (typed
+/// raw CSV reader).
 [[nodiscard]] ArrowTable read_raw_table(std::string_view name,
                                         const TableReader& reader,
                                         bool offer_quantity)
@@ -441,7 +444,7 @@ void check_raw_schema(std::string_view tag,
   const auto base = path.filename().string();
   const auto sealed_csv = with(std::format(".csv{}", seal::file_suffix));
   if (std::filesystem::exists(sealed_csv)) {
-    for (const auto* ext : {".csv", ".parquet"}) {
+    for (const auto* ext : {".csv", ".csv.gz", ".csv.zst", ".parquet"}) {
       if (std::filesystem::exists(with(ext))) {
         throw std::runtime_error(std::format(
             "table '{}': both {} and a sealed twin exist; remove one",
@@ -467,25 +470,43 @@ void check_raw_schema(std::string_view tag,
     return normalize_integer_columns_to_int32(t, sealed_csv.string());
   }
   ArrowTable t;
-  if (const auto csv = with(".csv");
-      std::filesystem::exists(csv) && !std::filesystem::exists(with(".parquet"))
+  // The raw CSV: `<name>.csv`, else `<name>.csv.gz` / `<name>.csv.zst`
+  // (committed raw tables >= 4 KiB are `.csv.zst`), read by the typed raw
+  // reader in every variant, so the `# gtopt_schema:` line and the column
+  // types are the same; only when no Parquet twin exists.
+  const auto csv_variants = existing_csv_variants(path);
+  if (!csv_variants.empty() && !std::filesystem::exists(with(".parquet"))
       && !std::filesystem::exists(
           with(std::format(".parquet{}", seal::file_suffix))))
   {
+    const auto& csv = csv_variants.front();
+    warn_shadowed_csv_variants(csv_variants, csv);
     if (auto ok = sandbox_check(csv, SandboxAccess::read); !ok) {
       throw std::runtime_error(ok.error());
     }
-    auto content = read_file_nofollow(csv, max_bytes);
-    if (!content) {
-      throw std::runtime_error(
-          std::format("table '{}': {}", name, content.error()));
+    std::string content;
+    std::string_view variant = "csv";
+    if (csv.extension() == ".csv") {
+      auto plain = read_file_nofollow(csv, max_bytes);
+      if (!plain) {
+        throw std::runtime_error(
+            std::format("table '{}': {}", name, plain.error()));
+      }
+      content = std::move(plain->content);
+    } else {
+      auto text = read_csv_file_text(csv, max_bytes);
+      if (!text) {
+        throw std::runtime_error(
+            std::format("table '{}': {}", name, text.error()));
+      }
+      content = std::move(*text);
+      variant = csv.extension() == ".gz" ? "csv.gz" : "csv.zst";
     }
-    record_input_file(manifest_role::input_table, csv, "csv");
-    t = parse_raw_csv(
-        std::make_shared<StringArrowBuffer>(
-            std::make_shared<std::string>(std::move(content->content))),
-        name,
-        offer_quantity);
+    record_input_file(manifest_role::input_table, csv, variant);
+    t = parse_raw_csv(std::make_shared<StringArrowBuffer>(
+                          std::make_shared<std::string>(std::move(content))),
+                      name,
+                      offer_quantity);
     reject_nan_in_float_columns(*t, csv.string());
     t = normalize_integer_columns_to_int32(t, csv.string());
   } else {
@@ -704,7 +725,7 @@ void load_book_tables(ReserveMarket& m,
       throw std::runtime_error(
           std::format("raw offer table '{}': {}", tn, ex.error()));
     }
-    spdlog::info(
+    SPDLOG_INFO(
         "ReserveMarket '{}': raw offers '{}': {}", m.name, tn, ex->summary());
     apply_raw_offers(m, std::move(*ex));
     m.raw_offer_table.reset();
@@ -713,11 +734,14 @@ void load_book_tables(ReserveMarket& m,
 
 }  // namespace
 
-std::expected<void, std::string> load_reserve_market_tables(Planning& planning)
+std::expected<void, std::string> load_reserve_market_tables(Planning& planning,
+                                                            bool reset_rejects)
 {
   auto& markets = planning.system.reserve_market_array;
   auto& rmo = planning.options.reserve_market_options;
-  clear_raw_offer_rejects();
+  if (reset_rejects) {
+    clear_raw_offer_rejects();
+  }
   if (markets.empty() && !rmo.delta_table) {
     return {};
   }
@@ -749,9 +773,9 @@ std::expected<void, std::string> load_reserve_market_tables(Planning& planning)
             {.market = mk.str(r), .service = s, .block = b, .delta = d});
       }
       rmo.delta_table.reset();
-      spdlog::info("Loaded {} reserve-market operator delta row(s) from '{}'",
-                   t->num_rows(),
-                   tn);
+      SPDLOG_INFO("Loaded {} reserve-market operator delta row(s) from '{}'",
+                  t->num_rows(),
+                  tn);
     } catch (const std::exception& ex) {
       return std::unexpected(
           std::format("reserve_market_options.delta_table: {}", ex.what()));

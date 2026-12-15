@@ -76,6 +76,7 @@ from typing import Any
 import numpy as np
 
 from gtopt_shared.case_reader import TimeGrid
+from gtopt_shared.gtopt_binary import require_gtopt_binary
 from gtopt_shared.results_reader import GtoptResults
 
 from .vad_scenarios import (
@@ -927,7 +928,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", type=Path, required=True)
     p.add_argument("--write-only", action="store_true")
     p.add_argument("--no-ws", action="store_true", help="skip the wait-and-see solves")
-    p.add_argument("--gtopt", default="gtopt")
+    p.add_argument(
+        "--gtopt",
+        default=None,
+        help="gtopt binary (default: $GTOPT_BIN, else this install's gtopt)",
+    )
     p.add_argument("--solver", default="highs")
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--lp", action="store_true", help="relax the integer expansion")
@@ -985,7 +990,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         runner = GtoptRunner(
-            binary=args.gtopt,
+            binary=require_gtopt_binary(args.gtopt),
             workdir=args.output / "work",
             solver=args.solver,
             threads=args.threads,

@@ -220,6 +220,6 @@ TEST_CASE("Dialects — compiled-in copies match the shipped files")  // NOLINT
     return std::string {std::istreambuf_iterator<char> {in},
                         std::istreambuf_iterator<char> {}};
   };
-  CHECK(slurp(share / "naming_dialects.json") == kBuiltinNamesJson);
+  CHECK(slurp(share / "naming_dialects.json") == builtin_names_json());
   CHECK(slurp(share / "unit_dialects.json") == kBuiltinUnitsJson);
 }

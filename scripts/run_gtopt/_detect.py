@@ -6,6 +6,8 @@ from __future__ import annotations
 import enum
 from pathlib import Path
 
+from gtopt_shared.json_input import find_json_file
+
 # Canonical PLP files that must be present for a valid PLP case.
 # plpblo.dat (block definitions) is always present in every PLP case.
 _PLP_REQUIRED = ("plpblo.dat",)
@@ -76,7 +78,8 @@ def detect_case_type(path: Path) -> CaseType:
       ``.zip[.xz]`` archive file.
     - **PLP**: directory contains ``plpblo.dat[.xz]`` plus at least one
       other ``plp*.dat[.xz]`` file.
-    - **gtopt**: directory contains ``<dirname>/<dirname>.json``.
+    - **gtopt**: directory contains ``<dirname>/<dirname>.json`` (or its
+      ``.json.gz`` / ``.json.zst`` variant).
     - **passthrough**: everything else (file, non-existent, etc.).
     """
     # PLEXOS is checked first because it also recognises archive *files*
@@ -94,10 +97,9 @@ def detect_case_type(path: Path) -> CaseType:
         if has_indicator:
             return CaseType.PLP
 
-    # Check for gtopt case: dir/dir_name.json
+    # Check for gtopt case: dir/dir_name.json (or .json.gz / .json.zst)
     dir_name = path.name
-    json_file = path / f"{dir_name}.json"
-    if json_file.is_file():
+    if find_json_file(path / f"{dir_name}.json") is not None:
         return CaseType.GTOPT
 
     return CaseType.PASSTHROUGH

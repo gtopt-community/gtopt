@@ -107,7 +107,9 @@ Each real gap has an issue.
    Court 2021). PLP: `genpdmaule.f` `FijaMaule`,
    `EconInvernUsoEnReserva`.
 2. Maule: art. 9 spill castigo must reduce the economías; PLP
-   subtracts the spill from the compensation volume instead.
+   subtracts the spill from the compensation volume instead.  Not
+   modelled in either form (not an LP row; PLP's lagged debit is a
+   known difference of the `plp` model): irrigation guide §10.6.
 3. Maule: art. 5d winter supplementary quota (<= 50 hm3) missing in
    PLP and gtopt.
 4. Laja: Saltos del Laja 7 m3/s minimum under a scarcity decree

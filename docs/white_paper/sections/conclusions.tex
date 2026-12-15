@@ -38,9 +38,10 @@ and operating energy systems.  The main conclusions are:
     infeasible backward apertures, which keep hard targets enforceable
     without rescaling the distribution), the multi-level cascade with
     a reported, state-mapped cut transfer, and the investment master,
-    together with parallel subproblems, compressed snapshots and
-    solver-neutral warm starts, make national-scale studies tractable on
-    a single server.
+    together with parallel subproblems, compressed snapshots,
+    solver-neutral warm starts, and resident state that can be
+    compressed or spilled to disk, make national-scale studies
+    tractable on a single server.
 
   \item \textbf{Linear plans checked in AC.}  An AC power flow of every
     block, run in parallel on the dispatch of the DC or LinDistFlow
@@ -66,7 +67,9 @@ and operating energy systems.  The main conclusions are:
     manifests, signed run policies, certified cut files and a published
     formulation make each result traceable, and the input, plugin and
     release chain is hardened for cases exchanged between
-    organizations, with an optional sealed installation for production
+    organizations, is closed by default, writes every output
+    atomically, and ends a run cleanly at the next safe point on a stop
+    request, with an optional sealed installation for production
     hosts and encrypted inputs for confidential market offers.
 \end{enumerate}
 
@@ -98,10 +101,7 @@ user community under the GTOpt Community organization:
     effects, and recommendations on loss modeling under surplus.
   \item \textbf{Exact-expectation SDDP}: a backward pass that evaluates
     the exact expectation over the uncertainty tree, alongside the
-    aperture approximation, stronger cuts for integer decisions, a
-    stopping rule for stalled bounds, and a trust option for hot-start
-    cuts from a different system that forgets them, and every cut
-    derived from them, after a number of iterations.
+    aperture approximation, and stronger cuts for integer decisions.
   \item \textbf{AC formulations}: the systematic validation of the
     AC-OPF against published optima, second-order cone relaxations as
     lower bounds, linearised AC models with voltage and reactive prices

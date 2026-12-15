@@ -75,6 +75,13 @@ gtopt::SolverBackend* gtopt_create_backend(  // NOLINT
 // and CBC; `OsiSolverBackend::plugin_infinity()` reports the same
 // constant so callers using `is_infinity(v, plugin_infinity)` see
 // identical behaviour against an instance-level call.
+// Solve interrupt (signal manager): remember the host's interrupt words;
+// the backend checks them while an interruptible solve runs.
+void gtopt_solver_set_interrupt_flag(int* word)  // NOLINT
+{
+  gtopt::plugin_interrupt_slot().store(word, std::memory_order_release);
+}
+
 double gtopt_solver_infinity(const char* solver_name)  // NOLINT
 {
   if (std::strcmp(solver_name, "clp") == 0
@@ -92,36 +99,40 @@ double gtopt_solver_infinity(const char* solver_name)  // NOLINT
 // (Clp_Version* from its C interface).  CBC has no runtime version query in
 // libCbc; its compiled version and the loaded libCbc path (via CbcModel's
 // typeinfo, which lives in libCbc) are reported, the version left unchecked.
+// The bounded write (`out_size` is the HOST's sizeof) keeps a newer, larger
+// SolverBuildInfo from ever overflowing the host's buffer.
 int gtopt_solver_build_info(const char* solver_name,  // NOLINT
-                            gtopt::SolverBuildInfo* out)
+                            gtopt::SolverBuildInfo* out,
+                            int out_size)
 {
-  if (out == nullptr) {
-    return 0;
-  }
   if (std::strcmp(solver_name, "clp") == 0) {
-    *out = gtopt::SolverBuildInfo {
-        .struct_version = gtopt::k_solver_build_info_version,
-        .compiled_major = CLP_VERSION_MAJOR,
-        .compiled_minor = CLP_VERSION_MINOR,
-        .compiled_patch = CLP_VERSION_RELEASE,
-        .runtime_major = Clp_VersionMajor(),
-        .runtime_minor = Clp_VersionMinor(),
-        .runtime_patch = Clp_VersionRelease(),
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        .library_anchor = reinterpret_cast<const void*>(&Clp_VersionMajor),
-    };
-    return gtopt::k_solver_build_info_version;
+    return gtopt::versioned_pod_write(
+        gtopt::SolverBuildInfo {
+            .struct_version = gtopt::k_solver_build_info_version,
+            .compiled_major = CLP_VERSION_MAJOR,
+            .compiled_minor = CLP_VERSION_MINOR,
+            .compiled_patch = CLP_VERSION_RELEASE,
+            .runtime_major = Clp_VersionMajor(),
+            .runtime_minor = Clp_VersionMinor(),
+            .runtime_patch = Clp_VersionRelease(),
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+            .library_anchor = reinterpret_cast<const void*>(&Clp_VersionMajor),
+        },
+        out,
+        out_size);
   }
 #ifdef GTOPT_OSI_HAS_CBC
   if (std::strcmp(solver_name, "cbc") == 0) {
-    *out = gtopt::SolverBuildInfo {
-        .struct_version = gtopt::k_solver_build_info_version,
-        .compiled_major = CBC_VERSION_MAJOR,
-        .compiled_minor = CBC_VERSION_MINOR,
-        .compiled_patch = CBC_VERSION_RELEASE,
-        .library_anchor = static_cast<const void*>(&typeid(CbcModel)),
-    };
-    return gtopt::k_solver_build_info_version;
+    return gtopt::versioned_pod_write(
+        gtopt::SolverBuildInfo {
+            .struct_version = gtopt::k_solver_build_info_version,
+            .compiled_major = CBC_VERSION_MAJOR,
+            .compiled_minor = CBC_VERSION_MINOR,
+            .compiled_patch = CBC_VERSION_RELEASE,
+            .library_anchor = static_cast<const void*>(&typeid(CbcModel)),
+        },
+        out,
+        out_size);
   }
 #endif
   return 0;

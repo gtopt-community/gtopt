@@ -124,6 +124,37 @@ public:
   {
     return m_pending_rhs_;
   }
+  [[nodiscard]] auto pending_row_low() const noexcept
+      -> const std::map<RowIndex, double>&
+  {
+    return m_pending_row_low_;
+  }
+  [[nodiscard]] auto pending_row_upp() const noexcept
+      -> const std::map<RowIndex, double>&
+  {
+    return m_pending_row_upp_;
+  }
+  [[nodiscard]] auto pending_obj() const noexcept
+      -> const std::map<ColIndex, double>&
+  {
+    return m_pending_obj_;
+  }
+  [[nodiscard]] auto pending_obj_dense() const noexcept
+      -> std::span<const double>
+  {
+    return m_pending_obj_dense_;
+  }
+  [[nodiscard]] auto pending_integrality() const noexcept
+      -> const std::map<ColIndex, bool>&
+  {
+    return m_pending_integrality_;
+  }
+  /// True once `relax_integers()` ran on the live LP after the snapshot:
+  /// the replay relaxes every integer column before `pending_integrality`.
+  [[nodiscard]] constexpr auto pending_relax_all() const noexcept -> bool
+  {
+    return m_pending_relax_all_;
+  }
   [[nodiscard]] constexpr auto replaying() const noexcept -> bool
   {
     return m_replaying_;
@@ -158,6 +189,11 @@ public:
   [[nodiscard]] auto pending_rhs_size() const noexcept -> std::size_t
   {
     return m_pending_rhs_.size();
+  }
+  /// One-sided row-bound overrides (lower + upper entries).
+  [[nodiscard]] auto pending_row_bounds_size() const noexcept -> std::size_t
+  {
+    return m_pending_row_low_.size() + m_pending_row_upp_.size();
   }
 
   // ── Mutable spans (used by replay loop in apply_post_load_replay) ───────
@@ -368,9 +404,145 @@ public:
   }
 
   /// Insert or update the raw LP RHS at ``row``.  Last write wins.
+  /// An equality write supersedes earlier one-sided writes of the row.
   void set_pending_rhs(RowIndex row, double value) noexcept
   {
     m_pending_rhs_[row] = value;
+    m_pending_row_low_.erase(row);
+    m_pending_row_upp_.erase(row);
+  }
+
+  /// Both raw bounds of ``row`` at once (a ranged / one-sided write
+  /// through ``set_row_bounds_raw`` with ``lowb != uppb``).  Supersedes
+  /// an earlier equality write of the row, exactly as on the backend.
+  void set_pending_row_bounds(RowIndex row, double lowb, double uppb) noexcept
+  {
+    m_pending_rhs_.erase(row);
+    m_pending_row_low_[row] = lowb;
+    m_pending_row_upp_[row] = uppb;
+  }
+
+  /// Insert or update the raw LP objective coefficient of ``col``.
+  void set_pending_obj(ColIndex col, double value) noexcept
+  {
+    m_pending_obj_[col] = value;
+  }
+
+  /// Bulk objective write over columns ``[0, values.size())``: kept as
+  /// one dense vector (8 B / column) instead of map nodes; supersedes
+  /// the sparse records it covers.
+  void set_pending_obj_bulk(std::span<const double> values)
+  {
+    m_pending_obj_dense_.assign(values.begin(), values.end());
+    std::erase_if(m_pending_obj_,
+                  [n = values.size()](const auto& kv)
+                  { return static_cast<std::size_t>(kv.first) < n; });
+  }
+
+  /// Record an integrality change of ``col`` (true = integer).
+  void set_pending_integrality(ColIndex col, bool is_integer) noexcept
+  {
+    m_pending_integrality_[col] = is_integer;
+  }
+
+  /// Record `relax_integers()`: every column continuous.  Earlier
+  /// per-column records are superseded.
+  void set_pending_relax_all() noexcept
+  {
+    m_pending_integrality_.clear();
+    m_pending_relax_all_ = true;
+  }
+
+  /// Keep the row-keyed records aligned with the backend after
+  /// ``delete_rows(deleted)`` (ascending or not): entries of a deleted
+  /// row are dropped, entries of a later row move down by the number of
+  /// deleted rows before it.  Without it a record written on a cut row
+  /// lands on another row (or past the end) after an earlier cut is
+  /// deleted.
+  /// Row-keyed records after the live LP moved row @p last to @p first
+  /// and shifted rows `[first, last)` down by one (a structural row
+  /// moved ahead of the cut block, `LinearInterface::record_dynamic_row`).
+  void rotate_row_before(Index first, Index last)
+  {
+    const auto moved = [first, last](Index r) -> Index
+    {
+      if (r == last) {
+        return first;
+      }
+      return (r >= first && r < last) ? r + 1 : r;
+    };
+    const auto remap_row_map = [&moved](std::map<RowIndex, double>& m)
+    {
+      std::map<RowIndex, double> out;
+      for (const auto& [r, v] : m) {
+        out.emplace(RowIndex {moved(r.value_of())}, v);
+      }
+      m.swap(out);
+    };
+    remap_row_map(m_pending_rhs_);
+    remap_row_map(m_pending_row_low_);
+    remap_row_map(m_pending_row_upp_);
+    std::map<std::pair<RowIndex, ColIndex>, double> coeffs;
+    for (const auto& [rc, v] : m_pending_coeffs_) {
+      coeffs.emplace(
+          std::pair {RowIndex {moved(rc.first.value_of())}, rc.second}, v);
+    }
+    m_pending_coeffs_.swap(coeffs);
+  }
+
+  void remap_rows_after_delete(std::span<const int> deleted)
+  {
+    if (deleted.empty()
+        || (m_pending_coeffs_.empty() && m_pending_rhs_.empty()
+            && m_pending_row_low_.empty() && m_pending_row_upp_.empty()))
+    {
+      return;
+    }
+    std::vector<int> del(deleted.begin(), deleted.end());
+    std::ranges::sort(del);
+    const auto dup = std::ranges::unique(del);
+    del.erase(dup.begin(), dup.end());
+    // New index of `r`, or -1 when `r` was deleted.
+    const auto new_index = [&del](Index r) -> Index
+    {
+      const auto it = std::ranges::lower_bound(del, static_cast<int>(r));
+      if (it != del.end() && *it == static_cast<int>(r)) {
+        return -1;
+      }
+      return r - static_cast<Index>(it - del.begin());
+    };
+    const auto remap_row_map = [&new_index](std::map<RowIndex, double>& m)
+    {
+      std::map<RowIndex, double> out;
+      for (const auto& [r, v] : m) {
+        if (const auto nr = new_index(r.value_of()); nr >= 0) {
+          out.emplace(RowIndex {nr}, v);
+        }
+      }
+      m.swap(out);
+    };
+    remap_row_map(m_pending_rhs_);
+    remap_row_map(m_pending_row_low_);
+    remap_row_map(m_pending_row_upp_);
+    std::map<std::pair<RowIndex, ColIndex>, double> coeffs;
+    for (const auto& [rc, v] : m_pending_coeffs_) {
+      if (const auto nr = new_index(rc.first.value_of()); nr >= 0) {
+        coeffs.emplace(std::pair {RowIndex {nr}, rc.second}, v);
+      }
+    }
+    m_pending_coeffs_.swap(coeffs);
+  }
+
+  /// Insert or update the raw LP lower / upper bound of ``row`` (one
+  /// side only, e.g. the intercept of a piecewise ``<=`` row).  Last
+  /// write wins; replayed after ``pending_rhs``.
+  void set_pending_row_low(RowIndex row, double value) noexcept
+  {
+    m_pending_row_low_[row] = value;
+  }
+  void set_pending_row_upp(RowIndex row, double value) noexcept
+  {
+    m_pending_row_upp_[row] = value;
   }
 
   // ── Take + restore (replay path) (R3) ──────────────────────────────────
@@ -426,6 +598,12 @@ public:
     release(m_pending_col_bounds_);
     release(m_pending_coeffs_);
     release(m_pending_rhs_);
+    release(m_pending_row_low_);
+    release(m_pending_row_upp_);
+    release(m_pending_obj_);
+    release(m_pending_obj_dense_);
+    release(m_pending_integrality_);
+    m_pending_relax_all_ = false;
   }
 
   // ── Replay flag (R6) + RAII guard ───────────────────────────────────────
@@ -461,7 +639,11 @@ public:
   {
     return m_dynamic_cols_.empty() && m_dynamic_rows_.empty()
         && m_active_cuts_.empty() && m_pending_col_bounds_.empty()
-        && m_pending_coeffs_.empty() && m_pending_rhs_.empty() && !m_replaying_;
+        && m_pending_coeffs_.empty() && m_pending_rhs_.empty()
+        && m_pending_row_low_.empty() && m_pending_row_upp_.empty()
+        && m_pending_obj_.empty() && m_pending_obj_dense_.empty()
+        && m_pending_integrality_.empty() && !m_pending_relax_all_
+        && !m_replaying_;
   }
 
 private:
@@ -473,6 +655,15 @@ private:
   // `apply_post_load_replay` after the snapshot's matval is in place.
   std::map<std::pair<RowIndex, ColIndex>, double> m_pending_coeffs_ {};
   std::map<RowIndex, double> m_pending_rhs_ {};
+  std::map<RowIndex, double> m_pending_row_low_ {};
+  std::map<RowIndex, double> m_pending_row_upp_ {};
+  // Raw objective coefficients and integrality changes issued after the
+  // snapshot (`set_obj_coeff*_raw`, `set_integer` / `set_continuous` /
+  // `relax_integers` / `restore_integers`).
+  std::map<ColIndex, double> m_pending_obj_ {};
+  std::vector<double> m_pending_obj_dense_ {};
+  std::map<ColIndex, bool> m_pending_integrality_ {};
+  bool m_pending_relax_all_ {false};
   bool m_replaying_ {false};
 };
 

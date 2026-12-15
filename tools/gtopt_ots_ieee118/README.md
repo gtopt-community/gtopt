@@ -93,9 +93,10 @@ carries no flow in either direction.
    `method: "monolithic"` with explicit `kirchhoff_mode:
    "node_angle"`.
 
-3. **Stored line limits are unrealistically loose.**  All 186
-   lines have `tmax_ab = 9 900 MW` (~2× system demand).  Tighten
-   with `--line-limit-scale 0.02` (or smaller) to expose
+3. **Stored lines are unrated.**  All 186 lines have no `tmax`
+   (the source RATE_A is MATPOWER's 9 900 MW "unrated" placeholder,
+   dropped by). `--line-limit-scale 0.02` (or
+   smaller) gives every line `scale × 9 900 MW` to expose
    congestion.
 
 ## pytest entry

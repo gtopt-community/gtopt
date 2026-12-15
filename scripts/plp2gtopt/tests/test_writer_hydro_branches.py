@@ -439,14 +439,80 @@ def test_expand_lng_merges_terminals(monkeypatch: pytest.MonkeyPatch) -> None:
 
     seen: dict[str, Any] = {}
 
-    def fake_expand(cfg: dict[str, Any], num_stages: int) -> dict[str, Any]:
-        seen.update(cfg=cfg, num_stages=num_stages)
+    def fake_expand(
+        cfg: dict[str, Any],
+        num_stages: int,
+        stage_block_durations: list[list[float]],
+        allow_venting: bool,
+    ) -> dict[str, Any]:
+        seen.update(
+            cfg=cfg,
+            num_stages=num_stages,
+            durations=stage_block_durations,
+            allow_venting=allow_venting,
+        )
         return {"lng_terminal_array": [{"name": "T1"}, {"name": "T2"}]}
 
     monkeypatch.setattr(lng, "expand_lng", fake_expand)
     w = _writer()
-    w.planning["simulation"]["stage_array"] = [{"uid": 1}, {"uid": 2}, {"uid": 3}]
+    w.planning["simulation"]["block_array"] = [
+        {"uid": 1, "duration": 5.0},
+        {"uid": 2, "duration": 19.0},
+        {"uid": 3, "duration": 168.0},
+        {"uid": 4, "duration": 24.0},
+    ]
+    w.planning["simulation"]["stage_array"] = [
+        {"uid": 1, "first_block": 0, "count_block": 2},
+        {"uid": 2, "first_block": 2, "count_block": 1},
+        {"uid": 3, "first_block": 3, "count_block": -1},
+    ]
     w._expand_lng({"terminals": []})  # pylint: disable=protected-access
-    assert seen == {"cfg": {"terminals": []}, "num_stages": 3}
+    assert seen == {
+        "cfg": {"terminals": []},
+        "num_stages": 3,
+        "durations": [[5.0, 19.0], [168.0], [24.0]],
+        "allow_venting": False,
+    }
     names = [t["name"] for t in w.planning["system"]["lng_terminal_array"]]
     assert names == ["T1", "T2"]
+
+    # --legacy-profile cen (plp_legacy) keeps PLP's priced vent.
+    w2 = _writer()
+    w2._expand_lng(  # pylint: disable=protected-access
+        {"terminals": []}, allow_venting=True
+    )
+    assert seen["allow_venting"] is True
+
+
+def test_lng_linked_generator_gcost_is_creg_over_rendim() -> None:
+    """PLP prices an LNG-linked central at CReg / Rendim (genpdgnl.f:363)."""
+    w = _writer()
+    w.planning["simulation"]["stage_array"] = [{"uid": 1}]
+    w.planning["system"]["generator_array"] = [
+        {"uid": 1, "name": "CC_GNL", "gcost": "gcost"},  # plpcosce schedule
+        {"uid": 2, "name": "OTHER", "gcost": 80.0},
+    ]
+    cfg = {
+        "terminals": [
+            {
+                "number": 1,
+                "name": "T",
+                "vmax": 1000.0,
+                "vini": 500.0,
+                "cgnl": 0.0,
+                "cver": 0.0,
+                "creg": 3.0,
+                "calm": 0.0,
+                "gnlren": 1.5,
+                "generators": [
+                    {"name": "CC_GNL", "efficiency": 0.5},
+                    {"name": "MISSING", "efficiency": 0.5},
+                ],
+                "deliveries": [],
+            }
+        ]
+    }
+    w._expand_lng(cfg)  # pylint: disable=protected-access
+    gens = {g["name"]: g for g in w.planning["system"]["generator_array"]}
+    assert gens["CC_GNL"]["gcost"] == pytest.approx(6.0)  # 3.0 / 0.5 $/MWh
+    assert gens["OTHER"]["gcost"] == 80.0

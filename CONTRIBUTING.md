@@ -193,7 +193,7 @@ automated tests that fail without the change: a doctest case under
 services.  Pull requests without tests are not merged unless the change
 cannot be tested (documentation, CI configuration).
 
-- **Framework**: [doctest](https://github.com/doctest/doctest) 2.4.12 for C++
+- **Framework**: [doctest](https://github.com/doctest/doctest) 2.5.0 for C++
   tests
 - Place test files in `test/source/` (or `test/source/json/` for JSON tests);
   the `CONFIGURE_DEPENDS` glob picks them up automatically

@@ -55,6 +55,7 @@ Outputs
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sys
@@ -73,6 +74,8 @@ from cen2gtopt._id_bridge import (
     resolve as bridge_resolve,
 )
 from cen2gtopt._scvic_api import cv_rpt_for_date
+
+logger = logging.getLogger(__name__)
 
 # Silence numeric-conversion noise from pandas/pyarrow during heavy
 # DataFrame construction.  Scoped so the global filter is NOT
@@ -287,6 +290,19 @@ def build_unit_metadata(
             f"pmin_mode must be 'technical' or 'binding', got {pmin_mode!r}"
         )
     u = units.copy()
+    # A CEN schema change must not turn every unit into pmax = 0 / pmin = 0
+    # silently.
+    if "pot_neta_efectiva" not in u.columns and "pot_max_bruta" not in u.columns:
+        raise ValueError(
+            "unit table has neither 'pot_neta_efectiva' nor 'pot_max_bruta' "
+            f"(columns: {sorted(map(str, u.columns))}); cannot derive pmax"
+        )
+    pmin_cols = PMIN_FIELDS if pmin_mode == "binding" else ("pot_min_tecnica",)
+    if not any(c in u.columns for c in pmin_cols):
+        logger.warning(
+            "unit table has no %s column: every pmin is taken as 0",
+            " / ".join(pmin_cols),
+        )
 
     # Per-block pmin: 'technical' uses only pot_min_tecnica; 'binding'
     # takes the max across the 3 MT fields.

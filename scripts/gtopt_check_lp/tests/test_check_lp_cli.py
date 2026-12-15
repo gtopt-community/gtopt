@@ -843,3 +843,14 @@ class TestQuietMode:
         assert result.returncode == 0
         combined = result.stdout + result.stderr
         assert "Warning" in combined or "not found" in combined.lower()
+
+
+def test_config_help_names_the_unified_config_file():
+    """``--config`` help names ~/.gtopt.conf, the file actually read."""
+    action = next(
+        a
+        for a in _build_parser()._actions  # pylint: disable=protected-access
+        if "--config" in a.option_strings
+    )
+    assert "~/.gtopt.conf" in (action.help or "")
+    assert ".gtopt_check_lp.conf" not in (action.help or "")

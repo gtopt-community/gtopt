@@ -45,15 +45,20 @@
 #include <cmath>
 #include <format>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/cost_helper.hpp>
+#include <gtopt/expansion_capacity_bound.hpp>
+#include <gtopt/lindistflow.hpp>
+#include <gtopt/line_direction.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/system_context.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -64,10 +69,16 @@ namespace
 /// A bound read back from the LP is unbounded when it reached the
 /// solver's infinity: add_col clamps DblMax to it (inf for HiGHS, 1e20
 /// for CPLEX), so `DblMax / 2` alone misses a CPLEX "infinite" rating.
+/// A finite huge bound counts as unbounded too, from the same 1e20 on
+/// every solver (`expansion_unbounded_threshold`): an expansion ceiling
+/// `expcap·expmod = 5e30` stays 5e30 under HiGHS (infinity = inf) and
+/// slipped past the check, while CPLEX caught it at 1e20.
 [[nodiscard]] constexpr bool unbounded(double v,
                                        const LinearProblem& lp) noexcept
 {
-  return !(v < std::min(lp.infinity(), LinearProblem::DblMax / 2));
+  return !(v < std::min({lp.infinity(),
+                         expansion_unbounded_threshold,
+                         LinearProblem::DblMax / 2}));
 }
 
 }  // namespace
@@ -99,8 +110,22 @@ void LineLP::add_lindistflow(
   const auto suid = stage.uid();
   const double vkv = param_voltage(suid).value_or(bus_b_lp.voltage());
   const double v2 = vkv > 0.0 ? vkv * vkv : 1.0;
-  const double kr = 2.0 * param_resistance(suid).value_or(0.0) / v2;
-  const double kx = 2.0 * param_reactance(suid).value_or(0.0) / v2;
+  // Series impedance in p.u. on a 1 MVA base at the line's V, kept
+  // physical for the AC check (a tie is a small-impedance branch there).
+  const double r_pu = param_resistance(suid).value_or(0.0) / v2;
+  const double x_pu = param_reactance(suid).value_or(0.0) / v2;
+  // Zero-impedance tie (`tiny_reactance_mode = tie`, the Kirchhoff tie
+  // rule on |R|/V² and |X|/V²): the drop terms vanish, so the voltage
+  // row is w_a/t² − w_b = −δ; the flows stay free, rated and in both
+  // balances, the line still joins its buses.  `dc` (legacy) keeps the
+  // full row.
+  const bool tie = ldf_tie(suid, sc.options(), bus_a_lp.bus(), bus_b_lp.bus());
+  const double kr = tie ? 0.0 : 2.0 * r_pu;
+  const double kx = tie ? 0.0 : 2.0 * x_pu;
+  // Reactive-loss secants: a tie is lossless unless `tie_line_losses`
+  // keeps its loss model (as the active-loss model, `resolve_loss_config`).
+  const double kr_loss =
+      tie && !sc.options().tie_line_losses() ? 0.0 : 2.0 * r_pu;
   const double tap = param_tap_ratio(suid).value_or(1.0);
   const auto& ln = line();
   const bool tap_var =
@@ -108,6 +133,11 @@ void LineLP::add_lindistflow(
   const double tmin = ln.tap_ratio_min.value_or(tap);
   const double tmax = ln.tap_ratio_max.value_or(tap);
   const int nsides = sc.options().mva_polygon_sides();
+  // Certified reactive direction (`line_direction_mode`, see
+  // `compute_line_decisions`): `ab` → Q ≥ 0, `ba` → Q ≤ 0.
+  const auto q_dir = sc.line_decision(uid()).q_verdict;
+  const bool q_one_way = q_dir == line_direction::Verdict::ab
+      || q_dir == line_direction::Verdict::ba;
   // `mva_polygon_inscribed`: cos(π/n), else 1 (circumscribed polygon)
   const double inscribe = sc.options().mva_polygon_radius_factor(nsides);
   const auto cname = Element::class_name.full_name();
@@ -115,6 +145,11 @@ void LineLP::add_lindistflow(
   // MVA polygon radius from `Line::smax` instead of the active limit
   const bool use_smax =
       mopts.ldf_use_smax.value_or(false) && ln.smax.has_value();
+  // `ldf_qflow_bound = rating`: bound Line.qflow by the MVA polygon's
+  // extent along Q (set with the polygon rows below); a one-way Q
+  // column (`q_dir`) takes that box too ([0, Qmax] / [−Qmax, 0]).
+  const bool qflow_rating =
+      q_one_way || sc.options().ldf_qflow_bound() == LdfQflowBound::rating;
 
   // Candidate (expansion-only) line: disjunctive big-M drop rows.
   const bool candidate =
@@ -124,6 +159,24 @@ void LineLP::add_lindistflow(
       : ln.shunt_q.value_or(0.0);
   const double cap_max =
       capacity_col ? std::max(lp.get_col_uppb(*capacity_col), 1e-9) : 1.0;
+  // A candidate's rows scale by α = C / C_max (drop big-M, AC loss
+  // booking, hull rows): with an unbounded expansion C_max is the
+  // DblMax / solver-infinity sentinel, every C / C_max coefficient
+  // collapses to ~0 and the built line's voltage drop is never
+  // enforced.  Require a finite expansion ceiling.
+  if (candidate && unbounded(cap_max, lp)) {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "capmax",
+                .value = "unbounded",
+                .expected = "a finite expansion ceiling (capmax, or "
+                            "expcap·expmod) for a LinDistFlow candidate",
+                .detail = "the candidate's LinDistFlow rows scale by "
+                          "C / C_max and need a finite C_max",
+            });
+  }
   // Tightest M from the w bounds; an unbounded w falls back to
   // (1.5 p.u.)² (no feeder runs above 1.5 p.u.).
   constexpr double w_cap = 2.25;
@@ -144,8 +197,12 @@ void LineLP::add_lindistflow(
   // balance rows of bus A / B (scaled by α = C/C_max on a candidate).
   const auto& pa_rows = bus_a_lp.balance_rows_at(scenario, stage);
   const auto& pb_rows = bus_b_lp.balance_rows_at(scenario, stage);
-  const bool ac_rec =
-      sc.options().model_options().ldf_ac_check.value_or("off") != "off";
+  // Recorded for `ldf_ac_check` and for the whole-system `ac_check`
+  // (`ac_check_lindistflow = system`); no LP change.
+  const auto& ac_mo = sc.options().model_options();
+  const bool ac_rec = ac_mo.ldf_ac_check.value_or("off") != "off"
+      || (ac_mo.ac_check.value_or("off") != "off"
+          && ac_mo.ac_check_lindistflow.value_or("skip") == "system");
   LdfAcRec ac {};
   const auto book = [&](const BIndexHolder<RowIndex>& rows,
                         BlockUid buid,
@@ -294,7 +351,7 @@ void LineLP::add_lindistflow(
     hull = want_hull && fixed_pair;
     circuit_m = !hull && want_circuit && fixed_pair && nsides >= 3;
     if (!fixed_pair) {
-      spdlog::info(
+      SPDLOG_INFO(
           "Line '{}': ldf_disjunction = hull / ldf_big_m = circuit need "
           "fixed, equal taps on the alternative and '{}'; big_m from the "
           "voltage bounds used",
@@ -311,6 +368,13 @@ void LineLP::add_lindistflow(
   BIndexHolder<ColIndex> qcols;
   BIndexHolder<ColIndex> ycols;
   BIndexHolder<RowIndex> drows;
+  map_reserve(qcols, stage.blocks().size());
+  if (tap_var) {
+    map_reserve(ycols, stage.blocks().size());
+  }
+  if (!hull) {  // hull lines join the replaced line's drop row
+    map_reserve(drows, stage.blocks().size());
+  }
   // Boundary branch of the mixed per-zone model: +1 when the DC end is
   // bus a (P a→b flows into the LinDistFlow zone), −1 when it is bus b.
   const bool dc_a = bus_a_lp.ldf_dc_zone(sc);
@@ -344,6 +408,7 @@ void LineLP::add_lindistflow(
                     scenario.uid(), suid, buid, side > 0 ? 0 : 1),
             }
                 .less_equal(0.0);
+        row.reserve(1 + pterms.size());
         row[qcol] = side;
         for (const auto& [col, sign] : pterms) {
           const double coef =
@@ -373,6 +438,7 @@ void LineLP::add_lindistflow(
                     scenario.uid(), suid, buid, side > 0 ? 0 : 1),
             }
                 .greater_equal(0.0);
+        row.reserve(2);
         row[qabs] = 1.0;
         row[qcol] = -side;
         std::ignore = lp.add_row(std::move(row));
@@ -394,10 +460,15 @@ void LineLP::add_lindistflow(
     std::vector<ColIndex> segs;
     const auto buid = block.uid();
     if (unbounded(rating, lp) || rating <= 0.0) {
-      spdlog::warn(
-          "Line '{}': ldf_q_loss_segments needs a finite rating; "
-          "no reactive losses",
-          ln.name);
+      // Once per line, not per (stage, block): the rating is usually
+      // unbounded on every block of an unrated line.
+      if (!m_ldf_q_loss_unrated_logged_) {
+        m_ldf_q_loss_unrated_logged_ = true;
+        SPDLOG_WARN(
+            "Line '{}': ldf_q_loss_segments needs a finite rating; "
+            "no reactive losses",
+            ln.name);
+      }
       return segs;
     }
     const auto col = [&](std::string_view name, double ub, bool integer, int k)
@@ -412,8 +483,14 @@ void LineLP::add_lindistflow(
           .context = make_block_context(scenario.uid(), suid, buid, k),
       });
     };
-    const auto qp = col(QLossDirName, rating, false, 0);
-    const auto qn = col(QLossDirName, rating, false, 1);
+    // A one-way Q keeps only its direction's piece: |Q| = ±Q, no
+    // guard binary.
+    const bool keep_p = q_dir != line_direction::Verdict::ba;
+    const bool keep_n = q_dir != line_direction::Verdict::ab;
+    const auto qp = keep_p ? std::optional {col(QLossDirName, rating, false, 0)}
+                           : std::nullopt;
+    const auto qn = keep_n ? std::optional {col(QLossDirName, rating, false, 1)}
+                           : std::nullopt;
     auto split =
         SparseRow {
             .class_name = cname,
@@ -422,8 +499,12 @@ void LineLP::add_lindistflow(
             .context = make_block_context(scenario.uid(), suid, buid, 0),
         }
             .equal(0.0);
-    split[qp] = 1.0;
-    split[qn] = -1.0;
+    if (qp) {
+      split[*qp] = 1.0;
+    }
+    if (qn) {
+      split[*qn] = -1.0;
+    }
     split[qcol] = -1.0;
     std::ignore = lp.add_row(std::move(split));
     auto sum =
@@ -434,8 +515,12 @@ void LineLP::add_lindistflow(
             .context = make_block_context(scenario.uid(), suid, buid),
         }
             .equal(0.0);
-    sum[qp] = -1.0;
-    sum[qn] = -1.0;
+    if (qp) {
+      sum[*qp] = -1.0;
+    }
+    if (qn) {
+      sum[*qn] = -1.0;
+    }
     const double h = rating / q_segments;
     const auto pa = pa_rows.find(buid);
     const auto pb = pb_rows.find(buid);
@@ -443,7 +528,7 @@ void LineLP::add_lindistflow(
       const auto seg = col(QLossSegName, h, false, s);
       segs.push_back(seg);
       sum[seg] = 1.0;
-      const double slope = kr / 2.0 * h * ((2.0 * s) - 1.0);
+      const double slope = kr_loss / 2.0 * h * ((2.0 * s) - 1.0);
       if (pa != pa_rows.end()) {
         lp.row_at(pa->second)[seg] = -slope / 2.0;
       }
@@ -452,7 +537,7 @@ void LineLP::add_lindistflow(
       }
     }
     std::ignore = lp.add_row(std::move(sum));
-    if (q_guard) {
+    if (q_guard && qp && qn) {
       const auto z = col(QLossDirName, 1.0, true, 2);
       for (const int side : {0, 1}) {
         auto row =
@@ -464,7 +549,7 @@ void LineLP::add_lindistflow(
                     make_block_context(scenario.uid(), suid, buid, side + 1),
             }
                 .less_equal(side == 0 ? 0.0 : rating);
-        row[side == 0 ? qp : qn] = 1.0;
+        row[side == 0 ? *qp : *qn] = 1.0;
         row[z] = side == 0 ? -rating : rating;
         std::ignore = lp.add_row(std::move(row));
       }
@@ -497,8 +582,10 @@ void LineLP::add_lindistflow(
     }();
     const double rhs = -offset;
     const auto qcol = lp.add_col({
-        .lowb = -LinearProblem::DblMax,
-        .uppb = LinearProblem::DblMax,
+        .lowb =
+            q_dir == line_direction::Verdict::ab ? 0.0 : -LinearProblem::DblMax,
+        .uppb =
+            q_dir == line_direction::Verdict::ba ? 0.0 : LinearProblem::DblMax,
         .class_name = cname,
         .variable_name = QflowName,
         .variable_uid = uid(),
@@ -520,7 +607,7 @@ void LineLP::add_lindistflow(
       add_boundary_q(qcol, pterms, block);
     }
     std::vector<ColIndex> qloss_segs;
-    if (q_segments > 0 && kr != 0.0) {
+    if (q_segments > 0 && kr_loss != 0.0) {
       qloss_segs = add_q_losses(qcol, flow_rating(pterms), block);
     }
 
@@ -557,6 +644,7 @@ void LineLP::add_lindistflow(
               .context = make_block_context(scenario.uid(), suid, buid, 0),
           }
               .greater_equal(0.0);
+      lo.reserve(2);
       lo[*ycol] = 1.0;
       lo[wa->second] = -1.0 / (tmax * tmax);
       std::ignore = lp.add_row(std::move(lo));
@@ -568,6 +656,7 @@ void LineLP::add_lindistflow(
               .context = make_block_context(scenario.uid(), suid, buid, 1),
           }
               .less_equal(0.0);
+      hi.reserve(2);
       hi[*ycol] = 1.0;
       hi[wa->second] = -1.0 / (tmin * tmin);
       std::ignore = lp.add_row(std::move(hi));
@@ -601,6 +690,9 @@ void LineLP::add_lindistflow(
         .variable_uid = uid(),
         .context = ctx,
     };
+    // One allocation per row instead of a 1, 2, 4, ... regrowth of both
+    // flat_map vectors (the rows of a 22 M-column LDF build).
+    drow.reserve(4 + pterms.size());
     if (ycol) {
       drow[*ycol] = 1.0;
     } else {
@@ -657,8 +749,12 @@ void LineLP::add_lindistflow(
       // Hull rows: |(2r/V²)·P + (2x/V²)·Q| ≤ M·C/C_max.  Redundant at
       // C ∈ {0, C_max}; they tighten the LP relaxation of fractional
       // builds (a partial circuit cannot carry a full circuit's flow
-      // with a voltage drop that is not there).
+      // with a voltage drop that is not there).  A tie has no drop
+      // terms: the rows would read 0 ≤ M·C/C_max.
       for (const double sgn : {1.0, -1.0}) {
+        if (tie) {
+          break;
+        }
         SparseRow zrow {
             .class_name = cname,
             .constraint_name = VdropCapName,
@@ -666,6 +762,7 @@ void LineLP::add_lindistflow(
             .context =
                 make_block_context(scenario.uid(), suid, buid, sgn > 0 ? 0 : 1),
         };
+        zrow.reserve(2 + pterms.size());
         for (const auto& [col, sign] : pterms) {
           if (kr != 0.0) {
             zrow[col] = sgn * kr * sign;
@@ -719,8 +816,8 @@ void LineLP::add_lindistflow(
       }
       ac.ycol = ycol;
       ac.tap = tap;
-      ac.r_pu = kr / 2.0;
-      ac.x_pu = kx / 2.0;
+      ac.r_pu = r_pu;
+      ac.x_pu = x_pu;
       ac.cap_max = candidate ? cap_max : 0.0;
       ac.offset = offset;
       std::vector<ColIndex> cols;
@@ -842,6 +939,25 @@ void LineLP::add_lindistflow(
       const auto prow_idx = lp.add_row(std::move(prow));
       if (rec != nullptr && k == 0) {
         rec->mva_first = prow_idx;
+      }
+    }
+    // `ldf_qflow_bound = rating`: |Q| ≤ the polygon's extent along Q,
+    // R = rfac·rating (rfac·C_max with a capacity column), times the
+    // exact factor `ldf_polygon_q_factor(n)` = max_k sin(2π(k+½)/n) /
+    // cos(π/n) of the polygon's vertices: 1 when 4 | n (a side normal to
+    // the Q axis), 1/cos(π/n) for n ≡ 2 (mod 4) (a vertex on the Q axis),
+    // in between for odd n.  Attained at a vertex and implied by the
+    // polygon rows, so
+    // the bound never cuts a feasible point (the DLR polygon, switch
+    // and replacement rows only tighten it); it only removes a free
+    // column.  An unbounded or non-positive radius keeps Q free.
+    if (qflow_rating) {
+      const double radius =
+          rfac * (capacity_col ? lp.get_col_uppb(*capacity_col) : rating);
+      if (!unbounded(radius, lp) && radius > 0.0) {
+        const double qmax = radius * ldf_polygon_q_factor(nsides);
+        lp.set_col_lowb(qcol, std::max(lp.get_col_lowb(qcol), -qmax));
+        lp.set_col_uppb(qcol, std::min(lp.get_col_uppb(qcol), qmax));
       }
     }
     // Expandable line under DLR: the conductor's per-block rating caps

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from gtopt_shared import output_reader
 from gtopt_sced.main import main
 
 REPO = Path(__file__).resolve().parents[3]
@@ -165,10 +166,12 @@ def test_rts_gmlc_realtime_redispatch(rts: dict[str, Path], minutes: int) -> Non
     rt_mwh = {g: sum(mw) * minutes / 60 for g, mw in disp.items()}
     da_mwh: dict[str, float] = {}
     hours = range(START // 60 + 1, (START + SPAN) // 60 + 1)  # block uids
-    for r in _rows(rts["up"] / "Generator" / "generation_sol_s0_p0.csv"):
-        if int(r["block"]) in hours:
-            g = names[int(r["uid"])]
-            da_mwh[g] = da_mwh.get(g, 0.0) + float(r["value"])
+    gen = output_reader.read_stream_pandas(rts["up"], "Generator/generation_sol")
+    assert gen is not None
+    for blk, uid, val in zip(gen["block"], gen["uid"], gen["value"], strict=True):
+        if int(blk) in hours:
+            g = names[int(uid)]
+            da_mwh[g] = da_mwh.get(g, 0.0) + float(val)
     rt_cost = sum(cost[g] * v for g, v in rt_mwh.items())
     da_cost = sum(cost[g] * v for g, v in da_mwh.items())
     paid = {g for g in cost if cost[g] > 0}

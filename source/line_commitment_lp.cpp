@@ -13,16 +13,22 @@
  * formulation" §3 but deferred to v0.5 — see ``line_commitment_lp.hpp``.
  */
 
+#include <algorithm>
 #include <cmath>
+#include <format>
 #include <numbers>
 #include <ranges>
+#include <string_view>
 #include <tuple>
+#include <utility>
 
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/line_commitment_lp.hpp>
 #include <gtopt/line_enums.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/sparse_col.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/warn_once.hpp>
 
@@ -220,6 +226,33 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
         block_tmax_ba = -lp.get_col_lowb(*flow.fs);
       }
     }
+    // Both caps are the big-M of the gating rows below (−F^max·u): an
+    // unrated direction (no tmax, no capacity: the DblMax / solver-
+    // infinity column bound) must not reach a matrix coefficient.
+    const auto inf_lim = std::min(lp.infinity(), LinearProblem::DblMax);
+    for (const auto& [cap, field] :
+         {std::pair {block_tmax_ab, std::string_view {"tmax_ab"}},
+          std::pair {block_tmax_ba, std::string_view {"tmax_ba"}}})
+    {
+      if (!std::isfinite(cap) || is_infinity(cap, inf_lim)) [[unlikely]] {
+        fail_lp(*this,
+                scenario,
+                stage,
+                {
+                    .field = field,
+                    .value = "unbounded",
+                    .expected = "a finite flow rating (Line tmax_ab / "
+                                "tmax_ba or capacity)",
+                    .detail = std::format(
+                        "line '{}' has no finite {} in block {}; the "
+                        "breaker gating row uses it as big-M",
+                        line_lp.line().name,
+                        field,
+                        buid),
+                    .block = buid,
+                });
+      }
+    }
 
     // Resolve the per-block forced status: per-block ``fixed_status``
     // wins, else ``must_run`` covers the rest.  Per-block exogenous
@@ -395,7 +428,9 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
         [&](ColIndex loss_col, std::string_view gate_name)
     {
       const double cap = lp.get_col_uppb(loss_col);
-      if (!(cap > 0.0) || cap >= LinearProblem::DblMax) {
+      if (!(cap > 0.0) || cap >= LinearProblem::DblMax
+          || is_infinity(cap, lp.infinity()))
+      {
         return;  // vestigial (lossless) or unbounded column: no gate
       }
       auto row =
@@ -464,14 +499,19 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
       if (const auto trow_it = theta_rows.find(buid);
           trow_it != theta_rows.end())
       {
-        const double phi_rad =
-            line_lp.param_phase_shift_deg(stage.uid()).value_or(0.0)
-            * std::numbers::pi / 180.0;
+        // A controllable PST carries its angle α as a column of the row
+        // (`(π/180)·α` on the LHS, RHS 0): with the breaker open α is
+        // free in [α_min, α_max], so the default M covers max|α| too.
+        const double phi_rad = line_lp.is_controllable_pst()
+            ? 0.0
+            : line_lp.param_phase_shift_deg(stage.uid()).value_or(0.0)
+                * std::numbers::pi / 180.0;
+        const double pst_rad = line_lp.pst_abs_max_rad(stage.uid());
         const double theta_max = sc.options().theta_max();
         const auto big_m_override = lc.kvl_big_m.value_or(0.0);
         const double big_m = (big_m_override > 0.0)
             ? big_m_override
-            : ((2.0 * theta_max) + std::abs(phi_rad));
+            : ((2.0 * theta_max) + std::abs(phi_rad) + pst_rad);
 
         auto& original = lp.row_at(trow_it->second);
         // Original is an equality: lowb == uppb == -φ_rad.  Capture
@@ -498,6 +538,7 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
             .lowb = -big_m + rhs_eq,
             .uppb = SparseRow::DblMax,
             .cmap = std::move(coeffs_copy),
+            .scale = original.scale,  // physical rad row (node_angle)
             .post_scale = original.post_scale,  // kvl_row_scale parity
             .class_name = cname,
             .constraint_name = KvlMinusName,
@@ -898,7 +939,7 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
       const auto hot_time = *lc.hot_start_time;
       const auto cold_time = *lc.cold_start_time;
       if (cold_time < hot_time) {
-        spdlog::warn(
+        SPDLOG_WARN(
             "LineCommitment '{}': cold_start_time ({}) < hot_start_time "
             "({}), skipping startup tiers",
             lc.name,

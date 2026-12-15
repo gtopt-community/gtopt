@@ -1,5 +1,9 @@
 # plexos2gtopt — PLEXOS to GTOpt Converter
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 Converts a **CEN PCP daily PLEXOS bundle**
 (`PLEXOS{YYYYMMDD}.zip` / `DATOS{YYYYMMDD}.zip[.xz]`) into a GTOpt
 planning JSON + Parquet schedule tree, so a PLEXOS-modelled power
@@ -118,6 +122,56 @@ it next to the input when present and pull two things from it:
    (`<output_dir>/plexos_cache/*.csv.zst`) for downstream
    `compare_with_plexos` (Step-3 cost / energy / SRMC / LMP diffs).
 
+The solution `.accdb` / `.mdb` is extracted once per bundle into a
+deterministic cache: `<output_dir>/plexos_cache/res_accdb/<key>/` when
+`--output-dir` is given, else `~/tmp/gtopt/plexos_layout/<key>/`
+(`<key>` = hash of the bundle's resolved path, size and mtime).  Re-runs
+on the same bundle reuse the entry; a changed bundle gets a new one.
+The extraction runs in a `.staging-*` dir inside the cache and is
+renamed into place only when complete, and every failure removes it.
+The `.xz` layer is decompressed there too and dropped once the db is
+out.  Nothing is written to `/tmp`: on a tmpfs `/tmp` the old
+per-run temp dirs (~270 MB each) filled the user's memory cgroup
+. All other scratch dirs of the converter and of
+`compare_with_plexos` live under `~/tmp/gtopt/plexos2gtopt/` (mode
+0o700) and are removed when the process exits; `GTOPT_KEEP_SCRATCH=1`
+keeps them for debugging.
+The cache is never pruned automatically: `rm -rf
+~/tmp/gtopt/plexos_layout` reclaims it.
+
+### Input reading: encodings, XML hardening, archive bounds
+
+Files from a PLEXOS bundle come from outside the repository, so every
+read is explicit about its encoding and bounded:
+
+* **Model XML** (`DBSEN_PRGDIARIO.xml`, …) parses through
+  `gtopt_shared.safe_xml`: a prolog holding a `<!DOCTYPE>` is refused
+  (`UnsafeXMLError` — no entity expansion, no external entities) and
+  expat >= 2.4.1 (whose amplification limits are the second line of
+  defence) is required.  A PLEXOS export has no document type
+  declaration; a file that does is not a PLEXOS model file.
+* **CSV time-series** read as text with an explicit encoding:
+  `--csv-encoding CODEC` (default `utf-8`; a UTF-8 BOM is always
+  stripped, CRLF / lone-CR line ends accepted) or
+  `$GTOPT_CSV_ENCODING`; e.g. `cp1252` or `latin-1` for Excel exports.
+  Bytes that are not valid in the encoding fail with an error naming
+  the file and the offset, suggesting `iconv -f cp1252 -t utf-8` or
+  `--csv-encoding cp1252` — never a silently shifted column.
+  (`--csv-delimiter` / `--csv-decimal` / `$GTOPT_CSV_DELIMITER` /
+  `$GTOPT_CSV_DECIMAL` pick the `,` / `;` dialect, see
+  `gtopt_shared.csv_dialect`.)
+* **Archives** (`.zip`, `.zip.xz`, tar) extract through
+  `gtopt_shared.safe_archive`: the member count and the total
+  uncompressed size are checked before extraction (raise with
+  `$GTOPT_MAX_ARCHIVE_MEMBERS`, default 200000, and
+  `$GTOPT_MAX_EXTRACT_BYTES`, default 256 GiB), `zipfile` strips
+  absolute paths and `..` components, and tar extraction uses the
+  `data` filter — a member cannot land outside the destination
+  directory.
+* **Logs** of `compare_with_plexos` are read as UTF-8 with
+  `errors="replace"`: a PLEXOS log in another encoding yields U+FFFD
+  characters in the diagnostic text, never a crash.
+
 ### Importing PLEXOS results (`--results`)
 
 ```bash
@@ -131,6 +185,7 @@ plexos2gtopt -i plexos_ds -o gtopt_case --results plexos_ds/plexos_solution --re
 | `--results [PATH]` | off | Import the PLEXOS results in PATH as a gtopt output directory; without PATH: `--plexos-solution-accdb`, the `RES*.zip[.xz]` next to the input, or `<input>/plexos_solution` |
 | `--results-only` | off | With `--results`: skip the conversion and import against the planning JSON already in the output directory |
 | `--results-output DIR` | `<output dir>/results_plexos` | Where the imported results go (kept apart from `<out>/results`, where a gtopt run of the case writes) |
+| `--compress-csv {auto,never,always}` | `auto` | CSV input tables >= 4 KiB as `<name>.csv.zst`; the boundary-cut CSV keeps its name ([Compressed CSV files](../input-data.md#compressed-csv-files)) |
 
 PATH is a solution `.accdb` (read with `mdb-export`), a `RES*.zip[.xz]`
 bundle or a directory of `t_*.csv` solution tables (what
@@ -154,8 +209,11 @@ mean (with a warning).  No operating cost is read: `solution.csv` reports
 generation x `gcost` + deficit x fail cost (a warning says so).
 
 The imported directory is written exactly as a `gtopt` run of the converted
-case would write it: one hive partition per (scene, phase)
-(`<Class>/<field>.parquet/scene=<S>/phase=<P>/part.parquet`), the long
+case would write it, in the case's `output_partition` layout: one file
+per (stream, scene) with one row group per phase and a `phase` column
+(`<Class>/<field>.parquet/scene=<S>/part.parquet`, `per_scene`, the
+default) or one hive partition per (scene, phase)
+(`<Class>/<field>.parquet/scene=<S>/phase=<P>/part.parquet`, `per_phase`), the long
 schema `scenario, stage, block, uid` (`int32`) `value` (`float32`, rounded
 to `output_round_decimals`), gtopt's uids, Parquet `zstd` (or the case's
 `output_compression`), exact zeros of `_sol` streams dropped and `_dual`
@@ -210,7 +268,7 @@ Indicators") makes this auditable in every run:
 | `Gen_MinStableLevel.csv` | per-unit / per-period Pmin (MW) | `Commitment.pmin` / `Commitment.pmin_profile` |
 | `Gen_HeatRate.csv` | heat rate (multi-band optional) | `Generator.heat_rate` + `heat_rate_segments` |
 | `Gen_VOMCharge.csv` | VOM ($/MWh) | folded into `Generator.gcost` |
-| `Gen_AuxUse.csv` | auxiliary station-service fraction | derates net capacity (folded into gcost) |
+| `Gen_AuxUse.csv` | station service [MW] per generator; on the CEN PCP no PLEXOS property references it | informational (INFO line); applied only with `--generation-aux-use-file` (see Generator auxiliary use) |
 | `Gen_FuelTransportCharge.csv` | fuel transport adder in $/fuel-unit (PLEXOS prices fuel at `price + transport`) | folded into `Generator.gcost` as `transport × heat_rate` |
 | `Gen_IniGeneration.csv` | dispatch at `t=0` | `Commitment.initial_power` (trimmed) and `Generator.initial_generation` (raw) |
 | `Gen_IniUnits.csv` | units initially online | `Commitment.initial_status` |
@@ -651,6 +709,60 @@ slack penalty on EVERY row at `--default-uc-penalty`), and `off`
 `--pampl-uc-off` provide per-family leave-one-out / keep-one-only
 controls for isolating which family over-constrains the MIP.
 
+### Endogenous N-1 and the post-contingency rating
+
+`--contingency-mode off|report|preventive` (default `report`) sets
+gtopt's own N-1 check; `--plexos-sd-limits keep|replace|keep-cuts`
+decides what happens to the operator's `SD_*` security rows (see
+`plexos2gtopt/_contingency.py`); `--contingency-file JSON` fills
+`system.contingency_array`.
+
+The PCP already carries its contingencies, explicitly (the `SD_*` rows)
+or implicitly (the operational line limits), so native N-1 may
+**replace** the PCP's security rows but never **add** contingencies or
+rows beyond them:
+
+| Mode | `SD_*` rows (default) | Native N-1 |
+|------|------------------------|------------|
+| `report` (default) | kept | post-solve check only, no rows; without `--contingency-file` every AC branch is checked (`contingency_auto = lines`) |
+| `preventive` | `replace` (only the replaced rows; same as `keep-cuts`) | rows only for the (outage, monitored) pairs of the replaced active `SD_*` LODF rows at the monitored line's rating: one contingency per outaged line whose `monitored` list is exactly the lines the PCP checked for that outage |
+| `off` | kept | none |
+
+Under `preventive` each native contingency carries
+`Contingency.monitored`, the exact list of the lines its replaced `SD_*`
+rows monitored, so the native rows cover the PCP's (outage, monitored)
+pairs and nothing else; the global `Line.monitored` flags are left
+untouched.  The provenance counts them
+(`contingency.pcp_restriction.{pcp_pairs,native_pairs,extra_pairs}`;
+`extra_pairs` is always 0).  Under `preventive`, `replace` drops only
+the active `SD_*` rows whose pairs become native contingencies (as
+`keep-cuts`): every other `SD_*` row (operator-limit LODF rows, corridor
+cuts, Gx, Gx + BESS, commitment, inactive rows) stays a user constraint,
+so the case never loses PCP security
+(`contingency.security_rows.{replaced,kept,active_kept,kept_scheduled}`).
+A LODF-at-rating row that binds only in some periods (a non-boolean
+`active` schedule, or an `rhs` profile with open hours) is never
+replaced either: an always-on native contingency would add rows where the
+PCP had none, so it stays a user constraint (`kept_scheduled`).  `report`
+writes no `monitored` lists: the post-solve check screens every line.  Forcing
+`preventive` on a full list (`--contingency-file` or `--set
+model_options.contingency_auto=lines`) keeps that list with a WARNING that
+it adds N-1 beyond the PCP.
+
+`--contingency-rating` picks the post-contingency line limit:
+
+| Value | Limit | gtopt |
+|-------|-------|-------|
+| `pcp` (default) | the PCP line limit, as the norm and the operator apply it | `model_options.contingency_rating = normal` |
+| `infotecnica-ste` | CEN Infotécnica short-term thermal rating ("1.10 Límite térmico transitorio (carga 50%)", MVA = √3·kV·kA) of `--ste-table` on the lines it lists; the other lines keep their normal limit | `Line.ste_rating_ab/ba`, `contingency_rating = ste` |
+
+The STE table is a CSV with `gtopt_line`, `trans50_summer_mva`,
+`trans50_winter_mva` (other columns are provenance).  `--ste-season
+min|summer|winter` (default `min`, the lower of the two) picks the
+column; several rows of one line keep the tightest section.  Table
+lines missing from the case and STE values below a line's normal limit
+are reported (warning + `contingency.rating` provenance), never clipped.
+
 ### Soft-penalty policy
 
 Two centrally-computed penalties drive every soft surface:
@@ -947,7 +1059,100 @@ transformations:
 * **RoR generators** (hydro `Generator` with NO `Storage` membership,
   ~99 on PCP) are **left as plain `Generator` with per-block `pmax`
   profile** rather than re-built into a water topology — the
-  per-block pmax IS the water-driven dispatch envelope.
+  per-block pmax IS the water-driven dispatch envelope.  The opt-in
+  `--hydro-network plp-corrected` below projects them onto a water
+  network instead.
+
+### Hydro network tables (shared with plp2gtopt)
+
+plexos2gtopt reads the same packaged tables as plp2gtopt
+(`gtopt_shared/data/hydro_network/`, module `gtopt_shared.hydro_network`;
+see the plp2gtopt page, "Hydro data tables and topology override"),
+through the name map `plexos_hydro_map.csv` (PLEXOS Generator / Storage /
+Junction / Waterway <-> PLP central <-> table key; rebuilt by
+`tools/build_plexos_hydro_map.py` from the PCP object names and the PLP
+topology).
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `--travel-time-table CSV\|none` | packaged | travel-time fields on the PLEXOS turbines / waterways that carry the same water as the PLP link (data only) |
+| `--regulation-ponds-table CSV\|none` | packaged | `Turbine.regulation_*` on the listed plants; none on a turbine whose intake is a PLEXOS Storage (the storage is the pond) |
+| `--use-water-travel-time on\|off` | not written | writes only `model_options.use_water_travel_time` |
+| `--hydro-network plexos\|plp-corrected` | `plexos` | `plp-corrected`: project the run-of-river generators onto the corrected PLP network (below) |
+| `--hydro-map CSV\|none` | packaged | the name map; `none` disables all of the above |
+| `--topology-override CSV` | packaged | series / insert rows of the projection |
+| `--hydro-derived-subtract total\|share` | `total` | inflow rule at a projected plant |
+| `--hydro-subtract-basis day\|block` | `day` | periods of the inflow rule |
+| `--topology-subtract-min-share S` | 0.95 | share test (PLEXOS junction inflows; `share` rule) |
+| `--regulation-default-hours H`, `--regulation-default-scope` | 4, `named` | default pond of the `assumed` plants |
+| `--storage-band network\|plexos` | `network` | band of the PLEXOS storages that are our ponds (projection) |
+| `--initial-transit-flow steady\|none` | `steady` | water in transit at t = 0 on the delayed links (data) |
+
+**Default output.**  The travel times and ponds are data: with the
+default model options the LP is unchanged (same MPS bytes), and the JSON
+differs from a conversion with `--travel-time-table none
+--regulation-ponds-table none` only by those added fields (that
+conversion is byte-identical to the one before the tables existed).
+Toggle them at run time, without reconverting:
+
+```bash
+gtopt case.json --set model_options.use_water_travel_time=true
+gtopt case.json --set model_options.regulation_ponds=cyclic
+```
+
+`--use-water-travel-time on` writes the first option into the JSON
+instead; plexos2gtopt never turns it on by itself.
+
+Seepage has no lag: the filtration waterways (`Filt_Inv`, `Filt_Laja`,
+any `Filt_*` or map role `filtration`) never get a travel time, for every
+reservoir (listed as `seepage_without_lag` in the summary).
+
+A delayed link without a table value gets `initial_transit_flow` under
+the steady-channel assumption (an empty channel at t = 0 is unphysical):
+the declared first-block generation / production factor of a
+run-of-river or projected turbine, 0 on a spill waterway, the fixed or
+minimum flow of another waterway.  A storage turbine is left unset (its
+flow is a decision; listed in the summary).  `--initial-transit-flow
+none` keeps every channel empty.
+
+**Projection (`--hydro-network plp-corrected`).**
+
+* A run-of-river generator becomes a water turbine when its plant is in
+  a chain of the network (PLP `ser_hid`, or a `topology_override.csv`
+  series row), has a regulation pond, or is fed by a PLEXOS waterway:
+  junction `<plant>`, inflow `pmax / real_pf` [m³/s], `Turbine` with the
+  real production factor.  The projection changes the water path, not
+  the capacity: the declared PLEXOS pmax / availability profile stays the
+  cap (clipped at the nameplate) and gives `Turbine.capacity` [m³/s]; a
+  plant with `pmax = 0` in every block has no capacity and passes its
+  water on.  The inflow is **generation-derived** (the declared program),
+  not a natural inflow.
+* Chain U -> D: U's turbine and a spill waterway `<U>_ver_override` end
+  at D, a projected plant or a PLEXOS junction.  A plant fed by a PLEXOS
+  waterway (Cipreses / El Toro filtrations, Ralco ecological flow) is put
+  on that waterway with no own inflow.  Insert rows on PLP canals that
+  PLEXOS does not model are skipped.
+* Inflows: a generation-derived series already holds what the plant
+  turbines, so with `total` the water arriving from upstream
+  (`max(own, arriving)` of each upstream plant) is always removed,
+  clipped at 0; `day` keeps the plant's own daily shape
+  (`D · (1 − U_day / D_day)`).  An override row with
+  `subtract_inflow = false` (a partial offtake: Eyzaguirre, Los Morros)
+  is routed and never subtracted; `apply = false` rows (Chacayes -> Coya,
+  contradicted; Carilafquén -> Truful) are not applied.  A PLEXOS junction
+  inflow (natural) uses the plp2gtopt share test.  Chains taken from PLP
+  that the CEN-meter validation has not confirmed (Ancoa -> Roblería) are
+  kept for PLP consistency and flagged `unverified` in the map and the
+  report.
+* The PLEXOS storages that are our ponds (Machicura, Polcura = Antuco,
+  Angostura) stay ONE storage; their band takes the validated pond volume
+  (owner decision: the narrower PLEXOS band is a proxy for irrigation
+  rules PLEXOS does not model, which gtopt takes from the agreement
+  constraints).  Both values are logged; `--storage-band plexos` keeps
+  the PLEXOS band for comparison runs.  Never a pond on a PLEXOS embalse,
+  never two storages on one junction (both raise).
+* `<output_dir>/hydro_network_report.json` lists every projected plant,
+  edge, inflow edit, storage band and skipped item.
 
 ### End-of-horizon future-cost cut
 
@@ -971,9 +1176,10 @@ Earlier converter versions also wrote the same hyperplane as an
 cost-to-go and is no longer emitted; any `alpha_fcf` decision variable
 carried by a stale case object is filtered out by the writer.
 
-`--water-value-factor RES:F[,RES:F...]` multiplies the cut coefficient
-of the named reservoirs (unlisted ones keep 1.0): an economic change of
-the terminal water value, not a numerical scale.
+`--water-value-factor RES=F[,RES=F...]` (repeatable; `RES:F` is the
+deprecated spelling) multiplies the cut coefficient of the named
+reservoirs (unlisted ones keep 1.0): an economic change of the terminal
+water value, not a numerical scale.
 
 ---
 
@@ -1442,7 +1648,7 @@ CEN-style bundle (static XML plus `Nod_Load`, `Gen_Rating`,
 | `--plexos-period-rhs {prorate,drop}` | `prorate` | Constraints with an `RHS Week` / `RHS Month` / `RHS Year` budget: one row summing the LHS over the horizon with the RHS pro-rated (`RHS × horizon h / period h`), or not converted. |
 | `--plexos-rhs-period-resolution {plexos,legacy}` | `plexos` | Scenario / Data File tags of Constraint `RHS Day` / `Hour` / `Custom` / `Week` / `Month` / `Year` rows: rows tagged only with Scenarios outside the Model are dropped; a Data-File-tagged row takes the constraint's value from the file (`NAME` = constraint), and with no row in the file that RHS is not formulated (as PLEXOS; warning).  `legacy` uses every row's static value. |
 | `--plexos-row-resolution {plexos,legacy}` | `plexos` | How `t_data` rows are resolved for static properties, bands, constraint coefficients / Sense / RHS / Penalty Price, `Unit Commitment Optimality`, `Include in ST Schedule` and `Commit` (see [PLEXOS row resolution](#plexos-row-resolution)).  General PLEXOS semantics, the default for every source.  `legacy` reproduces the pre-fix picks (lowest `data_id`, tag-blind coefficients, any tag read as a Scenario). |
-| `--[no-]plexos-drop-empty-uc` | on | Constraints with no element term left on the LHS (constant stubs such as `0 <= 0`: inactive / no-limit rows, a gas max-op with nothing linked) are not written; gtopt rejects constant rows.  One warning per dropped row (name + reason); a row infeasible as a constant (`0 >= 5`) is reported as an error, its limits unchanged.  The count is in the conversion funnel and `dropped_empty_user_constraints` in the provenance.  `--no-plexos-drop-empty-uc` keeps the old emission. |
+| `--plexos-drop-empty-uc` / `--no-plexos-drop-empty-uc` | on | Constraints with no element term left on the LHS (constant stubs such as `0 <= 0`: inactive / no-limit rows, a gas max-op with nothing linked) are not written; gtopt rejects constant rows.  One warning per dropped row (name + reason); a row infeasible as a constant (`0 >= 5`) is reported as an error, its limits unchanged.  The count is in the conversion funnel and `dropped_empty_user_constraints` in the provenance.  `--no-plexos-drop-empty-uc` keeps the old emission. |
 
 Conversion rules: active-scenario rows override base rows at the
 same hour; among dated rows the latest `Date From` wins; fuel prices
@@ -1552,6 +1758,7 @@ warning at the end of the conversion.
 | `--water-fail-cost F` | 10 | Per-flow penalty $/(m³/s·h) on soft FlowRights / `discharge_*min` floors / Flow slack columns. |
 | `--spill-fcost F` | PLEXOS `Max Flow Penalty` | Override per-flow spill cost on every `Vert_*` waterway. |
 | `--spill-fcost-scale F` | 1.0 | Multiplicative scale on the `Vert_*` `Max Flow Penalty`. |
+| `--spill-om-cost USD_PER_HM3` | 0.1 | `model_options.spill_om_cost`: reservoir-gate spill O&M tie-break, added on top of the `Vert_*` spill cost; `0` writes `0` (off). Also on the AEMO ISP builders (`python -m plexos2gtopt.aemo_isp` / `.aemo_isp_expansion`). See [usage](../usage.md#reservoir-spill-om-cost). |
 
 ### Hydro topology + FCF
 
@@ -1562,8 +1769,12 @@ warning at the end of the conversion.
 | `--soft-storage-bounds` / `--no-soft-storage-bounds` | OFF (hard) | Make reservoir `efin` / `emin` soft (slack priced at `efin_cost`) instead of hard `vol_end >= efin`. |
 | `--emin-eod-day1` / `--no-emin-eod-day1` | OFF | Hard hour-24 emin clamp (operational floor from `Hydro_MinVolume.csv`). Default OFF — disabling brings PLEXOS-vs-GTOpt water-value duals in line. |
 | `--battery-efin-pin` / `--no-battery-efin-pin` | ON | Pin every battery's end-of-horizon SoC to its initial SoC. |
-| `--water-value-factor RES:F[,RES:F…]` | unset (1.0) | Multiply the boundary-cut water value of the named reservoirs (see §8). |
+| `--water-value-factor RES=F[,RES=F…]` | unset (1.0) | Multiply the boundary-cut water value of the named reservoirs (see §8). |
 | `--hydro-min-mode {soft,hard}` | `soft` | Single-plant hydro min / max / ramp UserConstraints (`ANTUCOmin`, `COLBUNmax`, …): soft at the $10/MWh tier, or hard (debug only: without commit-gated rows most weekly cases become infeasible). |
+| `--hydro-min-gate {none,commit}` | `none` | Per-plant hydro floors `<PLANT>min` (Σ unit generation ≥ m; no PLEXOS penalty, so hard in either `--hydro-min-mode`): `commit` writes one row per committed unit, `Σ gen ≥ m · u_k` with `u_k` the unit's `Commitment.status` (never `Generator.pmin`), so the floor holds while a unit is on and vanishes when all are off; a per-block RHS uses the big-M form. |
+| `--eco-flow-mode {plexos,hard,cap,volume,reach}` | `plexos` | Ecological / minimum river flows (`Caudal_Eco_*` arcs, soft `Min Flow` arcs such as `B_Maule`, `<PLANT>eco` MW rows), mirroring `plp2gtopt --eco-flow-mode`: `hard` drops the slack; `cap` is the hard floor `min(Q_eco, Q)` with `Q` the same-stage upstream natural inflow (`Waterway.fmin_rule`, axis `inflow`); `volume` also caps it by the upstream reservoir volume at the start, `B(V_ini)`; `reach` also caps it by the water that can reach the arc. `--eco-flow-vol-threshold`, `--eco-flow-source PLP_DIR` (`plpmanqeco.dat` floors), `--eco-flow-source-stage N`. |
+| `--irrigation-source PLP_DIR` | off | The Laja and Maule irrigation agreements from the PLP case of the same date, built by the plp2gtopt machinery (`gtopt_expand` `LajaAgreement` / `MauleAgreement`: VolumeRight, FlowRight, RightBoundRule, `laja.pampl` / `maule.pampl`) and translated to the PLEXOS network through `plexos2gtopt/data/plexos_irrigation_map.csv`. The translation adds explicit offtakes (RieSur123SCDZ and RieCMNB at `Post_Machicura`, RIEGZACO, RieTucapel, RieSaltos → LAJA_I, …) whose demand is the agreement constraints. Multi-term references go through accounting carriers (`plp_ref_*`, `irrigation_refs.pampl`), and reservoir volumes are rescaled from hm³ to the reservoir unit of the case. `soft_Riego_*` is replaced. Related: `--irrigation-source-stage`, `--irrigation-map`, `--irrigation-model`, `--rules-mode`, `--infeasible-rules`, `--rule-split-cost`, `--maule-agreements`, `--[no-]irrigation-couplings`, `--[no-]pin-agreement-costs` (as in plp2gtopt). |
+| `--irrigation-topology {physical,plexos}` | `physical` | Where the offtakes of `--irrigation-source` hang. `physical`: the true Maule topology, not the PLEXOS approximation. The nodes and arcs the PCP network lacks are added from `plexos2gtopt/data/plexos_irrigation_topology.csv`: `Armerillo` (Bocatoma Armerillo, intermediate inflow split off `inflow_COLBUN`), `BPasoNevado`, `BCanelon` (Canalon), `BPretilCol` (Pretil El Colorado), `Rio_Melado` / `C_Melado`, `Chiburgo_toma`, `Post_SanIgnacio`. The PLEXOS elements are rewired to them: `Vert_B_Maule` and the Melado spill go to Armerillo, Pehuenche discharges to BCanelon, and the San Ignacio turbine and the river drain go below San Ignacio. CMNA takes at Armerillo, CMNB and Maitenes at the Pretil (the cota-425 rule closes only the direct Colbun intake), and MolinosOtros below San Ignacio. San Clemente, Chiburgo and San Ignacio turbine the irrigation water when the PCP has their generators online. A missing generator is reported, never invented. The Colbun filtration (`soft_Filt_Colb`) feeds the San Clemente intake, as in PLP. The PCP Melado inflow is net of the Canal El Melado intake, so it and the Los Hierros water enter at `Rio_Melado`. A PCP with no Melado inflow at all is gap-filled from the PLP stage mean (`inflow_Rio_Melado`, labelled). The cota threshold stays the PLP Vol425: the agreement's 422.3 m needs a Colbun cota-volume curve, and the PLP inputs have none. `soft_Riego_B_Maule` and `soft_Riego_SANIGNACIO` are also replaced. `plexos`: every offtake on an existing PLEXOS junction (the earlier mapping, byte-identical). `--irrigation-topology-file CSV` overrides the table. |
 | `--no-reservoir-flow-estimate` | estimate ON | Disable the topology-driven reservoir extraction-flow estimate (`fmin` / `fmax`). |
 | `--plp-embalses PATH` / `--no-plp-embalses` | auto-detect `embalses.csv[.xz]` next to the bundle | Synthesise reservoirs a water-value slope references but the XML omits, from the PLP reservoir table, so the boundary cut keeps their term.  Off under `--plexos-legacy`. |
 | `--cut-sign-key KEY` | unset | Minisign secret key (`gtopt-cuts keygen`): sign the `boundary_cuts.csv` manifest (status `imported`); without it the cuts are written `uncertified`, with a warning.  See [Cut auditing](../cut-auditing.md). |
@@ -1618,7 +1829,7 @@ not specific to one operator.
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--[no-]plexos-fuel-caps-from-res` | on | When a RES (PLEXOS solution) is present, read ONLY the `FueMaxOffDay_*` / `FueMaxOffWeek_*` fuel-cap RHS values from it (the `t_data_0` rows of those caps, streamed); nothing else of the solution enters the case unless a `--use-plexos-*` flag asks for it. Without a RES the weekly caps come from `Fuel_MaxOfftakeWeek.csv`, there are no daily caps, and an INFO line says so. `--no-…` ignores the RES caps. |
+| `--plexos-fuel-caps-from-res` / `--no-plexos-fuel-caps-from-res` | on | When a RES (PLEXOS solution) is present, read ONLY the `FueMaxOffDay_*` / `FueMaxOffWeek_*` fuel-cap RHS values from it (the `t_data_0` rows of those caps, streamed); nothing else of the solution enters the case unless a `--use-plexos-*` flag asks for it. Without a RES the weekly caps come from `Fuel_MaxOfftakeWeek.csv`, there are no daily caps, and an INFO line says so. `--no-…` ignores the RES caps. |
 | `--plexos-fuel-day-caps {daily,legacy}` | `daily` | How those solution fuel caps are converted. The per-period RHS is a rate (fuel units per hour), so every budget is `Σ dur_p · RHS_p` over the solution periods. A Day cap becomes one soft `daily_sum` energy user constraint per calendar day (`Σ heat_rate · gen · Δt ≤ cap_d`, the RHS on each day's ending block); a Week cap becomes the fuel's `max_offtake`. A fuel with both keeps both. `legacy`: one horizon budget, the tighter of Day / Week by per-hour rate, with the plain `Σ RHS_p` (correct only on 1 h periods). |
 | `--plexos-hard-flow-penalty {hard,legacy}` | `hard` | A Waterway `Max Flow Penalty` of -1 means "no penalty: the Max Flow is a hard limit". A `Vert_<reservoir>` spillway with penalty -1 and Max Flow 0 forbids spilling that reservoir (`spillway_capacity = 0`); a positive hard Max Flow becomes the reservoir's `spillway_capacity`; a collapsed or emitted spill arc gets the same cap. An unset Max Flow (the 1e30 default) is unbounded. `legacy`: -1 is ignored (free, unbounded spill). |
 | `--plexos-never-drain NAMES` | none | Comma-separated reservoirs whose spill is disabled outright, on top of the data-driven rule above (replaces the former built-in name list). |
@@ -1831,6 +2042,14 @@ strict unresolved-reference check still reports it.
 | `--scale-theta FACTOR` | unset | Voltage-angle scale factor: the LP angle is FACTOR × θ (1 = radians, 1000 = milliradians). Unset ⇒ nothing is emitted and gtopt's C++ auto-scaling picks 1/(3·median(X/V²)); an explicit value is written to `model_options.scale_theta`. |
 | `--use-single-bus` | OFF | Collapse the network to one bus (copperplate). |
 
+### N-1 security (endogenous contingencies)
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--contingency-mode {off,report,preventive}` | `off` | gtopt endogenous N-1 (`model_options.contingency_mode`): `report` = post-contingency check only, `preventive` = lazy N-1 rows.  Monolithic LP only. |
+| `--plexos-sd-limits {keep,replace}` | `replace` when `--contingency-mode` is not `off`, else `keep` | PLEXOS `SD_*` N-1 security user constraints (the `security` family): keep them, or drop them so the endogenous N-1 replaces them. |
+| `--contingency-file JSON` | — | Contingency list for `system.contingency_array` (a JSON list or an object with `contingency_array`); without it, `--plexos-sd-limits replace` writes an empty array. |
+
 ### Commitment mode
 
 | Flag | Default | Effect |
@@ -1857,8 +2076,54 @@ strict unresolved-reference check still reports it.
 |---|---|---|
 | `--drop-batteries` | OFF | Exclude every PLEXOS `Battery`-class object: empty `battery_array`, no battery reserve provisions, battery UC terms dropped as zero contributions. |
 | `--default-storage-loss` | OFF | Write a synthetic standing loss where PLEXOS leaves it unset (batteries 21.5 %/yr, reservoirs 4 %/yr).  Off: such batteries and reservoirs are lossless, the PLEXOS default. |
-| `--apply-generation-aux-use` | OFF | Apply `Gen_AuxUse.csv` as `Generator.lossfactor`.  Off by default because PLEXOS ships the file but does not apply it. |
+| `--generation-aux-use {auto,on,off}` | `auto` | Generator auxiliary use (PLEXOS `Aux Fixed` / `Aux Base` [MW], `Aux Incr` [%], from the XML property data).  `auto` follows the Region `Load Metering Point`: applied only when every Region is `Sent Out`.  Applied = approximate `Generator.lossfactor` (see Generator auxiliary use). |
+| `--generation-aux-use-file CSV` | none | Explicit `Name,Value` station service [MW] per generator (e.g. the unbound `Gen_AuxUse.csv`); replaces the XML values, applied unless `--generation-aux-use off`. |
+| `--generation-aux-rating {gross,net}` | `gross` | Rating basis of the applied aux: `gross` (PLEXOS) → `lossfactor = aux / rating`; `net` (CEN `Gen_Rating`) → `aux / (rating + aux)`, pmax raised to gross. |
 | `--plexos-legacy` | OFF | Emit PLEXOS-faithful formulations used only for PLEXOS comparison (today: `BAT_*_CF_GEN_COMP` / `CF_LOAD_COMP` as `=` instead of `<=`); also disables the `--plp-embalses` patch. |
+
+### Generator auxiliary use
+
+PLEXOS models station service with three Generator properties (PLEXOS
+help `Generator.AuxFixed` / `AuxBase` / `AuxIncr`; XML `t_property`
+115 / 116 / 117):
+
+| Property | Units | Meaning |
+|---|---|---|
+| `Aux Fixed` | MW | fixed auxiliary use per installed unit |
+| `Aux Base` | MW | auxiliary use per unit committed (× units on) |
+| `Aux Incr` | % | auxiliary use per unit of generation |
+
+The Region property `Load Metering Point` (1521, default 0) says whether
+they change the dispatch.  PLEXOS help, `Region.LoadMeteringPoint`:
+"Generator Terminal (value = 0) Generation is measured at the generator
+terminal i.e. gross output.  Auxiliary loads are accounted for in the
+price of generation but do not affect the quantity.  Sent Out (value =
+1) Generation is measured at the station gate i.e. net of Auxiliary Use.
+Auxiliary loads are discounted off the gross generation before loads are
+balanced at the node."
+
+The converter reads the values only from the XML property data (the
+`t_data` row, or the CSV of the `Data File` the row is tagged with).
+On the CEN PCP the 610 `Aux Base` rows are all 0, both Regions are at
+Generator Terminal, `Gen_Rating` is the net effective capacity and
+`Gen_AuxUse.csv` is referenced by no Data File: it is reported in one
+INFO line (count, total MW, aux share of gross `aux / (rating + aux)`)
+and never applied, unless passed with `--generation-aux-use-file`.
+
+gtopt has no auxiliary-use field.  When the aux applies
+(`--generation-aux-use on`, `auto` with every Region `Sent Out`, or an
+explicit file) it becomes an approximate `Generator.lossfactor` (gross
+dispatched and costed, `(1 − lossfactor) ×` generation injected) with a
+WARNING, since lossfactor is a loss factor:
+
+- `Aux Incr` → `pct / 100`;
+- `Aux Fixed`, `Aux Base` (taken with every unit on) → `aux / rating`
+  on a gross rating (`--generation-aux-rating gross`, PLEXOS default
+  semantics), or `aux / (rating + aux)` on a net rating (`net`), where
+  `pmax` is raised to `rating / (1 − lossfactor)` so the net limit stays
+  the rating.  Example: COCHRANE_1 30.06 MW on 246.1 MW net → 10.9 %.
+
+A full-load aux above 20 % of gross generation is warned as implausible.
 
 ### Emissions
 
@@ -1910,6 +2175,45 @@ choose `--lift-line-caps`:
 | `--suggest` | OFF | Print a `--lift-line-caps` value: the current list plus new candidates above `--min-dual`. |
 | `--min-dual D` | 1.0 | $/MWh threshold for `--suggest`. |
 | `--json FILE` | unset | Write the full table. |
+
+### `compare_with_plexos` options
+
+`python -m plexos2gtopt.compare_with_plexos` (§11, Step 3):
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--fail-on-gap REL` | — | Exit 3 when \|gtopt − PLEXOS\| / \|PLEXOS\| objective exceeds REL (a fraction, e.g. 0.02 = 2%), or when either objective is missing. Default: always exit 0 after a report. |
+| `--gtopt-case GTOPT_CASE` | — | gtopt case directory (contains output/solution.csv). Legacy layout — prefer --gtopt-output + --gtopt-bundle. |
+| `--gtopt-output GTOPT_OUTPUT` | — | gtopt OUTPUT directory (contains solution.csv at its root alongside per-class Parquet subdirs Battery/, Generator/, ...). Combine with --gtopt-bundle to point at the PLEXOS-source JSON without an output/ symlink dance. |
+| `--gtopt-bundle GTOPT_BUNDLE` | — | gtopt BUNDLE directory (the dir plexos2gtopt emitted; contains the PLEXOS-source JSON, e.g. PCP_<date>.json). Required for Steps 3-10 when --gtopt-output is used. |
+| `--date DATE` | — | PCP date as YYYYMMDD; auto-resolves --plexos-res-zip from the `cen2gtopt` PCP archive cache (auto-extracts the nested RES<date>.zip from PLEXOS<date>.zip when needed) and caches it under `<archive>/_unpacked/PCP_RES_<date>/`. |
+| `--plexos-log PLEXOS_LOG` | — | path to a PLEXOS solver log file (Log.txt) |
+| `--plexos-res-zip PLEXOS_RES_ZIP` | — | path to a CEN PCP RES bundle (RES*.zip or RES*.zip.xz); the scout extracts the nested log automatically. Prefer --date for the canonical one-liner. |
+| `--cache-dir CACHE_DIR` | — | directory for the PLEXOS-extract cache (JSON). Default: $XDG_CACHE_HOME/gtopt/plexos_compare (~/.cache/gtopt/plexos_compare). One JSON file per (RES zip, size, mtime, schema version); subsequent runs against the same bundle skip every mdb-export round-trip and the temporary accdb extraction. |
+| `--no-cache` | off | ignore any cached PLEXOS extract and force a full re-extraction. Use after editing a compute_plexos_* function in this module without bumping _PLEXOS_CACHE_VERSION. |
+| `--uc-penalty UC_PENALTY` | `10000.0` | per-unit slack penalty applied by gtopt to soft user constraints (must match the `--default-uc-penalty` passed to plexos2gtopt; default: 10000) |
+| `--top-uc TOP_UC` | `15` | number of top-offending user constraints to list (default: 15) |
+| `--run-diff` | off | also import the PLEXOS solution into gtopt's output layout (plexos2gtopt --results) and print the generic run-vs-run comparison of gtopt_compare_runs (every stream, per element) |
+| `--run-diff-dir DIR` | — | keep the imported PLEXOS output in DIR/plexos and write the run-diff CSV tables + report.json to DIR (implies --run-diff) |
+| `--no-uc-drilldown` | off | skip the Step-2 user-constraint penalty breakdown |
+| `--width WIDTH` | `180` | console / Rich table width (default: 180). CEN PCP line names (e.g. 'Colbun220->PNegro220') and thermal-variant unit names (e.g. 'KELAR-TG1+TG2+TV_GNL_E') push past the default 80-120 terminal width; widening to 180+ keeps the leftmost name column from ellipsis-truncating. |
+
+### `uc_audit` options
+
+`python -m plexos2gtopt.uc_audit` checks the emitted user constraints
+against the PLEXOS solution tables:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--plexos-cache PLEXOS_CACHE` | required | cached PLEXOS sol tables (t_object.csv, t_membership.csv, t_key.csv, t_data_0.csv) — usually the bundle's accdb_cache_dir |
+| `--gtopt-dir GTOPT_DIR` | required | converter output dir containing uc_*.pampl + planning JSON |
+| `--gtopt-json GTOPT_JSON` | — | explicit path to the planning JSON (defaults to the first `*.json` in `--gtopt-dir` that is NOT a `*.provenance.json`) |
+| `--gtopt-lp GTOPT_LP` | — | explicit path to the gtopt .lp enabling the B11 native-RHS check (defaults to the first `*.lp` in `--gtopt-dir`; the check is skipped gracefully when no .lp is available) |
+| `--plexos-input-dir PLEXOS_INPUT_DIR` | — | raw PLEXOS input dir (containing Lin_MaxRating.csv, Gen_Rating.csv, ...) enabling the B12 parameter-bounds check; skipped when omitted |
+| `--plexos-xml PLEXOS_XML` | — | PLEXOS model XML (DBSEN_PRGDIARIO.xml) enabling the B17 reserve-VoRS read — B17 then quotes the actual shortage-penalty INPUT instead of only inferring softness from the Shortage output; skipped when omitted |
+| `--hard-list HARD_LIST` | bundled `cen_pcp_hard_ucs.txt` | PLEXOS-HARD audit list |
+| `--output OUTPUT` | — | write the full audit JSON to this path (omit for stdout summary only) |
+| `--strict` | off | exit non-zero if B2 (RHS), B5 (hard-soft), or a B17 HIGH (hard-in-gtopt-but-soft-in-PLEXOS reserve) flag is present |
 
 ---
 
@@ -2171,6 +2475,14 @@ generators without water balance), `--no-batteries`,
 case has hydrogen targets; take it from the AEMO IASR workbook, which is
 not redistributed) and `-l, --log-level`.
 
+**Missing traces.**  A Data File trace the model references but that is
+not under any trace root (or a yearly trace without the element's
+column) is an error by default: the conversion fails and lists every
+missing file, instead of silently writing 0 MW demand / capacity /
+inflow.  `--missing-traces zero` restores the
+old zero-fill on purpose (a WARNING per trace; `stats.json` and the
+provenance list them under `missing_traces` / `missing_trace_columns`).
+
 ### 15.1 AEMO ISP expansion case (monthly stages, prototype)
 
 `python -m plexos2gtopt.aemo_isp_expansion` builds a multi-year
@@ -2191,6 +2503,7 @@ python -m plexos2gtopt.aemo_isp_expansion "2026 ISP Step Change Model.xml" \
 |---|---|---|
 | `xml` | — | ISP PLEXOS XML (positional) |
 | `-t, --trace-root DIR` | XML folder | Trace search root (repeatable) |
+| `--missing-traces {error,zero}` | `error` | A referenced trace that is absent fails the conversion; `zero` zero-fills it (listed in `stats.json`) |
 | `-o, --output-dir DIR` / `-n, --name NAME` | required / `isp_exp_fy<FY>_<N>y` | Output directory and case name |
 | `--first-fy Y` | 2028 | First FY (ending year: 2028 = 2027-28) |
 | `--years N` | 3 | Reported FYs |

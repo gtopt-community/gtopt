@@ -1,0 +1,77 @@
+{
+  "// description": [
+    "Golden reference for the sddp_bess_degeneracy integration case.",
+    "`tools/validate_sddp_output.py --golden-json` asserts the run matches",
+    "these values to `tolerance`.",
+    "",
+    "model_options.battery_cost_eps = 0.1 USD/MWh on charge and discharge:",
+    "the face collapses to the single optimal phase-1 end SoC",
+    "s* = 400 - 3 h x 100 MW x 0.95 = 115 MWh (115.035 with the standing",
+    "loss).  The objective adds 0.1 USD/MWh x (421.1 MWh charged +",
+    "379.9 MWh discharged) = 80.10 USD to the eps-free 20,803.99 USD."
+  ],
+  "tolerance": {
+    "abs": 1.0,
+    "rel": 0.0001
+  },
+  "objective_value": 20884.09,
+  "solver_status": {
+    "converged": true,
+    "lower_bound": 20884.09,
+    "upper_bound": 20884.09,
+    "gap": 0.0
+  },
+  "solution_csv_rows": [
+    {
+      "scene": 1,
+      "phase": 1,
+      "status": 0,
+      "obj_value": 20884.09
+    },
+    {
+      "scene": 1,
+      "phase": 2,
+      "status": 0
+    }
+  ],
+  "element_samples": [
+    {
+      "// Morning surplus: curtailment is marginal, price 0 USD/MWh:": "",
+      "class": "Bus",
+      "stem": "balance_dual",
+      "filter": {
+        "scene": 1,
+        "phase": 1,
+        "stage": 1,
+        "block": 1
+      },
+      "value_column": "uid:1",
+      "expected": 0.0
+    },
+    {
+      "// Evening: coal (40 USD/MWh) is marginal:": "",
+      "class": "Bus",
+      "stem": "balance_dual",
+      "filter": {
+        "scene": 1,
+        "phase": 2,
+        "stage": 2,
+        "block": 10
+      },
+      "value_column": "uid:1",
+      "expected": 40.0
+    },
+    {
+      "// Phase-1 end SoC = s*:": "",
+      "class": "Battery",
+      "stem": "efin_sol",
+      "filter": {
+        "scene": 1,
+        "phase": 1,
+        "stage": 1
+      },
+      "value_column": "uid:1",
+      "expected": 115.035
+    }
+  ]
+}

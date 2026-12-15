@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -16,6 +17,7 @@
 #include <span>
 #include <vector>
 
+#include <gtopt/lp_build_parallel.hpp>
 #include <gtopt/lp_equilibration.hpp>
 
 namespace gtopt
@@ -198,6 +200,173 @@ std::vector<double> apply_row_max_equilibration(
   return row_scales;
 }
 
+// ── Ruiz, chunked ───────────────────────────────────────────────────
+// The iterations of `apply_ruiz_scaling` over `nchunks` fixed contiguous
+// column / row ranges, one thread each.  Every element gets the same
+// arithmetic as the serial loop; the only cross-chunk reductions are
+// maxima (the row infinity-norms, through a CAS on the IEEE bit pattern:
+// for non-negative doubles the bit order is the numeric order, and a NaN
+// never wins, as in `std::max(row, NaN)`; and `max_deviation`), which do
+// not depend on the order.  Bit-identical to the serial loop.
+namespace
+{
+
+void ruiz_iterations_chunked(std::span<const std::int32_t> matbeg,
+                             std::span<const std::int32_t> matind,
+                             std::span<double> matval,
+                             std::span<double> rowlb,
+                             std::span<double> rowub,
+                             std::span<double> collb,
+                             std::span<double> colub,
+                             std::span<double> objval,
+                             std::span<double> col_scales,
+                             const std::vector<bool>& is_pinned_col,
+                             const std::vector<bool>& is_pinned_row,
+                             std::vector<double>& cum_row_scales,
+                             double infinity,
+                             FastSqrtMethod sqrt_method,
+                             int max_iterations,
+                             double tolerance,
+                             std::size_t nchunks)
+{
+  const auto nrows = rowlb.size();
+  const auto ncols = collb.size();
+
+  std::vector<std::uint64_t> row_norm_bits(nrows);
+  std::vector<double> col_inf_norm(ncols);
+  std::vector<double> row_factor(nrows);
+  std::vector<double> col_factor(ncols);
+  std::vector<double> chunk_deviation(nchunks);
+
+  for (int iter = 0; iter < max_iterations; ++iter) {
+    // 1. Row and column infinity-norms.
+    parallel_ranges(
+        nrows,
+        nchunks,
+        [&](std::size_t rb, std::size_t re)
+        {
+          std::fill(row_norm_bits.begin() + static_cast<std::ptrdiff_t>(rb),
+                    row_norm_bits.begin() + static_cast<std::ptrdiff_t>(re),
+                    std::uint64_t {0});
+        });
+    parallel_ranges(
+        ncols,
+        nchunks,
+        [&](std::size_t jb, std::size_t je)
+        {
+          for (auto j = jb; j < je; ++j) {
+            const auto beg = static_cast<size_t>(matbeg[j]);
+            const auto end = static_cast<size_t>(matbeg[j + 1]);
+            double cmax = 0.0;
+            for (size_t k = beg; k < end; ++k) {
+              const double av = std::abs(matval[k]);
+              const auto r = static_cast<size_t>(matind[k]);
+              const std::atomic_ref<std::uint64_t> slot {row_norm_bits[r]};
+              auto cur = slot.load(std::memory_order_relaxed);
+              while (av > std::bit_cast<double>(cur)
+                     && !slot.compare_exchange_weak(
+                         cur,
+                         std::bit_cast<std::uint64_t>(av),
+                         std::memory_order_relaxed))
+              {}
+              cmax = std::max(cmax, av);
+            }
+            col_inf_norm[j] = cmax;
+          }
+        });
+
+    // 2. Row reciprocal factors (pinned / empty rows keep 1 and are left
+    //    out of the convergence test).
+    std::ranges::fill(chunk_deviation, 0.0);
+    parallel_chunks(nchunks,
+                    [&](std::size_t c)
+                    {
+                      const auto [rb, re] = chunk_range(nrows, nchunks, c);
+                      double dev = 0.0;
+                      for (auto r = rb; r < re; ++r) {
+                        const auto n = std::bit_cast<double>(row_norm_bits[r]);
+                        const bool balance = !is_pinned_row[r] && n > 0.0;
+                        if (balance) {
+                          dev = std::max(dev, std::abs(n - 1.0));
+                        }
+                        row_factor[r] =
+                            balance ? 1.0 / fast_sqrt(n, sqrt_method) : 1.0;
+                      }
+                      // 3. Column reciprocal factors; pinned columns keep 1.
+                      const auto [jb, je] = chunk_range(ncols, nchunks, c);
+                      for (auto j = jb; j < je; ++j) {
+                        if (is_pinned_col[j]) [[unlikely]] {
+                          col_factor[j] = 1.0;
+                          continue;
+                        }
+                        const double n = col_inf_norm[j];
+                        if (n > 0.0) {
+                          dev = std::max(dev, std::abs(n - 1.0));
+                          col_factor[j] = 1.0 / fast_sqrt(n, sqrt_method);
+                        } else {
+                          col_factor[j] = 1.0;
+                        }
+                      }
+                      chunk_deviation[c] = dev;
+                    });
+    double max_deviation = 0.0;
+    for (const auto d : chunk_deviation) {
+      max_deviation = std::max(max_deviation, d);
+    }
+    if (max_deviation < tolerance) {
+      break;
+    }
+
+    // 4. + 6. Scale the coefficients, column bounds and objective.
+    parallel_ranges(ncols,
+                    nchunks,
+                    [&](std::size_t jb, std::size_t je)
+                    {
+                      for (auto j = jb; j < je; ++j) {
+                        const auto beg = static_cast<size_t>(matbeg[j]);
+                        const auto end = static_cast<size_t>(matbeg[j + 1]);
+                        const double cf = col_factor[j];
+                        for (size_t k = beg; k < end; ++k) {
+                          const auto r = static_cast<size_t>(matind[k]);
+                          matval[k] *= row_factor[r] * cf;
+                        }
+                        if (cf != 1.0) {
+                          const double cf_inv = 1.0 / cf;
+                          if (collb[j] > -infinity) {
+                            collb[j] *= cf_inv;
+                          }
+                          if (colub[j] < infinity) {
+                            colub[j] *= cf_inv;
+                          }
+                          objval[j] *= cf;
+                          col_scales[j] *= cf;
+                        }
+                      }
+                    });
+
+    // 5. + 7. Scale the row bounds and accumulate the row scales.
+    parallel_ranges(nrows,
+                    nchunks,
+                    [&](std::size_t rb, std::size_t re)
+                    {
+                      for (auto r = rb; r < re; ++r) {
+                        const double rf = row_factor[r];
+                        if (rf != 1.0) {
+                          if (rowlb[r] > -infinity) {
+                            rowlb[r] *= rf;
+                          }
+                          if (rowub[r] < infinity) {
+                            rowub[r] *= rf;
+                          }
+                        }
+                        cum_row_scales[r] /= rf;
+                      }
+                    });
+  }
+}
+
+}  // namespace
+
 // ── Ruiz geometric-mean iterative scaling ───────────────────────────
 // Alternately normalizes rows and columns by sqrt(infinity-norm) until
 // convergence.  Updates row_scales, col_scales, row/col bounds and
@@ -220,7 +389,8 @@ std::vector<double> apply_ruiz_scaling(std::span<const std::int32_t> matbeg,
                                        FastSqrtMethod sqrt_method,
                                        int max_iterations,
                                        double tolerance,
-                                       std::span<const std::int32_t> rowpin)
+                                       std::span<const std::int32_t> rowpin,
+                                       std::size_t nchunks)
 {
   infinity = cap_infinity(infinity);
   const auto nrows = rowlb.size();
@@ -259,6 +429,27 @@ std::vector<double> apply_ruiz_scaling(std::span<const std::int32_t> matbeg,
   std::vector<double> col_inf_norm(ncols);
   std::vector<double> row_factor(nrows);
   std::vector<double> col_factor(ncols);
+
+  if (nchunks > 1 && ncols > 0) {
+    ruiz_iterations_chunked(matbeg,
+                            matind,
+                            matval,
+                            rowlb,
+                            rowub,
+                            collb,
+                            colub,
+                            objval,
+                            col_scales,
+                            is_pinned_col,
+                            is_pinned_row,
+                            cum_row_scales,
+                            infinity,
+                            sqrt_method,
+                            max_iterations,
+                            tolerance,
+                            nchunks);
+    return cum_row_scales;
+  }
 
   for (int iter = 0; iter < max_iterations; ++iter) {
     // 1. Compute row and column infinity-norms in a single CSC pass.

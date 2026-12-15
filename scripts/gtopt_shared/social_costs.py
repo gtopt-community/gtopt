@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.committed_csv import open_csv_text
 from gtopt_shared.emissions import EmissionDefaults, load_emission_defaults
 
 logger = logging.getLogger(__name__)
@@ -201,7 +202,7 @@ def load_social_cost_data(path: Path | None = None) -> SocialCostData:
     pop_file = src.parent / raw["green_tax"]["population"]["file"]
     population: dict[str, tuple[str, dict[int, int]]] = {}
     codes: dict[str, str] = {}
-    with pop_file.open(encoding="utf-8", newline="") as fh:
+    with open_csv_text(pop_file) as fh:
         for row in csv.DictReader(fh):
             code = row.pop("code").strip()
             name = row.pop("commune").strip()
@@ -268,7 +269,7 @@ def load_commune_map(path: Path) -> dict[str, str]:
     Rows with an empty commune are unmapped units and are skipped.
     """
     out: dict[str, str] = {}
-    with Path(path).open(encoding="utf-8", newline="") as fh:
+    with open_csv_text(path) as fh:
         for row in csv.DictReader(fh):
             gen = (row.get("generator") or "").strip()
             commune = (row.get("commune") or "").strip()

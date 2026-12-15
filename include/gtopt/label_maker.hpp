@@ -16,10 +16,16 @@
  *   - none: no labels at all (default, lowest memory)
  *   - all:  all column + row labels + name-to-index maps; duplicates throw
  *
- * LabelMaker is a value type (1 byte).  Copy it freely; it carries no
- * mutable buffers.  It is constructed at the specific call sites that need
- * names (lp_debug, lp_file) and handed to `LinearProblem` and travels
- * with `FlatLinearProblem` into `LinearInterface`.
+ * Label style (`LpLabelStyle`, issue #508): `compact` (default) puts the
+ * element UID in the id segment; `extended` puts the ASCII-fied element
+ * name there, looked up in the `AsciiNameCache` the maker points to
+ * (owned by `SimulationLP`).  With no cache, or for an element without a
+ * registered name, the label keeps the compact form.
+ *
+ * LabelMaker is a small value type (level, style, cache pointer).  Copy
+ * it freely; it carries no mutable buffers.  It is constructed at the specific
+ * call sites that need names (lp_debug, lp_file) and handed to `LinearProblem`
+ * and travels with `FlatLinearProblem` into `LinearInterface`.
  */
 
 #pragma once
@@ -35,6 +41,7 @@ namespace gtopt
 
 struct SparseCol;
 struct SparseRow;
+class AsciiNameCache;
 
 class LabelMaker
 {
@@ -46,9 +53,42 @@ public:
   {
   }
 
+  /// Level, label style and (for `extended`) the ASCII-name cache.  The
+  /// cache must outlive every copy of the maker; it is only read when a
+  /// label is rendered under `LpLabelStyle::extended`.
+  constexpr LabelMaker(LpNamesLevel level,
+                       LpLabelStyle style,
+                       const AsciiNameCache* cache = nullptr) noexcept
+      : m_level_(level)
+      , m_style_(style)
+      , m_cache_(cache)
+  {
+  }
+
   [[nodiscard]] constexpr LpNamesLevel names_level() const noexcept
   {
     return m_level_;
+  }
+
+  /// Label render style (issue #508).
+  [[nodiscard]] constexpr LpLabelStyle label_style() const noexcept
+  {
+    return m_style_;
+  }
+
+  /// ASCII-name cache read by `extended` renders (may be null).
+  [[nodiscard]] constexpr const AsciiNameCache* ascii_name_cache()
+      const noexcept
+  {
+    return m_cache_;
+  }
+
+  /// The same style and cache with another names level (the forced-`all`
+  /// maker of `write_lp` keeps the run's label style).
+  [[nodiscard]] constexpr LabelMaker with_level(
+      LpNamesLevel level) const noexcept
+  {
+    return LabelMaker {level, m_style_, m_cache_};
   }
 
   /// True iff dense column name vectors / name-maps should be generated.
@@ -87,6 +127,8 @@ public:
 
 private:
   LpNamesLevel m_level_ {LpNamesLevel::none};
+  LpLabelStyle m_style_ {LpLabelStyle::compact};
+  const AsciiNameCache* m_cache_ {nullptr};
 };
 
 }  // namespace gtopt

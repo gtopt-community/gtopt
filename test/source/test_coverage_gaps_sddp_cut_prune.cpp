@@ -234,15 +234,15 @@ TEST_CASE("SDDPCutManager::cap_stored_cuts drops the oldest stored cuts")
 
 // Coverage audit 2026-11-22: the forward-pass installation of PLP-family
 // feasibility cuts (`elastic_filter_mode = state_repair` /
-// `farkas_recursive`, sddp_forward_pass.cpp 761-842) had zero hits — the
+// `elastic_recursive`, sddp_forward_pass.cpp 761-842) had zero hits — the
 // cut builders are unit-tested in isolation (test_plp_feasibility_cuts,
-// test_farkas_recursive_cuts) but no SDDP run ever installed them.
+// test_elastic_recursive_cuts) but no SDDP run ever installed them.
 TEST_CASE("SDDP forward pass installs PLP-family feasibility cuts end-to-end")
 {
   for (const auto mode :
        {
            ElasticFilterMode::state_repair,
-           ElasticFilterMode::farkas_recursive,
+           ElasticFilterMode::elastic_recursive,
        })
   {
     CAPTURE(static_cast<int>(mode));

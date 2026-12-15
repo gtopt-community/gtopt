@@ -25,6 +25,7 @@ from __future__ import annotations
 import collections
 import csv
 import dataclasses
+import hashlib
 import logging
 import lzma
 import re
@@ -36,6 +37,8 @@ from datetime import datetime
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from gtopt_shared import safe_archive
+
+from ._scratch import make_private_dirs, scratch_path
 
 from ._plexos_versions import (
     canonical_property_map,
@@ -324,47 +327,125 @@ def parse_user_block_layout(spec: str) -> tuple[tuple[int, ...], ...]:
     return tuple(layout)
 
 
-def extract_accdb_from_res_zip(res_zip_path: Path) -> Path | None:
-    """Unpack the nested ``.accdb`` from a ``RES*.zip[.xz]`` bundle.
+#: Prefix of the in-progress staging dirs inside a cache root; a staging
+#: dir is renamed onto its final key only after the extraction succeeded.
+_STAGING_PREFIX = ".staging-"
 
-    Returns the resolved path on success or ``None`` on any failure
-    (and logs the reason at WARNING).  The extracted .accdb lives
-    in a tempfile.mkdtemp directory that is intentionally NOT
-    cleaned up — the file is large and re-extraction across runs
-    is expensive; ``/tmp`` cleanup is good enough.
+
+def default_res_accdb_cache_root() -> Path:
+    """``~/tmp/gtopt/plexos_layout``: the default RES extraction cache.
+
+    Never under ``/tmp`` / :func:`tempfile.gettempdir`: on hosts where
+    ``/tmp`` is a tmpfs the extracted solution database (~270 MB per
+    bundle) is charged to the user's memory cgroup.
+    """
+    return scratch_path("plexos_layout")
+
+
+def res_accdb_cache_key(res_zip_path: Path) -> str:
+    """Deterministic cache key of a RES bundle: resolved path + size + mtime."""
+    resolved = res_zip_path.resolve()
+    st = resolved.stat()
+    ident = f"{resolved}\0{st.st_size}\0{st.st_mtime_ns}"
+    return hashlib.sha256(ident.encode("utf-8")).hexdigest()[:32]
+
+
+def _cached_solution_db(entry: Path) -> Path | None:
+    """The solution database inside a finished cache entry, if any."""
+    if not entry.is_dir():
+        return None
+    names = [p.relative_to(entry).as_posix() for p in entry.rglob("*") if p.is_file()]
+    db_name = find_solution_db(names)
+    return entry / db_name if db_name is not None else None
+
+
+def materialize_res_accdb(res_zip_path: Path, cache_root: Path | None = None) -> Path:
+    """Extract the solution ``.accdb`` / ``.mdb`` of a RES bundle into a cache.
+
+    The cache entry is ``<cache_root>/<key>/`` with ``key`` from
+    :func:`res_accdb_cache_key`; ``cache_root`` defaults to
+    :func:`default_res_accdb_cache_root`.  A second call on the same
+    (unchanged) bundle returns the cached file without re-extracting.
+
+    The extraction runs in a ``.staging-*`` dir inside ``cache_root``
+    (the ``.xz`` layer is decompressed there too and dropped afterwards)
+    and is renamed onto the key only when complete, so a crash or a
+    failure never leaves a partial entry; the staging dir is removed on
+    every failure.  The returned path stays valid until the user prunes
+    the cache.
+
+    Raises:
+        FileNotFoundError: bundle missing, or no solution db inside.
+        lzma.LZMAError, zipfile.BadZipFile, OSError: unreadable bundle.
+        safe_archive.ArchiveLimitError: a ``safe_archive`` cap was hit.
     """
     if not res_zip_path.exists():
-        logger.warning("RES bundle not found: %s", res_zip_path)
-        return None
+        raise FileNotFoundError(f"RES bundle not found: {res_zip_path}")
+    root = cache_root if cache_root is not None else default_res_accdb_cache_root()
+    entry = root / res_accdb_cache_key(res_zip_path)
+    cached = _cached_solution_db(entry)
+    if cached is not None:
+        logger.debug("reusing cached solution db %s", cached)
+        return cached
+    if entry.exists():
+        # Leftover without a solution db (hand-edited cache): rebuild it.
+        shutil.rmtree(entry)
 
-    scratch = Path(tempfile.mkdtemp(prefix="plexos_layout_"))
-    plain_zip = res_zip_path
-    if res_zip_path.suffix == ".xz":
-        plain_zip = scratch / res_zip_path.with_suffix("").name
-        try:
+    make_private_dirs(root)
+    staging = Path(tempfile.mkdtemp(prefix=_STAGING_PREFIX, dir=root))
+    try:
+        plain_zip = res_zip_path
+        if res_zip_path.suffix == ".xz":
+            plain_zip = staging / f"{_STAGING_PREFIX}bundle.zip"
             with lzma.open(res_zip_path, "rb") as src:
                 safe_archive.copy_file_limited(src, plain_zip, what=str(res_zip_path))
-        except (lzma.LZMAError, OSError, safe_archive.ArchiveLimitError) as exc:
-            logger.warning("could not decompress %s: %s", res_zip_path, exc)
-            return None
-
-    try:
         with zipfile.ZipFile(plain_zip) as zf:
             # PLEXOS >= 9 writes .accdb, 8.x an Access 2000 .mdb.
-            accdb_name = find_solution_db(zf.namelist())
-            if accdb_name is None:
-                logger.warning("no .accdb / .mdb found in %s", res_zip_path)
-                return None
-            safe_archive.extract_zip_member(zf, accdb_name, scratch)
-    except (zipfile.BadZipFile, OSError) as exc:
-        logger.warning("could not open %s: %s", plain_zip, exc)
-        return None
+            db_name = find_solution_db(zf.namelist())
+            if db_name is None:
+                raise FileNotFoundError(f"no .accdb / .mdb inside {res_zip_path}")
+            safe_archive.extract_zip_member(zf, db_name, staging)
+        if plain_zip != res_zip_path:
+            plain_zip.unlink()
+        try:
+            staging.rename(entry)
+        except OSError:
+            # A concurrent run published the same key first: use theirs.
+            cached = _cached_solution_db(entry)
+            if cached is None:
+                raise
+            shutil.rmtree(staging, ignore_errors=True)
+            return cached
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return entry / db_name
 
-    return scratch / accdb_name
+
+def extract_accdb_from_res_zip(
+    res_zip_path: Path, cache_root: Path | None = None
+) -> Path | None:
+    """Unpack the nested ``.accdb`` from a ``RES*.zip[.xz]`` bundle.
+
+    Cached via :func:`materialize_res_accdb` (``cache_root`` = an
+    explicit caller dir, else ``~/tmp/gtopt/plexos_layout``).
+    Returns the path on success or ``None`` on any failure (and logs the
+    reason at WARNING); a failure leaves no partial file behind.
+    """
+    try:
+        return materialize_res_accdb(res_zip_path, cache_root)
+    except FileNotFoundError as exc:
+        logger.warning("%s", exc)
+    except (lzma.LZMAError, safe_archive.ArchiveLimitError) as exc:
+        logger.warning("could not decompress %s: %s", res_zip_path, exc)
+    except (zipfile.BadZipFile, OSError) as exc:
+        logger.warning("could not open %s: %s", res_zip_path, exc)
+    return None
 
 
 def load_block_layout_from_res_zip(
     res_zip_path: Path,
+    cache_root: Path | None = None,
 ) -> tuple[tuple[int, ...], ...]:
     """Auto-extract the nested ``.accdb`` from a ``RES*.zip[.xz]`` and
     delegate to :func:`load_block_layout_from_accdb`.
@@ -373,7 +454,7 @@ def load_block_layout_from_res_zip(
         ``Model <name> Solution/Model <name> Solution.accdb``
     inside the outer zip, optionally wrapped in a .xz layer.
     """
-    accdb_path = extract_accdb_from_res_zip(res_zip_path)
+    accdb_path = extract_accdb_from_res_zip(res_zip_path, cache_root)
     if accdb_path is None:
         return ()
     return load_block_layout_from_accdb(accdb_path)

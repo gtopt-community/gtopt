@@ -14,9 +14,9 @@
 #include <format>
 
 #include <gtopt/ac_opf_model.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/nlp_registry.hpp>
 #include <gtopt/solver_registry.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::acopf
 {

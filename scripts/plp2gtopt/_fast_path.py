@@ -15,15 +15,18 @@ The config (benchmarked to ~PLP parity on the CEN65 2-year case):
 * ``sddp_options.aperture_chunk_mode``  = ``per_scene`` (every aperture of a
   scene warm-chained on one LP clone — 7.7x faster backward than
   ``per_aperture`` on the CEN y24 case, identical bounds)
-* forward/backward solver ``algorithm`` = ``dual`` (+ ``advanced_basis`` forward)
+* no per-pass ``forward_solver_options`` / ``backward_solver_options``
+  algorithm block: gtopt's pass defaults apply (see below)
 * ``sddp_options.low_memory_mode`` is NOT written: gtopt's ``compress``
   default applies (5.8x less peak memory than ``off`` on the CEN 2y case at
   the same wall time).  ``--solver-invariant`` pins ``compress`` explicitly
   and swaps in the barrier/primal-crossover forward config (off == compress
   bit-for-bit).
 
-The bundled ``cplex.prm`` is retuned to dual / no-presolve to match (see
-``plp2gtopt.install_solver_param_files``).
+The bundled ``cplex.prm`` is made method-neutral for these methods (no
+LPMethod / Advance / Presolve pin; see
+``plp2gtopt.install_solver_param_files``), so gtopt's per-pass defaults
+decide the method and presolve of every SDDP solve.
 
 ``cut_sharing_mode`` is intentionally NOT set here: the two callers target
 different dicts — the CLI threads it through the top-level ``opts`` dict,
@@ -73,8 +76,9 @@ def apply_iterative_fast_path(
       shrinking the LP is pure benefit (unlike the dual+warm default, where
       presolve is disabled to preserve the warm basis).  Slower per solve and
       yields a different (equally valid) solution than the simplex vertex.
-      Pair with the matching ``cplex.prm`` retune
-      (``install_solver_param_files(..., invariant=True)``).
+      The shipped ``cplex.prm`` is the same method-neutral file in both
+      modes (``install_solver_param_files(..., invariant=True)`` only
+      changes its marker line).
     """
     src_model = src_model or {}
     src_sddp = src_sddp or {}
@@ -87,16 +91,13 @@ def apply_iterative_fast_path(
     sddp_opts.setdefault(
         "aperture_solve_mode", src_sddp.get("aperture_solve_mode") or "warm"
     )
-    # Cross-pass basis warm-start: reuse the forward basis in the forward
-    # (iter-to-iter), backward/tgt and aperture solves.  Pairs with the
-    # dual+advanced_basis forward/backward solver options above so every warm
-    # SDDP solve runs dual simplex off a reused basis (cold iter-1 keeps
-    # barrier to build a capturable vertex basis).  gtopt already defaults to
-    # full_cross; set it explicitly here so regenerated cases are self-
-    # documenting.
-    sddp_opts.setdefault(
-        "basis_cross_mode", src_sddp.get("basis_cross_mode") or "full_cross"
-    )
+    # Cross-pass basis warm-start: not written by default — gtopt's own
+    # default (``off``: barrier forward without crossover, barrier+crossover
+    # anchor per aperture chain) applies.  Measured on CEN 2y (CPLEX, 2
+    # iterations) it beats the former explicit ``full_cross`` (6:18 vs 7:17
+    # wall).  A source conf value passes through.
+    if src_sddp.get("basis_cross_mode"):
+        sddp_opts.setdefault("basis_cross_mode", src_sddp["basis_cross_mode"])
     if (
         "aperture_chunk_mode" not in sddp_opts
         and "aperture_chunk_size" not in sddp_opts
@@ -130,43 +131,29 @@ def apply_iterative_fast_path(
     elif invariant:
         sddp_opts.setdefault("low_memory_mode", "compress")
 
+    # Per-pass solver options.  No algorithm / crossover / presolve /
+    # advanced_basis is written: gtopt's pass defaults apply (barrier per
+    # pass, crossover resolved from basis_cross_mode, presolve on; the
+    # aperture chain switches itself to warm dual simplex with presolve
+    # off). Until the per-pass non-optional fields
+    # were silently dropped by the option merge, so the
+    # ``{algorithm: dual, advanced_basis: true}`` blocks written here before
+    # never took effect; emitting them now would turn the forward pass and
+    # every backward first aperture into cold dual simplex, measured
+    # 1.6-2x slower on CEN 2y (CPLEX).  Source-conf blocks pass through.
     fwd = sddp_opts.get("forward_solver_options")
     if fwd is None:
         fwd = dict(src_sddp.get("forward_solver_options") or {})
     bwd = sddp_opts.get("backward_solver_options")
     if bwd is None:
         bwd = dict(src_sddp.get("backward_solver_options") or {})
-
     if invariant:
-        # off==compress reproducibility, HYBRID:
-        #   * FORWARD — barrier + PRIMAL crossover (+ presolve ON).  Barrier
-        #     reaches the analytic-center point, then primal crossover lands on
-        #     a deterministic vertex, giving stable VERTEX duals.  (We do NOT
-        #     use crossover="none" here: the interior analytic-center duals are
-        #     consumed directly by the no-aperture Benders cut path and make
-        #     LB overshoot UB; primal crossover gives valid vertex duals and
-        #     keeps the trial trajectory presentation-independent.)  presolve
-        #     is ON because cold barrier re-factorizes every solve, so presolve
-        #     shrinking the LP is pure speedup.
-        #   * BACKWARD apertures — warm-start dual + presolve OFF (the fast
-        #     default).  The aperture pass (aperture_solve_mode=warm) honors
-        #     these (aperture_chunk_mode=per_scene → warm chain per scene).
-        #     Cheap; safe IFF the aperture duals are unique — empirically
-        #     validated per case (the seed was the forward primal, not the
-        #     cut duals).  Falls back to forward's barrier on both passes if a
-        #     case turns out to need invariant backward duals too.
-        fwd.setdefault("algorithm", "barrier")
-        # crossover enum string: "primal" forces primal crossover (vertex
-        # duals).  auto/dual/none also accepted.
+        # off==compress reproducibility: a deterministic vertex in the
+        # forward pass (barrier + PRIMAL crossover; presolve stays on by
+        # default).  Not ``crossover: none``: interior duals feed the
+        # no-aperture Benders cut path and make LB overshoot UB.
         fwd.setdefault("crossover", "primal")
-        fwd.setdefault("presolve", True)
-        bwd.setdefault("algorithm", "dual")
-        bwd.setdefault("advanced_basis", True)
-        bwd.setdefault("presolve", False)
-    else:
-        fwd.setdefault("algorithm", "dual")
-        fwd.setdefault("advanced_basis", True)
-        bwd.setdefault("algorithm", "dual")
-
-    sddp_opts["forward_solver_options"] = fwd
-    sddp_opts["backward_solver_options"] = bwd
+    if fwd:
+        sddp_opts["forward_solver_options"] = fwd
+    if bwd:
+        sddp_opts["backward_solver_options"] = bwd

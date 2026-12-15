@@ -9,6 +9,7 @@ finding.
 | Target | Parser |
 |--------|--------|
 | `fuzz_planning_json` | planning JSON (`parse_planning_json`: key canonicalisation + daw_json_link) |
+| `fuzz_validate_planning` | parse + `validate_planning` from bytes (`validate_planning_bytes`); aborts when the parallel findings differ from the serial ones |
 | `fuzz_pampl` | PAMPL user constraints (`PamplParser::parse`, default and disabled `PamplLimits`) |
 | `fuzz_constraint_expr` | user-constraint expressions (`ConstraintParser::parse`, default and disabled `PamplLimits`) |
 | `fuzz_table_csv` | CSV input tables (`csv_read_table`, Arrow CSV) |
@@ -16,6 +17,7 @@ finding.
 | `fuzz_basis` | binary LP basis files (`load_basis`) |
 | `fuzz_config` | `.gtopt.conf` (`parse_ini_file`, `load_gtopt_config_from`) |
 | `fuzz_solver_params` | solver parameter files (`parse_solver_param_file`, `load_solver_cfg`), plugin / parameter allow-lists, build-id manifests |
+| `fuzz_solver_options_apply` | option APPLICATION: `cached_solver_param_file` / `filter_solver_params` (case-supplied file-parameter filter, every policy mode) feeding a real `Highs::setOptionValue` + a tiny solve.  Needs HiGHS (built only when found); the harness never applies file-naming options (HiGHS would open the path) and clamps `threads` like the gtopt backend |
 | `fuzz_elf_identity` | the ELF reader of the plugin identity check (`read_elf_identity`) |
 
 ## Build and run
@@ -40,6 +42,25 @@ The maintainers' nightly run fuzzes every target
 for `$GTOPT_NIGHTLY_FUZZ_SECONDS` (default 120) against its own persisted
 corpus.  Public CI fuzzes with ClusterFuzzLite (below).
 
+## Corpus replay in the regular build
+
+Without `GTOPT_BUILD_FUZZERS`, `-DGTOPT_FUZZ_REPLAY=ON` (the default when
+the tests are built, any compiler) links each harness to
+`fuzz/replay_main.cpp`, a plain driver that calls `LLVMFuzzerInitialize`
+(when the harness has one) and then `LLVMFuzzerTestOneInput` once per
+file of `fuzz/corpus/<target>`, in name order.  Each corpus is the
+ordinary ctest `fuzz.<target>.replay` (label `fuzz`):
+
+```bash
+ctest -L fuzz --output-on-failure
+```
+
+A crash, a sanitizer report or an escaping exception fails it, so every
+committed seed and past finding stays fixed in the normal suite and a
+harness that no longer compiles breaks the build.  There is no mutation:
+fuzzing itself stays in the clang build above.  gtopt-stability links
+the same `replay_main.cpp` to its harnesses (no copy).
+
 ## Seed corpus
 
 `fuzz/corpus/<target>/` holds small, committed seeds (small cases, PAMPL
@@ -52,7 +73,24 @@ directory so the replay keeps it fixed.
 `fuzz/pampl.dict` is a libFuzzer dictionary of the PAMPL / expression
 grammar (keywords, operators, edge literals such as `0..2147483647` or a
 byte-order mark); `run_fuzzers.sh` passes it to `fuzz_pampl` and
-`fuzz_constraint_expr`.
+`fuzz_constraint_expr`.  `fuzz/planning_json.dict` (member names of the
+planning JSON, JSON tokens and escapes) goes to `fuzz_planning_json`.
+
+### UTF-8 element names
+
+Element names are UTF-8 and often Spanish.  The `utf8-*` seeds of
+`planning_json`, `pampl`, `constraint_expr`, `table_csv`,
+`table_parquet` (column names), `config` and `solver_params` use real
+Chilean names ("Colbún", "Ñuble", "Peñuelas", "Charrúa", "Los Ángeles",
+"Río Malleco", "Güemes", capitals "ÁÉÍÓÚ") and the edge cases of exact
+byte comparison: the NFC and NFD spellings of "Concepción", a name with
+a trailing space, and one name in two case variants.  Both dictionaries
+end with the same block of names, accents, combining marks, JSON
+`\u` escapes and invalid UTF-8 byte sequences (truncated, overlong,
+surrogate, above U+10FFFF).  `regress-invalid-utf8-name.json` and
+`regress-utf8-excerpt-cut.json` keep two fixed findings (JSON that is
+not UTF-8 is refused; a diagnostic excerpt never cuts a multibyte
+character).
 
 `fuzz_elf_identity` has only a regression seed: the runner copies
 `/bin/true` and a built solver plugin into its persisted corpus.

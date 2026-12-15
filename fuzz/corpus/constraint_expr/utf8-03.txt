@@ -1,0 +1,1 @@
+generator('Concepción').generation + generator('Concepción').generation <= 10

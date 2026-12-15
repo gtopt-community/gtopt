@@ -19,6 +19,8 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <memory>
@@ -30,8 +32,10 @@
 #include <vector>
 
 #include <gtopt/plugin_integrity.hpp>
+#include <gtopt/plugin_loader.hpp>
 #include <gtopt/sealed_mode.hpp>
 #include <gtopt/solver_backend.hpp>
+#include <gtopt/solver_probe_markers.hpp>
 #include <sys/types.h>
 
 namespace gtopt
@@ -76,7 +80,10 @@ inline constexpr std::string_view k_solver_fallback_on_refused_env =
 /// Decide what an unavailable `GTOPT_SOLVER=<solver_name>` does: true
 /// (fail, like an explicit `--solver`) when its plugin was refused by an
 /// integrity check (a load error for it carries `k_plugin_refused_marker`)
-/// and @p fallback_on_refused is false; false (warn and fall back to the
+/// or cannot run on this host (`k_solver_unavailable_marker`, e.g. cuOpt
+/// with no NVIDIA GPU), or has no usable license
+/// (`k_solver_license_marker`, e.g. gurobi with no gurobi.lic), and
+/// @p fallback_on_refused is false; false (warn and fall back to the
 /// automatic choice) when the solver simply has no plugin, its plugin
 /// failed for another reason, or the override is set.
 [[nodiscard]] bool env_solver_must_fail(
@@ -84,10 +91,37 @@ inline constexpr std::string_view k_solver_fallback_on_refused_env =
     const std::vector<std::string>& load_errors,
     bool fallback_on_refused);
 
-/// Why the plugin at @p path must not be loaded (the file or its directory
-/// is world-writable), or an empty string when its location is acceptable.
-[[nodiscard]] std::string_view insecure_plugin_location(
-    const std::filesystem::path& path);
+/// Exit codes and classification of the solver-validation probe (the fork
+/// child that creates a backend and solves a 1x1 LP).
+namespace solver_probe
+{
+inline constexpr int ok = 0;
+/// Crash-free failure (an exception, no backend): retried once.
+inline constexpr int failed = 1;
+/// The test LP was not proven optimal: retried once.
+inline constexpr int not_optimal = 2;
+/// License missing / invalid: definitive, no retry.
+inline constexpr int license = 3;
+/// The probe's parent vanished: definitive.
+inline constexpr int orphan = 4;
+/// The solver cannot run on this host (`SolverUnavailableError`, e.g.
+/// cuOpt with no NVIDIA GPU): definitive, no retry.
+inline constexpr int unavailable = 5;
+
+/// Exit code for an exception thrown by the probe: `unavailable` for a
+/// `SolverUnavailableError` (matched by type, not by message), `license`
+/// when the message mentions a license, else `failed`.
+[[nodiscard]] int classify_exception(const std::exception& e) noexcept;
+
+/// Describe exit code @p code with the child's message @p what, e.g.
+/// "unavailable on this host (exit code 5): cuOpt: no NVIDIA GPU ...".
+[[nodiscard]] std::string describe_code(int code, std::string_view what);
+
+/// Whether an attempt that ended with @p code (`std::nullopt`: killed by a
+/// signal or timed out) is worth one more try.  `ok`, `license`,
+/// `orphan` and `unavailable` are definitive.
+[[nodiscard]] bool code_retryable(std::optional<int> code) noexcept;
+}  // namespace solver_probe
 
 /**
  * @brief Singleton registry for dynamically loaded solver plugins.
@@ -158,6 +192,27 @@ public:
    * to enumerate every solver (e.g. for --solvers).
    */
   void load_all_plugins();
+
+  /** @brief Run the validation probe of the loaded solver @p solver_name
+   * again (a fork child on POSIX, in-process in TSan / Windows builds),
+   * without changing the registry.
+   *
+   * Diagnostics and tests: the probe must pass even after the solver has
+   * already run in this process (its thread-local state inherited by the
+   * fork child).  Returns the reason when the probe fails or the solver
+   * is not loaded.
+   */
+  [[nodiscard]] std::expected<void, std::string> validate_solver(
+      std::string_view solver_name);
+
+  /** @brief How many registration probes (`load_all_plugins`,
+   * on-demand loads) ran for @p solver_name in this process (a probe
+   * retried after a transient failure counts once).  `validate_solver()` does
+   * not count.  Used by the tests: a solver is validated once, never
+   * again by a later `load_all_plugins()`.
+   */
+  [[nodiscard]] std::size_t validation_probe_count(
+      std::string_view solver_name) const;
 
   /** @brief List all available solver names across loaded plugins. */
   [[nodiscard]] std::vector<std::string> available_solvers() const;
@@ -282,6 +337,17 @@ public:
    */
   [[nodiscard]] std::vector<PluginReport> plugin_reports() const;
 
+  /** @brief Release solver-global worker threads before process exit.
+   *
+   * Calls the optional `gtopt_plugin_shutdown` export of every loaded
+   * plugin (HiGHS: `Highs::resetGlobalScheduler(true)`), on the calling
+   * thread.  The executables call it before returning from main on
+   * Windows, where a solver library joining its already-terminated
+   * workers in a DLL detach destructor hangs the process at exit.  A later
+   * solve simply rebuilds what was released.  Safe to call repeatedly.
+   */
+  void shutdown_plugins() noexcept;
+
   /** @brief Return the directories that were searched for plugins. */
   [[nodiscard]] const std::vector<std::string>& searched_directories() const;
 
@@ -328,6 +394,7 @@ public:
       std::chrono::seconds {60},
   };
 
+#if !defined(_WIN32)  // fork-based probe: POSIX only
   /** @brief Child-side hardening right after `fork()` in the validation
    * probe: arm `PR_SET_PDEATHSIG(SIGKILL)` so the child dies with its
    * parent, then compare `getppid()` with @p parent_pid (captured BEFORE
@@ -348,6 +415,7 @@ public:
    */
   [[nodiscard]] static std::optional<int> wait_child_with_timeout(
       pid_t pid, std::chrono::milliseconds timeout) noexcept;
+#endif
 
   ~SolverRegistry();
 
@@ -397,10 +465,20 @@ private:
     /// a backend.  nullptr for plugins that don't export it — treated as
     /// CPU-class by `resource_descriptor()` / `is_gpu_backed()`.
     solver_plugin_resource_desc_fn resource_desc_fn {};
+    /// Optional plugin entry `gtopt_plugin_shutdown` (see
+    /// `solver_plugin_shutdown_fn`); nullptr when not exported.
+    solver_plugin_shutdown_fn shutdown_fn {};
     std::string plugin_name;
     std::vector<std::string> solver_names;
     /// Identity checks done at load time (`--solvers`, run log).
     PluginReport report;
+    /// The solvers of this plugin went through the validation probe once
+    /// (`drop_unvalidated_solver`).  A later `load_all_plugins()` must not
+    /// probe them again: the verdict cannot change, and a fork child
+    /// probed after the solver already ran in this process inherits its
+    /// thread-local state without the threads behind it (the HiGHS
+    /// scheduler SIGSEGV of `validate_loaded_solvers`).
+    bool validated {false};
   };
 
   /// Pre-dlopen check of @p path against its build-id manifest.  Returns
@@ -439,6 +517,8 @@ private:
   mutable std::recursive_mutex m_mutex_;
   /// `supports_sos2` answers per solver name (guarded by `m_mutex_`).
   std::vector<std::pair<std::string, bool>> m_sos2_cache_;
+  /// Registration validations per solver name (guarded by `m_mutex_`).
+  std::vector<std::pair<std::string, std::size_t>> m_probe_counts_;
   bool m_all_loaded_ {false};
 };
 

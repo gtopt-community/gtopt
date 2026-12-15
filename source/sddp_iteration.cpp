@@ -11,40 +11,50 @@
  * cut sharing, monitoring, and persistence.
  */
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <format>
 #include <limits>
+#include <memory>
+#include <numeric>
+#include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <gtopt/enum_option.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/log_format.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_debug_writer.hpp>
+#include <gtopt/output_write_status.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/saturating.hpp>
+#include <gtopt/scope_exit.hpp>
+#include <gtopt/sddp_algorithm_switch.hpp>
+#include <gtopt/sddp_aperture_drops.hpp>
 #include <gtopt/sddp_common.hpp>
 #include <gtopt/sddp_convergence_check.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_forward_crossover.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_pool.hpp>
+#include <gtopt/signal_manager.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_stats.hpp>
 #include <gtopt/solver_status.hpp>
 #include <gtopt/strong_index_vector.hpp>
 #include <gtopt/utils.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -130,6 +140,7 @@ void log_backward_timing_breakdown(IterationIndex iteration_index,
 /// the effective solver parallelism.
 void log_solve_effort(IterationIndex iteration_index,
                       std::string_view pass,
+                      LPAlgo algorithm,
                       const SolveEffortTotals::Snapshot& d,
                       double wall_s)
 {
@@ -138,11 +149,12 @@ void log_solve_effort(IterationIndex iteration_index,
   }
   const auto n = static_cast<double>(d.count);
   SPDLOG_INFO(
-      "SDDP Effort [i{}] {}: {} solve(s), {:.0f} simplex it/solve, "
+      "SDDP Effort [i{}] {} ({}): {} solve(s), {:.0f} simplex it/solve, "
       "{:.1f} ms/solve, solver={:.1f}s ({:.1f}x of {:.1f}s wall), "
       "{:.0f} ticks/solve",
       gtopt::uid_of(iteration_index),
       pass,
+      enum_name(algorithm),
       d.count,
       static_cast<double>(d.iterations) / n,
       1000.0 * d.seconds / n,
@@ -215,16 +227,62 @@ enum class StopReason : std::uint8_t
 
 /// Suffix for the stop-reason lines when the last backward pass dropped
 /// apertures: the bounds then describe a rescaled distribution, which
-/// is why the run is not reported as converged (issue #551).
-[[nodiscard]] auto aperture_drop_stop_note(int apertures_dropped) -> std::string
+/// is why the run is not reported as converged (issue #551) — unless
+/// `aperture_drop_tolerance` accepted the stop, which is said instead.
+[[nodiscard]] auto aperture_drop_stop_note(const SDDPIterationResult* last)
+    -> std::string
 {
-  if (apertures_dropped <= 0) {
+  if (last == nullptr) {
+    return {};
+  }
+  if (last->converged) {
+    const int infeasible =
+        gtopt::add_sat(last->apertures_dropped, last->aperture_fcuts);
+    if (infeasible <= 0) {
+      return {};
+    }
+    return std::format(
+        "; accepted by aperture_drop_tolerance with {} infeasible aperture "
+        "solve(s) ({} dropped, {} cut) of {} ({:.4f}%)",
+        infeasible,
+        last->apertures_dropped,
+        last->aperture_fcuts,
+        last->aperture_solves,
+        last->aperture_solves > 0 ? 100.0 * infeasible / last->aperture_solves
+                                  : 0.0);
+  }
+  if (last->apertures_dropped <= 0 && last->aperture_fcuts <= 0) {
     return {};
   }
   return std::format(
-      "; not converged: {} aperture(s) infeasible in the last backward "
-      "pass, the LB is over a rescaled distribution",
-      apertures_dropped);
+      "; not converged: {} in the last backward pass",
+      aperture_blocked_text(last->apertures_dropped, last->aperture_fcuts));
+}
+
+/// One INFO line when a convergence stop went through only because
+/// `aperture_drop_tolerance` accepted the iteration's infeasible
+/// aperture solves (count, split and fraction vs the tolerance).
+void log_aperture_tolerance_accept(std::string_view who,
+                                   IterationIndex iteration_index,
+                                   const ConvergenceCheck& check,
+                                   const SDDPIterationResult& ir,
+                                   double tolerance)
+{
+  if (!check.apertures_tolerated) {
+    return;
+  }
+  SPDLOG_INFO(
+      "{} [i{}]: convergence accepted with {} infeasible aperture solve(s) "
+      "({} dropped, {} replaced by feasibility cuts) of {} = {:.4f}% <= "
+      "aperture_drop_tolerance {:.4f}%",
+      who,
+      gtopt::uid_of(iteration_index),
+      check.apertures_infeasible,
+      ir.apertures_dropped,
+      ir.aperture_fcuts,
+      ir.aperture_solves,
+      100.0 * check.apertures_infeasible_fraction,
+      100.0 * tolerance);
 }
 
 void log_stop_reason(StopReason reason,
@@ -232,7 +290,7 @@ void log_stop_reason(StopReason reason,
 {
   const auto n = results.size();
   const double gap = results.empty() ? 1.0 : results.back().effective_gap();
-  const int dropped = results.empty() ? 0 : results.back().apertures_dropped;
+  const SDDPIterationResult* last = results.empty() ? nullptr : &results.back();
   const auto stalled =
       results.empty() ? StationaryBound::off : results.back().stalled_bound;
   const std::string why = [reason, stalled] -> std::string
@@ -261,11 +319,162 @@ void log_stop_reason(StopReason reason,
       "(final signed gap {:.4f})",
       n,
       why,
-      aperture_drop_stop_note(dropped),
+      aperture_drop_stop_note(last),
       gap);
 }
 
+/// `aperture_drop_weighting = renormalise` installed renormalised
+/// (possibly invalid) expected cuts: the lower bound may be inflated, so
+/// no convergence claim survives.  Clears every `converged` flag of
+/// @p results; true when one was set.
+[[nodiscard]] bool demote_renormalised_convergence(
+    const ApertureSummary& summary,
+    std::vector<SDDPIterationResult>& results,
+    std::string_view who)
+{
+  if (summary.renormalised_cuts <= 0) {
+    return false;
+  }
+  bool demoted = false;
+  for (auto& r : results) {
+    demoted = demoted || r.converged;
+    r.converged = false;
+    r.stationary_converged = false;
+    r.statistical_converged = false;
+  }
+  SPDLOG_WARN(
+      "{}: NOT converged: {} renormalised (possibly invalid) expected "
+      "cut(s) installed (aperture_drop_weighting = renormalise); the "
+      "lower bound may be inflated{}",
+      who,
+      summary.renormalised_cuts,
+      demoted ? " (the convergence flag was cleared)" : "");
+  return demoted;
+}
+
 }  // namespace
+
+// ── Cut-validity oracle (`cut_audit_oracle`) ───────────────────────────────
+
+void SDDPMethod::init_cut_oracle()
+{
+  m_cut_oracle_.reset();
+  m_cut_oracle_first_audit_ = true;
+  m_cut_oracle_failed_.store(false);
+  if (m_options_.cut_audit_oracle == CutAuditOracleMode::off) {
+    return;
+  }
+  // Same condition as the asynchronous dispatch in `solve`.
+  if (m_options_.cut_sharing == CutSharingMode::none
+      && m_options_.max_async_spread > 0
+      && planning_lp().simulation().scene_count() > 1)
+  {
+    SPDLOG_WARN(
+        "SDDP cut oracle: not available with max_async_spread > 0 (the "
+        "asynchronous iteration loop has no common backward boundary); "
+        "cut_audit_oracle is ignored");
+    return;
+  }
+  CutOracleOptions oracle_opts;
+  oracle_opts.matrices =
+      m_options_.cut_audit_oracle == CutAuditOracleMode::full;
+  oracle_opts.aperture_cache = &m_aperture_cache_;
+  m_cut_oracle_ = std::make_unique<SddpCutOracle>(
+      planning_lp(), m_options_, std::move(oracle_opts));
+  m_cut_oracle_->prepare();
+  SPDLOG_INFO("SDDP cut oracle: enabled (cut_audit_oracle = {})",
+              enum_name(m_options_.cut_audit_oracle));
+}
+
+void SDDPMethod::cut_oracle_capture(SceneIndex scene_index,
+                                    PhaseIndex phase_index)
+{
+  // The simulation pass builds no cut: nothing to audit afterwards.
+  if (!m_cut_oracle_ || m_cut_oracle_failed_.load() || m_in_simulation_.load())
+  {
+    return;
+  }
+  try {
+    m_cut_oracle_->capture_cell(scene_index, phase_index);
+  } catch (const std::exception& ex) {
+    if (!m_cut_oracle_failed_.exchange(true)) {
+      SPDLOG_ERROR(
+          "SDDP cut oracle: switched off for this solve ({}); use "
+          "cut_audit_oracle = sample on cases of this size",
+          ex.what());
+    }
+  }
+}
+
+void SDDPMethod::run_cut_oracle(SDDPIterationResult& ir,
+                                IterationIndex iteration_index)
+{
+  if (!m_cut_oracle_ || m_cut_oracle_failed_.load()) {
+    return;
+  }
+  const bool full = m_options_.cut_audit_oracle == CutAuditOracleMode::full;
+  const int iteration_uid =
+      static_cast<int>(gtopt::uid_of(iteration_index).value());
+  try {
+    const std::optional<int> filter = m_cut_oracle_first_audit_
+        ? std::optional<int> {}
+        : std::optional<int> {iteration_uid};
+    const auto report = full ? m_cut_oracle_->audit(filter)
+                             : m_cut_oracle_->audit_one_step(
+                                   filter, m_options_.cut_audit_oracle_samples);
+    m_cut_oracle_first_audit_ = false;
+    ir.cut_oracle_checked = static_cast<int>(report.records.size());
+    ir.cut_oracle_violations = static_cast<int>(report.violation_count());
+    ir.cut_oracle_max_violation = report.max_violation();
+    ir.cut_oracle_duplicates = static_cast<int>(report.duplicates.size());
+    if (full) {
+      ir.cut_oracle_optimum = m_cut_oracle_->true_optimum();
+    }
+    SPDLOG_INFO(
+        "SDDP cut oracle [i{}]: {} row(s) checked, {} violation(s), max "
+        "violation {:.6g} USD, {} LP(s) solved, {} skipped{}",
+        iteration_uid,
+        ir.cut_oracle_checked,
+        ir.cut_oracle_violations,
+        ir.cut_oracle_max_violation,
+        report.lps_solved,
+        report.skipped.size(),
+        full ? std::format(", tree optimum {:.6g} USD", ir.cut_oracle_optimum)
+             : std::string {});
+    if (ir.cut_oracle_violations > 0) {
+      SPDLOG_WARN(
+          "SDDP cut oracle [i{}]: INVALID cuts (they overestimate "
+          "the true cost-to-go):\n{}",
+          iteration_uid,
+          report.describe_violations());
+    }
+    for (const auto& dup : report.duplicates) {
+      SPDLOG_WARN(
+          "SDDP cut oracle [i{}]: duplicate cut: {}", iteration_uid, dup);
+    }
+    for ([[maybe_unused]] const auto& skipped : report.skipped) {
+      SPDLOG_DEBUG(
+          "SDDP cut oracle [i{}]: skipped: {}", iteration_uid, skipped);
+    }
+    if (full && std::isfinite(ir.cut_oracle_optimum)
+        && ir.lower_bound > ir.cut_oracle_optimum
+                + (1.0e-6 * (1.0 + std::abs(ir.cut_oracle_optimum))))
+    {
+      SPDLOG_WARN(
+          "SDDP cut oracle [i{}]: lower bound {:.6g} USD is ABOVE the "
+          "optimum {:.6g} USD of the deterministic equivalent",
+          iteration_uid,
+          ir.lower_bound,
+          ir.cut_oracle_optimum);
+    }
+  } catch (const std::exception& ex) {
+    m_cut_oracle_failed_.store(true);
+    SPDLOG_ERROR(
+        "SDDP cut oracle: switched off for this solve ({}); use "
+        "cut_audit_oracle = sample on cases of this size",
+        ex.what());
+  }
+}
 
 auto SDDPMethod::solve(const SolverOptions& lp_opts)
     -> std::expected<std::vector<SDDPIterationResult>, Error>
@@ -279,6 +488,42 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
   if (auto err = initialize_solver(); !err.has_value()) {
     return std::unexpected(std::move(err.error()));
   }
+  // `lower_bound_mode = best` tracks the running maximum of THIS solve
+  // only (a cascade level is another model).
+  m_best_lower_bound_.reset();
+
+  init_cut_oracle();
+
+  // ── No state variables: no training (`stateless_mode = auto`) ──
+  // Without a state link the phases do not interact: the cuts can only
+  // be constants, the training would add them until the stopping rule
+  // fires and re-solve every phase several times.  Every (scene, phase)
+  // is solved once in the simulation pass instead, and the bounds are
+  // the sum of the phase costs (gap 0).
+  m_no_state_links_ = no_state_links();
+  m_stateless_problem_ = stateless_gap_stop_applies();
+  m_stateless_pass_ = stateless_single_pass_applies();
+  if (m_stateless_pass_) {
+    SPDLOG_INFO(
+        "SDDP: no state variables — the phases are independent; solved "
+        "once in simulation mode (training skipped)");
+  }
+
+  // `setup_honours_stop`: a stop that arrived after the setup but before
+  // the first iteration ends the run the same way — no iteration has
+  // produced a cut, so the simulation pass (a full forward over every
+  // cell) and the solution output would only evaluate the cut-free
+  // policy.  Hot-start cuts loaded from a file are still on disk.
+  if (setup_stop_requested()) {
+    SPDLOG_WARN(
+        "SDDP: stop requested before the first iteration: ending the run "
+        "(no simulation pass, no solution output)");
+    return std::unexpected(Error {
+        .code = ErrorCode::Cancelled,
+        .message = "SDDP: stop requested before the first iteration",
+    });
+  }
+  m_sim_after_stop_.store(false);
 
   // Set up work pools for parallel scene processing:
   //  - sddp_pool: SDDPWorkPool with tuple key for main LP solve ordering
@@ -320,13 +565,16 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
   m_solver_tier_.set_pool(m_pool_);
   m_aux_pool_ = aux_pool.get();  // nullptr when not needed
   m_benders_cut_.set_pool(m_aux_pool_);
-  m_lp_debug_writer_ = LpDebugWriter(
-      m_options_.log_directory, m_options_.lp_debug_compression, m_aux_pool_);
+  m_lp_debug_writer_ =
+      LpDebugWriter(m_options_.log_directory, m_options_.lp_debug_compression);
   // PLP-style fcut debug log (`gtopt_fcut.log`, plpfact.log analogue).
   // Armed here — before any pool task runs — so `enabled()` is a const
   // read for the scene-parallel forward passes.  Opens lazily in append
   // mode on the first record.
   m_fcut_log_.configure(m_options_.fcut_log, m_options_.log_directory);
+  // Aperture-failure / infeasibility-loop dumps: counters reset per
+  // solve (one cascade level), armed before any pool task runs.
+  configure_failure_dumps();
   const auto pool_create_s = std::chrono::duration<double>(
                                  std::chrono::steady_clock::now() - pool_start)
                                  .count();
@@ -340,29 +588,108 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
   // solution only where something consumes it — the plain Benders
   // backward pass builds its cut from the forward duals when no aperture
   // set resolves, and basis_cross_mode warm / forward_to_backward /
-  // full_cross capture the forward basis.  Otherwise barrier without
-  // crossover.  An explicit non-`auto` forward_solver_options.crossover
+  // full_cross capture the forward basis, and the final simulation pass
+  // (vertex) must re-walk the training trajectory.  Otherwise barrier
+  // without crossover.  An explicit non-`auto` forward_solver_options.crossover
   // always wins; simplex algorithms are left untouched.  Per cascade
   // level automatically: each level builds its own SDDPMethod.
   const bool aperture_cuts = aperture_cuts_effective();
+  // Plain Benders (no aperture set resolves): forward crossover stays
+  // on.  With `backward_resolve_target` (default) the cut's z / pi come
+  // from the backward re-solve and the forward values are only the
+  // fallback of a non-optimal re-solve (guarded by `forward_interior`),
+  // but the forward trial states and the upper bound still are the
+  // forward solution: an interior forward stalled a CPLEX cascade at
+  // 1e-8 gap (UB 0.5 % above the optimum after 200 iterations,
+  // test_cascade_reserve_extended), so the vertex is kept
+  //. An explicit `forward_solver_options.crossover`
+  // still wins.
+  const bool duals_feed_cuts = !aperture_cuts;
   const auto fwd_opts = resolve_forward_solver_options(
       m_options_.forward_solver_options.value_or(lp_opts),
       m_options_.forward_solver_options.has_value(),
-      /*duals_feed_cuts=*/!aperture_cuts,
-      m_options_.basis_cross_mode);
+      duals_feed_cuts,
+      m_options_.basis_cross_mode,
+      /*simulation_pass=*/!m_options_.skip_simulation_pass
+          && m_options_.forward_crossover_with_simulation);
   SPDLOG_INFO(
-      "SDDP: forward crossover = {} (aperture cuts {}, basis_cross_mode {})",
+      "SDDP: forward crossover = {} ({}; aperture cuts {}, "
+      "backward_resolve_target {}, basis_cross_mode {}, simulation pass {}, "
+      "forward_crossover_with_simulation {})",
       enum_name(fwd_opts.crossover),
+      forward_crossover_reason(
+          fwd_opts,
+          m_options_.forward_solver_options.has_value(),
+          duals_feed_cuts,
+          m_options_.basis_cross_mode,
+          !m_options_.skip_simulation_pass
+              && m_options_.forward_crossover_with_simulation),
       aperture_cuts ? "on" : "off",
-      enum_name(m_options_.basis_cross_mode));
-  if (!aperture_cuts && is_interior_solve(fwd_opts)) {
-    spdlog::warn(
+      m_options_.backward_resolve_target,
+      enum_name(m_options_.basis_cross_mode),
+      m_options_.skip_simulation_pass ? "off" : "on",
+      m_options_.forward_crossover_with_simulation);
+  if (!m_options_.skip_simulation_pass
+      && m_options_.forward_crossover_with_simulation
+      && is_interior_solve(fwd_opts))
+  {
+    SPDLOG_WARN(
+        "SDDP: forward_solver_options.crossover = none with a simulation "
+        "pass — training walks the barrier centre, the simulation a "
+        "crossover vertex; on degenerate phases its upper bound can exceed "
+        "the converged training bound");
+  }
+  if (duals_feed_cuts && is_interior_solve(fwd_opts)) {
+    SPDLOG_WARN(
         "SDDP: forward_solver_options.crossover = none while the cuts come "
         "from the forward duals (no apertures) — interior duals; cut "
         "intercepts are lowered by {} relative",
         interior_cut_rel_gap);
   }
   const auto bwd_opts = m_options_.backward_solver_options.value_or(lp_opts);
+  // `feasibility_cut_reforward` re-runs forward phases from inside the
+  // backward pass with the forward options.
+  m_reforward_opts_ = fwd_opts;
+  // Resolved per-pass solver options, one line per pass: per-pass
+  // fields used to be dropped silently — make the effective values
+  // visible.
+  for (const auto& [pass, so] :
+       {std::pair {"forward", &fwd_opts}, std::pair {"backward", &bwd_opts}})
+  {
+    SPDLOG_INFO(
+        "SDDP: {} solver options: algorithm={} crossover={} presolve={} "
+        "threads={} advanced_basis={} scaling={}",
+        pass,
+        enum_name(so->algorithm),
+        enum_name(so->crossover),
+        so->presolve,
+        so->threads,
+        so->advanced_basis,
+        so->scaling.has_value() ? enum_name(*so->scaling) : "unset");
+  }
+  // Mixed LP algorithm schedule (`algorithm_switch_iteration`, see
+  // sddp_algorithm_switch.hpp): the per-iteration options are derived
+  // from fwd_opts / bwd_opts in the training loop below.  The basis
+  // reuse mode may be raised for the switch; the configured one is
+  // restored for the simulation pass and on every exit of this solve
+  // (a cascade phase-2 re-entry starts from it again).
+  const auto configured_basis_cross_mode = m_options_.basis_cross_mode;
+  const ScopeExit restore_basis_cross_mode {
+      [this, configured_basis_cross_mode]
+      { m_options_.basis_cross_mode = configured_basis_cross_mode; }};
+  if (m_options_.algorithm_switch_iteration > 0) {
+    SPDLOG_INFO(
+        "SDDP: algorithm schedule: forward {} / backward {} for the first {} "
+        "iteration(s), then {} with warm basis (basis_cross_mode {} from "
+        "iteration {})",
+        enum_name(fwd_opts.algorithm),
+        enum_name(bwd_opts.algorithm),
+        m_options_.algorithm_switch_iteration,
+        enum_name(m_options_.algorithm_after_switch),
+        enum_name(switched_basis_cross_mode(configured_basis_cross_mode,
+                                            AlgorithmSwitchStage::seed)),
+        m_options_.algorithm_switch_iteration - 1);
+  }
 
   // Monitoring setup
   const auto solve_start = std::chrono::steady_clock::now();
@@ -371,6 +698,9 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
   if (m_options_.enable_api && !status_file.empty()) {
     monitor.start(*sddp_pool, solve_start, "SDDPMonitor");
   }
+  // SIGUSR2 (signal manager): one progress line on request.
+  const auto status_reporter = ProcessControl::instance().add_status_reporter(
+      [this] { return signal_status_line(); });
 
   std::vector<SDDPIterationResult> results;
   results.reserve(static_cast<std::size_t>(m_options_.max_iterations) + 1);
@@ -399,7 +729,7 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
   // iteration) get higher priority.
   {
     const auto num_scenes_check = planning_lp().simulation().scene_count();
-    if (m_options_.max_iterations > 0
+    if (!m_stateless_pass_ && training_iteration_end() > m_iteration_offset_
         && m_options_.cut_sharing == CutSharingMode::none
         && m_options_.max_async_spread > 0 && num_scenes_check > 1)
     {
@@ -410,11 +740,28 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
   // ── Training iterations (forward + backward passes) ──
   // When max_iterations == 0, this loop is skipped entirely and only the
   // simulation pass below is executed.
-  if (m_options_.max_iterations > 0) {
-    const auto last_iteration_index =
-        m_iteration_offset_ + IterationIndex {m_options_.max_iterations - 1};
+  //
+  // `training_iteration_end()` counts `max_iterations` from
+  // `iteration_cap_base` when set: a resumed cascade level runs only the
+  // iterations its checkpoint has not done yet (none when it already
+  // reached the cap).
+  if (m_options_.max_iterations > 0 && !m_stateless_pass_) {
+    if (const auto done_before = iteration_relative(
+            m_iteration_offset_,
+            m_options_.iteration_cap_base.value_or(m_iteration_offset_));
+        done_before > 0)
+    {
+      SPDLOG_INFO(
+          "SDDP: resuming after {} of {} iteration(s) done before the hot "
+          "start; {} left",
+          done_before,
+          m_options_.max_iterations,
+          std::max(0,
+                   m_options_.max_iterations - static_cast<int>(done_before)));
+    }
+    bool algorithm_switched = false;
     for (const auto iteration_index :
-         iota_range(m_iteration_offset_, next(last_iteration_index)))
+         iota_range(m_iteration_offset_, training_iteration_end()))
     {
       const auto iteration_start_time = std::chrono::steady_clock::now();
 
@@ -432,11 +779,44 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       // confusing (e.g. "=== 0/0 ===" for max_iterations=1).
       SPDLOG_INFO("SDDP Iter [i{}]: === starting ({} of {}) ===",
                   gtopt::uid_of(iteration_index),
-                  iteration_relative(iteration_index, m_iteration_offset_) + 1,
+                  iteration_relative(iteration_index,
+                                     m_options_.iteration_cap_base.value_or(
+                                         m_iteration_offset_))
+                      + 1,
                   m_options_.max_iterations);
+
+      // ── Mixed LP algorithm schedule ──
+      // Counted from the first iteration of this run / cascade level
+      // (`iteration_cap_base` keeps a resumed level's count).  Set here,
+      // between iterations, while no pool task reads the options.
+      const auto switch_stage = algorithm_switch_stage(
+          m_options_.algorithm_switch_iteration,
+          static_cast<long long>(iteration_relative(
+              iteration_index,
+              m_options_.iteration_cap_base.value_or(m_iteration_offset_))));
+      m_options_.basis_cross_mode =
+          switched_basis_cross_mode(configured_basis_cross_mode, switch_stage);
+      const auto iter_fwd_opts = switched_pass_options(
+          fwd_opts, switch_stage, m_options_.algorithm_after_switch);
+      const auto iter_bwd_opts = switched_pass_options(
+          bwd_opts, switch_stage, m_options_.algorithm_after_switch);
+      m_reforward_opts_ = iter_fwd_opts;
+      if (switch_stage == AlgorithmSwitchStage::after && !algorithm_switched) {
+        algorithm_switched = true;
+        SPDLOG_INFO(
+            "SDDP: iteration {} → switching forward/backward algorithm "
+            "{}/{} → {} (warm basis, basis_cross_mode {})",
+            gtopt::uid_of(iteration_index),
+            enum_name(fwd_opts.algorithm),
+            enum_name(bwd_opts.algorithm),
+            enum_name(m_options_.algorithm_after_switch),
+            enum_name(m_options_.basis_cross_mode));
+      }
 
       SDDPIterationResult ir {
           .iteration_index = iteration_index,
+          .forward_algorithm = iter_fwd_opts.algorithm,
+          .backward_algorithm = iter_bwd_opts.algorithm,
       };
       m_benders_cut_.reset_infeasible_cut_count();
 
@@ -444,8 +824,8 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       SPDLOG_DEBUG("SDDP Forward [i{}]: starting forward pass",
                    gtopt::uid_of(iteration_index));
       const auto effort_fwd_before = SolveEffortTotals::instance().snapshot();
-      auto fwd =
-          run_forward_pass_all_scenes(*sddp_pool, fwd_opts, iteration_index);
+      auto fwd = run_forward_pass_all_scenes(
+          *sddp_pool, iter_fwd_opts, iteration_index);
       const auto effort_fwd_after = SolveEffortTotals::instance().snapshot();
       planning_lp().log_lp_memory_breakdown("post-forward");
       if (!fwd.has_value()) {
@@ -493,6 +873,7 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       const auto weights =
           compute_scene_weights(scenes, fwd->scene_feasible, prob_mode);
       compute_iteration_bounds(ir, fwd->scene_feasible, weights);
+      apply_lower_bound_mode(ir, fwd->scene_feasible);
 
       // ── Backward pass ──
       SPDLOG_DEBUG("SDDP Backward [i{}]: starting backward pass",
@@ -515,21 +896,75 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       const auto bwd_stats_before = aggregate_backward_stats(planning_lp());
 
       const auto bwd = run_backward_pass_all_scenes(
-          fwd->scene_feasible, *sddp_pool, bwd_opts, iteration_index);
+          fwd->scene_feasible, *sddp_pool, iter_bwd_opts, iteration_index);
       ir.cuts_added = bwd.total_cuts;
       ir.infeasible_cuts_added = m_benders_cut_.infeasible_cut_count();
       ir.backward_pass_s = bwd.elapsed_s;
+      run_cut_oracle(ir, iteration_index);
       ir.apertures_dropped =
           m_aperture_drops_.drops_in_iteration(iteration_index);
+      {
+        // Rescued / dropped apertures of this iteration, by kind (all
+        // chunk futures of the backward pass have joined here).
+        auto& st = *m_aperture_failure_stats_;
+        if (st.rescued.load() > 0 || st.dropped() > 0) {
+          SPDLOG_INFO(
+              "SDDP Backward [i{}]: apertures rescued {}, dropped {} ({} "
+              "timed out, {} abandoned, {} non-optimal, {} infeasible)",
+              gtopt::uid_of(iteration_index),
+              st.rescued.load(),
+              st.dropped(),
+              st.timed_out.load(),
+              st.abandoned.load(),
+              st.non_optimal.load(),
+              st.infeasible.load());
+        }
+        st.reset();
+      }
       ir.aperture_fcuts = m_aperture_drops_.fcuts_in_iteration(iteration_index);
+      ir.aperture_solves =
+          m_aperture_drops_.iteration_counts(iteration_index).solves;
+      log_aperture_reforward_counts(ir, iteration_index, "Backward");
+      if (const auto ws = take_sddp_warm_start_stats(); ws.chains > 0
+          || ws.forward_seeded > 0 || ws.forward_seed_rejected > 0)
+      {
+        // How the warm starts actually went this iteration:
+        // which aperture chains started from a seed basis and with which
+        // method, and how many forward solves got a seed installed.
+        SPDLOG_INFO(
+            "SDDP Backward [i{}]: aperture chains {} (seeded {}, seed rejected "
+            "{}, no seed {}; first solve barrier {}, simplex {}, solver "
+            "default {}), aperture solves warm {} / cold {}; forward solves "
+            "{} (seeded {}, seed rejected {})",
+            gtopt::uid_of(iteration_index),
+            ws.chains,
+            ws.chain_seeded,
+            ws.chain_seed_rejected,
+            ws.chain_no_seed,
+            ws.chain_first_barrier,
+            ws.chain_first_simplex,
+            ws.chain_first_other,
+            ws.warm_solves,
+            ws.cold_solves,
+            ws.forward_solves,
+            ws.forward_seeded,
+            ws.forward_seed_rejected);
+      }
       if (ir.apertures_dropped > 0) {
         SPDLOG_INFO(
-            "SDDP Backward [i{}]: {} aperture solve(s) dropped as "
-            "infeasible (expected cuts renormalised; {} persistent "
-            "(scene, phase, aperture) triple(s) so far)",
+            "SDDP Backward [i{}]: {} (expected cuts renormalised; {} "
+            "persistent (scene, phase, aperture) triple(s) so far)",
             gtopt::uid_of(iteration_index),
-            ir.apertures_dropped,
+            aperture_drop_kinds_text(
+                m_aperture_drops_.iteration_counts(iteration_index)),
             m_aperture_drops_.persistent_count());
+      }
+      if (const auto saved = m_aperture_dedup_.take_saved_solves(); saved > 0) {
+        SPDLOG_INFO(
+            "SDDP Backward [i{}]: aperture_dedup merged {} repeated "
+            "aperture solve(s) into their distinct LP (summed weight)",
+            gtopt::uid_of(iteration_index),
+            saved);
       }
       if (bwd.has_feasibility_issue) {
         ir.feasibility_issue = true;
@@ -566,11 +1001,13 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       }
       log_solve_effort(iteration_index,
                        "fwd",
+                       iter_fwd_opts.algorithm,
                        effort_fwd_after - effort_fwd_before,
                        fwd->elapsed_s);
       log_solve_effort(
           iteration_index,
           "bwd",
+          iter_bwd_opts.algorithm,
           SolveEffortTotals::instance().snapshot() - effort_fwd_after,
           bwd.elapsed_s);
 
@@ -598,6 +1035,21 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
 
       // ── Cap stored cuts ──
       cap_stored_cuts();
+
+      // ── Dominated-cut filter ("fase A", exact) ──
+      // One over-threshold cell swept per trigger, round-robin, only
+      // when the filter is on.  Default off: byte-identical runs.
+      if (m_options_.cut_filter_mode == CutFilterMode::dominance
+          && m_options_.cut_filter_interval > 0)
+      {
+        const auto iteration_offset_diff =
+            iteration_relative(iteration_index, m_iteration_offset_);
+        if (iteration_offset_diff > 0
+            && iteration_offset_diff % m_options_.cut_filter_interval == 0)
+        {
+          sweep_dominance_filter(iteration_index);
+        }
+      }
 
       // ── Aperture feasibility cuts ──
       // Staged by this iteration's backward pass, committed only now —
@@ -640,12 +1092,15 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
 
       const auto mode = m_options_.convergence_mode;
 
-      const auto check = evaluate_convergence_check(ir,
-                                                    iteration_index,
-                                                    m_iteration_offset_,
-                                                    m_options_,
-                                                    results.size(),
-                                                    first_cut_iteration);
+      const auto check =
+          evaluate_convergence_check(ir,
+                                     iteration_index,
+                                     m_iteration_offset_,
+                                     m_options_,
+                                     results.size(),
+                                     first_cut_iteration,
+                                     m_seed_prior_history_.size(),
+                                     m_stateless_problem_);
       const bool past_min_iterations = check.past_min_iterations;
       const bool gap_is_stationary = check.stationary_ok;
 
@@ -660,6 +1115,14 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
               gtopt::uid_of(iteration_index),
               ir.effective_gap(),
               m_options_.convergence_tol);
+        } else if (check.stateless_gap_ok && !check.stationary_ok) {
+          stop_reason = StopReason::gap_tol;
+          SPDLOG_INFO(
+              "SDDP Iter [i{}]: no state variables and LB = UB (gap={:.3e}): "
+              "the cuts are constants, no later iteration can move the "
+              "bounds [CONVERGED]",
+              gtopt::uid_of(iteration_index),
+              ir.effective_gap());
         } else {
           stop_reason = StopReason::stationary;
           ir.stationary_converged = true;
@@ -667,8 +1130,9 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
           SPDLOG_INFO(
               "SDDP Iter [i{}]: {} convergence "
               "(stationary_bound={}: ΔUB={:.6f}, ΔLB={:.6f}, "
-              "Δbest_UB={:.6f}, tol={:.6f} over "
-              "{} own iteration(s); stationary_gap_floor={:.4f} < signed "
+              "Δbest_UB={:.6f}, tol={:.6f} over a window of "
+              "{} iteration(s) (stationary_window_scope={}, {} seeded); "
+              "stationary_gap_floor={:.4f} < signed "
               "gap={:.4f} < stationary_gap_ceiling={:.4f}) [CONVERGED]",
               gtopt::uid_of(iteration_index),
               stalled_bound_label(ir.stalled_bound),
@@ -678,6 +1142,8 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
               ir.ub_best_change,
               m_options_.stationary_tol,
               m_options_.stationary_window,
+              enum_name(m_options_.stationary_window_scope),
+              m_seed_prior_history_.size(),
               m_options_.stationary_gap_floor,
               ir.effective_gap(),
               m_options_.stationary_gap_ceiling);
@@ -694,15 +1160,14 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
         }
       } else if (check.apertures_blocked()) {
         SPDLOG_INFO(
-            "SDDP Iter [i{}]: {} criterion met but not converged — {} "
-            "aperture(s) infeasible in this backward pass, the LB is over a "
-            "rescaled distribution; continuing",
+            "SDDP Iter [i{}]: {} criterion met but not converged — {} in "
+            "this backward pass; continuing",
             gtopt::uid_of(iteration_index),
             check.gap_ok ? std::string {"gap"}
                          : std::format("{}",
                                        stalled_bound_label(check.stalled_bound(
                                            m_options_.stationary_bound))),
-            ir.apertures_dropped);
+            aperture_blocked_text(ir.apertures_dropped, ir.aperture_fcuts));
       } else if (check.negative_gap_blocked()) {
         SPDLOG_INFO(
             "SDDP Iter [i{}]: {} (ΔUB={:.6f}, ΔLB={:.6f}, "
@@ -732,9 +1197,12 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
             ir.ub_best_change,
             m_options_.stationary_tol,
             !check.window_full
-                ? std::format("only {} own iteration(s) with cuts, "
+                ? std::format("only {} own iteration(s) with cuts "
+                              "(+{} seeded, stationary_window_scope={}), "
                               "stationary_window={}",
                               results.size() + 1 - first_cut_iteration,
+                              m_seed_prior_history_.size(),
+                              enum_name(m_options_.stationary_window_scope),
                               m_options_.stationary_window)
                 : std::format("signed gap {:.4f} >= "
                               "stationary_gap_ceiling {:.4f}",
@@ -926,6 +1394,13 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
               m_options_.stationary_tol);
         }
       }
+      if (ir.converged) {
+        log_aperture_tolerance_accept("SDDP Iter",
+                                      iteration_index,
+                                      check,
+                                      ir,
+                                      m_options_.aperture_drop_tolerance);
+      }
 
       results.push_back(ir);
 
@@ -946,9 +1421,21 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       const auto n_total = ir.scene_feasible.size();
       const auto n_feasible = static_cast<std::size_t>(
           std::ranges::count(ir.scene_feasible, uint8_t {1}));
-      const auto feasibility_clause = (n_total > 0 && n_feasible < n_total)
+      auto feasibility_clause = (n_total > 0 && n_feasible < n_total)
           ? std::format(" feasible={}/{}", n_feasible, n_total)
           : std::string {};
+      // `forward_accept_elastic`: phases solved at a priced elastic
+      // repair (their penalty is inside the UB).
+      if (const auto n_acc = m_forward_accepts_.exchange(0); n_acc > 0) {
+        feasibility_clause += std::format(" elastic_accepted={}", n_acc);
+      }
+      // Forward tolerance accepts: infeasibilities below the roundoff /
+      // solver-tolerance floor, re-solved at the elastic solution.
+      if (const auto n_tol = m_forward_tolerance_accepts_.exchange(0);
+          n_tol > 0)
+      {
+        feasibility_clause += std::format(" tolerance_accepted={}", n_tol);
+      }
       // Surface kappa observed THIS ITER only (not the historical
       // max), so the per-iter log clause reflects the current LP's
       // condition rather than repeating an old LP-construction probe
@@ -987,12 +1474,20 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
                   gtopt::log::dur(elapsed_s),
                   eta_clause,
                   conv_clause);
+      // `lower_bound_mode = best` (#947): the master value of this
+      // iteration when it is below the reported running maximum.
+      const auto lb_raw_clause =
+          (std::abs(ir.lower_bound - ir.lower_bound_raw)
+           > 1e-9 * std::max(1.0, std::abs(ir.lower_bound)))
+          ? std::format("  lb_raw={}", gtopt::log::money(ir.lower_bound_raw))
+          : std::string {};
       SPDLOG_INFO(
-          "    iter {}  obj   ub={}  lb={}  gap={}  Δgap={}  ΔLB={}  "
+          "    iter {}  obj   ub={}  lb={}{}  gap={}  Δgap={}  ΔLB={}  "
           "Δbest_UB={}{}{}",
           iter_id,
           gtopt::log::money(ir.upper_bound),
           gtopt::log::money(ir.lower_bound),
+          lb_raw_clause,
           gtopt::log::pct(ir.gap),
           gtopt::log::pct(ir.gap_change),
           gtopt::log::pct(ir.lb_change),
@@ -1057,6 +1552,8 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
         save_cuts_for_iteration(iteration_index, fwd->scene_feasible);
         dt_save = post_elapsed_s(t_save);
       }
+      // SIGUSR1: checkpoint at this safe point (end of the iteration).
+      (void)maybe_signal_checkpoint(iteration_index, fwd->scene_feasible);
 
       // ── Low-memory: release solver backends ──
       // After the per-cell release scheme most cells are already
@@ -1070,8 +1567,11 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       // `update_lp_for_phase` reads `get_col_sol()` to evaluate turbine
       // production factor / seepage / discharge limit at the previous
       // solve's reservoir volume, and a freshly reconstructed backend
-      // has no solution to read.  `ensure_backend` restores the cached
-      // primal/dual onto the live backend.  Cost: ~50 KB per cell.
+      // has no solution to read.  The reconstructed backend does not
+      // receive them: the getters keep serving the cache until the first
+      // mutation clears it.  Cost: ~50 KB per cell, packed and freed by
+      // `park_released_cell` under `solution_cache_storage = compressed |
+      // disk`.
       const auto t_release = PostClock::now();
       {
         // `compress`: release every backend.  `off`: the backend stays,
@@ -1085,6 +1585,10 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
             auto& sys = planning_lp().system(si, pi);
             if (release) {
               sys.release_backend();
+              // `share_cell_scales`: the passes gave the visited cells
+              // private scale vectors; share them again across scenes.
+              // Safe here: every pass of the iteration has joined.
+              sys.linear_interface().park_released_cell();
             } else if (m_options_.free_solver_scratch) {
               sys.linear_interface().release_backend_scratch();
             }
@@ -1121,8 +1625,27 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
         break;
       }
     }
+    // The simulation pass runs with the configured basis reuse mode.
+    m_options_.basis_cross_mode = configured_basis_cross_mode;
+    m_reforward_opts_ = fwd_opts;
     log_stop_reason(stop_reason, results);
     log_aperture_summary(m_aperture_drops_.summary(), "SDDP");
+    if (demote_renormalised_convergence(
+            m_aperture_drops_.summary(), results, "SDDP"))
+    {
+      update_live_metrics_([](LiveMetrics& m) { m.converged = false; });
+    }
+    if (const auto note = m_aperture_dedup_.summary(); !note.empty()) {
+      SPDLOG_WARN("SDDP apertures: {}", note);
+    }
+    // For the end-of-run output checks (gtopt_check_output): next to the
+    // status file, i.e. in the output directory of the run / level.
+    // Written when a phase repeats a hydrology, removed otherwise.
+    if (!m_options_.api_status_file.empty()) {
+      std::ignore = write_aperture_repeats_json(
+          std::filesystem::path {m_options_.api_status_file}.parent_path(),
+          m_aperture_dedup_);
+    }
   }
 
   // ── Simulation pass ──
@@ -1142,8 +1665,34 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
   // (cuts persistence, monitor.stop, m_iteration_offset_ advance);
   // skipping any of those would leak state into the next cascade
   // level's solver instance.
+  //
+  // `stop_simulation_mode`: after a stop, `skip` runs no simulation pass;
+  // `no_backtrack` runs none when no iteration of this cut-free solve
+  // completed (the policy is cut-free, as for a stop during the setup),
+  // else runs it with `m_sim_after_stop_` set, so a scene that needs a
+  // forward backtrack is cancelled at that attempt.
+  const bool stopped = stop_reason == StopReason::stop_requested;
+  const bool cut_free_stop =
+      stopped && results.empty() && first_cut_iteration > 0;
+  const bool skip_after_stop = stopped
+      && (m_options_.stop_simulation_mode == StopSimulationMode::skip
+          || (m_options_.stop_simulation_mode
+                  == StopSimulationMode::no_backtrack
+              && cut_free_stop));
+  m_sim_after_stop_.store(
+      stopped && m_options_.stop_simulation_mode != StopSimulationMode::full);
   if (m_options_.skip_simulation_pass) {
     SPDLOG_INFO("SDDP: simulation pass skipped (skip_simulation_pass=true)");
+  } else if (skip_after_stop) {
+    SPDLOG_WARN(
+        "SDDP: simulation pass skipped (stop requested{}; "
+        "stop_simulation_mode={}); cuts and status are still saved",
+        cut_free_stop ? " before any iteration completed" : "",
+        enum_name(m_options_.stop_simulation_mode));
+  } else if (ProcessControl::instance().fast_stop_requested()) {
+    // Second SIGTERM (fast stop): the simulation pass is an optional
+    // output; the cuts and the status file below are still saved.
+    SPDLOG_WARN("SDDP: simulation pass skipped (fast stop requested)");
   } else {
     // Snapshot per-scene cut counts so sim-pass-added feasibility cuts
     // can be discarded below (unless `save_simulation_cuts` is set).
@@ -1204,6 +1753,18 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       auto sim_opts = fwd_opts;
       sim_opts.crossover = CrossoverMode::primal;
 
+      // `simulation_state_mode = training`: the first
+      // Pass 1 below is the free simulation (every scene re-optimises its
+      // states, as under `free`).  Only when its upper bound departs from
+      // the last training upper bound is Pass 1 re-run on the training
+      // trajectory (`m_sim_pin_scenes_`, `forward_pass`).
+      m_sim_ub_mismatch_.reset();
+      m_sim_pin_fallbacks_.store(0, std::memory_order_relaxed);
+      m_sim_pinned_solves_.store(0, std::memory_order_relaxed);
+      m_sim_pin_scenes_.assign(
+          static_cast<std::size_t>(planning_lp().simulation().scene_count()),
+          0);
+
       // Bounded retry loop around Pass 1 so deeper infeasibility chains
       // don't loop forever; anything still infeasible after the last
       // attempt shows as status=-1 in solution.csv with no parquet shard.
@@ -1211,49 +1772,150 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       double p1_total_elapsed = 0.0;
       std::expected<ForwardPassOutcome, Error> fwd;
       int p1_attempts = 0;
-      for (; p1_attempts <= kMaxSimP1Retries; ++p1_attempts) {
-        SPDLOG_INFO("{}: Pass 1 attempt {}/{} — solve + populate cache",
+      // One Pass 1: the retry loop; stops early on an error (in `fwd`).
+      const auto run_pass1 = [&]
+      {
+        p1_attempts = 0;
+        for (; p1_attempts <= kMaxSimP1Retries; ++p1_attempts) {
+          SPDLOG_INFO("{}: Pass 1 attempt {}/{} — solve + populate cache",
+                      sddp_log("Sim", gtopt::uid_of(final_iteration_index)),
+                      p1_attempts + 1,
+                      kMaxSimP1Retries + 1);
+          fwd = m_stateless_pass_
+              ? run_stateless_pass(sim_opts, final_iteration_index)
+              : run_forward_pass_all_scenes(
+                    *sddp_pool, sim_opts, final_iteration_index);
+          if (!fwd.has_value()) {
+            return;
+          }
+          p1_total_elapsed += fwd->elapsed_s;
+          if (fwd->cancelled) {
+            // Fast stop mid-pass (`should_stop` honours only a fast stop
+            // in the simulation pass), or a graceful stop at a forward
+            // backtrack (`backtrack_stop_requested`): no retry; the
+            // cancelled scenes are flagged like infeasible ones so their
+            // cells are marked output_skipped below.  The cuts and the
+            // status file are still saved after the pass.
+            if (ProcessControl::instance().fast_stop_requested()) {
+              SPDLOG_WARN(
+                  "{}: simulation pass cancelled (fast stop requested); "
+                  "cancelled scenes are not written out",
+                  sddp_log("Sim", gtopt::uid_of(final_iteration_index)));
+            } else {
+              SPDLOG_WARN(
+                  "{}: simulation pass: scene(s) needing a forward "
+                  "backtrack cancelled (stop requested, "
+                  "stop_simulation_mode=no_backtrack); cancelled scenes are "
+                  "not written out",
+                  sddp_log("Sim", gtopt::uid_of(final_iteration_index)));
+            }
+            fwd->has_feasibility_issue = true;
+            break;
+          }
+          if (!fwd->has_feasibility_issue) {
+            break;
+          }
+          // If no feasibility cuts were installed this attempt, the LP
+          // state is unchanged — retrying will produce the same result.
+          // The remaining infeasible cells are terminally infeasible;
+          // leave them to be reported as status=-1 in the parquet output.
+          if (fwd->n_fcuts_installed == 0) {
+            // No new fcuts means the LP state is unchanged across attempts;
+            // retrying would just reproduce the same infeasibilities.  The
+            // remaining infeasible cells are *terminal* — they will surface
+            // as status=-1 rows in the parquet output.  Wording avoids the
+            // misleading "attempt N/M … stopping retry loop" pairing of the
+            // earlier message.
+            const auto n_infeas =
+                std::ranges::count(fwd->scene_feasible, uint8_t {0});
+            SPDLOG_INFO(
+                "{}: no new fcuts after attempt {} — "
+                "{} infeasible scene(s) are terminal (status=-1 in output)",
+                sddp_log("Sim", gtopt::uid_of(final_iteration_index)),
+                p1_attempts + 1,
+                n_infeas);
+            break;
+          }
+        }
+        SPDLOG_INFO("{}: Pass 1 done after {} attempt(s)",
                     sddp_log("Sim", gtopt::uid_of(final_iteration_index)),
-                    p1_attempts + 1,
-                    kMaxSimP1Retries + 1);
-        fwd = run_forward_pass_all_scenes(
-            *sddp_pool, sim_opts, final_iteration_index);
-        if (!fwd.has_value()) {
-          monitor.stop();
-          maybe_write_api_status(
-              status_file, results, solve_start, monitor, "error");
-          return std::unexpected(std::move(fwd.error()));
+                    p1_attempts + 1);
+      };
+
+      const auto& scenes = planning_lp().simulation().scenes();
+      const auto pass1_failed = [&]
+      {
+        if (fwd.has_value()) {
+          return false;
         }
-        p1_total_elapsed += fwd->elapsed_s;
-        if (!fwd->has_feasibility_issue) {
-          break;
-        }
-        // If no feasibility cuts were installed this attempt, the LP
-        // state is unchanged — retrying will produce the same result.
-        // The remaining infeasible cells are terminally infeasible;
-        // leave them to be reported as status=-1 in the parquet output.
-        if (fwd->n_fcuts_installed == 0) {
-          // No new fcuts means the LP state is unchanged across attempts;
-          // retrying would just reproduce the same infeasibilities.  The
-          // remaining infeasible cells are *terminal* — they will surface
-          // as status=-1 rows in the parquet output.  Wording avoids the
-          // misleading "attempt N/M … stopping retry loop" pairing of the
-          // earlier message.
-          const auto n_infeas =
-              std::ranges::count(fwd->scene_feasible, uint8_t {0});
-          SPDLOG_INFO(
-              "{}: no new fcuts after attempt {} — "
-              "{} infeasible scene(s) are terminal (status=-1 in output)",
-              sddp_log("Sim", gtopt::uid_of(final_iteration_index)),
-              p1_attempts + 1,
-              n_infeas);
-          break;
-        }
+        monitor.stop();
+        maybe_write_api_status(
+            status_file, results, solve_start, monitor, "error");
+        return true;
+      };
+      run_pass1();
+      if (pass1_failed()) {
+        return std::unexpected(std::move(fwd.error()));
       }
 
-      SPDLOG_INFO("{}: Pass 1 done after {} attempt(s)",
-                  sddp_log("Sim", gtopt::uid_of(final_iteration_index)),
-                  p1_attempts + 1);
+      // `simulation_state_mode = training`: when the training converged
+      // but the free simulation's upper bound departs from the last
+      // training upper bound (the crossover vertex of a degenerate phase
+      // left the trajectory the training bounds certify), simulate again
+      // on that trajectory.  A run that did not converge certifies no
+      // policy; its free simulation (newest cuts) is kept.  The lower bound
+      // stays the free pass's: there phase 0 is solved free against the
+      // final cuts, a valid lower bound.
+      std::optional<std::vector<double>> free_scene_lbs;
+      if (m_options_.simulation_state_mode == SimulationStateMode::training
+          && !results.empty() && results.back().converged)
+      {
+        SDDPIterationResult free_ir {
+            .iteration_index = final_iteration_index,
+            .scene_upper_bounds = fwd->scene_upper_bounds,
+        };
+        compute_iteration_bounds(
+            free_ir,
+            fwd->scene_feasible,
+            compute_scene_weights(scenes, fwd->scene_feasible));
+        const double train_ub = results.back().upper_bound;
+        const double rel = std::abs(free_ir.upper_bound - train_ub)
+            / std::max(1.0, std::abs(train_ub));
+        if (std::isfinite(rel) && rel > m_options_.convergence_tol
+            && mark_simulation_training_scenes(results, final_iteration_index)
+                > 0)
+        {
+          SPDLOG_INFO(
+              "{}: free simulation ub={} departs from the last training "
+              "ub={} by {:+.3f}%: simulating again on the training "
+              "trajectory (simulation_state_mode=training)",
+              sddp_log("Sim", gtopt::uid_of(final_iteration_index)),
+              format_si(free_ir.upper_bound),
+              format_si(train_ub),
+              100.0 * (free_ir.upper_bound - train_ub)
+                  / std::max(1.0, std::abs(train_ub)));
+          free_scene_lbs = std::move(free_ir.scene_lower_bounds);
+          run_pass1();
+          if (pass1_failed()) {
+            return std::unexpected(std::move(fwd.error()));
+          }
+        }
+      }
+      m_sim_pin_scenes_.clear();
+      if (const auto n_pin = m_sim_pinned_solves_.load(); n_pin > 0) {
+        SPDLOG_INFO(
+            "{}: {} phase solve(s) left the training trajectory (degenerate "
+            "states) and were re-solved with the training states fixed",
+            sddp_log("Sim", gtopt::uid_of(final_iteration_index)),
+            n_pin);
+      }
+      if (const auto n_fb = m_sim_pin_fallbacks_.load(); n_fb > 0) {
+        SPDLOG_WARN(
+            "{}: {} phase solve(s) with the training states fixed were not "
+            "optimal and were solved with free states",
+            sddp_log("Sim", gtopt::uid_of(final_iteration_index)),
+            n_fb);
+      }
 
       // Aggressive post-Pass-1 memory release under low_memory: the
       // Phase-2a cache on each LinearInterface holds everything
@@ -1314,9 +1976,20 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
         }
       }
 
-      const auto& scenes = planning_lp().simulation().scenes();
       const auto weights = compute_scene_weights(scenes, fwd->scene_feasible);
       compute_iteration_bounds(ir, fwd->scene_feasible, weights);
+      if (free_scene_lbs) {
+        restore_free_lower_bounds(ir, *free_scene_lbs);
+      }
+      apply_lower_bound_mode(ir, fwd->scene_feasible);
+      // Stateless pass: each phase was solved to optimality on its own
+      // and nothing couples the phases, so the sum of the phase costs is
+      // the optimum — the lower bound equals the upper bound, per scene.
+      if (m_stateless_pass_) {
+        ir.scene_lower_bounds = ir.scene_upper_bounds;
+        ir.lower_bound = ir.upper_bound;
+        ir.lower_bound_raw = ir.upper_bound;
+      }
 
       ir.iteration_s = std::chrono::duration<double>(
                            std::chrono::steady_clock::now() - final_start)
@@ -1328,6 +2001,21 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       // It inherits the convergence status from the last training iteration.
       // With max_iterations=0, no training ran, so converged stays false.
       ir.converged = !results.empty() && results.back().converged;
+      // The stateless pass is the whole solve: converged when every scene
+      // solved (no cancelled or infeasible scene).
+      if (m_stateless_pass_) {
+        ir.converged = !fwd->has_feasibility_issue && !fwd->cancelled;
+      }
+
+      // Simulation vs last training upper bound (`simulation_ub_check`).
+      // The simulation must evaluate the policy the training bounds
+      // certify; a departure beyond `convergence_tol` means it did not
+      // (under `simulation_state_mode = free` the crossover
+      // vertex of a degenerate phase can meet cuts trained around the
+      // barrier centre).  `warn_and_unconverge` reports the run as not
+      // converged instead of hiding it; no further training is started.
+      check_simulation_upper_bound(ir, results);
+
       // ``finalize_iteration_result`` just published live-metrics with
       // ``converged=false`` (its only data point — sim ir starts fresh).
       // Re-publish the inherited flag so ``has_converged()`` agrees with
@@ -1365,6 +2053,7 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
 
       m_sim_write_enabled_ = false;
       m_in_simulation_ = false;
+      m_sim_after_stop_.store(false);
     }
 
     // Discard feasibility cuts produced during simulation unless
@@ -1423,17 +2112,23 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
       auto result = save_cuts_parquet(cuts_to_append,
                                       planning_lp(),
                                       m_options_.cuts_output_file,
-                                      /*append_mode=*/true);
+                                      /*append_mode=*/true,
+                                      {.file_class = fio::FileClass::critical});
       if (!result.has_value()) {
-        SPDLOG_WARN("SDDP: could not append cuts to combined file: {}",
-                    result.error().message);
+        // The final cut save is an output of the run:
+        // recorded, so the run exits 7 instead of 0.
+        record_output_write_failure(m_options_.cuts_output_file,
+                                    result.error().message);
       }
     } else if (mode != HotStartMode::keep) {
       // none or replace: overwrite the combined file with all cuts
       auto result = save_cuts(m_options_.cuts_output_file);
       if (!result.has_value()) {
-        SPDLOG_WARN("SDDP: could not save combined cuts: {}",
-                    result.error().message);
+        // The final cut save is an output of the run:
+        // recorded, so the run exits 7 instead of 0; the previous file
+        // stays intact (atomic write).
+        record_output_write_failure(m_options_.cuts_output_file,
+                                    result.error().message);
       }
     } else {
       SPDLOG_INFO("SDDP: cut_recovery_mode=keep — combined file not modified");
@@ -1452,7 +2147,6 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
   }
   const auto t_after_monitor = TailClock::now();
 
-  m_lp_debug_writer_.drain();
   const auto t_after_drain = TailClock::now();
 
   m_benders_cut_.set_pool(nullptr);
@@ -1462,7 +2156,7 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
   m_lp_debug_writer_ = {};
   const auto t_after_reset = TailClock::now();
 
-  spdlog::trace(
+  SPDLOG_TRACE(
       "SDDP solve() tail: cuts_persistence={:.1f}ms monitor.stop={:.1f}ms "
       "lp_debug.drain={:.1f}ms pool_reset+lp_debug_dtor={:.1f}ms",
       tail_elapsed_ms(t_tail_begin, t_after_cuts),
@@ -1495,6 +2189,136 @@ auto SDDPMethod::solve(const SolverOptions& lp_opts)
 
 // ── Asynchronous scene execution ──────────────────────────────────────────
 
+auto SDDPMethod::mark_simulation_training_scenes(
+    const std::vector<SDDPIterationResult>& results,
+    IterationIndex sim_iteration_index) -> std::size_t
+{
+  if (results.empty()) {
+    SPDLOG_INFO(
+        "{}: simulation_state_mode=training but no training iteration ran; "
+        "the simulation re-optimises the states (free)",
+        sddp_log("Sim", gtopt::uid_of(sim_iteration_index)));
+    return 0;
+  }
+  const auto last_iteration = results.back().iteration_index;
+  std::size_t n_training = 0;
+  std::string free_scenes;
+  for (auto&& [scene_index, phase_states] :
+       enumerate<SceneIndex>(m_scene_phase_states_))
+  {
+    if (scene_index >= std::ssize(m_sim_pin_scenes_)) {
+      break;
+    }
+    const bool complete = std::ranges::all_of(
+        phase_states,
+        [last_iteration](const PhaseStateInfo& st)
+        {
+          return st.outgoing_links.empty()
+              || (st.training_state_iteration == last_iteration
+                  && st.training_state_values.size()
+                      == st.outgoing_links.size());
+        });
+    if (complete) {
+      m_sim_pin_scenes_[scene_index] = 1;
+      ++n_training;
+    } else {
+      free_scenes += std::format(
+          "{}s{}", free_scenes.empty() ? "" : ",", uid_of(scene_index));
+    }
+  }
+  SPDLOG_INFO(
+      "{}: simulation_state_mode=training: {} scene(s) follow the states of "
+      "training iteration {}",
+      sddp_log("Sim", gtopt::uid_of(sim_iteration_index)),
+      n_training,
+      gtopt::uid_of(last_iteration));
+  if (!free_scenes.empty()) {
+    SPDLOG_INFO(
+        "{}: no complete trajectory from training iteration {} for scene(s) "
+        "{}; they re-optimise their states (free)",
+        sddp_log("Sim", gtopt::uid_of(sim_iteration_index)),
+        gtopt::uid_of(last_iteration),
+        free_scenes);
+  }
+  return n_training;
+}
+
+void SDDPMethod::restore_free_lower_bounds(
+    SDDPIterationResult& ir, std::span<const double> free_scene_lbs)
+{
+  // On the training trajectory a phase-0 solve may have its outgoing
+  // states fixed, so its objective is not a lower bound: keep the free
+  // simulation pass's per-scene lower bounds and re-sum over the scenes
+  // feasible in the final pass.
+  double lower = 0.0;
+  for (auto&& [scene, lb] : enumerate(ir.scene_lower_bounds)) {
+    if (scene < free_scene_lbs.size()) {
+      lb = free_scene_lbs[scene];
+    }
+    const bool feasible =
+        scene >= ir.scene_feasible.size() || ir.scene_feasible[scene] != 0U;
+    if (feasible) {
+      lower += lb;
+    }
+  }
+  ir.lower_bound = lower;
+}
+
+void SDDPMethod::check_simulation_upper_bound(
+    SDDPIterationResult& ir, const std::vector<SDDPIterationResult>& results)
+{
+  if (results.empty()) {
+    return;
+  }
+  const double train_ub = results.back().upper_bound;
+  const double sim_ub = ir.upper_bound;
+  const double denom = std::max(1.0, std::abs(train_ub));
+  const double rel = std::abs(sim_ub - train_ub) / denom;
+  const bool departs = std::isfinite(rel) && rel > m_options_.convergence_tol;
+  const auto check = m_options_.simulation_ub_check;
+  if (check == SimulationUbCheck::off) {
+    if (departs) {
+      SPDLOG_INFO(
+          "SDDP Sim: simulation ub={} departs from the last training "
+          "ub={} by {:+.3f}% (> convergence_tol {}) (simulation_ub_check "
+          "off)",
+          format_si(sim_ub),
+          format_si(train_ub),
+          100.0 * (sim_ub - train_ub) / denom,
+          m_options_.convergence_tol);
+    }
+    return;
+  }
+  m_sim_ub_mismatch_ = departs;
+  if (!departs) {
+    return;
+  }
+  const bool unconverge = check == SimulationUbCheck::warn_and_unconverge;
+  SPDLOG_WARN(
+      "SDDP Sim: simulation ub={} departs from the last training ub={} by "
+      "{:+.3f}% (> convergence_tol {}): the simulated policy is not the one "
+      "the training bounds certify ({}; the training forward ran {}){}",
+      format_si(sim_ub),
+      format_si(train_ub),
+      100.0 * (sim_ub - train_ub) / denom,
+      m_options_.convergence_tol,
+      m_options_.simulation_state_mode == SimulationStateMode::training
+          ? "simulation_state_mode=training, but some scene had no "
+            "training trajectory or a state-fixed phase fell back to the "
+            "free solve, or the simulation weights only its feasible scenes"
+          : "simulation_state_mode=free: the crossover vertex can leave the "
+            "training trajectory on a degenerate phase; "
+            "simulation_state_mode=training follows it",
+      is_interior_solve(m_reforward_opts_) ? "at the barrier centre"
+                                           : "at a vertex",
+      unconverge && ir.converged ? "; the run is reported as NOT converged "
+                                   "(simulation_ub_check=warn_and_unconverge)"
+                                 : "");
+  if (unconverge) {
+    ir.converged = false;
+  }
+}
+
 auto SDDPMethod::solve_async(SDDPWorkPool& pool,
                              const SolverOptions& fwd_opts,
                              const SolverOptions& bwd_opts)
@@ -1507,14 +2331,35 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
   const auto num_scenes = planning_lp().simulation().scene_count();
   const auto num_phases = planning_lp().simulation().phase_count();
   const auto max_spread = m_options_.max_async_spread;
-  const auto last_iteration_index =
-      m_iteration_offset_ + IterationIndex {m_options_.max_iterations - 1};
+  // `solve()` dispatches here only with at least one iteration left.
+  const auto last_iteration_index = previous(training_iteration_end());
 
   SPDLOG_INFO("SDDP async: {} scene(s), max_spread={}, iterations [{}, {}]",
               num_scenes,
               max_spread,
               m_iteration_offset_,
               last_iteration_index);
+
+  // Mixed LP algorithm schedule (`algorithm_switch_iteration`): scenes run
+  // at different iterations here, so each task derives its own options
+  // from its iteration, and the basis reuse mode the switch needs is set
+  // once, before any task runs (`solve()` restores the configured one).
+  const auto async_pass_opts =
+      [this](const SolverOptions& base, IterationIndex iteration_index)
+  {
+    return switched_pass_options(
+        base,
+        algorithm_switch_stage(
+            m_options_.algorithm_switch_iteration,
+            static_cast<long long>(iteration_relative(
+                iteration_index,
+                m_options_.iteration_cap_base.value_or(m_iteration_offset_)))),
+        m_options_.algorithm_after_switch);
+  };
+  if (m_options_.algorithm_switch_iteration > 0) {
+    m_options_.basis_cross_mode = switched_basis_cross_mode(
+        m_options_.basis_cross_mode, AlgorithmSwitchStage::seed);
+  }
 
   // Monitoring setup (same as synchronous path)
   const auto solve_start = std::chrono::steady_clock::now();
@@ -1523,6 +2368,8 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
   if (m_options_.enable_api && !status_file.empty()) {
     monitor.start(pool, solve_start, "SDDPAsyncMonitor");
   }
+  const auto status_reporter = ProcessControl::instance().add_status_reporter(
+      [this] { return signal_status_line(); });
 
   // ── Per-scene state machine ──
   //
@@ -1553,6 +2400,14 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
     bool feasible {true};
     bool scene_converged {false};
   };
+
+  // Per-scene simulation flag (`scene_in_simulation`): a scene simulates
+  // while others may still train.  Cleared on every exit so a later
+  // synchronous solve sees every scene simulating again.  Declared
+  // before `progress`, so the scene futures go first.
+  m_async_sim_scenes_.assign(static_cast<std::size_t>(num_scenes), 0);
+  const ScopeExit clear_async_sim_scenes {[this]
+                                          { m_async_sim_scenes_.clear(); }};
 
   StrongIndexVector<SceneIndex, SceneProgress> progress(
       static_cast<std::size_t>(num_scenes));
@@ -1873,6 +2728,7 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
             // peers (the overload trap).  We now express it with the
             // independent `gate_bypass` flag: Medium ordering + CPU-gate
             // bypass, no reordering side effect.
+            m_async_sim_scenes_[static_cast<std::size_t>(scene)] = 1;
             m_in_simulation_ = true;
             const auto sim_iteration_index = sp.current_iteration_index;
             const BasicTaskRequirements<SDDPTaskKey> sim_req {
@@ -1974,8 +2830,9 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
               [this,
                scene,
                iteration_index = sp.current_iteration_index,
-               &fwd_opts]
-              { return forward_pass(scene, fwd_opts, iteration_index); },
+               task_opts =
+                   async_pass_opts(fwd_opts, sp.current_iteration_index)]
+              { return forward_pass(scene, task_opts, iteration_index); },
               fwd_req);
           sp.state = SceneState::forward_running;
           break;
@@ -2044,7 +2901,8 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
             sp.bwd_future = submit_or_inline(
                 [this,
                  scene,
-                 &bwd_opts,
+                 task_opts =
+                     async_pass_opts(bwd_opts, sp.current_iteration_index),
                  use_apertures,
                  iteration_index = sp.current_iteration_index]
                 {
@@ -2053,8 +2911,8 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
                   // the pool (exec_pool = m_pool_).
                   return use_apertures
                       ? backward_pass_with_apertures(
-                            scene, bwd_opts, iteration_index, m_pool_)
-                      : backward_pass(scene, bwd_opts, iteration_index);
+                            scene, task_opts, iteration_index, m_pool_)
+                      : backward_pass(scene, task_opts, iteration_index);
                 },
                 bwd_req);
             sp.state = SceneState::backward_running;
@@ -2137,7 +2995,14 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           // Low-memory: release clones and backends for this scene
           if (m_options_.low_memory_mode != LowMemoryMode::off) {
             for (const auto pi : iota_range<PhaseIndex>(0, num_phases)) {
-              planning_lp().system(scene, pi).release_backend();
+              auto& sys = planning_lp().system(scene, pi);
+              sys.release_backend();
+              // `share_cell_scales`: the async counterpart of the sync
+              // per-iteration sweep (no-op when off).  Safe: both of this
+              // scene's futures have been consumed, so no task touches
+              // its cells, and the async path runs only without cut
+              // sharing, so no other scene writes them.
+              sys.linear_interface().park_released_cell();
             }
           }
 
@@ -2293,6 +3158,11 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
       // scene's last-phase future cost comes from its own most recent
       // forward pass — the same snapshot its `b.upper_bound` comes from.
       compute_boundary_gap(ir, scene_feasible);
+      // Lost probability mass, as in the sync `compute_iteration_bounds`
+      // (read by `stationary_ub_best_filter = clean`).
+      compute_scene_probability_lost(ir, scene_feasible);
+      // `lower_bound_mode` (#947): running maximum, raw value kept.
+      apply_lower_bound_mode(ir, scene_feasible);
 
       // Async-specific: record per-scene iteration snapshot
       ir.scene_iterations = tracker.scene_iterations();
@@ -2303,13 +3173,17 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           m_aperture_drops_.drops_in_iteration(next_converge_iteration_index);
       ir.aperture_fcuts =
           m_aperture_drops_.fcuts_in_iteration(next_converge_iteration_index);
+      ir.aperture_solves =
+          m_aperture_drops_.iteration_counts(next_converge_iteration_index)
+              .solves;
+      log_aperture_reforward_counts(ir, next_converge_iteration_index, "Async");
       if (ir.apertures_dropped > 0) {
         SPDLOG_INFO(
-            "SDDP Async [i{}]: {} aperture solve(s) dropped as infeasible "
-            "(expected cuts renormalised; {} persistent (scene, phase, "
-            "aperture) triple(s) so far)",
+            "SDDP Async [i{}]: {} (expected cuts renormalised; {} persistent "
+            "(scene, phase, aperture) triple(s) so far)",
             gtopt::uid_of(next_converge_iteration_index),
-            ir.apertures_dropped,
+            aperture_drop_kinds_text(m_aperture_drops_.iteration_counts(
+                next_converge_iteration_index)),
             m_aperture_drops_.persistent_count());
       }
 
@@ -2357,8 +3231,10 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           ir.gap_change =
               relative_bound_change(ir.upper_bound, old.upper_bound);
           ir.lb_change = relative_bound_change(ir.lower_bound, old.lower_bound);
-          ir.ub_best_change =
-              ub_best_improvement(results, ir.upper_bound, window);
+          const auto ub_best = ub_best_signal(
+              m_seed_prior_history_, results, ir, window, m_options_);
+          ir.ub_best_change = ub_best.change;
+          log_ub_best_no_eligible(ub_best, next_converge_iteration_index);
 
           const auto check =
               evaluate_convergence_check(ir,
@@ -2366,9 +3242,22 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
                                          m_iteration_offset_,
                                          m_options_,
                                          results.size(),
-                                         async_first_cut_iteration);
-          if (!ir.converged && check.past_min_iterations && check.stationary_ok
+                                         async_first_cut_iteration,
+                                         m_seed_prior_history_.size(),
+                                         m_stateless_problem_);
+          if (!ir.converged && check.past_min_iterations
+              && check.stateless_gap_ok && !check.stationary_ok
               && check.apertures_ok)
+          {
+            ir.converged = true;
+            SPDLOG_INFO(
+                "SDDP Async [i{}]: no state variables and LB = UB "
+                "(gap={:.3e}): the cuts are constants, no later iteration "
+                "can move the bounds [CONVERGED]",
+                gtopt::uid_of(next_converge_iteration_index),
+                ir.effective_gap());
+          } else if (!ir.converged && check.past_min_iterations
+                     && check.stationary_ok && check.apertures_ok)
           {
             ir.converged = true;
             ir.stationary_converged = true;
@@ -2382,6 +3271,11 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
                 ir.lb_change,
                 ir.ub_best_change,
                 m_options_.stationary_tol);
+            log_aperture_tolerance_accept("SDDP Async",
+                                          next_converge_iteration_index,
+                                          check,
+                                          ir,
+                                          m_options_.aperture_drop_tolerance);
             if (check.lb_above_ub) {
               SPDLOG_INFO(
                   "SDDP Async [i{}]: LB above UB by {:.2f}%: expected when "
@@ -2402,10 +3296,9 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
           } else if (check.apertures_blocked()) {
             SPDLOG_INFO(
                 "SDDP Async [i{}]: bound stationary but not converged — {} "
-                "aperture(s) infeasible in this backward pass, the LB is "
-                "over a rescaled distribution; continuing",
+                "in this backward pass; continuing",
                 gtopt::uid_of(next_converge_iteration_index),
-                ir.apertures_dropped);
+                aperture_blocked_text(ir.apertures_dropped, ir.aperture_fcuts));
           }
         }
       }
@@ -2574,7 +3467,7 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
             .converged = metrics->converged,
             .max_iterations = m_options_.max_iterations,
             .min_iterations = m_options_.min_iterations,
-            .current_pass = m_current_pass_.load(),
+            .current_pass = current_pass(),
             .scenes_done = m_scenes_done_.load(),
             .solver = std::move(solver_id),
             .method = "sddp",
@@ -2601,12 +3494,17 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
             .aperture_fcuts = apertures.fcuts,
             .aperture_fcut_fallbacks = apertures.fcut_fallbacks,
             .aperture_fcut_switched = apertures.switched_to_hard,
+            .aperture_lb_cuts = apertures.lb_cuts,
+            .aperture_skipped_cuts = apertures.skipped_cuts,
+            .aperture_renormalised_cuts = apertures.renormalised_cuts,
         };
         write_solver_status(status_file, results, elapsed, snapshot, monitor);
       }
       if (m_options_.save_per_iteration) {
         save_cuts_for_iteration(next_converge_iteration_index, scene_feasible);
       }
+      (void)maybe_signal_checkpoint(next_converge_iteration_index,
+                                    scene_feasible);
 
       results.push_back(std::move(ir));
 
@@ -2686,9 +3584,13 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
       num_scenes,
       tracker.min_completed_iteration(),
       tracker.max_completed_iteration(),
-      aperture_drop_stop_note(
-          results.empty() ? 0 : results.back().apertures_dropped));
+      aperture_drop_stop_note(results.empty() ? nullptr : &results.back()));
   log_aperture_summary(m_aperture_drops_.summary(), "SDDP async");
+  if (demote_renormalised_convergence(
+          m_aperture_drops_.summary(), results, "SDDP async"))
+  {
+    update_live_metrics_([](LiveMetrics& m) { m.converged = false; });
+  }
 
   // Discard simulation feasibility cuts (same as synchronous path).
   // `sim_before_scene_sizes[si]` carries the post-training cut count
@@ -2811,16 +3713,22 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
       auto result = save_cuts_parquet(cuts_to_append,
                                       planning_lp(),
                                       m_options_.cuts_output_file,
-                                      /*append_mode=*/true);
+                                      /*append_mode=*/true,
+                                      {.file_class = fio::FileClass::critical});
       if (!result.has_value()) {
-        SPDLOG_WARN("SDDP: could not append cuts to combined file: {}",
-                    result.error().message);
+        // The final cut save is an output of the run :
+        // The final cut save is an output of the run:
+        record_output_write_failure(m_options_.cuts_output_file,
+                                    result.error().message);
       }
     } else if (mode != HotStartMode::keep) {
       auto result = save_cuts(m_options_.cuts_output_file);
       if (!result.has_value()) {
-        SPDLOG_WARN("SDDP: could not save combined cuts: {}",
-                    result.error().message);
+        // The final cut save is an output of the run :
+        // The final cut save is an output of the run:
+        // stays intact (atomic write).
+        record_output_write_failure(m_options_.cuts_output_file,
+                                    result.error().message);
       }
     } else {
       SPDLOG_INFO("SDDP: cut_recovery_mode=keep — combined file not modified");
@@ -2839,7 +3747,6 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
   }
   const auto t_after_monitor = TailClock::now();
 
-  m_lp_debug_writer_.drain();
   const auto t_after_drain = TailClock::now();
 
   m_benders_cut_.set_pool(nullptr);
@@ -2849,7 +3756,7 @@ auto SDDPMethod::solve_async(SDDPWorkPool& pool,
   m_lp_debug_writer_ = {};
   const auto t_after_reset = TailClock::now();
 
-  spdlog::trace(
+  SPDLOG_TRACE(
       "SDDP iterate() tail: cuts_persistence={:.1f}ms monitor.stop={:.1f}ms "
       "lp_debug.drain={:.1f}ms pool_reset+lp_debug_dtor={:.1f}ms",
       tail_elapsed_ms(t_tail_begin, t_after_cuts),

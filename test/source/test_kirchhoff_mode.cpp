@@ -12,11 +12,8 @@
 #include <filesystem>
 #include <string>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/bus_lp.hpp>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/line_enums.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
@@ -25,7 +22,9 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "require_value.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -227,7 +226,7 @@ struct SolveResult
 [[nodiscard]] auto solve_with_mode(std::string_view mode) -> SolveResult
 {
   auto planning =
-      daw::json::from_json<Planning>(triangle_3bus_json, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(triangle_3bus_json);
   planning.options.model_options.kirchhoff_mode = OptName {std::string {mode}};
 
   PlanningLP planning_lp(std::move(planning));
@@ -293,7 +292,7 @@ TEST_CASE(  // NOLINT
     "kirchhoff_mode — cycle_basis suppresses bus.theta in AMPL resolver")
 {
   auto planning =
-      daw::json::from_json<Planning>(triangle_3bus_json, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(triangle_3bus_json);
   planning.options.model_options.kirchhoff_mode = OptName {"cycle_basis"};
 
   PlanningLP planning_lp(Planning {planning});
@@ -345,7 +344,7 @@ TEST_CASE(  // NOLINT
     "kirchhoff_mode — node_angle creates theta and does NOT suppress bus.theta")
 {
   auto planning =
-      daw::json::from_json<Planning>(triangle_3bus_json, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(triangle_3bus_json);
   planning.options.model_options.kirchhoff_mode = OptName {"node_angle"};
 
   PlanningLP planning_lp(std::move(planning));
@@ -401,12 +400,12 @@ TEST_CASE(  // NOLINT
     "kirchhoff_mode — cycle_basis write_out emits flow but not theta")
 {
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_cycle_basis_writeout";
+      gtopt::test::unique_test_path("gtopt_cycle_basis_writeout");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 
   auto planning =
-      daw::json::from_json<Planning>(triangle_3bus_json, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(triangle_3bus_json);
   // Default kirchhoff_mode is cycle_basis; pin it explicitly so the
   // test reads as a contract.
   planning.options.model_options.kirchhoff_mode = OptName {"cycle_basis"};
@@ -428,7 +427,10 @@ TEST_CASE(  // NOLINT
   for (auto const& dir_entry :
        std::filesystem::recursive_directory_iterator(tmpdir))
   {
-    const auto p = dir_entry.path().string();
+    // Relative to the output dir: the private test TMPDIR embeds the
+    // doctest filter (`gtoptTests-<filter>-<pid>-...`), so a run with
+    // -tc="*theta*" put "theta" in every absolute path.
+    const auto p = std::filesystem::relative(dir_entry.path(), tmpdir).string();
     if (p.contains("flow_sol")) {
       flow_present = true;
     }

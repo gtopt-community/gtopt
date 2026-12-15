@@ -13,6 +13,8 @@ import pytest
 from dlr2gtopt import _emit as em
 from dlr2gtopt._ieee738 import CONDUCTORS, ampacity_to_mw
 from dlr2gtopt.tests._synthetic import make_spans, make_weather
+from gtopt_shared import case_csv
+from gtopt_shared.committed_csv import read_csv_dicts
 
 PARAMS = em.RatingParams(
     conductor=CONDUCTORS["flint"], tmax_conductor=55.0, voltage_kv=220.0
@@ -142,3 +144,31 @@ def test_write_long_parquet_index_columns_are_int32(tmp_path: Path) -> None:
         assert schema.field(col).type == pa.int32(), col
     assert schema.field("value").type == pa.float64()
     assert pq.read_table(path).column("uid").to_pylist() == [1001, 1002]
+
+
+@pytest.mark.parametrize(
+    ("mode", "name"),
+    [("auto", "r.csv.zst"), ("always", "r.csv.zst"), ("never", "r.csv")],
+)
+def test_write_long_compress_csv(tmp_path: Path, mode: str, name: str) -> None:
+    """--compress-csv: a >= 4 KiB schedule is stored as .csv.zst (auto)."""
+    blocks = [em.Block(stage=1, block=b + 1, start=b, hours=1) for b in range(200)]
+    values = np.linspace(100.0, 300.0, 200 * 3).reshape(200, 3)
+    case_csv.configure(mode)
+    em.write_long(tmp_path / "Line" / "r.csv", blocks, [1001, 1002, 1003], values)
+    assert [p.name for p in (tmp_path / "Line").iterdir()] == [name]
+    rows = read_csv_dicts(tmp_path / "Line" / "r.csv")
+    assert len(rows) == 600
+    assert rows[0] == {
+        "scenario": "1",
+        "stage": "1",
+        "block": "1",
+        "uid": "1001",
+        "value": "100.0000",
+    }
+
+
+def test_write_long_small_table_stays_plain(tmp_path: Path) -> None:
+    blocks = [em.Block(stage=1, block=1, start=0, hours=1)]
+    em.write_long(tmp_path / "r.csv", blocks, [1], np.array([[1.0]]))
+    assert (tmp_path / "r.csv").exists()

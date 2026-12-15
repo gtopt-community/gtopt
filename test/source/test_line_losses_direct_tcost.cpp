@@ -10,13 +10,13 @@
 #include <string>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -41,7 +41,7 @@ double solve_two_bus(std::string_view mode)
      "tmax_ab":200,"tmax_ba":200,"tcost":5,"resistance":0.0001,
      "voltage":100,"loss_segments":4,"line_losses_mode":"{}"}}]}})",
                                 mode);
-  const auto sys = daw::json::from_json<System>(json);
+  const auto sys = gtopt::test_json::system_from_json(json);
   const Simulation simulation {
       .block_array =
           {

@@ -89,13 +89,10 @@ std::ostream& operator<<(std::ostream& os, const options_description& desc)
         ? std::format("-{} [ --{} ]", opt.short_name, opt.long_name)
         : std::format("     --{}", opt.long_name);
 
-    const auto value_part = [&opt] -> std::string_view
-    {
-      if (!opt.takes_value) {
-        return "";
-      }
-      return opt.has_implicit ? " [=arg]" : " arg";
-    }();
+    std::string_view value_part;
+    if (opt.takes_value) {
+      value_part = opt.has_implicit ? " [=arg]" : " arg";
+    }
 
     os << std::format("  {}{}  {}\n", name_part, value_part, opt.description);
   }
@@ -261,8 +258,8 @@ void command_line_parser::store_value(
     multi[def.long_name].push_back(raw);
     return;
   }
-  // The typed value parsers use std::stoi / std::stod, which throw bare
-  // std::invalid_argument("stoi") / std::out_of_range on a malformed
+  // The typed value parsers (`parse_number_value`, booleans) throw bare
+  // std::invalid_argument / std::out_of_range on a malformed
   // token.  Re-throw as parse_error so `--threads abc` is reported as a
   // CLI usage error (exit 1, option table echoed) naming the option,
   // instead of escaping as an internal error ("Exception: stoi", exit 3).

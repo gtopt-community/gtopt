@@ -16,12 +16,14 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -51,6 +53,7 @@
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -171,12 +174,13 @@ struct Out
   std::string error {};
   std::array<BlockOut, 2> blk {};
   std::array<double, 2> flow12 {};
+  std::array<double, 2> alpha12 {};  ///< controllable PST angle [deg]
   std::filesystem::path dir {};
 };
 
 Out run(const std::string& text)
 {
-  auto planning = daw::json::from_json<Planning>(text, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(text);
   Out r;
   r.dir = gtopt::test::unique_test_dir("ac_check");
   planning.options.output_directory = r.dir.string();
@@ -226,6 +230,11 @@ Out run(const std::string& text)
           f -= sol[it->second];
         }
         r.flow12[b] = f;
+        if (const auto it = line.phase_shift_cols_at(scenario, stage).find(bu);
+            it != line.phase_shift_cols_at(scenario, stage).end())
+        {
+          r.alpha12[b] = sol[it->second];
+        }
       }
     }
   }
@@ -398,6 +407,94 @@ TEST_CASE("AC check: reproduces the hand-built AC point")  // NOLINT
       CHECK(hd.blk[0].v[i] == doctest::Approx(r.blk[0].v[i]).epsilon(1e-9));
     }
   }
+}
+
+TEST_CASE("AC check: a controllable PST uses the solved angle")  // NOLINT
+{
+  // l12 is a controllable phase shifter limited to 60 MW: the LP sets
+  // its angle α (tie-breaker cost → unique).  The AC check must solve
+  // the network with that α — the same AC point as a fixed
+  // `phase_shift_deg = α` line with the same dispatch.  (Ignoring α
+  // would solve the PST case's injections with φ = 0: another point.)
+  const auto pst = run(json({
+      .opts = R"(, "ac_check": "report", "kirchhoff_mode": "node_angle")",
+      .l12 = R"("tmax_ab": 60, "tmax_ba": 60, "phase_shift_mode":
+               "controllable", "phase_shift_min_deg": -10,
+               "phase_shift_max_deg": 10, "phase_shift_cost": 0.01)",
+  }));
+  REQUIRE(pst.error.empty());
+  const double alpha = pst.alpha12[0];
+  CHECK(std::abs(alpha) > 0.1);
+  CHECK(pst.flow12[0] == doctest::Approx(60.0).epsilon(1e-6));
+
+  const auto fixed = run(json({
+      .opts = R"(, "ac_check": "report", "kirchhoff_mode": "node_angle")",
+      .l12 = std::format(R"("tmax_ab": 60, "tmax_ba": 60,
+                            "phase_shift_deg": {:.17g})",
+                         alpha),
+  }));
+  REQUIRE(fixed.error.empty());
+  CHECK(fixed.flow12[0] == doctest::Approx(pst.flow12[0]).epsilon(1e-6));
+  // Block 1 (same angle, same dispatch): identical AC point.
+  CHECK(pst.blk[0].s12 == doctest::Approx(fixed.blk[0].s12).epsilon(1e-6));
+  for (std::size_t i = 0; i < 3; ++i) {
+    CHECK(pst.blk[0].v[i] == doctest::Approx(fixed.blk[0].v[i]).epsilon(1e-6));
+    CHECK(pst.blk[0].th[i]
+          == doctest::Approx(fixed.blk[0].th[i]).epsilon(1e-6));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "AC check: a controllable PST in a 3-bus loop — AC flows follow the DC "
+    "dispatch")
+{
+  // The loop b1-b2-b3 with a controllable PST on l12 capped at 60 MW.
+  // Block 1 dispatch (DC): d2 = 150, g2 = 50 at b3, g1 = 100 at b1, so
+  // f12 = 60 (the PST holds the cap), f13 = 40 and f32 = 90.  The AC
+  // point the check solves (with the solved angle α on l12) must carry
+  // the same active flows up to the series losses; with α ignored
+  // (shift 0, the controllable-PST default of `acpf::line_branch`) the
+  // loop would split the flow by impedance instead.
+  const auto pst = run(json({
+      .opts = R"(, "ac_check": "report", "kirchhoff_mode": "node_angle")",
+      .l12 = R"("tmax_ab": 60, "tmax_ba": 60, "phase_shift_mode":
+               "controllable", "phase_shift_min_deg": -10,
+               "phase_shift_max_deg": 10, "phase_shift_cost": 0.01)",
+  }));
+  REQUIRE(pst.error.empty());
+  const double alpha = pst.alpha12[0];
+  REQUIRE(std::abs(alpha) > 0.1);
+  REQUIRE(pst.flow12[0] == doctest::Approx(60.0).epsilon(1e-6));
+
+  // The same network and injections by hand, l12 shifted by α.
+  auto net = hand(150.0, 60.0, 50.0);
+  net.branches[0].shift = alpha * std::numbers::pi / 180.0;
+  const auto ac = acpf::solve(net, {.tolerance = 1e-10});
+  REQUIRE(ac.converged);
+
+  // The AC check solved exactly this point (it used α).
+  for (std::size_t i = 0; i < 3; ++i) {
+    CHECK(pst.blk[0].v[i] == doctest::Approx(std::abs(ac.v[i])).epsilon(1e-6));
+    CHECK(pst.blk[0].th[i] == doctest::Approx(std::arg(ac.v[i])).epsilon(1e-6));
+  }
+
+  // AC active flows [MW] = DC flows up to the losses (a few MW here).
+  const double p12 = ac.s_from[0].real();
+  const double p23 = ac.s_from[1].real();
+  const double p13 = ac.s_from[2].real();
+  const double losses =
+      ac.loss[0].real() + ac.loss[1].real() + ac.loss[2].real();
+  CHECK(losses < 5.0);
+  CHECK(std::abs(p12 - 60.0) <= losses + 0.5);
+  CHECK(std::abs(p13 - 40.0) <= losses + 0.5);
+  CHECK(std::abs(p23 + 90.0) <= losses + 0.5);
+
+  // Without the angle the loop splits by impedance: l12 is far from the
+  // dispatch (the bug this guards: a controllable PST solved at 0).
+  net.branches[0].shift = 0.0;
+  const auto no_shift = acpf::solve(net, {.tolerance = 1e-10});
+  REQUIRE(no_shift.converged);
+  CHECK(std::abs(no_shift.s_from[0].real() - 60.0) > 5.0);
 }
 
 TEST_CASE("AC check: Q limits, overloads, voltage limits")  // NOLINT
@@ -1645,7 +1742,7 @@ struct SelectRun
 [[nodiscard]] SelectRun run_select(std::string_view opts)
 {
   auto planning =
-      daw::json::from_json<Planning>(select_json(opts), StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(select_json(opts));
   const auto dir = gtopt::test::unique_test_dir("ac_check_select");
   planning.options.output_directory = dir.string();
   const PlanningOptionsLP options_lp(planning.options);
@@ -2435,7 +2532,7 @@ TEST_CASE("AC-OPF runs with ac_opf_mode alone, the AC check off")  // NOLINT
   Case c;
   c.blocks = {};
   c.opts = R"(, "ac_opf_mode": "cost", "ac_opf_blocks": "all")";
-  auto planning = daw::json::from_json<Planning>(json(c), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(json(c));
   const auto dir = gtopt::test::unique_test_dir("ac_opf_alone");
   planning.options.output_directory = dir.string();
   const PlanningOptionsLP options_lp(planning.options);
@@ -2459,7 +2556,7 @@ TEST_CASE("AC-OPF outputs name each switched bank")  // NOLINT
       {"uid": 7, "name": "c7", "bus": 2, "capacity": 30, "switched": true},
       {"uid": 9, "name": "c9", "bus": 3, "capacity": 20, "switched": true}
     ])";
-  auto planning = daw::json::from_json<Planning>(json(c), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(json(c));
   const auto dir = gtopt::test::unique_test_dir("ac_opf_banks");
   planning.options.output_directory = dir.string();
   planning.options.output_format = DataFormat::csv;

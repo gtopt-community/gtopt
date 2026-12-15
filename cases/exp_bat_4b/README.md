@@ -27,8 +27,10 @@ default GTOpt writes to `output/`, which here holds the reference
 results.  `--write-out all` writes every result (costs and duals
 included), as the tests do; without it GTOpt writes the main ones.
 The objective value is in `results/solution.csv` (`obj_value`), and the
-per-element results in `results/<Element>/<field>_s0_p0.csv` (scene 0,
-phase 0), which correspond to `output/<Element>/<field>.csv`.
+per-element results in `results/<Element>/<field>_s0.csv` (scene 0,
+every phase; `_s0_p0.csv` per phase under
+`--set output_partition=per_phase`), which correspond to
+`output/<Element>/<field>.csv`.
 
 ## Checking against the reference
 
@@ -49,6 +51,6 @@ This runs `e2e_exp_bat_4b_solve`, `e2e_exp_bat_4b_validate_solution` and one
 python3 tools/gtopt_compare_csv.py \
   cases/exp_bat_4b/results/solution.csv cases/exp_bat_4b/output/solution.csv
 python3 tools/gtopt_compare_csv.py \
-  cases/exp_bat_4b/results/Bus/balance_dual_s0_p0.csv \
+  cases/exp_bat_4b/results/Bus/balance_dual_s0.csv \
   cases/exp_bat_4b/output/Bus/balance_dual.csv
 ```

@@ -309,3 +309,14 @@ def test_main_coordinated_runs_study(
     assert seen["n"] == 4 and seen["solver"] == "cplex"
     assert seen["mip"] is False and seen["methods"] == ["monolithic"]
     assert json.loads((out / "results.json").read_text(encoding="utf-8")) == []
+
+
+def test_coordinated_signed_head() -> None:
+    (opt, _net), cases = bt.coordinated(_data(), signed_head=True)
+    assert opt.signed_head
+    for fc in cases:
+        link = next(
+            ln for ln in fc.planning["system"]["line_array"] if ln["uid"] == fc.link_uid
+        )
+        assert link["tmax_ab"] == link["tmax_ba"] == bt.SUB_MW
+        assert fc.export_uid is not None

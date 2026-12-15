@@ -46,6 +46,7 @@
 #include <gtopt/integrity_options.hpp>
 #include <gtopt/minisign.hpp>
 #include <gtopt/sealed_file.hpp>
+#include <gtopt/staged_output.hpp>
 
 namespace arrow::io
 {
@@ -195,10 +196,15 @@ private:
   std::vector<SealedSource> m_sources_ {};
   std::vector<seal::PublicKey> m_extra_recipients_ {};
   std::filesystem::path m_output_root_ {};
+#ifndef _WIN32
+  // Core-dump settings saved by activation and restored by reset (POSIX).
   bool m_dumps_saved_ {false};
-  int m_saved_dumpable_ {1};
+#  ifdef __linux__
+  int m_saved_dumpable_ {1};  // prctl(PR_GET_DUMPABLE): Linux only
+#  endif
   unsigned long long m_saved_core_cur_ {0};
   unsigned long long m_saved_core_max_ {0};
+#endif
 };
 
 /// True when the output (`<class>/<field>_<sol|dual|cost>` file) can
@@ -261,17 +267,6 @@ struct ConfidentialSplit
 
 /// Strip the δ rows of @p options (confidential mode only).
 void redact_confidential_options(PlanningOptions& options);
-
-/// Open `<path>` for output: plain, or `<path>.gtseal` behind a sealing
-/// stream when every output is encrypted.  @p path is updated to the file
-/// actually written.  The returned stream hashes the CIPHERTEXT for the
-/// output certificate.
-///
-/// @p confidential: a confidential market output (audit, rejects) —
-/// sealed or omitted in confidential mode whatever its name.
-[[nodiscard]] std::expected<std::shared_ptr<arrow::io::OutputStream>,
-                            std::string>
-open_output_stream(std::string& path, bool confidential = false);
 
 /// Write a text output: plain, or sealed when every output is encrypted.
 /// Returns the file written.

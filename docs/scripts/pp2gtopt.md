@@ -1,6 +1,10 @@
 # pp2gtopt — pandapower to GTOpt Converter
 
-Converts a **pandapower** network to a self-contained GTOpt JSON file, ready
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
+Converts a **pandapower** network to a self-contained gtopt JSON file, ready
 to be solved directly with the `gtopt` binary or submitted to
 **gtopt\_guisrv** / **gtopt\_websrv**.
 
@@ -92,6 +96,7 @@ pp2gtopt -f network.xlsx -o network.json
 | `-f, --file FILE` | — | pandapower network file (`.json`, `.xlsx`/`.xls`, `.m`/`.mat`); mutually exclusive with `-n` |
 | `--matpower FILE` | — | MATPOWER case (`.m` or `.mat`); alias of `-f` |
 | `--mpc-var NAME` | `mpc` | struct variable inside a `.mat` file |
+| `--compress-csv {auto,never,always}` | `auto` | CSV input tables >= 4 KiB as `<name>.csv.zst` ([Compressed CSV files](../input-data.md#compressed-csv-files)) |
 | `--solver`, `--method METHOD` | `cascade` (snapshot) / `monolithic` (profiles) | `options.method`: `monolithic`, `sddp`, `cascade` |
 | `-n, --network NAME` | `ieee30b` | Built-in pandapower test network name; mutually exclusive with `-f` |
 | `-o, --output FILE` | `<stem>.json` | Output JSON file path |
@@ -108,6 +113,7 @@ pp2gtopt -f network.xlsx -o network.json
 | `--profiles FILE` | — | Hourly profile table (`.csv`/`.parquet`, wide or long); enables time-series mode |
 | `--profiles-spec FILE` | — | JSON/YAML column → element mapping spec |
 | `--profiles-from-net` | off | Also use pandapower `ConstControl` profiles stored in the net |
+| `--allow-unmatched` | off | Drop profile columns that match no element with a warning (default: error) |
 | `--hours RANGE` | whole series | Hour window: `A:B` (hours A..B-1) or `A+N` |
 | `--block-hours N` | `1` | Hours averaged into one block (duration N) |
 | `--stage-hours H` (`--stage-length`) | whole window | Hours per stage (24 = daily, 168 = weekly) |
@@ -119,7 +125,9 @@ pp2gtopt -f network.xlsx -o network.json
 | `--ldc-split S` | `hours` | `ldc` cut: equal `hours` per block or equal `energy` (area) |
 | `--storage` / `--no-storage` | on | Convert `net.storage` into gtopt batteries |
 | `--storage-efficiency P` | `0.95` | One-way battery efficiency when the storage row has none |
-| `--sddp-max-iterations N` | 100 with storage, 0 without | `sddp_options.max_iterations` |
+| `--battery-state MODE` | `auto` | Which batteries carry their state of charge between phases: `auto` = those with `emax / pmax_discharge ≥ --battery-state-hours`, `daily` = none (all close within each phase), `carry` = all |
+| `--battery-state-hours H` | `24` | Duration threshold of `--battery-state auto` (`0` = all carry) |
+| `--sddp-max-iterations N` | 100 when a battery carries state, 0 otherwise | `sddp_options.max_iterations` |
 | `--sddp-convergence-tol T` | `0.01` | `sddp_options.convergence_tol` |
 | `--single-phase` | off | One phase for all stages (default: one phase per stage) |
 | `--output-format` | `csv` | gtopt solution output format (`csv`/`parquet`) |
@@ -313,7 +321,7 @@ automatically when a `value` column and an id column (`id`, `element_id`,
 | Column name | Drives |
 |---|---|
 | `load:<ref>` / `gen:<ref>` / `sgen:<ref>` | element whose `name` is `<ref>`, else pandapower index `<ref>` |
-| `load@bus:<b>` | every load on bus `<b>` (bus **name**, i.e. the MATPOWER bus number for `from_mpc` networks; pandapower index if buses are unnamed) |
+| `load@bus:<b>` | every load on bus `<b>`: the MATPOWER bus **number** for a `.m` / `.mat` network (`--matpower`, `-f case.m`), else the bus **name**; the pandapower index only when buses have neither (with a warning) |
 | `load@bus_index:<i>` | every load on pandapower bus index `<i>` |
 | `load@zone:<z>` | every load whose bus has `zone == <z>` |
 | `load@all` | every load in the network |
@@ -323,6 +331,17 @@ The `@` selectors work for `gen` / `sgen` too.  When a column targets
 several elements, an MW value is split in proportion to each element's base
 (`p_mw` for loads, rated MW for generators); a per-unit value multiplies
 each element's base.  Several columns on the same element add up.
+
+pandapower reads a MATPOWER case with bus index = bus number − 1 and no
+bus names; `pp2gtopt` keeps the number in a `net.bus["mpc_bus"]` column,
+so `load@bus:1003` is MATPOWER bus 1003 (gtopt bus uid 1003), and
+`load@bus_index:1002` names the same bus by its pandapower index.
+
+A column that matches no element (unknown bus number, name or index) is
+an **error** that lists the columns.  Put columns that are meant to be
+skipped in the spec's `ignore`, or pass `--allow-unmatched` to drop them
+with a warning (they are recorded under `unmatched_columns` in
+`pp2gtopt_state.json`).
 
 Units: loads default to **MW**; generators default to **auto** (a column
 whose maximum is ≤ 1 is per-unit availability, otherwise MW).  Generator MW
@@ -434,16 +453,35 @@ emax` (default 50 %), input/output efficiency = `√efficiency` from an
 `efficiency` / `efficiency_percent` round-trip column, else
 `--storage-efficiency`).  Snapshot conversions ignore storage.
 
+Each battery is either **state-carrying** or **daily-cycle**, written
+explicitly in the JSON:
+
+| Class | Rule (`--battery-state auto`, default) | JSON | Between phases |
+|---|---|---|---|
+| large | `emax / pmax_discharge ≥ --battery-state-hours` (24 h) | `use_state_variable: true, daily_cycle: false` | the state of charge is carried, like a reservoir |
+| small | shorter duration | `daily_cycle: true` | closes within each phase (gtopt's `Battery` default); nothing carried |
+
+`--battery-state daily` makes every battery daily-cycle (the behaviour
+before this option), `--battery-state carry` makes every battery carry
+its state.  `--battery-state-hours` is the same option, with the same
+duration rule (energy over discharge power, `≥`), as in plexos2gtopt,
+whose default there is `inf` (all cyclic: its representative days are
+not consecutive).  gtopt's own
+class defaults are `daily_cycle` for `Battery` and state-carrying for
+`Reservoir`; plp2gtopt leaves PLP batteries on the `Battery` default.
+
 | Case | `--method monolithic` (default) | `--method sddp` |
 |---|---|---|
-| no storage (no state) | one phase per stage, solved serially | `max_iterations = 0`: forward pass only — the same objective as monolithic, with the SDDP output layout |
-| with storage | phases solved serially, state passed forward | normal SDDP: `max_iterations = 100`, `convergence_tol = 0.01` (plp2gtopt defaults); cuts carry the value of stored energy between months |
+| no state (no storage, or daily-cycle batteries only) | one phase per stage, solved serially | `max_iterations = 0`: forward pass only — the same objective as monolithic, with the SDDP output layout |
+| a state-carrying battery | phases solved serially, state passed forward (myopic) | normal SDDP: `max_iterations = 100`, `convergence_tol = 0.01` (plp2gtopt defaults); cuts carry the value of stored energy between months |
 
-The converter logs which case applies.  `--sddp-max-iterations` overrides
-the iteration count (a warning is logged when iterating a case without
-state).  On case9 + wind/PV + a 400 MWh battery over a synthetic year
-(12 months × 12 ldc blocks) SDDP converges in two iterations to the
-monolithic cost.
+The converter logs the battery classes (counts) and which case applies.
+`--sddp-max-iterations` overrides the iteration count (a warning is
+logged when iterating a case without state).  On case9 + wind/PV over a
+synthetic year (12 months × 12 ldc blocks), a 2000 MWh / 40 MW (50 h)
+battery makes SDDP train (several iterations, cuts) and reach the
+one-phase (`--single-phase`) optimum; a 400 MWh / 40 MW (10 h) battery
+is daily-cycle and the case stays stateless.
 
 ### Recommended layouts for a full year
 

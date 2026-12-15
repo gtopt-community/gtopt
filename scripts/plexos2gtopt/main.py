@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_config import add_color_argument
+from gtopt_shared.case_csv import add_compress_csv_argument
+from gtopt_shared.element_options import ElementListAction, add_strict_names_argument
+from gtopt_shared.case_csv import configure as configure_compress_csv
 from gtopt_shared.cli_flags import (
     LegacyToggle,
     add_legacy_profile_argument,
@@ -26,10 +29,12 @@ from gtopt_shared.cli_flags import (
     add_no_lift_lines_argument,
     add_scale_theta_argument,
     add_soft_storage_bounds_argument,
+    add_spill_om_cost_argument,
     add_use_single_bus_argument,
     apply_legacy_profile,
 )
 from gtopt_shared.operator import add_operator_argument, select_operator
+from gtopt_shared.pst_table import pst_spec_type
 from gtopt_shared.social_costs import social_cost_options
 from gtopt_shared.results_writer import (
     RESULTS_AUTO,
@@ -49,8 +54,26 @@ from gtopt_shared.state_snapshot import (
 )
 from gtopt_shared.source_versions import add_source_version_argument
 
+from ._aux_use import (
+    DEFAULT_GENERATION_AUX_RATING,
+    DEFAULT_GENERATION_AUX_USE,
+    GENERATION_AUX_RATINGS,
+    GENERATION_AUX_USE_MODES,
+)
 from ._commitment_policy import UC_RELAX_MODES
-from ._contingency import CONTINGENCY_MODES, SD_LIMIT_CHOICES
+from ._contingency import (
+    CONTINGENCY_MODES,
+    CONTINGENCY_RATINGS,
+    SD_LIMIT_CHOICES,
+    STE_SEASONS,
+)
+from ._ctf_offline import CTF_OFFLINE_MODES
+from ._provision_cost import (
+    AWARD_SOURCES,
+    OFFER_GRANULARITIES,
+    PROVISION_COST_MODES,
+    RESERVE_OFFER_MODES,
+)
 from ._horizon import BOUNDARY_CUT_MODES, END_TARGET_MODES, parse_constraint_rules
 from ._plexos_versions import SOURCE_FORMAT, versions_help
 from ._provision_off import PROVISION_OFF_MODES
@@ -122,6 +145,13 @@ PLEXOS_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             "uc",
             "BESS SSCC rows as PLEXOS user constraints",
             ("--bess-reserve",),
+        ),
+        LegacyToggle(
+            "reserve_provision_cost",
+            "ceiling",
+            "reserve provision priced at the offer ceiling theta_ref*(1+m), "
+            "as PCP charges non-offerers",
+            ("--reserve-provision-cost",),
         ),
         LegacyToggle(
             "el0_lines",
@@ -286,8 +316,11 @@ def add_plexos_semantics_arguments(parser: argparse.ArgumentParser) -> None:
         dest="plexos_never_drain",
         default="",
         metavar="NAMES",
+        action=ElementListAction,
+        as_text=True,
         help=(
-            "Comma-separated reservoirs whose spill is disabled outright, "
+            "Reservoirs (comma list, repeatable) whose spill is disabled "
+            "outright, "
             "in addition to those a hard zero Vert_ Max Flow already closes "
             "(default: no extra reservoirs)."
         ),
@@ -450,6 +483,192 @@ def _note_unused_line_losses_pwl(args: argparse.Namespace) -> None:
         )
 
 
+def _add_hydro_network_arguments(parser: argparse.ArgumentParser) -> None:
+    """Hydro network tables shared with plp2gtopt (see _hydro_network)."""
+    group = parser.add_argument_group(
+        "hydro network (tables shared with plp2gtopt)",
+        "Travel times and regulation ponds are written on every conversion "
+        "as data only; gtopt uses them only with the model options "
+        "use_water_travel_time / regulation_ponds, which can also be set "
+        "at run time without reconverting: gtopt case.json --set "
+        "model_options.use_water_travel_time=true (and --set "
+        "model_options.regulation_ponds=cyclic).",
+    )
+    group.add_argument(
+        "--hydro-network",
+        dest="hydro_network",
+        choices=("plexos", "plp-corrected"),
+        default="plexos",
+        help=(
+            "'plexos' (default) keeps the PLEXOS hydro topology; "
+            "'plp-corrected' projects the PLEXOS run-of-river generators "
+            "onto the corrected PLP network: plants in a chain (PLP ser_hid "
+            "or a topology-override series row), with a regulation pond or "
+            "fed by a PLEXOS waterway become water turbines with a "
+            "generation-derived inflow (pmax / real production factor), "
+            "chains route turbined + spilled water downstream with the "
+            "subtract-or-route inflow rule, and the PLEXOS storages that "
+            "are our ponds take our validated volume.  Writes "
+            "<output_dir>/hydro_network_report.json.  (default: %(default)s)"
+        ),
+    )
+    group.add_argument(
+        "--hydro-map",
+        dest="hydro_map",
+        metavar="CSV",
+        default=None,
+        help=(
+            "PLEXOS object <-> PLP central name map (default: the packaged "
+            "gtopt_shared/data/hydro_network/plexos_hydro_map.csv; 'none' "
+            "disables the travel times, ponds and projection)"
+        ),
+    )
+    group.add_argument(
+        "--travel-time-table",
+        dest="travel_time_table",
+        metavar="CSV",
+        default=None,
+        help=(
+            "water travel-time table (default: the packaged "
+            "water_travel_times.csv shared with plp2gtopt; 'none' disables "
+            "it).  Its PLP keys are translated to the PLEXOS turbines and "
+            "waterways through the name map.  Data only: gtopt delays "
+            "water only with model_options.use_water_travel_time = true."
+        ),
+    )
+    group.add_argument(
+        "--no-travel-time-table",
+        dest="travel_time_table",
+        action="store_const",
+        const="none",
+        help="same as --travel-time-table none",
+    )
+    group.add_argument(
+        "--use-water-travel-time",
+        dest="use_water_travel_time",
+        choices=("on", "off"),
+        default=None,
+        help=(
+            "write model_options.use_water_travel_time = true / false "
+            "(default: not written, i.e. gtopt's default false).  Only "
+            "this option changes; the travel-time data is always in the "
+            "JSON.  Equivalent at run time: gtopt <case>.json --set "
+            "model_options.use_water_travel_time=true"
+        ),
+    )
+    group.add_argument(
+        "--regulation-ponds-table",
+        dest="regulation_ponds_table",
+        metavar="CSV",
+        default=None,
+        help=(
+            "regulation-ponds table (default: the packaged "
+            "regulation_ponds.csv shared with plp2gtopt; 'none' disables "
+            "it).  Writes Turbine.regulation_* on the turbines of the "
+            "listed plants; a turbine whose intake is a PLEXOS Storage gets "
+            "none (the storage is the pond).  Data only: gtopt builds a pond "
+            "only with model_options.regulation_ponds = cyclic."
+        ),
+    )
+    group.add_argument(
+        "--regulation-default-hours",
+        dest="regulation_default_hours",
+        type=float,
+        metavar="H",
+        default=4.0,
+        help=(
+            "owner rule for plants of --regulation-default-scope without a "
+            "documented pond: regulation_hours = H at Qmax (0 disables).  "
+            "(default: %(default)s)"
+        ),
+    )
+    group.add_argument(
+        "--regulation-default-scope",
+        dest="regulation_default_scope",
+        choices=("named", "all"),
+        default="named",
+        help="plants the default-hours rule applies to (default: %(default)s)",
+    )
+    group.add_argument(
+        "--topology-override",
+        dest="topology_override",
+        metavar="CSV",
+        default=None,
+        help=(
+            "series / insert rows used by --hydro-network plp-corrected "
+            "(default: the packaged topology_override.csv)"
+        ),
+    )
+    group.add_argument(
+        "--topology-subtract-min-share",
+        dest="topology_subtract_min_share",
+        type=float,
+        metavar="S",
+        default=0.95,
+        help=(
+            "subtract U's inflow from D's only when D >= U in at least this "
+            "share of the periods (days or blocks, see "
+            "--hydro-subtract-basis); otherwise route only.  "
+            "(default: %(default)s)"
+        ),
+    )
+    group.add_argument(
+        "--hydro-derived-subtract",
+        dest="hydro_derived_subtract",
+        choices=("total", "share"),
+        default="total",
+        help=(
+            "inflow rule at a projected plant (generation-derived series): "
+            "'total' always removes the water arriving from upstream (the "
+            "plant's declared generation already turbines it; clipped at 0 "
+            "and reported); 'share' uses the plp2gtopt share test "
+            "(--topology-subtract-min-share) as for a natural series.  PLEXOS "
+            "junction inflows always use the share test.  "
+            "(default: %(default)s)"
+        ),
+    )
+    group.add_argument(
+        "--hydro-subtract-basis",
+        dest="hydro_subtract_basis",
+        choices=("day", "block"),
+        default="day",
+        help=(
+            "periods of the subtract-or-route rule on the generation-derived "
+            "inflows: 'day' compares daily volumes and scales D's profile by "
+            "1 - U_day / D_day (keeps each plant's own daily shaping); "
+            "'block' is the plp2gtopt per-block max(D - U, 0).  "
+            "(default: %(default)s)"
+        ),
+    )
+    group.add_argument(
+        "--storage-band",
+        dest="storage_band",
+        choices=("network", "plexos"),
+        default="network",
+        help=(
+            "band of the PLEXOS storages that are our ponds (Machicura, "
+            "Polcura, Angostura) under --hydro-network plp-corrected: "
+            "'network' = the validated pond volume (the PLEXOS band is a "
+            "proxy for irrigation rules gtopt takes from the agreements); "
+            "'plexos' keeps the PLEXOS band for comparison runs.  Both are "
+            "logged.  (default: %(default)s)"
+        ),
+    )
+    group.add_argument(
+        "--initial-transit-flow",
+        dest="initial_transit_flow",
+        choices=("steady", "none"),
+        default="steady",
+        help=(
+            "water in transit at t = 0 on the delayed links without a table "
+            "value: 'steady' = the upstream first-block flow (declared "
+            "generation / production factor; spill waterways 0; storage "
+            "turbines left unset), 'none' = channels start empty.  Data "
+            "only.  (default: %(default)s)"
+        ),
+    )
+
+
 def make_parser() -> argparse.ArgumentParser:
     """Build the argparse parser for ``plexos2gtopt``."""
     parser = argparse.ArgumentParser(
@@ -545,6 +764,7 @@ def make_parser() -> argparse.ArgumentParser:
             "defaults"
         ),
     )
+    _add_hydro_network_arguments(parser)
     # Emissions flags live in gtopt_shared.cli_flags so plp2gtopt picks
     # up exactly the same surface (issue #507 Phase 2).
     from gtopt_shared.cli_flags import (  # noqa: PLC0415
@@ -557,7 +777,9 @@ def make_parser() -> argparse.ArgumentParser:
         "--emission-import-buses",
         default=None,
         metavar="BUS[,BUS...]",
-        help="buses whose generators are import proxies (e.g. SEM: "
+        action=ElementListAction,
+        as_text=True,
+        help="buses (comma list, repeatable) whose generators are import proxies (e.g. SEM: "
         "BETTA,France).  Their fuel-derived emissions go to a separate "
         "'<zone>_imports' EmissionZone (tracking only) and are kept out "
         "of the default zone, so market totals exclude imports",
@@ -807,8 +1029,10 @@ def make_parser() -> argparse.ArgumentParser:
         "--cogen-must-run",
         default=None,
         metavar="NAME[,NAME...]",
+        action=ElementListAction,
+        as_text=True,
         help=(
-            "Force these generator names to ``cogen_mode = must_run`` "
+            "Force these generator names (comma list, repeatable) to ``cogen_mode = must_run`` "
             "(LP-pinned pmin == pmax — the converter does NOT alter "
             "pmin / pmax here; only the C++ tag is set, so downstream "
             "audits read 'must-run cogen' and a follow-up pass can "
@@ -915,11 +1139,14 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--contingency-mode",
         choices=CONTINGENCY_MODES,
-        default="off",
+        default="report",
         help=(
-            "gtopt endogenous N-1 (model_options.contingency_mode): 'off' "
-            "(default), 'report' (post-contingency check only) or "
-            "'preventive' (lazy N-1 rows).  Monolithic LP only"
+            "gtopt endogenous N-1 (model_options.contingency_mode): 'report' "
+            "(DEFAULT: post-solve N-1 check, no rows; the PCP already carries "
+            "the contingencies in its SD_* rows and operational line limits; "
+            "without --contingency-file every AC branch is checked, "
+            "contingency_auto = lines), 'preventive' (lazy N-1 rows) or "
+            "'off'.  Monolithic LP only"
         ),
     )
     parser.add_argument(
@@ -928,10 +1155,98 @@ def make_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "PLEXOS SD_* N-1 security user constraints (the 'security' UC "
-            "family): 'keep' or 'replace' (drop them; the endogenous N-1 "
-            "replaces them).  Default: 'replace' when --contingency-mode is "
-            "not off, else 'keep'"
+            "family): 'keep', 'replace' (drop them; the endogenous N-1 "
+            "replaces them; under --contingency-mode preventive only the "
+            "rows whose pairs become native contingencies, as keep-cuts) "
+            "or 'keep-cuts' (hybrid: drop only the pure LODF "
+            "rows f_m + LODF*f_k <= limit whose limit equals the monitored "
+            "line's rating; corridor / cut sums, Gx, Gx + BESS, commitment "
+            "and mixed rows stay as user constraints).  Default: 'replace' "
+            "under --contingency-mode preventive, else 'keep'"
         ),
+    )
+    parser.add_argument(
+        "--ctf-offline",
+        choices=CTF_OFFLINE_MODES,
+        default="native",
+        help=(
+            "offline (cold) tertiary reserve, PLEXOS 'Max Replacement' "
+            "(CFdata/CTF/CTFOFF_<gen>_MR): 'native' (DEFAULT) adds an offline "
+            "ReserveProvision per committed unit on its CTF up zones, offered "
+            "only while the unit is OFF (r <= MR*(1-u)); 'off' = online CTF "
+            "only (former model)"
+        ),
+    )
+    parser.add_argument(
+        "--reserve-provision-cost",
+        choices=PROVISION_COST_MODES,
+        default="physical",
+        help=(
+            "ReserveProvision urcost/drcost [USD/MW-h]: 'physical' (DEFAULT, "
+            "clean) = the technology's physical wear cost from "
+            "--reserve-theta-file, 0 for a technology the file lacks (never "
+            "the RE 636 theta_tec); 'ceiling' (--legacy-profile cen) = the offer ceiling "
+            "RE636*(1+--reserve-ceiling-margin), what PCP charges a "
+            "non-offerer; 'zero' = no provision cost"
+        ),
+    )
+    parser.add_argument(
+        "--reserve-theta-file",
+        default=None,
+        metavar="CSV",
+        help=(
+            "physical wear cost per technology (CSV header 'tech,theta' or "
+            "'tech,cpf,csf,ctf'; keys coal, ccgt, ocgt, engine, biomass, "
+            "biogas, cogen, csp, hydro_reservoir, hydro_ror, solar, wind, "
+            "geothermal, bess)"
+        ),
+    )
+    parser.add_argument(
+        "--reserve-ceiling-margin",
+        type=float,
+        default=0.0,
+        metavar="M",
+        help="margin m of the offer ceiling T = RE636*(1+m) (default 0)",
+    )
+    parser.add_argument(
+        "--reserve-offers",
+        choices=RESERVE_OFFER_MODES,
+        default="none",
+        help=(
+            "'synthetic-awarded': a price-only synthetic SSCC offer for the "
+            "units awarded in the operator's solution (their technology's "
+            "volume-weighted mean awarded price per direction; the quantity "
+            "stays the unit's reserve capability).  Others keep the "
+            "--reserve-provision-cost value"
+        ),
+    )
+    parser.add_argument(
+        "--reserve-offer-granularity",
+        choices=OFFER_GRANULARITIES,
+        default="product",
+        help=(
+            "synthetic offer of --reserve-offers: 'product' (DEFAULT) = per "
+            "technology, product (cpf/csf/ctf) and direction, only for the "
+            "products the unit was awarded; 'tech' = per technology and "
+            "direction, blended over the products (former behaviour)"
+        ),
+    )
+    parser.add_argument(
+        "--reserve-award-source",
+        choices=AWARD_SOURCES,
+        default="res",
+        help=(
+            "awards for --reserve-offers: 'res' (PLEXOS RES solution: "
+            "provision x Cleared Offer Price, day 1; --plexos-solution-accdb "
+            "or the RES zip next to the input) or 'cen' (OfertasSSCCAdj zip, "
+            "--reserve-award-file; reader pending)"
+        ),
+    )
+    parser.add_argument(
+        "--reserve-award-file",
+        default=None,
+        metavar="PATH",
+        help="award file for --reserve-award-source cen",
     )
     parser.add_argument(
         "--contingency-file",
@@ -942,6 +1257,34 @@ def make_parser() -> argparse.ArgumentParser:
             "an object with 'contingency_array'); without it, "
             "--plexos-sd-limits replace writes an empty array"
         ),
+    )
+    parser.add_argument(
+        "--contingency-rating",
+        choices=CONTINGENCY_RATINGS,
+        default="pcp",
+        help=(
+            "post-contingency line limit of the N-1 check: 'pcp' (default) "
+            "= the PCP line limit, as the norm applies it "
+            "(model_options.contingency_rating = normal); 'infotecnica-ste' "
+            "= the CEN Infotécnica short-term thermal rating of --ste-table "
+            "on the lines it lists (Line.ste_rating_*, rating ste; unlisted "
+            "lines keep their normal limit)"
+        ),
+    )
+    parser.add_argument(
+        "--ste-table",
+        default=None,
+        metavar="CSV",
+        help=(
+            "Infotécnica STE table for --contingency-rating infotecnica-ste: "
+            "columns gtopt_line, trans50_summer_mva, trans50_winter_mva [MVA]"
+        ),
+    )
+    parser.add_argument(
+        "--ste-season",
+        choices=STE_SEASONS,
+        default="min",
+        help="STE column: min (default, lower of summer/winter), summer, winter",
     )
     parser.add_argument(
         "--uc-emit",
@@ -1033,6 +1376,9 @@ def make_parser() -> argparse.ArgumentParser:
     # LINE together with ``loss_use_sos2`` on flagged corridors, where
     # it sets the SOS2 lambda-form resolution (MIP runs).
     add_loss_secant_segments_argument(parser, default=None)
+    # Reservoir-gate spill O&M tie-break (model_options.spill_om_cost),
+    # added on top of the --spill-fcost Vert_ waterway prices.
+    add_spill_om_cost_argument(parser)
     # plexos2gtopt default = "tangent_signed_flow" (Coffrin outer
     # approximation): one signed flow column + K tangents + 1 chord
     # upper bound per (line, block); 56 % fewer LP nonzeros than the
@@ -1269,11 +1615,12 @@ def make_parser() -> argparse.ArgumentParser:
     # explicit ``--loss-tangent-lines`` escape hatch remains below.
     parser.add_argument(
         "--loss-tangent-lines",
-        type=str,
         default=None,
         metavar="NAME[,NAME...]",
+        action=ElementListAction,
+        as_text=True,
         help=(
-            "Comma-separated line names forced to the ``tangent`` loss "
+            "Line names (comma list, repeatable) forced to the ``tangent`` loss "
             "layout (with ``--nseg-tangent`` segments); all other lines use "
             "the ``--loss-pwl-layout`` base layout.  Useful for known "
             "binding interconnections."
@@ -1304,11 +1651,12 @@ def make_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--loss-sos2-lines",
-        type=str,
         default=None,
         metavar="NAME[,NAME...]",
+        action=ElementListAction,
+        as_text=True,
         help=(
-            "Comma-separated line names that get the L-secant chord "
+            "Line names (comma list, repeatable) that get the L-secant chord "
             "(``loss_secant_segments = loss_segments``) + SOS2 "
             "fill-order enforcement (``loss_use_sos2 = true``).  Only "
             "meaningful when the line ends up in ``line_losses_mode = "
@@ -1406,6 +1754,175 @@ def make_parser() -> argparse.ArgumentParser:
             "to this knob)."
         ),
     )
+    irr = parser.add_argument_group(
+        "irrigation agreements (Laja / Maule, from a PLP case)"
+    )
+    irr.add_argument(
+        "--irrigation-source",
+        default=None,
+        metavar="PLP_DIR",
+        help=(
+            "PLP case dir of the same date (plplajam.dat, plpmaulen.dat, "
+            "plpextrac.dat, plpaflce.dat, plpblo.dat, plpeta.dat): build the "
+            "Laja and Maule irrigation agreements with the plp2gtopt "
+            "machinery (gtopt_expand LajaAgreement / MauleAgreement: "
+            "VolumeRight / FlowRight / RightBoundRule, laja.pampl / "
+            "maule.pampl) on the PLEXOS network, with explicit offtakes "
+            "(RieSur123SCDZ / RieCMNB at Machicura, ...; "
+            "data/plexos_irrigation_map.csv) whose demand is the agreement "
+            "constraints, replacing the PLEXOS soft irrigation flows "
+            "(soft_Riego_*).  Default: off (PLEXOS soft flows kept)."
+        ),
+    )
+    irr.add_argument(
+        "--irrigation-source-stage",
+        type=int,
+        default=1,
+        metavar="N",
+        help="PLP stage that holds the PCP date (default: %(default)s).",
+    )
+    irr.add_argument(
+        "--irrigation-map",
+        default=None,
+        metavar="CSV",
+        help=(
+            "PLP-reference -> PLEXOS-element map (default: the packaged "
+            "data/plexos_irrigation_map.csv)."
+        ),
+    )
+    irr.add_argument(
+        "--irrigation-topology",
+        choices=("physical", "plexos"),
+        default="physical",
+        help=(
+            "Where the offtakes hang.  'physical' (default): the true Maule "
+            "topology -- the nodes and arcs the PLEXOS network lacks "
+            "(Armerillo, Paso Nevado, Canalon, Pretil El Colorado, Chiburgo, "
+            "below San Ignacio; data/plexos_irrigation_topology.csv) are "
+            "added and the PLEXOS elements rewired to them (Vert_B_Maule and "
+            "the Melado spill to Armerillo, Pehuenche discharge to the "
+            "Canalon, San Clemente / Chiburgo / San Ignacio turbining the "
+            "irrigation water).  'plexos': every offtake snapped to an "
+            "existing PLEXOS junction (the earlier mapping).  Only with "
+            "--irrigation-source."
+        ),
+    )
+    irr.add_argument(
+        "--irrigation-topology-file",
+        default=None,
+        metavar="CSV",
+        help=(
+            "Physical topology table (default: the packaged "
+            "data/plexos_irrigation_topology.csv)."
+        ),
+    )
+    irr.add_argument(
+        "--irrigation-model",
+        choices=("agreement", "plp", "legacy"),
+        default=None,
+        help=(
+            "Variant of the agreement mechanisms (as plp2gtopt): 'agreement' "
+            "= the texts, 'plp' = PLP's form, 'legacy' = the earlier gtopt "
+            "form (default: the agreement defaults)."
+        ),
+    )
+    irr.add_argument(
+        "--rules-mode",
+        choices=("hard_first", "legacy"),
+        default="hard_first",
+        help="Agreement rules policy, as plp2gtopt (default: %(default)s).",
+    )
+    irr.add_argument(
+        "--infeasible-rules",
+        choices=("adjust", "split"),
+        default="adjust",
+        help="hard_first: undeliverable rule handling (default: %(default)s).",
+    )
+    irr.add_argument(
+        "--rule-split-cost",
+        type=float,
+        default=0.1,
+        metavar="COST",
+        help="--infeasible-rules split remainder cost (default: %(default)s).",
+    )
+    irr.add_argument(
+        "--maule-agreements",
+        default=None,
+        metavar="FILE",
+        help="Maule 2025 agreements JSON, as plp2gtopt (default: none).",
+    )
+    irr.add_argument(
+        "--irrigation-couplings",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Physical anchoring of the agreements (default: on).",
+    )
+    irr.add_argument(
+        "--pin-agreement-costs",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Keep the PLP agreement costs (default: on).",
+    )
+    parser.add_argument(
+        "--eco-flow-mode",
+        choices=("plexos", "hard", "cap", "volume", "reach"),
+        default="plexos",
+        help=(
+            "Ecological / minimum river flows (``Caudal_Eco_*`` arcs, soft "
+            "``Min Flow`` river arcs such as B_Maule, ``<PLANT>eco`` MW "
+            "rows), mirroring plp2gtopt --eco-flow-mode.  ``plexos`` "
+            "(default): as PLEXOS writes them (soft fmin_fcost on the "
+            "arcs).  ``hard``: hard floor Q_eco, no slack.  ``cap``: hard "
+            "floor min(Q_eco, Q) with Q the same-stage natural inflow "
+            "upstream (Waterway.fmin_rule, axis inflow).  ``volume``: cap "
+            "further limited by the upstream reservoir volume B(V_ini).  "
+            "``reach``: cap further limited by the water that can reach "
+            "the arc.  Never a penalty slack outside ``plexos``.  "
+            "(default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--eco-flow-vol-threshold",
+        type=float,
+        default=None,
+        metavar="THETA",
+        help=(
+            "--eco-flow-mode volume: fraction of the usable volume below "
+            "which the floor falls linearly to 0 (default 0.2)."
+        ),
+    )
+    parser.add_argument(
+        "--eco-flow-source",
+        default=None,
+        metavar="PLP_DIR",
+        help=(
+            "PLP case dir whose plpmanqeco.dat adds hard MW floors on the "
+            "matching PLEXOS hydro plants (no-op when the file is absent)."
+        ),
+    )
+    parser.add_argument(
+        "--eco-flow-source-stage",
+        type=int,
+        default=1,
+        metavar="N",
+        help="PLP stage of the case for --eco-flow-source (default: 1).",
+    )
+    parser.add_argument(
+        "--hydro-min-gate",
+        choices=("commit", "none"),
+        default="none",
+        help=(
+            "How the hard hydro per-plant floors (``<PLANT>min``: Σ of "
+            "the units' generation >= m, no PLEXOS penalty, so hard in "
+            "either --hydro-min-mode) are written.  ``commit``: one row "
+            "per committed unit, ``Σ gen >= m · u_k`` with ``u_k`` the "
+            "unit's Commitment.status (never Generator.pmin, which is a "
+            "must-run bound), so the floor holds while a unit of the "
+            "plant is on and vanishes when all are off — the gating "
+            "PLEXOS applies internally.  ``none``: the plain ungated "
+            "rows (unchanged LP).  (default: %(default)s)"
+        ),
+    )
     parser.add_argument(
         "--spill-fcost",
         type=float,
@@ -1438,6 +1955,42 @@ def make_parser() -> argparse.ArgumentParser:
     )
     add_lift_line_caps_argument(parser, dialect="plexos")
     add_no_lift_lines_argument(parser, dialect="plexos")
+    parser.add_argument(
+        "--controllable-pst",
+        dest="controllable_pst",
+        metavar="off|on|CSV",
+        nargs="?",
+        const="on",
+        default="off",
+        help=(
+            "phase-shifting transformers as controllable lines "
+            "(Line.phase_shift_mode = controllable): the LP optimises their "
+            "angle within [phase_shift_min_deg, phase_shift_max_deg].  The "
+            "PLEXOS CEN case has no PST objects (the transformers are plain "
+            "lines), so the lines come from a table: 'on' (bare flag too) = "
+            "the bundled cited table plp2gtopt/data/cl_pst.csv (S/E Cerro "
+            "Navia 220 kV, line CNavia220->CNavia220_Aux_D, +/-18.5 deg "
+            "no-load nameplate, CEN Infotecnica doc 92392); a path = a CSV "
+            "with columns name, phase_shift_min_deg, phase_shift_max_deg[, "
+            "reactance][, source].  Default: off (the PLEXOS lines as they "
+            "are)."
+        ),
+    )
+    parser.add_argument(
+        "--pst",
+        dest="pst",
+        metavar="NAME:MIN:MAX",
+        action="append",
+        type=pst_spec_type,
+        default=None,
+        help=(
+            "declare a controllable phase-shifting transformer (repeatable): "
+            "PLEXOS line NAME gets phase_shift_mode = controllable with the "
+            "angle range [MIN, MAX] deg.  Adds to the --controllable-pst "
+            "table or replaces its row of the same name.  Default: none."
+        ),
+    )
+    add_strict_names_argument(parser)
     parser.add_argument(
         "--renewable-floors",
         choices=RENEWABLE_FLOOR_MODES,
@@ -1480,15 +2033,78 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--infeasible-schedule",
+        choices=("drop", "soft", "keep"),
+        default="drop",
+        help=(
+            "Hard '>=' / '=' schedule rows (Data-File RHS) that force more "
+            "than the elements can give (pmax 0 by Gen_Rating, above Max "
+            "Power, battery energy not available): 'drop' (DEFAULT) = "
+            "neutralise those hours (drop scalar / equality rows); 'soft' = "
+            "keep with a demand_fail_cost penalty per MW·h; 'keep' = former "
+            "behaviour.  Every hit is logged as a WARNING"
+        ),
+    )
+    parser.add_argument(
+        "--bess-energy-usage",
+        choices=("file", "static"),
+        default="file",
+        help=(
+            "--bess-reserve native: BESS reserve deployment energy "
+            "(ur/dr_energy_usage) from the CF_*_COMP Provision Coefficient. "
+            "'file' (DEFAULT) = the hourly values of its timeslice-pattern "
+            "Data File (ReserveUsageTxCompensation.csv); 'static' = the "
+            "former t_data placeholder (0.3 CSF, 0 CPF/CTF)"
+        ),
+    )
+    parser.add_argument(
+        "--gas-maxopday-window",
+        choices=("gas-day", "calendar"),
+        default="gas-day",
+        help=(
+            "Gas_MaxOpDay<X> daily gas caps: 'gas-day' (DEFAULT) = one "
+            "daily_sum row per PLEXOS gas day 06:00 -> 06:00 (Day0 = hours "
+            "00-06 of the first day, kept); 'calendar' = the former mapping "
+            "(calendar days, Day_{d+1} on day d, Day0 dropped)"
+        ),
+    )
+    parser.add_argument(
+        "--gas-maxopday-last-day",
+        choices=("prorate", "full"),
+        default="prorate",
+        help=(
+            "--gas-maxopday-window gas-day: the last gas day is cut by the "
+            "horizon end (18 h of a week).  'prorate' (DEFAULT) = its daily "
+            "cap x covered hours / 24; 'full' = the whole cap, as PLEXOS.  "
+            "Day0 (00-06) keeps its own CEN cap, already partial"
+        ),
+    )
+    parser.add_argument(
+        "--el1-soft-caps",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Also soften the EL=1 lines at or above the Transmission "
+            "'Constraint Voltage Threshold' (free to the rating, penalised up "
+            "to 3x).  PLEXOS enforces these as HARD caps, so the default "
+            "(--no-el1-soft-caps) keeps them hard.  Line classes: EL=2 hard; "
+            "EL=1 >= threshold hard (this flag); EL=1 < threshold and EL=0 "
+            "per --el0-lines (PLEXOS does not enforce them)."
+        ),
+    )
+    parser.add_argument(
         "--water-value-factor",
-        metavar="RES:FACTOR[,RES:FACTOR...]",
+        metavar="RES=FACTOR[,RES=FACTOR...]",
         default=None,
+        action=ElementListAction,
+        as_text=True,
         help=(
             "Apply a per-reservoir factor to the terminal water-value slope "
             "of named reservoirs in boundary_cuts.csv, moving the valuation of "
             "stored water up/down (a real economic change, NOT a numerical "
             "scale).\n"
-            "  Form: 'COLBUN:0.9,RALCO:0.85' — multiply each reservoir's "
+            "  Form: 'COLBUN=0.9,RALCO=0.85' (repeatable; the old "
+            "'COLBUN:0.9' is deprecated) — multiply each reservoir's "
             "boundary-cut coefficient by the given factor (unlisted reservoirs "
             "keep 1.0).  A factor <1 makes hoarding inflow less rewarding so the "
             "LP turbines it (releases the over-conservation); >1 does the "
@@ -1594,17 +2210,44 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--apply-generation-aux-use",
-        action="store_true",
-        default=False,
+        "--generation-aux-use",
+        choices=GENERATION_AUX_USE_MODES,
+        default=DEFAULT_GENERATION_AUX_USE,
         help=(
-            "Apply Gen_AuxUse.csv (PLEXOS generation Auxiliary Use) as "
-            "Generator.lossfactor — the LP injects (1 - lossfactor) x "
-            "generation to the bus, modelling station-service "
-            "self-consumption.  DEFAULT (flag off) IGNORES it: the CEN PCP "
-            "bundle ships the file but the source model does not apply it, "
-            "so applying it adds station-service fuel burn the source "
-            "model does not carry."
+            "Generator auxiliary use (PLEXOS Aux Fixed / Aux Base [MW], "
+            "Aux Incr [%%], read from the XML property data).  'auto' "
+            "follows the Region Load Metering Point: applied only when every "
+            "Region is 'Sent Out' (1); at the default 'Generator Terminal' "
+            "(0, e.g. CEN PCP) PLEXOS takes auxiliary loads as part of the "
+            "input load and they stay informational.  'on' / 'off' force "
+            "it.  Applied = an APPROXIMATE Generator.lossfactor (a loss "
+            "factor, not station service; warned).  (default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--generation-aux-use-file",
+        metavar="CSV",
+        default=None,
+        help=(
+            "Explicit Name,Value file of station service [MW] per generator "
+            "(a bundle CSV such as Gen_AuxUse.csv, which the CEN PCP ships "
+            "unbound to any PLEXOS property, or a path).  Its values replace "
+            "the XML Aux data and are applied unless --generation-aux-use "
+            "off.  (default: none -- an unbound Gen_AuxUse.csv is only "
+            "reported)"
+        ),
+    )
+    parser.add_argument(
+        "--generation-aux-rating",
+        choices=GENERATION_AUX_RATINGS,
+        default=DEFAULT_GENERATION_AUX_RATING,
+        help=(
+            "Basis of the generator rating when auxiliary use is applied: "
+            "'gross' (PLEXOS: Rating / Max Capacity bound the gross "
+            "Generation; lossfactor = aux / rating) or 'net' (sent-out "
+            "rating, e.g. CEN Gen_Rating = net effective capacity; "
+            "lossfactor = aux / (rating + aux) and pmax is raised to gross "
+            "so the net limit stays the rating).  (default: %(default)s)"
         ),
     )
     parser.add_argument(
@@ -2026,7 +2669,9 @@ def main(argv: list[str] | None = None) -> None:
     install_termination_handlers()
 
     parser = make_parser()
+    add_compress_csv_argument(parser)
     args = parser.parse_args(argv)
+    configure_compress_csv(args)
 
     # ``--from-state PATH`` reload: rebuild args from a prior snapshot
     # so the current invocation reproduces the original byte-for-byte
@@ -2102,13 +2747,16 @@ def main(argv: list[str] | None = None) -> None:
         "use_plexos_commit": args.use_plexos_commit,
         "use_plexos_gen_cap": args.use_plexos_gen_cap,
         "use_plexos_efin": args.use_plexos_efin,
-        "apply_generation_aux_use": args.apply_generation_aux_use,
+        "generation_aux_use": args.generation_aux_use,
+        "generation_aux_use_file": args.generation_aux_use_file,
+        "generation_aux_rating": args.generation_aux_rating,
         "nseg_losses": args.nseg_losses,
         "loss_error_pct": args.loss_error_pct,
         "loss_extend_overload": args.loss_extend_overload,
         "loss_pwl_layout": args.loss_pwl_layout,
         "loss_cost_eps": args.loss_cost_eps,
         "loss_secant_segments": args.loss_secant_segments,
+        "spill_om_cost": getattr(args, "spill_om_cost", None),
         "line_losses_mode": args.line_losses_mode,
         "line_losses_pwl": getattr(args, "line_losses_pwl", None),
         # Forwarded to ``options.write_out`` (see
@@ -2117,6 +2765,23 @@ def main(argv: list[str] | None = None) -> None:
         # working without rewiring.
         "write_out": getattr(args, "write_out", None),
         "hydro_min_mode": args.hydro_min_mode,
+        "hydro_min_gate": getattr(args, "hydro_min_gate", "none"),
+        "eco_flow_mode": getattr(args, "eco_flow_mode", "plexos"),
+        "eco_flow_vol_threshold": getattr(args, "eco_flow_vol_threshold", None),
+        "eco_flow_source": getattr(args, "eco_flow_source", None),
+        "eco_flow_source_stage": getattr(args, "eco_flow_source_stage", 1),
+        "irrigation_source": getattr(args, "irrigation_source", None),
+        "irrigation_source_stage": getattr(args, "irrigation_source_stage", 1),
+        "irrigation_map": getattr(args, "irrigation_map", None),
+        "irrigation_topology": getattr(args, "irrigation_topology", "physical"),
+        "irrigation_topology_file": getattr(args, "irrigation_topology_file", None),
+        "irrigation_model": getattr(args, "irrigation_model", None),
+        "rules_mode": getattr(args, "rules_mode", "hard_first"),
+        "infeasible_rules": getattr(args, "infeasible_rules", "adjust"),
+        "rule_split_cost": getattr(args, "rule_split_cost", 0.1),
+        "maule_agreements": getattr(args, "maule_agreements", None),
+        "irrigation_couplings": getattr(args, "irrigation_couplings", True),
+        "pin_agreement_costs": getattr(args, "pin_agreement_costs", True),
         "loss_tangent_lines": args.loss_tangent_lines,
         "nseg_tangent": args.nseg_tangent,
         "nseg_uniform": args.nseg_uniform,
@@ -2130,13 +2795,21 @@ def main(argv: list[str] | None = None) -> None:
         "auto_lift_engine": args.auto_lift_engine,
         "reservoir_spillway": args.reservoir_spillway,
         "water_value_factor": args.water_value_factor,
+        "strict_names": bool(getattr(args, "strict_names", False)),
         "cut_sign_key": getattr(args, "cut_sign_key", None),
         "cut_validate": getattr(args, "cut_validate", None),
         "cut_manifest": getattr(args, "cut_manifest", True),
         "cut_format": getattr(args, "cut_format", "text") or "text",
         "lift_line_caps": args.lift_line_caps,
         "no_lift_lines": args.no_lift_lines,
+        "controllable_pst": getattr(args, "controllable_pst", "off"),
+        "pst": getattr(args, "pst", None),
         "el0_lines": args.el0_lines,
+        "el1_soft_caps": getattr(args, "el1_soft_caps", False),
+        "gas_maxopday_window": getattr(args, "gas_maxopday_window", "gas-day"),
+        "gas_maxopday_last_day": getattr(args, "gas_maxopday_last_day", "prorate"),
+        "bess_energy_usage": getattr(args, "bess_energy_usage", "file"),
+        "infeasible_schedule": getattr(args, "infeasible_schedule", "drop"),
         "renewable_floors": getattr(args, "renewable_floors", "free"),
         "horizon_mode": args.horizon_mode,
         "horizon_days": args.horizon_days,
@@ -2172,12 +2845,40 @@ def main(argv: list[str] | None = None) -> None:
         "reserves_degenerate": getattr(
             args, "reserves_degenerate", DEGENERATE_CHOICES[0]
         ),
-        "contingency_mode": getattr(args, "contingency_mode", "off"),
+        "contingency_mode": getattr(args, "contingency_mode", "report"),
         "plexos_sd_limits": getattr(args, "plexos_sd_limits", None),
+        "reserve_provision_cost": getattr(args, "reserve_provision_cost", "physical"),
+        "ctf_offline": getattr(args, "ctf_offline", "native"),
+        "reserve_theta_file": getattr(args, "reserve_theta_file", None),
+        "reserve_ceiling_margin": getattr(args, "reserve_ceiling_margin", 0.0),
+        "reserve_offers": getattr(args, "reserve_offers", "none"),
+        "reserve_award_source": getattr(args, "reserve_award_source", "res"),
+        "reserve_offer_granularity": getattr(
+            args, "reserve_offer_granularity", "product"
+        ),
+        "reserve_award_file": getattr(args, "reserve_award_file", None),
         "contingency_file": getattr(args, "contingency_file", None),
+        "contingency_rating": getattr(args, "contingency_rating", "pcp"),
+        "ste_table": getattr(args, "ste_table", None),
+        "ste_season": getattr(args, "ste_season", "min"),
         "run_check": args.run_check,
         "sanity_report": getattr(args, "sanity_report", None),
         "reservoir_flow_estimate": args.reservoir_flow_estimate,
+        "hydro_network": getattr(args, "hydro_network", "plexos"),
+        "hydro_map": getattr(args, "hydro_map", None),
+        "travel_time_table": getattr(args, "travel_time_table", None),
+        "use_water_travel_time": getattr(args, "use_water_travel_time", None),
+        "regulation_ponds_table": getattr(args, "regulation_ponds_table", None),
+        "regulation_default_hours": getattr(args, "regulation_default_hours", 4.0),
+        "regulation_default_scope": getattr(args, "regulation_default_scope", "named"),
+        "topology_override": getattr(args, "topology_override", None),
+        "topology_subtract_min_share": getattr(
+            args, "topology_subtract_min_share", 0.95
+        ),
+        "hydro_subtract_basis": getattr(args, "hydro_subtract_basis", "day"),
+        "hydro_derived_subtract": getattr(args, "hydro_derived_subtract", "total"),
+        "storage_band": getattr(args, "storage_band", "network"),
+        "initial_transit_flow": getattr(args, "initial_transit_flow", "steady"),
         "compare_json": args.compare_json,
         "lax_uc_refs": args.lax_uc_refs,
         "plexos_reserve_ucs": getattr(args, "plexos_reserve_ucs", RESERVE_UC_MODES[0]),

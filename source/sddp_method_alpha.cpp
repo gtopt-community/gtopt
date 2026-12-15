@@ -16,21 +16,29 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <map>
 #include <ranges>
 #include <set>
 #include <span>
+#include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/benders_cut.hpp>
+#include <gtopt/cost_helper.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/memory_compress.hpp>
@@ -44,12 +52,6 @@
 #include <gtopt/solver_status.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -65,16 +67,20 @@ void SDDPMethod::initialize_alpha_variables(SceneIndex scene_index)
   // boundary-cut path leaves `suppress = false` → byte-for-byte unchanged.
   const bool suppress = gtopt::has_active_use_user_alpha(planning_lp());
 
-  gtopt::register_alpha_variables(planning_lp(),
-                                  scene_index,
-                                  m_options_.scale_alpha,
-                                  m_options_.cut_sharing,
-                                  m_options_.boundary_cut_sharing,
-                                  /*register_as_state_variable=*/!suppress,
-                                  &m_options_.markov,
-                                  /*terminal_phi_count=*/
-                                  m_boundary_phi_count_,
-                                  m_options_.release_after_alpha);
+  gtopt::register_alpha_variables(
+      planning_lp(),
+      scene_index,
+      m_options_.scale_alpha,
+      m_options_.cut_sharing,
+      m_options_.boundary_cut_sharing,
+      /*register_as_state_variable=*/!suppress,
+      &m_options_.markov,
+      /*terminal_phi_count=*/
+      m_boundary_phi_count_,
+      m_options_.release_after_alpha,
+      [this] { return setup_stop_requested(); },
+      m_options_.dependent_hydrology_mode
+          == DependentHydrologyMode::persistent);
 
   // Bootstrap pin for the USER α (dynamic AmplFutureCost, piece 5 step 2c).
   // The built-in α is pinned `lowb = uppb = 0` until a cut frees it (see
@@ -176,8 +182,26 @@ std::vector<double> alpha_col_weights(const SimulationLP& sim,
                                       SceneIndex scene_index,
                                       std::size_t n_alpha,
                                       bool terminal_phase,
-                                      std::size_t terminal_phi_count)
+                                      std::size_t terminal_phi_count,
+                                      bool own_only)
 {
+  // `DependentHydrologyMode::persistent` on a dependent (non-terminal)
+  // multicut phase: PLP prices only the simulation's own future-cost
+  // column there (`FijaVar`, plp-fijasimu.f: `ScalePhi/ScaleObj` on
+  // `varphi_ISimul`, 0 on the others — identity transition).  The cut of
+  // scene s on `varphi_s` is p_s-folded (it is built from the p_s-folded
+  // scene LP), so the folded future term `p_s·Q_s` is `varphi_s` itself:
+  // weight 1 on the own column, 0 elsewhere.  The multicut layout has one
+  // column per scene in scene order, so the own column is `scene_index`.
+  // Any other layout (single α, markov, terminal) keeps its own rule.
+  if (own_only && !terminal_phase && cut_sharing == CutSharingMode::multicut
+      && n_alpha > 1 && std::cmp_equal(n_alpha, sim.scene_count())
+      && std::cmp_less(to_size(scene_index), n_alpha))
+  {
+    std::vector<double> weights(n_alpha, 0.0);
+    weights[to_size(scene_index)] = 1.0;
+    return weights;
+  }
   // Markov-chain SDDP prices only NON-terminal phases with the MK1
   // per-state weights `w_{s,m'} = p_s·P[m(s)][m']/pi_{m'}` — the
   // terminal phase follows `boundary_cut_sharing` (uniform M4 pricing),
@@ -239,6 +263,39 @@ std::vector<double> alpha_col_weights(const SimulationLP& sim,
 }
 
 // Free-function implementation declared in <gtopt/sddp_types.hpp>.
+bool phase_has_dependent_hydrology(const PhaseLP& phase) noexcept
+{
+  const auto& stages = phase.stages();
+  return !stages.empty() && stages.back().is_dependent_hydrology();
+}
+
+// Free-function implementation declared in <gtopt/sddp_types.hpp>.
+bool phase_keeps_scene_hydrology(const SimulationLP& sim,
+                                 PhaseIndex phase_index,
+                                 DependentHydrologyMode mode) noexcept
+{
+  if (mode == DependentHydrologyMode::off) {
+    return false;
+  }
+  if (!phase_index) {
+    return true;  // phase 0 is the scene's own data, never re-drawn
+  }
+  const auto& phases = sim.phases();
+  if (std::cmp_greater_equal(to_size(phase_index), phases.size())) {
+    return false;
+  }
+  const auto& stages = phases[phase_index].stages();
+  if (std::ranges::any_of(stages,
+                          [](const auto& stage)
+                          { return stage.is_dependent_hydrology(); }))
+  {
+    return true;
+  }
+  return mode == DependentHydrologyMode::persistent
+      && phase_has_dependent_hydrology(phases[previous(phase_index)]);
+}
+
+// Free-function implementation declared in <gtopt/sddp_types.hpp>.
 // Adds α (future-cost) to every phase — including the last — with
 // bootstrap `lowb = uppb = 0`.  α is pinned at zero until a cut
 // arrives: backward-pass cuts free it on non-last phases and
@@ -254,7 +311,9 @@ void register_alpha_variables(PlanningLP& planning_lp,
                               bool register_as_state_variable,
                               const MarkovChainConfig* markov,
                               std::size_t terminal_phi_count,
-                              bool release_after)
+                              bool release_after,
+                              const std::function<bool()>& stop_requested,
+                              bool persistent_dependent_phases)
 {
   auto& sim = planning_lp.simulation();
   const auto& phases = sim.phases();
@@ -354,7 +413,6 @@ void register_alpha_variables(PlanningLP& planning_lp,
                     },
             },
             alpha_col,
-            0.0,  // scost: no elastic penalty on alpha
             scale_alpha,  // var_scale: same as SparseCol.scale
             alpha_sparse.context);
       }
@@ -362,6 +420,11 @@ void register_alpha_variables(PlanningLP& planning_lp,
   };
 
   for (auto&& [pi, phase] : enumerate<PhaseIndex>(phases)) {
+    // `setup_honours_stop`: a stop request cancels the setup — skip the
+    // remaining cells instead of restoring each from its snapshot.
+    if (stop_requested && stop_requested()) {
+      return;
+    }
     const bool is_last = (to_size(pi) + 1 == n_phases);
     const bool multi = is_last ? terminal_multi : intermediate_multi;
     std::size_t n_alpha = multi ? std::max<std::size_t>(num_scenes, 1) : 1;
@@ -384,13 +447,15 @@ void register_alpha_variables(PlanningLP& planning_lp,
     // `alpha_col_weights` the forward-pass UB strip reads, so pricing
     // and strip cannot diverge (M4 / MK1 / φ-expectation selection
     // lives inside it).
-    const auto col_weights = alpha_col_weights(sim,
-                                               cut_sharing,
-                                               markov,
-                                               scene_index,
-                                               n_alpha,
-                                               is_last,
-                                               terminal_phi_count);
+    const auto col_weights = alpha_col_weights(
+        sim,
+        cut_sharing,
+        markov,
+        scene_index,
+        n_alpha,
+        is_last,
+        terminal_phi_count,
+        persistent_dependent_phases && phase_has_dependent_hydrology(phase));
 
     // Mirror α onto the aperture system (if any) so the backward-pass
     // aperture clones carry α and the cuts installed on it.  Independent
@@ -410,6 +475,9 @@ void register_alpha_variables(PlanningLP& planning_lp,
       // columns are recorded for replay).  No-op under `off`.
       if (release_after) {
         ap_sys->release_backend();
+        // `share_cell_scales`: share this cell's scale vectors with its
+        // sibling scenes now that it is released (no-op when off).
+        ap_sys->linear_interface().park_released_cell();
       }
     }
 
@@ -439,6 +507,11 @@ void register_alpha_variables(PlanningLP& planning_lp,
     // under `compress`.  No-op under `off`.
     if (release_after) {
       fwd_sys.release_backend();
+      // `share_cell_scales`: the reconstruct above gave this cell private
+      // scale vectors; share them with its sibling scenes again right
+      // away, so at most the cells in flight hold a private copy.  No-op
+      // when off.
+      fwd_sys.linear_interface().park_released_cell();
     }
   }
 }
@@ -594,6 +667,115 @@ void bound_alpha_for_cut(PlanningLP& planning_lp,
   if (!references_alpha) {
     return;  // cut does not reference α — leave the bootstrap pin.
   }
+  bound_alpha(planning_lp, scene_index, phase_index, kind);
+}
+
+namespace
+{
+
+/// Process-wide `AlphaFloorBatchMode`, seeded once from the environment.
+[[nodiscard]] std::atomic<AlphaFloorBatchMode>& alpha_floor_batch_mode_ref()
+{
+  static std::atomic<AlphaFloorBatchMode> mode {
+      [] -> AlphaFloorBatchMode
+      {
+        // NOLINTNEXTLINE(concurrency-mt-unsafe)
+        const char* const env = std::getenv("GTOPT_ALPHA_FLOOR_PER_CUT");
+        const bool per_cut = env != nullptr && env[0] != '\0' && env[0] != '0';
+        return per_cut ? AlphaFloorBatchMode::per_cut
+                       : AlphaFloorBatchMode::batched;
+      }(),
+  };
+  return mode;
+}
+
+}  // namespace
+
+AlphaFloorBatchMode alpha_floor_batch_mode() noexcept
+{
+  return alpha_floor_batch_mode_ref().load(std::memory_order_relaxed);
+}
+
+void set_alpha_floor_batch_mode(AlphaFloorBatchMode mode) noexcept
+{
+  alpha_floor_batch_mode_ref().store(mode, std::memory_order_relaxed);
+}
+
+// Free-function implementation declared in <gtopt/sddp_types.hpp>.
+// One α release / re-floor for a whole batch of already-recorded cuts.
+// See the declaration for the equivalence argument with the per-cut loop.
+void bound_alpha_for_cuts(PlanningLP& planning_lp,
+                          SceneIndex scene_index,
+                          PhaseIndex phase_index,
+                          std::span<const SparseRow> cuts,
+                          SystemKind kind)
+{
+  if (cuts.empty()) {
+    return;
+  }
+  const auto per_cut = [&]
+  {
+    for (const auto& cut : cuts) {
+      bound_alpha_for_cut(planning_lp, scene_index, phase_index, cut, kind);
+    }
+  };
+  if (cuts.size() == 1
+      || alpha_floor_batch_mode() == AlphaFloorBatchMode::per_cut)
+  {
+    per_cut();
+    return;
+  }
+
+  const auto& sim = planning_lp.simulation();
+
+  // User-authored α: the release is a constant `[-inf, +inf]` write, so
+  // once is the same as once per referencing cut.
+  if (const auto ua_uid = gtopt::active_user_alpha_uid(planning_lp)) {
+    const auto* ua_svar =
+        find_user_alpha_state_var(sim, scene_index, phase_index, *ua_uid, kind);
+    if (ua_svar != nullptr
+        && std::ranges::any_of(cuts,
+                               [&](const SparseRow& cut)
+                               { return cut.cmap.contains(ua_svar->col()); }))
+    {
+      bound_user_alpha(planning_lp, scene_index, phase_index, *ua_uid, kind);
+    }
+    return;
+  }
+
+  const auto alpha_cols =
+      alpha_cols_on_cell(sim, scene_index, phase_index, kind);
+  const auto alpha_refs = [&](const SparseRow& cut)
+  {
+    return std::ranges::count_if(alpha_cols,
+                                 [&](const auto& cu)
+                                 { return cut.cmap.contains(cu.first); });
+  };
+  if (std::ranges::none_of(
+          cuts, [&](const SparseRow& cut) { return alpha_refs(cut) > 0; }))
+  {
+    return;  // no cut of the batch references α — leave the bootstrap pin.
+  }
+
+  // `apply_alpha_floor` reads the bounds of every non-α column of a cut;
+  // the only bounds it WRITES are the α columns'.  A second application
+  // can therefore differ from the first only when one cut row carries two
+  // α columns (one α's floor then reads the other's freshly written
+  // bounds).  Keep the per-cut sequence for that layout.
+  if (alpha_cols.size() > 1) {
+    const SystemLP* const sys = (kind == SystemKind::aperture)
+        ? planning_lp.aperture_system(scene_index, phase_index)
+        : &planning_lp.system(scene_index, phase_index);
+    if (sys != nullptr
+        && std::ranges::any_of(sys->linear_interface().active_cuts(),
+                               [&](const SparseRow& cut)
+                               { return alpha_refs(cut) > 1; }))
+    {
+      per_cut();
+      return;
+    }
+  }
+
   bound_alpha(planning_lp, scene_index, phase_index, kind);
 }
 
@@ -830,6 +1012,19 @@ void apply_alpha_floor(PlanningLP& planning_lp,
     } else {
       li.set_col_upp(alpha_col, upper_phys);
     }
+    // `alpha_floor_mode = auto` (#947): when the cost-to-go after this
+    // phase is provably >= 0 (build-time objective scan,
+    // `SDDPMethod::prove_future_cost_nonnegative`), α >= 0 is valid, and
+    // `max(0, box min)` removes the linear-extrapolation hole of a steep
+    // early cut (α floored at −705 M USD per scene on CEN cases).  Only
+    // with the proof: never clamp to 0 otherwise (negative-cost units,
+    // terminal FCF, user α).  `box_min` keeps the box minimum.
+    if (planning_lp.options().sddp_alpha_floor_mode()
+            == AlphaFloorMode::auto_nonneg
+        && planning_lp.future_cost_nonnegative(phase_index))
+    {
+      tightest_floor_phys = std::max(tightest_floor_phys, 0.0);
+    }
     // Optional user floor (`sddp_options.alpha_min`): the cost-to-go of
     // a non-negative-cost model is ≥ 0, so `max(cut floor, alpha_min)`
     // stays valid while removing the linear-extrapolation hole.
@@ -860,6 +1055,55 @@ void apply_alpha_floor(PlanningLP& planning_lp,
                  tightest_floor_phys,
                  cuts_with_alpha);
   }
+}
+
+// Free-function implementation declared in <gtopt/sddp_types.hpp>.
+ObjectiveBoxMinimum objective_box_minimum(std::span<const double> obj,
+                                          std::span<const double> col_low,
+                                          std::span<const double> col_upp,
+                                          std::span<const ColIndex> skip_cols,
+                                          double constant) noexcept
+{
+  ObjectiveBoxMinimum out {
+      .value = constant,
+      .magnitude = std::abs(constant),
+  };
+  const auto n = std::min({obj.size(), col_low.size(), col_upp.size()});
+  for (std::size_t j = 0; j < n; ++j) {
+    const double c = obj[j];
+    if (c == 0.0) {
+      continue;
+    }
+    const ColIndex col {static_cast<Index>(j)};
+    if (std::ranges::contains(skip_cols, col)) {
+      continue;
+    }
+    // min over [low, upp] of c·x: at low for c > 0, at upp for c < 0
+    // (an infinite bound there gives −∞; NaN propagates).
+    const double term = (c > 0.0) ? c * col_low[j] : c * col_upp[j];
+    out.value += term;
+    out.magnitude += std::abs(term);
+    if (!out.most_negative || !(term >= out.most_negative_term)) {
+      out.most_negative = col;
+      out.most_negative_term = term;
+    }
+  }
+  return out;
+}
+
+// Free-function implementation declared in <gtopt/sddp_types.hpp>.
+bool objective_terms_nonnegative(std::span<const double> obj,
+                                 std::span<const double> col_low,
+                                 std::span<const double> col_upp,
+                                 std::span<const ColIndex> skip_cols,
+                                 double constant) noexcept
+{
+  const auto m =
+      objective_box_minimum(obj, col_low, col_upp, skip_cols, constant);
+  // `>=` is false on NaN; the tolerance absorbs the cancellation of the
+  // demand-failure constant against the served-load terms.
+  return std::isfinite(m.value)
+      && m.value >= -1e-9 * std::max(1.0, m.magnitude);
 }
 
 // Free-function implementation declared in <gtopt/sddp_types.hpp>.
@@ -974,6 +1218,108 @@ RowIndex add_cut_row(PlanningLP& planning_lp,
   return row;
 }
 
+// Free-function implementation declared in <gtopt/sddp_types.hpp>.
+// Batch `add_cut_row`: identical rows / records / aperture dual installs,
+// with ONE α re-floor per batch (per LP) instead of one per cut.
+RowIndex add_cut_rows(PlanningLP& planning_lp,
+                      SceneIndex scene_index,
+                      PhaseIndex phase_index,
+                      CutType cut_type,
+                      std::span<const SparseRow> cuts,
+                      double eps)
+{
+  if (cuts.empty()) {
+    return RowIndex {unknown_index};
+  }
+  if (cuts.size() == 1
+      || alpha_floor_batch_mode() == AlphaFloorBatchMode::per_cut)
+  {
+    const auto first = add_cut_row(
+        planning_lp, scene_index, phase_index, cut_type, cuts.front(), eps);
+    for (const auto& cut : cuts.subspan(1)) {
+      std::ignore = add_cut_row(
+          planning_lp, scene_index, phase_index, cut_type, cut, eps);
+    }
+    return first;
+  }
+
+  // Forward LP: every row first (same order, same indices), then one
+  // re-floor that sees them all in `active_cuts()`.
+  auto& li = planning_lp.system(scene_index, phase_index).linear_interface();
+  const auto first = li.add_cut_row(cuts.front(), eps);
+  for (const auto& cut : cuts.subspan(1)) {
+    std::ignore = li.add_cut_row(cut, eps);
+  }
+  if (cut_type == CutType::Optimality) {
+    bound_alpha_for_cuts(planning_lp, scene_index, phase_index, cuts);
+  }
+
+  // Aperture LP dual install — see `add_cut_row` for the contract.  The
+  // forward → aperture column map is the same for every cut of the batch.
+  if (auto* ap_sys = planning_lp.aperture_system(scene_index, phase_index)) {
+    const auto& sim = planning_lp.simulation();
+    std::vector<std::pair<ColIndex, ColIndex>> fwd2ap;
+    for (const auto& [key, svar] :
+         sim.state_variables(scene_index, phase_index, SystemKind::forward))
+    {
+      auto ap = sim.state_variable(StateVariable::Key {
+          .scenario_uid = key.scenario_uid,
+          .stage_uid = key.stage_uid,
+          .uid = key.uid,
+          .col_name = key.col_name,
+          .class_name = key.class_name,
+          .lp_key =
+              {
+                  .scene_index = scene_index,
+                  .phase_index = phase_index,
+                  .kind = SystemKind::aperture,
+              },
+      });
+      if (ap) {
+        fwd2ap.emplace_back(svar.col(), ap->get().col());
+      }
+    }
+
+    std::vector<SparseRow> ap_cuts;
+    ap_cuts.reserve(cuts.size());
+    for (const auto& cut : cuts) {
+      SparseRow ap_cut = cut;
+      ap_cut.cmap.clear();
+      bool remapped_ok = true;
+      ColIndex missing_col {unknown_index};
+      for (const auto& [col, coeff] : cut.cmap) {
+        const auto it = std::ranges::find(
+            fwd2ap, col, &std::pair<ColIndex, ColIndex>::first);
+        if (it == fwd2ap.end()) {
+          remapped_ok = false;
+          missing_col = col;
+          break;
+        }
+        ap_cut.cmap.emplace(it->second, coeff);
+      }
+      if (!remapped_ok) {
+        SPDLOG_WARN(
+            "aperture dual cut-install skipped at (s{} p{}): cut references "
+            "col {} with no aperture counterpart (cut_cols={}, fwd2ap={})",
+            sim.uid_of(scene_index),
+            sim.uid_of(phase_index),
+            static_cast<int>(missing_col),
+            cut.cmap.size(),
+            fwd2ap.size());
+        continue;
+      }
+      std::ignore = ap_sys->linear_interface().add_cut_row(ap_cut, eps);
+      ap_cuts.push_back(std::move(ap_cut));
+    }
+    if (cut_type == CutType::Optimality) {
+      bound_alpha_for_cuts(
+          planning_lp, scene_index, phase_index, ap_cuts, SystemKind::aperture);
+    }
+  }
+
+  return first;
+}
+
 void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
 {
   const auto& sim = planning_lp().simulation();
@@ -994,7 +1340,39 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
   const std::optional<Uid> user_alpha_uid_opt =
       gtopt::active_user_alpha_uid(planning_lp());
 
+  // `elastic_cost_model`: `energy` (opt-in) = per-state money price
+  // (α blend); `penalty` (default) = the uniform money price.
+  const auto& popts = planning_lp().options();
+  const bool elastic_energy_pricing = popts.elastic_cost_model_is_energy();
+  // The energy value of every elastic slack: VOLL = max(1 USD/MWh, the
+  // system VOLL) (`PlanningOptionsLP::elastic_voll`: the effective
+  // `demand_fail_cost`, else the largest per-demand `Demand.fcost`; a
+  // case without any VOLL, e.g. hard demand with `demand_fail_cost: 0`,
+  // uses the 1 USD/MWh fallback price, so the
+  // slacks and the elastic cuts never lose their cost).
+  // `state_violation_cost`, the element `scost` and `elastic_energy_value` are
+  // NOT used.
+  const double energy_value = popts.elastic_voll();
+  const auto scenario_probability = [&sim](ScenarioUid uid) -> double
+  {
+    for (const auto& sc : sim.scenarios()) {
+      if (sc.uid() == uid) {
+        return sc.probability_factor();
+      }
+    }
+    return 1.0;
+  };
+
+  // (class, uid) of the states already reported with a non-positive
+  // energy cost (once per element, scene 0 only: every scene shares them).
+  std::set<std::pair<std::string, Uid>> nonpositive_reported;
+  const bool elastic_value_cuts =
+      m_options_.aperture_failure_value == ApertureFailureValue::elastic;
   for (auto&& [phase_index, _ph] : enumerate<PhaseIndex>(phases)) {
+    // `setup_honours_stop`: the setup is being cancelled.
+    if (setup_stop_requested()) {
+      return;
+    }
     // The last phase produces no outgoing state-variable links to a
     // next phase (there is no next phase), so there is nothing to
     // collect and we break.  Incidentally this also avoids touching
@@ -1008,14 +1386,28 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
 
     auto& state = phase_states[phase_index];
 
-    // Read column bounds from the source phase LP
-    const auto& src_li =
-        planning_lp().system(scene_index, phase_index).linear_interface();
+    // Read column bounds from the source phase LP.  A simulation pass of
+    // an earlier method on this LP (cascade level reusing it) may have
+    // fixed the outgoing state columns to its training trajectory
+    // (`SystemLP::pin_cols`); restore their own bounds first so
+    // `source_low` / `source_upp` are the physical domain again.
+    auto& src_sys = planning_lp().system(scene_index, phase_index);
+    src_sys.unpin_cols();
+    const auto& src_li = src_sys.linear_interface();
     const auto col_lo = src_li.get_col_low_raw();
     const auto col_hi = src_li.get_col_upp_raw();
     const auto scale_obj = src_li.scale_objective();
 
     const auto next_phase_index = next(phase_index);
+
+    // Energy pricing of the elastic slacks (`elastic_cost_model = energy`,
+    // opt-in): cost_factor(probability, discount) of the TARGET phase
+    // (the slacks live there), the same folding as every objective
+    // coefficient (CostHelper::cost_factor), over scale_objective.
+    const auto& target_stages = phases[next_phase_index].stages();
+    const double target_discount =
+        target_stages.empty() ? 1.0 : target_stages.front().discount_factor();
+    const bool energy_pricing = elastic_energy_pricing;
 
     for (const auto& [key, svar] :
          sim.state_variables(scene_index, phase_index))
@@ -1052,11 +1444,71 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
         continue;
       }
 
-      // Per-variable state cost from StateVariable (set at registration time
-      // by ReservoirLP, BatteryLP, etc.).  Pre-divide by scale_objective so
-      // it is consistent with the global penalty.
-      const auto link_scost =
-          (svar.scost() > 0.0) ? svar.scost() / scale_obj : 0.0;
+      double link_elastic_cost = 0.0;
+      double link_elastic_cost_ref = 0.0;
+      // `forward_accept_elastic`: the accepted repair invents state
+      // energy, priced as unserved energy (elastic_voll × factor).
+      const double link_accept_cost = m_options_.forward_accept_price
+          * svar.energy_equivalent_factor()
+          * CostHelper::cost_factor(scenario_probability(key.scenario_uid),
+                                    target_discount)
+          / scale_obj;
+      // THE elastic slack price of the state (`StateVarLink::value_cost`,
+      // `elastic_value_price`), used by every elastic clone — Phase-1
+      // filters and the elastic value cut — whatever
+      // `elastic_cost_model` is: energy valued at VOLL, in money.
+      //   value_cost     = E [$/MWh] × |factor_i| [MWh/unit] × cf
+      //   value_cost_ref = E [$/MWh] × cf            (one MWh at VOLL)
+      //   E  = elastic_voll() = max(1, system_voll()) [USD/MWh] > 0
+      //   cf = probability × discount of the TARGET phase
+      // in PHYSICAL objective units per physical state unit — the units
+      // of SparseCol::cost, which add_col_disposable divides by
+      // scale_objective: NOT ÷ scale_obj here, or it would be divided
+      // twice.  cf is the folding of every objective coefficient of the
+      // target phase LP (CostHelper::cost_factor with this scene's
+      // scenario probability), which the aperture clones inherit.
+      // A state without an energy conversion (factor 0: rights, flow
+      // states, decision variables) keeps 0 and is priced at the mean
+      // value_cost of the phase's energy states (else E × cf per unit).
+      double link_value_cost = 0.0;
+      double link_value_cost_ref = 0.0;
+      if (energy_value > 0.0) {
+        const double cf = CostHelper::cost_factor(
+            scenario_probability(key.scenario_uid), target_discount);
+        const double factor = svar.energy_equivalent_factor();
+        link_value_cost_ref = energy_value * cf;
+        if (factor != 0.0 && std::isfinite(factor)) {
+          link_value_cost = energy_value * std::abs(factor) * cf;
+        }
+        // `elastic_cost_model = energy` marker (α blend); the legacy
+        // normalised pair (÷ scale_obj) is kept for diagnostics.
+        if (energy_pricing) {
+          link_elastic_cost = factor * energy_value * cf / scale_obj;
+          link_elastic_cost_ref = energy_value * cf / scale_obj;
+        }
+        // Each state whose energy factor is not positive is reported
+        // once, when its price matters (energy model or value cuts).
+        if ((energy_pricing || elastic_value_cuts) && !(factor > 0.0)
+            && scene_index == SceneIndex {0}
+            && nonpositive_reported
+                   .emplace(std::string(key.class_name.full_name()), key.uid)
+                   .second)
+        {
+          SPDLOG_WARN(
+              "SDDP elastic price: state {}:{} ({}) has a non-positive "
+              "energy_equivalent_factor {:.6g}; its elastic slack is "
+              "priced at {}",
+              key.class_name.full_name(),
+              key.uid,
+              sim.lookup_ampl_element_name(key.class_name, key.uid),
+              factor,
+              (link_value_cost > 0.0)
+                  ? std::string_view {"VOLL x |factor|"}
+                  : std::string_view {"the mean VOLL price of the phase's "
+                                      "energy states (no energy "
+                                      "conversion)"});
+        }
+      }
 
       for (const auto& dep : svar.dependent_variables()) {
         if (dep.phase_index() != next_phase_index
@@ -1101,7 +1553,11 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
             .source_low = col_lo[svar.col()] * src_col_scale,
             .source_upp = col_hi[svar.col()] * src_col_scale,
             .var_scale = svar_scale,
-            .scost = link_scost,
+            .elastic_cost = link_elastic_cost,
+            .elastic_cost_ref = link_elastic_cost_ref,
+            .value_cost = link_value_cost,
+            .value_cost_ref = link_value_cost_ref,
+            .accept_cost = link_accept_cost,
             // Raw pointer into the simulation's state-variable registry
             // (flat_map, stable for the full solver lifetime — same
             // lifetime that already couples source and dependent LP cols).
@@ -1135,8 +1591,209 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
     // backend; `col_lo` / `col_hi` are not used past this point, so drop
     // it again (see `register_alpha_variables`).  No-op under `off`.
     if (m_options_.release_after_alpha) {
-      planning_lp().system(scene_index, phase_index).release_backend();
+      auto& sys = planning_lp().system(scene_index, phase_index);
+      sys.release_backend();
+      sys.linear_interface().park_released_cell();
     }
+  }
+}
+
+std::vector<uint8_t> SDDPMethod::scan_phase_objective_signs(
+    SceneIndex scene_index, std::string& first_negative)
+{
+  const auto& sim = planning_lp().simulation();
+  const auto num_phases = sim.phase_count();
+  std::vector<uint8_t> signs(static_cast<std::size_t>(num_phases), 1);
+
+  // Describe the first cell that breaks the proof (one INFO line names
+  // its lowest term, so a modeller sees what keeps α at the box min).
+  const auto check = [&](const LinearInterface& li,
+                         PhaseIndex phase_index,
+                         std::span<const double> obj,
+                         std::span<const double> low,
+                         std::span<const double> upp,
+                         std::span<const ColIndex> skip,
+                         double constant)
+  {
+    if (objective_terms_nonnegative(obj, low, upp, skip, constant)) {
+      return true;
+    }
+    if (first_negative.empty()) {
+      const auto m = objective_box_minimum(obj, low, upp, skip, constant);
+      std::string term = "-";
+      if (m.most_negative) {
+        const auto j = static_cast<std::size_t>(*m.most_negative);
+        const auto* label = li.col_label_at(*m.most_negative);
+        term = (label != nullptr) ? std::format("{}:{}:{}",
+                                                label->class_name,
+                                                label->variable_uid,
+                                                label->variable_name)
+                                  : std::format("col {}", j);
+        term += std::format(
+            " (cost {:.6g}, bounds [{:.6g}, {:.6g}])", obj[j], low[j], upp[j]);
+      }
+      first_negative = std::format(
+          "phase {}: objective box minimum {:.6g} (raw), lowest term {}",
+          sim.uid_of(phase_index),
+          m.value,
+          term);
+    }
+    return false;
+  };
+
+  // One cell: the live backend when loaded, else the decompressed flat
+  // snapshot, else a reconstruct that is released again (low memory:
+  // one cell live at a time, as `collect_state_variable_links` does).
+  const auto cell_nonnegative =
+      [&](SystemLP& sys, PhaseIndex phase_index, SystemKind kind)
+  {
+    auto& li = sys.linear_interface();
+    std::vector<ColIndex> skip;
+    for (const auto& [col, uid] :
+         alpha_cols_on_cell(sim, scene_index, phase_index, kind))
+    {
+      skip.push_back(col);
+    }
+    if (li.is_backend_released()) {
+      if (const auto* flat = li.flat_lp_snapshot(); flat != nullptr) {
+        // The snapshot holds the structural columns only (α and the
+        // other dynamic columns come after it).
+        return check(li,
+                     phase_index,
+                     flat->objval,
+                     flat->collb,
+                     flat->colub,
+                     skip,
+                     flat->obj_constant_raw);
+      }
+      const bool ok = check(li,
+                            phase_index,
+                            li.get_obj_coeff(),
+                            li.get_col_low_raw(),
+                            li.get_col_upp_raw(),
+                            skip,
+                            li.get_obj_constant_raw());
+      sys.release_backend();
+      li.intern_cell_scales();
+      return ok;
+    }
+    return check(li,
+                 phase_index,
+                 li.get_obj_coeff(),
+                 li.get_col_low_raw(),
+                 li.get_col_upp_raw(),
+                 skip,
+                 li.get_obj_constant_raw());
+  };
+
+  // Phase 0: no α depends on it, so it is not scanned.
+  for (const auto phase_index : iota_range<PhaseIndex>(1, num_phases)) {
+    if (setup_stop_requested()) {
+      return {};
+    }
+    bool ok = cell_nonnegative(planning_lp().system(scene_index, phase_index),
+                               phase_index,
+                               SystemKind::forward);
+    if (auto* ap_sys = planning_lp().aperture_system(scene_index, phase_index);
+        ok && ap_sys != nullptr)
+    {
+      ok = cell_nonnegative(*ap_sys, phase_index, SystemKind::aperture);
+    }
+    signs[to_size(phase_index)] = ok ? 1 : 0;
+  }
+  return signs;
+}
+
+void SDDPMethod::prove_future_cost_nonnegative(
+    std::span<const std::vector<uint8_t>> scene_phase_signs,
+    std::span<const std::string> scene_first_negative)
+{
+  planning_lp().set_future_cost_nonnegative({});
+  // The proof is computed in every mode (the reported lower bound reads
+  // it); only `auto` uses it for the alpha floor, and only `auto` logs it.
+  const bool floor_uses_proof = planning_lp().options().sddp_alpha_floor_mode()
+      == AlphaFloorMode::auto_nonneg;
+  const auto& sim = planning_lp().simulation();
+  const auto n = static_cast<std::size_t>(sim.phase_count());
+  if (n < 2) {
+    return;  // a single phase has no α to floor
+  }
+
+  // The terminal α (last phase) is the FutureCost / boundary-cut value,
+  // which may be negative (mean-shift rebase, post-horizon surplus), and a
+  // user-authored α may be negative by construction: no proof then.
+  std::string reason;
+  if (!m_options_.boundary_cuts_file.empty()) {
+    reason = "a terminal FutureCost / boundary-cut file is configured";
+  } else if (has_active_use_user_alpha(planning_lp())) {
+    reason = "a user-authored future-cost alpha (use_user_alpha) is active";
+  }
+
+  // stage_ok[q]: every objective term of phase q is >= 0 in every scene.
+  std::vector<uint8_t> stage_ok(n, 1);
+  for (const auto& signs : scene_phase_signs) {
+    if (signs.size() != n) {
+      std::ranges::fill(stage_ok, uint8_t {0});  // scan incomplete
+      break;
+    }
+    for (std::size_t q = 0; q < n; ++q) {
+      stage_ok[q] = static_cast<uint8_t>(stage_ok[q] & signs[q]);
+    }
+  }
+
+  // flags[p] = AND of stage_ok[q] over q > p; the terminal α is never
+  // floored at 0 (it IS the terminal value, see above).
+  std::vector<uint8_t> flags(n, 0);
+  std::optional<std::size_t> last_negative;
+  if (reason.empty()) {
+    bool later_ok = true;
+    for (std::size_t p = n; p-- > 0;) {
+      flags[p] = (p + 1 < n && later_ok) ? 1 : 0;
+      if (stage_ok[p] == 0U && p > 0 && !last_negative) {
+        last_negative = p;
+      }
+      later_ok = later_ok && (p == 0 || stage_ok[p] != 0U);
+    }
+  }
+  const auto n_proven =
+      static_cast<std::size_t>(std::ranges::count(flags, uint8_t {1}));
+  planning_lp().set_future_cost_nonnegative(std::move(flags));
+
+  if (!floor_uses_proof) {
+    SPDLOG_DEBUG(
+        "SDDP: future cost proven >= 0 on {} of {} non-terminal phases "
+        "(alpha_floor_mode = box_min: not used for the alpha floor)",
+        n_proven,
+        n - 1);
+    return;
+  }
+  if (!reason.empty()) {
+    SPDLOG_INFO(
+        "SDDP: alpha_floor_mode=auto: the alpha floor is the cut box "
+        "minimum (not clamped at 0): {}",
+        reason);
+  } else if (last_negative) {
+    const auto it = std::ranges::find_if(
+        scene_first_negative, [](const std::string& d) { return !d.empty(); });
+    SPDLOG_INFO(
+        "SDDP: alpha_floor_mode=auto: the objective of phase {} can be "
+        "negative on its column box (negative cost, reward or a priced "
+        "column with a negative bound; {}): alpha floored at max(0, cut "
+        "box minimum) on {} of {} phases, at the cut box minimum before "
+        "phase {}",
+        sim.uid_of(PhaseIndex {static_cast<Index>(*last_negative)}),
+        it != scene_first_negative.end() ? std::string_view {*it}
+                                         : std::string_view {"?"},
+        n_proven,
+        n - 1,
+        sim.uid_of(PhaseIndex {static_cast<Index>(*last_negative)}));
+  } else {
+    SPDLOG_INFO(
+        "SDDP: alpha_floor_mode=auto: the future cost is provably >= 0 "
+        "(every later phase objective >= 0 on its column box): alpha "
+        "floored at max(0, cut "
+        "box minimum) on all {} non-terminal phases",
+        n_proven);
   }
 }
 
@@ -1231,8 +1888,12 @@ void SDDPMethod::capture_state_variable_values(
 // ── Elastic filter via LP clone (PLP pattern) ───────────────────────────────
 
 std::optional<SDDPMethod::ElasticResult> SDDPMethod::elastic_solve(
-    SceneIndex scene_index, PhaseIndex phase_index, const SolverOptions& opts)
+    SceneIndex scene_index,
+    PhaseIndex phase_index,
+    const SolverOptions& opts,
+    std::optional<ElasticFilterMode> mode)
 {
+  const auto elastic_mode = mode.value_or(m_options_.elastic_filter_mode);
   if (!phase_index) {
     return std::nullopt;
   }
@@ -1246,13 +1907,18 @@ std::optional<SDDPMethod::ElasticResult> SDDPMethod::elastic_solve(
   auto elastic_opts = opts;
   // Crossover MUST stay enabled: the feasibility-cut builder reads
   // row duals (`get_row_price()`) off the fixing equations to
-  // compute Farkas-ray coefficients for the classical Benders fcut
+  // compute elastic-dual coefficients for the classical Benders fcut
   // (PLP / Birge-Louveaux convention).  Barrier solutions without
   // crossover produce interior-point multipliers that are noisy and
-  // non-vertex — they cannot be used as a Farkas ray.  The crossover
+  // non-vertex — they cannot be used as cut coefficients.  The crossover
   // step converts to a vertex optimum where row duals are well-
   // defined and α-free fcuts have non-trivial state coefficients.
   elastic_opts.crossover = CrossoverMode::primal;
+  // `elastic_algorithm`: the clone's algorithm,
+  // independent of the forward pass by default (dual simplex: exact
+  // vertex duals; barrier locates a tiny V only to its tolerance).
+  elastic_opts.algorithm =
+      resolve_elastic_algorithm(m_options_.elastic_algorithm, opts.algorithm);
 
   // Scale the elastic penalty by cost_factor so it is consistent with all
   // other LP objective coefficients that go through stage_ecost / cost_factor.
@@ -1289,19 +1955,83 @@ std::optional<SDDPMethod::ElasticResult> SDDPMethod::elastic_solve(
   // AgrElastici) — NO dep_scale_phys, NO phase_discount,
   // `scaled_penalty` unused.  `scale_obj` lifts the stored raw rc to
   // the LP-folded "physical" convention inside the policy.
-  // farkas_recursive prices both directions flat at 1.0 (the review's
+  // elastic_recursive prices both directions flat at 1.0 (the review's
   // eᵀy⁺ + eᵀy⁻ — no tilt).
   ElasticCostPolicy cost_policy {};
-  if (m_options_.elastic_filter_mode == ElasticFilterMode::state_repair) {
+  // `elastic_energy_alpha` / `elastic_base_cost`: energy-priced slacks
+  // cost (1 − α) · base + α · w (α = 1: pure energy, α = 0: uniform).
+  cost_policy.energy_alpha = m_options_.elastic_energy_alpha;
+  cost_policy.base_cost = m_options_.elastic_base_cost.value_or(
+      mean_value_energy_weight(prev_state.outgoing_links));
+  if (m_options_.elastic_energy_alpha < 1.0
+      && !m_elastic_base_logged_.exchange(true))
+  {
+    SPDLOG_INFO(
+        "SDDP elastic price: (1 - {:.4g}) x base {:.6g} + {:.4g} x energy "
+        "weight ({}; first at s{} p{})",
+        m_options_.elastic_energy_alpha,
+        cost_policy.base_cost,
+        m_options_.elastic_energy_alpha,
+        m_options_.elastic_base_cost.has_value()
+            ? "elastic_base_cost"
+            : "base = mean energy weight of the phase's elastic states",
+        uid_of(scene_index),
+        uid_of(phase_index));
+  }
+  SPDLOG_DEBUG("SDDP elastic [s{} p{}]: alpha {:.4g} base_cost {:.6g}",
+               uid_of(scene_index),
+               uid_of(phase_index),
+               cost_policy.energy_alpha,
+               cost_policy.base_cost);
+  if (elastic_mode == ElasticFilterMode::state_repair) {
     cost_policy.model = ElasticCostPolicy::Model::plp_unit_rc_tilt;
     cost_policy.scale_objective = scale_obj;
-  } else if (m_options_.elastic_filter_mode
-             == ElasticFilterMode::farkas_recursive)
-  {
+  } else if (elastic_mode == ElasticFilterMode::elastic_recursive) {
     cost_policy.model = ElasticCostPolicy::Model::unit;
   }
+  // Box-edge nudge (`fcut_strip_edge_duals`): a trial parked exactly on
+  // its emin / emax gets a degenerate fixing-row dual that prices it in
+  // the cut although moving it repairs nothing.  Not under state_repair
+  // (PLP AgrElastici parity).
+  if (m_options_.fcut_strip_edge_duals
+      && elastic_mode != ElasticFilterMode::state_repair)
+  {
+    using enum FcutEdgeDualMode;
+    const auto edge_mode = m_options_.fcut_edge_dual_mode;
+    // Every mode but `off`: slacks without trial-dependent caps (the
+    // dependent column's box already bounds the state).  A binding cap
+    // prices the cap instead of the state: |σ| > c and a cut that may
+    // not cut its own trial (review G1).
+    cost_policy.uncapped_slacks = edge_mode != off;
+    // Exact: free the redundant box bound of an edge
+    // state in the clone (its reduced cost is the degenerate part of
+    // the dual); no nudge, no extra solve.
+    cost_policy.edge_free_bound = edge_mode == free_bound;
+    // Exact post-process: σ − rc(dep) with the corrected intercept.
+    cost_policy.edge_rc_strip = edge_mode == rc_strip || edge_mode == both;
+    if (edge_mode == nudge || edge_mode == both) {
+      cost_policy.edge_nudge = kElasticEdgeNudge;
+      // Consumed-nudge shrink (`fcut_edge_nudge_shrink`): a repair
+      // smaller than the nudge is re-solved inside the box with a
+      // uniform floored nudge instead of at the edge.
+      // κ < 0.5: the separation guarantee is (1 − 2κ)·V.
+      cost_policy.edge_nudge_shrink =
+          std::clamp(m_options_.fcut_edge_nudge_shrink, 0.0, 0.45);
+    }
+    // Installed-fcut slack price (`fcut_slack_cost_factor`, default 2;
+    // 1 = legacy tie with the state slack).  A non-positive value would
+    // make the cut rows free to relax: fall back to the legacy 1.
+    cost_policy.fcut_z_factor = m_options_.fcut_slack_cost_factor > 0.0
+        ? m_options_.fcut_slack_cost_factor
+        : 1.0;
+  }
 
-  // farkas_recursive: enumerate the feasibility-cut rows already
+  // `elastic_second_pass`: re-solve the clone warm
+  // from pass 1 and read the cut's duals / V from that vertex.
+  cost_policy.second_pass =
+      elastic_second_pass_algorithm(m_options_.elastic_second_pass);
+
+  // elastic_recursive: enumerate the feasibility-cut rows already
   // installed in THIS phase's LP so `elastic_filter_solve` can relax
   // each one with a `+z_r` slack in the clone (Füllner–Rebennack
   // §17.2 `+ I z`).  The cut store is the authoritative registry:
@@ -1311,11 +2041,37 @@ std::optional<SDDPMethod::ElasticResult> SDDPMethod::elastic_solve(
   // row-shift bookkeeping.  Feasibility cuts are never cut-shared
   // (scene-local by design), so the scene's own store is complete.
   std::vector<RowIndex> fcut_rows;
-  if (m_options_.elastic_filter_mode == ElasticFilterMode::farkas_recursive) {
+  if (elastic_mode == ElasticFilterMode::elastic_recursive) {
     const auto phase_uid = uid_of(phase_index);
+    bool has_ocuts = false;
     for (const auto& sc : m_cut_store_.at(scene_index)) {
       if (sc.type == CutType::Feasibility && sc.phase_uid == phase_uid) {
         fcut_rows.push_back(sc.row);
+      } else if (sc.type == CutType::Optimality && sc.phase_uid == phase_uid) {
+        has_ocuts = true;
+      }
+    }
+    // An α still pinned above (bootstrap [0, 0]) with optimality cuts
+    // installed would turn those cuts into hard rows on the states: the
+    // clone's V, and the fcut, would then include future-cost
+    // infeasibility that no state change of a feasible master can avoid
+    // (review G7). bound_alpha frees α with its first
+    // cut; this guards that invariant.
+    if (has_ocuts) {
+      const auto upp = li.get_col_upp_raw();
+      for (const auto& [col, uid] : alpha_cols_on_cell(
+               planning_lp().simulation(), scene_index, phase_index))
+      {
+        if (upp[col] < 0.5 * LinearProblem::DblMax) {
+          SPDLOG_WARN(
+              "SDDP elastic [s{} p{}]: future-cost column {} is bounded "
+              "above ({:.6g}) with optimality cuts installed — the "
+              "elastic feasibility cut may be invalid",
+              uid_of(scene_index),
+              uid_of(phase_index),
+              uid,
+              upp[col]);
+        }
       }
     }
   }
@@ -1324,7 +2080,7 @@ std::optional<SDDPMethod::ElasticResult> SDDPMethod::elastic_solve(
   // relaxed bounds before cut construction.  Other modes use the regular
   // elastic filter (cuts may be averaged via build_multi_cuts at the
   // call site).
-  auto result = (m_options_.elastic_filter_mode == ElasticFilterMode::chinneck)
+  auto result = (elastic_mode == ElasticFilterMode::chinneck)
       ? chinneck_filter_solve(
             li, prev_state.outgoing_links, scaled_penalty, elastic_opts)
       : m_benders_cut_.elastic_filter_solve(li,

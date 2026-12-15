@@ -6,6 +6,9 @@
  *            see LICENSING.md
  */
 
+#include <cstddef>
+#include <vector>
+
 #include <doctest/doctest.h>
 #include <gtopt/sddp_cut_sharing.hpp>
 #include <gtopt/sddp_method.hpp>
@@ -206,7 +209,10 @@ TEST_CASE(  // NOLINT
 {
   using namespace gtopt;
 
+  // Legacy broadcast (`share_cut_own_scene = true`): every cut lands on
+  // every scene, its own scene included.
   auto planning = make_2scene_3phase_hydro_planning(0.7, 0.3);
+  planning.options.sddp_options.share_cut_own_scene = true;
   PlanningLP plp(std::move(planning));
 
   const auto num_scenes = static_cast<Index>(plp.simulation().scenes().size());
@@ -311,6 +317,57 @@ TEST_CASE(  // NOLINT
           == doctest::Approx(8.0));
     CHECK(li_s1.get_row_low()[s1_r2] == doctest::Approx(80.0));
   }
+}
+
+TEST_CASE(  // NOLINT
+    "share_cuts_for_phase multicut - no duplicate on the source scene")
+{
+  using namespace gtopt;
+
+  //: the backward pass already installed each cut on its
+  // own scene, so the default broadcast adds only the OTHER scenes'
+  // cuts: scene 0 gets scene 1's cut, scene 1 gets scene 0's two cuts.
+  auto planning = make_2scene_3phase_hydro_planning(0.7, 0.3);
+  PlanningLP plp(std::move(planning));
+  REQUIRE_FALSE(plp.options().sddp_share_cut_own_scene());
+
+  StrongIndexVector<SceneIndex, std::vector<SparseRow>> scene_cuts;
+  scene_cuts.resize(2);
+  for (const double rhs : {40.0, 60.0}) {
+    SparseRow cut;
+    cut.lowb = rhs;
+    cut.uppb = LinearProblem::DblMax;
+    cut[ColIndex {
+        0,
+    }] = rhs / 10.0;
+    scene_cuts[first_scene_index()].push_back(cut);
+  }
+  SparseRow cut_s1;
+  cut_s1.lowb = 80.0;
+  cut_s1.uppb = LinearProblem::DblMax;
+  cut_s1[ColIndex {
+      0,
+  }] = 8.0;
+  scene_cuts[SceneIndex {1}].push_back(cut_s1);
+
+  auto& li_s0 =
+      plp.system(first_scene_index(), first_phase_index()).linear_interface();
+  auto& li_s1 =
+      plp.system(SceneIndex {1}, first_phase_index()).linear_interface();
+  const auto rows_s0_before = li_s0.get_numrows();
+  const auto rows_s1_before = li_s1.get_numrows();
+
+  share_cuts_for_phase(
+      first_phase_index(), scene_cuts, CutSharingMode::multicut, plp);
+
+  REQUIRE(li_s0.get_numrows() == rows_s0_before + 1);
+  REQUIRE(li_s1.get_numrows() == rows_s1_before + 2);
+  const auto r0 = RowIndex {static_cast<Index>(rows_s0_before)};
+  CHECK(li_s0.get_row_low()[r0] == doctest::Approx(80.0));
+  const auto s1_r0 = RowIndex {static_cast<Index>(rows_s1_before)};
+  const auto s1_r1 = RowIndex {static_cast<Index>(rows_s1_before + 1)};
+  CHECK(li_s1.get_row_low()[s1_r0] == doctest::Approx(40.0));
+  CHECK(li_s1.get_row_low()[s1_r1] == doctest::Approx(60.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -620,58 +677,75 @@ TEST_CASE(  // NOLINT
 }
 
 // ---------------------------------------------------------------------------
-// share_cuts_for_phase — multicut broadcasts all cuts to all scenes
+// share_cuts_for_phase — multicut broadcasts every cut to every OTHER scene
 // ---------------------------------------------------------------------------
 
 TEST_CASE(  // NOLINT
-    "share_cuts_for_phase multicut broadcasts every scene's cut to all scenes")
+    "share_cuts_for_phase multicut broadcasts each scene's cut to the others")
 {
   using namespace gtopt;
 
-  auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
-  PlanningLP plp(std::move(planning));
+  // Default: the backward pass already installed scene S's
+  // cut on S's own LP, so the broadcast skips the source scene: 2 cuts,
+  // each lands on the one other scene → +1 row per scene.
+  // `share_cut_own_scene = true` restores the legacy duplicate copy:
+  // every cut on every scene → +2 rows per scene.
+  for (const bool own_scene : {false, true}) {
+    CAPTURE(own_scene);
+    auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
+    if (own_scene) {
+      planning.options.sddp_options.share_cut_own_scene = true;
+    }
+    PlanningLP plp(std::move(planning));
+    CHECK(plp.options().sddp_share_cut_own_scene() == own_scene);
 
-  SDDPOptions sddp_opts;
-  sddp_opts.max_iterations = 0;
-  sddp_opts.enable_api = false;
-  sddp_opts.cut_sharing = CutSharingMode::multicut;
-  SDDPMethod sddp(plp, sddp_opts);
-  REQUIRE(sddp.ensure_initialized().has_value());
+    SDDPOptions sddp_opts;
+    sddp_opts.max_iterations = 0;
+    sddp_opts.enable_api = false;
+    sddp_opts.cut_sharing = CutSharingMode::multicut;
+    SDDPMethod sddp(plp, sddp_opts);
+    REQUIRE(sddp.ensure_initialized().has_value());
 
-  constexpr PhaseIndex target_phase {0};
-  const auto num_scenes = static_cast<Index>(plp.simulation().scenes().size());
-  REQUIRE(num_scenes == 2);
+    constexpr PhaseIndex target_phase {0};
+    const auto num_scenes =
+        static_cast<Index>(plp.simulation().scenes().size());
+    REQUIRE(num_scenes == 2);
 
-  // Scene 0's cut references varphi_0; scene 1's references varphi_1 — the
-  // backward-pass retarget the loader mirrors.  share_cuts_for_phase then
-  // broadcasts both to every scene-LP (mechanically like `max`, valid here
-  // because each cut pins its own dedicated varphi_s).
-  StrongIndexVector<SceneIndex, std::vector<SparseRow>> scene_cuts;
-  scene_cuts.resize(num_scenes);
-  for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
-    const auto* vs = find_alpha_state_var(
-        plp.simulation(), si, target_phase, si);  // varphi_si
-    REQUIRE(vs != nullptr);
-    SparseRow cut;
-    cut[vs->col()] = 1.0;
-    cut[ColIndex {0}] = 0.5;  // a structural state coefficient
-    cut.lowb = 5.0 + static_cast<double>(static_cast<std::size_t>(si));
-    cut.uppb = LinearProblem::DblMax;
-    scene_cuts[si].push_back(cut);
-  }
+    // Scene 0's cut references varphi_0; scene 1's references varphi_1 —
+    // the backward-pass retarget the loader mirrors.  share_cuts_for_phase
+    // then broadcasts both (valid because each cut pins its own dedicated
+    // varphi_s).
+    StrongIndexVector<SceneIndex, std::vector<SparseRow>> scene_cuts;
+    scene_cuts.resize(num_scenes);
+    for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
+      const auto* vs = find_alpha_state_var(
+          plp.simulation(), si, target_phase, si);  // varphi_si
+      REQUIRE(vs != nullptr);
+      SparseRow cut;
+      cut[vs->col()] = 1.0;
+      cut[ColIndex {0}] = 0.5;  // a structural state coefficient
+      cut.lowb = 5.0 + static_cast<double>(static_cast<std::size_t>(si));
+      cut.uppb = LinearProblem::DblMax;
+      scene_cuts[si].push_back(cut);
+    }
 
-  const auto rows_before = plp.system(first_scene_index(), target_phase)
-                               .linear_interface()
-                               .get_numrows();
+    std::vector<Index> rows_before;
+    for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
+      rows_before.push_back(
+          plp.system(si, target_phase).linear_interface().get_numrows());
+    }
 
-  share_cuts_for_phase(target_phase, scene_cuts, CutSharingMode::multicut, plp);
+    share_cuts_for_phase(
+        target_phase, scene_cuts, CutSharingMode::multicut, plp);
 
-  // Both cuts land on every scene-LP (2 cuts → +2 rows per scene).
-  for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
-    CAPTURE(si);
-    const auto rows_after =
-        plp.system(si, target_phase).linear_interface().get_numrows();
-    CHECK(rows_after == rows_before + 2);
+    const Index expected_added = own_scene ? num_scenes : num_scenes - 1;
+    for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
+      CAPTURE(si);
+      const auto rows_after =
+          plp.system(si, target_phase).linear_interface().get_numrows();
+      CHECK(rows_after
+            == rows_before.at(static_cast<std::size_t>(si)) + expected_added);
+    }
   }
 }
 

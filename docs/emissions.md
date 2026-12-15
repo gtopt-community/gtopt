@@ -92,12 +92,13 @@ the stages of a window:
 ```
 
 The zone then carries the running total of the window's emissions,
-`EmissionZone/cumulative_sol` [t], which restarts at 0 at the first
-stage of every window; the cap row (`EmissionZone/cap_dual`, the carbon
-price of the budget) is at the window's last stage, soft with
-`cap_cost`.  The running total is a state variable, so under SDDP an
-annual budget spanning several phases gets Benders cuts on the
-remaining budget, like a reservoir.  Years and months follow the stage
+`EmissionZone/cumulative_sol` [t] per block (`efin_sol` at each stage
+end), which restarts at 0 at the first stage of every window; the cap
+row (`EmissionZone/cap_dual`, the carbon price of the budget) is at the
+window's last stage, soft with `cap_cost`.  The running total is a
+stock on the common storage base (`StorageLP`, as the `AllowancePool`
+bank), so under SDDP an annual budget spanning several phases gets
+Benders cuts on the remaining budget, like a reservoir.  Years and months follow the stage
 `month` when every stage has one, else the stage durations (8760 h per
 year).  For cap-and-trade with banking across windows use an
 `AllowancePool` instead (the two are exclusive on one zone).
@@ -274,8 +275,11 @@ in the tCO₂e the converter stamped (converted at `--carbon-price`).
 
 With `--set model_options.objective_mode=emissions` the LP minimizes
 emissions instead of cost.  The dispatch costs of the generators are
-dropped and each zone's tonne is weighted by its `price` relative to the
-**reference zone** (`model_options.emission_slack_zone`: the only zone
+dropped, and so are the money costs of buying or converting a carrier
+(`GasSupply.cost`, `CarrierProcess.vcost` of an import or a plant,
+`CarrierConverter.ocost`, LNG cargo / spot prices): the fuel emits where
+it is burnt, at its `EmissionSource`.  Each zone's tonne is weighted
+by its `price` relative to the **reference zone** (`model_options.emission_slack_zone`: the only zone
 by default).  All other objective terms — unserved demand, penalties,
 start-up costs, storage terminal values, boundary cuts — are read as
 tCO₂-eq of that zone; the converters' `--only-emissions` option writes
@@ -308,11 +312,91 @@ gtopt_emission_dual case.json --out em_dual/ --cost-output out_cost
 |---|---|---|
 | `em_dual/Reservoir/emission_value_dual.parquet` | `Reservoir/water_value_dual` of the emissions run | tCO₂-eq/hm³ |
 | `em_dual/Battery/emission_value_dual.parquet` | `Battery/energy_dual` of the emissions run | tCO₂-eq/MWh |
+| `em_dual/LngTerminal/emission_value_dual.parquet` | `LngTerminal/energy_dual` of the emissions run | tCO₂-eq/m³_LNG |
+| `em_dual/GasNode/emission_value_dual.parquet` | `GasNode/balance_dual` of the emissions run | tCO₂-eq/km³ |
 
 Each table has the usual `scenario, stage, block, uid, value` columns
 plus `unit`, `objective_mode` and, with `--cost-output`, the cost-mode
 dual of the same cell as `cost_value`.  `--emissions-output DIR` reuses
 an existing emissions-objective run.
+
+### LNG tank-fed plants
+
+The cost objective only reports the emissions nobody pays for, such as
+the LNG flare (CO₂ + 29.8 × CH₄ slip: 1.47134 tCO₂-eq/m³_LNG by
+default).  The emissions objective counts them.  A plant fed from an
+`LngTerminal` pays no fuel price, but it emits
+`link heat_rate × combustion_co2_factor`.  The default factor is
+1.268 tCO₂/m³_LNG, so a 0.3 m³/MWh CCGT emits 0.3804 tCO₂/MWh
+([gas.md](elements/gas.md#lng-terminal-lng_terminal_array)).
+
+A `GasTurbine` fed from a `GasNode` likewise emits
+`heat_rate × GasNode.combustion_co2_factor` when its generator has no
+emission data of its own.  The default 2.113 tCO₂/km³ is IPCC
+56.1 tCO₂/TJ, which is on the **net (lower) calorific value**, × the
+LHV 37.67 GJ/km³ of the gas (the LNG 22.6 GJ/m³_LNG over 0.6 km³ per
+m³_LNG; 1.268 = 0.6 × 2.113).  For a gas quoted on HHV, LHV ≈ 0.9 HHV.
+A 0.2 km³/MWh turbine emits 0.4226 tCO₂/MWh.
+
+The own rate of a tank-fed plant is not its **marginal** emission rate.
+The extra MWh draws `hr/(1 − α)` m³ from the tank, where α is the
+regasifier own use, and that gas had an alternative fate.
+`gtopt_marginal_units.lng.tank_fed_rate` gives the consequential rate
+
+```math
+e^{\text{cons}} = e^{\text{own}} + \frac{h}{1-\alpha}\,\bigl(e^{\text{regas}} - \lambda\bigr)
+```
+
+λ [tCO₂-eq/m³_LNG] is the emission value of one more m³ in the tank.
+It is the tank dual of the emissions run (`gtopt_emission_dual`) when
+that run operates the tank as the cost run does; otherwise it is the
+finite difference of the cost-dispatched emissions in the tank level.
+λ takes these values:
+
+- the flare CO₂-eq when the gas would be flared;
+- 0 when it would only reduce a purchase;
+- the displaced emissions when it would be burnt later;
+- for a rerouted cargo, 0 at the national boundary (gtopt's inventory)
+  and its combustion abroad, 1.268 tCO₂/m³, at the global boundary.
+
+LNG economics cases (`scripts/gtopt_lng_econ`): CCGT at 0.3 m³/MWh,
+coal 0.95 tCO₂/MWh, diesel 0.75 tCO₂/MWh, week stages.  The cost
+dispatch gives these LMEFs, as the scipy finite difference of the
+accounted emissions (`gtopt_marginal_units/tests/test_lng_lmef.py`):
+
+| Case | Margin | LMEF [tCO₂-eq/MWh] | λ [tCO₂-eq/m³_LNG] |
+|---|---|---|---|
+| balanced, spot cargo marginal | CCGT on bought LNG | +0.3804 | 0 |
+| gas kept for its terminal value | coal (weeks 1, 3) / CCGT (week 2) | +0.95 / +0.3804 | 0 |
+| hard take-or-pay, solar curtailed | solar | 0 | +1.268 |
+| surplus flared (98 % destruction) | CCGT burning gas otherwise flared | −0.0610 (CO₂ only +0.0132) | +1.4713 |
+| surplus flared (91 %, Plant et al. 2022) | same | −0.2989 | +2.2642 |
+| surplus rerouted, national boundary | CCGT | +0.3804 | 0 |
+| surplus rerouted, global boundary | CCGT | 0 | +1.268 |
+| one cargo saved for a diesel week | coal / diesel / coal | +0.95 / +0.75 / +0.95 | −1.232 |
+
+In the flare case the LMEF is negative.  The extra MWh burns
+0.3 m³ that would otherwise be flared, and flaring the gas emits more
+CO₂-eq than burning it, because of the methane slip.  In the multi-stage
+case the margin is intertemporal.  One more MWh of gas now costs one
+MWh of diesel later: `tank_fed_rate(0.3804, 0.3, −1.232) = 0.75`.  The
+regasifier adds `h/(1 − α)·e_regas` per MWh; with α = 1.5 % burnt at
+1.268 tCO₂/m³ that is +0.0058 tCO₂/MWh.  State the boundary
+(national / global) with every figure for rerouted gas.
+
+`gtopt_marginal_units` applies this rate to every tank-fed plant
+(`LngTerminal.generators`) in the zone and sensitivity attributions.
+By default λ comes from the cost run's tank value
+`LngTerminal/energy_dual` [USD/m³] and the outlet it matches: −flare
+cost → flare CO₂-eq, −reroute cost → 0 or 1.268 tCO₂/m³
+(`--lng-reroute-boundary national|global`), a purchase cost → 0, the
+cost gap to a unit `m` over `h` → `(e_own − e_m)/h`.  A value that
+matches no outlet leaves the plant at its own rate (warning).
+`--lng-emission-value DIR` takes λ = −the tank value of an
+emissions-objective run instead (`gtopt_emission_dual` output).
+`--lng-regas-own-use` and `--lng-regas-rate` give α and `e_regas`.  On
+the flare cell the bus LMEF is −0.0610 tCO₂-eq/MWh, not the plant's
++0.3804 tCO₂/MWh.
 
 ## Marginal emissions per bus and hour
 
@@ -358,6 +442,13 @@ lmp = ds.bus_lmp_and_emission(carbon_price=50)    # price + carbon adder
 Use cases: emission factors for hourly carbon accounting (Scope 2
 market-based / 24×7 matching), siting of new demand or storage where it
 avoids most emissions, and carbon-price sensitivity of nodal prices.
+
+`run_gtopt` runs this on the final output of a run:
+`run_gtopt case --postproc all` (or `--market cl`) writes the marginal
+units, the emissions per unit / block / stage with the average
+intensity, and the marginal emission factor per bus and block to
+`<output>/postproc/` (see
+[run_gtopt](scripts-guide.md#market-conventions-and-final-analyses---market---postproc)).
 
 Run `gtopt-marginal-units --help` for all options (tolerances, zone mode,
 single-bus mode, report size). Zones: `--zone-mode congestion|physical|both`.

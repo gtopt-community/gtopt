@@ -18,6 +18,7 @@ import csv
 import json
 import logging
 import math
+import subprocess
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +28,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from gtopt_shared.output_reader import read_stream_pandas
 from gtopt_shared.pampl_ident import pampl_ident_collisions, unique_pampl_idents
 from gtopt_shared.testing.roundtrip import gtopt_binary, solve_cost
 from plexos2gtopt import gtopt_writer as W
@@ -38,6 +40,7 @@ from plexos2gtopt.entities import (
     FuelSpec,
     GeneratorSpec,
     UserConstraintSpec,
+    WaterwaySpec,
 )
 from plexos2gtopt.main import make_parser
 from plexos2gtopt.plexos_csv import read_long, read_wide
@@ -711,18 +714,19 @@ def _convert_and_solve(
 @_NEEDS_GTOPT
 def test_e2e_merit_order(tmp_path: Path) -> None:
     """250 MW × 24 h; G1 200 MW @20, G2 300 MW @40 → 144000, LMP 40."""
-    pd = pytest.importorskip("pandas")
+    pytest.importorskip("pandas")
     kit, bus = _merit_kit(250.0)
     _thermal(kit, bus, "G1", 200.0, 20.0)
     _thermal(kit, bus, "G2", 300.0, 40.0)
     root = _write_bundle(tmp_path / "bundle", kit, 1, {})
     cost, out, _ = _convert_and_solve(tmp_path, root, 1)
     assert cost == pytest.approx(144_000.0, rel=1e-6)
-    dual = next((out / "Bus").glob("balance_dual*"))
-    frame = pd.read_parquet(dual) if dual.suffix == ".parquet" else pd.read_csv(dual)
+    # Any output_partition / format: the reader adds the scene / phase keys.
+    frame = read_stream_pandas(out, "Bus/balance_dual")
+    assert frame is not None
+    keys = ("scene", "phase", "scenario", "stage", "block", "uid")
     values = frame.select_dtypes("number").drop(
-        columns=[c for c in ("stage", "block", "scenario", "uid") if c in frame],
-        errors="ignore",
+        columns=[c for c in keys if c in frame], errors="ignore"
     )
     assert values.to_numpy() == pytest.approx(40.0, rel=1e-6)
 
@@ -857,7 +861,8 @@ def _convert_mini(
     }
     options.update(opts)
     assert conv.convert_plexos_bundle(options) == 0
-    return json.loads((out / "mini.json").read_text())
+    planning: dict[str, Any] = json.loads((out / "mini.json").read_text())
+    return planning
 
 
 def _coal(planning: dict[str, Any]) -> dict[str, Any]:
@@ -931,8 +936,76 @@ def test_read_caps_from_accdb_streams_only_cap_rows(
     accdb.write_text("x")
     monkeypatch.setattr(pbl, "_have_mdb_tools", lambda: True)
     monkeypatch.setattr(pbl, "_mdb_table", lambda _p, t: tables.get(t))
-    monkeypatch.setattr(pbl.subprocess, "Popen", lambda *_a, **_k: _FakePopen(body))
+    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: _FakePopen(body))
     rec = _one(pbl.read_fuel_offtake_constraints_from_accdb(accdb) or [])
     assert rec.day_totals == pytest.approx((240.0,))
     monkeypatch.setattr(pbl, "_have_mdb_tools", lambda: False)
     assert pbl.read_fuel_offtake_constraints_from_accdb(accdb) is None
+
+
+# ---------------------------------------------------------------------------
+# ELTORO never drains; seepage has no traversal time
+# ---------------------------------------------------------------------------
+
+
+def _eltoro_kit(max_flow: float | None, penalty: float) -> DbKit:
+    kit = DbKit()
+    res = kit.obj("Storage", "ELTORO")
+    kit.sysprop("Storage", res, "Max Volume", 100.0)
+    kit.sysprop("Storage", res, "Initial Volume", 50.0)
+    vert = kit.obj("Waterway", "Vert_ELTORO")
+    if max_flow is not None:
+        kit.sysprop("Waterway", vert, "Max Flow", max_flow)
+    kit.sysprop("Waterway", vert, "Max Flow Penalty", penalty)
+    return kit
+
+
+@pytest.mark.parametrize(
+    ("max_flow", "penalty"), [(None, 0.0), (500.0, -1.0), (0.0, 3.6), (None, 3.6)]
+)
+def test_eltoro_never_drains_by_default(
+    tmp_path: Path, max_flow: float | None, penalty: float
+) -> None:
+    """ELTORO never spills, whatever the PLEXOS Vert_ELTORO Max Flow says."""
+    assert "ELTORO" in P.DEFAULT_NEVER_DRAIN
+    kit = _eltoro_kit(max_flow, penalty)
+    spec = _one(P.extract_reservoirs(kit.db, bundle(tmp_path)))
+    assert spec.never_drain is True
+    entry = W.build_reservoir_array((spec,))[0]
+    assert entry["spillway_capacity"] == 0.0
+    assert "spillway_cost" not in entry
+    assert "spill_junction" not in entry
+    names = {w.name for w in P.extract_waterways(kit.db, bundle(tmp_path))}
+    assert "Vert_ELTORO" not in names
+
+
+def test_seepage_never_gets_traversal_time() -> None:
+    """PLEXOS Traversal Time is copied to waterways, never to seepage."""
+    ways = (
+        WaterwaySpec(
+            object_id=1,
+            name="Filt_Laja",
+            storage_from="A",
+            storage_to="B",
+            travel_time=2.0,
+        ),
+        WaterwaySpec(
+            object_id=2,
+            name="filt_X",
+            storage_from="A",
+            storage_to="B",
+            travel_time=1.0,
+        ),
+        WaterwaySpec(
+            object_id=3,
+            name="Post_Antuco",
+            storage_from="A",
+            storage_to="B",
+            travel_time=1.5,
+        ),
+    )
+    out = {w["name"]: w for w in W.build_waterway_array(ways)}
+    assert "travel_time" not in out["Filt_Laja"]
+    assert "travel_time" not in out["filt_X"]
+    assert out["Post_Antuco"]["travel_time"] == pytest.approx(1.5)
+    assert out["Post_Antuco"]["travel_mode"] == "lag"

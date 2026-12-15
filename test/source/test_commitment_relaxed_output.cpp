@@ -107,7 +107,8 @@ TEST_CASE("Relaxed Commitment status_sol keeps the LP value")  // NOLINT
   const PlanningOptionsLP options(popts);
   const auto simulation = make_simulation();
   SimulationLP simulation_lp(simulation, options);
-  SystemLP system_lp(make_system(/*simple=*/false), simulation_lp);
+  const auto system = make_system(/*simple=*/false);
+  SystemLP system_lp(system, simulation_lp);
   auto&& li = system_lp.linear_interface();
   REQUIRE(li.resolve().has_value());
 
@@ -156,7 +157,8 @@ TEST_CASE("Relaxed SimpleCommitment status_sol keeps the LP value")  // NOLINT
   const PlanningOptionsLP options(popts);
   const auto simulation = make_simulation();
   SimulationLP simulation_lp(simulation, options);
-  SystemLP system_lp(make_system(/*simple=*/true), simulation_lp);
+  const auto system = make_system(/*simple=*/true);
+  SystemLP system_lp(system, simulation_lp);
   auto&& li = system_lp.linear_interface();
   REQUIRE(li.resolve().has_value());
 

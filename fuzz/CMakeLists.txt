@@ -1,7 +1,18 @@
-# libFuzzer targets for the gtopt input parsers (fuzz/README.md).
+# Fuzz harnesses of the gtopt input parsers (fuzz/README.md).  Two builds
+# of the same harness sources:
 #
-# Enabled from the all/ super-project with -DGTOPT_BUILD_FUZZERS=ON; needs
-# clang (libFuzzer).  Configure together with -DUSE_SANITIZER='Address;Undefined'
+# - GTOPT_BUILD_FUZZERS=ON (clang): libFuzzer targets fuzz_<t> for the long,
+#   opt-in runs, plus a ctest fuzz.<t>.corpus replaying each committed
+#   corpus with -runs=0;
+# - otherwise GTOPT_FUZZ_REPLAY=ON (default, any compiler, with the tests):
+#   each harness linked to replay_main.cpp, a plain driver that runs it once
+#   per committed corpus file (seeds and past crash inputs), as the ordinary
+#   fast ctest fuzz.<t>.replay (label fuzz).  A regression, or a harness
+#   that no longer compiles, then fails the regular suite.  gtopt-stability
+#   links the same replay_main.cpp (no copy).
+#
+# The libFuzzer build is enabled from the all/ super-project with
+# -DGTOPT_BUILD_FUZZERS=ON; needs clang (libFuzzer).  Configure together with -DUSE_SANITIZER='Address;Undefined'
 # so a fuzz-found bug is a sanitizer report, not silent memory corruption.
 # tools/run_fuzzers.sh builds and runs them; the local nightly runs a short
 # session per target.  ClusterFuzzLite (.clusterfuzzlite/build.sh) builds
@@ -14,18 +25,63 @@
 set(GTOPT_FUZZ_ENGINE "" CACHE STRING
     "Fuzzing engine to link (OSS-Fuzz $LIB_FUZZING_ENGINE); empty = libFuzzer")
 
-if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  message(WARNING "GTOPT_BUILD_FUZZERS needs clang (libFuzzer); "
-                  "compiler is ${CMAKE_CXX_COMPILER_ID} — no fuzz targets")
-  return()
-endif()
-
 # Same C++ standard as the library and the tests (C++26).
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/../cmake_local")
 include(CxxStandard)
 
 if(NOT TARGET gtopt::gtopt)
   CPMAddPackage(NAME gtopt SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/..")
+endif()
+
+set(GTOPT_FUZZ_TARGETS
+    planning_json
+    validate_planning
+    pampl
+    constraint_expr
+    table_csv
+    table_parquet
+    basis
+    config
+    solver_params
+    elf_identity)
+
+# fuzz_solver_options_apply links a real HiGHS and applies the fuzzed
+# (name, value) pairs to it (issue #1079): the option-APPLICATION
+# complement of the parser-only fuzz_solver_params.  Built only where
+# HiGHS is available (same FindHiGHS module as the plugins).
+find_package(HiGHS MODULE QUIET)
+if(HIGHS_FOUND)
+  list(APPEND GTOPT_FUZZ_TARGETS solver_options_apply)
+endif()
+
+# Extra link inputs of the HiGHS-backed target, applied to whichever
+# variant (libFuzzer or replay) was created below.
+function(gtopt_fuzz_target_link_highs _target)
+  if(TARGET ${_target})
+    target_include_directories(${_target} SYSTEM PRIVATE
+      ${HIGHS_INCLUDE_DIRS})
+    target_link_libraries(${_target} PRIVATE ${HIGHS_LIBRARIES})
+  endif()
+endfunction()
+
+if(NOT GTOPT_BUILD_FUZZERS)
+  # Corpus replay in the regular build (no libFuzzer, any compiler).
+  foreach(_t IN LISTS GTOPT_FUZZ_TARGETS)
+    add_executable(fuzz_replay_${_t} "${CMAKE_CURRENT_LIST_DIR}/fuzz_${_t}.cpp"
+                                     "${CMAKE_CURRENT_LIST_DIR}/replay_main.cpp")
+    target_link_libraries(fuzz_replay_${_t} PRIVATE gtopt::gtopt)
+    add_test(NAME fuzz.${_t}.replay
+             COMMAND fuzz_replay_${_t} "${CMAKE_CURRENT_LIST_DIR}/corpus/${_t}")
+    set_tests_properties(fuzz.${_t}.replay PROPERTIES LABELS fuzz TIMEOUT 300)
+  endforeach()
+  gtopt_fuzz_target_link_highs(fuzz_replay_solver_options_apply)
+  return()
+endif()
+
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  message(WARNING "GTOPT_BUILD_FUZZERS needs clang (libFuzzer); "
+                  "compiler is ${CMAKE_CXX_COMPILER_ID} — no fuzz targets")
+  return()
 endif()
 
 # Coverage instrumentation of the library itself, so libFuzzer is guided
@@ -39,17 +95,6 @@ if(NOT GTOPT_FUZZ_ENGINE)
 else()
   separate_arguments(_gtopt_fuzz_engine NATIVE_COMMAND "${GTOPT_FUZZ_ENGINE}")
 endif()
-
-set(GTOPT_FUZZ_TARGETS
-    planning_json
-    pampl
-    constraint_expr
-    table_csv
-    table_parquet
-    basis
-    config
-    solver_params
-    elf_identity)
 
 foreach(_t IN LISTS GTOPT_FUZZ_TARGETS)
   add_executable(fuzz_${_t} "${CMAKE_CURRENT_LIST_DIR}/fuzz_${_t}.cpp")
@@ -66,6 +111,8 @@ foreach(_t IN LISTS GTOPT_FUZZ_TARGETS)
            COMMAND fuzz_${_t} -runs=0 "${CMAKE_CURRENT_LIST_DIR}/corpus/${_t}")
   set_tests_properties(fuzz.${_t}.corpus PROPERTIES LABELS fuzz TIMEOUT 300)
 endforeach()
+
+gtopt_fuzz_target_link_highs(fuzz_solver_options_apply)
 
 add_custom_target(gtopt_fuzzers)
 foreach(_t IN LISTS GTOPT_FUZZ_TARGETS)

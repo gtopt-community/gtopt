@@ -778,7 +778,12 @@ TEST_CASE(
     auto coarse = expansion_planning();
     coarse.system.generator_array[0].expcap = OptTRealFieldSched {};
     coarse.system.generator_array[0].expmod = OptTRealFieldSched {};
-    REQUIRE(solve_and_save(coarse, cuts_file, ct_sddp_opts(4)) > 0);
+    // Without the expansion the coarse level has no state variable: pin
+    // the training so it leaves cuts to transfer (`auto` would solve it
+    // once and store none).
+    auto coarse_opts = ct_sddp_opts(4);
+    coarse_opts.stateless_mode = StatelessMode::stationary;
+    REQUIRE(solve_and_save(coarse, cuts_file, coarse_opts) > 0);
     const auto res =
         load_into(expansion_planning(),
                   cuts_file,

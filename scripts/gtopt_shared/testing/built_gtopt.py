@@ -97,7 +97,10 @@ def install_built_gtopt(
     binary = resolve_built_gtopt(env, repo)
     if binary is None:
         if env.get(ALLOW_INSTALLED_ENV) == "1":
-            return None  # leave PATH alone: the user asked for the install
+            # Leave PATH alone: the user asked for the install, which the
+            # closed-by-default tools only find with the PATH opt-in.
+            env.setdefault("GTOPT_ALLOW_PATH_TOOLS", "1")
+            return None
         if shutil.which("gtopt", path=env.get("PATH", "")) is None:
             return None  # no gtopt anywhere: solver tests skip as before
 

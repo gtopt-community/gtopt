@@ -1122,6 +1122,52 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
+    "LinearInterface — one-sided row bounds survive reconstruct")
+{
+  // `ReservoirDischargeLimitLP::update_lp` writes the segment slope with
+  // `set_coeff` and the intercept with `set_row_upp`.  Both must come
+  // back after release + reconstruct, or the backward LP pairs the
+  // forward's slope with the construction-time intercept.
+  auto [li, flat, x1, x2] = make_simple_li_lp();
+
+  auto res = li.initial_solve();
+  REQUIRE(res.has_value());
+
+  li.set_low_memory(LowMemoryMode::compress);
+  li.save_snapshot(FlatLinearProblem {flat});
+  li.save_base_numrows();
+
+  const auto base_row = RowIndex {0};
+  li.set_row_upp_raw(base_row, 4.0);
+  li.set_row_upp_raw(base_row, 8.0);  // last write wins
+  li.set_row_low_raw(base_row, 6.0);
+  CHECK(li.pending_row_bounds_size() == 2);
+  CHECK(li.pending_rhs_size() == 0);
+
+  li.release_backend();
+  li.reconstruct_backend();
+
+  CHECK(li.get_row_low_raw()[base_row] == doctest::Approx(6.0));
+  CHECK(li.get_row_upp_raw()[base_row] == doctest::Approx(8.0));
+
+  // min 2·x1 + 3·x2 s.t. 6 <= x1 + x2 <= 8: optimum 12 (was 10 at >= 5).
+  auto r2 = li.resolve();
+  REQUIRE(r2.has_value());
+  CHECK(li.get_obj_value_raw() == doctest::Approx(12.0));
+
+  SUBCASE("an equality write supersedes the one-sided records")
+  {
+    li.set_row_equal_to_raw(base_row, 7.0);
+    CHECK(li.pending_row_bounds_size() == 0);
+    CHECK(li.pending_rhs_size() == 1);
+    li.release_backend();
+    li.reconstruct_backend();
+    CHECK(li.get_row_low_raw()[base_row] == doctest::Approx(7.0));
+    CHECK(li.get_row_upp_raw()[base_row] == doctest::Approx(7.0));
+  }
+}
+
+TEST_CASE(  // NOLINT
     "LinearInterface — pending coefficient last-write-wins across release "
     "cycles")
 {
@@ -4129,18 +4175,16 @@ TEST_CASE(  // NOLINT
   CHECK(li.get_coeff_raw(r0, x2) == doctest::Approx(1.0));
 }
 
-// ── Task 2b: set_rhs_raw IS replayed; set_row_low/upp_raw is NOT ──────────
+// ── Task 2b: set_rhs_raw and set_row_low/upp_raw are both replayed ────────
 //
-// Asymmetric policy (commit e49c001a): equality-style `set_rhs_raw`
-// pushes into `m_pending_rhs_` so it survives release/reconstruct.
-// Individual `set_row_low_raw` / `set_row_upp_raw` mutations are NOT
-// recorded — the SDDP element `update_lp` calls
-// (`set_row_low`, `set_row_upp`) are re-executed at every
-// `update_lp_for_phase` call site, so direct replay is not needed for
-// them.  If a future change adds an `m_pending_row_bounds_` map, the
-// second subcase will flip and signal the policy change.
+// Equality-style `set_rhs_raw` pushes into `m_pending_rhs_`; the
+// one-sided `set_row_low_raw` / `set_row_upp_raw` push into their own
+// channels.  They used NOT to be recorded, on the premise that every
+// `update_lp_for_phase` call site re-executes them; the backward pass no
+// longer re-evaluates by default (`backward_update_lp = false`), so the
+// reconstructed LP must carry them itself.
 TEST_CASE(  // NOLINT
-    "LinearInterface — set_rhs_raw IS replayed, set_row_low/upp_raw is not")
+    "LinearInterface — set_rhs_raw and set_row_low/upp_raw are replayed")
 {
   // Construction-time row bounds: lowb = 5.0, uppb = DblMax (from fixture).
   auto [li, flat, x1, x2] = make_simple_li_lp();
@@ -4178,7 +4222,7 @@ TEST_CASE(  // NOLINT
           == doctest::Approx(8.0));
   }
 
-  SUBCASE("set_row_low_raw / set_row_upp_raw revert after reconstruct")
+  SUBCASE("set_row_low_raw / set_row_upp_raw survive reconstruct")
   {
     // Tighten bounds individually.
     li.set_row_low_raw(r0, 7.0);
@@ -4192,10 +4236,10 @@ TEST_CASE(  // NOLINT
     li.reconstruct_backend();
     REQUIRE_FALSE(li.is_backend_released());
 
-    const double inf_val = li.infinity();
     CHECK(li.get_row_low_raw()[static_cast<size_t>(r0)]
-          == doctest::Approx(5.0));
-    CHECK(li.get_row_upp_raw()[static_cast<size_t>(r0)] >= inf_val * 0.9);
+          == doctest::Approx(7.0));
+    CHECK(li.get_row_upp_raw()[static_cast<size_t>(r0)]
+          == doctest::Approx(9.0));
   }
 }
 

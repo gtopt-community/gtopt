@@ -32,6 +32,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "test_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -242,8 +243,7 @@ TEST_CASE("DLR e2e ieee_14b: favourable / adverse vs static")  // NOLINT
 
 TEST_CASE("DLR e2e ieee_14b: outputs are written")  // NOLINT
 {
-  const auto out_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_line_dlr_e2e";
+  const auto out_dir = gtopt::test::unique_test_path("gtopt_test_line_dlr_e2e");
   std::filesystem::remove_all(out_dir);
   auto p = ieee14_dlr(Weather::adverse, "rows");
   p.options.output_directory = out_dir.string();

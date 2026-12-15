@@ -22,6 +22,7 @@ equivalents are emitted without reactance, so gtopt sees them as DC.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -105,7 +106,7 @@ class LineGraph:
     line_uids: list[int]
     line_a: np.ndarray  # shape (n_lines,), local bus index of endpoint A
     line_b: np.ndarray
-    line_x: np.ndarray  # reactance, p.u. on MVA_BASE (X·100/V²); inf on DC
+    line_x: np.ndarray  # τ·X·100/V²: p.u. on MVA_BASE with the tap; inf on DC
     line_r: np.ndarray  # resistance, p.u. on MVA_BASE (R·100/V²); 0 if absent
     line_fab: np.ndarray  # tmax_ab (MW)
     line_fba: np.ndarray  # tmax_ba (MW)
@@ -199,6 +200,7 @@ def build_line_graph(
     dcs: list[bool] = []
     skipped: list[int] = []
 
+    v_default = default_line_voltage(case)
     for line in case.array("line_array"):
         if not _line_active(line, schedules):
             continue
@@ -217,11 +219,16 @@ def build_line_graph(
         # gtopt's KVL uses x = X/V² with f in MW (V defaults to 1), so
         # x_pu = X·S_base/V² whatever the source convention — PLEXOS p.u.
         # with V = √S_base = 10, PLP/SDDP Ω with V in kV, or bare V = 1.
-        v_line = _line_voltage(line, schedules)
+        v_line = _line_voltage(line, schedules, default=v_default)
         x_raw = _scalar_or_none(_resolved(line, "reactance", schedules))
-        x = None if x_raw is None else x_raw * MVA_BASE / (v_line * v_line)
-        fab = _max_scalar(_resolved(line, "tmax_ab", schedules)) or 0.0
-        fba = _max_scalar(_resolved(line, "tmax_ba", schedules)) or 0.0
+        # gtopt's KVL flow coefficient is x_τ = τ · X / V²
+        # (kirchhoff_node_angle.cpp): the off-nominal tap ratio scales the
+        # effective susceptance B_eff = V² / (τ · X).
+        tap = line_tap_ratio(line, schedules)
+        x = None if x_raw is None else tap * x_raw * MVA_BASE / (v_line * v_line)
+        # A missing tmax is gtopt's unlimited line: infinite capacity.
+        fab = _line_cap(line, "tmax_ab", schedules)
+        fba = _line_cap(line, "tmax_ba", schedules)
         # Voltage level from endpoint bus names (see docstring).
         kv_a = _bus_kv(case.bus_name_by_uid.get(ua))
         kv_b = _bus_kv(case.bus_name_by_uid.get(ub))
@@ -284,10 +291,47 @@ MVA_BASE = 100.0
 PU_LINE_VOLTAGE = 10.0
 
 
-def _line_voltage(
+def line_tap_ratio(
     line: dict[str, Any], schedules: LineScheduleResolver | None = None
 ) -> float:
-    """Scalar ``Line.voltage`` (gtopt default 1.0 when unset).
+    """Off-nominal tap ratio τ of ``line`` (gtopt default 1.0; a schedule
+    reads as the mean of its positive values, a non-positive or
+    unresolvable value as 1.0, as gtopt's ``tap > 0 ? tap : 1``)."""
+    tap = _scalar_or_none(_resolved(line, "tap_ratio", schedules))
+    return tap if tap is not None and tap > 0.0 else 1.0
+
+
+def _line_cap(
+    line: dict[str, Any], field: str, schedules: LineScheduleResolver | None
+) -> float:
+    """Capacity [MW] of one direction: ``inf`` when ``field`` is unset."""
+    if line.get(field) is None:
+        return float("inf")
+    return _max_scalar(_resolved(line, field, schedules)) or 0.0
+
+
+def default_line_voltage(case: Case) -> float:
+    """``V`` of a line without ``voltage``, as gtopt's KVL reads it: under
+    ``model_options.line_impedance_units = "pu"`` the impedance is per-unit
+    on the system base (``V² = ac_check_base_mva``, default 100 MVA,
+    ), else ``V = 1``."""
+    mo = case.options.get("model_options") or {}
+    units = mo.get("line_impedance_units", case.options.get("line_impedance_units"))
+    if units != "pu":
+        return 1.0
+    base = mo.get("ac_check_base_mva", case.options.get("ac_check_base_mva", 100.0))
+    base = float(base) if isinstance(base, (int, float)) and base > 0 else 100.0
+    return math.sqrt(base)
+
+
+def _line_voltage(
+    line: dict[str, Any],
+    schedules: LineScheduleResolver | None = None,
+    *,
+    default: float = 1.0,
+) -> float:
+    """Scalar ``Line.voltage`` (``default`` when unset: gtopt's 1.0, or
+    ``default_line_voltage`` of the case).
 
     A parquet-stem voltage is resolved through ``schedules`` (mean of its
     positive values).  A voltage that still cannot be resolved (list, or
@@ -303,8 +347,8 @@ def _line_voltage(
                 line.get("uid"),
                 raw,
             )
-        return 1.0
-    return v if v > 0.0 else 1.0
+        return default
+    return v if v > 0.0 else default
 
 
 def _line_type_is_dc(line: dict[str, Any]) -> bool:
@@ -387,14 +431,17 @@ def _max_scalar(value: Any) -> float | None:
     ``tmax_ab``/``tmax_ba`` may be schedule-valued (nested lists) — a plain
     scalar coercion returns None and mis-reads the capacity as 0, which
     would wrongly DC-classify a big backbone line under a power threshold.
+    ``inf`` is an unlimited stage and wins the max (an all-``inf``
+    schedule is an unbounded line, not 0 MW); NaN entries are ignored.
     """
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         return float(value)
     if isinstance(value, np.ndarray):
-        fin = value[np.isfinite(value)]
-        return float(fin.max()) if fin.size else None
+        vals = np.asarray(value, dtype=float).ravel()
+        vals = vals[~np.isnan(vals)]
+        return float(vals.max()) if vals.size else None
     if isinstance(value, list):
         flat: list[float] = []
         stack: list[Any] = list(value)
@@ -403,7 +450,8 @@ def _max_scalar(value: Any) -> float | None:
             if isinstance(x, list):
                 stack.extend(x)
             elif isinstance(x, (int, float)) and not isinstance(x, bool):
-                flat.append(float(x))
+                if not math.isnan(x):
+                    flat.append(float(x))
         return max(flat) if flat else None
     return None
 

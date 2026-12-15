@@ -50,6 +50,11 @@ TEST_CASE("SddpOptions JSON - Full deserialization")
     "prune_dual_threshold": 1e-6,
     "single_cut_storage": true,
     "max_stored_cuts": 500,
+    "cut_filter_mode": "dominance",
+    "cut_filter_interval": 3,
+    "cut_filter_keep_recent_iters": 7,
+    "cut_filter_min_cell_cuts": 25,
+    "cut_filter_tol": 1e-6,
     "simulation_mode": true,
     "stationary_tol": 0.01,
     "stationary_window": 15,
@@ -134,6 +139,18 @@ TEST_CASE("SddpOptions JSON - Full deserialization")
   CHECK(test_support::require_value(opts.single_cut_storage) == true);
   REQUIRE(opts.max_stored_cuts.has_value());
   CHECK(test_support::require_value(opts.max_stored_cuts) == 500);
+  REQUIRE(opts.cut_filter_mode.has_value());
+  CHECK(test_support::require_value(opts.cut_filter_mode)
+        == CutFilterMode::dominance);
+  REQUIRE(opts.cut_filter_interval.has_value());
+  CHECK(test_support::require_value(opts.cut_filter_interval) == 3);
+  REQUIRE(opts.cut_filter_keep_recent_iters.has_value());
+  CHECK(test_support::require_value(opts.cut_filter_keep_recent_iters) == 7);
+  REQUIRE(opts.cut_filter_min_cell_cuts.has_value());
+  CHECK(test_support::require_value(opts.cut_filter_min_cell_cuts) == 25);
+  REQUIRE(opts.cut_filter_tol.has_value());
+  CHECK(test_support::require_value(opts.cut_filter_tol)
+        == doctest::Approx(1e-6));
   REQUIRE(opts.simulation_mode.has_value());
   CHECK(test_support::require_value(opts.simulation_mode) == true);
   REQUIRE(opts.stationary_tol.has_value());

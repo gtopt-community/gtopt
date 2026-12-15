@@ -37,7 +37,9 @@ the returned :class:`MaterialiseReport` and logged.
 
 from __future__ import annotations
 
+import bisect
 import csv
+import io
 import logging
 import lzma
 import math
@@ -49,10 +51,13 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import IO
 
 from gtopt_shared import safe_xml
+from gtopt_shared.input_limits import limit_stream
 
 from ._numfmt import fmt_exact
+from ._scratch import scratch_root
 from .entities import PUMPED_STORAGE_BATTERY_SUFFIX
 from .plexos_xml import NS
 
@@ -95,6 +100,9 @@ _CONSUMED: frozenset[tuple[str, str]] = frozenset(
         ("Battery", "Max Load"),
         ("Battery", "Charge Efficiency"),
         ("Battery", "Discharge Efficiency"),
+        ("Battery", "Initial SoC"),
+        ("Battery", "Min SoC"),
+        ("Battery", "Max SoC"),
         ("Storage", "Max Volume"),
         ("Storage", "Min Volume"),
         ("Storage", "Initial Volume"),
@@ -123,6 +131,56 @@ _CONSUMED: frozenset[tuple[str, str]] = frozenset(
         ("Constraint", "Units Started Coefficient"),
         ("Constraint", "Units Shutdown Coefficient"),
         ("Constraint", "Penalty Price"),
+        # Read statically by the extractors (static_property) or as
+        # UserConstraint terms (parsers term table).
+        ("Battery", "Max Cycles Day"),
+        ("Battery", "Min Charge Level"),
+        ("Battery", "Min Discharge Level"),
+        ("Fuel", "Heat Content"),
+        ("Fuel", "Heat Rate"),
+        ("Generator", "Efficiency Incr"),
+        ("Generator", "Fuel Price"),
+        ("Generator", "Heat Rate Incr2"),
+        ("Generator", "Max Starts Day"),
+        ("Generator", "Max Units"),
+        ("Generator", "Run Up Rate"),
+        ("Line", "Enforce Limits"),
+        ("Line", "Max Rating"),
+        ("Line", "Min Rating"),
+        ("Line", "Reactance"),
+        ("Line", "Resistance"),
+        ("Node", "Voltage"),
+        ("Reserve", "Min Provision"),
+        ("Reserve", "Type"),
+        ("Storage", "Spill Penalty"),
+        ("Storage", "Water Value"),
+        ("Waterway", "Max Flow"),
+        ("Waterway", "Max Flow Penalty"),
+        ("Waterway", "Min Flow"),
+        ("Waterway", "Traversal Time"),
+        ("Decision Variable", "Lower Bound"),
+        ("Decision Variable", "Upper Bound"),
+        ("Decision Variable", "Objective Function Coefficient"),
+        ("Constraint", "Available Capacity Coefficient"),
+        ("Constraint", "Capacity Factor Coefficient"),
+        ("Constraint", "End Volume Coefficient"),
+        ("Constraint", "Energy Coefficient"),
+        ("Constraint", "Flow Coefficient"),
+        ("Constraint", "Generation Curtailed Coefficient"),
+        ("Constraint", "Generation Sent Out Coefficient"),
+        ("Constraint", "Load Coefficient"),
+        ("Constraint", "Lower Reserve Provision Coefficient"),
+        ("Constraint", "Offtake Coefficient"),
+        ("Constraint", "Provision Coefficient"),
+        ("Constraint", "Raise Reserve Provision Coefficient"),
+        ("Constraint", "Ramp Down Coefficient"),
+        ("Constraint", "Ramp Up Coefficient"),
+        ("Constraint", "Regulation Lower Reserve Provision Coefficient"),
+        ("Constraint", "Regulation Raise Reserve Provision Coefficient"),
+        ("Constraint", "Replacement Reserve Provision Coefficient"),
+        ("Constraint", "Reserve Provision Coefficient"),
+        ("Constraint", "Reserve Units Coefficient"),
+        ("Constraint", "Value Coefficient"),
         # Expression plumbing (consumed by this module itself).
         ("Variable", "Profile"),
         ("Data File", "Filename"),
@@ -173,7 +231,18 @@ def timeslice_matcher(pattern: str) -> Callable[[datetime, int], bool] | None:
     of the same type are OR-ed, different types AND-ed.  A leading
     ``!`` negates the whole pattern.  Returns ``None`` for an
     unrecognised pattern (e.g. a reference to a named Timeslice).
+
+    ``;`` separates alternative patterns (OR): ``M4;M5;M6`` = April, May
+    or June; ``M1-3,H9-19;M10-12`` = (months 1-3 and hours 9-19) or
+    months 10-12.
     """
+    if ";" in pattern:
+        parts = [p for p in pattern.split(";") if p.strip()]
+        compiled = [timeslice_matcher(p) for p in parts]
+        if not compiled or any(m is None for m in compiled):
+            return None
+        matchers = [m for m in compiled if m is not None]
+        return lambda day, period: any(m(day, period) for m in matchers)
     text = pattern.strip()
     negate = text.startswith("!")
     if negate:
@@ -222,33 +291,35 @@ def timeslice_matcher(pattern: str) -> Callable[[datetime, int], bool] | None:
 
 def pattern_is_month_only(pattern: str) -> bool:
     """True when ``pattern`` restricts only months (no H/W/D terms)."""
-    kind = ""
-    for raw in pattern.strip().lstrip("!").split(","):
-        term = raw.strip()
-        if not term:
-            continue
-        m = _TERM_RE.match(term)
-        if m is None:
-            return False
-        kind = m.group(1).upper() or kind
-        if kind != "M":
-            return False
+    for part in pattern.split(";"):
+        kind = ""
+        for raw in part.strip().lstrip("!").split(","):
+            term = raw.strip()
+            if not term:
+                continue
+            m = _TERM_RE.match(term)
+            if m is None:
+                return False
+            kind = m.group(1).upper() or kind
+            if kind != "M":
+                return False
     return True
 
 
 def pattern_is_hour_only(pattern: str) -> bool:
     """True when ``pattern`` restricts only hours (no M/W/D terms)."""
-    kind = ""
-    for raw in pattern.strip().lstrip("!").split(","):
-        term = raw.strip()
-        if not term:
-            continue
-        m = _TERM_RE.match(term)
-        if m is None:
-            return False
-        kind = m.group(1).upper() or kind
-        if kind != "H":
-            return False
+    for part in pattern.split(";"):
+        kind = ""
+        for raw in part.strip().lstrip("!").split(","):
+            term = raw.strip()
+            if not term:
+                continue
+            m = _TERM_RE.match(term)
+            if m is None:
+                return False
+            kind = m.group(1).upper() or kind
+            if kind != "H":
+                return False
     return True
 
 
@@ -333,48 +404,202 @@ def _ffloat(elem: ET.Element, tag: str) -> float | None:
 # ---------------------------------------------------------------------------
 
 
+def _open_data_file(path: Path) -> IO[str]:
+    """Text stream of a (possibly ``.xz``) Data File CSV.
+
+    A ``.xz`` file is capped at the decompressed-size limit
+    (:func:`gtopt_shared.input_limits.limit_stream`).
+    """
+    if path.suffix.lower() == ".xz":
+        return io.TextIOWrapper(
+            limit_stream(lzma.open(path, "rb"), str(path)),
+            encoding="utf-8-sig",
+            newline="",
+        )
+    return open(path, encoding="utf-8-sig", newline="")  # noqa: SIM115
+
+
+_DateKey = tuple[int, int, int, int]
+
+
+def _cell_value(cell: str) -> float:
+    """Data File cell → float; a blank cell is NaN ("no value")."""
+    try:
+        return float(cell)
+    except ValueError:
+        if cell.strip():
+            raise
+        return math.nan
+
+
 class _DataFile:
-    """A PLEXOS Data File: ``Year,Month,Day,Period,<col>...`` (wide) CSV."""
+    """A PLEXOS Data File CSV, in any of the standard PLEXOS layouts.
+
+    * dated, names or samples in columns:
+      ``Year,Month,Day,Period,<object or sample>...``;
+    * dated, one object per row: ``Name[,Band],Year,Month,Day[,Period],
+      Value`` or ``Name,Year,Month,Day,Period,<sample>...``;
+    * timeslice patterns: ``[Name,]Pattern[,Band],<columns>...``
+      (``Pattern`` = ``M1,D1``-style timeslice).
+
+    ``Month`` / ``Day`` / ``Period`` default to 1 when absent.  A dated
+    row holds from its date until the next row of the same name and
+    band (PLEXOS step semantics), so monthly or yearly files cover
+    every hour in between.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.values: dict[tuple[int, int, int, int], list[float]] = {}
         self.columns: list[str] = []
-        opener = lzma.open if path.suffix.lower() == ".xz" else open
-        with opener(path, "rt", encoding="utf-8-sig", newline="") as fh:
+        self.has_names = False
+        self.has_bands = False
+        self.is_pattern = False
+        #: ``{(name, band): (sorted date keys, values per key)}``
+        self._dated: dict[
+            tuple[str, int], tuple[list[_DateKey], list[list[float]]]
+        ] = {}
+        #: ``{(name, band): [(matcher, values)]}`` (file order)
+        self._patterns: dict[
+            tuple[str, int], list[tuple[Callable[[datetime, int], bool], list[float]]]
+        ] = {}
+        #: ``{(name, band, date, period): values}`` -- the pattern row an
+        #: instant matches (a profile file is looked up once per object
+        #: and hour, the patterns scanned once per instant)
+        self._pattern_hit: dict[
+            tuple[str, int, tuple[int, int, int], int], list[float] | None
+        ] = {}
+        with _open_data_file(path) as fh:
             reader = csv.reader(fh)
             header = [h.strip() for h in next(reader)]
             low = [h.lower() for h in header]
-            try:
-                iy, im, iday, ip = (
-                    low.index("year"),
-                    low.index("month"),
-                    low.index("day"),
-                    low.index("period"),
-                )
-            except ValueError as exc:
-                raise ValueError(
-                    f"{path}: unsupported Data File layout (need Year, Month, "
-                    f"Day, Period columns), header={header}"
-                ) from exc
-            data_idx = [i for i in range(len(header)) if i not in (iy, im, iday, ip)]
-            self.columns = [header[i] for i in data_idx]
-            for rec in reader:
-                if not rec:
-                    continue
-                key = (int(rec[iy]), int(rec[im]), int(rec[iday]), int(rec[ip]))
-                self.values[key] = [float(rec[i]) for i in data_idx]
+            self._read(reader, header, low)
+        #: case-insensitive column index (first column of a name wins)
+        self._col_index: dict[str, int] = {}
+        for i, c in enumerate(self.columns):
+            self._col_index.setdefault(c.casefold(), i)
 
-    def value(self, ts: datetime, period: int, column: str) -> float:
-        """Value at ``(ts's day, period)`` in ``column`` (sample index)."""
-        rec = self.values.get((ts.year, ts.month, ts.day, period))
-        if rec is None:
-            raise KeyError(f"{self.path.name}: no row for {ts.date()} period {period}")
-        if column in self.columns:
-            return rec[self.columns.index(column)]
+    def _read(
+        self, reader: Iterable[list[str]], header: list[str], low: list[str]
+    ) -> None:
+        def col(name: str) -> int | None:
+            return low.index(name) if name in low else None
+
+        iname, iband, ipat = col("name"), col("band"), col("pattern")
+        iy, im, iday, ip = col("year"), col("month"), col("day"), col("period")
+        if ipat is None and iy is None:
+            raise ValueError(
+                f"{self.path}: unsupported Data File layout (need a Year or a "
+                f"Pattern column), header={header}"
+            )
+        keys = {i for i in (iname, iband, ipat, iy, im, iday, ip) if i is not None}
+        # A trailing comma leaves an unnamed, empty column: not data.
+        data_idx = [i for i in range(len(header)) if i not in keys and header[i]]
+        self.columns = [header[i] for i in data_idx]
+        self.has_names = iname is not None
+        self.has_bands = iband is not None
+        self.is_pattern = ipat is not None
+        dated: dict[tuple[str, int], dict[_DateKey, list[float]]] = defaultdict(dict)
+        year_col = -1 if iy is None else iy  # set whenever ipat is None
+        width = len(header)
+        for rec in reader:
+            if not rec:
+                continue
+            if len(rec) < width:
+                rec = rec + [""] * (width - len(rec))
+            # A blank cell is "no value": NaN, refused when looked up
+            # (``float`` itself ignores surrounding blanks).
+            values = [_cell_value(rec[i]) for i in data_idx]
+            if all(math.isnan(v) for v in values):
+                continue  # a row with no values (e.g. past the data end)
+            # PLEXOS object names are case-insensitive.
+            name = rec[iname].strip().casefold() if iname is not None else ""
+            band = int(rec[iband]) if iband is not None else 1
+            if ipat is not None:
+                match = timeslice_matcher(rec[ipat])
+                if match is None:
+                    raise ValueError(
+                        f"{self.path}: unparsed timeslice pattern {rec[ipat]!r}"
+                    )
+                self._patterns.setdefault((name, band), []).append((match, values))
+                continue
+            key = (
+                int(rec[year_col]),
+                int(rec[im]) if im is not None else 1,
+                int(rec[iday]) if iday is not None else 1,
+                int(rec[ip]) if ip is not None else 1,
+            )
+            dated[(name, band)][key] = values
+        for k, rows in dated.items():
+            ordered = sorted(rows)
+            self._dated[k] = (ordered, [rows[t] for t in ordered])
+
+    def _column(self, owner: str, column: str) -> int:
         if len(self.columns) == 1:
-            return rec[0]
-        raise KeyError(f"{self.path.name}: no column {column!r} in {self.columns}")
+            return 0
+        for wanted in ((owner,) if not self.has_names else ()) + (column,):
+            idx = self._col_index.get(wanted.casefold())
+            if idx is not None:
+                return idx
+        raise KeyError(
+            f"{self.path.name}: no column {owner!r} or {column!r} in {self.columns}"
+        )
+
+    def value(
+        self,
+        ts: datetime,
+        period: int,
+        column: str,
+        owner: str = "",
+        band: int = 1,
+    ) -> float:
+        """Value at ``(ts's day, period)`` for object ``owner``.
+
+        The column is the one named ``owner`` (names-in-columns files),
+        else ``column`` (the sample index), else the only value column.
+        """
+        val = self._lookup(ts, period, column, owner, band)
+        if math.isnan(val):
+            raise KeyError(
+                f"{self.path.name}: blank value for {owner or column!r} at "
+                f"{ts.date()} period {period}"
+            )
+        return val
+
+    def _lookup(
+        self, ts: datetime, period: int, column: str, owner: str, band: int
+    ) -> float:
+        name = owner.casefold() if self.has_names else ""
+        b = band if self.has_bands else 1
+        idx = self._column(owner, column)
+        if self.is_pattern:
+            hit_key = (name, b, (ts.year, ts.month, ts.day), period)
+            if hit_key not in self._pattern_hit:
+                self._pattern_hit[hit_key] = next(
+                    (
+                        values
+                        for match, values in self._patterns.get((name, b), [])
+                        if match(ts, period)
+                    ),
+                    None,
+                )
+            hit = self._pattern_hit[hit_key]
+            if hit is not None:
+                return hit[idx]
+            raise KeyError(
+                f"{self.path.name}: no pattern matches {ts.date()} period "
+                f"{period} for {owner or 'the file'!r} band {b}"
+            )
+        series = self._dated.get((name, b))
+        if series is None:
+            raise KeyError(f"{self.path.name}: no rows for {owner!r} band {b}")
+        keys, rows = series
+        pos = bisect.bisect_right(keys, (ts.year, ts.month, ts.day, period))
+        if pos == 0:
+            raise KeyError(
+                f"{self.path.name}: no row for {ts.date()} period {period} "
+                f"(first row {keys[0]})"
+            )
+        return rows[pos - 1][idx]
 
 
 class MissingDataFileError(FileNotFoundError):
@@ -509,11 +734,21 @@ class _Db:
                 self.mem[mid] = (cid, po, co)
         self.prop_name: dict[int, str] = {}
         self.prop_coll: dict[int, int] = {}
+        #: the database's own property defaults (``t_property
+        #: default_value``): what PLEXOS uses when no row is in force
+        self.prop_default: dict[int, float] = {}
         for e in root.findall(f"{NS}t_property"):
             pid, cid = _fint(e, "property_id"), _fint(e, "collection_id")
             if pid is not None and cid is not None:
                 self.prop_name[pid] = _ftext(e, "name") or ""
                 self.prop_coll[pid] = cid
+                default = _ftext(e, "default_value")
+                if default:
+                    try:
+                        self.prop_default[pid] = float(default)
+                    except ValueError:
+                        pass
+        self._prop_by: dict[tuple[int, str], int] = {}
         self.actions: dict[int, str] = {
             _fint(e, "action_id") or 0: _ftext(e, "action_symbol") or ""
             for e in root.findall(f"{NS}t_action")
@@ -537,10 +772,13 @@ class _Db:
         raise KeyError(f"no collection {parent}->{child} {name or ''}")
 
     def find_property(self, coll_id: int, name: str) -> int:
-        for pid, cid in sorted(self.prop_coll.items()):
-            if cid == coll_id and self.prop_name[pid] == name:
-                return pid
-        raise KeyError(f"no property {name!r} in collection {coll_id}")
+        if not self._prop_by:
+            for pid, cid in sorted(self.prop_coll.items(), reverse=True):
+                self._prop_by[(cid, self.prop_name[pid])] = pid  # lowest id wins
+        found = self._prop_by.get((coll_id, name))
+        if found is None:
+            raise KeyError(f"no property {name!r} in collection {coll_id}")
+        return found
 
 
 def _model_scenarios(db: _Db, model: str) -> tuple[int, list[int]]:
@@ -601,6 +839,8 @@ class _Resolver:
             self.by_obj_prop[(mid, db.prop_name[pid])].append(band)
             self.index[(mid, db.prop_name[pid], band)] = rows
         self._files: dict[int, _DataFile | None] = {}
+        #: Data Files named inline by property rows, by filename
+        self._inline: dict[str, _DataFile | None] = {}
         #: object whose value is being evaluated (Variables and Data Files
         #: read on its behalf are attributed to it)
         self._owner: int | None = None
@@ -614,6 +854,15 @@ class _Resolver:
 
     def has(self, mid: int, prop: str) -> bool:
         return bool(self.by_obj_prop.get((mid, prop)))
+
+    def default(self, mid: int, prop: str, fallback: float) -> float:
+        """The database's default of ``prop`` for membership ``mid`` (the
+        value PLEXOS uses when no row is in force), else ``fallback``."""
+        try:
+            pid = self.db.find_property(self.db.mem[mid][0], prop)
+        except KeyError:
+            return fallback
+        return self.db.prop_default.get(pid, fallback)
 
     def pick(self, rows: list[_Row], ts: datetime, period: int) -> _Row | None:
         act = [r for r in rows if r.active(ts, period)]
@@ -629,8 +878,19 @@ class _Resolver:
             return None
         return self.row_value(row, ts, period)
 
+    def inline_file(self, row: _Row) -> str | None:
+        """The Data File a property row names in its own Filename field.
+
+        PLEXOS lets a property row point at a CSV directly (its
+        ``t_text`` of class Data File); the ``Filename`` property of a
+        Data File object is the object's own path, not such a reference.
+        """
+        if row.text is None or self.db.prop_name.get(row.property_id) == "Filename":
+            return None
+        return row.text
+
     def row_value(self, row: _Row, ts: datetime, period: int) -> float:
-        if not row.exprs:
+        if not row.exprs and self.inline_file(row) is None:
             return row.value
         outer = self._owner is None
         if outer:
@@ -644,11 +904,16 @@ class _Resolver:
 
     def _apply_exprs(self, row: _Row, ts: datetime, period: int) -> float:
         val = row.value
+        fname = self.inline_file(row)
+        if fname is not None:
+            file_val = self._file_value(self._inline_data_file(fname), ts, period, row)
+            if file_val is not None:
+                val = file_val
         for oid, action in row.exprs:
             cls = self.db.cls_of(oid)
             operand: float | None
             if cls == "Data File":
-                operand = self.data_file_value(oid, ts, period)
+                operand = self.data_file_value(oid, ts, period, row)
                 if operand is not None:
                     self._attribute(oid)
             elif cls == "Variable":
@@ -680,6 +945,39 @@ class _Resolver:
             return None
         return self.value(mid, "Profile", ts, period, bands[0])
 
+    def _read_data_file(self, label: str, filename: str) -> _DataFile | None:
+        """Read ``filename`` (searched under the data roots) or ``None``."""
+        path = find_data_file(filename, self.roots)
+        if path is None:
+            raise MissingDataFileError(label, filename, self.roots)
+        try:
+            df = _DataFile(path)
+        except ValueError as exc:
+            # Rows referring to an unreadable file keep their own
+            # value: say so loudly, it changes the data.
+            logger.warning(
+                "PLEXOS Data File %r not read, rows referring to it "
+                "keep their XML value: %s",
+                label,
+                exc,
+            )
+            self.report.notes.append(f"Data File not read: {exc}")
+            return None
+        self.report.data_files[label] = path.name
+        return df
+
+    def _inline_data_file(self, filename: str) -> _DataFile | None:
+        if filename not in self._inline:
+            self._inline[filename] = self._read_data_file(filename, filename)
+        df = self._inline[filename]
+        if df is not None and self._owner is not None:
+            names = self.report.object_data_files.setdefault(
+                self.db.cls_of(self._owner), {}
+            ).setdefault(self.db.obj_name[self._owner], [])
+            if df.path.name not in names:
+                names.append(df.path.name)
+        return df
+
     def data_file(self, oid: int) -> _DataFile | None:
         if oid in self._files:
             return self._files[oid]
@@ -688,20 +986,7 @@ class _Resolver:
         if mid is not None:
             row = self.pick(self.rows(mid, "Filename"), self.opts.start, 1)
             if row is not None and row.text:
-                path = find_data_file(row.text, self.roots)
-                if path is None:
-                    raise MissingDataFileError(
-                        self.db.obj_name[oid], row.text, self.roots
-                    )
-                try:
-                    df = _DataFile(path)
-                except ValueError as exc:
-                    # e.g. a ``Name,Pattern,Value`` loss-factor table:
-                    # rows referring to it keep their own value.
-                    self.report.notes.append(f"Data File not read: {exc}")
-                    df = None
-                else:
-                    self.report.data_files[self.db.obj_name[oid]] = path.name
+                df = self._read_data_file(self.db.obj_name[oid], row.text)
         self._files[oid] = df
         return df
 
@@ -717,12 +1002,28 @@ class _Resolver:
         if fname not in names:
             names.append(fname)
 
-    def data_file_value(self, oid: int, ts: datetime, period: int) -> float | None:
-        """Data File value at the hour (sample column); ``None`` if unread."""
-        df = self.data_file(oid)
+    def data_file_value(
+        self, oid: int, ts: datetime, period: int, row: _Row | None = None
+    ) -> float | None:
+        """Data File value at the hour; ``None`` if the file is unread.
+
+        The value is the one of the object that owns ``row`` (its
+        membership child: the Generator, Fuel, Variable, ... whose
+        property refers to the file), in the file's band ``row.band``.
+        """
+        return self._file_value(self.data_file(oid), ts, period, row)
+
+    def _file_value(
+        self, df: _DataFile | None, ts: datetime, period: int, row: _Row | None
+    ) -> float | None:
         if df is None:
             return None
-        return df.value(ts, period, str(self.opts.sample))
+        owner, band = "", 1
+        if row is not None:
+            mem = self.db.mem.get(row.membership_id)
+            owner = self.db.obj_name.get(mem[2], "") if mem is not None else ""
+            band = row.band
+        return df.value(ts, period, str(self.opts.sample), owner, band)
 
     def series(
         self, mid: int, prop: str, hours: list[tuple[datetime, int]], band: int = 1
@@ -1081,7 +1382,13 @@ def materialise_model(
         if gmid is None:
             continue
         mid = gmid
-        units = ser(g, "Units", 1.0 if not res.has(mid, "Units") else 0.0)
+        # No Units row in force: the database's default (0 for a PLEXOS
+        # Generator, i.e. an expansion candidate that is not built).
+        units = ser(
+            g,
+            "Units",
+            res.default(mid, "Units", 1.0 if not res.has(mid, "Units") else 0.0),
+        )
         out = ser(g, "Units Out", 0.0)
         maxcap = ser(g, "Max Capacity", 0.0)
         rating = res.series(mid, "Rating", hours) if res.has(mid, "Rating") else None
@@ -1240,15 +1547,33 @@ def materialise_model(
             vel = e.find(f"{NS}value")
             if vel is not None and did is not None:
                 vel.text = _fmt(keep[did])
-    # Strip dates, scenario / expression tags and patterns of kept rows.
+    # Strip dates, scenario / expression tags, patterns and inline Data
+    # File references of kept rows (their value is resolved above; left
+    # in place, a downstream reader would take the file name for a
+    # timeslice).  A Data File object's own Filename row keeps its text.
     ts_tag = f"{NS}t_text"
     strip = {f"{NS}t_tag", f"{NS}t_date_from", f"{NS}t_date_to"}
     ts_cid = db.class_id.get("Timeslice")
+    inline_ids = {
+        r.data_id
+        for rows in groups.values()
+        for r in rows
+        if r.data_id in kept_ids and res.inline_file(r) is not None
+    }
     root[:] = [
         e
         for e in root
         if not (
-            (e.tag in strip or (e.tag == ts_tag and _fint(e, "class_id") == ts_cid))
+            (
+                e.tag in strip
+                or (
+                    e.tag == ts_tag
+                    and (
+                        _fint(e, "class_id") == ts_cid
+                        or _fint(e, "data_id") in inline_ids
+                    )
+                )
+            )
             and _fint(e, "data_id") in kept_ids
         )
     ]
@@ -1335,10 +1660,10 @@ def _reorder_fuel_memberships(
 def _battery_unit_count(
     res: _Resolver, db: _Db, mid: int, ts: datetime, period: int
 ) -> float:
-    if not res.has(mid, "Units"):
-        return 1.0
-    v = res.value(mid, "Units", ts, period)
-    return 1.0 if v is None else max(v, 0.0)
+    v = res.value(mid, "Units", ts, period) if res.has(mid, "Units") else None
+    # No Units row in force: the database's default (0 for a PLEXOS
+    # Battery, i.e. an expansion candidate that is not built).
+    return res.default(mid, "Units", 1.0) if v is None else max(v, 0.0)
 
 
 def _battery_units(
@@ -1351,9 +1676,8 @@ def _battery_units(
         if cid != bcid:
             continue
         mid = res.sys_mem.get(oid)
-        if mid is not None and res.has(mid, "Units"):
-            if _battery_unit_count(res, db, mid, ts, period) <= 0.0:
-                dead.add(oid)
+        if mid is not None and _battery_unit_count(res, db, mid, ts, period) <= 0.0:
+            dead.add(oid)
     if dead:
         report.rewrites.append(
             f"{len(dead)} batteries with Units = 0 at the start removed: "
@@ -1575,7 +1899,7 @@ def materialise_bundle_dir(
     """Materialise into a fresh temporary directory (caller owns it)."""
     # The caller owns the directory (``PlexosBundle.close`` cleans it up).
     tmp = tempfile.TemporaryDirectory(  # pylint: disable=consider-using-with
-        prefix="plexos2gtopt-model-"
+        prefix="plexos2gtopt-model-", dir=scratch_root()
     )
     try:
         report = materialise_model(xml_path, opts, Path(tmp.name))

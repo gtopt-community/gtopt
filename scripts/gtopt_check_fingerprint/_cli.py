@@ -17,6 +17,12 @@ from ._manifest import (
     verify_manifest,
 )
 from ._minisign import MinisignError, parse_public_keys
+from ._network import (
+    compare_network_fingerprints,
+    diff_network_rows,
+    load_network_fingerprints,
+    load_network_rows,
+)
 from ._policy import (
     PolicyError,
     check_run,
@@ -465,6 +471,114 @@ def _add_policy_parser(subparsers: argparse._SubParsersAction) -> None:
     p_pk.set_defaults(func=_cmd_policy_keyid)
 
 
+def _cmd_network_show(args: argparse.Namespace) -> int:
+    """List the per-stage network fingerprints of a manifest."""
+    try:
+        nets = load_network_fingerprints(Path(args.file))
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for stage, e in sorted(nets.items()):
+        print(
+            f"stage {stage}: {e.get('network', '')} "
+            f"({e.get('buses', 0)} buses, {e.get('ac_lines', 0)} AC lines, "
+            f"{e.get('dc_lines', 0)} DC links)"
+        )
+    return 0
+
+
+def _cmd_network_compare(args: argparse.Namespace) -> int:
+    """Compare the network fingerprints of two runs (gtopt vs stability)."""
+    try:
+        a = load_network_fingerprints(Path(args.a))
+        b = load_network_fingerprints(Path(args.b))
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    diffs = compare_network_fingerprints(a, b, args.stage or None)
+    if not diffs:
+        print("SAME: identical networks (physical units) in every stage")
+        return 0
+    print(f"DIFF: {len(diffs)} stage(s) with a different network")
+    for d in diffs:
+        print(f"  {d.describe()}")
+    return 1
+
+
+def _cmd_network_diff(args: argparse.Namespace) -> int:
+    """Field-level diff of two network row tables (gtopt-network-v1)."""
+    try:
+        a = load_network_rows(Path(args.a))
+        b = load_network_rows(Path(args.b))
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    rc = 0
+    for name, doc in (("A", a), ("B", b)):
+        if doc.declared is not None and doc.declared != doc.network:
+            print(
+                f"CORRUPT: {name} states {doc.declared} but its rows hash to "
+                f"{doc.network}"
+            )
+            rc = 1
+    diffs = diff_network_rows(a.rows, b.rows, args.rel_tol, args.abs_tol)
+    if not diffs and a.network == b.network:
+        print(f"SAME: {a.network} ({len(a.rows)} rows)")
+        return rc
+    print(f"DIFF: A {a.network}, B {b.network}: {len(diffs)} field(s)")
+    for d in diffs[: args.max_lines] if args.max_lines > 0 else diffs:
+        print(f"  {d.describe()}")
+    if 0 < args.max_lines < len(diffs):
+        print(f"  ... {len(diffs) - args.max_lines} more (--max-lines 0: all)")
+    return 1
+
+
+def _add_network_parser(subparsers: argparse._SubParsersAction) -> None:
+    p_net = subparsers.add_parser(
+        "network",
+        help="Network fingerprints (physical units) of a manifest / report",
+    )
+    nsub = p_net.add_subparsers(dest="network_command", required=True)
+    p_ns = nsub.add_parser("show", help="List the per-stage network hashes")
+    p_ns.add_argument("file", help="gtopt_manifest.json or a stability report")
+    p_ns.set_defaults(func=_cmd_network_show)
+    p_nc = nsub.add_parser(
+        "compare", help="Compare the per-stage network hashes of two files"
+    )
+    p_nc.add_argument("a", help="Manifest / report A")
+    p_nc.add_argument("b", help="Manifest / report B")
+    p_nc.add_argument(
+        "--stage",
+        type=int,
+        action="append",
+        help="Compare only this stage uid (repeatable)",
+    )
+    p_nc.set_defaults(func=_cmd_network_compare)
+    p_nd = nsub.add_parser(
+        "diff",
+        help="Field-level diff of two network row tables "
+        "(gtopt_stab --fingerprint --rows, or a converter's rows file)",
+    )
+    p_nd.add_argument("a", help="Rows document A (the source)")
+    p_nd.add_argument("b", help="Rows document B")
+    p_nd.add_argument(
+        "--rel-tol",
+        type=float,
+        default=0.0,
+        help="Relative tolerance (default 0: any change of the hashed text)",
+    )
+    p_nd.add_argument(
+        "--abs-tol", type=float, default=0.0, help="Absolute tolerance (default 0)"
+    )
+    p_nd.add_argument(
+        "--max-lines",
+        type=int,
+        default=50,
+        help="Print at most this many differences (0: all; default 50)",
+    )
+    p_nd.set_defaults(func=_cmd_network_diff)
+
+
 def _add_manifest_parser(subparsers: argparse._SubParsersAction) -> None:
     p_manifest = subparsers.add_parser(
         "manifest", help="Run manifest (gtopt_manifest.json) tools"
@@ -535,6 +649,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     _add_manifest_parser(subparsers)
+    _add_network_parser(subparsers)
     _add_values_parsers(subparsers)
     _add_reproduce_parser(subparsers)
     _add_policy_parser(subparsers)

@@ -29,7 +29,19 @@ struct json_data_contract<Turbine>
                         jvtl_TRealFieldSched>,
       json_variant_null<"efficiency", OptTRealFieldSched, jvtl_TRealFieldSched>,
       json_variant_null<"capacity", OptTRealFieldSched, jvtl_TRealFieldSched>,
-      json_variant_null<"main_reservoir", OptSingleId, jvtl_SingleId>>;
+      json_variant_null<"main_reservoir", OptSingleId, jvtl_SingleId>,
+      json_number_null<"lat", OptReal>,
+      json_number_null<"lon", OptReal>,
+      json_number_null<"travel_time", OptReal>,
+      json_string_null<"travel_mode", OptName>,
+      json_number_null<"travel_buffers", OptInt>,
+      json_number_null<"initial_transit_flow", OptReal>,
+      json_number_null<"regulation_volume", OptReal>,
+      json_number_null<"regulation_vmin", OptReal>,
+      json_string_null<"regulation_cycle", OptName>,
+      json_number_null<"regulation_energy", OptReal>,
+      json_string_null<"regulation_source", OptName>,
+      json_number_null<"regulation_hours", OptReal>>;
 
   constexpr static auto to_json_data(Turbine const& turbine)
   {
@@ -47,7 +59,19 @@ struct json_data_contract<Turbine>
                                  turbine.production_factor,
                                  turbine.efficiency,
                                  turbine.capacity,
-                                 turbine.main_reservoir);
+                                 turbine.main_reservoir,
+                                 turbine.lat,
+                                 turbine.lon,
+                                 turbine.travel_time,
+                                 turbine.travel_mode,
+                                 turbine.travel_buffers,
+                                 turbine.initial_transit_flow,
+                                 turbine.regulation_volume,
+                                 turbine.regulation_vmin,
+                                 turbine.regulation_cycle,
+                                 turbine.regulation_energy,
+                                 turbine.regulation_source,
+                                 turbine.regulation_hours);
   }
 };
 }  // namespace daw::json

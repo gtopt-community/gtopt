@@ -182,6 +182,9 @@ reaches offers × days rows (~850k a year for a CEN-size book).
 | `raw_hour_base` | 0 | first hour number of the raw `hour` column (0 or 1) |
 | `publish_requirement_dual` | false | sealed inputs only: publish the reserve-requirement duals and `clearing_price_sol` in plaintext (otherwise sealed: under pay-as-bid they reveal the marginal offer price; see [Encrypted inputs](security/encrypted-inputs.md#6-outputs)) |
 
+The options reference lists the same fields with their types:
+[Planning Options — ReserveMarketOptions Fields](planning-options.md#reservemarketoptions-fields).
+
 ### Two ways to give bidders priority
 
 Both rules give bidders priority over non-bidders: one hard, one soft.

@@ -1,0 +1,4 @@
+LinINum,LinNom,LinFOpe,LinFecOpeIni,LinFecOpeFin,LinBarA,LinBarB,LinPotMaxA->B,LinPotMaxB->A,LinFMax,LinFPri,LinFN-1,LinPotN-1A->B,LinPotN-1B->A,LinVolt,LinR,LinX,LinFPer,LinNTra,LinDisEne,LinFTro
+1,Norte 220->Centro 220,T,*,*,Norte 220,Centro 220,300,280,T,T,T,150,140,220,4.84,48.4,T,3,1,T
+2,Centro 220->Sur 154,T,*,*,Centro 220,Sur 154,200,200,T,F,F,200,200,220,0,30,T,3,1,F
+3,Sur 154->Futura 220,T,*,*,Sur 154,Futura 220,100,100,T,F,F,100,100,220,1,10,T,3,1,F

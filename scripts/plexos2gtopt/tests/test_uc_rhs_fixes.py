@@ -19,6 +19,8 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from plexos2gtopt.parsers import (
     _block_in_date_window,
     _build_rhs_date_overlay_profile,
@@ -116,7 +118,9 @@ _GAS_HORIZON_XML = f"""<?xml version="1.0" standalone="yes"?>
 """
 
 
-def test_rhs_custom_uses_xml_horizon_days(tmp_path: Path) -> None:
+def test_rhs_custom_uses_xml_horizon_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """With a ``Horizon`` named ``..._7d`` the per-block RHS Custom divisor
     is 168 h (``2.0 × 1000 / 168 = 11.9048``), NOT ``n_days × 24 = 24 h``
     (which gave the spurious 83.3333 = ×7 inflation).
@@ -128,6 +132,7 @@ def test_rhs_custom_uses_xml_horizon_days(tmp_path: Path) -> None:
     consolidator's per-block RHS profile, which broadcasts the per-day
     total ``11.9048 × 168 = 2000`` GJ at each block in the day.
     """
+    monkeypatch.setenv("GTOPT_GAS_MAXOPDAY_WINDOW", "calendar")
     xml_path = tmp_path / "DBSEN_PRGDIARIO.xml"
     xml_path.write_text(_GAS_HORIZON_XML)
     bundle = PlexosBundle(root=tmp_path, source=tmp_path)  # n_days defaults 1
@@ -929,8 +934,6 @@ def test_expand_timeslice_tiles_across_days() -> None:
 
 def test_expand_timeslice_rejects_bad_tag() -> None:
     """A non-`H`/`W` atom raises `ValueError` (caller falls back to scalar)."""
-    import pytest
-
     with pytest.raises(ValueError, match="unrecognised timeslice atom"):
         _expand_timeslice("XYZ", None, 24)
 

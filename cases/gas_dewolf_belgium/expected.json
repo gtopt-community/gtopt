@@ -1,0 +1,128 @@
+{
+ "published": {
+  "objective": 89.08584,
+  "fixed_flows": {
+   "Zeebrugge-Dudzele": 11.594,
+   "Dudzele-Brugge": 19.994,
+   "Brugge-Zomergem": 16.076,
+   "Loenhout-Antwerpen": 4.8,
+   "Antwerpen-Gent": 0.766,
+   "Gent-Zomergem": -4.49,
+   "Zomergem-Peronnes": 11.586,
+   "Voeren-Berneau": 19.344,
+   "Berneau-Liege": 19.344,
+   "Liege-Warnand": 12.979,
+   "Warnand-Namur": 10.838,
+   "Namur-Anderlues": 8.718,
+   "Anderlues-Peronnes": 9.918,
+   "Peronnes-Mons": 22.464,
+   "Mons-Blaregnies": 15.616,
+   "Warnand-Wanze": 2.141,
+   "Wanze-Sinsin": 2.141,
+   "Sinsin-Arlon": 2.141,
+   "Arlon-Petange": 1.919
+  },
+  "fixed_pressures": {
+   "Zeebrugge": 56.71,
+   "Dudzele": 56.678,
+   "Brugge": 56.532,
+   "Zomergem": 54.869,
+   "Loenhout": 56.174,
+   "Antwerpen": 54.09,
+   "Gent": 54.053,
+   "Voeren": 50.0,
+   "Berneau": 49.579,
+   "Berneau_out": 57.82,
+   "Liege": 56.126,
+   "Warnand": 55.14,
+   "Namur": 53.893,
+   "Anderlues": 53.11,
+   "Peronnes": 52.982,
+   "Mons": 51.653,
+   "Blaregnies": 50.0,
+   "Wanze": 54.326,
+   "Sinsin": 47.3,
+   "Sinsin_out": 58.726,
+   "Arlon": 27.52,
+   "Petange": 25.0
+  },
+  "fixed_ratios": {
+   "Berneau": 1.166,
+   "Sinsin": 1.242
+  }
+ },
+ "merit_order": {
+  "objective": 89.08583999999999,
+  "supply": {
+   "Anderlues": 1.2,
+   "Dudzele": 8.4,
+   "Loenhout": 4.8,
+   "Peronnes": 0.96,
+   "Voeren": 22.012,
+   "Zeebrugge": 8.945999999999998
+  }
+ },
+ "lng": {
+  "objective": 89.08583999999999,
+  "objective_stock": 72.66984,
+  "stock_gas_mm3": 7.2
+ },
+ "fixed_tree_flows": {
+  "Zeebrugge-Dudzele": 11.594,
+  "Dudzele-Brugge": 19.994,
+  "Brugge-Zomergem": 16.076,
+  "Loenhout-Antwerpen": 4.8,
+  "Antwerpen-Gent": 0.766,
+  "Gent-Zomergem": -4.49,
+  "Zomergem-Peronnes": 11.586,
+  "Voeren-Berneau": 19.344,
+  "Berneau-Liege": 19.344,
+  "Liege-Warnand": 12.979000000000001,
+  "Mons-Blaregnies": 15.616,
+  "Peronnes-Mons": 22.464,
+  "Anderlues-Peronnes": 9.918,
+  "Namur-Anderlues": 8.718,
+  "Warnand-Namur": 10.838000000000001,
+  "Warnand-Wanze": 2.141,
+  "Wanze-Sinsin": 2.141,
+  "Sinsin-Arlon": 2.141,
+  "Arlon-Petange": 1.919
+ },
+ "fixed_exact": {
+  "pressures": {
+   "Voeren": 50.0,
+   "Blaregnies": 50.0,
+   "Petange": 25.0,
+   "Berneau": 49.584736734681606,
+   "Mons": 51.66740590702397,
+   "Arlon": 27.541721960840903,
+   "Peronnes": 53.007925924243686,
+   "Sinsin_out": 58.93789936334887,
+   "Zomergem": 54.91022463102767,
+   "Anderlues": 53.136769682752,
+   "Brugge": 56.58598801443336,
+   "Gent": 54.08784344274824,
+   "Namur": 53.92635177206892,
+   "Dudzele": 56.73312807320877,
+   "Antwerpen": 54.124641412007826,
+   "Warnand": 55.18361618908247,
+   "Wanze": 54.363039357654884,
+   "Sinsin": 47.275781959784915,
+   "Zeebrugge": 56.766060012497974,
+   "Loenhout": 56.225627702624955,
+   "Liege": 56.020672470875866,
+   "Berneau_out": 57.47809387843698
+  },
+  "ratios": {
+   "Berneau": 1.1591892518456075,
+   "Sinsin": 1.246682697146804
+  },
+  "compression_objective": 0.45598400474745443,
+  "objective": 92.77702400474745
+ },
+ "units": {
+  "flow": "Mm3/d (gtopt km3/h = Mm3/d * 1000/24)",
+  "pressure": "bar",
+  "objective": "$/MBTU x Mm3/d (paper units)"
+ }
+}

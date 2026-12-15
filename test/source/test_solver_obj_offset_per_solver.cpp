@@ -80,17 +80,16 @@ struct Fixture
 
 TEST_CASE(  // NOLINT
     "add_obj_constant - native offset shifts LP objective by exactly c "
-    "(per solver)")
+    "(per solver)"
+    * doctest::test_suite("solver_matrix"))
 {
   using namespace test_solver_obj_offset;
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
 
   const double c = 137.5;
   const SolverOptions opts;
   bool tested_any = false;
 
-  for (const auto& name : reg.available_solvers()) {
+  for (const auto& name : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(name);  // logs the failing plugin under ctest
 
     const bool ran = gtopt::solver_test::run_or_skip_license(
@@ -161,11 +160,10 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "add_obj_constant - native offset reaches the MIP reported objective "
-    "(per MIP solver)")
+    "(per MIP solver)"
+    * doctest::test_suite("solver_matrix"))
 {
   using namespace test_solver_obj_offset;
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
 
   const double c = 500.0;
   const SolverOptions opts;
@@ -173,7 +171,7 @@ TEST_CASE(  // NOLINT
 
   // exact_mip_solvers() drops LP-only backends (covered by the LP test
   // above) and cuOpt (thread-unsafe B&B logger; see helper doc).
-  for (const auto& name : gtopt::solver_test::exact_mip_solvers()) {
+  for (const auto& name : gtopt::solver_test::sweep_mip_solvers()) {
     CAPTURE(name);
 
     const bool ran = gtopt::solver_test::run_or_skip_license(
@@ -368,14 +366,13 @@ void check_offset_before_first_solve(const std::string& name, bool integer_y)
 
 TEST_CASE(  // NOLINT
     "add_obj_constant - offset set before the first LP solve is counted once "
-    "(per solver)")
+    "(per solver)"
+    * doctest::test_suite("solver_matrix"))
 {
   using namespace test_solver_obj_offset;
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
   bool tested_any = false;
 
-  for (const auto& name : reg.available_solvers()) {
+  for (const auto& name : gtopt::solver_test::sweep_solvers()) {
     CAPTURE(name);
     const bool ran = gtopt::solver_test::run_or_skip_license(
         [&] { check_offset_before_first_solve(name, /*integer_y=*/false); });
@@ -392,12 +389,13 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "add_obj_constant - offset set before the first MIP solve is counted once "
-    "(per MIP solver)")
+    "(per MIP solver)"
+    * doctest::test_suite("solver_matrix"))
 {
   using namespace test_solver_obj_offset;
   bool tested_any = false;
 
-  for (const auto& name : gtopt::solver_test::exact_mip_solvers()) {
+  for (const auto& name : gtopt::solver_test::sweep_mip_solvers()) {
     CAPTURE(name);
     const bool ran = gtopt::solver_test::run_or_skip_license(
         [&] { check_offset_before_first_solve(name, /*integer_y=*/true); });
@@ -414,14 +412,14 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "SolverBackend::set_obj_offset - obj_value == c·x* + offset across load, "
-    "reload, offset updates and clone (per solver)")
+    "reload, offset updates and clone (per solver)"
+    * doctest::test_suite("solver_matrix"))
 {
   using namespace test_solver_obj_offset;
   auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
   bool tested_any = false;
 
-  for (const auto& name : reg.available_solvers()) {
+  for (const auto& name : gtopt::solver_test::sweep_solvers()) {
     for (const bool integer_y : {false, true}) {
       if (integer_y && (name == "cuopt" || !reg.supports_mip(name))) {
         continue;

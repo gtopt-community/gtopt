@@ -59,7 +59,7 @@ def test_zero_file_cost_stage_is_skipped_by_default() -> None:
     """Stages with a free PLP slack get no floor and no invented price."""
     reservoir = _apply([5.0, 0.0, 7.0], options={})
     assert reservoir["soft_emin"] == [10.0, 0.0, 30.0, 0.0]
-    assert reservoir["soft_emin_cost"] == [5.0, 0.0, 7.0, 0.0]
+    assert reservoir["soft_emin_cost"] == [5000.0, 0.0, 7000.0, 0.0]
 
 
 def test_all_zero_file_costs_emit_nothing() -> None:
@@ -72,14 +72,14 @@ def test_all_zero_file_costs_emit_nothing() -> None:
 def test_file_costs_apply_even_when_fallback_is_zero() -> None:
     """A zero fallback must not suppress the source's positive costs."""
     reservoir = _apply([5.0, 6.0, 7.0], options={"soft_emin_cost": 0.0})
-    assert reservoir["soft_emin_cost"] == [5.0, 6.0, 7.0, 0.0]
+    assert reservoir["soft_emin_cost"] == [5000.0, 6000.0, 7000.0, 0.0]
 
 
 def test_opt_in_fallback_prices_zero_cost_stages() -> None:
     """``--soft-emin-cost > 0`` restores the legacy fallback explicitly."""
     reservoir = _apply([5.0, 0.0, 7.0], options={"soft_emin_cost": 0.1})
     assert reservoir["soft_emin"] == [10.0, 20.0, 30.0, 0.0]
-    assert reservoir["soft_emin_cost"] == pytest.approx([5.0, 0.1, 7.0, 0.0])
+    assert reservoir["soft_emin_cost"] == pytest.approx([5000.0, 100.0, 7000.0, 0.0])
 
 
 def test_negative_fallback_disables_minembh() -> None:
@@ -94,3 +94,24 @@ def test_cli_default_is_zero() -> None:
 
     args = make_parser().parse_args(["-i", "x"])
     assert args.soft_emin_cost == pytest.approx(0.0)
+
+
+def test_zero_cost_stages_log_one_info_line(caplog: pytest.LogCaptureFixture) -> None:
+    """EmbCostoH = 0 stages are inert in PLP: one INFO line, nothing emitted."""
+    with caplog.at_level("INFO", logger="plp2gtopt.junction_writer"):
+        reservoir = _apply([5.0, 0.0, 0.0], options={})
+    assert reservoir["soft_emin"] == [10.0, 0.0, 0.0, 0.0]
+    lines = [r for r in caplog.records if "plpminembh" in r.getMessage()]
+    assert len(lines) == 1
+    assert lines[0].levelname == "INFO"
+    assert "'RsvA': 2 stage(s) with EmbCostoH = 0" in lines[0].getMessage()
+
+
+def test_price_is_embcostoh_per_dam3_in_usd_per_hm3() -> None:
+    """EmbCostoH is USD/dam³ (PLP volumes are dam³, FactTiempoH = 3.6).
+
+    genpdminh.f prices the slack ``EmbCMinH·ScaleVol/FPhi`` per scaled
+    volume unit, i.e. EmbCostoH per dam³; soft_emin_cost is USD/hm³.
+    """
+    reservoir = _apply([2.5, 0.0, 0.0], options={})
+    assert reservoir["soft_emin_cost"][0] == pytest.approx(2500.0)

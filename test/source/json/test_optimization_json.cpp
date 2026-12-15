@@ -4,6 +4,8 @@
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_planning.hpp>
 
+#include "../json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("JSON Planning - Serialize empty")
@@ -48,7 +50,7 @@ TEST_CASE("JSON Planning - Round trip serialization")
 
   // Deserialize back to an object
   const auto deserialized =
-      daw::json::from_json<Planning>(json_data, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(json_data);
 
   // Verify the deserialized object matches the original
   CHECK(deserialized.system.name == original.system.name);
@@ -72,7 +74,7 @@ TEST_CASE("JSON Planning - Partial filled objects")
   // Serialize and deserialize
   const auto json_data1 = daw::json::to_json(opt1);
   const auto deserialized1 =
-      daw::json::from_json<Planning>(json_data1, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(json_data1);
 
   // Check that partial filling works correctly
   CHECK(deserialized1.system.name.empty());
@@ -85,7 +87,7 @@ TEST_CASE("JSON Planning - Partial filled objects")
   // Serialize and deserialize
   const auto json_data2 = daw::json::to_json(opt2);
   const auto deserialized2 =
-      daw::json::from_json<Planning>(json_data2, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(json_data2);
 
   // Check that partial filling works correctly
   CHECK(deserialized2.system.name == "TestSystem");

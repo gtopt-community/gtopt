@@ -15,6 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_config import get_version
+from gtopt_shared.case_csv import add_compress_csv_argument
+from gtopt_shared.case_csv import configure as configure_compress_csv
+from gtopt_shared.csv_dialect import (
+    add_csv_dialect_arguments,
+    csv_settings_from_args,
+)
 
 from ts2gtopt.ts2gtopt import (
     PRESETS,
@@ -377,7 +383,12 @@ def main(argv: list[str] | None = None) -> None:
         help="Disable coloured output.",
     )
 
+    add_csv_dialect_arguments(parser)
+    add_compress_csv_argument(parser)
+
     args = parser.parse_args(argv)
+    csv_settings = csv_settings_from_args(args)
+    configure_compress_csv(args)
 
     # --- Handle --list-presets early ------------------------------------------
     if args.list_presets:
@@ -452,13 +463,14 @@ def main(argv: list[str] | None = None) -> None:
             output_format=args.output_format,
             compression=args.compression,
             output_horizon_path=output_horizon_path,
+            csv_settings=csv_settings,
         )
         for stem, out_path in results.items():
             print(f"{stem} → {out_path}")
 
         # --- Conservation verification -----------------------------------
         if args.verify and input_paths:
-            ts_df, _ = load_timeseries(input_paths[0], args.time_column)
+            ts_df, _ = load_timeseries(input_paths[0], args.time_column, csv_settings)
             ih_verify = interval_hours if interval_hours is not None else 1.0
             sched_df = project_timeseries(
                 ts_df,

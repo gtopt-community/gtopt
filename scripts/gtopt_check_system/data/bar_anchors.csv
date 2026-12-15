@@ -1,0 +1,61 @@
+# Manual anchors of case bars (CEN PLP / PLEXOS naming) to bus names of an
+# infotec2gtopt build, for bars the name matcher misses. From.
+# An empty bus_names marks a bar with no Infotecnica counterpart (note = why).
+bar,bus_names,note
+Atacama220_BP1,ATACAMA 220,S/E Atacama 220 kV (Central Atacama 230 merged)
+Barriles220,TAP OFF BARRILES 220,TAP OFF BARRILES 220
+ElNegro110,TAP EL NEGRO 110,TAP OFF EL NEGRO 110
+LaCruz220,TAP OFF LA CRUZ 220,TAP OFF LA CRUZ 220
+LaNegra110,TAP OFF LA NEGRA 110,TAP OFF LA NEGRA 110
+Mantos220,MANTOS BLANCOS 220,S/E Mantos Blancos 220
+Oeste220,TAP OFF OESTE 220,TAP OFF OESTE 220
+Ohiggins220_BP1,O'HIGGINS 220,S/E O'Higgins 220
+Palestina220,TAP PALESTINA 220;TAP OFF PALESTINA 220,TAP PALESTINA 220 / TAP OFF PALESTINA 220
+S-AA100,SALAR 100,"inferred: S/E Salar 100 kV (PLP lines Chuquicamata100, Tocopilla110)"
+Salar110,SALAR 100,S/E Salar 100 kV
+Talinay220,TAP TALINAY 220,TAP OFF TALINAY 220
+Tamaya110,CENTRAL DIESEL TAMAYA 110,S/E Central Diesel Tamaya 110
+Almendros110,LOS ALMENDROS 110,S/E Los Almendros 110
+Almendros220,LOS ALMENDROS 220,S/E Los Almendros 220
+Antuco220,ANTUCO (TRANSELEC) 220,S/E Antuco (Transelec) 220
+CNavia110,CERRO NAVIA (STM) 110,S/E Cerro Navia 110
+CNavia220_Desf,CERRO NAVIA (TRANSELEC) 220,alias of CNavia220 (phase shifter side)
+Fopaco154,FPC 154,S/E FPC 154 (infotec2gtopt overrides map_bus)
+LoAguirre220,SECCIONADORA LO AGUIRRE 230,S/E Seccionadora Lo Aguirre 230
+LoAguirre500,SECCIONADORA LO AGUIRRE 525,S/E Seccionadora Lo Aguirre 525
+LVegas110_exp,LAS VEGAS (CHILQUINTA) 110,alias of LVegas110
+Malloa154,MALLOA NUEVA 154,S/E Malloa Nueva 154
+PAltoCmpc110,PUENTE ALTO (CMPC) 110,S/E Puente Alto (CMPC) 110
+Pachacama110,TAP PACHACAMA 110kV 110,TAP PACHACAMA 110
+Petroquim154,TAP PETROQUÍMICAS 154,TAP PETROQUIMICAS 154
+Pichirropulli220,NUEVA PICHIRROPULLI 220,S/E Nueva Pichirropulli 220
+Pichirropulli220Aux,NUEVA PICHIRROPULLI 220,alias
+Pichirropulli220AuxS,NUEVA PICHIRROPULLI 220,alias
+PMontt220,PUERTO MONTT 220,S/E Puerto Montt 220
+Polpaico220,POLPAICO (TRANSELEC) 220,S/E Polpaico (Transelec) 220
+RioTolten220,SECCIONADORA RIO TOLTEN 220,S/E Seccionadora Rio Tolten 220
+Sauzal110_BP2,SAUZAL 110,alias of Sauzal110_BP1
+SFcoMost066,SAN FRANCISCO DE MOSTAZAL 66,S/E San Francisco de Mostazal 66
+SJavier066,SAN JAVIER 66,S/E San Javier 66
+StaRosa110,SANTA ROSA SUR 110,"S/E Santa Rosa Sur 110 (PLP lines Florida110, AJahuel110)"
+Tilcoco154,TAP OFF TILCOCO 154,TAP OFF TILCOCO 154
+Trupan220,TAP TRUPAN C1 220,TAP TRUPAN C1 220
+PAzucar220_aux,PAN DE AZUCAR 220,alias
+Nogales220_aux,NOGALES 220,alias
+Ancoa500auxS,ANCOA 500,alias
+Calama220,CALAMA NUEVA 220,S/E Calama Nueva 220
+NuevaCentinela220,CENTINELA 220,"S/E Centinela 220 (PLP lines ElCobre220, Encuentro220)"
+Alfalfal220_CRCA,CENTRAL ALFALFAL 220,alias of Alfalfal220
+SanAndres023,CENTRAL SAN ANDRES (SAN ANDRES SPA) 23,S/E Central San Andres (San Andres SpA) 23 (PLP line to Cardones220)
+CentralSalvador023,CENTRAL PV SALVADOR 23,S/E Central PV Salvador 23
+Jadresic220_BP2,JADRESIC 220,alias of Jadresic220_BP1
+CPinto220_CRCA,CARRERA PINTO 220,alias of CPinto220
+TO_Enlace220,,"virtual tap Miraje-Atacama, no single substation"
+Salta345,,"Argentina (interconexion Andes-Salta), outside SEN registry"
+NuevaLagunas500,,"future S/E, not in Infotecnica"
+NuevaLagunas220,,"future S/E, not in Infotecnica"
+NvaCauquenes220,,"future S/E, not in Infotecnica"
+NvaNirivilo220,,future S/E (only Nirivilo 66 in Infotecnica)
+Tuniche154_I,,future S/E Tuniche 154 (only Tuniche 66 in Infotecnica)
+Tuniche154_II,,future S/E Tuniche 154
+ElevPampas033,,not identified in Infotecnica

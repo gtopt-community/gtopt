@@ -49,10 +49,13 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/process_util.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/validate_planning.hpp>
 
 #include "config_test_helpers.hpp"
+#include "json_parse_helpers.hpp"
 #include "solver_test_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -128,7 +131,7 @@ struct ToyArgs
   replace_all(json, "{MODEL}", args.model);
   replace_all(json, "{FAST_SLOW}", args.fast_slow);
   replace_all(json, "{FAST_FAST}", args.fast_fast);
-  auto planning = daw::json::from_json<Planning>(json);
+  auto planning = gtopt::test_json::planning_from_json(json);
   planning.options.lp_matrix_options.solver_name = solver;
   return planning;
 }
@@ -143,13 +146,8 @@ struct ToyArgs
 /// unlicensed gurobi solves degenerate).
 [[nodiscard]] std::vector<std::string> pricing_solvers()
 {
-  std::vector<std::string> out;
-  for (auto& s : solver_test::exact_mip_solvers()) {
-    if (s != "cbc" && s != "gurobi") {
-      out.push_back(std::move(s));
-    }
-  }
-  return out;
+  // One solver by default; GTOPT_TEST_SOLVERS=all sweeps every backend.
+  return solver_test::sweep_mip_solvers({"cbc", "gurobi"});
 }
 
 /// Prices + dispatch of the solved toy (single scene / phase).
@@ -185,7 +183,7 @@ struct ToyResult
 
   const auto& buses = system.elements<BusLP>();
   REQUIRE(buses.size() == 2);
-  for (const auto& [i, bus] : std::views::enumerate(buses)) {
+  for (const auto& [i, bus] : gtopt::compat::enumerate(buses)) {
     auto& dst = (i == 0) ? r.lmp_b1 : r.lmp_b2;
     for (const auto& row :
          bus.balance_rows_at(scenario, stage) | std::views::values)
@@ -195,7 +193,7 @@ struct ToyResult
   }
   const auto& gens = system.elements<GeneratorLP>();
   REQUIRE(gens.size() == 2);
-  for (const auto& [i, gen] : std::views::enumerate(gens)) {
+  for (const auto& [i, gen] : gtopt::compat::enumerate(gens)) {
     auto& dst = (i == 0) ? r.g_slow : r.g_fast;
     for (const auto& col :
          gen.generation_cols_at(scenario, stage) | std::views::values)
@@ -449,7 +447,8 @@ TEST_CASE("fast-start commitment columns are registered")  // NOLINT
 // Tier 1c — prices per mode on the toy, dispatch identity, fallback
 // ═══════════════════════════════════════════════════════════════════════
 
-TEST_CASE("pricing modes on the 2-bus UC toy")  // NOLINT
+TEST_CASE("pricing modes on the 2-bus UC toy"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   const auto solvers = pricing_solvers();
   if (solvers.empty()) {
@@ -561,7 +560,8 @@ TEST_CASE("pricing modes on the 2-bus UC toy")  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "fast_start pricing relaxes startup-tier selectors with the status")
+    "fast_start pricing relaxes startup-tier selectors with the status"
+    * doctest::test_suite("solver_matrix"))
 {
   // g_fast starts from 10 h offline → a COLD start (hot < 1 h, cold
   // >= 5 h) costing 1000, the same as the toy's flat startup cost, so the
@@ -613,7 +613,8 @@ TEST_CASE(  // NOLINT
   }
 }
 
-TEST_CASE("solve_pricing_lp leaves the source LP untouched")  // NOLINT
+TEST_CASE("solve_pricing_lp leaves the source LP untouched"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   const auto solvers = pricing_solvers();
   if (solvers.empty()) {
@@ -666,7 +667,8 @@ TEST_CASE("solve_pricing_lp leaves the source LP untouched")  // NOLINT
 // Tier 1d — provenance: pricing.csv + planning.json via write_out
 // ═══════════════════════════════════════════════════════════════════════
 
-TEST_CASE("pricing.csv and planning provenance are written")  // NOLINT
+TEST_CASE("pricing.csv and planning provenance are written"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   const auto solvers = pricing_solvers();
   if (solvers.empty()) {
@@ -676,8 +678,7 @@ TEST_CASE("pricing.csv and planning provenance are written")  // NOLINT
   const auto& solver = solvers.front();
   CAPTURE(solver);
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_pricing_mode";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_pricing_mode");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
 

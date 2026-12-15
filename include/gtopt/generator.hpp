@@ -413,7 +413,10 @@ struct Generator
   /// @name LinDistFlow reactive power (`network_model = "lindistflow"`)
   /// `qmin`/`qmax` make the reactive output a variable in that range;
   /// otherwise `power_factor` fixes `Q = sign(pf)·tan(acos|pf|)·P`
-  /// (negative = absorbing); neither → unity power factor.
+  /// (negative = absorbing); neither → unity power factor.  The AC-OPF
+  /// (`ac_opf_mode`) also dispatches Q in [`qmin`, `qmax`] on a unit
+  /// without `vset` (its voltage free in the bus band, as MATPOWER /
+  /// PowerModels).
   /// @{
   OptReal qmin {};  ///< Minimum reactive output [MVAr]
   OptReal qmax {};  ///< Maximum reactive output [MVAr]
@@ -449,6 +452,26 @@ struct Generator
   OptReal vmin_pu {};
   OptReal vmax_pu {};
   /// @}
+
+  /// @name Stability data (gtopt-stability hand-off; never read by the LP)
+  /// Source of truth of the unit's inertia: an `InertiaProvision` of this
+  /// generator inherits these values when its own fields are unset (see
+  /// `effective_inertia`), and the V3 coherence check compares the
+  /// effective values against the dynamic model.
+  /// @{
+  /// Machine inertia constant H [s] on the machine base `rated_power`
+  /// (twice the stored rotor energy at rated speed over S).  Unset → no
+  /// inertia data published for the unit.
+  OptReal inertia_constant {};
+  /// Rated apparent power S [MVA]: the machine base of
+  /// `inertia_constant` and of the dynamic model.  Unset → not given.
+  OptReal rated_power {};
+  /// @}
+
+  /// Optional geographic position, WGS84 decimal degrees (EPSG:4326).
+  /// Pure metadata for maps and exports: never read by the LP.
+  OptReal lat {};  ///< Latitude [deg], -90..90 (north positive)
+  OptReal lon {};  ///< Longitude [deg], -180..180 (east positive)
 
   /// True when an inverter-capability field is set (`q_capability_pu`,
   /// `s_rating_pu` or `volt_var`).

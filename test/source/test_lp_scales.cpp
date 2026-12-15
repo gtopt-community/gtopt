@@ -22,6 +22,7 @@
 #include <gtopt/main_options.hpp>
 #include <gtopt/planning_lp.hpp>
 
+#include "lp_file_helpers.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -282,6 +283,7 @@ TEST_CASE("LpScales JSON round-trips through daw::json")  // NOLINT
 
 TEST_CASE("lp_scales sidecar matches the written LP")  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   auto planning = make_single_phase_planning();
   planning.options.lp_scales = LpScalesLevel::full;
   planning.options.model_options.scale_objective = OptReal {1000.0};
@@ -313,6 +315,7 @@ TEST_CASE("lp_scales sidecar matches the written LP")  // NOLINT
 
 TEST_CASE("lp_scales is not written when the option is off")  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   const PlanningLP plp(make_single_phase_planning(), named_options());
 
   const auto dir = make_tmp_dir("gtopt_test_lp_scales_off");
@@ -327,6 +330,7 @@ TEST_CASE("lp_scales is not written when the option is off")  // NOLINT
 
 TEST_CASE("lp_scales writes one sidecar per cell (multi-phase)")  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   auto planning = make_3phase_hydro_planning();
   planning.options.lp_scales = LpScalesLevel::full;
   const PlanningLP plp(std::move(planning), named_options());
@@ -366,6 +370,7 @@ TEST_CASE("lp_scales writes one sidecar per cell (multi-phase)")  // NOLINT
 
 TEST_CASE("lp_scales names the real model file (mps)")  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   auto planning = make_single_phase_planning();
   planning.options.lp_scales = LpScalesLevel::full;
   const PlanningLP plp(std::move(planning), named_options());
@@ -442,6 +447,7 @@ TEST_CASE("LpScalesLevel parses levels and boolean aliases")  // NOLINT
 
 TEST_CASE("lp_scales failures are reported, never thrown")  // NOLINT
 {
+  const test::PlainLpFiles plain_lp_files;
   auto planning = make_single_phase_planning();
   planning.options.lp_scales = LpScalesLevel::full;
   const PlanningLP plp(std::move(planning), named_options());
@@ -462,6 +468,93 @@ TEST_CASE("lp_scales failures are reported, never thrown")  // NOLINT
   std::filesystem::create_directories(stem + ".scales.json");  // not a file
   CHECK(plp.write_lp(stem));
   CHECK(std::filesystem::exists(stem + ".lp"));
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("write_lp_scales_tables writes contexts, nulls and units")  // NOLINT
+{
+  LpScalesDetail detail;
+  detail.columns.push_back({
+      .index = 3,
+      .name = "reservoir_efin_1_1",
+      .class_name = "Reservoir",
+      .variable = "efin",
+      .uid = Uid {1},
+      .context =
+          LpScalesContext {
+              .type = "stage",
+              .scenario = Uid {1},
+              .stage = Uid {2},
+          },
+      .scale = 1000.0,
+      .unit = "hm3",
+  });
+  detail.columns.push_back({
+      .index = 7,
+      .name = "free_col",
+      .class_name = "",
+      .variable = "",
+      .uid = unknown_uid,
+      .context = std::nullopt,
+      .scale = 0.5,
+      .unit = std::nullopt,
+  });
+  detail.rows.push_back({
+      .index = 2,
+      .name = "balance_1",
+      .scale = 4.0,
+  });
+
+  const auto dir = make_tmp_dir("gtopt_test_lp_scales_tables");
+  const auto cols_path = (dir / "m.scales_cols.parquet").string();
+  const auto rows_path = (dir / "m.scales_rows.parquet").string();
+
+  SUBCASE("round trip")
+  {
+    REQUIRE(
+        write_lp_scales_tables(detail, Uid {5}, Uid {9}, cols_path, rows_path)
+            .has_value());
+    const auto cols = read_table(cols_path);
+    REQUIRE(cols->num_rows() == 2);
+    const auto idx = column_of<arrow::Int32Array>(*cols, "index");
+    CHECK(idx->Value(0) == 3);
+    CHECK(idx->Value(1) == 7);
+    const auto scene = column_of<arrow::Int32Array>(*cols, "scene_uid");
+    CHECK(scene->Value(0) == 5);
+    CHECK(scene->Value(1) == 5);
+    const auto scale = column_of<arrow::DoubleArray>(*cols, "scale");
+    CHECK(scale->Value(0) == doctest::Approx(1000.0));
+    CHECK(scale->Value(1) == doctest::Approx(0.5));
+    // A column without a context / unit stores nulls, not defaults.
+    const auto ctx_stage = column_of<arrow::Int32Array>(*cols, "stage");
+    CHECK(ctx_stage->IsValid(0));
+    CHECK(ctx_stage->Value(0) == 2);
+    CHECK(ctx_stage->IsNull(1));
+    const auto unit = column_of<arrow::StringArray>(*cols, "unit");
+    CHECK(unit->GetString(0) == "hm3");
+    CHECK(unit->IsNull(1));
+
+    const auto rows = read_table(rows_path);
+    REQUIRE(rows->num_rows() == 1);
+    CHECK(column_of<arrow::Int32Array>(*rows, "phase_uid")->Value(0) == 9);
+    CHECK(column_of<arrow::DoubleArray>(*rows, "scale")->Value(0)
+          == doctest::Approx(4.0));
+  }
+
+  SUBCASE("an unwritable target is a FileIOError and leaves no file")
+  {
+    const auto blocker = dir / "blocker";
+    std::ofstream {blocker}.put('x');
+    const auto bad_cols = (blocker / "m.scales_cols.parquet").string();
+    auto r =
+        write_lp_scales_tables(detail, Uid {5}, Uid {9}, bad_cols, rows_path);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().code == ErrorCode::FileIOError);
+    INFO(r.error().message);
+    CHECK(r.error().message.find("lp_scales: cannot") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(bad_cols));
+  }
 
   std::filesystem::remove_all(dir);
 }

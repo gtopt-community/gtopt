@@ -100,6 +100,9 @@ def test_multibus_skips_unrouted_elements() -> None:
     system = planning["system"]
     assert [ln["name"] for ln in system["line_array"]] == ["L12_1"]
     assert system["line_array"][0]["reactance"] > 0.0
+    # rating 0 = unrated: no tmax (gtopt "unlimited"), never 99999 (#970)
+    assert "tmax_ab" not in system["line_array"][0]
+    assert "tmax_ba" not in system["line_array"][0]
     gens = {g["name"] for g in system["generator_array"]}
     assert "T1" in gens and "H1" in gens
     assert not {"T9", "H0", "HX"} & gens

@@ -172,10 +172,9 @@ remaining apertures with renormalized probabilities is exact only under
 relatively complete recourse; otherwise the same aperture is dropped at
 every iteration and the lower bound describes a rescaled, typically
 wetter, distribution.  By default an aperture proven infeasible
-therefore yields a Benders feasibility cut instead, once it has shown
-that it is persistently infeasible (by default at its third
-infeasibility, so that apertures infeasible only on the first
-trajectories are never cut).  An elastic copy of the aperture LP, with
+therefore yields a Benders feasibility cut from its first proven
+infeasibility (a configurable delay remains available so that
+apertures infeasible only on the first trajectories are never cut).  An elastic copy of the aperture LP, with
 the incoming state pinned at the trial value by penalized slacks and
 the original objective removed, gives the duals $\pi$ of the fixing
 rows and the slack activations $\Delta$, and the row
@@ -183,27 +182,36 @@ $\sum_i \pi_i x_i \geq \sum_i \pi_i (\hat{x}_i + \Delta_i)$ is
 installed on the previous phase.  The cuts are staged during the
 backward pass and committed at the iteration boundary, so the backward
 cut set stays deterministic under parallel solves, and a (scene, phase)
-that produced a feasibility cut installs no optimality cut in that
-iteration (the L-shaped rule), so that the lower bound never exceeds
-the value of the declared distribution.  An aperture that times out,
+whose infeasible apertures produced feasibility cuts also installs, by
+default, a probability-preserving optimality cut that keeps the failed
+apertures at a floor, so that the lower bound stays valid for the
+declared distribution (the plain L-shaped rule, which installs no
+optimality cut in that iteration, remains selectable).  An aperture that times out,
 or whose cut cannot be built, falls back to the drop with a warning;
+the dropped mass is kept in the expectation at a floor rather than
+renormalised away;
 iterations with drops or cuts are never declared converged, and each
 run ends with aperture statistics (LPs solved, dropped, cut, fallbacks
 and the most affected phases).
 
 \paragraph{Convergence.}
 The upper bound is the mean cost of the forward-pass scenarios and the
-lower bound is the root-phase objective with all cuts.  The algorithm
+lower bound is the root-phase objective with all cuts, reported as the
+running best master value (the raw value is kept in the iteration log).
+The algorithm
 stops when the relative gap falls below a tolerance (default
-$10^{-4}$), or, optionally, when the gap has been stationary over a
-window of iterations, which accepts the irreducible gap of sampled
-problems.  The stationary rule counts only the iterations of the
-current solve (not bounds inherited from a previous cascade level) and
-requires the gap to be below a ceiling (default 2\%).  Statistical
+$10^{-4}$), or, by default, when both the best upper bound and the
+lower bound have stalled over a window of iterations, which accepts the
+irreducible gap of sampled problems.  The stationary window is
+cumulative across a cascade, i.e.\ the bounds seeded from the previous
+levels count toward it, and the gap is required to be below a ceiling
+(default 2\%); the own-iterations-only rule remains selectable.  Statistical
 stopping rules based on the variance of the upper bound are also
 available.  The lower bound of the future-cost variable $\alpha_t$ is
-derived from the cuts actually installed, never imposed as
-$\alpha_t \geq 0$, so models with negative future costs keep a valid
+derived from the cuts actually installed, with a floor at the maximum
+of zero and the box minimum applied automatically only when a
+build-time scan proves the future cost non-negative, so models with
+negative future costs keep a valid
 bound.  When the horizon is closed by external boundary cuts, the
 expected boundary value is reported with the bounds and the gap is
 corrected for it.
@@ -223,6 +231,12 @@ Several features make SDDP practical on national-scale systems:
     from an uncompressed snapshot with its saved basis, so that only the
     backends in flight are held in memory; keeping every LP live
     remains an option.
+  \item \textbf{Resident-state storage}: the output plan captured at
+    build time and the index state resident between visits of an
+    aperture step can be held in memory, compressed, or spilled to a
+    checksummed on-disk store, and the column and row scale vectors are
+    shared across the scenes of a phase, which keeps monthly national
+    cases with thousands of (scene, phase) cells within memory.
   \item \textbf{Warm starts}: simplex bases are stored in a
     solver-neutral form and reused across iterations, runs and
     backends; the forward solve of a phase can be seeded from the last

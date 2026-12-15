@@ -290,7 +290,10 @@ def build_chain_graph(
         return _num(rv("Turbine", t, "production_factor", 0.0))
 
     def is_on(cls: str, e: dict[str, Any]) -> bool:
-        return bool(_num(rv(cls, e, "active", 1), 1.0))
+        flag = rv(cls, e, "active", 1)
+        if isinstance(flag, bool):  # gtopt accepts ``active: true/false``
+            return flag
+        return bool(_num(flag, 1.0))
 
     on_ww: dict[str, list[dict[str, Any]]] = {}
     for t in system.get("turbine_array", []) or []:

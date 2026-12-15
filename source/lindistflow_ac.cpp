@@ -35,10 +35,10 @@
 #include <gtopt/lindistflow_ac.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/parallel_chunks.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -150,6 +150,12 @@ LdfAcConfig LdfAcConfig::from(const ModelOptions& mo)
 }
 
 namespace
+{
+// The helpers live in a named namespace inside the anonymous one:
+// ac_check.cpp has its own AcChecker, BlockReport, CheckResult, Horizon,
+// summarize, write_report, ... and a unity batch (GTOPT_UNITY_BUILD) may
+// put both files in one translation unit.
+namespace ldf
 {
 
 using Key = std::tuple<std::size_t, ScenarioUid, StageUid, BlockUid>;
@@ -864,7 +870,8 @@ private:
 
   /// AC power flow of every (sampled) block of a stage: the networks are
   /// built in block order, solved in parallel over contiguous chunks
-  /// with one `acpf::Solver` (tree reused) and each block warm started
+  /// with one `acpf::Workspace` per chunk (tree, Newton structure and LU
+  /// reused, no allocation after the first block) and each block warm started
   /// from the previous one of its chunk, then reported in block order.
   void check_stage(const ScenarioLP& scenario,
                    const StageLP& stage,
@@ -891,7 +898,6 @@ private:
     if (cases.empty()) {
       return;
     }
-    const acpf::Solver solver(cases.front().net);
     std::vector<acpf::Result> results(cases.size());
     std::vector<double> secs(cases.size(), 0.0);
     const auto hw = static_cast<std::size_t>(
@@ -907,17 +913,20 @@ private:
     const auto run_chunk = [&](std::size_t lo, std::size_t hi)
     {
       std::vector<acpf::Complex> prev;
-      acpf::NewtonWorkspace ws {backend, m_cfg_.lu};  // this chunk's LU cache
-      ws.symbolic_cache = &symbolics;
+      // this chunk's power-flow workspace: tree, admittance structure,
+      // Newton order and LU cache reused block to block, no heap
+      // allocation after the first block
+      acpf::Workspace pf {backend};
+      pf.newton().lu_options = m_cfg_.lu;
+      pf.newton().symbolic_cache = &symbolics;
       for (std::size_t c = lo; c < hi; ++c) {
         const auto t0 = std::chrono::steady_clock::now();
-        results[c] = solver.solve(cases[c].net,
-                                  {
-                                      .method = m_cfg_.method,
-                                      .tolerance = m_cfg_.pf_tolerance,
-                                      .v_start = prev,
-                                      .workspace = &ws,
-                                  });
+        results[c] = pf.solve(cases[c].net,
+                              {
+                                  .method = m_cfg_.method,
+                                  .tolerance = m_cfg_.pf_tolerance,
+                                  .v_start = prev,
+                              });
         secs[c] =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
                 .count();
@@ -1562,6 +1571,7 @@ std::expected<LdfAcStats, Error> run_ldf_ac(SystemLP& system,
   return stats;
 }
 
+}  // namespace ldf
 }  // namespace
 
 std::expected<LdfAcStats, Error> ldf_ac_refine(
@@ -1586,7 +1596,7 @@ std::expected<LdfAcStats, Error> ldf_ac_refine(
   // A failure inside the AC check (an exception from a power-flow worker
   // thread, rethrown after the join) is an error of this run, not a crash.
   try {
-    return run_ldf_ac(system, solver_options, cfg);
+    return ldf::run_ldf_ac(system, solver_options, cfg);
   } catch (const std::exception& e) {
     return std::unexpected(Error {
         .code = ErrorCode::SolverError,

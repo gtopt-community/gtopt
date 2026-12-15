@@ -54,6 +54,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import gtopt_result_stream
+
 TOL = 1e-5
 REPO = Path(__file__).resolve().parent.parent
 IEEE118 = REPO / "cases" / "ieee_118b" / "ieee_118b.json"
@@ -244,17 +246,19 @@ def read_table(path: Path) -> list[dict[str, str]]:
     return read_rows(path)
 
 
-def find_output(out: Path, stem: str) -> Path | None:
-    """``ReserveMarket/<stem>*.csv`` (long layout, any scene/phase suffix)."""
-    hits = sorted((out / "ReserveMarket").glob(f"{stem}*.csv"))
-    return hits[0] if hits else None
+def has_output(out: Path, stem: str) -> bool:
+    """True when stream ``ReserveMarket/<stem>`` exists, in any layout."""
+    return gtopt_result_stream.has_stream(out, f"ReserveMarket/{stem}")
 
 
-def long_values(path: Path) -> dict[tuple[int, int], float]:
-    """``{(block, uid): value}`` of a long-layout output CSV."""
-    return {
-        (int(r["block"]), int(r["uid"])): float(r["value"]) for r in read_rows(path)
-    }
+def long_values(out: Path, stem: str) -> dict[tuple[int, int], float]:
+    """``{(block, uid): value}`` of stream ``ReserveMarket/<stem>``.
+
+    Every scene / phase shard of either ``output_partition`` layout (CSV
+    or Parquet) is read, through ``gtopt_shared.output_reader``; ``{}``
+    when the stream is absent.
+    """
+    return gtopt_result_stream.block_uid_values(out, f"ReserveMarket/{stem}")
 
 
 CEN_HOURS = [(0, 6), (6, 10), (10, 17), (17, 21), (21, 24)]
@@ -363,17 +367,14 @@ def check_outputs(out: Path, planning: dict, label: str) -> list[str]:
             ): float(o["price"])
             for o in market.get("offer_array", [])
         }
-        paths = {
-            stem: find_output(out, stem)
-            for stem in ("award_sol", "payment_sol", "bidder_mw_sol", "requirement_sol")
-        }
-        if not all(paths.values()):
+        stems = ("award_sol", "payment_sol", "bidder_mw_sol", "requirement_sol")
+        if not all(has_output(out, stem) for stem in stems):
             fails.append(f"{label}: settlement outputs missing")
             continue
-        award = long_values(paths["award_sol"])  # type: ignore[arg-type]
-        pay = long_values(paths["payment_sol"])  # type: ignore[arg-type]
-        bidder_mw = long_values(paths["bidder_mw_sol"])  # type: ignore[arg-type]
-        req = long_values(paths["requirement_sol"])  # type: ignore[arg-type]
+        award = long_values(out, "award_sol")
+        pay = long_values(out, "payment_sol")
+        bidder_mw = long_values(out, "bidder_mw_sol")
+        req = long_values(out, "requirement_sol")
         blocks = market_blocks(market)
         sums: dict[tuple[int, int], float] = defaultdict(float)
         for (block, uid), mw in award.items():

@@ -204,7 +204,7 @@ def test_rich_case_thermals(rich_dir: Path) -> None:
 
 
 def test_rich_case_hydros(rich_dir: Path) -> None:
-    case = load_sddp_block_case(rich_dir)
+    case = load_sddp_block_case(rich_dir, irrigation_mode="soft")
     emb = next(h for h in case.hydros if h.name == "Embalse")
     assert emb.qmax[0] == pytest.approx(40.0)
     assert emb.emax[0] == pytest.approx(100.0)
@@ -215,11 +215,22 @@ def test_rich_case_hydros(rich_dir: Path) -> None:
     assert emb.irrigation_cost == pytest.approx(3.0 * 1000.0 * 0.0036)
     # 50 MW × 50 % availability × 90 % reserve, capped at 20 by rgme.
     assert emb.pmax[0][0] == pytest.approx(20.0)
-    assert any("mxtome" in s for s in case.skipped)
+    # mxtome without a Penal → PSR automatic: 1.1 x 500 $/MWh (first deficit
+    # segment) x (1.0 + 0.8) MW/(m3/s) of Embalse and Pasada downstream.
+    assert emb.max_outflow_cost == pytest.approx(1.1 * 500.0 * 1.8)
+    assert not any("mxtome" in s for s in case.skipped)
+    off = load_sddp_block_case(rich_dir, max_outflow=False)
+    assert any("mxtome" in s and "Embalse" in s for s in off.skipped)
 
 
 def test_rich_case_renewables_batteries_and_skips(rich_dir: Path) -> None:
-    case = load_sddp_block_case(rich_dir)
+    # A plant with no bus anywhere is placed on the main bus by default
+    # (unbused_plants nearest); "drop" keeps the former behaviour.
+    placed = load_sddp_block_case(rich_dir)
+    ghost = next(r for r in placed.renewables if r.name == "Ghost_R")
+    assert ghost.bus in placed.buses
+    assert any("via system main bus" in n and "Ghost_R" in n for n in placed.skipped)
+    case = load_sddp_block_case(rich_dir, unbused_plants="drop")
     ren = {r.name: r for r in case.renewables}
     assert set(ren) == {"Viento_E", "Solar_F", "Mini_G", "Bio_H"}
     assert ren["Solar_F"].bus == 3
@@ -238,7 +249,6 @@ def test_rich_case_renewables_batteries_and_skips(rich_dir: Path) -> None:
     text = "\n".join(case.skipped)
     for needle in (
         "deficit cost curve",
-        "csumcirc",
         "GWh",
         "Bio_H",
         "joint reserve",
@@ -247,6 +257,12 @@ def test_rich_case_renewables_batteries_and_skips(rich_dir: Path) -> None:
         "batteries",
     ):
         assert needle in text, needle
+
+    # An empty csumcirc models no cut; with --sum-circuits off it is
+    # reported as not modelled.
+    assert not case.sum_limits
+    off = load_sddp_block_case(rich_dir, sum_circuits=False)
+    assert "csumcirc" in "\n".join(off.skipped)
 
     summ = summarize(case)
     assert summ["batteries"] == 2
@@ -395,21 +411,52 @@ def _hydro(code: int, station: int) -> SddpHydro:
     )
 
 
-def test_route_dropped_inflows_chain_and_loss() -> None:
+def test_route_dropped_inflows_without_hinflw(tmp_path: Path) -> None:
     target = _hydro(1, 10)
     skipped: list[str] = []
     dropped: dict[int, tuple[int, int | None]] = {
-        2: (20, 3),  # → 3 (dropped) → 1 (in service)
-        3: (30, 1),
+        2: (20, 1),  # never built, no hinflw -> noted, not rerouted
         4: (0, 1),  # no station
-        5: (10, 1),  # station already owned
-        6: (60, 7),  # → 7 → 6: loop, lost
-        7: (70, 6),
-        8: (80, None),  # no downstream: lost
+        5: (10, 1),  # station owned by an in-service plant
     }
-    _route_dropped_inflows([target], dropped, skipped)
-    assert target.extra_stations == [20, 30]
-    assert skipped and "3 out-of-service" in skipped[0]
+    _route_dropped_inflows([target], dropped, {2: "EXP"}, tmp_path, skipped)
+    assert target.station == 10
+    assert not target.extra_stations
+    assert len(skipped) == 1
+    assert "1 plant(s) never built" in skipped[0]
+    assert "EXP (station 20)" in skipped[0]
+    none: list[str] = []
+    _route_dropped_inflows([target], {5: (10, 1)}, {}, tmp_path, none)
+    assert not none
+
+
+def _hinflw(*stations: int) -> str:
+    lines = [" 1/2000" + "".join(f"{s:>7d}" for s in stations)]
+    for month in range(1, 13):
+        lines.append(f"{month:2d}/2000" + "".join(f"{s:7.2f}" for s in stations))
+    return "\n".join(lines) + "\n"
+
+
+def test_route_dropped_inflows_gated_on_target_gauge(tmp_path: Path) -> None:
+    # Live own gauge: the lateral series may already be inside it (UPME
+    # EXPHid3A into PESCADERO) -- never rerouted.
+    target = _hydro(1, 10)
+    (tmp_path / "hinflw.dat").write_text(_hinflw(10, 20), encoding="latin-1")
+    skipped: list[str] = []
+    _route_dropped_inflows([target], {2: (20, 1)}, {2: "EXP"}, tmp_path, skipped)
+    assert not target.extra_stations
+    assert any("EXP (station 20)" in note for note in skipped)
+    assert any("h1 has its own inflow" in note for note in skipped)
+    # Dead own gauge: the lateral flow is the only water downstream (COES
+    # Machupicchu) -- routed.
+    (tmp_path / "hinflw.dat").write_text(
+        _hinflw(10, 20).replace(" 10.00", "  0.00"), encoding="latin-1"
+    )
+    target2 = _hydro(1, 10)
+    skipped2: list[str] = []
+    _route_dropped_inflows([target2], {2: (20, 1)}, {2: "EXP"}, tmp_path, skipped2)
+    assert target2.extra_stations == [20]
+    assert any("routed" in note and "EXP (station 20)" in note for note in skipped2)
 
 
 def test_inflows_default_initial_year(tmp_path: Path) -> None:
@@ -440,3 +487,42 @@ def test_minimal_case_without_optional_files(tmp_path: Path) -> None:
     assert len(case.scenarios) == 2
     summ = summarize(case)
     assert summ["demand_gwh"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# demand inputs that used to vanish silently 
+# ---------------------------------------------------------------------------
+
+
+def test_deme_without_dbf_is_an_error(tmp_path: Path) -> None:
+    case = tmp_path / "c"
+    shutil.copytree(CASE, case)
+    (case / "dbf002tt.dat").unlink()
+    with pytest.raises(FileNotFoundError, match=r"deme02tt\.dat.*dbf002tt\.dat"):
+        load_sddp_block_case(case)
+
+
+def test_missing_deme_is_recorded(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    case = tmp_path / "c"
+    shutil.copytree(CASE, case)
+    (case / "deme02tt.dat").unlink()
+    loaded = load_sddp_block_case(case)
+    assert not loaded.demands
+    assert any("NO demand" in s for s in loaded.skipped)
+    assert "NO demand" in caplog.text
+
+
+def test_demand_class_without_dbf_rows_is_recorded(tmp_path: Path) -> None:
+    case = tmp_path / "c"
+    shutil.copytree(CASE, case)
+    dbf = case / "dbf002tt.dat"
+    dbf.write_text(
+        dbf.read_text(encoding="latin-1").replace(" 100 ", " 777 "),
+        encoding="latin-1",
+    )
+    loaded = load_sddp_block_case(case)
+    assert not loaded.demands
+    (msg,) = [s for s in loaded.skipped if "demand class 100" in s]
+    assert "DEM_A" in msg and "GWh are dropped" in msg

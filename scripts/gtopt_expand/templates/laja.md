@@ -475,6 +475,12 @@ Electrical rights flow.  Active year-round (`monthly_usage=1`).
   The small positive `use_value` acts as a tie-breaker in the optimizer,
   encouraging electrical extraction when other costs are equal
   (PLP: `CUsoElect` steering cost).
+- `rules_mode = hard_first` (default): the electric usage cost
+  `cost_elec_uso` (PLP CQVar(IQDE), 1150 in the CEN files) is a PLP
+  steering cost with no counterpart in the agreement text and is dropped
+  (logged in `laja_rules_screen.json`); `legacy` keeps it.  The district
+  deficits are hardened where the hard-first screen proves them
+  deliverable — see docs/irrigation-agreements.md §7.6.
 
 ```pampl laja_agreement.tampl
 # ---------------------------------------------------------------------------

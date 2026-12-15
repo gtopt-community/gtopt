@@ -22,11 +22,8 @@
 #include <utility>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/bus_lp.hpp>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/lindistflow_ac.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
@@ -36,6 +33,7 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -103,7 +101,7 @@ struct Out
 
 Out run(const std::string& text)
 {
-  auto planning = daw::json::from_json<Planning>(text, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(text);
   const auto dir = gtopt::test::unique_test_dir("ldf_ac_check");
   planning.options.output_directory = dir.string();
   const PlanningOptionsLP options_lp(planning.options);
@@ -333,8 +331,8 @@ TEST_CASE("LinDistFlow AC check: a bus shunt")  // NOLINT
 
 TEST_CASE("LinDistFlow AC check: writes the summary file")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(
-      json(R"(, "ldf_ac_check": "slp")"), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      json(R"(, "ldf_ac_check": "slp")"));
   const auto dir = gtopt::test::unique_test_dir("ldf_ac_check_csv");
   planning.options.output_directory = dir.string();
   const PlanningOptionsLP options_lp(planning.options);

@@ -116,7 +116,11 @@ def _convert(
     agreements: dict[str, Any] | None,
     valor_105: float | None = None,
     extra_dat: dict[str, str] | None = None,
+    rules_mode: str = "legacy",
 ) -> Path:
+    """Convert the fixture (``rules_mode`` legacy: these classes pin the
+    agreement's penalty semantics; :class:`TestHardFirst` covers the
+    hard-first default)."""
     src = dst / "plp"
     src.mkdir(parents=True)
     for dat in _FIXTURE.glob("*.dat"):
@@ -136,6 +140,8 @@ def _convert(
         "-M",
         "monolithic",
         "--expand-water-rights",
+        "--rules-mode",
+        rules_mode,
     ]
     if agreements is not None:
         agr = dst / "agreements.json"
@@ -196,9 +202,10 @@ def _solve(
     agreements: dict[str, Any],
     valor_105: float | None = None,
     extra_dat: dict[str, str] | None = None,
+    rules_mode: str = "legacy",
 ) -> _Run:
     gtopt = _gtopt_or_skip()
-    case = _convert(dst, agreements, valor_105, extra_dat)
+    case = _convert(dst, agreements, valor_105, extra_dat, rules_mode)
     # No timeout: solves run to completion.
     res = subprocess.run(
         [gtopt, "case.json"], cwd=case, capture_output=True, text=True, check=False
@@ -696,3 +703,62 @@ class TestWorstCaseTransfer:
             q = rate.loc[scen][list(_RETURN)]
             assert q.min() > 0.0
             assert q.max() - q.min() < _TOL
+
+
+# ---------------------------------------------------------------------------
+# rules_mode = hard_first (the converter default, owner 2026-12-06)
+# ---------------------------------------------------------------------------
+
+
+class TestHardFirst:
+    """The default hard-first rules solve; binding rows are met exactly."""
+
+    @pytest.fixture(scope="class", name="hard")
+    def _hard_fixture(self, tmp_path_factory) -> _Run:
+        agreements = _with_savings(
+            savings_accumulation="max_allowed",
+            return_profile="schedule",
+            return_schedule=_SCHEDULE,
+        )
+        return _solve(
+            tmp_path_factory.mktemp("hard_first"), agreements, rules_mode="hard_first"
+        )
+
+    def test_report_written(self, hard):
+        report = hard.case / "maule_rules_screen.json"
+        data = json.loads(report.read_text("utf-8"))
+        kinds = {r["kind"] for r in data["rules"]}
+        assert data["rules_mode"] == "hard_first"
+        assert {"maule_savings_trajectory", "maule_doh_mixed_use"} <= kinds
+
+    def test_trajectories_follow_the_schedule(self, hard):
+        """Both exogenous schedules are hard (fmin = fmax): met exactly."""
+        rights = TestWorstCaseTransfer._rights(hard)
+        for name in ("maule_ahorro_deposito", "maule_ahorro_devolucion"):
+            fr = rights[name]
+            assert "fcost" not in fr and fr["fmin"] == fr["fmax"], name
+            served = hard.flow_right(name)
+            sched = {i + 1: float(r[0]) for i, r in enumerate(fr["fmax"])}
+            for (_scen, stage), value in served.items():
+                assert value == pytest.approx(sched[stage], abs=_TOL), (name, stage)
+
+    def test_no_plan_or_mixed_use_penalty(self, hard):
+        for line in hard.pampl.splitlines():
+            if "maule_doh_enel_uso_mixto" in line or "maule_ahorro_plan" in line:
+                assert "penalty" not in line, line
+
+    def test_mixed_use_met(self, hard):
+        match = re.search(
+            r"dur\[b\] \* 0\.0036 \* (turbine|waterway|flow)\('(\w+)'\)\.flow >= 15",
+            hard.pampl,
+        )
+        assert match, "no mixed-use row"
+        cls = {"turbine": "Turbine", "waterway": "Waterway", "flow": "Flow"}
+        arr = {"turbine": "turbine_array", "waterway": "waterway_array"}
+        arr["flow"] = "flow_array"
+        flow = hard.values(
+            cls[match.group(1)], "flow_sol", arr[match.group(1)], match.group(2)
+        )
+        vol = hard.vol(flow)
+        assert (_at(vol, (_FEB,)) >= 15.0 - _TOL).all()
+        assert (_at(vol, (_MAR,)) >= 30.0 - _TOL).all()

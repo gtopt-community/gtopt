@@ -116,6 +116,12 @@ struct AmmoniaStorage
                                   ///< canonical seasonal carrier.
   OptBool daily_cycle {};  ///< PLP-style daily-cycle scaling.  Default
                            ///< false — NH₃ tanks span months, not days.
+
+  /// Energy-equivalent factor [MWh per stored unit]: deliverable MWh per stored
+  /// unit. Prices the SDDP elastic slack (VOLL =
+  /// `demand_fail_cost` × factor) and picks the LP energy scale.  Unset:
+  /// validation fills it with the discharge (output) efficiency.
+  OptReal energy_equivalent_factor {};
 };
 
 }  // namespace gtopt

@@ -31,14 +31,19 @@
 
 #pragma once
 
+#include <optional>
+#include <span>
+
 #include <gtopt/basic_types.hpp>
 #include <gtopt/block_lp.hpp>
 #include <gtopt/flow_right.hpp>
+#include <gtopt/inflow_bound_rule.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/object_lp.hpp>
 #include <gtopt/right_bound_rule.hpp>
 #include <gtopt/scenario.hpp>
 #include <gtopt/update_context.hpp>
+#include <gtopt/water_travel_route.hpp>
 
 namespace gtopt
 {
@@ -97,7 +102,19 @@ public:
     return self.object();
   }
 
-  [[nodiscard]] bool add_to_lp(const SystemContext& sc,
+  /// Resolved travel-time model of the water credited to `junction_b`
+  /// (``none`` without ``junction_b``, ``travel_time`` unset / 0, or
+  /// ``use_water_travel_time`` off).
+  [[nodiscard]] WaterTravelMode travel_mode(const SystemContext& sc) const;
+
+  /// Routing of the `junction_a → junction_b` water (empty unless a
+  /// travel time is active).
+  [[nodiscard]] const WaterTravelRoute& route() const noexcept
+  {
+    return m_route_;
+  }
+
+  [[nodiscard]] bool add_to_lp(SystemContext& sc,
                                const ScenarioLP& scenario,
                                const StageLP& stage,
                                LinearProblem& lp);
@@ -113,6 +130,22 @@ public:
   [[nodiscard]] int update_lp(SystemLP& sys,
                               const ScenarioLP& scenario,
                               const StageLP& stage);
+
+  /// True when the right carries an inflow-driven `fmin_rule`.
+  [[nodiscard]] bool has_inflow_rule() const noexcept
+  {
+    return flow_right().fmin_rule.has_value();
+  }
+
+  /// Re-evaluate `fmin_rule` from the inflow currently pinned in @p li
+  /// (after `FlowLP::update_aperture`) and re-apply the column bounds of
+  /// (scenario, stage), keeping any `bound_rule` cap of the cell.  Pure
+  /// column-bound writes.  No-op without a rule.
+  [[nodiscard]] InflowRuleUpdate update_inflow_rule(
+      LinearInterface& li,
+      std::span<const FlowLP> flows,
+      const ScenarioLP& scenario,
+      const StageLP& stage) const;
 
   [[nodiscard]] auto&& flow_cols_at(const ScenarioLP& scenario,
                                     const StageLP& stage) const
@@ -314,6 +347,9 @@ private:
   /// Per-block opt-in pass-through columns `bypass_b` (a → b).  Empty
   /// unless the bypass is requested (see `BypassName`).
   STBIndexHolder<ColIndex> bypass_cols;
+  /// Water travel-time routing of the water credited to `junction_b`
+  /// (non-consumptive return + bypass arc).
+  WaterTravelRoute m_route_;
 
   /// Stage-average flow column `qeh ∈ [fmin_e, fmax_e]` (one per scene
   /// × stage).  Only populated when `use_average = true`.
@@ -360,6 +396,40 @@ private:
   /// Only populated when flow_right().bound_rule is set.
   using BoundState = RuleBoundState;
   IndexHolder2<ScenarioUid, StageUid, BoundState> m_bound_states_;
+  /// Further reservoirs of a `bound_rule.reservoirs` sum (all but the
+  /// first, whose cache is `BoundState::reservoir_cache`); empty / absent
+  /// for single-reservoir rules.
+  STIndexHolder<std::vector<ReservoirRefCache>> m_bound_extra_caches_;
+
+  [[nodiscard]] auto extra_bound_caches(
+      const std::tuple<ScenarioUid, StageUid>& st_key) const noexcept
+      -> std::span<const ReservoirRefCache>
+  {
+    const auto it = m_bound_extra_caches_.find(st_key);
+    return it != m_bound_extra_caches_.end()
+        ? std::span<const ReservoirRefCache> {it->second}
+        : std::span<const ReservoirRefCache> {};
+  }
+
+  /// `fmin_rule` (inflow axis): resolved rule, the per-cell inflow
+  /// expression (pinned Flow columns, resolved at build — FlowLP builds
+  /// first) and the global cost fallbacks the bound resolution reads.
+  std::optional<InflowRuleSource> m_fmin_rule_src_;
+  STBIndexHolder<InflowTerm> m_inflow_terms_;
+  std::optional<double> m_global_fc_ {};
+  std::optional<double> m_global_uv_ {};
+
+  /// Re-apply `[fmin, fmax]` (and the qeh aggregate) of a built cell
+  /// with the given rule cap and optional per-block fmin override.
+  /// @return number of column bounds written.
+  [[nodiscard]] int reapply_bounds(
+      LinearInterface& li,
+      std::optional<double> global_fc,
+      std::optional<double> global_uv,
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      Real rule_cap,
+      const BIndexHolder<double>* fmin_override) const;
 };
 
 // Pin the data-struct constant value so an accidental rename of the

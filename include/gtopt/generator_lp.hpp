@@ -73,6 +73,9 @@ public:
   /// predicate matching.
   static constexpr std::string_view TypeKey {"type"};
   static constexpr std::string_view BusKey {"bus"};
+  /// Filter key of the generator's static `fuel` reference: the Fuel's
+  /// name (string predicates) and uid (numeric predicates).
+  static constexpr std::string_view FuelKey {"fuel"};
 
   using CapacityBase = CapacityObjectLP<Generator>;
 
@@ -85,12 +88,20 @@ public:
   }
 
   [[nodiscard]]
-  constexpr auto bus_sid() const noexcept
+  constexpr auto bus_sid() const noexcept -> const BusLPSId&
   {
-    return BusLPSId {generator().bus};
+    return m_bus_sid_;
   }
 
   [[nodiscard]]
+  /// Active in @p stage AND every part the element needs to build is
+  /// active (its bus / junction / node ends).  `add_to_lp` builds
+  /// nothing when this is false, and the UserConstraint resolver's
+  /// activity probe reads it, so a term on such an element is an
+  /// implicit 0 (active audit; ).
+  [[nodiscard]] bool is_built(const SystemContext& sc,
+                              const StageLP& stage) const;
+
   bool add_to_lp(SystemContext& sc,
                  const ScenarioLP& scenario,
                  const StageLP& stage,
@@ -300,6 +311,13 @@ public:
   }
 
 private:
+  // The bus reference(s), built once: `BusLPSId {object().bus}` per call
+  // copied the `SingleId` (a `Name` string for name-referenced buses) on
+  // every `sc.element<BusLP>(bus_sid())` of the per-stage build.
+  // (`object()`, not `generator()`: a deduced-return member cannot be
+  // used in a default member initializer of its own class.)
+  BusLPSId m_bus_sid_ {object().bus};
+
   /// `options.output_usage_metrics` streams (see `add_to_output`).
   void add_usage_to_output(OutputContext& out) const;
 

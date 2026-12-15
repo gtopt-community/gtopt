@@ -101,9 +101,15 @@ def find_planos_files(
 ) -> Optional[tuple[Path, Path]]:
     """Locate the two planos files under *input_path*.
 
-    Returns ``(file1, file2)`` or ``None`` if they cannot be found.
-    Both the original (``plpplaem*``) and abbreviated (``plpplem*``)
-    naming conventions are tried, including compressed variants.
+    Returns ``(file1, file2)`` or ``None`` if neither file exists (the
+    case has no boundary cuts).  Both the original (``plpplaem*``) and
+    abbreviated (``plpplem*``) naming conventions are tried, including
+    compressed variants.
+
+    Raises:
+        FileNotFoundError: only one file of a pair exists.  The cuts need
+            both (``1`` = hyperplanes, ``2`` = their reservoirs); the case
+            used to get no boundary cuts at all, silently.
     """
     from .compressed_open import find_compressed_path
 
@@ -112,6 +118,15 @@ def find_planos_files(
         f2 = find_compressed_path(input_path / f"{prefix}2.dat")
         if f1 is not None and f2 is not None:
             return f1, f2
+        if (f1 is None) != (f2 is None):
+            found, absent = (f1, 2) if f2 is None else (f2, 1)
+            raise FileNotFoundError(
+                f"boundary-cut file {found} has no companion "
+                f"{input_path / f'{prefix}{absent}.dat'} (plain or "
+                "compressed): the planos cuts need both files.  Add the "
+                "missing file, or remove the orphan to convert without "
+                "boundary cuts."
+            )
     return None
 
 

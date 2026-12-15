@@ -60,6 +60,19 @@ See also:
 [formulation §5.14 bis](../formulation/mathematical-formulation.md#514-bis-emission-zone-cap-and-allowance-pool-banking)
 and the [emissions guide](../emissions.md).
 
+**Output**
+
+None: a pollutant has no LP column or row, so it writes no output directory.
+
+**PAMPL attributes**
+
+None: `emission` is not a class of user constraints.
+
+**Cases**
+
+[`emission_cap_window`](../../cases/emission_cap_window/),
+[`emission_objective_hydro`](../../cases/emission_objective_hydro/).
+
 ## Emission zone (`emission_zone_array`)
 
 The scope of an emission policy: system-wide or a set of buses, covering
@@ -148,6 +161,32 @@ the [emissions guide](../emissions.md) and its
 [multi-stage caps](../emissions.md#multi-stage-caps-cap_window)
 section.
 
+**Output**
+
+Files under `<output_directory>/EmissionZone/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `cap_dual` | \$/tCO₂-eq | Dual of the cap row: the endogenous carbon price | when `cap` is set (no `allowance_pool`) |
+| `cap_slack_sol` | tCO₂-eq | Emissions above the cap | when `cap_cost` is set |
+| `cap_slack_cost` | \$/tCO₂-eq | Reduced cost of the slack | reduced costs, with `cap_cost` |
+| `cumulative_sol` | tCO₂-eq | Cumulative emissions of the window, 0 at its first stage | when `cap_window` is set |
+| `cumulative_dual` | \$/tCO₂-eq | Dual of the cumulative balance row | when `cap_window` is set |
+
+The zone writes no emission totals: aggregate the `EmissionSource/emissions_sol`
+streams of its sources.
+
+**PAMPL attributes**
+
+No LP variable; parameters `cap`, `cap_cost`, `price`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `emission_zone("national").price`.
+
+**Cases**
+
+[`emission_cap_window`](../../cases/emission_cap_window/),
+[`emission_objective_hydro`](../../cases/emission_objective_hydro/).
+
 ## Emission source (`emission_source_array`)
 
 The emission factor of one generator for one pollutant in one zone: a
@@ -223,6 +262,35 @@ See also:
 [formulation §5.14 bis](../formulation/mathematical-formulation.md#514-bis-emission-zone-cap-and-allowance-pool-banking)
 and the [emissions guide](../emissions.md).
 
+**Output**
+
+Files under `<output_directory>/EmissionSource/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `emissions_sol` | tCO₂-eq per block | Net emissions (combustion + upstream, after capture) | default |
+| `combustion_sol` | t per block | Net combustion part | default |
+| `upstream_sol` | t per block | Net upstream part | when an upstream rate is set |
+| `captured_sol` | t per block | Tonnes captured by CCS | when the generator has a capture |
+| `rate_sol` | t/MWh | The input `rate`, per block | default |
+| `upstream_rate_sol` | t/MWh | The input `upstream_rate` | when `upstream_rate` ≠ 0 |
+| `fuel_rate_sol` | t per fuel unit | The input `fuel_rate` | when a fuel-basis rate is set |
+
+Values are rebuilt from the generator dispatch (no column of their own), so
+there are no `_cost` or `_dual` files.
+
+**PAMPL attributes**
+
+Variable `emissions` (net tonnes per block); parameters `rate`, `upstream_rate`,
+`fuel_rate`, `upstream_fuel_rate`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `emission_source("ccgt1_co2").emissions`.
+
+**Cases**
+
+[`emission_cap_window`](../../cases/emission_cap_window/),
+[`emission_objective_hydro`](../../cases/emission_objective_hydro/).
+
 ## Allowance pool (`allowance_pool_array`)
 
 A bank of emission allowances of a cap-and-trade scheme: a free
@@ -272,13 +340,13 @@ input reference: [input data §3.25](../input-data.md#325-emissions).
 | `delivery` | number \| array \| filename | tCO₂/stage | — | Free-allocation per stage [tCO₂/stage] (grandfathering / benchmarking) |
 | `auction_price` | number \| array \| filename | Phase 4 hook | — | [Phase 4 hook] Secondary-market purchase price [\$/tCO₂] |
 | `auction_cap` | number \| array \| filename | Phase 4 hook | — | [Phase 4 hook] Per-block purchase cap [tCO₂] |
-| `capacity` | number \| array \| filename | tCO₂ | — | Installed pool size [tCO₂] |
-| `expcap` | number \| array \| filename | t | — | Per-expansion-module capacity. |
-| `expmod` | number \| array \| filename | t | — | Maximum expansion modules. |
-| `capmax` | number \| array \| filename | t | — | Absolute maximum capacity. |
-| `annual_capcost` | number \| array \| filename | t | — | Annualised investment cost. |
-| `annual_derating` | number \| array \| filename | t | — | Annual derating factor. |
-| `integer_expmod` | boolean (true/false) | t | — | Integer-constrain expansion modules. |
+| `capacity` | number \| array \| filename | tCO₂ | — | Unsupported, an error when set: Installed pool size [tCO₂] |
+| `expcap` | number \| array \| filename | tCO₂/module | — | Unsupported, an error when set: Per-expansion-module capacity [tCO₂/module]. |
+| `expmod` | number \| array \| filename | count | — | Unsupported, an error when set: Maximum expansion modules [count]. |
+| `capmax` | number \| array \| filename | tCO₂ | — | Unsupported, an error when set: Absolute maximum capacity [tCO₂]. |
+| `annual_capcost` | number \| array \| filename | \$/tCO₂-year | — | Unsupported, an error when set: Annualised investment cost [\$/tCO₂-year]. |
+| `annual_derating` | number \| array \| filename | p.u./year | — | Unsupported, an error when set: Annual derating factor [p.u./year]. |
+| `integer_expmod` | boolean (true/false) | t | — | Unsupported, an error when set: Integer-constrain expansion modules. |
 | `use_state_variable` | boolean (true/false) | — | — | SDDP state (1=yes, 0=no) |
 | `daily_cycle` | boolean (true/false) | — | — | PLP-style daily-cycle scaling |
 
@@ -309,3 +377,38 @@ See also:
 [formulation §5.14 bis](../formulation/mathematical-formulation.md#514-bis-emission-zone-cap-and-allowance-pool-banking),
 [§5.7](../formulation/mathematical-formulation.md#57-battery--energy-storage-constraints)
 and the [emissions guide](../emissions.md).
+
+**Output**
+
+Files under `<output_directory>/AllowancePool/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `free_allocation_sol` | tCO₂/h | Free-allocation inflow per block | default |
+| `free_allocation_cost` | \$/tCO₂ | Its reduced cost (absent when `lp_reduction` folds it into a constant) | reduced costs |
+| `auction_sol` | tCO₂ | Allowances bought per block | when `auction_price` is set |
+| `auction_cost` | \$/tCO₂ | Reduced cost of the purchases | reduced costs, with `auction_price` |
+| `energy_sol` | tCO₂ | Level at the end of each block | default |
+| `energy_dual` | \$/tCO₂ | Bank balance dual: marginal value of an allowance | default |
+| `eini_sol`, `efin_sol` | tCO₂ | Level at the start / end of the stage | default |
+| `sini_sol` | tCO₂ | Initial level of a phase linked to the previous one (SDDP) | default |
+| `efin_dual` | \$/tCO₂ | Dual of the `efin` target row | when `efin` is set |
+| `efin_slack_sol` | tCO₂ | Shortfall below `efin` | when `efin_cost` is set |
+| `soft_emin_sol` / `soft_emin_dual` | tCO₂ / \$/tCO₂ | Shortfall below `soft_emin` and the dual of its row | when `soft_emin` is set |
+| `<name>_cost` of the columns above | \$/unit of the column | Reduced costs | reduced costs |
+
+The pool has no drain column, so `drain_sol` is never written.
+
+**PAMPL attributes**
+
+Variables `energy`, `eini`, `efin`, `soft_emin`, `free_allocation`, `auction`,
+`drain` (alias `spill`; always 0, no drain column); parameters `emin`, `emax`,
+`ecost`, `delivery`, `auction_price`, `auction_cap`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example: `allowance_pool("ets").energy`.
+
+**Cases**
+
+No case in `cases/` uses it yet; the unit tests
+`test/source/test_allowance_pool_lp.cpp` and
+`test/source/test_allowance_pool_coupling.cpp` build small pools.

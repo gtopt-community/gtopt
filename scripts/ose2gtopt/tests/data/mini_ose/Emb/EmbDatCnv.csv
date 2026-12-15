@@ -1,0 +1,7 @@
+EmbNum,EmbNom,EmbFun,EmbFTip,EmbCnv01,EmbCnv02,EmbCnv03,EmbCnv04
+1,Lago,Cot2Vol,EscPol,100,1,1,
+2,Lago,Cot2Vol,DatPol,0,0,,
+3,Lago,Cot2Vol,DatPol,1,10,,
+4,Lago,Vol2Fil,EscTra,0,1,1,
+5,Lago,Vol2Fil,DatTra,0,0,0.01,1
+6,Lago,Vol2Fil,DatTra,1,100,0.02,2

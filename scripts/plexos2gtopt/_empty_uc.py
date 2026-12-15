@@ -115,6 +115,33 @@ def constant_feasible(
     return True
 
 
+#: ``(description marker, cause)``: why the parser left a row with no
+#: element terms, read from the markers its description carries.
+_EMPTY_CAUSES: tuple[tuple[str, str], ...] = (
+    ("sentinel", "RHS at the no-limit sentinel (contingency off today)"),
+    (
+        "excluded from PLEXOS ST schedule",
+        "excluded from the PLEXOS ST schedule (inactive scenario / date window)",
+    ),
+    (
+        "subsumed by gtopt's element model",
+        "every member filtered out (offline units, shadow lines, always-on "
+        "renewables, or fuel without consuming units)",
+    ),
+)
+
+
+def empty_cause(uc: UserConstraintSpec) -> str:
+    """Why ``uc`` has no element terms, from its description markers."""
+    desc = uc.description or ""
+    causes = [cause for marker, cause in _EMPTY_CAUSES if marker in desc]
+    if causes:
+        return "; ".join(causes)
+    if uc.active is False:
+        return "inactive stub with no element terms"
+    return "no element terms (every LHS term was filtered out)"
+
+
 def drop_empty_user_constraints(
     constraints: Iterable[UserConstraintSpec],
 ) -> tuple[tuple[UserConstraintSpec, ...], list[EmptyUcDrop]]:
@@ -134,11 +161,7 @@ def drop_empty_user_constraints(
         values, ops = parsed
         feasible = constant_feasible(values, ops, uc.rhs_profile)
         inactive = uc.active is False
-        reason = (
-            "inactive stub with no element terms"
-            if inactive
-            else "no element terms (every LHS term was filtered out)"
-        )
+        reason = empty_cause(uc)
         drop = EmptyUcDrop(
             name=uc.name,
             expression=uc.expression,
@@ -180,4 +203,5 @@ __all__ = [
     "constant_operands",
     "constant_value",
     "drop_empty_user_constraints",
+    "empty_cause",
 ]

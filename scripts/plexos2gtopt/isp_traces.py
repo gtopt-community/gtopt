@@ -33,6 +33,8 @@ from pathlib import Path, PureWindowsPath
 
 import numpy as np
 
+from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
+
 _MONTH_PATTERN_RE = re.compile(r"^M[\d\-,\s]+$")
 
 
@@ -42,7 +44,8 @@ class TraceLocator:
     AEMO distributes the traces in several archives (model folder with
     ``Traces/demand`` …, plus separate solar / wind / hydro / timeslice
     archives).  Each root is tried in order with three layouts:
-    ``root/Traces/kind/file``, ``root/kind/file`` and ``root/file``.
+    ``root/Traces/kind/file``, ``root/kind/file`` and ``root/file``; a
+    committed ``file.csv.zst`` (or ``.csv.gz``) answers for ``file.csv``.
     """
 
     def __init__(self, roots: Sequence[Path | str]) -> None:
@@ -59,7 +62,7 @@ class TraceLocator:
         tails.append(Path(parts[-1]))
         for root in self.roots:
             for tail in tails:
-                cand = root / tail
+                cand = resolve_csv_path(root / tail)
                 if cand.is_file():
                     return cand
         return None
@@ -69,7 +72,7 @@ class TraceLocator:
 def _read_rows(path: str) -> tuple[list[str], dict[date, list[float]]]:
     """Read a ``Year,Month,Day,…`` CSV into ``{date: values}``."""
     rows: dict[date, list[float]] = {}
-    with open(path, newline="", encoding="utf-8-sig") as fh:
+    with open_csv_text(path, encoding="utf-8-sig") as fh:
         reader = csv.reader(fh)
         header = next(reader)
         for rec in reader:
@@ -182,7 +185,7 @@ def _to_hourly(vals: list[float]) -> np.ndarray:
 
 @lru_cache(maxsize=64)
 def _read_yearly(path: str) -> tuple[list[str], dict[int, list[float]]]:
-    with open(path, newline="", encoding="utf-8-sig") as fh:
+    with open_csv_text(path, encoding="utf-8-sig") as fh:
         reader = csv.reader(fh)
         header = [h.strip() for h in next(reader)]
         rows = {
@@ -255,7 +258,7 @@ class TimesliceCalendar:
     def add_state_csv(self, path: Path, names: Iterable[str] | None = None) -> None:
         """Load a ``DATETIME,NAME,TIMESLICE`` state-change file."""
         wanted = set(names) if names is not None else None
-        with open(path, newline="", encoding="utf-8-sig") as fh:
+        with open_csv_text(path, encoding="utf-8-sig") as fh:
             for rec in csv.DictReader(fh):
                 name = rec["NAME"].strip()
                 if wanted is not None and name not in wanted:

@@ -58,10 +58,11 @@
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/generator_lp.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/pricing_mode.hpp>
+#include <gtopt/std_compat.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "solver_test_helpers.hpp"
 
 using namespace gtopt;
@@ -81,7 +82,7 @@ namespace
 [[nodiscard]] std::string join(const std::vector<std::string>& items)
 {
   std::string out;
-  for (const auto& [i, s] : std::views::enumerate(items)) {
+  for (const auto& [i, s] : gtopt::compat::enumerate(items)) {
     if (i > 0) {
       out += ",\n";
     }
@@ -93,7 +94,7 @@ namespace
 [[nodiscard]] std::string num_array(const std::vector<double>& v)
 {
   std::string out = "[";
-  for (const auto& [i, x] : std::views::enumerate(v)) {
+  for (const auto& [i, x] : gtopt::compat::enumerate(v)) {
     if (i > 0) {
       out += ", ";
     }
@@ -245,7 +246,7 @@ public:
   [[nodiscard]] std::string json() const
   {
     std::vector<std::string> blocks;
-    for (const auto& [i, d] : std::views::enumerate(m_durations_)) {
+    for (const auto& [i, d] : gtopt::compat::enumerate(m_durations_)) {
       blocks.push_back(
           std::format(R"({{"uid": {}, "duration": {}}})", i + 1, d));
     }
@@ -344,7 +345,7 @@ struct Solved
                                 std::string_view mode,
                                 const std::string& solver)
 {
-  auto planning = daw::json::from_json<Planning>(json);
+  auto planning = gtopt::test_json::planning_from_json(json);
   planning.options.lp_matrix_options.solver_name = solver;
   planning.options.model_options.pricing_mode = std::string {mode};
   PlanningLP planning_lp(std::move(planning));
@@ -398,13 +399,8 @@ struct Solved
 /// (same filter as test_pricing_mode.cpp: cbc / unlicensed gurobi out).
 [[nodiscard]] std::vector<std::string> pricing_solvers()
 {
-  std::vector<std::string> out;
-  for (auto& s : solver_test::exact_mip_solvers()) {
-    if (s != "cbc" && s != "gurobi") {
-      out.push_back(std::move(s));
-    }
-  }
-  return out;
+  // One solver by default; GTOPT_TEST_SOLVERS=all sweeps every backend.
+  return solver_test::sweep_mip_solvers({"cbc", "gurobi"});
 }
 
 template<typename Body>
@@ -541,7 +537,8 @@ constexpr std::array scarf_rows {
 
 }  // namespace
 
-TEST_CASE("Scarf / Hogan-Ring: IP and minimum-uplift prices")  // NOLINT
+TEST_CASE("Scarf / Hogan-Ring: IP and minimum-uplift prices"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   for_each_solver(
       [](const std::string& solver)
@@ -592,8 +589,8 @@ TEST_CASE("Scarf / Hogan-Ring: IP and minimum-uplift prices")  // NOLINT
       });
 }
 
-TEST_CASE(
-    "O'Neill et al. 2005 Table 3 dual price set I at demand 61")  // NOLINT
+TEST_CASE("O'Neill et al. 2005 Table 3 dual price set I at demand 61"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   // O'Neill et al. Table 3, set I (valid for every demand 55..70): the
   // commodity price is 3, the start-up price of every committed
@@ -674,7 +671,8 @@ constexpr std::array ghp_rows {
 
 }  // namespace
 
-TEST_CASE("Gribik-Hogan-Pope 2007 two-plant example")  // NOLINT
+TEST_CASE("Gribik-Hogan-Pope 2007 two-plant example"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   // Restricted MC: the marginal cost of the optimal commitment — volatile
   // (65 → 110 → 65 → 90 → 110 as A-only gives way to A&B at 177.8 MW).
@@ -798,7 +796,8 @@ constexpr PjmSpec pjm_ex2 {
 
 }  // namespace
 
-TEST_CASE("PJM 2017 fast-start pricing Example 1")  // NOLINT
+TEST_CASE("PJM 2017 fast-start pricing Example 1"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   // Published (Tables 3 / 4): dispatch G1 475, G2 100, G3 125, G4 0.
   // Restricted LMP (17.50 congestion split): 67.50 / 50.00 / 32.50.
@@ -832,7 +831,8 @@ TEST_CASE("PJM 2017 fast-start pricing Example 1")  // NOLINT
       pjm_skip);
 }
 
-TEST_CASE("PJM 2017 fast-start pricing Example 2")  // NOLINT
+TEST_CASE("PJM 2017 fast-start pricing Example 2"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   // Published (Tables 6 / 7): dispatch G1 450, G2 100, G3 100, G4 100.
   // Restricted LMP 75 / −15 / 30; integer relaxation 69.80 / 11.00 / 40.40.
@@ -931,7 +931,8 @@ namespace
 
 }  // namespace
 
-TEST_CASE("Hua-Baldick 2017 Example 1: LMP / CHP / CHPq")  // NOLINT
+TEST_CASE("Hua-Baldick 2017 Example 1: LMP / CHP / CHPq"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   // Published (Table 2): LMP π = 50 (U1 100, U2 1900); CHP π = 12
   // (U1 1430, U2 0); CHPq π = 52 (unit 2 excluded; U1 30).
@@ -972,7 +973,8 @@ TEST_CASE("Hua-Baldick 2017 Example 1: LMP / CHP / CHPq")  // NOLINT
       });
 }
 
-TEST_CASE("Hua-Baldick 2017 Example 2: ramp-coupled convex hull")  // NOLINT
+TEST_CASE("Hua-Baldick 2017 Example 2: ramp-coupled convex hull"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   // Published (Table 5): LMP (60, 60, 60), U2 = 560 make-whole;
   // aCHP1 (60, 60, 64); exact CHP = aCHP2 (60, 60, 65.6).
@@ -1062,7 +1064,8 @@ namespace
 
 }  // namespace
 
-TEST_CASE("Eldridge-O'Neill-Hobbs 2018 replicated example")  // NOLINT
+TEST_CASE("Eldridge-O'Neill-Hobbs 2018 replicated example"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   // Published (Table 9, N < 5): four Gen1 committed, Gen2 125 MW, Gen3 ε,
   // cost 2750 (+ 25·ε), LMP 25 $/MWh.  fixed: match.

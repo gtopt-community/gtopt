@@ -7,6 +7,13 @@ stop request, or when a monolithic solve wrote no solution.  The banner
 therefore combines the exit code with ``solver_status.json`` (its final
 ``status``: ``converged`` / ``max_iterations`` / ``stopped`` / ``done``)
 and the ``status`` column of ``solution.csv`` (0 = optimal).
+
+A gtopt stopped by a signal (graceful signal handling) exits 4 (stopped,
+outputs complete), 5 (stopped, outputs incomplete) or 6 (immediate exit
+on request); none of them is a crash.  Exit 7 means the solve finished
+but some result files could not be written (disk full, permissions, too
+many open files): the solution is there, the output on disk is not
+complete.
 """
 
 from __future__ import annotations
@@ -14,7 +21,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._process import describe_exit
+from ._process import (
+    EXIT_OUTPUT_FAILURE,
+    EXIT_STOPPED,
+    EXIT_STOPPED_IMMEDIATE,
+    EXIT_STOPPED_INCOMPLETE,
+    describe_exit,
+)
 
 # Outcome kinds, from best to worst.
 OPTIMAL = "optimal"
@@ -118,6 +131,22 @@ def _solution_line(solution: dict[str, Any]) -> str | None:
     return f"solution status {sol_status}: NON-OPTIMAL / INFEASIBLE"
 
 
+def _stopped_outcome(rc: int, progress: str, sol_line: str | None) -> Outcome:
+    """gtopt stopped on request (exit 4 / 5 / 6)."""
+    lines = [f"gtopt {describe_exit(rc)}"]
+    if progress:
+        lines.append(f"last progress: {progress}")
+    if rc == EXIT_STOPPED:
+        if sol_line:
+            lines.append(sol_line)
+        return Outcome(STOPPED, "Stopped on request — outputs complete", lines)
+    if rc == EXIT_STOPPED_INCOMPLETE:
+        lines.append("cuts and status were saved; optional outputs were skipped")
+        return Outcome(STOPPED, "Stopped on request — outputs incomplete", lines)
+    lines.append("results of this run are incomplete")
+    return Outcome(KILLED, "Interrupted — gtopt exited immediately on request", lines)
+
+
 def classify(
     returncode: int | None,
     status: dict[str, Any] | None = None,
@@ -130,7 +159,7 @@ def classify(
     """Combine exit code, status JSON and solution file into an Outcome.
 
     *returncode* is ``None`` when unknown (``--attach``).  *forced* is
-    ``"terminated"`` / ``"killed"`` when run_gtopt had to signal gtopt;
+    ``"killed"`` when run_gtopt had to SIGKILL gtopt;
     *detached* means the observer left while gtopt kept running.
     """
     status = status or {}
@@ -154,6 +183,9 @@ def classify(
         lines.append("results of this run are incomplete")
         return Outcome(KILLED, f"Interrupted — gtopt was {forced}", lines)
 
+    if returncode in (EXIT_STOPPED, EXIT_STOPPED_INCOMPLETE, EXIT_STOPPED_IMMEDIATE):
+        return _stopped_outcome(returncode, progress, sol_line)
+
     if returncode is not None and returncode != 0:
         lines = [f"gtopt {describe_exit(returncode)}"]
         if sol_line:
@@ -164,6 +196,12 @@ def classify(
             return Outcome(
                 NON_OPTIMAL, "Finished — solution NOT optimal / infeasible", lines
             )
+        if returncode == EXIT_OUTPUT_FAILURE:
+            lines.append(
+                "the solve finished, but some result files were NOT written: "
+                "see the error lines of the log and the run manifest"
+            )
+            return Outcome(FAILED, "Failed — result files not written", lines)
         return Outcome(FAILED, "Failed", lines)
 
     # returncode is 0 (or unknown, when attached to a finished run).

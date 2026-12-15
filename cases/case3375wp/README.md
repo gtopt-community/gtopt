@@ -91,12 +91,19 @@ from pathlib import Path
 
 cf = CaseFrames("/path/to/MATPOWER/data/case3375wp.m")
 # … (the per-element loops mirror the cases registered in
-#    cases/case3375wp/case3375wp.json — see the conversion
+#    cases/case3375wp/case3375wp.json.zst — see the conversion
 #    walkthrough in the git history)
 
 with Path("cases/case3375wp/case3375wp.json").open("w") as fh:
     json.dump(case, fh, indent=2)
 ```
+
+The JSON is 1.5 MB, above the 1 MiB committed-JSON threshold
+(docs/input-data.md, "Compressed JSON files"), so it is committed as
+`case3375wp.json.zst` (zstd level 19, 87 KB): compress a regenerated
+file with `python3 tools/check_committed_json.py --fix` (or
+`zstd -19 --rm case3375wp.json`).  gtopt reads the `.json.zst`
+directly; `zstd -dc case3375wp.json.zst | less` shows it.
 
 The committed JSON is a snapshot of this conversion against
 MATPOWER `case3375wp.m` at the commit captured in the project's
@@ -106,7 +113,7 @@ will produce a different JSON and require a sanity re-check.
 ## CTest coverage
 
 ```cmake
-add_e2e_case(case3375wp case3375wp.json)
+add_e2e_case(case3375wp case3375wp.json.zst)
 ```
 
 Two CTest entries per the empty-`output/` shape: `_solve` and
@@ -116,7 +123,7 @@ Two CTest entries per the empty-`output/` shape: `_solve` and
 
 ```bash
 cd cases/case3375wp
-gtopt case3375wp.json --output-directory results
+gtopt case3375wp.json.zst --output-directory results
 ```
 
 The objective is about 7 648 639 $; there is no golden file (see
@@ -129,3 +136,14 @@ ctest --test-dir build -R '^e2e_case3375wp_'
 ```
 
 runs the solve and the structural validation of the solution.
+
+## Per-unit declaration
+
+The lines carry MATPOWER reactances in p.u. on the 100 MVA system base
+and no `voltage`, so the case declares
+`model_options.line_impedance_units = "pu"` (and
+`ac_check_base_mva = 100`).  Without the declaration gtopt reads a
+voltage-less reactance as x_τ in rad/MW (V = 1), which makes the two
+phase shifters (`phase_shift_deg`) act 100× too weakly.  With it
+(CPLEX, gtopt v1.3.0-1211): objective 7 648 777.35 → 7 648 764.34 USD,
+kappa 9 119 → 6 517.

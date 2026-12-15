@@ -12,12 +12,12 @@
 #include <string_view>
 #include <variant>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -79,7 +79,7 @@ TEST_CASE(  // NOLINT
   const auto sim = inactive_metadata_simulation();
   SimulationLP simulation_lp(sim, options);
   simulation_lp.set_need_ampl_variables(/*v=*/true);
-  const auto system = daw::json::from_json<System>(json);
+  const auto system = gtopt::test_json::system_from_json(json);
   const SystemLP system_lp(system, simulation_lp);
   const auto& sc = system_lp.system_context();
 

@@ -90,6 +90,52 @@ def test_loss_mode_off_disables_losses() -> None:
     assert case.options["loss_segments"] == 0
 
 
+def test_loss_mode_off_drops_loss_formulation_keys() -> None:
+    """A lossless reduced case carries no loss mode (gtopt would warn)."""
+    case = _toy_case()
+    case.options["line_losses_mode"] = "tangent_signed_flow"
+    case.options["line_losses_pwl"] = "centered"
+    case.options["line_losses_tangent_points"] = "midpoint"
+    apply_loss_mode(case, "off")
+    for key in ("line_losses_mode", "line_losses_pwl", "line_losses_tangent_points"):
+        assert key not in case.options
+    assert case.options["use_line_losses"] is False
+
+
+def test_loss_mode_off_nested_model_options() -> None:
+    case = _toy_case()
+    case.options["model_options"] = {
+        "use_line_losses": True,
+        "line_losses_mode": "tangent_signed_flow",
+    }
+    apply_loss_mode(case, "off")
+    assert case.options["model_options"] == {
+        "use_line_losses": False,
+        "loss_segments": 0,
+    }
+
+
+@pytest.mark.parametrize("mode", ["off", "uplift", "gen-lossfactor"])
+def test_lossless_modes_strip_per_line_loss_enablers(mode: str) -> None:
+    """A per-line use_line_losses=true overrides the model-level false."""
+    case = _toy_case()
+    line = case.array("line_array")[0]
+    line.update(use_line_losses=True, line_losses_mode="piecewise", loss_segments=8)
+    apply_loss_mode(case, mode)
+    for key in ("use_line_losses", "line_losses_mode", "loss_segments"):
+        assert key not in line
+    assert line["reactance"] == 0.1
+
+
+def test_loss_mode_linear_keeps_loss_formulation() -> None:
+    case = _toy_case()
+    case.options["line_losses_mode"] = "piecewise"
+    case.array("line_array")[0]["use_line_losses"] = True
+    apply_loss_mode(case, "linear")
+    assert case.options["line_losses_mode"] == "piecewise"
+    assert case.array("line_array")[0]["use_line_losses"] is True
+
+
 # ─── uplift mode now writes per-demand lossfactor (NOT scaling lmax) ─────────
 
 

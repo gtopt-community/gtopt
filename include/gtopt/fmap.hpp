@@ -28,6 +28,16 @@
  *                                               other compilers / older
  *                                               versions)
  *
+ * flat_map vs hash_map vs std::unordered_map: `gtopt::flat_map` is a SORTED
+ * vector (O(log n) lookup, O(n) insert) for small maps that are built once
+ * and/or iterated in key order.  Maps with many inserts or probes whose
+ * iteration order does not matter use `gtopt::hash_map` / `gtopt::hash_set`
+ * (`hash_map.hpp`, open addressing; `gtopt::node_hash_map` when element
+ * addresses must survive inserts).  Cold maps may stay std::unordered_map.
+ * Nothing may depend on a hash container's iteration order; maps keyed by
+ * block / stage / scenario / phase stay ordered.  `hash_map.hpp` has the
+ * full guide.
+ *
  * `gtopt::flat_map` must always resolve to a vector-backed flat map.  There
  * is deliberately no `std::map` fallback: if neither `<flat_map>` nor
  * `<boost/container/flat_map.hpp>` is available the build fails with a

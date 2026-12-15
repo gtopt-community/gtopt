@@ -175,6 +175,27 @@ struct SparseRow
   }
 
   /**
+   * Same effect as `set_coeff(c, e)` (`cmap[c] = e`), with a fast path
+   * for the common build pattern: stamping a column whose index is above
+   * every key already in the row (a column just added).  That entry is
+   * appended with an end hint, without the binary search of
+   * `operator[]`; any other key takes `operator[]`.  The row content is
+   * identical either way.
+   * @param c Column index
+   * @param e Coefficient value
+   * @return Reference to this row for method chaining
+   */
+  constexpr SparseRow& set_coeff_back(ColIndex c, double e)
+  {
+    if (cmap.empty() || (*cmap.rbegin()).first < c) {
+      cmap.emplace_hint(cmap.end(), c, e);
+    } else {
+      cmap[c] = e;
+    }
+    return *this;
+  }
+
+  /**
    * Gets or sets a coefficient (non-const version)
    * @param self Deduced row object (enables const/non-const overload).
    * @param key  Column index

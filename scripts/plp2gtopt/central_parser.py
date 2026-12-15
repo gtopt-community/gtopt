@@ -263,30 +263,6 @@ class CentralParser(BaseParser):
 
         return current_gen, idx
 
-    def max_falla_cost(self) -> float:
-        """Maximum ``gcost`` across all PLP ``falla`` centrals.
-
-        NOT used for the global ``model_options.demand_fail_cost``: that
-        default stays 0 because the Python-emitted battery charge
-        demands carry no ``fcost`` (see ``GTOptWriter.process_options``).
-        Kept as a diagnostic helper.
-
-        Returns 0.0 when the central list has no ``falla`` centrals.
-        """
-        max_cost = 0.0
-        seen_any = False
-        for c in self.centrals:
-            if c.get("type") != "falla":
-                continue
-            try:
-                gcost = float(c.get("gcost", 0.0))
-            except (TypeError, ValueError):
-                continue
-            if not seen_any or gcost > max_cost:
-                max_cost = gcost
-                seen_any = True
-        return max_cost if seen_any else 0.0
-
     def avg_falla_cost(self) -> float:
         """Average demand-failure cost derived from PLP ``falla`` centrals.
 
@@ -298,15 +274,10 @@ class CentralParser(BaseParser):
 
         Returns 0.0 when the central list has no ``falla`` centrals.
 
-        Used as the diagnostic "avg failure cost ($/MWh)" row in the
-        plp2gtopt comparison table (``_comparison.py``).  It is NOT used
-        as the default for ``model_options.demand_fail_cost``; real
-        demands receive their curtailment cost via per-demand ``fcost``
-        set in ``gtopt_writer.write_fcost``, and the global default is
-        only a fallback for demands without an explicit fcost.  Synthetic
-        battery-charge demands (created by C++ ``System::expand_batteries``)
-        are pinned to fcost=0 in C++ regardless of the global, so this
-        method is purely diagnostic.
+        Used only as the diagnostic "avg failure cost ($/MWh)" row in
+        the plp2gtopt comparison table (``_comparison.py``).  The
+        converter's ``model_options.demand_fail_cost`` is the cheapest
+        falla cost (:func:`plp2gtopt.falla_segments.falla_cost_floor`).
         """
         fcost_by_bus: Dict[int, float] = {}
         for c in self.centrals:

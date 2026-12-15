@@ -193,7 +193,7 @@ def test_run_check_lp_prints_instructions(tmp_path: Path, capsys):
     logs.mkdir()
     lp = logs / "error_0_0.lp"
     lp.write_text("min: x;\n")
-    with patch("shutil.which", return_value=None):
+    with patch("run_gtopt._runner.find_gtopt_tool", return_value=None):
         run_check_lp([lp])
     captured = capsys.readouterr()
     assert "Error LP Diagnostics" in captured.out

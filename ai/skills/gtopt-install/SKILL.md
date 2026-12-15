@@ -37,17 +37,26 @@ curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/instal
 
 gtopt itself: the installer keeps a gtopt it finds; otherwise it
 installs the prebuilt release (Ubuntu LTS 24.04 or newer, x86_64,
-native or WSL) into `~/.local/opt` with a link in `~/.local/bin`, after
-checking `SHA256SUMS`. Other systems build from source
+native or WSL) into `~/opt/gtopt` (`GTOPT_HOME`; the Python tools venv,
+their launchers and the GUI go there too), after checking `SHA256SUMS`.
+Other systems build from source
 (`install.sh --ai --from-source` forces it); the plain build installer
 documents its options in `install.sh --help`, and `BUILDING.md` covers
 other platforms.
 
-Make sure `~/.local/bin` is on `PATH`:
+The installer adds one marked block (`# >>> gtopt >>>`) to the user's
+shell rc file that sources `~/opt/gtopt/env` (`env.csh`, `env.fish`); a
+new terminal then has gtopt on `PATH`. In the current shell, or in job
+scripts:
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"   # add to ~/.bashrc to keep it
+. ~/opt/gtopt/env        # exports GTOPT_HOME, puts ~/opt/gtopt/bin on PATH
 ```
+
+`--no-shell-setup` (or `--no-modify-path`) leaves the rc file alone, and
+so does a side install into another `--prefix` unless `--shell-setup rc`; `install.sh --uninstall`
+removes the block and the install. An old install in `~/.local` keeps
+working until removed; `install.sh --check` lists it.
 
 ## Solvers
 

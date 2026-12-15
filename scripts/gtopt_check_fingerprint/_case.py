@@ -46,6 +46,8 @@ from gtopt_check_fingerprint._minisign import (
     verify,
 )
 from gtopt_shared import jcs
+from gtopt_shared.gtopt_binary import find_gtopt_binary
+from gtopt_shared.json_input import is_json_name, load_json
 from gtopt_shared.case_credential import (
     CHEAP_ROLES,
     CREDENTIAL_FILE_NAME,
@@ -602,7 +604,7 @@ def _set_state_units(
         return
     if planning_json is None or not Path(planning_json).is_file():
         return
-    planning = json.loads(Path(planning_json).read_text(encoding="utf-8"))
+    planning = load_json(planning_json)
     if states := state_variables(planning):
         pred["state_variables"] = states
     else:
@@ -611,7 +613,9 @@ def _set_state_units(
 
 def _planning_of(target: str | Path) -> Path | None:
     t = str(target)
-    if t.endswith(".json") and not t.endswith(".cred.json"):
+    # A planning JSON may be stored as .json.gz / .json.zst (certified as
+    # the bytes on disk).
+    if is_json_name(t) and not t.endswith(".cred.json"):
         return Path(target)
     return None
 
@@ -873,7 +877,7 @@ def detect_kind(path: Path) -> str:
         return "case"
     if name.endswith(".manifest.json") or Path(str(path) + ".manifest.json").exists():
         return "cut"
-    if name.endswith(".json"):
+    if is_json_name(name):
         return "case"
     return "unknown"
 
@@ -1218,9 +1222,7 @@ def _cmd_certify(args: argparse.Namespace) -> int:
             level=args.level,
             state_units=args.state_units,
             lp_only_gtopt=(
-                (args.gtopt or os.environ.get("GTOPT_BIN", "gtopt"))
-                if args.lp_only
-                else None
+                (args.gtopt or find_gtopt_binary() or "gtopt") if args.lp_only else None
             ),
         )
     except (CredentialError, MinisignError, OSError) as exc:

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import stat
@@ -547,3 +548,93 @@ def test_lagrangian_bound(tmp_path: Path) -> None:
     fake.fill_room = True
     lb, _, _ = vr.lagrangian_bound(cases, opt, fake, heads, lam, label="l2")
     assert lb is None
+
+
+# ── signed head and compact cuts (options, off by default) ──────────────
+
+
+def test_signed_head_feeder_copies() -> None:
+    opt = vd.DecompOptions(signed_head=True)
+    fc = _cases(opt)[0]
+    assert fc.export_uid is not None
+    ex0 = next(
+        d for d in fc.planning["system"]["demand_array"] if d["name"] == vd.HEAD_EXPORT
+    )
+    assert ex0["bus"] == vd.HEAD_SRC and ex0["sink_price"] == opt.price()
+    pl = vd.set_priced(fc, [float(i) for i in range(24)])
+    ex = next(d for d in pl["system"]["demand_array"] if d["name"] == vd.HEAD_EXPORT)
+    assert ex["sink_price"] == [[float(i) for i in range(24)]]
+    cap = [2.0] * 12 + [-1.5] * 12
+    cp = vd.set_capped(fc, cap)
+    src = next(g for g in cp["system"]["generator_array"] if g["name"] == vd.SOURCE)
+    ex = next(d for d in cp["system"]["demand_array"] if d["name"] == vd.HEAD_EXPORT)
+    assert src["pmax"] == [[2.0] * 12 + [0.0] * 12]
+    assert ex["lmin"] == [[0.0] * 12 + [1.5] * 12] and ex["sink_price"] == 0.0
+    # unsigned (default): no export sink, a negative cap is refused
+    plain = _cases()[0]
+    assert plain.export_uid is None
+    with pytest.raises(ValueError, match="signed_head"):
+        vd.set_capped(plain, cap)
+
+
+def test_signed_head_upstream_and_master() -> None:
+    opt = vd.DecompOptions(signed_head=True)
+    fc = _cases(opt)[0]
+    p = [1.0] * 12 + [-2.0] * 12
+    q = [0.0] * 24
+    up = vd.build_upstream(opt, fc.planning, [vd.HeadProfile("f", p, q)])
+    ex = next(g for g in up["system"]["generator_array"] if g["name"] == "f_export")
+    assert ex["pmin"] == ex["pmax"] == [[0.0] * 12 + [2.0] * 12]
+    dem = up["system"]["demand_array"]
+    assert sum(d["lmax"][0][13] for d in dem) == 0.0
+    cuts = {"f": [vd.Cut(value=5.0, p=p, slope=[-1.0] * 24)]}
+    m = vd.build_upstream(opt, fc.planning, [vd.HeadProfile("f", p, q)], cuts=cuts)
+    dn = next(g for g in m["system"]["generator_array"] if g["name"] == "f_dn")
+    assert dn["pmax"][0][0] == pytest.approx(1.0 + vd.BIG)
+    assert dn["pmax"][0][20] == pytest.approx(vd.BIG)
+    lag = vd.build_lagrangian(
+        opt,
+        fc.planning,
+        [vd.HeadProfile("f", p, q)],
+        {"f": [10.0] * 24},
+        {"f": [3.0] * 24},
+    )
+    g = next(g for g in lag["system"]["generator_array"] if g["name"] == "f_dn")
+    assert g["pmax"][0][0] == pytest.approx(1.0 + vd.BIG)
+
+
+def test_compact_cut_form() -> None:
+    opt = vd.DecompOptions(cut_form="compact")
+    fc = _cases(opt)[0]
+    p = [1.0] * 24
+    cuts = {"f": [vd.Cut(value=20.0, p=[0.5] * 24, slope=[-2.0] + [0.0] * 23)]}
+    m = vd.build_upstream(opt, fc.planning, [vd.HeadProfile("f", p, p)], cuts=cuts)
+    s = m["system"]
+    assert [dv["name"] for dv in s["decision_variable_array"]] == ["alpha_f"]
+    (row,) = s["user_constraint_array"]
+    assert row["scope"] == "stage" and row["uid"] == 1
+    assert row["expression"].endswith(">= 19.000000000")
+    assert "sum{b in stage} [2.0000000000, -0.0000000000" in row["expression"]
+    acc = vd.build_upstream(
+        vd.DecompOptions(),
+        fc.planning,
+        [vd.HeadProfile("f", p, p)],
+        cuts=cuts,
+    )
+    # the running sum: one row per block plus the closing row
+    assert len(acc["system"]["user_constraint_array"]) == 25
+    two = copy.deepcopy(fc.planning)
+    two["simulation"]["stage_array"] = [
+        {"uid": 1, "first_block": 0, "count_block": 12},
+        {"uid": 2, "first_block": 12, "count_block": 12},
+    ]
+    with pytest.raises(ValueError, match="single-stage"):
+        vd.build_upstream(opt, two, [vd.HeadProfile("f", p, p)], cuts=cuts)
+
+
+def test_signed_feeder_reading(tmp_path: Path) -> None:
+    opt = vd.DecompOptions(signed_head=True)
+    fc = _cases(opt)[0]
+    fake = FakeGtopt(tmp_path)
+    priced = vr.read_feeder(fc, fake(vd.set_priced(fc, 50.0), "p", False))
+    assert len(priced.p) == 24

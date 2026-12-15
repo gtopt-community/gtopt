@@ -29,6 +29,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -190,7 +192,7 @@ constexpr std::string_view kGasSaldarriaga = R"({
 
 System gas_parse_system(std::string_view json)
 {
-  return daw::json::from_json<System>(json);
+  return gtopt::test_json::system_from_json(json);
 }
 
 Simulation gas_make_simulation(int nblocks)
@@ -595,7 +597,7 @@ TEST_CASE("gas network JSON round trip")  // NOLINT
   CHECK(sys.gas_supply_array.front().type.value_or("") == "lng_regas");
 
   const auto text = daw::json::to_json(sys);
-  const auto again = daw::json::from_json<System>(text);
+  const auto again = gtopt::test_json::system_from_json(text);
   CHECK(again.gas_node_array.size() == 4);
   CHECK(again.gas_compressor_array.front().op_ratio.size() == 1);
   CHECK(again.gas_turbine_array.front().pressure_band.value_or(0.0)

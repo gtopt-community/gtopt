@@ -151,11 +151,22 @@ Simulation seep_mol_month()
   };
 }
 
+/// Options with `seepage_mode` = @p mode; unset = `max_of_lines`, the
+/// mode this file tests (the built-in default is `convex_hull`).
 PlanningOptionsLP seep_mol_options(OptName mode)
 {
   PlanningOptions po;
   po.model_options.scale_objective = OptReal {1.0};
-  po.model_options.seepage_mode = std::move(mode);
+  po.model_options.seepage_mode =
+      mode ? std::move(mode) : OptName {"max_of_lines"};
+  return PlanningOptionsLP {std::move(po)};
+}
+
+/// Options without `seepage_mode`: the built-in default.
+PlanningOptionsLP seep_mol_default_options()
+{
+  PlanningOptions po;
+  po.model_options.scale_objective = OptReal {1.0};
   return PlanningOptionsLP {std::move(po)};
 }
 
@@ -198,17 +209,18 @@ SeepMolSolved seep_mol_solve(const System& system,
 
 }  // namespace
 
-TEST_CASE("SeepageMode option names and default")  // NOLINT
+TEST_CASE("SeepageMode option names and default (convex_hull)")  // NOLINT
 {
   CHECK(enum_from_name<SeepageMode>("max_of_lines")
         == SeepageMode::max_of_lines);
   CHECK(enum_from_name<SeepageMode>("segment_at_start")
         == SeepageMode::segment_at_start);
   CHECK_FALSE(enum_from_name<SeepageMode>("bogus").has_value());
+  CHECK(seep_mol_default_options().seepage_mode() == SeepageMode::convex_hull);
   CHECK(seep_mol_options({}).seepage_mode() == SeepageMode::max_of_lines);
   CHECK(seep_mol_options("segment_at_start").seepage_mode()
         == SeepageMode::segment_at_start);
-  CHECK(seep_mol_options("nope").seepage_mode() == SeepageMode::max_of_lines);
+  CHECK(seep_mol_options("nope").seepage_mode() == SeepageMode::convex_hull);
 
   ModelOptions base;
   ModelOptions over;
@@ -319,8 +331,8 @@ TEST_CASE("ReservoirSeepageLP max_of_lines: update_lp is a no-op")  // NOLINT
   const auto simulation = seep_mol_month();
   const auto options = seep_mol_options({});
   SimulationLP simulation_lp(simulation, options);
-  SystemLP system_lp(seep_mol_colbun_system(colbun_emin, 1059.0),
-                     simulation_lp);
+  const auto system = seep_mol_colbun_system(colbun_emin, 1059.0);
+  SystemLP system_lp(system, simulation_lp);
   auto& seep = system_lp.elements<ReservoirSeepageLP>().front();
   CHECK(seep.update_lp(system_lp,
                        simulation_lp.scenarios().front(),
@@ -358,6 +370,7 @@ TEST_CASE("SDDP with max_of_lines seepage: cuts stay valid")  // NOLINT
                 },
         },
     };
+    planning.options.model_options.seepage_mode = "max_of_lines";
   };
 
   auto mono_planning = make_5phase_reservoir_planning();
@@ -391,4 +404,39 @@ TEST_CASE("SDDP with max_of_lines seepage: cuts stay valid")  // NOLINT
   }
   CHECK(last.upper_bound == doctest::Approx(mono_total).epsilon(0.01));
   CHECK(last.lower_bound == doctest::Approx(mono_total).epsilon(0.01));
+}
+
+TEST_CASE(
+    "Seepage default convex_hull = max_of_lines on a convex curve")  // NOLINT
+{
+  // The convex Colbún-like curve max(0, 0.01·V − 2, 0.03·V − 10)
+  // (continuous: break-points at 200 and 400 hm³): same efin, same
+  // seepage, same objective under the default and under max_of_lines,
+  // both with the water valued (drain) and in the bypass.
+  const auto solve = [](const System& system, const PlanningOptionsLP& opts)
+  {
+    const auto simulation = seep_mol_month();
+    SimulationLP simulation_lp(simulation, opts);
+    SystemLP system_lp(system, simulation_lp);
+    auto&& lp = system_lp.linear_interface();
+    REQUIRE(lp.resolve().has_value());
+    REQUIRE(lp.is_optimal());
+    return lp.get_obj_value_raw();
+  };
+  for (const Real eini : {450.0, 800.0, 1059.0}) {
+    CAPTURE(eini);
+    auto system = seep_mol_colbun_system(colbun_emin, eini);
+    system.reservoir_seepage_array[0].segments = {
+        {.volume = 0.0, .slope = 0.0, .constant = 0.0},
+        {.volume = 200.0, .slope = 0.01, .constant = -2.0},
+        {.volume = 400.0, .slope = 0.03, .constant = -10.0},
+    };
+    const auto hull = seep_mol_solve(system, seep_mol_default_options());
+    const auto lines = seep_mol_solve(system, seep_mol_options({}));
+    CHECK(hull.efin == doctest::Approx(lines.efin).epsilon(1e-9));
+    CHECK(hull.q == doctest::Approx(lines.q).epsilon(1e-9));
+    CHECK(
+        solve(system, seep_mol_default_options())
+        == doctest::Approx(solve(system, seep_mol_options({}))).epsilon(1e-9));
+  }
 }

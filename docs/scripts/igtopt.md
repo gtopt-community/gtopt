@@ -75,7 +75,8 @@ igtopt system.xlsx -l DEBUG
 | `-d` | `--input-directory` | path | `<stem>/` | Directory for time-series data files from `@` sheets |
 | `-f` | `--input-format` | `csv` \| `parquet` | `parquet` | File format for time-series data |
 | `-n` | `--name` | string | `<stem>` | System name written to JSON output |
-| `-c` | `--compression` | string | `gzip` | Parquet compression (`gzip`, `snappy`, `brotli`, or `''`) |
+| `-c` | `--compression` | string | `zstd` | Parquet compression (`zstd`, `gzip`, `snappy`, `brotli`, or `''`) |
+| — | `--compression-level` | int | `1` | Codec level, e.g. 1-22 for zstd (`0` = codec default) |
 | `-p` | `--pretty` | bool | `False` | Pretty-print JSON with 4-space indentation |
 | `-N` | `--skip-nulls` | bool | `False` | Omit keys with null/NaN values from JSON |
 | `-U` | `--parse-unexpected-sheets` | bool | `False` | Process sheets not in the expected list |
@@ -84,6 +85,13 @@ igtopt system.xlsx -l DEBUG
 | `--ignore-errors` | `--ignore-errors` | bool | `False` | Proceed with conversion even if some sheets fail (output may be incomplete) |
 | `-l` | `--log-level` | level | `INFO` | Logging verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 | `-V` | `--version` | — | — | Print version and exit |
+| — | `--no-color` | bool | `False` | Disable coloured output |
+| `-T` | `--make-template` | bool | `False` | Generate the Excel template from the gtopt input contract instead of converting a workbook |
+| — | `--schema-source` | `auto` \| `gtopt` \| `snapshot` | `auto` | Contract of the template: `gtopt --json-schema`, the bundled snapshot, or gtopt when found else the snapshot |
+| — | `--schema-file` | path | — | Use a saved `gtopt --json-schema` dump instead of running gtopt |
+| — | `--gtopt-bin` | path | autodetect | gtopt binary for `--schema-source gtopt` / `auto` |
+| — | `--list-sheets` | bool | `False` | Print the template sheets (and column counts) and exit |
+| — | `--header-dir` | path | — | Deprecated, hidden and ignored (a warning says so): the template comes from `--schema-source` |
 
 The `<stem>` is the filename of the first workbook without its `.xlsx`
 extension. For example, `igtopt ieee57b.xlsx` produces `ieee57b.json` and
@@ -105,6 +113,13 @@ problems:
   `--parse-unexpected-sheets` to force processing.
 - **Malformed `@` sheet names**: a sheet named `Bad@` or `@field` (missing one
   side of the `@`) logs a warning and is skipped.
+- **Unresolved `@`-sheet columns**: a column of a wide `@` sheet that is
+  not `scenario` / `stage` / `block`, not `uid:<N>` and not the `name` of
+  an element of the type's array sheet (a typo, or a type with duplicate
+  names) is an error naming the column; the sheet's file is not written
+  and igtopt exits non-zero.  Such a column used to be dropped silently,
+  losing that element's series.  Keep helper columns on
+  a `.`-prefixed sheet.
 - **Parse errors**: if a sheet's data cannot be serialized to JSON (e.g., mixed
   types, circular references), the error is logged and that sheet is skipped
   when `--ignore-errors` is active.

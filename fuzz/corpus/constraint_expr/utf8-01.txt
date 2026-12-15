@@ -1,0 +1,1 @@
+generator('Colbún').generation + generator("Ñuble").generation <= 300

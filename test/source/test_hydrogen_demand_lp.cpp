@@ -17,6 +17,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -286,7 +288,7 @@ TEST_CASE("HydrogenDemand: JSON round trip")  // NOLINT
       "max_energy": 120, "min_energy_cost": 500, "price": 3.5
     }]
   })";
-  const auto sys = daw::json::from_json<System>(json);
+  const auto sys = gtopt::test_json::system_from_json(json);
   REQUIRE(sys.hydrogen_demand_array.size() == 1);
   const auto& hd = sys.hydrogen_demand_array.front();
   CHECK(hd.name == "h2_offtake");

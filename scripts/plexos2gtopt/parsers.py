@@ -60,6 +60,7 @@ from .entities import (
     UserConstraintStats,
     WaterwaySpec,
 )
+from ._aux_use import plan_generation_aux
 from ._numfmt import fmt_exact
 from . import _uc_policy
 from ._hydro_bess import (
@@ -104,8 +105,16 @@ from ._reserve_structure import (
     detect_aux_batteries,
     reserve_structure_names,
 )
+from ._res_requirement import _parse_res_requirement_csv, _parse_res_timeslice_csv
 from ._rhs_period import RHS_PERIOD_RESOLUTION_MODES, RhsPeriodResolver
-from .plexos_csv import DEFAULT_PERIODS, read_long, read_long_stepped, read_wide
+from ._timeslice_pattern import calendar_for, read_pattern_csv
+from .plexos_csv import (
+    DEFAULT_PERIODS,
+    bundle_start,
+    read_long,
+    read_long_stepped,
+    read_wide,
+)
 from .plexos_loader import PlexosBundle
 from .plexos_model import pattern_is_hour_only, timeslice_matcher
 from .plexos_xml import (
@@ -439,9 +448,10 @@ _DIRECT_COEFFS: tuple[tuple[str, str, str, str, str, str], ...] = (
         "uc_{name}",
     ),
     # Battery commitment-unit coefficients.  gtopt's ``expand_batteries``
-    # creates a ``uc_<bat>_gen`` Commitment UNCONDITIONALLY for every
-    # battery (relaxed continuous ``u`` when the battery carries no
-    # commitment economics — see ``source/system.cpp``), exposing
+    # creates a relaxed ``uc_<bat>_gen`` Commitment for every battery
+    # under ``model_options.battery_commitment_synthetic`` (battery UC is
+    # opt-in; ``build_planning`` sets the option whenever an emitted UC
+    # references ``uc_<bat>_gen`` — see ``source/system.cpp``), exposing
     # ``.status`` / ``.startup`` / ``.shutdown`` on the synthetic
     # ``<bat>_gen`` discharge generator.  PLEXOS Battery
     # ``Units Generating / Started / Shutdown Coefficient`` rows
@@ -748,8 +758,8 @@ def _bess_candidate_zones(
 # ``mode`` is one of:
 #
 #   - ``"sent_out"``: PLEXOS ``Generation Sent Out`` = ``generation -
-#     auxiliary_use``. v0 approximates aux_use ≈ 0 (CEN PCP keeps aux
-#     in a tiny CSV that we don't yet wire), so this maps 1:1 to
+#     auxiliary_use``. v0 approximates auxiliary use ≈ 0 (the CEN PCP
+#     Aux Base rows are all 0; ``_aux_use``), so this maps 1:1 to
 #     ``α × generator("X").generation``.
 #   - ``"per_capacity"``: PLEXOS ``Capacity Factor`` = ``generation /
 #     (Capacity × duration_h)``. The LP-equivalent coefficient is
@@ -1417,7 +1427,9 @@ def extract_fuels(db: PlexosDb, bundle: PlexosBundle) -> tuple[FuelSpec, ...]:
     (combustion) and :attr:`FuelSpec.co2_upstream_rate` (upstream).
     """
     prices: dict[str, list[float]] = (
-        read_long(bundle.csv("Fuel_Price.csv")) if bundle.has("Fuel_Price.csv") else {}
+        read_long(bundle.csv("Fuel_Price.csv"), start=bundle_start(bundle))
+        if bundle.has("Fuel_Price.csv")
+        else {}
     )
 
     # Weekly offtake caps from ``Fuel_MaxOfftakeWeek.csv`` — the
@@ -2017,7 +2029,6 @@ def _recover_csv_only_thermals(
                 fixed_load_profile=(),
                 initial_generation=0.0,
                 initial_units=0.0,
-                aux_use=0.0,
                 # Record the inheritance parent so the writer can stamp
                 # ``[gtopt-meta mode_variant=secondary
                 # inherits_emission_from=<sib.name>]`` on the orphan's
@@ -2205,7 +2216,11 @@ def extract_generators(
     fuel_map = _gen_fuel_map(db)
 
     pmax_profiles: dict[str, list[float]] = (
-        read_long(bundle.csv("Gen_Rating.csv"), n_days=bundle.n_days)
+        read_long(
+            bundle.csv("Gen_Rating.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         if bundle.has("Gen_Rating.csv")
         else {}
     )
@@ -2257,84 +2272,31 @@ def extract_generators(
     # VALUE); ``read_long`` returns the per-hour vector over the
     # bundle's ``n_days`` horizon.
     fixed_loads: dict[str, list[float]] = (
-        read_long(bundle.csv("Gen_FixedLoad.csv"), n_days=bundle.n_days)
+        read_long(
+            bundle.csv("Gen_FixedLoad.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         if bundle.has("Gen_FixedLoad.csv")
         else {}
     )
     units_out: dict[str, list[float]] = (
-        read_long(bundle.csv("Gen_UnitsOut.csv"), n_days=bundle.n_days)
+        read_long(
+            bundle.csv("Gen_UnitsOut.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         if bundle.has("Gen_UnitsOut.csv")
         else {}
     )
-    # ``Gen_AuxUse.csv`` (PLEXOS ``Auxiliary Use``): per-generator scalar
-    # ``Name,Value`` station-service consumption EXPRESSED IN PERCENT
-    # (0-100), NOT per-unit fraction.  Empirically confirmed on the CEN
-    # PCP database: typical values are 0.07 (= 0.07%, modern CCGT) up
-    # to ~30 (= 30%, old diesel); the file ships values > 1 routinely
-    # (max 30.058) which would be impossible under a p.u. interpretation.
-    #
-    # Bug history: an earlier converter version filtered
-    # ``0 < val < 1`` and stored ``val`` directly as p.u. — silently
-    # dropping the high-percent gens AND treating mid-range values
-    # (NEHUENCO at 0.9995% percent → 0.9995 raw) as 99.95% loss,
-    # which the gtopt LP then injected as ``brow = 1 − 0.9995 =
-    # 0.0005`` — disabling the unit entirely.  See issue tracker.
-    #
-    # Fix: divide by 100 to get the p.u. fraction; clamp at a
-    # physically-reasonable upper bound (50%) and skip clearly-invalid
-    # rows (negative, NaN, or above the cap) with a per-row warning.
-    AUX_USE_MAX_PERCENT = 50.0  # physical aux-use upper bound
-    aux_use_map: dict[str, float] = {}
-    # The bundle ships Gen_AuxUse.csv, but the reference model does not
-    # apply it (and the raw values, e.g. COCHRANE 30.058, are implausibly
-    # high for real station service); applying it makes gtopt burn extra
-    # station-service fuel.  Default to IGNORING it; opt in with --apply-generation-aux-use
-    # (GTOPT_APPLY_GENERATION_AUX_USE=1) to model the generators'
-    # station-service self-consumption.
-    import os as _os
-
-    _apply_aux = _os.environ.get("GTOPT_APPLY_GENERATION_AUX_USE", "0").lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-    if _apply_aux and bundle.has("Gen_AuxUse.csv"):
-        n_skipped_high = 0
-        sample_skipped: list[tuple[str, float]] = []
-        with bundle.csv("Gen_AuxUse.csv").open(encoding="utf-8", newline="") as _aux_fh:
-            for _row in csv.DictReader(_aux_fh):
-                _nm = (_row.get("Name") or "").strip()
-                try:
-                    _val = float(_row.get("Value", "0") or "0")
-                except ValueError:
-                    continue
-                if not _nm or _val <= 0.0:
-                    continue
-                if _val > AUX_USE_MAX_PERCENT:
-                    # Above the physical envelope — likely a data
-                    # corruption / unit confusion in the source CSV.
-                    # Skip and record for the warning summary.
-                    n_skipped_high += 1
-                    if len(sample_skipped) < 5:
-                        sample_skipped.append((_nm, _val))
-                    continue
-                # Convert percent → p.u. fraction.
-                aux_use_map[_nm] = _val / 100.0
-        if n_skipped_high:
-            logger.warning(
-                "Gen_AuxUse.csv: %d rows had Value > %g%% (physical "
-                "aux-use upper bound) and were dropped; sample: %s%s",
-                n_skipped_high,
-                AUX_USE_MAX_PERCENT,
-                ", ".join(f"{n}={v:.3f}" for n, v in sample_skipped),
-                "" if n_skipped_high <= 5 else ", ...",
-            )
     # ``Gen_Commit.csv`` is loaded and applied on the commitment
     # side (``extract_commitments`` skips gens with ALL values = -1).
     # Initial generation is per-generator scalar (PLEXOS ships only
     # period 1); read once with ``n_days=1`` and look up by name.
     initial_generations: dict[str, list[float]] = (
-        read_long(bundle.csv("Gen_IniGeneration.csv"), n_days=1)
+        read_long(
+            bundle.csv("Gen_IniGeneration.csv"), start=bundle_start(bundle), n_days=1
+        )
         if bundle.has("Gen_IniGeneration.csv")
         else {}
     )
@@ -2344,7 +2306,7 @@ def extract_generators(
     # the writer to emit as gtopt ``Generator.uini``.  Period 1 only
     # (initial-condition value).
     ini_units_long: dict[str, list[float]] = (
-        read_long(bundle.csv("Gen_IniUnits.csv"), n_days=1)
+        read_long(bundle.csv("Gen_IniUnits.csv"), start=bundle_start(bundle), n_days=1)
         if bundle.has("Gen_IniUnits.csv")
         else {}
     )
@@ -2369,6 +2331,8 @@ def extract_generators(
     # each period, if PLEXOS committed 0 units, set pmax=0 (forces
     # gen=0); otherwise scale pmax by the fraction of units PLEXOS
     # committed (full pmax × units_on / max_units).
+    import os as _os
+
     use_plexos_commit = _os.environ.get("GTOPT_USE_PLEXOS_COMMIT", "0").lower() in (
         "1",
         "true",
@@ -2477,7 +2441,7 @@ def extract_generators(
                 len(plexos_gen_cap),
             )
     pmin_profiles: dict[str, list[float]] = (
-        read_long(bundle.csv("Gen_MinStableLevel.csv"))
+        read_long(bundle.csv("Gen_MinStableLevel.csv"), start=bundle_start(bundle))
         if bundle.has("Gen_MinStableLevel.csv")
         else {}
     )
@@ -2488,13 +2452,14 @@ def extract_generators(
     heat_rate_csv: dict[str, list[float]] = (
         read_long(
             bundle.csv("Gen_HeatRate.csv"),
+            start=bundle_start(bundle),
             n_days=bundle.n_days if bundle.materialised_model else 1,
         )
         if bundle.has("Gen_HeatRate.csv")
         else {}
     )
     vom_csv: dict[str, list[float]] = (
-        read_long(bundle.csv("Gen_VOMCharge.csv"))
+        read_long(bundle.csv("Gen_VOMCharge.csv"), start=bundle_start(bundle))
         if bundle.has("Gen_VOMCharge.csv")
         else {}
     )
@@ -2505,7 +2470,7 @@ def extract_generators(
     # populated in CEN PCP daily bundles, so we use the period-1 scalar
     # — same collapse rule as Gen_HeatRate / Gen_VOMCharge.  USD/MWh.
     fuel_transport_csv: dict[str, list[float]] = (
-        read_long(bundle.csv("Gen_FuelTransportCharge.csv"))
+        read_long(bundle.csv("Gen_FuelTransportCharge.csv"), start=bundle_start(bundle))
         if bundle.has("Gen_FuelTransportCharge.csv")
         else {}
     )
@@ -2817,7 +2782,6 @@ def extract_generators(
                 type_tag=type_tag,
                 pmin=pmin,
                 pmax=pmax,
-                aux_use=aux_use_map.get(gen.name, 0.0),
                 heat_rate=heat_rate,
                 heat_rate_profile=heat_rate_profile,
                 vom_charge=vom,
@@ -2906,6 +2870,8 @@ def extract_lines(
         ends = endpoints.get(line_id, (None, None))
         return max((_node_kv.get(b, 0.0) for b in ends if b), default=0.0)
 
+    below_threshold_el1: list[str] = []
+
     # Use the full n_days × 24 horizon with PLEXOS's carry-forward
     # semantics — DLR (Dynamic Line Rating) corridors like
     # LoAguirre500->Polpaico500 ship sparse rows (period 1, 7, 24)
@@ -2917,6 +2883,7 @@ def extract_lines(
     max_rating: dict[str, list[float]] = (
         read_long(
             bundle.csv("Lin_MaxRating.csv"),
+            start=bundle_start(bundle),
             n_days=bundle.n_days,
             fill_forward=True,
         )
@@ -2926,6 +2893,7 @@ def extract_lines(
     min_rating: dict[str, list[float]] = (
         read_long(
             bundle.csv("Lin_MinRating.csv"),
+            start=bundle_start(bundle),
             n_days=bundle.n_days,
             fill_forward=True,
         )
@@ -2938,7 +2906,10 @@ def extract_lines(
     # maintenance / forced-outage windows from ``Lin_Units.csv``).
     units_wide: dict[str, list[float]] = (
         read_wide(
-            bundle.csv("Lin_Units.csv"), drop_zero_cols=False, n_days=bundle.n_days
+            bundle.csv("Lin_Units.csv"),
+            start=bundle_start(bundle),
+            drop_zero_cols=False,
+            n_days=bundle.n_days,
         )
         if bundle.has("Lin_Units.csv")
         else {}
@@ -3075,6 +3046,13 @@ def extract_lines(
         # under-2× band where PLEXOS lets it flow freely.
         enforce_raw = db.static_property("Line", line.object_id, "Enforce Limits")
         enforce_limits = int(enforce_raw) if enforce_raw is not None else 0
+        if enforce_limits == 1 and 0.0 < _line_kv(line.object_id) < _constraint_kv:
+            # PLEXOS enforces an EL=1 line only at or above the Transmission
+            # ``Constraint Voltage Threshold``: below it the line is EL=0 in
+            # PLEXOS, so every --el0-lines mode treats it as one (CEN PCP
+            # 2026-05-25: Capricornio110->LaNegra110 at 81 MW on 76).
+            enforce_limits = 0
+            below_threshold_el1.append(line.name)
         # PLEXOS EL=0 ("Never enforce") lines: gtopt's DC-OPF does NOT
         # physically limit an uncapped line, so dropping the cap lets the
         # LP route huge (often circulating) flows — e.g. 54,720 MW on the
@@ -3169,10 +3147,7 @@ def extract_lines(
                 line.name,
                 enforce_limits,
             )
-        elif _el0_mode == "unenforced" and (
-            enforce_limits == 0
-            or (enforce_limits == 1 and 0.0 < _line_kv(line.object_id) < _constraint_kv)
-        ):
+        elif _el0_mode == "unenforced" and enforce_limits == 0:
             # ``--el0-lines unenforced``: PLEXOS EL=0 means its Max Flow is
             # never enforced (no penalty, no soft band).  gtopt always
             # bounds a flow column, so the writer emits a non-binding cap
@@ -3279,6 +3254,17 @@ def extract_lines(
                 unenforced=unenforced,
                 in_service_profile=in_service_profile,
             )
+        )
+    if below_threshold_el1:
+        logger.info(
+            "extract_lines: %d EL=1 line(s) below the %.0f kV Constraint "
+            "Voltage Threshold read as EL=0 (PLEXOS does not enforce them; "
+            "--el0-lines %s applies): %s",
+            len(below_threshold_el1),
+            _constraint_kv,
+            el0_lines_mode(),
+            ", ".join(below_threshold_el1[:10])
+            + (" ..." if len(below_threshold_el1) > 10 else ""),
         )
     # Adaptive per-line PWL loss-segment count.  PLEXOS-side OPF runs the
     # quadratic loss model ``P_loss = R·f²``; gtopt linearises each lossy
@@ -3888,7 +3874,9 @@ def extract_demands(db: PlexosDb, bundle: PlexosBundle) -> tuple[DemandSpec, ...
     bus_voll = _bus_to_region_voll(db)
     n_days = bundle.n_days
     if bundle.has("Nod_Load.csv"):
-        load_by_bus = read_wide(bundle.csv("Nod_Load.csv"), n_days=n_days)
+        load_by_bus = read_wide(
+            bundle.csv("Nod_Load.csv"), start=bundle_start(bundle), n_days=n_days
+        )
         # Some CEN bundles (PCP 2025-02-17) append a ``total`` column (the
         # system sum): it is not a Node, and loading it would both
         # double-count the demand and reference a non-existent bus.
@@ -4026,7 +4014,9 @@ def extract_batteries(
     if bundle.has("BESS_IniValue.csv"):
         # BESS_IniValue has no BAND column — long format with NAME, YEAR,
         # MONTH, DAY, PERIOD, VALUE. Period 1 = day-start SOC (percent).
-        ini_soc_pct = read_long(bundle.csv("BESS_IniValue.csv"))
+        ini_soc_pct = read_long(
+            bundle.csv("BESS_IniValue.csv"), start=bundle_start(bundle)
+        )
     # PLEXOS Battery.Max Power is a placeholder (2.0 MW on every CEN
     # PCP battery) — the real per-period MW rating lives in
     # ``Gen_Rating.csv`` against the ``BAT_<name>`` Generator object
@@ -4038,7 +4028,11 @@ def extract_batteries(
     # MW, etc.).  Read Gen_Rating once here and consult it whenever
     # the static Max Power looks like the placeholder.
     gen_rating: dict[str, list[float]] = (
-        read_long(bundle.csv("Gen_Rating.csv"), n_days=bundle.n_days)
+        read_long(
+            bundle.csv("Gen_Rating.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         if bundle.has("Gen_Rating.csv")
         else {}
     )
@@ -4135,10 +4129,23 @@ def extract_batteries(
         discharge_eff_pct = db.static_property(
             "Battery", batt.object_id, "Discharge Efficiency", default=100.0
         )
-        # PLEXOS "Initial SoC" is a percentage of Capacity, not MWh.
+        # PLEXOS "Initial SoC" is a percentage of Capacity, not MWh.  The
+        # CEN PCP bundles ship it in ``BESS_IniValue.csv``; an XML-only
+        # database carries it as the static property.
         soc_pct_series = ini_soc_pct.get(batt.name, [])
-        soc_pct = soc_pct_series[0] if soc_pct_series else 0.0
+        soc_pct = (
+            soc_pct_series[0]
+            if soc_pct_series
+            else db.static_property(
+                "Battery", batt.object_id, "Initial SoC", default=0.0
+            )
+        )
         eini = (soc_pct / 100.0) * capacity if capacity > 0.0 else 0.0
+        # PLEXOS "Min SoC": the SoC floor, a percentage of Capacity.
+        min_soc_pct = db.static_property(
+            "Battery", batt.object_id, "Min SoC", default=0.0
+        )
+        emin_mwh = (min_soc_pct / 100.0) * capacity if capacity > 0.0 else 0.0
         # Max SoC: same convention as Initial SoC — percentage of
         # Capacity.  CEN PCP ships 100% on every battery, so the
         # default behaviour is unchanged; the scaling is here for
@@ -4290,7 +4297,7 @@ def extract_batteries(
                 object_id=batt.object_id,
                 name=batt.name,
                 bus_name=bus_name,
-                emin=0.0,
+                emin=emin_mwh,
                 emax=emax_mwh,
                 eini=eini,
                 efin=eini if pin_efin else 0.0,
@@ -4367,7 +4374,11 @@ def extract_reservoirs(
     # ``Hydro_InitialVolume.csv`` is LONG format (NAME column), so it
     # still uses ``read_long``.
     emax_csv = (
-        read_wide(bundle.csv("Hydro_MaxVolume.csv"), n_days=bundle.n_days)
+        read_wide(
+            bundle.csv("Hydro_MaxVolume.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         if bundle.has("Hydro_MaxVolume.csv")
         else {}
     )
@@ -4376,6 +4387,7 @@ def extract_reservoirs(
         # floor that overrides the static default, not missing data.
         read_wide(
             bundle.csv("Hydro_MinVolume.csv"),
+            start=bundle_start(bundle),
             n_days=bundle.n_days,
             drop_zero_cols=False,
         )
@@ -4383,7 +4395,7 @@ def extract_reservoirs(
         else {}
     )
     eini_csv = (
-        read_long(bundle.csv("Hydro_InitialVolume.csv"))
+        read_long(bundle.csv("Hydro_InitialVolume.csv"), start=bundle_start(bundle))
         if bundle.has("Hydro_InitialVolume.csv")
         else {}
     )
@@ -4394,7 +4406,7 @@ def extract_reservoirs(
     # 0.6182) and the lowest data_id one sits below Min Volume, which
     # left a reservoir that nothing can fill below its floor: infeasible.
     bess_ini_csv = (
-        read_long(bundle.csv("BESS_IniValue.csv"))
+        read_long(bundle.csv("BESS_IniValue.csv"), start=bundle_start(bundle))
         if bundle.has("BESS_IniValue.csv")
         else {}
     )
@@ -4703,7 +4715,11 @@ def extract_reservoirs(
         # spill capacity.  NOT a hard-efin and unrelated to terminal
         # pricing (efin stays soft, cost derived in C++).
         hard_cap = vert_hard_cap.get(name)
-        never_drain = name in never_drain_reservoirs or hard_cap == 0.0
+        never_drain = (
+            name in never_drain_reservoirs
+            or name in DEFAULT_NEVER_DRAIN
+            or hard_cap == 0.0
+        )
         spill_cap = hard_cap if (hard_cap is not None and hard_cap > 0.0) else None
         # ── Pass-through PLEXOS Storage objects ─────────────────
         # CEN PCP "Storage" entries that are topology-only nodes
@@ -4747,6 +4763,18 @@ def extract_reservoirs(
     return tuple(out)
 
 
+def _waterways_referenced_by_constraints(db: PlexosDb) -> frozenset[str]:
+    """Names of every Waterway with a ``Constraints`` membership."""
+    coll = db.collection_for_named("Waterway", "Constraint", "Constraints")
+    if coll is None:
+        return frozenset()
+    p2c = db.parent_to_children(coll.collection_id)
+    objs = db.object_by_id()
+    return frozenset(
+        objs[wid].name for wid, child_ids in p2c.items() if child_ids and wid in objs
+    )
+
+
 def _vert_waterways_referenced_by_constraints(db: PlexosDb) -> frozenset[str]:
     """Return the names of every ``Vert_*`` waterway referenced by some
     PLEXOS UserConstraint via a ``Constraints`` membership (i.e. carrying
@@ -4776,16 +4804,20 @@ def _vert_waterways_referenced_by_constraints(db: PlexosDb) -> frozenset[str]:
     so if a bundle adds another ``Vert_*``-referencing constraint the
     converter auto-keeps that waterway too.
     """
-    coll = db.collection_for_named("Waterway", "Constraint", "Constraints")
-    if coll is None:
-        return frozenset()
-    p2c = db.parent_to_children(coll.collection_id)
-    objs = db.object_by_id()
     return frozenset(
-        objs[wid].name
-        for wid, child_ids in p2c.items()
-        if child_ids and wid in objs and objs[wid].name.startswith("Vert_")
+        name
+        for name in _waterways_referenced_by_constraints(db)
+        if name.startswith("Vert_")
     )
+
+
+#: Reservoirs that never spill whatever the PLEXOS ``Vert_*`` Max Flow
+#: says (owner rule): no ``Vert_<name>`` waterway, no drain, no
+#: ``spill_junction``.  ELTORO (Laguna del Laja) is far too large to spill
+#: over any PCP horizon; its only non-turbine outflow is the physical
+#: seepage ``Filt_Laja``, which is kept.  ``--plexos-never-drain`` adds
+#: names to this list.
+DEFAULT_NEVER_DRAIN: frozenset[str] = frozenset({"ELTORO"})
 
 
 def _reservoir_is_pure_pondage(r: ReservoirSpec) -> bool:
@@ -4851,7 +4883,9 @@ def extract_waterways(
     forced_flows: dict[str, list[float]] = {}
     if bundle is not None and bundle.has("Hydro_WaterFlows.csv"):
         forced_flows = read_wide(
-            bundle.csv("Hydro_WaterFlows.csv"), n_days=bundle.n_days
+            bundle.csv("Hydro_WaterFlows.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
         )
     from_coll = db.collection_for_named("Waterway", "Storage", "Storage From")
     to_coll = db.collection_for_named("Waterway", "Storage", "Storage To")
@@ -4869,6 +4903,7 @@ def extract_waterways(
     # from the input so adding a new spillway constraint in PLEXOS
     # transparently keeps its waterway emitted.
     keep_as_waterway: frozenset[str] = _vert_waterways_referenced_by_constraints(db)
+    referenced_waterways = _waterways_referenced_by_constraints(db)
     # ``Vert_*`` spillways are redirected to a synthetic
     # ``<source>_ocean`` drain junction (mirrors PLP's terminal /
     # vrebemb-as-sink topology).  Collected here so the caller can
@@ -4895,7 +4930,9 @@ def extract_waterways(
     # through POLCURA → Post_Antuco → RUCUE → LAJA_I), verified in
     # the v21 phantom-storage audit.  Drop it entirely to mirror
     # PLEXOS's behaviour without re-introducing Water Value pricing.
-    SKIP_WATERWAYS: frozenset[str] = frozenset({"Vert_ELTORO"})
+    SKIP_WATERWAYS: frozenset[str] = frozenset(
+        f"Vert_{name}" for name in DEFAULT_NEVER_DRAIN
+    )
     for ww in db.objects_of_class("Waterway"):
         if ww.name in SKIP_WATERWAYS:
             logger.info(
@@ -4928,7 +4965,20 @@ def extract_waterways(
         # reservoir.  Spillways (``Vert_*``) without a CSV pin stay
         # dropped — operator-controlled spill can fall back to the
         # source reservoir's own drain.
-        if t_name is None and f_name is not None and has_forced:
+        # The same holds for a 1-ended (non-spillway) waterway that a
+        # UserConstraint refers to (e.g. an irrigation delivery arc
+        # ``Armerillo_C`` or a virtual-reservoir usage arc): PLEXOS lets
+        # its water leave the system, and the constraint's
+        # ``waterway(...).flow`` term needs the arc's LP column.
+        # Dropping it would lose that outflow path and dangle the term.
+        if (
+            t_name is None
+            and f_name is not None
+            and (
+                has_forced
+                or (ww.name in referenced_waterways and not ww.name.startswith("Vert_"))
+            )
+        ):
             t_name = f"{ww.name}_sink"
             synthetic_sinks.append(t_name)
         # Operator-controlled spillways (``Vert_*``).
@@ -5234,6 +5284,12 @@ def extract_waterways(
             continue
         fmin = db.static_property("Waterway", ww.object_id, "Min Flow")
         fmax = db.static_property("Waterway", ww.object_id, "Max Flow")
+        # PLEXOS ``Traversal Time`` [h]: time for the water to travel the
+        # waterway (gtopt ``Waterway.travel_time``).  Negative / missing
+        # values fold to 0 (instantaneous).
+        travel_time = max(
+            0.0, db.static_property("Waterway", ww.object_id, "Traversal Time")
+        )
         # A ``Max Flow`` of the PLEXOS ``1e+30`` sentinel means UNBOUNDED
         # (no cap), NOT zero — it folds to 0.0 above.  Capture the raw value
         # so the "inactive diversion" rule below does not mistake an
@@ -5427,6 +5483,7 @@ def extract_waterways(
                 inactive=inactive,
                 fcost=fcost,
                 pin_fmax_from_profile=not is_bypass,
+                travel_time=travel_time,
             )
         )
     if pinned_count:
@@ -5610,6 +5667,7 @@ def extract_turbines(
         try:
             csv_pf_raw = read_long(
                 bundle.csv("Hydro_EfficiencyIncr.csv"),
+                start=bundle_start(bundle),
                 n_days=bundle.n_days,
             )
             for k, vals in csv_pf_raw.items():
@@ -5793,7 +5851,11 @@ def extract_flows(
     """
     out: list[FlowSpec] = []
     if bundle.has("Hydro_WaterFlows.csv"):
-        inflows = read_wide(bundle.csv("Hydro_WaterFlows.csv"), n_days=bundle.n_days)
+        inflows = read_wide(
+            bundle.csv("Hydro_WaterFlows.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         dropped: list[str] = []
         for storage_name, profile in inflows.items():
             if known_junctions and storage_name not in known_junctions:
@@ -5832,118 +5894,6 @@ def extract_flows(
     # block if a future use case genuinely needs the slack — but
     # prefer fixing the root infeasibility first.
     return tuple(out)
-
-
-def _parse_res_timeslice_csv(path: Path, n_days: int = 1) -> list[str]:
-    """Parse ``Res_Timeslice.csv`` → the active day-type slice per day.
-
-    Layout: ``YEAR, MONTH, DAY, <slice_1>, <slice_2>, …`` with one row
-    per calendar day.  Exactly one slice column carries the activation
-    sentinel (``-1`` in CEN PCP; ``1`` is also accepted) marking the
-    day-type pattern (``DO_1``/``LU_2``/``SA_2``/``TR_2`` — Domingo /
-    Lunes / Sábado / Trabajo, variants 1-2) that governs that day's
-    reserve requirements in :func:`_parse_res_requirement_csv`.
-
-    Returns a list of ``n_days`` slice names (e.g.
-    ``["TR_2", "TR_2", "TR_2", "SA_2", "DO_2", "LU_2", "TR_2"]``).  Days
-    beyond the CSV (or with no active slice) get ``""`` so the caller
-    falls back to its last-wins behaviour for those days.
-    """
-    slices: list[str] = []
-    with Path(path).open("r", encoding="utf-8", newline="") as fh:
-        reader = csv.reader(fh)
-        header = next(reader, None)
-        if header is None:
-            return [""] * n_days
-        slice_cols = header[3:]  # skip YEAR, MONTH, DAY
-        for row in reader:
-            active = ""
-            for i, col in enumerate(slice_cols, start=3):
-                if i < len(row) and row[i].strip() in ("-1", "1"):
-                    active = col.strip()
-                    break
-            slices.append(active)
-    # Pad / truncate to the LP horizon so each stage-day has a slice.
-    if len(slices) < n_days:
-        slices += [""] * (n_days - len(slices))
-    return slices[:n_days]
-
-
-def _parse_res_requirement_csv(
-    path: Path,
-    reserve_names: frozenset[str],
-    n_days: int = 1,
-    day_slices: list[str] | None = None,
-) -> dict[str, list[float]]:
-    """Parse ``Res_Requirement.csv``'s ``NAME, PATTERN, VALUE`` layout.
-
-    Only rows whose ``NAME`` matches a known Reserve object are kept.
-    PATTERN ``"<slice>,Hh"`` carries the day-type slice (``DO_1`` …
-    ``TR_2``) and the hour ``Hh`` (1..24).
-
-    When ``day_slices`` is supplied (from :func:`_parse_res_timeslice_csv`)
-    the requirement is resolved **per calendar day**: day ``d`` uses the
-    24-hour profile of ``day_slices[d]`` so weekdays / weekends / holidays
-    get their distinct reserve targets.  Without it (legacy / no
-    ``Res_Timeslice.csv``) the day-type field is ignored and the last-seen
-    value per hour is replicated across all days.
-
-    Returns ``{reserve_name -> (24*n_days)-element profile}`` matching the
-    LP horizon; otherwise gtopt's ``FieldSched::optval`` reads past the
-    array end (observed as ``2.83e+256`` lower bounds on
-    ``reservezone_drequirement_*`` columns on the 7-day CEN PCP case).
-    """
-
-    hour_re = re.compile(r"H(\d+)")
-    use_slices = bool(day_slices) and any(day_slices or [])
-    # Per-reserve, per-(slice, hour) value table — only populated when we
-    # have a timeslice mapping; otherwise we keep the flat last-wins path.
-    by_slice: dict[str, dict[tuple[str, int], float]] = {}
-    out: dict[str, list[float]] = {}
-    with Path(path).open("r", encoding="utf-8", newline="") as fh:
-        reader = csv.DictReader(fh)
-        for row in reader:
-            name = (row.get("NAME") or "").strip()
-            if name not in reserve_names:
-                continue
-            pattern = row.get("PATTERN") or ""
-            m = hour_re.search(pattern)
-            if m is None:
-                continue
-            try:
-                hour = int(m.group(1))
-                value = float(row.get("VALUE") or 0.0)
-            except ValueError:
-                continue
-            if hour < 1 or hour > 24:
-                continue
-            if use_slices:
-                slc = pattern.split(",")[0].strip().strip('"')
-                by_slice.setdefault(name, {})[(slc, hour)] = value
-            else:
-                series = out.setdefault(name, [0.0] * 24)
-                series[hour - 1] = value
-
-    if use_slices:
-        assert day_slices is not None  # noqa: S101 - invariant / type narrowing
-        for name, table in by_slice.items():
-            profile: list[float] = []
-            for d in range(n_days):
-                slc = day_slices[d] if d < len(day_slices) else ""
-                for hour in range(1, 25):
-                    # Fall back to any slice's value for this hour when the
-                    # active slice is missing (empty day or absent row).
-                    val = table.get((slc, hour))
-                    if val is None:
-                        val = next((v for (s, h), v in table.items() if h == hour), 0.0)
-                    profile.append(val)
-            out[name] = profile
-        return out
-
-    if n_days > 1:
-        for k, daily in out.items():
-            out[k] = list(daily) * n_days
-    return out
 
 
 # PLEXOS reserve-shortage penalty is exposed under one of several property
@@ -6005,10 +5955,21 @@ def extract_reserves(db: PlexosDb, bundle: PlexosBundle) -> tuple[ReserveSpec, .
     day_slices: list[str] | None = None
     if bundle.has("Res_Timeslice.csv"):
         day_slices = _parse_res_timeslice_csv(
-            bundle.csv("Res_Timeslice.csv"), n_days=bundle.n_days
+            bundle.csv("Res_Timeslice.csv"),
+            n_days=bundle.n_days,
+            start=bundle_start(bundle),
         )
     csv_profiles: dict[str, list[float]] = {}
-    if bundle.has("Res_Requirement.csv"):
+    req_start = bundle_start(bundle)
+    if bundle.has("Res_Requirement.csv") and req_start is not None:
+        csv_profiles = read_pattern_csv(
+            bundle.csv("Res_Requirement.csv"),
+            start=req_start,
+            n_hours=24 * max(1, bundle.n_days),
+            calendar=calendar_for(bundle, db),
+            names=reserve_names,
+        )
+    elif bundle.has("Res_Requirement.csv"):
         csv_profiles = _parse_res_requirement_csv(
             bundle.csv("Res_Requirement.csv"),
             reserve_names,
@@ -6436,9 +6397,23 @@ def extract_sscc_bess_provisions(
     """
     if not bundle.has("SSCC_Activation_BESS.csv") or not batteries:
         return ()
-    factors = _parse_sscc_activation_bess_csv(
-        bundle.csv("SSCC_Activation_BESS.csv"), n_days=bundle.n_days
-    )
+    act_start = bundle_start(bundle)
+    if act_start is not None:
+        pct = read_pattern_csv(
+            bundle.csv("SSCC_Activation_BESS.csv"),
+            start=act_start,
+            n_hours=24 * max(1, bundle.n_days),
+            calendar=calendar_for(bundle, db),
+        )
+        factors = {
+            z: [v / 100.0 for v in prof]
+            for z, prof in pct.items()
+            if any(v != 0.0 for v in prof)
+        }
+    else:
+        factors = _parse_sscc_activation_bess_csv(
+            bundle.csv("SSCC_Activation_BESS.csv"), n_days=bundle.n_days
+        )
     if not factors:
         return ()
     bat_by_name = {b.name: b for b in batteries}
@@ -6549,6 +6524,16 @@ def _cf_maxresp_series(
     path = bundle.root / "CFdata" / subdir / fname
     if not path.is_file():
         return []
+    start = bundle_start(bundle)
+    if start is not None and _has_date_columns(path):
+        # Aligned on the horizon by date (never by row order).
+        col = read_wide(
+            path,
+            n_days=max(int(getattr(bundle, "n_days", 1) or 1), 1),
+            drop_zero_cols=False,
+            start=start,
+        ).get("VALUE", [])
+        return col if any(v > 0.0 for v in col) else []
     vals: list[float] = []
     with path.open("r", encoding="utf-8", newline="") as fh:
         for row in csv.reader(fh):
@@ -6559,6 +6544,13 @@ def _cf_maxresp_series(
             except ValueError:
                 continue  # header row ("VALUE")
     return vals if any(v > 0.0 for v in vals) else []
+
+
+def _has_date_columns(path: Path) -> bool:
+    """True when ``path``'s header holds ``YEAR, MONTH, DAY, PERIOD``."""
+    with path.open("r", encoding="utf-8-sig", newline="") as fh:
+        head = {h.strip().upper() for h in next(csv.reader(fh), [])}
+    return {"YEAR", "MONTH", "DAY", "PERIOD"} <= head
 
 
 #: Public aliases (per-family provision split, ``_provision_split``).
@@ -6787,12 +6779,20 @@ def extract_commitments(
     # collapsed the variation that the catalog showed for 210 / 181 CEN
     # units.
     start_cost = (
-        read_long(bundle.csv("Gen_StartCost.csv"), n_days=bundle.n_days)
+        read_long(
+            bundle.csv("Gen_StartCost.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         if bundle.has("Gen_StartCost.csv")
         else {}
     )
     shut_cost = (
-        read_long(bundle.csv("Gen_ShutDownCost.csv"), n_days=bundle.n_days)
+        read_long(
+            bundle.csv("Gen_ShutDownCost.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         if bundle.has("Gen_ShutDownCost.csv")
         else {}
     )
@@ -6805,22 +6805,26 @@ def extract_commitments(
     # and the writer emits the per-block profile; reading only day-1
     # (the old default) collapsed it to a single over-restrictive floor.
     msl_csv = (
-        read_long(bundle.csv("Gen_MinStableLevel.csv"), n_days=bundle.n_days)
+        read_long(
+            bundle.csv("Gen_MinStableLevel.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         if bundle.has("Gen_MinStableLevel.csv")
         else {}
     )
     ini_units = (
-        read_long(bundle.csv("Gen_IniUnits.csv"))
+        read_long(bundle.csv("Gen_IniUnits.csv"), start=bundle_start(bundle))
         if bundle.has("Gen_IniUnits.csv")
         else {}
     )
     ini_hours_up = (
-        read_long(bundle.csv("Gen_IniHoursUp.csv"))
+        read_long(bundle.csv("Gen_IniHoursUp.csv"), start=bundle_start(bundle))
         if bundle.has("Gen_IniHoursUp.csv")
         else {}
     )
     ini_hours_down = (
-        read_long(bundle.csv("Gen_IniHoursDown.csv"))
+        read_long(bundle.csv("Gen_IniHoursDown.csv"), start=bundle_start(bundle))
         if bundle.has("Gen_IniHoursDown.csv")
         else {}
     )
@@ -6832,7 +6836,11 @@ def extract_commitments(
     # honouring PLEXOS's must-run / don't-commit decisions through the
     # commitment variable itself, NOT by zeroing ``pmax``.
     gen_commit_csv = (
-        read_long(bundle.csv("Gen_Commit.csv"), n_days=bundle.n_days)
+        read_long(
+            bundle.csv("Gen_Commit.csv"),
+            start=bundle_start(bundle),
+            n_days=bundle.n_days,
+        )
         if bundle.has("Gen_Commit.csv")
         else {}
     )
@@ -7578,15 +7586,20 @@ def _block_in_date_window(
     Block ``i`` covers the half-open hour range
     ``[horizon_start + i*block_hours, horizon_start + (i+1)*block_hours)``.
     A block is considered IN-window when its hour range intersects the
-    closed PLEXOS date window — an undated boundary is treated as ±∞.
-    Used by :func:`_build_rhs_date_overlay_profile` to localise a dated
-    RHS override to the blocks it actually applies to.
+    PLEXOS date window — an undated boundary is treated as ±∞.  A
+    ``date_to`` at midnight covers that whole day (PLEXOS semantics, the
+    same rule as :meth:`PlexosDb.row_in_window`): ``2026-05-25 00:00`` ends
+    the window at ``2026-05-26 00:00``.  A ``date_to`` with a time of day
+    ends the window at that instant.  Used by
+    :func:`_build_rhs_date_overlay_profile` to localise a dated RHS
+    override to the blocks it actually applies to.
     """
     block_start = horizon_start + timedelta(hours=block_idx * block_hours)
     block_end = block_start + timedelta(hours=block_hours)
     if date_from is not None and block_end <= date_from:
         return False
-    if date_to is not None and block_start >= date_to:
+    end = PlexosDb.window_end(date_to)
+    if end is not None and block_start >= end:
         return False
     return True
 
@@ -7785,6 +7798,24 @@ def _hydro_min_mode() -> str:
     return val
 
 
+@functools.cache
+def _hydro_min_gate() -> str:
+    """Return the active ``--hydro-min-gate`` (``commit`` or ``none``).
+
+    ``commit`` gates the hard hydro per-plant floors on the units'
+    ``Commitment.status`` (:mod:`._hydro_min_gate`); ``none`` (default)
+    keeps the plain rows, so the default LP is unchanged.  Env:
+    ``GTOPT_HYDRO_MIN_GATE``.
+    """
+    import os as _os
+
+    val = _os.environ.get("GTOPT_HYDRO_MIN_GATE", "none").strip().lower()
+    if val not in ("commit", "none"):
+        logger.warning("GTOPT_HYDRO_MIN_GATE='%s' not recognised; using 'none'", val)
+        return "none"
+    return val
+
+
 #: Bundled PLEXOS-HARD UC list (audited from the PCP solution .accdb).
 #: Shipped as package data — see ``[tool.setuptools.package-data]``.
 PLEXOS_HARD_UC_LIST_PARTS: tuple[str, str] = ("data", "cen_pcp_hard_ucs.txt")
@@ -7965,9 +7996,7 @@ def _horizon_value(
             return 0
         if horizon_start is None:
             return None
-        if (df is None or df <= horizon_start) and (
-            dt_ is None or dt_ >= horizon_start
-        ):
+        if PlexosDb.row_in_window(row, horizon_start):
             return 1
         return None
 
@@ -7994,6 +8023,66 @@ def _horizon_value(
     return min(candidates, key=lambda r: r.data_id).value
 
 
+#: Bound placed on the hours a Data-File RHS row does not cover: the same
+#: magnitude as the CEN "no limit" RHS sentinel (100000), never binding.
+DATA_FILE_RHS_OPEN_BOUND = 1.0e5
+
+#: Name suffix of the ``>=`` half of a windowed Data-File equality.
+DATA_FILE_GE_SUFFIX = "_ge"
+
+
+def _data_file_rhs_by_hour(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    db: PlexosDb,
+    rows: list[PlexosDataRow],
+    file_ids: set[int],
+    hourly: list[float],
+    horizon_start: datetime,
+    n_hours: int,
+) -> list[float | None]:
+    """RHS in force at each horizon hour of a constraint with Data-File rows.
+
+    Hour ``h`` takes the row PLEXOS applies at ``horizon_start + h``
+    (:meth:`PlexosDb.resolve_rows`, date windows with the whole-day
+    midnight rule): a Data-File row (``data_id`` in ``file_ids``) gives
+    the file value at that hour, another row its static value, and no
+    row ``None`` (the constraint is not formulated at that hour).
+    """
+    out: list[float | None] = []
+    for h in range(n_hours):
+        res = db.resolve_rows(rows, when=horizon_start + timedelta(hours=h))
+        win = res.winner
+        if win is None:
+            out.append(None)
+        elif win.data_id in file_ids:
+            out.append(hourly[h] if h < len(hourly) else hourly[-1])
+        else:
+            out.append(win.value)
+    return out
+
+
+def _windowed_rhs_rows(
+    by_hour: list[float | None], op: str
+) -> tuple[str, tuple[float, ...], tuple[float, ...]]:
+    """``(op, rhs profile, ">=" companion profile)`` of a windowed RHS.
+
+    Hours with no RHS (``None``) get :data:`DATA_FILE_RHS_OPEN_BOUND`
+    on the open side: ``+bound`` for ``<=``, ``-bound`` for ``>=``.  An
+    equality that is not in force at every hour becomes a ``<=`` row plus
+    a ``>=`` companion (third item; empty when not split) so each half
+    can be opened outside the window.
+    """
+    big = DATA_FILE_RHS_OPEN_BOUND
+    if all(v is not None for v in by_hour):
+        return op, tuple(v for v in by_hour if v is not None), ()
+    upper = tuple(big if v is None else v for v in by_hour)
+    lower = tuple(-big if v is None else v for v in by_hour)
+    if op == "<=":
+        return op, upper, ()
+    if op == ">=":
+        return op, lower, ()
+    return "<=", upper, lower
+
+
 def _has_active_rhs_row(
     rows: list[PlexosDataRow], horizon_start: datetime | None
 ) -> bool:
@@ -8008,14 +8097,9 @@ def _has_active_rhs_row(
     vs active ``RHS Day=0.691`` → 28.79 on the Apr-2026 run date).
     """
     for r in rows:
-        df, dt_ = r.date_from, r.date_to
-        if df is None and dt_ is None:
+        if r.date_from is None and r.date_to is None:
             return True
-        if (
-            horizon_start is not None
-            and (df is None or df <= horizon_start)
-            and (dt_ is None or dt_ >= horizon_start)
-        ):
+        if horizon_start is not None and PlexosDb.row_in_window(r, horizon_start):
             return True
     return False
 
@@ -8620,12 +8704,152 @@ def _is_nolimit_line_sentinel(expression: str, rhs_val: float) -> bool:
 _GAS_MAXOPDAY_NAME_RE = re.compile(r"^Gas_MaxOpDay(\d+)_(.+)$")
 
 
+#: PLEXOS generator reserve-provision coefficient kind -> CEN reserve family
+#: (CPF = Raise / Lower, CSF = Regulation, CTF = Replacement).
+PROVISION_KIND_FAMILY: dict[str, str] = {
+    "Raise Reserve Provision Coefficient": "CPF",
+    "Lower Reserve Provision Coefficient": "CPF",
+    "Regulation Raise Reserve Provision Coefficient": "CSF",
+    "Regulation Lower Reserve Provision Coefficient": "CSF",
+    "Replacement Reserve Provision Coefficient": "CTF",
+}
+
+
+#: ``--gas-maxopday-window`` choices: ``gas-day`` (default) = the PLEXOS gas
+#: day 06:00 -> 06:00 (Day0 = hours 00-06 of the first day kept);
+#: ``calendar`` = the former mapping (calendar days, Day0 dropped).
+GAS_MAXOPDAY_WINDOWS: tuple[str, ...] = ("gas-day", "calendar")
+#: First hour of the PLEXOS gas day (CEN: 06:00).
+GAS_DAY_START_HOUR = 6
+
+
+def gas_maxopday_window() -> str:
+    """``--gas-maxopday-window`` (``GTOPT_GAS_MAXOPDAY_WINDOW``)."""
+    import os as _os  # pylint: disable=import-outside-toplevel
+
+    mode = _os.environ.get("GTOPT_GAS_MAXOPDAY_WINDOW", "gas-day").strip() or "gas-day"
+    if mode not in GAS_MAXOPDAY_WINDOWS:
+        raise ValueError(
+            f"--gas-maxopday-window must be one of {', '.join(GAS_MAXOPDAY_WINDOWS)} "
+            f"(got {mode!r})"
+        )
+    return mode
+
+
+#: ``--gas-maxopday-last-day`` choices; the first is the default.
+GAS_MAXOPDAY_LAST_DAY_MODES: tuple[str, ...] = ("prorate", "full")
+
+
+def gas_maxopday_last_day() -> str:
+    """``--gas-maxopday-last-day`` (``GTOPT_GAS_MAXOPDAY_LAST_DAY``)."""
+    import os as _os  # pylint: disable=import-outside-toplevel
+
+    mode = (
+        _os.environ.get("GTOPT_GAS_MAXOPDAY_LAST_DAY", "prorate").strip() or "prorate"
+    )
+    if mode not in GAS_MAXOPDAY_LAST_DAY_MODES:
+        raise ValueError(
+            "--gas-maxopday-last-day must be one of "
+            f"{', '.join(GAS_MAXOPDAY_LAST_DAY_MODES)} (got {mode!r})"
+        )
+    return mode
+
+
+def _gas_day_windows(
+    block_layout: tuple[tuple[int, ...], ...],
+    horizon_hours: float,
+    start_hour: int,
+) -> dict[int, list[int]]:
+    """``{gas day X: [block uids]}``: PLEXOS ``Day_X`` covers the hours
+    ``(X-1)*24 + start_hour + 1 .. X*24 + start_hour`` (Day0 = the first
+    ``start_hour`` hours).  A block belongs to the gas day of its last hour
+    (the day-ending rule of gtopt's ``daily_sum``)."""
+    if block_layout:
+        last_hours = [max(iv) if iv else 0 for iv in block_layout]
+    else:
+        last_hours = list(range(1, max(int(horizon_hours), 1) + 1))
+    out: dict[int, list[int]] = {}
+    for k_zero, hour in enumerate(last_hours):
+        if hour <= 0:
+            continue
+        day_x = (hour - 1 - start_hour) // 24 + 1
+        out.setdefault(day_x, []).append(k_zero + 1)
+    return out
+
+
+def _gas_day_specs(
+    suffix: str,
+    items: list[tuple[int, "UserConstraintSpec"]],
+    *,
+    windows: Mapping[int, list[int]],
+    horizon_hours: float,
+    soft_penalty: float,
+    rhs_recover_re: re.Pattern[str],
+    block_layout: tuple[tuple[int, ...], ...] = (),
+    last_day: str = "prorate",
+) -> list["UserConstraintSpec"]:
+    """One ``daily_sum`` UC per PLEXOS ``Gas_MaxOpDay<X>_<suffix>`` over its
+    06:00 -> 06:00 gas-day window (``for(block in {...})``).
+
+    The last gas day runs past the horizon end (Day7 = 18 h of a 7-day
+    week).  ``last_day="prorate"`` scales its cap by the hours covered /
+    24, so the week does not end burning a whole day's gas in 18 h;
+    ``"full"`` keeps the whole cap, as PLEXOS (its RES uses 779 of 790 in
+    the 18 h on CEN PCP 2026-05-25).  Day0 (00:00-06:00) is never scaled:
+    CEN gives it its own, already partial, cap (235 vs 790 for a full day,
+    binding in the PLEXOS RES)."""
+    out: list["UserConstraintSpec"] = []
+    last_x = max(windows) if windows else 0
+    for day_x, spec in items:
+        blocks = windows.get(day_x)
+        m_rhs = rhs_recover_re.search(spec.expression)
+        if not blocks or not m_rhs:
+            continue
+        cap = float(m_rhs.group(1)) * horizon_hours
+        covered = (
+            sum(len(block_layout[b - 1]) for b in blocks)
+            if block_layout
+            else len(blocks)
+        )
+        partial = ""
+        if last_day == "prorate" and day_x == last_x and day_x > 0 and covered < 24:
+            cap *= covered / 24.0
+            partial = f" (last gas day: {covered} h of 24, cap prorated)"
+        lhs = rhs_recover_re.sub("", spec.expression).rstrip()
+        domain = ", ".join(str(b) for b in blocks)
+        out.append(
+            UserConstraintSpec(
+                name=spec.name,
+                expression=f"{lhs} <= {fmt_exact(cap)}, for(block in {{{domain}}})",
+                penalty=soft_penalty,
+                active=spec.active,
+                daily_sum=True,
+                constraint_type="energy",
+                directive=ConstraintDirective(
+                    kind="daily_budget", scope=f"gas_maxopday:{suffix}"
+                ),
+                description=(
+                    f"PLEXOS Gas_MaxOpDay{day_x} for fuel-owner group "
+                    f"'{suffix}': gas-day budget (06:00 -> 06:00) "
+                    f"Σ hr·gen·Δt <= {cap:g} over blocks {blocks[0]}..{blocks[-1]} "
+                    f"({len(blocks)} block(s)){partial}.  Penalty "
+                    f"${soft_penalty:g}/unit "
+                    "(0 = HARD).  --gas-maxopday-window calendar restores the "
+                    "calendar-day mapping.  File: DBSEN_PRGDIARIO.xml"
+                ),
+            )
+        )
+    return out
+
+
 def _consolidate_gas_maxopday_groups(
     specs: list["UserConstraintSpec"],
     *,
     block_layout: tuple[tuple[int, ...], ...],
     horizon_hours: float,
     soft_penalty: float,
+    window: str = "calendar",
+    last_day: str = "prorate",
 ) -> list["UserConstraintSpec"]:
     """Replace per-block ``Gas_MaxOpDay**X**_<group>`` specs with one
     consolidated ``daily_sum + energy + per-day RHS profile`` UC per
@@ -8706,6 +8930,23 @@ def _consolidate_gas_maxopday_groups(
     rhs_recover_re = re.compile(r"(?:<=|>=|=)\s*(-?[\d\.eE+-]+)\s*$")
 
     consolidated: list["UserConstraintSpec"] = []
+    if window == "gas-day":
+        windows = _gas_day_windows(block_layout, horizon_hours, GAS_DAY_START_HOUR)
+        for suffix, items in sorted(by_suffix.items()):
+            items.sort(key=lambda x: x[0])
+            consolidated.extend(
+                _gas_day_specs(
+                    suffix,
+                    items,
+                    windows=windows,
+                    horizon_hours=horizon_hours,
+                    soft_penalty=soft_penalty,
+                    rhs_recover_re=rhs_recover_re,
+                    block_layout=block_layout,
+                    last_day=last_day,
+                )
+            )
+        return survivors + consolidated
     for suffix, items in sorted(by_suffix.items()):
         items.sort(key=lambda x: x[0])
         # All Day_X share the same LHS — pick the first to inherit
@@ -9584,6 +9825,40 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         _kept = [r for r in rhs_rows if _row_tier(r) < 2]
         if _kept or db.row_resolution != "legacy":
             rhs_rows = _kept
+        # Data-File RHS (``Gen_FixedLoad.csv`` for the ``GEN_BAT_*`` /
+        # ``LOAD_BAT_*`` fixed schedules): the static value is a placeholder,
+        # PLEXOS reads the file at each hour, and only inside the row's date
+        # window.  ``data_file_rhs[h]`` is the RHS in force at hour ``h``
+        # (``None``: no RHS row applies, the row is not formulated).  The
+        # hydro plant bounds keep their own reader (``hydro_bound_rhs``).
+        data_file_rhs: list[float | None] = []
+        if (
+            rhs_period_resolution != "legacy"
+            and constr.name not in hydro_bound_rhs
+            and any(rhs_period_resolver.reads_data_file(r) for r in rhs_rows)
+        ):
+            file_ids = {
+                r.data_id for r in rhs_rows if rhs_period_resolver.reads_data_file(r)
+            }
+            file_res = rhs_period_resolver.resolve(rhs_rows, constr.name, "RHS")
+            rhs_rows = file_res.rows
+            if file_res.hourly is not None and horizon_start is not None:
+                data_file_rhs = _data_file_rhs_by_hour(
+                    db,
+                    rhs_rows,
+                    file_ids,
+                    file_res.hourly,
+                    horizon_start,
+                    _horizon_days * 24,
+                )
+                if all(v is None for v in data_file_rhs):
+                    logger.info(
+                        "constraint %s: Data-File RHS window does not reach "
+                        "the horizon; not formulated (as PLEXOS)",
+                        constr.name,
+                    )
+                    rhs_rows = []
+                    data_file_rhs = []
         rhs_val = _horizon_value(
             rhs_rows,
             horizon_start,
@@ -9630,9 +9905,17 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # When the resulting profile already has a (lower-precedence)
         # timeslice profile, prefer the timeslice — date-overlay is
         # invoked only when no timeslice overlay applied.
+        if data_file_rhs and rhs_val is not None:
+            # Representative scalar: the first non-zero in-window value (a
+            # leading 0 is not a "= 0" shut-off of the whole row).
+            rhs_val = next(
+                (v for v in data_file_rhs if v is not None and v != 0.0),
+                0.0,
+            )
         rhs_date_overlay_profile: tuple[float, ...] = ()
         if (
             not rhs_timeslice_profile
+            and not data_file_rhs
             and horizon_start is not None
             and any(
                 (r.date_from is not None or r.date_to is not None) and not r.timeslice
@@ -9885,6 +10168,10 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # kind on the same (generator, direction) is the same quantity and
         # must not be emitted again.
         seen_gen_provision: dict[tuple[str, str], tuple[str, float]] = {}
+        # Every kind's coefficient per (provision, accessor), by family:
+        # kinds with different coefficients are applied per family by the
+        # provision split (``UserConstraintSpec.provision_kind_coeffs``).
+        kind_coeffs: dict[tuple[str, str], dict[str, float]] = {}
 
         for (
             parent_class,
@@ -9916,14 +10203,20 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                 ref_name = name_tmpl.format(name=parent_name)
                 if parent_class == "Generator" and gtopt_class == "reserve_provision":
                     prov_key = (ref_name, accessor)
+                    kind_family = PROVISION_KIND_FAMILY.get(prop_name)
+                    if kind_family is not None:
+                        kind_coeffs.setdefault(prov_key, {}).setdefault(
+                            kind_family, coeff
+                        )
                     if prov_key in seen_gen_provision:
                         first_kind, first_coeff = seen_gen_provision[prov_key]
                         dup_provision_terms += 1
                         if coeff != first_coeff:
-                            logger.warning(
+                            logger.info(
                                 "constraint %s: %s of '%s' (%g) differs from "
                                 "%s (%g) on the same aggregate provision "
-                                "%s.%s; keeping the first",
+                                "%s.%s; applied per reserve family by the "
+                                "provision split",
                                 constr.name,
                                 prop_name,
                                 parent_name,
@@ -10752,7 +11045,7 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                 if allowed_parent is not None and parent_name not in allowed_parent:
                     continue
                 if mode == "sent_out":
-                    # α × (gen − aux) ≈ α × gen   (aux_use ≈ 0 in PCP)
+                    # α × (gen − aux) ≈ α × gen   (aux ≈ 0 in PCP)
                     coeff = alpha
                 elif mode == "per_capacity":
                     # α × gen / (pmax × Δt)  — Δt absorbed per-block;
@@ -10812,18 +11105,19 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                         continue
                     # Battery.Reserve Units → forward to the
                     # synthesised ``uc_<battery>_gen`` Commitment.
-                    # ``System::expand_batteries`` now creates this
-                    # commitment UNCONDITIONALLY for every battery
-                    # (relaxed continuous ``u ∈ [0, 1]`` when the
-                    # battery has no commitment economics — see
-                    # ``source/system.cpp``), so the reference always
-                    # resolves at LP build.  Mirrors PLEXOS, which
+                    # ``System::expand_batteries`` creates it (relaxed
+                    # continuous ``u ∈ [0, 1]``) for every battery under
+                    # ``model_options.battery_commitment_synthetic``,
+                    # which ``build_planning`` sets whenever such a
+                    # reference is emitted, so it resolves at LP build
+                    # (monolithic; ignored under SDDP).  Mirrors PLEXOS, which
                     # synthesises an internal commitment binary from
                     # the battery's ``Units`` property for every
                     # battery.
                     # Same Reserve Units variable as for generators, owned
                     # by the battery's synthetic ``<bat>_gen`` generator
-                    # (its ``uc_<bat>_gen`` commitment always exists).
+                    # (its ``uc_<bat>_gen`` exists via the requested
+                    # ``battery_commitment_synthetic`` option).
                     var_ref = _reserve_units_ref(
                         f"{parent_name}_gen",
                         f"uc_{parent_name}_gen",
@@ -11298,6 +11592,17 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                     # floor on low-requirement hours (which over-reported the
                     # RHS and made it look fixed where PLEXOS is variable).
                     rhs_profile_tuple = tuple(rsv_sum[i] for i in range(n_blocks))
+        # Data-File RHS: the hourly file values in force; the hours outside
+        # the row's date window get a never-binding bound (gtopt has no
+        # per-block activation), and a windowed equality is split into a
+        # ``<=`` row plus a ``<name>_ge`` ``>=`` row (see
+        # :func:`_windowed_rhs_rows`).
+        data_file_ge_profile: tuple[float, ...] = ()
+        if data_file_rhs and rhs_period is None:
+            op, rhs_profile_tuple, data_file_ge_profile = _windowed_rhs_rows(
+                data_file_rhs, op
+            )
+            expression = "".join(terms) + f" {op} {fmt_exact(rhs_val)}"
         # GWh→MWh scale for daily-ENERGY budgets.  The scalar ``rhs_val`` was
         # already scaled above (it feeds the inline ``<op> NUMBER`` tail); the
         # per-block ``rhs_profile_tuple`` here carries the RAW ``RHS Day`` /
@@ -11413,11 +11718,32 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # row state.
         # A period (stage-sum) row bounds a SUM over blocks, so the per-block
         # binary-domain tautology test does not apply to it.
-        is_tautology = rhs_period is None and _is_tautology_single_term(
-            terms, op, rhs_val
+        # A per-block RHS (dated window, timeslice, Data File) must be a
+        # tautology at EVERY block: ``Commit_Nueva_Renca`` is ``status >= 0``
+        # at the horizon start but ``>= 1`` inside its must-run window.
+        is_tautology = rhs_period is None and all(
+            _is_tautology_single_term(terms, op, v)
+            for v in (rhs_profile_tuple or (rhs_val,))
         )
         if rhs_period is not None:
             rhs_profile_tuple = ()
+        if data_file_ge_profile:
+            out.append(
+                UserConstraintSpec(
+                    name=f"{constr.name}{DATA_FILE_GE_SUFFIX}",
+                    expression="".join(terms) + f" >= {fmt_exact(rhs_val)}",
+                    penalty=emitted_penalty,
+                    active=False if is_inactive else None,
+                    rhs_profile=data_file_ge_profile,
+                    directive=directive_to_emit,
+                    description=(
+                        f"PLEXOS Constraint '{constr.name}' (= Data-File RHS "
+                        "inside its date window): lower half; the '<=' half "
+                        "keeps the PLEXOS name.  Outside the window both "
+                        f"halves are never binding.  (File: {_uc_source_file})"
+                    ),
+                )
+            )
         out.append(
             UserConstraintSpec(
                 name=constr.name,
@@ -11431,6 +11757,12 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                 ),
                 directive=directive_to_emit,
                 scope=uc_scope,
+                provision_kind_coeffs=tuple(
+                    (ref, acc, fam, c)
+                    for (ref, acc), by_fam in sorted(kind_coeffs.items())
+                    if len(set(by_fam.values())) > 1
+                    for fam, c in sorted(by_fam.items())
+                ),
                 description=_describe_user_constraint(
                     constr.name,
                     expression,
@@ -11543,6 +11875,8 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # PLEXOS ships no Penalty Price on Gas_MaxOpDay*: HARD by default,
         # soft only through --soft-unpenalised-constraints.
         soft_penalty=soft_unpenalised if soft_unpenalised is not None else 0.0,
+        window=gas_maxopday_window(),
+        last_day=gas_maxopday_last_day(),
     )
     return tuple(out)
 
@@ -12085,7 +12419,9 @@ def _extract_boundary_cut(bundle: PlexosBundle) -> BoundaryCutSpec | None:
         return None
     # Long format NAME,YEAR,MONTH,DAY,PERIOD,VALUE — PERIOD=1 lands in
     # slot 0 of each per-name series.
-    data = read_long(bundle.csv("Hydro_StoWaterValues.csv"), n_days=1)
+    data = read_long(
+        bundle.csv("Hydro_StoWaterValues.csv"), start=bundle_start(bundle), n_days=1
+    )
     values = {name: series[0] for name, series in data.items() if series}
     fcf = values.pop("FCF", 0.0)
     slopes = {name: v for name, v in values.items() if v != 0.0}
@@ -13155,6 +13491,10 @@ def extract_case(  # pylint: disable=too-many-arguments
         raise ValueError(f"unknown aux_batteries mode {aux_batteries!r}")
     db = load_xml(bundle.xml_path)
     db.row_resolution = row_resolution
+    if bundle_start(bundle) is None and db.horizon_start is not None:
+        # Every dated Data File is read by its date relative to the
+        # horizon start, never by its order in the file.
+        bundle.horizon_start = db.horizon_start.date()
     # Coefficient structure of every PLEXOS Constraint, for the
     # structural reserve family and the auxiliary-battery detection.
     uc_terms = constraint_terms(db)
@@ -13171,6 +13511,10 @@ def extract_case(  # pylint: disable=too-many-arguments
     # generators' availability (it does not depend on the hydro topology).
     generator_nameplates: dict[str, float] = {}
     generators = extract_generators(db, bundle, nameplates_out=generator_nameplates)
+    # PLEXOS Aux Fixed / Base / Incr (``--generation-aux-use``): applied as
+    # an approximate ``Generator.lossfactor`` only when it applies; the
+    # CEN PCP default leaves the generators untouched (``_aux_use``).
+    generators = plan_generation_aux(db, bundle, generators)
     models = _prepare_storage_models(db, bundle, generators, lng_inflexible_mode)
     lng_tanks = models.lng_tanks
     generators = models.generators
@@ -13674,9 +14018,11 @@ def extract_case(  # pylint: disable=too-many-arguments
     # Synthetic ``<bat>_gen`` discharge generators (created
     # UNCONDITIONALLY by ``system.cpp::expand_batteries`` for every
     # bus-coupled battery) are valid Generator references too; their
-    # companion ``uc_<bat>_gen`` Commitment (also unconditional) is a
-    # valid Commitment reference (used by the Battery ``Reserve Units``
-    # → ``forward_to_battery_gen_commit`` rewrite).
+    # companion ``uc_<bat>_gen`` Commitment is a valid Commitment
+    # reference (used by the Battery ``Reserve Units`` →
+    # ``forward_to_battery_gen_commit`` rewrite): ``build_planning``
+    # requests ``model_options.battery_commitment_synthetic`` whenever one
+    # is emitted, which makes gtopt synthesise it.
     battery_gen_names = frozenset(f"{b.name}_gen" for b in case.batteries)
     # Generators whose ``pmax`` is 0 across the whole horizon: the writer
     # drops their ``Commitment`` row (``_zero_pmax_generator_names``), so
@@ -13699,8 +14045,8 @@ def extract_case(  # pylint: disable=too-many-arguments
         # Commitment binaries come from ``CommitmentSpec`` rows
         # (emitted as ``uc_<gen_name>``) PLUS the per-battery synthetic
         # ``uc_<bat>_gen`` commitments that ``expand_batteries`` creates
-        # unconditionally (relaxed continuous u when the battery carries
-        # no commitment economics — see ``source/system.cpp``).  The
+        # under ``battery_commitment_synthetic`` (requested by
+        # ``build_planning`` when referenced — see ``source/system.cpp``).  The
         # Battery ``Reserve Units`` coefficient forwards to
         # ``commitment("uc_<bat>_gen").status``, so these names MUST be
         # recognised as valid references.
@@ -13747,9 +14093,10 @@ def extract_case(  # pylint: disable=too-many-arguments
     # constant 1).  UC ``commitment("uc_<gen>").status`` terms on these
     # gens are absorbed into the RHS (``rhs_val -= coeff``) instead of
     # raising the fail-hard unresolved-ref contract.  Battery synthetic
-    # ``<bat>_gen`` companions ALWAYS have a matching ``uc_<bat>_gen``
-    # commitment (created unconditionally by ``expand_batteries``), so
-    # they're excluded from the always-on set by construction.
+    # ``<bat>_gen`` companions get a matching ``uc_<bat>_gen`` commitment
+    # (``battery_commitment_synthetic``, requested by ``build_planning``
+    # when referenced), so they're excluded from the always-on set by
+    # construction.
     committable_gens = {c.generator_name for c in case.commitments}
     always_on_gens = frozenset(
         g.name for g in case.generators if g.name not in committable_gens
@@ -13858,6 +14205,14 @@ def extract_case(  # pylint: disable=too-many-arguments
     if auto_commitments:
         case = dataclasses.replace(
             case, commitments=case.commitments + auto_commitments
+        )
+    # ``--hydro-min-gate commit``: gate the hard per-plant floors on the
+    # units' Commitment.status (default ``none`` keeps the plain rows).
+    if _hydro_min_gate() == "commit":
+        from ._hydro_min_gate import gate_hydro_min_rows  # noqa: PLC0415
+
+        base_ucs, _ = gate_hydro_min_rows(
+            base_ucs, case.commitments, _is_hydro_min_max_uc
         )
     # Solution-side FueMaxOff* weekly caps → native ``Fuel.max_offtake``
     # (soft, per-stage budget) instead of the old ``FueMaxOff_*``

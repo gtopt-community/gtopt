@@ -64,4 +64,18 @@ constexpr void map_reserve([[maybe_unused]] Map& map, [[maybe_unused]] Size n)
   // else: std::map / std::set / std::multimap — no reserve, intentional no-op.
 }
 
+/// @brief Reserve capacity for @p n elements in each of @p maps.
+///
+/// Shorthand for one `map_reserve(m, n)` per holder, used where an LP
+/// element fills several per-block holders in the same block loop:
+///
+///     BIndexHolder<ColIndex> fcols;
+///     BIndexHolder<RowIndex> rrows;
+///     map_reserve_all(blocks.size(), fcols, rrows);
+template<typename Size, typename... Maps>
+constexpr void map_reserve_all([[maybe_unused]] Size n, Maps&... maps)
+{
+  (map_reserve(maps, n), ...);
+}
+
 }  // namespace gtopt

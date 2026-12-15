@@ -28,22 +28,17 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
+import math
 import os
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import ModuleType
 from typing import Any
-
-# stdlib zstd (Python 3.14+); older interpreters use the zstandard wheel.
-_zstd: ModuleType | None
-try:
-    from compression import zstd as _zstd  # type: ignore[import-not-found,unused-ignore]
-except ImportError:
-    _zstd = None
 
 _TOOLS_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _TOOLS_DIR.parent
@@ -54,6 +49,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 # pylint: disable=wrong-import-position
+from gtopt_shared import output_reader
 from sienna2gtopt._reserves import build_reserves, objective_offset
 
 RESERVE_SLUGS = (
@@ -137,56 +133,34 @@ def solve_case(
         )
 
 
-def _read_text(path: Path) -> str:
-    """Text of a gtopt CSV output, decompressing ``*.csv.zst`` (the default)."""
-    if path.suffix != ".zst":
-        return path.read_text()
-    if _zstd is not None:
-        return _zstd.decompress(path.read_bytes()).decode()
-    import zstandard  # pylint: disable=import-outside-toplevel
-
-    return (
-        zstandard.ZstdDecompressor()
-        .decompressobj()
-        .decompress(path.read_bytes())
-        .decode()
-    )
+def _num(value: object) -> float:
+    """A cell value; an explicit null (or NaN) reads as 0."""
+    num = float(value)  # type: ignore[arg-type]
+    return 0.0 if math.isnan(num) else num
 
 
 def read_field(
     run_dir: Path, cls: str, fld: str, hours: int | None = None
 ) -> dict[str, list[float]]:
-    """``{"uid:<n>": [value per block]}`` of a gtopt CSV output.
+    """``{"uid:<n>": [value per block]}`` of a gtopt output stream.
 
-    Reads ``output/<cls>/<fld>_s*_p*.csv`` (or ``<fld>.csv``) in either
-    the long layout (``scenario,stage,block,uid,value``) or the wide one
+    Reads ``output/<cls>/<fld>`` in any output layout (``per_scene`` /
+    ``per_phase`` CSV shards or Parquet, ``.csv.zst``, a single file) via
+    :mod:`gtopt_shared.output_reader`, in either the long layout
+    (``scenario,stage,block,uid,value``) or the wide one
     (``scenario,stage,block,uid:1,uid:2,...``).
     """
-    folder = run_dir / "output" / cls
-    paths = [
-        p
-        for pat in (f"{fld}_s*_p*.csv", f"{fld}.csv")
-        for ext in ("", ".zst")
-        for p in sorted(folder.glob(pat + ext))
-    ]
-    if not paths:
-        raise FileNotFoundError(folder / f"{fld}.csv")
+    df = output_reader.read_stream_pandas(run_dir / "output", f"{cls}/{fld}")
+    if df is None:
+        raise FileNotFoundError(run_dir / "output" / cls / f"{fld}.csv")
     cells: dict[str, dict[int, float]] = {}
-    for path in paths:
-        lines = [ln for ln in _read_text(path).splitlines() if ln.strip()]
-        header = [h.strip().strip('"') for h in lines[0].split(",")]
-        blk = header.index("block")
-        for line in lines[1:]:
-            row = [c.strip().strip('"') for c in line.split(",")]
-            block = int(float(row[blk]))
-            if "value" in header:
-                key = f"uid:{int(float(row[header.index('uid')]))}"
-                val = row[header.index("value")]
-                cells.setdefault(key, {})[block] = float(val) if val else 0.0
-                continue
-            for i, name in enumerate(header):
-                if name.startswith("uid:"):
-                    cells.setdefault(name, {})[block] = float(row[i]) if row[i] else 0.0
+    if "value" in df.columns:
+        for block, uid, val in zip(df["block"], df["uid"], df["value"], strict=True):
+            cells.setdefault(f"uid:{int(uid)}", {})[int(block)] = _num(val)
+    else:
+        for name in (c for c in df.columns if str(c).startswith("uid:")):
+            for block, val in zip(df["block"], df[name], strict=True):
+                cells.setdefault(name, {})[int(block)] = _num(val)
     # gtopt omits all-zero rows, so a cell may miss blocks: pad with 0.
     last = hours or max((max(v) for v in cells.values()), default=0)
     return {k: [v.get(b, 0.0) for b in range(1, last + 1)] for k, v in cells.items()}
@@ -194,9 +168,9 @@ def read_field(
 
 def read_objective(run_dir: Path) -> float:
     """``obj_value`` of ``output/solution.csv``."""
-    lines = (run_dir / "output" / "solution.csv").read_text().splitlines()
-    header = [h.strip().strip('"') for h in lines[0].split(",")]
-    return float(lines[1].split(",")[header.index("obj_value")])
+    text = (run_dir / "output" / "solution.csv").read_text(encoding="utf-8")
+    row = next(csv.DictReader(io.StringIO(text)))
+    return float(row["obj_value"])
 
 
 def _by_name(

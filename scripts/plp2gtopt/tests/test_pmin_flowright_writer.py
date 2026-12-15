@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
+import pytest
 import pyarrow.parquet as pq
 
 from ..pmin_flowright_writer import (
@@ -219,8 +220,6 @@ def test_resolve_whitelist_comma_separated_names(tmp_path: Path) -> None:
 
 def test_resolve_whitelist_missing_default_csv_raises(tmp_path: Path) -> None:
     """When spec is empty and the default CSV doesn't exist, raise."""
-    import pytest
-
     with pytest.raises(FileNotFoundError):
         resolve_whitelist("", default_csv=tmp_path / "missing.csv")
 
@@ -309,10 +308,10 @@ def test_soft_pmin_noop_without_water_value_anchor(tmp_path: Path) -> None:
 def test_fail_cost_cli_override_wins_over_data() -> None:
     """``options['flow_right_fail_cost']`` beats every data-derived value.
 
-    The CLI value is interpreted as PLP-native ``$/Hm³`` and converted
-    to gtopt's internal ``$/(m³/s·h)`` via ``× 3.6``.  Both the override
-    and the CCauFal/rebalse paths share the same conversion, so the
-    user can pass values in the same units they'd read off plpmat.dat.
+    The CLI value is interpreted in ``$/dam³`` (the unit of plpmat.dat
+    ``CCauFal``) and converted to gtopt's ``$/(m³/s·h)`` via ``× 3.6``,
+    so the user can pass values in the same units they'd read off
+    plpmat.dat.
     """
     writer = _make_writer(
         whitelist=["MACHICURA"],
@@ -338,7 +337,11 @@ def test_fail_cost_uses_ccaufal_times_36() -> None:
 
 
 def test_fail_cost_uses_max_rebalse_when_ccaufal_zero() -> None:
-    """``CCauFal == 0`` falls through to ``2 × max(rebalse_cost) × 3.6``."""
+    """``CCauFal == 0`` falls through to ``2 × max(rebalse_cost)``.
+
+    ``Costo de Rebalse`` is already $/(m³/s·h) in PLP (genpdreb.f:146,
+    no FactTiempo) — no × 3.6.
+    """
     writer = _make_writer(
         whitelist=["MACHICURA"],
         plpmat=FakePlpmatParser(flow_fail_cost=0.0, vert_cost=50.0),
@@ -350,7 +353,7 @@ def test_fail_cost_uses_max_rebalse_when_ccaufal_zero() -> None:
             ]
         ),
     )
-    assert writer._resolve_fail_cost() == 2.0 * 250.0 * 3.6
+    assert writer._resolve_fail_cost() == 2.0 * 250.0
 
 
 def test_fail_cost_uses_cvert_when_ccaufal_and_rebalse_zero() -> None:
@@ -378,19 +381,19 @@ def test_resolve_flow_right_fail_cost_free_function_branches() -> None:
     plpmat = FakePlpmatParser(flow_fail_cost=7000.0, vert_cost=999.0)
     rebalse = FakeVrebembParser([{"name": "X", "volume": 0.0, "cost": 250.0}])
 
-    # 0. CLI override wins, converted $/Hm³ → $/(m³/s·h) via × 3.6.
+    # 0. CLI override wins, converted $/dam³ → $/(m³/s·h) via × 3.6.
     assert (
         resolve_flow_right_fail_cost({"flow_right_fail_cost": 42.0}, plpmat, rebalse)
         == 42.0 * 3.6
     )
     # 1. CCauFal × 3.6.
     assert resolve_flow_right_fail_cost(None, plpmat, rebalse) == 7000.0 * 3.6
-    # 2. CCauFal == 0 → 2 × max(rebalse) × 3.6.
+    # 2. CCauFal == 0 → 2 × max(rebalse), already $/(m³/s·h).
     assert (
         resolve_flow_right_fail_cost(
             None, FakePlpmatParser(flow_fail_cost=0.0, vert_cost=50.0), rebalse
         )
-        == 2.0 * 250.0 * 3.6
+        == 2.0 * 250.0
     )
     # 3. CCauFal and rebalse absent → 2 × CVert × 3.6.
     assert (
@@ -403,6 +406,34 @@ def test_resolve_flow_right_fail_cost_free_function_branches() -> None:
     )
     # 4. Nothing available (both parsers None) → default constant.
     assert resolve_flow_right_fail_cost(None, None, None) == _DEFAULT_FAIL_COST
+
+
+def test_fail_cost_cen_ccaufal_7000_dam3_is_25200_per_flow_hour() -> None:
+    """CEN plp_2y: CCauFal = 7000 $/dam³ → 25 200 $/(m³/s·h).
+
+    PLP (CEN65/src): leemat.f:118 ``CCaudFalla *= FactTiempo`` with
+    FactTiempoH = 3.6 (pxp.fpp:366, dam³ per m³/s·h); genpdago.f:101
+    ``FO(qaf) = CCaudFalla·BloDur/FPhi`` on a m³/s column.
+    """
+    plpmat = FakePlpmatParser(flow_fail_cost=7000.0, vert_cost=0.01)
+    assert resolve_flow_right_fail_cost(None, plpmat, None) == pytest.approx(25200.0)
+
+
+def test_fail_cost_cen_rebalse_5000_is_10000_per_flow_hour() -> None:
+    """Rebalse path: LMAULE Costo de Rebalse 5000 $/(m³/s·h) → 2 × 5000.
+
+    PLP prices qrb as ``EmbCReb·edur/FPhi`` (genpdreb.f:146) with
+    ``edur`` in hours (pdmatvar.f:129-134): the file value is already
+    per (m³/s·h), so the fail cost is 10 000 $/(m³/s·h), not 36 000.
+    """
+    plpmat = FakePlpmatParser(flow_fail_cost=0.0, vert_cost=0.01)
+    rebalse = FakeVrebembParser(
+        [
+            {"name": "LMAULE", "volume": 1453409.0, "cost": 5000.0},
+            {"name": "COLBUN", "volume": 1553245.0, "cost": 0.1},
+        ]
+    )
+    assert resolve_flow_right_fail_cost(None, plpmat, rebalse) == pytest.approx(10000.0)
 
 
 def test_resolve_flow_right_fail_cost_matches_method() -> None:

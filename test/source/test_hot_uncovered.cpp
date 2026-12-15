@@ -31,6 +31,8 @@
 #include <gtopt/system_lp.hpp>
 #include <parquet/arrow/writer.h>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 // ── Item 4: string_holder rvalue string constructor (as_label.hpp:209) ──
@@ -534,8 +536,7 @@ TEST_CASE("Wide bare-UID Parquet schedule is rejected")  // NOLINT
   using namespace gtopt;
 
   // Create a temporary directory for the test
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_bare_uid_col";
+  const auto tmp_root = gtopt::test::unique_test_path("test_bare_uid_col");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 

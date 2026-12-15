@@ -65,26 +65,29 @@ double gtopt_solver_infinity(const char* solver_name)  // NOLINT
 // Solver-library identity: MindoptVersion.h vs MDOversion() of the loaded
 // libmindopt.
 int gtopt_solver_build_info(const char* solver_name,  // NOLINT
-                            gtopt::SolverBuildInfo* out)
+                            gtopt::SolverBuildInfo* out,
+                            int out_size)
 {
-  if (out == nullptr || std::strcmp(solver_name, "mindopt") != 0) {
+  if (std::strcmp(solver_name, "mindopt") != 0) {
     return 0;
   }
   int major = -1;
   int minor = -1;
   int technical = -1;
   MDOversion(&major, &minor, &technical);
-  *out = gtopt::SolverBuildInfo {
-      .struct_version = gtopt::k_solver_build_info_version,
-      .compiled_major = MINDOPT_VERSION_MAJOR,
-      .compiled_minor = MINDOPT_VERSION_MINOR,
-      .compiled_patch = MINDOPT_VERSION_BUILD,
-      .runtime_major = major,
-      .runtime_minor = minor,
-      .runtime_patch = technical,
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      .library_anchor = reinterpret_cast<const void*>(&MDOversion),
-  };
-  return gtopt::k_solver_build_info_version;
+  return gtopt::versioned_pod_write(
+      gtopt::SolverBuildInfo {
+          .struct_version = gtopt::k_solver_build_info_version,
+          .compiled_major = MINDOPT_VERSION_MAJOR,
+          .compiled_minor = MINDOPT_VERSION_MINOR,
+          .compiled_patch = MINDOPT_VERSION_BUILD,
+          .runtime_major = major,
+          .runtime_minor = minor,
+          .runtime_patch = technical,
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+          .library_anchor = reinterpret_cast<const void*>(&MDOversion),
+      },
+      out,
+      out_size);
 }
 }

@@ -29,9 +29,11 @@
 #include <concepts>
 #include <format>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <boost/container/small_vector.hpp>
 #include <gtopt/basic_types.hpp>
@@ -106,6 +108,29 @@ struct LpValidationOptions
   /// Inert when `enable` is false (nothing is checked then).
   OptBool non_finite_fatal {};
 
+  /// Aggregate the per-cell findings into one summary line per run.
+  /// Default `true`: every LP_VALIDATION threshold hit (huge / tiny
+  /// coefficient, huge bound / RHS / objective, filtered coefficient) and
+  /// every LP_QUALITY verdict of `LinearProblem::flatten()` (FREE column,
+  /// large bound, max |coeff| / ratio over threshold) is logged per cell
+  /// at DEBUG and counted in the process-wide `LpDiagTally`; the run
+  /// emits one WARN line per kind ("N in M cell(s), first ...") when the
+  /// tally is flushed (after the LP build and after the solve).
+  /// `false` restores the previous behaviour: one WARN line per offending
+  /// entry and cell (capped by `max_warnings_per_kind` per LP).  NaN /
+  /// ±Inf entries are never aggregated: they stay at ERROR per entry.
+  OptBool aggregate_warnings {};
+
+  /// Report FREE columns that the model creates free on purpose.
+  /// A column is "structurally free" when the element leaves both
+  /// bounds unset by design and the LP rows bound it implicitly — today
+  /// `Reservoir.extraction` with `fmin` / `fmax` unset (its value is
+  /// fixed by the junction balance).  Default `false`: such columns are
+  /// not reported by the LP_QUALITY FREE-column check (they are counted
+  /// at DEBUG only).  `true` restores the previous behaviour, which
+  /// reports them like any other FREE column.
+  OptBool warn_structural_free {};
+
   /// Merge optional fields from another LpValidationOptions: every field
   /// set in `other` overrides this one, unset fields are kept (merge_opt;
   /// mirrors LpMatrixOptions::merge).
@@ -119,6 +144,8 @@ struct LpValidationOptions
     merge_opt(obj_warn_max, other.obj_warn_max);
     merge_opt(max_warnings_per_kind, other.max_warnings_per_kind);
     merge_opt(non_finite_fatal, other.non_finite_fatal);
+    merge_opt(aggregate_warnings, other.aggregate_warnings);
+    merge_opt(warn_structural_free, other.warn_structural_free);
   }
 
   // ── Effective-value accessors ──
@@ -164,6 +191,75 @@ struct LpValidationOptions
   {
     return non_finite_fatal.value_or(true);
   }
+
+  [[nodiscard]] constexpr bool effective_aggregate_warnings() const noexcept
+  {
+    return aggregate_warnings.value_or(true);
+  }
+
+  [[nodiscard]] constexpr bool effective_warn_structural_free() const noexcept
+  {
+    return warn_structural_free.value_or(false);
+  }
+};
+
+/**
+ * @class LpDiagTally
+ * @brief Process-wide aggregation of per-cell LP diagnostics.
+ *
+ * A run builds one LP per (scene, phase) cell, and every cell repeats the
+ * same structural finding (the same FREE column, the same tiny cut
+ * coefficient), so per-cell WARN lines scale with the grid (3,000 lines on
+ * a 25 x 120 case for one cause).  With
+ * `LpValidationOptions::aggregate_warnings` (default) the emitters log the
+ * per-cell detail at DEBUG and `record()` it here; `flush()` then emits ONE
+ * WARN line per kind: total count, number of cells, first example.
+ *
+ * Thread-safe: flatten and the SDDP passes record from worker threads.
+ * Kinds keep their first-seen order so the summary is deterministic for a
+ * serial run.
+ */
+class LpDiagTally
+{
+public:
+  struct Entry
+  {
+    std::string kind;  ///< e.g. "LP_VALIDATION tiny coefficient"
+    std::size_t cells {0};  ///< Cells (LPs) that reported this kind
+    std::size_t total {0};  ///< Total findings over all cells
+    std::string first_example;  ///< Location of the first finding
+    /// The finding is an intended action of gtopt's own defaults (e.g. a
+    /// coefficient dropped by `cut_coeff_eps`): summarised at INFO.
+    bool informational {false};
+  };
+
+  /// The process-wide instance.
+  [[nodiscard]] static LpDiagTally& instance() noexcept;
+
+  /// Record `count` findings of `kind`.  `new_cell` counts one more cell
+  /// (the first finding of this kind on a given LP); `example` is kept
+  /// only for the first finding of the kind.  `informational` kinds are
+  /// summarised at INFO instead of WARN.
+  void record(std::string_view kind,
+              std::size_t count,
+              bool new_cell,
+              std::string_view example,
+              bool informational = false);
+
+  /// Copy of the current entries (tests, diagnostics).
+  [[nodiscard]] std::vector<Entry> snapshot() const;
+
+  /// Emit one WARN (INFO for informational kinds) line per recorded kind,
+  /// tagged with `stage` (e.g. "build", "solve"), then clear the tally. Returns
+  /// the number of lines emitted (0 when nothing was recorded).
+  std::size_t flush(std::string_view stage);
+
+  /// Drop every entry without logging.
+  void reset();
+
+private:
+  mutable std::mutex m_mutex_;
+  std::vector<Entry> m_entries_;
 };
 
 /**

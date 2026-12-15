@@ -18,13 +18,16 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_shared.case_credential import emit_case_credential, tool_version
+from gtopt_shared.case_csv import compress_planning_tables
 from gtopt_shared.json_utils import strip_internal_keys
 from gtopt_shared.resources import REINSTALL_HINT, MissingDataFileError
 from gtopt_shared.sanity_report import run_sanity_report
+from plp2gtopt._fast_path import FAST_PATH_METHODS
 from plp2gtopt._progress import ConversionProgress, setup_file_logging
 from plp2gtopt.excel_writer import build_plp_excel
 from plp2gtopt.gtopt_writer import GTOptWriter
 from plp2gtopt.plp_parser import PLPParser
+from plp2gtopt.element_names import resolve_element_options
 
 # pylint: disable=unused-import
 from ._comparison import (  # noqa: F401  — re-exported for backward compat
@@ -120,7 +123,13 @@ def _features_rows(options: dict[str, Any] | None) -> list[tuple[str, str]]:
         rows.append(
             (
                 "ror_as_reservoirs",
-                "all" if rar is True else (f"{len(rar)} named" if rar else "none"),
+                (
+                    rar
+                    if isinstance(rar, str)
+                    else "all"
+                    if rar is True
+                    else (f"{len(rar)} named" if rar else "none")
+                ),
             )
         )
     rows.append(
@@ -140,6 +149,11 @@ def _features_rows(options: dict[str, Any] | None) -> list[tuple[str, str]]:
         rows.append(("expand_lng", "on"))
     if o.get("expand_ror"):
         rows.append(("expand_ror", "on"))
+
+    # --- Bar relocation ---
+    reloc = o.get("relocate_centrals")
+    if reloc and str(reloc).lower() not in ("none", "off"):
+        rows.append(("relocate_centrals", str(reloc)))
 
     # --- Legacy compat ---
     if o.get("legacy_profile"):
@@ -225,6 +239,17 @@ def _log_stats(
         months = total_hours / (30.0 * 24.0)
         rows.append(("Total period", f"{total_hours:,.0f} h ({months:.1f} months)"))
 
+    # plpcenpmax three-way check (plp2gtopt.cenpmax_check)
+    cenpmax = planning.get("_cenpmax_binding") or {}
+    if cenpmax:
+        rows.append(
+            (
+                "cenpmax binding",
+                f"{cenpmax.get('pairs', 0)} (central, stage) pair(s), "
+                f"--cenpmax-mode {cenpmax.get('mode', '?')}",
+            )
+        )
+
     # Boundary cuts
     bc_count = planning.get("_boundary_cuts_count", 0)
     bc_vars = planning.get("_boundary_state_variables", 0)
@@ -277,6 +302,22 @@ def _log_stats(
         aligns=["left", "right"],
         title="Conversion Results",
     )
+
+
+def _log_cenpmax_binding(planning: dict[str, Any]) -> None:
+    """End-of-conversion WARNING block of the plpcenpmax three-way check."""
+    cenpmax = planning.get("_cenpmax_binding") or {}
+    messages = cenpmax.get("messages", [])
+    if not messages:
+        return
+    logger.warning(
+        "plpcenpmax: Pmax(V) is the binding minimum (below pf(V)*qmax and "
+        "the plpmance/base pmax) in %d (central, stage) pair(s); "
+        "cenpmax_check.csv lists every volume and stage",
+        cenpmax.get("pairs", 0),
+    )
+    for msg in messages:
+        logger.warning("%s", msg)
 
 
 def show_simulation_summary(planning: dict[str, Any]) -> None:
@@ -495,6 +536,16 @@ def run_post_check(
     # clamped to 1.0, so check_battery_efficiency cannot detect them).
     from gtopt_check_json._checks import Finding  # noqa: PLC0415
 
+    for msg in (planning.get("_cenpmax_binding") or {}).get("messages", []):
+        findings.append(
+            Finding(
+                check_id="cenpmax_binding",
+                severity=Severity.WARNING,
+                message=msg,
+                action="Check plpmance.dat pmax (cenpmax_check.csv lists all)",
+            )
+        )
+
     for msg in planning.get("_clamped_battery_warnings", []):
         findings.append(
             Finding(
@@ -548,75 +599,86 @@ def run_post_check(
 _BUNDLED_SOLVERS_DIR = Path(__file__).resolve().parent / "solvers"
 
 
+# Header of the iterative cplex.prm: which settings come from where.
+_ITERATIVE_PRM_HEADER = """\
+# plp2gtopt iterative (sddp / cascade) cplex.prm -- METHOD-NEUTRAL.
+#
+# This file pins NO LPMethod, Advance, SolutionType or
+# Preprocessing_Presolve, and none of the MIP_* knobs of the bundled
+# monolithic prm.  The per-solve method and presolve come from gtopt:
+#
+#   forward pass          barrier, crossover resolved per run (none when
+#                         nothing needs a vertex), presolve on, threads 1
+#                         (gtopt's SDDP pass defaults)
+#   backward 1st aperture barrier + primal crossover, presolve on
+#                         (cold anchor of the aperture chain, set in code)
+#   warm aperture chain   dual simplex off the resident basis, presolve
+#                         off (set in code); cplex_warmstart.prm (next to
+#                         this file) adds Advance 1 on those warm solves
+#
+# Override a pass with sddp_options.forward_solver_options /
+# backward_solver_options, not here: gtopt applies this file FIRST and its
+# typed options on top of it, so a method / presolve / threads line in
+# this file is overridden anyway (gtopt warns about such dead lines).
+# Keep only parameters gtopt has no typed option for (tolerances, ...).
+# The file must exist: gtopt finds cplex_warmstart.prm through it.
+"""
+
+
 def _retune_cplex_prm_for_iterative(prm_path: Path, *, invariant: bool = False) -> None:
     """Rewrite a copied ``cplex.prm`` for SDDP / cascade iterative LP solves.
 
     The bundled ``cplex.prm`` is tuned for plexos2gtopt-derived *monolithic
-    MIPs* — barrier (``LPMethod 4``), CPLEX presolve, and MIP cut families
-    (``CPXPARAM_MIP_*`` such as ``MIP_Cuts_Gomory``).  SDDP / cascade solves
-    are **pure LP** (no integer variables), warm-started across resolves, with
-    structural redundancy already stripped by ``model_options.lp_reduction``.
-    So every one of those knobs is wrong here and the LP knobs invert:
+    MIPs*: barrier (``LPMethod 4``) and MIP cut families (``CPXPARAM_MIP_*``).
+    For the iterative methods the copy is made **method-neutral**: every
+    ``LPMethod`` / ``Advance`` / ``SolutionType`` /
+    ``Preprocessing_Presolve`` line and every ``CPXPARAM_MIP_*`` line is
+    dropped, the bundled (monolithic) comment block is replaced by
+    ``_ITERATIVE_PRM_HEADER``, and any other parameter line is kept.
 
-      * ``CPXPARAM_LPMethod 2`` — dual simplex (forward + backward), fastest
-        on a warm basis (the bundled prm's own header recommends dropping
-        barrier under SDDP).
-      * ``CPXPARAM_Advance 1`` — keep/advance the warm-start basis across the
-        per-iteration resolves (warm-start dual).
-      * ``CPXPARAM_Preprocessing_Presolve 0`` — disable CPLEX presolve; the
-        reduced LP is reused across every iteration, so paying for presolve
-        on each resolve is wasted work (and presolve discards the basis we
-        want to warm-start from).
+    The per-pass method and presolve are left to gtopt, which applies the
+    ``.prm`` FIRST and its typed solver options on top of it (so a method
+    pinned here never reached an SDDP solve anyway): barrier
+    forward (crossover auto, presolve on), barrier + crossover for the
+    first aperture of each backward chain, warm dual with presolve off for
+    the rest of the chain.  That is the measured-best configuration on the
+    CEN 2y case (CPLEX); the dual / no-presolve pins this prm used to carry
+    were the slower one.
 
-    ALL ``CPXPARAM_MIP_*`` directives are dropped: they are no-ops on a pure
-    LP and just misrepresent the file as MIP-tuned.
-
-    The prm is read *last* by the backend (it overrides the JSON
-    ``solver_options``), so the algorithm/warm-start/presolve choices must
-    live here, not only in the JSON.
+    ``invariant`` (``--solver-invariant``) no longer changes the file: both
+    modes are method-neutral, the forward crossover lives in the JSON
+    ``forward_solver_options``.  Only the marker line differs.
     """
     try:
         lines = prm_path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return
 
-    # Drop the LP knobs we re-set below AND every MIP-only directive (the
-    # bundled monolithic prm's Gomory/other cut params do nothing for an LP).
     def _is_dropped(ln: str) -> bool:
         s = ln.strip()
         return (
-            s.startswith("CPXPARAM_LPMethod")
+            not s
+            or s.startswith("#")
+            or s.startswith("CPXPARAM_LPMethod")
             or s.startswith("CPXPARAM_Advance")
             or s.startswith("CPXPARAM_SolutionType")
             or s.startswith("CPXPARAM_Preprocessing_Presolve")
             or s.startswith("CPXPARAM_MIP")
         )
 
-    kept = [ln for ln in lines if not _is_dropped(ln)]
-    if invariant:
-        # off==compress reproducibility, HYBRID (forward barrier / backward
-        # warm-dual).  The prm is intentionally METHOD-NEUTRAL: it pins NO
-        # LPMethod / Advance / SolutionType / Preprocessing_Presolve so that
-        # the per-pass JSON ``forward_solver_options`` / ``backward_solver_
-        # options`` drive each pass independently (the prm is read LAST and
-        # would otherwise override gtopt's per-pass settings, forcing one
-        # method on all passes).  The split is:
-        #   * forward  — barrier + crossover=false (→ CPLEX BARCROSSALG=-1,
-        #     interior point) + presolve ON  → unique, invariant trial states;
-        #   * backward — warm dual + presolve OFF + lp_reduction (build-time
-        #     structural reduction substitutes for per-solve CPLEX presolve)
-        #     → fast.
-        # See ``_fast_path.apply_iterative_fast_path(invariant=True)``.
-        kept.append(
-            "# --- plp2gtopt iterative INVARIANT: method-neutral; "
-            "per-pass JSON solver_options drive forward(barrier)/backward(dual) ---"
-        )
-    else:
-        kept.append("# --- plp2gtopt iterative (sddp/cascade) LP overrides ---")
-        kept.append("CPXPARAM_LPMethod                               2")
-        kept.append("CPXPARAM_Advance                                1")
-        kept.append("CPXPARAM_Preprocessing_Presolve                 0")
-    prm_path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    version = [ln for ln in lines if ln.startswith("CPLEX Parameter File")]
+    params = [
+        ln
+        for ln in lines
+        if not ln.startswith("CPLEX Parameter File") and not _is_dropped(ln)
+    ]
+    marker = (
+        "# --- plp2gtopt iterative INVARIANT (method-neutral) ---"
+        if invariant
+        else "# --- plp2gtopt iterative (method-neutral) ---"
+    )
+    out = [*version[:1], *_ITERATIVE_PRM_HEADER.splitlines(), marker, *params]
+    prm_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
 def install_solver_param_files(
@@ -633,7 +695,7 @@ def install_solver_param_files(
     ``<solver>_warmstart`` siblings loaded for the advanced-basis pass.
 
     When ``iterative`` is set (SDDP / cascade methods) the copied
-    ``cplex.prm`` is retuned to dual simplex + no presolve via
+    ``cplex.prm`` is made method-neutral via
     ``_retune_cplex_prm_for_iterative`` — see that helper for the rationale.
 
     Returns the list of installed file paths.
@@ -813,6 +875,8 @@ def convert_plp_case(options: dict[str, Any]) -> int:
             logger.debug("Parsing PLP input files from: %s", input_dir)
             parser = PLPParser(options)
             parser.parse_all()
+            # Per-element options: check names, expand globs (in place).
+            resolve_element_options(parser.parsed_data, options)
 
             # Create temp dir in the same parent as output_dir so rename
             # is atomic
@@ -902,14 +966,23 @@ def convert_plp_case(options: dict[str, Any]) -> int:
         # so gtopt's prepare_matrix_options auto-loads them when this case
         # is later solved (source/gtopt_lp_runner.cpp).  See the
         # ``solvers/`` package directory for the curated parameter files.
-        # For the iterative methods (sddp/cascade) the cplex.prm is retuned
-        # to dual simplex + no presolve (matches the iterative fast-path
-        # defaults set in main.process_options).
+        # For the iterative methods (sddp/cascade) the cplex.prm is made
+        # method-neutral: gtopt's per-pass defaults choose the method and
+        # presolve of every SDDP solve.
         install_solver_param_files(
             output_dir,
-            iterative=options.get("method") in ("sddp", "cascade"),
+            iterative=options.get("method") in FAST_PATH_METHODS,
             invariant=bool(options.get("solver_invariant")),
         )
+
+        # CSV tables >= 4 KiB -> .csv.zst (--compress-csv; the named
+        # boundary cuts stay as written), before the credential pins them.
+        if not excel_output:
+            compress_planning_tables(
+                output_file,
+                strip_internal_keys(writer.planning),
+                options.get("compress_csv"),
+            )
 
         # Case credential: pins the JSON, every table, the solver
         # parameter files and the boundary cuts, with the PLP source hash.
@@ -918,6 +991,7 @@ def convert_plp_case(options: dict[str, Any]) -> int:
 
         # --- Outside the progress context: print tables ---
         _log_stats(writer.planning, elapsed, options)
+        _log_cenpmax_binding(writer.planning)
 
         if options.get("show_simulation", False):
             show_simulation_summary(writer.planning)

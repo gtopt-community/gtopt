@@ -26,13 +26,14 @@ Usage::
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
+
+from gtopt_shared.json_input import is_json_name, load_json
 
 from .compressed_open import compressed_open, find_compressed_path
 from .filemb_parser import FilembParser
@@ -459,8 +460,7 @@ def audit_planning(json_path: Path, tol: float = DEFAULT_TOLERANCE) -> list[Find
     the JSON's directory); the band check uses the most permissive values
     (min ``emin``, max ``emax``, min ``fmin``, max ``fmax``).
     """
-    with json_path.open(encoding="utf-8") as fh:
-        planning = json.load(fh)
+    planning = load_json(json_path)
     system = planning.get("system", {})
     in_dir = planning.get("options", {}).get("input_directory") or "."
     base = (json_path.parent / in_dir).resolve()
@@ -555,7 +555,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     any_error = False
     for path in args.inputs:
-        if path.suffix == ".json":
+        if is_json_name(path):
             findings = audit_planning(path, args.tolerance)
         else:
             findings = audit_plp_dir(path, args.tolerance)

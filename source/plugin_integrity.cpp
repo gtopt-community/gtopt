@@ -22,15 +22,47 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <vector>
 
-#include <elf.h>
+#include <gtopt/closed_runtime.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/platform/file_security.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/solver_cfg.hpp>
-#include <link.h>
-#include <spdlog/spdlog.h>
-#include <sys/stat.h>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <sys/stat.h>
+#else
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
+
+// ELF hosts (Linux): the file reader and the in-memory PT_NOTE scan.
+// Mach-O (macOS) has neither header: read_elf_identity() reports that it
+// is not available and find_loaded_object() uses dladdr (no build-id).
+#if __has_include(<elf.h>) && __has_include(<link.h>)
+#  include <elf.h>
+#  include <link.h>
+#  define GTOPT_PLUGIN_INTEGRITY_ELF 1
+#else
+#  define GTOPT_PLUGIN_INTEGRITY_ELF 0
+#endif
+#if __has_include(<dlfcn.h>)
+#  include <dlfcn.h>
+#  include <gtopt/platform/process.hpp>
+#  define GTOPT_PLUGIN_INTEGRITY_DLADDR 1
+#else
+#  define GTOPT_PLUGIN_INTEGRITY_DLADDR 0
+#endif
 
 namespace gtopt
 {
@@ -38,6 +70,7 @@ namespace gtopt
 namespace
 {
 
+#if GTOPT_PLUGIN_INTEGRITY_ELF
 /// Upper bounds on what we read from a file (defensive: a corrupt header
 /// must not make us allocate gigabytes).
 constexpr std::uint64_t k_max_note_bytes = std::uint64_t {1} << 20U;
@@ -49,7 +82,7 @@ constexpr std::size_t align_up(std::size_t v, std::size_t a) noexcept
   return (v + a - 1) / a * a;
 }
 
-std::string to_hex(std::span<const unsigned char> bytes)
+std::string integrity_to_hex(std::span<const unsigned char> bytes)
 {
   static constexpr std::string_view digits = "0123456789abcdef";
   std::string out;
@@ -84,7 +117,7 @@ std::string find_gnu_build_id(std::span<const unsigned char> notes,
     if (nh.n_type == NT_GNU_BUILD_ID && nh.n_namesz == 4
         && std::memcmp(name.data(), "GNU", 4) == 0 && nh.n_descsz > 0)
     {
-      return to_hex(notes.subspan(desc_off, nh.n_descsz));
+      return integrity_to_hex(notes.subspan(desc_off, nh.n_descsz));
     }
     off = align_up(desc_end, align);
   }
@@ -126,6 +159,7 @@ std::vector<std::string> split_path_list(std::string_view list)
   }
   return out;
 }
+#endif  // GTOPT_PLUGIN_INTEGRITY_ELF
 
 IntegrityDecision make(IntegrityVerdict v, std::string status, std::string msg)
 {
@@ -138,8 +172,220 @@ IntegrityDecision make(IntegrityVerdict v, std::string status, std::string msg)
 
 }  // namespace
 
+// ── Mach-O inspection ──────────────────────────────────────────────────────
+
+namespace
+{
+
+[[nodiscard]] std::uint32_t macho_u32(std::span<const std::byte> bytes,
+                                      std::size_t offset)
+{
+  std::array<unsigned char, 4> b {};
+  std::memcpy(b.data(), bytes.subspan(offset, b.size()).data(), b.size());
+  return static_cast<std::uint32_t>(b[0])
+      | (static_cast<std::uint32_t>(b[1]) << 8U)
+      | (static_cast<std::uint32_t>(b[2]) << 16U)
+      | (static_cast<std::uint32_t>(b[3]) << 24U);
+}
+
+constexpr std::uint32_t k_macho_magic_64 = 0xfeedfacfU;  // MH_MAGIC_64
+constexpr std::size_t k_macho_header_64 = 32;  // sizeof(mach_header_64)
+constexpr std::uint32_t k_macho_lc_id_dylib = 0xdU;  // LC_ID_DYLIB
+constexpr std::uint32_t k_macho_lc_uuid = 0x1bU;  // LC_UUID
+
+}  // namespace
+
+std::expected<MachOIdentity, std::string> parse_macho_identity(
+    std::span<const std::byte> image)
+{
+  if (image.size() < k_macho_header_64) {
+    return std::unexpected(std::string("Mach-O image shorter than its header"));
+  }
+  if (macho_u32(image, 0) != k_macho_magic_64) {
+    return std::unexpected(
+        std::string("not a 64-bit little-endian Mach-O image"));
+  }
+  const std::uint32_t ncmds = macho_u32(image, 16);
+  const std::uint32_t sizeofcmds = macho_u32(image, 20);
+  if (sizeofcmds > image.size() - k_macho_header_64) {
+    return std::unexpected(std::format(
+        "Mach-O load commands ({} bytes) exceed the image", sizeofcmds));
+  }
+  const auto cmds = image.subspan(k_macho_header_64, sizeofcmds);
+  MachOIdentity id;
+  std::size_t off = 0;
+  for (std::uint32_t i = 0; i < ncmds; ++i) {
+    if (cmds.size() - off < 8) {
+      return std::unexpected(
+          std::format("Mach-O load command {} is truncated", i));
+    }
+    const std::uint32_t cmd = macho_u32(cmds, off);
+    const std::uint32_t size = macho_u32(cmds, off + 4);
+    if (size < 8 || size > cmds.size() - off) {
+      return std::unexpected(
+          std::format("Mach-O load command {} has a bad size {}", i, size));
+    }
+    const auto lc = cmds.subspan(off, size);
+    if (cmd == k_macho_lc_uuid && size >= 24) {
+      id.uuid.clear();
+      for (const auto byte : lc.subspan(8, 16)) {
+        id.uuid += std::format("{:02x}", std::to_integer<unsigned>(byte));
+      }
+    } else if (cmd == k_macho_lc_id_dylib && size >= 24) {
+      const std::uint32_t name_off = macho_u32(lc, 8);
+      if (name_off >= 24 && name_off < size) {
+        // NUL-terminated inside the command (searched there, never past).
+        const auto name = lc.subspan(name_off);
+        const auto end = std::ranges::find(name, std::byte {0});
+        id.install_name.reserve(
+            static_cast<std::size_t>(std::ranges::distance(name.begin(), end)));
+        for (const auto byte : std::ranges::subrange(name.begin(), end)) {
+          id.install_name.push_back(
+              static_cast<char>(std::to_integer<unsigned char>(byte)));
+        }
+      }
+    }
+    off += size;
+  }
+  return id;
+}
+
+namespace
+{
+
+[[nodiscard]] std::uint32_t macho_be32(std::span<const std::byte> bytes,
+                                       std::size_t offset)
+{
+  std::array<unsigned char, 4> b {};
+  std::memcpy(b.data(), bytes.subspan(offset, b.size()).data(), b.size());
+  return (static_cast<std::uint32_t>(b[0]) << 24U)
+      | (static_cast<std::uint32_t>(b[1]) << 16U)
+      | (static_cast<std::uint32_t>(b[2]) << 8U)
+      | static_cast<std::uint32_t>(b[3]);
+}
+
+constexpr std::uint32_t k_macho_fat_magic = 0xcafebabeU;  // FAT_MAGIC (BE)
+constexpr std::size_t k_macho_fat_arch = 20;  // sizeof(fat_arch)
+constexpr std::uint32_t k_macho_max_fat_arches = 32;
+/// Load commands larger than this are not a sane image.
+constexpr std::uint32_t k_macho_max_sizeofcmds = 16U << 20U;
+
+/// Read @p size bytes at @p offset; empty on a short read.
+[[nodiscard]] std::vector<std::byte> macho_read(std::ifstream& in,
+                                                std::uint64_t offset,
+                                                std::size_t size)
+{
+  std::vector<std::byte> out(size);
+  in.clear();
+  in.seekg(static_cast<std::streamoff>(offset));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  in.read(reinterpret_cast<char*>(out.data()),
+          static_cast<std::streamsize>(size));
+  if (!in || std::cmp_not_equal(in.gcount(), size)) {
+    out.clear();
+  }
+  return out;
+}
+
+}  // namespace
+
+std::uint32_t macho_host_cputype() noexcept
+{
+#if defined(__aarch64__) || defined(__arm64__)
+  return 0x0100000cU;  // CPU_TYPE_ARM64
+#elifdef __x86_64__
+  return 0x01000007U;  // CPU_TYPE_X86_64
+#else
+  return 0;
+#endif
+}
+
+std::expected<MachOIdentity, std::string> read_macho_identity(
+    const std::filesystem::path& path, std::uint32_t cputype)
+{
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return std::unexpected(std::format("{}: cannot open", path.string()));
+  }
+  std::uint64_t base = 0;
+  auto head = macho_read(in, 0, k_macho_header_64);
+  if (head.empty()) {
+    return std::unexpected(
+        std::format("{}: shorter than a Mach-O header", path.string()));
+  }
+  if (macho_be32(head, 0) == k_macho_fat_magic) {
+    // Universal file: the slice of @p cputype.
+    const std::uint32_t n = macho_be32(head, 4);
+    if (n == 0 || n > k_macho_max_fat_arches) {
+      return std::unexpected(std::format(
+          "{}: bad universal header ({} slices)", path.string(), n));
+    }
+    const auto arches = macho_read(in, 8, n * k_macho_fat_arch);
+    if (arches.empty()) {
+      return std::unexpected(
+          std::format("{}: truncated universal header", path.string()));
+    }
+    bool found = false;
+    for (std::uint32_t i = 0; i < n; ++i) {
+      const auto arch =
+          std::span(arches).subspan(i * k_macho_fat_arch, k_macho_fat_arch);
+      if (macho_be32(arch, 0) == cputype) {
+        base = macho_be32(arch, 8);
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      return std::unexpected(
+          std::format("{}: universal file without a slice for CPU type {:#x}",
+                      path.string(),
+                      cputype));
+    }
+    head = macho_read(in, base, k_macho_header_64);
+    if (head.empty()) {
+      return std::unexpected(
+          std::format("{}: truncated universal slice", path.string()));
+    }
+  }
+  if (macho_u32(head, 0) != k_macho_magic_64) {
+    return std::unexpected(std::format(
+        "{}: not a 64-bit little-endian Mach-O image", path.string()));
+  }
+  const std::uint32_t sizeofcmds = macho_u32(head, 20);
+  if (sizeofcmds > k_macho_max_sizeofcmds) {
+    return std::unexpected(
+        std::format("{}: Mach-O load commands too large ({} bytes)",
+                    path.string(),
+                    sizeofcmds));
+  }
+  const auto image = macho_read(in, base, k_macho_header_64 + sizeofcmds);
+  if (image.empty()) {
+    return std::unexpected(
+        std::format("{}: Mach-O load commands truncated", path.string()));
+  }
+  auto id = parse_macho_identity(image);
+  if (!id) {
+    return std::unexpected(std::format("{}: {}", path.string(), id.error()));
+  }
+  return id;
+}
+
+std::expected<std::string, std::string> read_file_build_id(
+    const std::filesystem::path& path)
+{
+  auto elf = read_elf_identity(path);
+  if (elf) {
+    return std::move(elf->build_id);
+  }
+  if (const auto macho = read_macho_identity(path)) {
+    return macho->uuid;
+  }
+  return std::unexpected(std::move(elf.error()));
+}
+
 // ── ELF inspection ─────────────────────────────────────────────────────────
 
+#if GTOPT_PLUGIN_INTEGRITY_ELF
 std::expected<ElfIdentity, std::string> read_elf_identity(
     const std::filesystem::path& path)
 {
@@ -361,6 +607,125 @@ std::optional<LoadedObject> find_loaded_object(const void* address)
   ::dl_iterate_phdr(find_object_cb, &ctx);
   return std::move(ctx.found);
 }
+#else  // not an ELF host
+
+std::expected<ElfIdentity, std::string> read_elf_identity(
+    const std::filesystem::path& path)
+{
+#  if GTOPT_PLATFORM_WINDOWS
+  // PE images carry no GNU build-id / soname / runpath: plugin identity
+  // on Windows is the SHA-256 of the file (docs/design/windows-port.md,
+  // section 3.4); callers treat this like a file without a build-id.
+  return std::unexpected(
+      std::format("{} is a Windows PE image (no ELF identity)", path.string()));
+#  else
+  return std::unexpected(std::format(
+      "{}: ELF inspection is not available on this platform", path.string()));
+#  endif
+}
+
+#  if GTOPT_PLATFORM_WINDOWS
+std::optional<LoadedObject> find_loaded_object(const void* address)
+{
+  if (address == nullptr) {
+    return std::nullopt;
+  }
+  // A function the plugin imports without __declspec(dllimport) is
+  // addressed through the import thunk in the plugin itself
+  // (`jmp qword ptr [rip + disp32]`, FF 25): follow it to the IAT slot,
+  // which holds the address in the DLL that exports it.  Without this a
+  // solver library in its own DLL reads as "linked into the plugin".
+  {
+    std::array<unsigned char, 6> code {};
+    std::memcpy(code.data(), address, code.size());
+    if (code[0] == 0xFF && code[1] == 0x25) {
+      std::int32_t disp = 0;
+      std::memcpy(&disp, code.data() + 2, sizeof(disp));
+      const auto slot = std::bit_cast<std::uintptr_t>(address) + code.size()
+          + static_cast<std::intptr_t>(disp);
+      const void* target = nullptr;
+      std::memcpy(&target, std::bit_cast<const void*>(slot), sizeof(target));
+      if (target != nullptr) {
+        address = target;
+      }
+    }
+  }
+  HMODULE module = nullptr;
+  if (::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(address),
+                           &module)
+      == 0)
+  {
+    return std::nullopt;
+  }
+  std::wstring buf(32768, L'\0');
+  const DWORD n =
+      ::GetModuleFileNameW(module, buf.data(), static_cast<DWORD>(buf.size()));
+  if (n == 0 || n >= buf.size()) {
+    return std::nullopt;
+  }
+  buf.resize(n);
+  LoadedObject obj;
+  obj.is_main_program = module == ::GetModuleHandleW(nullptr);
+  std::error_code ec;
+  const std::filesystem::path p {buf};
+  const auto canon = std::filesystem::canonical(p, ec);
+  obj.path = ec ? p : canon;
+  return obj;  // no build-id on PE: identity by SHA-256 of obj.path
+}
+#  else
+std::optional<LoadedObject> find_loaded_object(const void* address)
+{
+#    if GTOPT_PLUGIN_INTEGRITY_DLADDR
+  return find_loaded_object_dladdr(address);
+#    else
+  (void)address;
+  return std::nullopt;
+#    endif
+}
+#  endif
+
+#endif  // GTOPT_PLUGIN_INTEGRITY_ELF
+
+#if GTOPT_PLUGIN_INTEGRITY_DLADDR
+std::optional<LoadedObject> find_loaded_object_dladdr(const void* address)
+{
+  if (address == nullptr) {
+    return std::nullopt;
+  }
+  Dl_info info {};
+  if (::dladdr(address, &info) == 0 || info.dli_fname == nullptr) {
+    return std::nullopt;
+  }
+  std::error_code ec;
+  const std::filesystem::path name {info.dli_fname};
+  const auto canon = std::filesystem::canonical(name, ec);
+  const auto exe = platform::executable_path();
+  LoadedObject obj;
+  obj.path = ec ? name : canon;
+  // glibc reports the main program as argv[0]; dyld by its full path.
+  obj.is_main_program = !exe.empty() && obj.path == exe;
+  // Mach-O: dli_fbase is the image's mach_header_64 (what
+  // _dyld_get_image_header returns for it), mapped with its load
+  // commands; read LC_UUID / LC_ID_DYLIB there.  An ELF base starts with
+  // 0x7f 'E' 'L' 'F' and is left alone (no build-id from this form).
+  if (info.dli_fbase != nullptr) {
+    const auto* base = static_cast<const std::byte*>(info.dli_fbase);
+    std::array<std::byte, k_macho_header_64> header {};
+    std::memcpy(header.data(), base, header.size());
+    if (macho_u32(header, 0) == k_macho_magic_64) {
+      const std::size_t total =
+          k_macho_header_64 + std::size_t {macho_u32(header, 20)};
+      if (const auto id = parse_macho_identity(std::span(base, total))) {
+        obj.build_id = id->uuid;
+        obj.soname = id->install_name;
+      }
+    }
+  }
+  return obj;
+}
+#endif
 
 std::string short_build_id(std::string_view build_id)
 {
@@ -654,33 +1019,10 @@ IntegrityDecision overridable_finding(std::string_view solver,
 
 }  // namespace
 
-std::optional<bool> parse_env_flag(std::string_view text)
-{
-  std::string s(text);
-  std::ranges::transform(
-      s, s.begin(), [](unsigned char c) { return std::tolower(c); });
-  if (s == "1" || s == "true" || s == "yes" || s == "on") {
-    return true;
-  }
-  if (s.empty() || s == "0" || s == "false" || s == "no" || s == "off") {
-    return false;
-  }
-  return std::nullopt;
-}
-
 bool solver_allow_unpinned_from_env(std::string_view solver)
 {
   const auto name = solver_allow_unpinned_env(solver);
-  const char* v = std::getenv(name.c_str());
-  if (v == nullptr) {
-    return false;
-  }
-  const auto flag = parse_env_flag(v);
-  if (!flag) {
-    SPDLOG_WARN(
-        "Ignoring {}='{}': expected 1/true/yes/on or 0/false/no/off", name, v);
-  }
-  return flag.value_or(false);
+  return env_flag_on(std::getenv(name.c_str()), name);
 }
 
 IntegrityDecision check_solver_version_pin(std::string_view solver,
@@ -788,6 +1130,12 @@ IntegrityDecision check_solver_library_identity(
   }
   if (records == nullptr || loaded.path.empty()) {
     return make(IntegrityVerdict::ok, "unchecked", {});
+  }
+  // Windows: the linked-libraries table is generated from ELF dynamic
+  // sections and stays empty for a PE plugin (its PE form is milestone
+  // M2/M6, docs/design/windows-port.md), so there is nothing to compare.
+  if (platform::is_windows && records->empty()) {
+    return make(IntegrityVerdict::ok, "unchecked (no PE table)", {});
   }
   const auto describe_loaded = [&loaded]
   {
@@ -945,6 +1293,36 @@ std::filesystem::path resolve_in_runpath(
   return {};
 }
 
+std::vector<std::filesystem::path> origin_dependencies(
+    const std::vector<std::string>& needed,
+    const std::vector<std::string>& runpath,
+    const std::filesystem::path& origin)
+{
+  std::vector<std::filesystem::path> out;
+  if (origin.empty()) {
+    return out;
+  }
+  std::error_code ec;
+  const auto origin_canon = std::filesystem::weakly_canonical(origin, ec);
+  const auto& base = ec ? origin : origin_canon;
+  const auto from_origin = [&](const std::string& dir)
+  { return dir.contains("$ORIGIN") || dir.contains("${ORIGIN}"); };
+  for (const auto& soname : needed) {
+    // The first RUNPATH entry that provides it, as the loader searches.
+    for (const auto& dir : runpath) {
+      const auto hit = resolve_in_runpath(soname, {dir}, base);
+      if (hit.empty()) {
+        continue;
+      }
+      if (from_origin(dir)) {
+        out.push_back(hit);
+      }
+      break;
+    }
+  }
+  return out;
+}
+
 std::string describe_solver_library(const SolverLibraryReport& lib)
 {
   if (!lib.reported) {
@@ -990,7 +1368,7 @@ std::optional<PluginTrustMode> parse_plugin_trust_mode(std::string_view text)
     lower.push_back(
         static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
   }
-  if (lower == "standard" || lower == "default") {
+  if (lower == "standard" || lower == "default" || lower == "permissive") {
     return PluginTrustMode::standard;
   }
   if (lower == "strict") {
@@ -1030,9 +1408,9 @@ PluginTrustMode plugin_trust_mode_from_env()
   if (const auto mode = parse_plugin_trust_mode(env)) {
     return *mode;
   }
-  spdlog::warn("${}='{}' is not 'standard' or 'strict'; using 'strict'",
-               k_plugin_trust_env,
-               env);
+  SPDLOG_WARN("${}='{}' is not 'standard' or 'strict'; using 'strict'",
+              k_plugin_trust_env,
+              env);
   return PluginTrustMode::strict;
 }
 
@@ -1051,6 +1429,12 @@ std::filesystem::path pinned_plugin_directory(
 std::string plugin_ownership_problem(const std::filesystem::path& path,
                                      unsigned euid)
 {
+#if GTOPT_PLATFORM_WINDOWS
+  std::ignore = euid;
+  const auto problem = [](const std::filesystem::path& p,
+                          std::string_view what) -> std::string
+  { return platform::windows_write_access_problem(p, what); };
+#else
   const auto problem = [euid](const std::filesystem::path& p,
                               std::string_view what) -> std::string
   {
@@ -1075,6 +1459,7 @@ std::string plugin_ownership_problem(const std::filesystem::path& path,
     }
     return {};
   };
+#endif
   if (auto why = problem(path, "file"); !why.empty()) {
     return why;
   }

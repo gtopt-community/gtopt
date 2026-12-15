@@ -3,13 +3,16 @@
 """Writer for converting line data to JSON format."""
 
 import argparse
+import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict, cast
 from .base_writer import BaseWriter
 from .line_parser import LineParser
 from .manli_parser import ManliParser
 from .manli_writer import ManliWriter
+from .pst_table import PstRange
 from .block_parser import BlockParser
+from .line_repair import UNBOUNDED_RATING
 
 
 #: Default ``--loss-tangents`` policy: ``K = 8`` pieces TOTAL over the
@@ -133,6 +136,13 @@ def loss_segments_for(
     return num_sections
 
 
+def _drop_placeholder(tmax: float | str) -> float | str | None:
+    """``None`` for a PLP "no limit" rating (>= ``UNBOUNDED_RATING``)."""
+    if isinstance(tmax, (int, float)) and tmax >= UNBOUNDED_RATING:
+        return None
+    return tmax
+
+
 class Line(TypedDict, total=False):
     """Represents a line in the system."""
 
@@ -150,6 +160,13 @@ class Line(TypedDict, total=False):
     use_line_losses: bool
     loss_allocation_mode: str
     loss_envelope: float
+    type: str
+    phase_shift_mode: str
+    phase_shift_min_deg: float
+    phase_shift_max_deg: float
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class LineWriter(BaseWriter):
@@ -198,6 +215,11 @@ class LineWriter(BaseWriter):
         # tests may not carry it -> PLP default (losses on).
         fperdtram = bool(getattr(self.line_parser, "loss_modeling_enabled", True))
 
+        pst_table: Dict[str, PstRange] = (self.options or {}).get(
+            "controllable_pst"
+        ) or {}
+        pst_applied: set[str] = set()
+
         json_lines: List[Line] = []
         for line in items:
             line_name = line["name"]
@@ -218,6 +240,10 @@ class LineWriter(BaseWriter):
             num_sections = line.get("num_sections", 1)
             mod_perdidas = line.get("mod_perdidas", False)
 
+            # PLP writes "no limit" as a 9999 MW rating: emit NO tmax for
+            # it (absent = unlimited in gtopt), never the placeholder, which
+            # gtopt's loss model would take as a flow range.
+            # A 0 (one-way line) is a real value and stays.
             json_line: Line = {
                 "uid": line_number,
                 "name": line_name,
@@ -227,12 +253,16 @@ class LineWriter(BaseWriter):
                 "resistance": (
                     "resistance" if pcol_name in pcols["resistance"] else line["r"]
                 ),
-                "tmax_ab": tmax_ab,
-                "tmax_ba": tmax_ba,
                 "voltage": (
                     "voltage" if pcol_name in pcols["voltage"] else line["voltage"]
                 ),
             }
+            rating_ab = _drop_placeholder(tmax_ab)
+            if rating_ab is not None:
+                json_line["tmax_ab"] = rating_ab
+            rating_ba = _drop_placeholder(tmax_ba)
+            if rating_ba is not None:
+                json_line["tmax_ba"] = rating_ba
 
             # Only include reactance for AC lines.  DC/HVDC lines
             # (PLP X=0 or hvdc=True) omit reactance so gtopt skips
@@ -278,10 +308,42 @@ class LineWriter(BaseWriter):
             # literal — when tmax_ab is a parquet column reference the
             # per-block envelope would need parquet rewiring, deferred.
             lift = self.options.get("lift_line_caps") if self.options else None
-            if lift and line_name in lift and isinstance(line["tmax_ab"], (int, float)):
+            if (
+                lift
+                and line_name in lift
+                and isinstance(line["tmax_ab"], (int, float))
+                and line["tmax_ab"] < UNBOUNDED_RATING
+            ):
                 json_line["loss_envelope"] = float(line["tmax_ab"]) * lift[line_name]
 
+            # --controllable-pst: the PLP PST becomes a controllable phase
+            # shifter with the cited angle range.  It overrides PLP's
+            # branch type: a fixed reactance (LinDC = F) and an ideal
+            # controllable-flow branch (LinDC = T, no KVL row) both get a
+            # KVL row with the table's X, else PLP's X.
+            pst = pst_table.get(line_name)
+            if pst is not None:
+                if pst.reactance is not None:
+                    json_line["reactance"] = pst.reactance
+                elif "reactance" not in json_line and reactance > 0.0:
+                    json_line["reactance"] = reactance
+                if "reactance" in json_line:
+                    json_line["type"] = "transformer"
+                    json_line["phase_shift_mode"] = "controllable"
+                    json_line["phase_shift_min_deg"] = pst.min_deg
+                    json_line["phase_shift_max_deg"] = pst.max_deg
+                    pst_applied.add(line_name)
+
             json_lines.append(json_line)
+
+        # Info, not a warning: the table is on by default and most cases
+        # (other systems, reduced cases) do not hold its lines.
+        for name in sorted(set(pst_table) - pst_applied):
+            _LOG.info(
+                "--controllable-pst: line '%s' not in this case (or has no "
+                "reactance); left unchanged",
+                name,
+            )
 
         return cast(List[Dict[str, Any]], json_lines)
 

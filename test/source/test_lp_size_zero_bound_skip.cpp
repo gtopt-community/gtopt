@@ -18,6 +18,7 @@
 
 #include <filesystem>
 
+#include <arrow/api.h>
 #include <doctest/doctest.h>
 #include <gtopt/array_index_traits.hpp>
 #include <gtopt/demand_lp.hpp>
@@ -31,6 +32,9 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/turbine_lp.hpp>
 #include <gtopt/waterway_lp.hpp>
+
+#include "output_stream_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -323,6 +327,7 @@ TEST_CASE("LP-size: DemandLP zero-capacity with emin retains lman columns (P1)")
           .emin = 30.0,
           .ecost = 200.0,
           .capacity = 0.0,
+          .emin_mode = "lman",
       },
   };
 
@@ -786,12 +791,13 @@ TEST_CASE(  // NOLINT
 namespace
 {
 
-// Resolve the on-disk leaf path for `(scene=0, phase=0)`.  Returns the
+// Resolve the on-disk leaf path for `(scene=0, phase=0)` (either
+// `output_partition` layout; these cases have one phase).  Returns the
 // path with the `.parquet` extension (for filesystem::exists checks).
 [[nodiscard]] std::filesystem::path leaf_parquet(
     const std::filesystem::path& dataset_dir)
 {
-  return dataset_dir / "scene=0" / "phase=0" / "part.parquet";
+  return gtopt::test::osp_parquet_leaf(dataset_dir);
 }
 
 // Same path without the `.parquet` extension — `parquet_read_table()`
@@ -799,7 +805,7 @@ namespace
 [[nodiscard]] std::filesystem::path leaf_parquet_stem(
     const std::filesystem::path& dataset_dir)
 {
-  return dataset_dir / "scene=0" / "phase=0" / "part";
+  return gtopt::test::osp_parquet_leaf_stem(dataset_dir);
 }
 
 // Long output reader: return the `value` rows whose `uid` column equals
@@ -927,9 +933,9 @@ TEST_CASE(  // NOLINT
   };
 
   const auto base_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_zero_gen_base";
+      gtopt::test::unique_test_path("gtopt_test_zero_gen_base");
   const auto zero_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_zero_gen_skip";
+      gtopt::test::unique_test_path("gtopt_test_zero_gen_skip");
   std::filesystem::remove_all(base_dir);
   std::filesystem::remove_all(zero_dir);
   std::filesystem::create_directories(base_dir);
@@ -1059,9 +1065,9 @@ TEST_CASE(  // NOLINT
   };
 
   const auto base_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_zero_ww_base";
+      gtopt::test::unique_test_path("gtopt_test_zero_ww_base");
   const auto zero_dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_zero_ww_skip";
+      gtopt::test::unique_test_path("gtopt_test_zero_ww_skip");
   std::filesystem::remove_all(base_dir);
   std::filesystem::remove_all(zero_dir);
   std::filesystem::create_directories(base_dir);
@@ -1194,7 +1200,7 @@ TEST_CASE(  // NOLINT
   };
 
   const auto outdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_turbine_offline";
+      gtopt::test::unique_test_path("gtopt_test_turbine_offline");
   std::filesystem::remove_all(outdir);
   std::filesystem::create_directories(outdir);
 

@@ -39,6 +39,228 @@ case_name/
     └── ...
 ```
 
+### Compressed input files
+
+Every CSV and JSON input gtopt reads may be plain or compressed (gzip or
+zstd).  The rule is the same for both; the CSV part (and the
+committed-file size rule) is below, the JSON part in
+[Compressed JSON files](#compressed-json-files).
+
+#### Compressed CSV files
+
+Every CSV gtopt reads may be plain or compressed.  For a table named
+`<name>` (input schedules) or a file named `x.csv` (boundary cuts, state
+maps, MIP-start seeds, raw reserve-market offers, cut files) gtopt tries,
+in this order:
+
+1. `<name>.csv` (plain),
+2. `<name>.csv.gz` (gzip),
+3. `<name>.csv.zst` (zstd).
+
+The first that exists is read; when more than one exists gtopt warns and
+names the ignored ones (remove the stale copy).  `.csv.gz` / `.csv.zst`
+are decompressed in memory, capped by
+`resource_limits.max_input_file_size` when it is set.  The Python tools
+(`gtopt_shared.committed_csv`, `gtopt_shared.field_sched`) and the
+integration-test golden compares (`tools/gtopt_compare_csv.py`) follow
+the same rule and also read the legacy `.csv.xz` / `.csv.bz2` / `.csv.lz4`.
+The Python readers always cap the decompressed size, at
+`$GTOPT_MAX_INPUT_FILE_SIZE` bytes (default 16 GiB, `0` = unlimited;
+see [planning-options.md](planning-options.md), `max_input_file_size`).
+
+**Committed files.**  CSV files stored in the gtopt repositories (case
+inputs, reference data, verification goldens under `cases/*/output*/`)
+follow one size rule:
+
+| Raw size | Stored as | Why |
+|----------|-----------|-----|
+| < 4 KiB (4096 bytes) | plain `.csv` | readable in `git diff` and on GitHub; compressing a few lines gains nothing |
+| >= 4 KiB | `.csv.zst`, zstd level 19, default window | best ratio; read by Arrow / pyarrow / pandas without options |
+
+`.csv.gz`, `.csv.xz`, `.csv.bz2` and `.csv.lz4` are never committed.
+zstd was chosen on gtopt's own data (owner measurement, 2026-12-05):
+
+| Data | zstd -19 | xz -9e | gzip -9 | Decode speed |
+|---|---|---|---|---|
+| 400 small case CSVs (525 KB) | 138 KB | 160 KB | 169 KB | |
+| a 7.7 MB CSV | 495 KB | 469 KB | 652 KB | zstd ≈ gzip; xz is 3× slower |
+
+xz is also not streamable by Arrow's `CompressedInputStream`.  gtopt's
+own CSV output uses the same codec by default (`output_compression:
+zstd`).
+
+Cases and JSON may keep naming the logical `x.csv`: a missing `x.csv`
+resolves to `x.csv.zst`.  The rule is enforced by
+`tools/check_committed_csv.py` (pre-commit hook `check-committed-csv`
+and `tools/test_check_committed_csv.py`); `--fix` applies it with
+`git rm` / `git add`, `--stats` prints the counts on each side of the
+threshold.  Exceptions, each with a reason, are listed in
+`tools/csv_uncompressed_allow.txt`.  Scripts that write files into a
+committed tree (case generators, golden regenerators) call
+`gtopt_shared.committed_csv.store_for_commit` after writing.
+
+**Converter output (`--compress-csv`).**  Converters that write CSV
+tables store them by the same rule, so a generated case can be committed
+as written:
+
+| `--compress-csv` | Tables written as |
+|------------------|-------------------|
+| `auto` (default) | `<name>.csv.zst` when >= 4 KiB raw, else plain `<name>.csv` |
+| `always` | `<name>.csv.zst` for every table |
+| `never` | plain `<name>.csv` (the output before the option) |
+
+The default comes from `$GTOPT_COMPRESS_CSV` when set, else `auto`.
+Compressed are the FieldSched tables of the case's input directories
+(`<input_directory>/<Class>/<field>.csv`, scenario and aperture
+directories included) and a converter's own CSV tables listed below;
+files the planning names explicitly (`boundary_cuts.csv`, state maps,
+MIP starts), files with a manifest or signature sidecar, top-level
+reports and the output directory are written as before.  The JSON keeps
+naming the logical tables; gtopt (and the Python readers) read the
+`.csv.zst`.  Parquet tables are not affected.
+
+| Converter | Option on | Also stored by the rule |
+|-----------|-----------|-------------------------|
+| `plp2gtopt` | `plp2gtopt` (with `-F csv`) | aperture tables |
+| `plexos2gtopt`, `sddp2gtopt`, `pp2gtopt` | main command | (input tables via the shared planning writer) |
+| `ts2gtopt` | main command (with `-f csv`) | the projected schedules |
+| `gridrecon2gtopt` | `build` | `transformers.csv`, `feeders.csv`, `segments.csv` |
+| `dlr2gtopt` | `emit`, `to-blocks`, `repeat` (`--format csv`) | the `Line/` rating / weather schedules |
+| `leap2gtopt` | `convert` | `leap_check.csv` |
+| `cen2gtopt` | `heat-rate`, `pcp_solution summary` | heat-rate tables, `plexos_cmg_by_bus.csv` |
+
+Every other converter that writes its planning through
+`gtopt_shared.json_planning.write_planning` (psse2gtopt, nrel2gtopt,
+rtsgmlc2gtopt, sienna2gtopt, cucdata2gtopt, gasnet2gtopt, opendss2gtopt)
+applies the same rule to CSV tables in its input directories, with the
+mode from `$GTOPT_COMPRESS_CSV`; today they write inline or Parquet
+data, so there is nothing to compress.
+
+#### Compressed JSON files
+
+A JSON input file may be stored as `x.json`, `x.json.gz` (gzip) or
+`x.json.zst` (zstd).  This covers the planning files (`gtopt case`,
+`-s case`, `gtopt case_dir/`, the CWD auto-detection, the
+`input_directory` fallback), `system_file` (cascade levels) and a JSON
+`user_constraint_file` / `user_constraint_files` entry.  For a name
+`x.json` (or a bare stem `x`) gtopt reads the first that exists of:
+
+1. `x.json` (plain; a sealed planning file `x.json.gtseal` comes right
+   after it, as before),
+2. `x.json.gz`,
+3. `x.json.zst`.
+
+When more than one exists gtopt warns and names the ignored ones.  A
+name given with an explicit `.json.gz` / `.json.zst` suffix is read as
+given.  The file is decompressed in memory, through the path sandbox,
+and the JSON parser sees exactly the text of the plain file: strict
+validation, key canonicalisation, `--set` overlays and the
+line / column of a JSON error are unchanged.
+`--set resource_limits.max_input_file_size=N` limits the DECOMPRESSED
+size of a compressed planning file (a small `.json.zst` cannot bypass
+the limit); the Python readers (`gtopt_shared.json_input`) cap it at
+`$GTOPT_MAX_INPUT_FILE_SIZE` (default 16 GiB).  Nothing changes for
+plain cases: compressed variants are only looked up when the plain file
+is missing.
+
+| Reader | Accepts `.json.gz` / `.json.zst` |
+|--------|----------------------------------|
+| planning files (`gtopt x`, `-s x`, `gtopt dir/`, CWD auto-detect, `input_directory` fallback, `gtopt_state.json`) | yes |
+| `system_file` (cascade `level_array[].system_file`) | yes |
+| JSON `user_constraint_file(s)` | yes (a `.pampl` file stays plain) |
+| `--check-json` hand-off to `gtopt_check_json` | passes the file actually read |
+| `--policy` files | **no**: the Ed25519 signature covers the plain bytes on disk; a compressed policy name is refused with a clear error |
+| cut manifests / signatures, seal sidecars, `gtopt_case.cred.json` | **no**: signed or hashed sidecars, written plain by gtopt |
+| internal registries (`naming-dialects.json`, units catalog) | no (installed data, not case input) |
+
+**Hashes.**  The run manifest (`run_manifest.json`) records the file
+actually read (`case.json.zst`) and hashes its bytes **on disk**, i.e.
+the compressed bytes.  Case credentials (`gtopt_case.cred.json`) do the
+same: a credential certifies the file it lists, by path and by the
+SHA-256 of its bytes on disk.  A case certified with a plain `case.json`
+stays valid as long as the plain file is read; compressing a certified
+planning file changes both its name and its hash, so the case must be
+re-certified (`gtopt-case certify case.json.zst`).
+Hashing the bytes on disk keeps the check a plain file hash, with no
+decompressor in front of it, and makes the zstd frame itself part of
+what is certified.
+
+The Python tools follow the same rule through
+`gtopt_shared.json_input` (`resolve_json_path`, `load_json`,
+`json_files_in`).  gtopt and its converters always WRITE plain JSON.
+**Committed JSON.**  A JSON file committed to the gtopt repositories is
+stored plain below 1 MiB and as `x.json.zst` (zstd level 19) from 1 MiB
+(owner decision, 2026-12-05).  The threshold is far above the 4 KiB of
+CSV on purpose: a planning JSON is read and reviewed far more than a
+data table (`git diff`, GitHub, `jq`), and below 1 MiB it still diffs
+and renders well; the files above it are machine-generated (MATPOWER /
+GIS conversions, daily PCP cases) and shrink 16-25x (gtopt: 3 files,
+3.9 MB -> 0.24 MB; a large case collection: 18 files, 118 MB -> 5.2 MB).
+`.json.gz` is never committed; signed or tool-owned JSON (credentials,
+certificates, manifests, `package.json`, catalogs) stays plain at any
+size.  The rule is enforced by `tools/check_committed_json.py`
+(pre-commit hook `check-committed-json`, gate
+`tools/test_check_committed_json.py`; `--fix` applies it, `--stats
+--threshold N` measures another threshold); exceptions with a reason go
+to `tools/json_uncompressed_allow.txt`.  The public gtopt-cases
+repository keeps plain JSON: released gtopt versions before this reader
+cannot read `.json.zst`.  Read a compressed case with
+`zstd -dc case.json.zst | jq .`.
+
+#### CSV dialect
+
+gtopt and its Python tools read every CSV input (plain, `.csv.gz`,
+`.csv.zst`) with the same rules (C++ `source/csv_dialect_sniff.cpp`,
+Python `gtopt_shared.csv_dialect`).  The
+header and the first lines (at most 200 lines / 64 KiB) are sniffed
+before the file is parsed.
+
+| Option (`options.input_options`) | Values | Default | Converters |
+|----------------------------------|--------|---------|------------|
+| `csv_delimiter` | `auto`, `comma`, `semicolon` | `auto` | `--csv-delimiter`, `$GTOPT_CSV_DELIMITER` |
+| `csv_decimal` | `auto`, `point`, `comma` | `auto` | `--csv-decimal`, `$GTOPT_CSV_DECIMAL` |
+| (converters only) | any Python codec | `utf-8` | `--csv-encoding`, `$GTOPT_CSV_ENCODING` |
+
+**`auto` (default).**
+
+- A header with `,` only: comma separator, decimal point, silently.
+- A header with `;` only: the **semicolon / decimal-comma dialect** of
+  spreadsheet exports from decimal-comma locales (Chile, most of
+  Europe).  `1,5` reads as 1.5; a `;` file written with decimal points
+  (`1.5`) reads as well.  ONE warning per file names it: `CSV '<file>':
+  semicolon/decimal-comma dialect detected`.
+- A header with both `,` and `;` (outside quotes), or a one-column
+  header whose rows have `;`: the separator cannot be told, and the
+  file is an error naming it; force one with `csv_delimiter`.
+- A decimal comma in a `,` file (only possible quoted, `"1,5"`; unquoted
+  it splits the number into two fields, which the field-count check
+  reports with a hint) is an error; `csv_decimal: comma` forces it.
+
+**Forced modes.** `csv_delimiter: comma` / `semicolon` fix the
+separator (a header of the other kind is an error).  `semicolon`
+implies the decimal comma unless `csv_decimal: point`.  `csv_decimal:
+point` / `comma` fix the decimal mark (a number of the other kind is an
+error).
+
+**Always errors**, naming the file, the line and the fix:
+
+- a number with a thousands separator (`1.234,5`, `1,234.5`); format
+  the column without digit grouping;
+- a file mixing decimal commas and decimal points;
+- a data row with more or fewer fields than the header;
+- a tab-separated file;
+- bytes that are not UTF-8 (a Latin-1 / cp1252 export; re-save as "CSV
+  UTF-8" or `iconv -f cp1252 -t utf-8`; the converters read it with
+  `--csv-encoding cp1252`).
+
+**Always accepted:** a UTF-8 byte-order mark (skipped), and lines ended
+by LF (Linux), CRLF (Windows) or a lone CR (old macOS), with or without a
+final line break; no `\r` is left in the last field.
+
+```json
+{ "options": { "input_options": { "csv_delimiter": "semicolon" } } }
+```
+
 ---
 
 ## 1. Options
@@ -63,6 +285,35 @@ every option class (`solver_options`, `sddp_options`, `cascade_options`,
 |--------------------|--------|--------------|-------------|
 | `input_directory`  | string | `"input"`    | Root directory for external data files (resolved relative to JSON file) |
 | `input_format`     | string | `"parquet"`  | Preferred input format: `"parquet"` or `"csv"` |
+| `input_options`    | object | see link     | How input tables are read; see [Reading input tables](#reading-input-tables) and [InputOptions Fields](planning-options.md#inputoptions-fields) |
+
+#### Reading input tables
+
+A file schedule (`"lmax": "lmax"` → `<input_directory>/Demand/lmax`) is
+read from the first existing variant of the `input_format` format
+(`.parquet`, `.parquet.gz`, `.parquet.zst`, or `.csv`, `.csv.gz`,
+`.csv.zst`).  The other format is read only when the table has no file
+in the preferred one.  A file that exists but cannot be read is an error
+naming it; a stale twin is never read in its place.
+
+- **Empty cells.** An empty, `NA` or `NaN` cell is an error naming the
+  file, column and data row (`input_options.null_cells = "zero"` restores
+  the legacy read as 0).  Write `0` where 0 is meant.
+- **Absent rows.** A long table is sparse: a `(uid, scenario, stage,
+  block)` row that is not in the file reads as **0** (gtopt drops exact
+  zeros when it writes long tables).  When an element has fewer rows than
+  the file has index keys, gtopt warns once per file naming it and an
+  example uid (`input_options.missing_rows`: `warn` default, `error`,
+  `zero` = silent).  Write the rows of every block where 0 is not meant.
+- **Future-cost file.** A FutureCost `cuts_file` that does not exist or
+  cannot be read is an error (`input_options.missing_cuts_file = "warn"`
+  restores the legacy run without the future-cost function).
+- **CSV dialect.** Every CSV input is sniffed before it is parsed: `,`
+  files are read silently, `;` files as the semicolon / decimal-comma
+  dialect with one warning, and what cannot be read unambiguously is an
+  error naming the file, the line and the fix.  See
+  [CSV dialect](#csv-dialect) (`input_options.csv_delimiter` /
+  `csv_decimal`).
 
 ### Model parameters (`options.model_options`)
 
@@ -80,20 +331,22 @@ The table lists the commonly used ones; the full list is in
 | `battery_energy_envelope` | boolean | `false` | --          | Per-block SoC facets `a·e_{k−1} + η_in·Δ·p_charge ≤ emax`, `a·e_{k−1} − Δ·p_discharge/η_out ≥ emin` (single-period convex hull; cuts simultaneous charge + discharge that one direction alone could not hold) |
 | `battery_simultaneity_check` | boolean | `true` | --           | Post-solve warning + `Battery/simultaneous_sol` / `simultaneous_loss_sol` for blocks where a battery charges and discharges at once (report-only) |
 | `battery_simultaneity_tol` | number | `1e-4` | MW             | Tolerance of `battery_simultaneity_check` on `min(p_charge, p_discharge)` |
-| `battery_flow_mode` | string | `split` | --             | `split` (charge + discharge columns) or `single` (one signed flow, two SoC rows; exact at non-negative prices); per-battery `flow_mode` overrides |
+| `battery_flow_mode` | string | `split` | --             | `split` (charge + discharge columns) or `single` (one signed flow, two SoC rows; exact at non-negative prices, and with `battery_cost_eps` = ε > 0 at prices ≥ −ε); per-battery `flow_mode` overrides |
 | `battery_spill_check` | string | `warn` | --             | Post-solve spill check of `single` batteries: `warn`, `error` (fail the run) or `off`; writes `Battery/spill_sol` |
 | `battery_spill_tol` | number | `1e-6` | p.u.           | Spill tolerance relative to the block energy capacity |
+| `demand_emin_mode` | string | `served` | --             | Demand `emin` formulation: `served` (floor on the served load, shortfall at `ecost`, hard without `ecost`) or `lman` (legacy PLP extra load rewarded at `ecost`); per-demand `emin_mode` overrides |
 | `reserve_shortage_cost` | number | *(none)*  | $/MWh         | Penalty cost for unserved spinning reserve (formerly `reserve_fail_cost`) |
 | `hydro_spill_cost`     | number  | *(none)*  | $/m³          | Default penalty cost for unmet hydro (irrigation) rights (formerly `hydro_fail_cost`). Per-element `fail_cost` overrides this |
 | `hydro_use_value`      | number  | *(none)*  | $/m³          | Default value (benefit) of exercising hydro rights. Per-element `use_value` overrides this |
-| `state_violation_cost` | number  | *(none)*  | $/MWh         | Penalty cost for SDDP state-variable violations (formerly `state_fail_cost`). Fallback when a reservoir/storage element lacks its own `scost`; converted via element's `mean_production_factor` |
+| `spill_om_cost`        | number  | `1`       | $/hm³         | Spill O&M cost of each reservoir's own spill (spill column, junction drain, `_ver` / `Vert_` arcs), capped per reservoir at 0.01 $/MWh × energy factor; per-reservoir `spill_om_cost` overrides (uncapped); `0` = off. See [Spill O&M cost](#spill-om-cost) |
 | `use_line_losses`      | boolean | `true`    | --            | **Deprecated** — use `line_losses_mode` instead. Enable resistive line-loss modeling |
 | `line_losses_mode`     | string  | `"adaptive"` | --         | Line-loss model: `"none"`, `"linear"`, `"piecewise"`, `"bidirectional"`, `"adaptive"`, `"dynamic"` |
+| `line_losses_override` | boolean | `false`   | --            | `true`: the global `use_line_losses` / `line_losses_mode` beat every per-line value (`use_line_losses = false` turns losses off on every line); `false`: per-line values win |
 | `loss_segments`        | integer | `4`       | --            | Number of piecewise-linear segments for quadratic line losses (1 = one secant at the rating, the former default; see [line-loss accuracy](methods/line-loss-accuracy.md)) Unit depends on the mode: under `tangent_signed_flow` K counts pieces in total over the signed range, K = 8 (4 per direction); under `piecewise` / `bidirectional` / `adaptive` it counts segments **per direction**. |
 | `loss_cost_eps`        | number  | `0.1`     | $/MWh         | Cost on the line-loss columns: breaks bidirectional-flow degeneracy and blocks loss arbitrage under negative LMPs. Per-line `Line.loss_cost_eps` overrides; `0` disables. Inert for `none`/`linear`/`piecewise_direct` |
 | `loss_flow_abs_cost`   | number  | `0.001`   | $/MWh         | Pin on the `tangent_signed_flow` abs-flow proxy columns (Σv ≥ \|f\|): forces Σv = \|f\| at the optimum. Shifts LMP differences by at most ≈ its value per lossy line. Only when `loss_cost_eps > 0`. Per-line `Line.loss_flow_abs_cost` overrides; `0` disables; `1e-6` = legacy internal pin |
-| `loss_overflow_cost`   | number  | `demand_fail_cost` | $/MWh         | Price on the loss carried by the overflow tier past a decoupled `Line.loss_envelope` (flow between the envelope and `tmax`): closes the overflow energy sink under negative bus prices; genuine overloads pay it on their loss above `R·env²/V²`. Per-line `Line.loss_overflow_cost` overrides; `0` disables. Unset default: the case's `demand_fail_cost` (global `model_options` value; per-demand `fcost` is not consulted), itself 1000 when unset; 1000 with a warning when it is an explicit 0. |
-| `prev_stage_link` | string | `stage` | —        | `<attr>_prev` at the first block of a stage whose previous stage is in the same phase: `stage` = that stage's last block, `none` = 0 (legacy), `period` = on a periodic stage the stage's own last block (the typical period wraps), else as `stage` |
+| `loss_overflow_cost`   | number  | `demand_fail_cost` | $/MWh         | Price on the loss carried by the overflow tier past a decoupled `Line.loss_envelope` (flow between the envelope and `tmax`): closes the overflow energy sink under negative bus prices; genuine overloads pay it on their loss above `R·env²/V²`. Per-line `Line.loss_overflow_cost` overrides; `0` disables. Unset default: the case's system VOLL: the global `demand_fail_cost` (itself 1000 when unset; a positive global value wins over per-demand `fcost`), with an explicit `demand_fail_cost: 0` the largest per-demand `fcost`; 1000 with a warning when no demand is priced either. |
+| `prev_stage_link` | string | `stage` | —        | `<attr>_prev` at the first block of a stage whose previous stage is in the same phase: `stage` = that stage's last block, `none` = 0 (legacy), `period` = on a periodic stage the stage's own last block (the typical period wraps), else as `stage`, `phase` = as `stage` plus a cross-phase chain to the previous phase's terminal value at a later-phase start (state link; opt-in). Otherwise a later-phase start is free: a `_prev` row is not emitted there |
 | `overload_slack_bound` | string | `thermal` | — | Default `Line.overload_slack_bound`: `thermal` = `min(hard − normal, max_overload_ratio × normal)`, `ratio`, `unbounded` |
 | `max_overload_ratio` | number | 1.5 | — | Default `Line.max_overload_ratio` (slack ≤ ratio × normal). A guard rail above reported DLR gains (+10–25 % typical, ~40 % at windy sites, 50–72 % outliers; see the formulation refs [39]–[44]) |
 | `periodic_storage` | boolean | `false` | — | Storages on periodic stages (`Stage.periodic`): `true` = a `daily_cycle` storage starts every periodic stage free and closes on itself (no chain, `eini` / `efin` not applied); a state storage runs ONE real cycle and moves by `n · Δ_cycle` across the stage (`n = duration / period_hours`; rows `cycle_scale` / `cycle_shift`). `false` = legacy rules. See formulation §5.7 |
@@ -107,18 +360,22 @@ The table lists the commonly used ones; the full list is in
 | `line_losses_pwl` | string | `tangent` | —        | Default for `Line.line_losses_pwl`: PWL shape of the `tangent_signed_flow` loss rows, `tangent` (outer approximation, underestimates by at most `c·(F/K)²`) \| `secant` (inner approximation, overestimates by at most `c·F²/(4m²)`; exact at 0, at the nodes and at the rating) \| `centered` (secants lowered by `c·w²/8`, `w = F/m`: error ±`c·F²/(8m²)`, exact at 0 via `ℓ ≥ 0`). All are stamped as `ℓ ≥` rows; since `ℓ` is minimized it equals the chosen PWL. K = `loss_segments` over the signed range (K = 8 (4 per direction)). Deprecated alias: `line_losses_lower_bound` |
 | `line_losses_tangent_points` | string | `midpoint` | —        | Default for `Line.line_losses_tangent_points`: `midpoint`, `rating` or `minimax` tangent points of `tangent_signed_flow` |
 | `line_direction_mode` | string | `off` | — | Radial-line flow-direction certificate: `off` = today's LP; `report` = log the radial / one-way / dead-end classification only; `structural` = drop the impossible direction of certified one-way radial lines and drop dead-end lines. Lines named in user constraints are left untouched. Per-line `Line.flow_direction` overrides. See the formulation, §5.5 "Radial Lines and One-Way Flow" |
-| `seepage_mode` | string | `max_of_lines` | — | Piecewise seepage formulation: `max_of_lines` = `q ≥ c_k + s_k·efin` for every segment (curve at efin, no per-stage floor); `segment_at_start` = PLP, segment selected at the start-of-stage volume (one equality row). See §3.12 |
+| `seepage_mode` | string | `convex_hull` | — | Piecewise seepage formulation: `convex_hull` (default) = convex hull of the curve over the efin range (any shape, LP); `max_of_lines` = `q ≥ c_k + s_k·efin` for every segment (curve at efin, no per-stage floor); `segment_at_start` = PLP, segment selected at the start-of-stage volume (one equality row); `exact_mip` = the curve exactly, one binary per piece (monolithic only). See §3.12 |
+| `production_factor_mode` | string | `iterative` | — | How a `ReservoirProductionFactor` curve enters the turbine row: `fixed` (turbine `production_factor`), `iterative` (coefficient re-evaluated between solves) or `taylor` (first-order plane in the reservoir volume, head value inside the LP; §3.13) |
+| `seepage_mode_reservoirs` | array of uid \| name | all | — | Reservoirs that `seepage_mode` applies to. Unset, `[]` or an entry `"all"` = every reservoir; any other reservoir keeps the default (`convex_hull`). An entry that is not a reservoir is an input error. See §3.12 |
 | `network_model` | string | `dc` | — | Network power-flow model: `dc` = today's transport / DC power flow; `lindistflow` = linearised DistFlow for radial feeders (squared voltages, reactive power, taps, MVA polygons; [§5.6 bis](formulation/mathematical-formulation.md#56-bis-lindistflow-distribution-network)) |
 | `mva_polygon_sides` | integer | `8` | — | Sides of the line MVA polygon under `lindistflow` (0 = only the active-power limit) |
 | `mva_polygon_inscribed` | boolean | `false` | — | Inscribe the `lindistflow` MVA polygons in the circle (radius × cos(π/n)): √(P²+Q²) ≤ S exactly; `false` = circumscribed (over-estimate ≤ 1/cos(π/n) − 1) |
 | `ldf_radiality` | boolean | `false` | — | Radiality rows under `lindistflow`: the in-service lines (switchable, built candidates, replaced) form a spanning forest rooted at the source buses |
 | `ldf_loop_rows` | string | `"off"` | — | Loop (KVL) rows under `lindistflow` on meshed networks: `"auto"` adds the linearised angle drop on the lines of every loop (see `ldf_mesh_form`) |
+| `ldf_qflow_bound` | string | `"free"` | — | Bounds of the reactive-flow column `Line.qflow` under `lindistflow`: `"free"` (default) or `"rating"` (`−S_Q ≤ Q ≤ S_Q`, the MVA polygon extent along Q, `S·f(n)`, `f(n) = max_k sin(2π(k+½)/n)/cos(π/n)` (1 when 4 divides n, `1/cos(π/n)` for n ≡ 2 mod 4); implied by the polygon rows, it only removes free columns, which slow down the barrier; unrated lines and `mva_polygon_sides < 3` stay free) |
 | `ldf_mesh_form` | string | `"angle"` | — | Form of the loop rows: `"angle"` (angle columns on meshed buses, one row per meshed line) or `"cycle"` (one row per fundamental cycle) |
 | `ldf_voltage_max` | number | unset | kV | Mixed per-zone model: buses above this voltage keep the DC model, the others LinDistFlow |
 | `ldf_boundary_q` | string | `"pf_band"` | — | Reactive power of the boundary branches: `"pf_band"` or `"free"` |
 | `ldf_boundary_pf` | number | `0.95` | — | Power factor of the boundary band |
 | `ldf_boundary_q_cost` | number | `0` | $/MVArh | Cost of `\|Q\|` at the boundary branches |
 | `ldf_big_m` | string | `"bounds"` | — | Replacement drop-row M: `"bounds"` or `"circuit"` (largest drop of the circuit in service) |
+| `ldf_isolated_bus_mode` | string | `"drop"` | — | Buses whose island has no voltage source (no reference bus, generator or DC-zone bus): `"drop"` (no voltage rows; load unserved via `demand_fail`) or `"keep"` (legacy full rows) |
 | `ldf_q_loss_segments` | integer | `0` | — | Reactive series losses as N secant segments of \|Q\| (0: off) |
 | `ldf_q_loss_guard` | boolean | `false` | — | Direction binary so \|Q\| is exact in the reactive losses |
 | `ldf_radiality_form` | string | `"scf"` | — | `"scf"`, `"st_scf"` or `"mcf_st"` |
@@ -156,10 +413,16 @@ The table lists the commonly used ones; the full list is in
 | `ac_check_warm_start` | string | `"none"` | — | Newton start of a block: `none` (flat), `previous_iteration` (the same block of the previous derate check, stored before the sweep), `scenario` (the first scenario, solved first, seeds the others), `neighbor_block` (the previous converged block of its task), `auto` (the first of these that exists); a warm start that does not converge, takes more than `ac_check_warm_max_iterations` or leaves a bus below 0.5 p.u. is redone from a flat start (counted in the log) |
 | `ac_check_warm_max_iterations` | integer | `30` | — | Newton iterations after which a warm start is redone from a flat start |
 | `ac_check_vmin_floor` | number | `0.7` | p.u. | A Newton solution with an energised bus below this \|V\| is a low-voltage branch: redone from a higher-voltage start, else the block is AC-unsolvable (never fed to the derate); `0` accepts it |
-| `ac_check_cold_start` | string | `"dc"` | — | Newton start without a warm start: `dc` (DC power-flow angles on flat magnitudes) or `flat`; the start order is warm start → cold start → flat, each redoing a solve that diverged, took more than `ac_check_warm_max_iterations` or ended below 0.5 p.u. (`AC check: ... DC start(s), ... redone flat` in the log) |
+| `ac_check_cold_start` | string | `"dc"` (`"ldf"` with `ac_check_lindistflow = system`) | — | Newton start without a warm start: `dc` (DC power-flow angles on flat magnitudes), `flat`, or `ldf` (the DC angles on the LP's LinDistFlow magnitudes √w, then `dc`, then flat); the start order is warm start → cold start → flat, each redoing a solve that diverged, took more than `ac_check_warm_max_iterations` or ended below 0.5 p.u. (`AC check: ... DC start(s), ... redone flat` in the log) |
 | `ac_check_validator` | string | `"power_flow"` | — | Block solver of the AC check: `power_flow` (Newton, distributed slack, shunt band control) or `opf` (the minimal-redispatch AC-OPF, `ac_opf_*` solver options: unit P/Q limits and bus \|V\| bands enforced, line ratings left to the derate; AC-infeasibility as per-bus P/Q slack, the Q slack proposed as reactive support).  See [docs/methods/ac-opf.md](methods/ac-opf.md) §3. |
 | `ac_check_linear_solver` | string | `"auto"` | — | Sparse LU of the Newton Jacobian (and of `ldf_ac_check`): `builtin` (static pivot order, always present), `klu` (SuiteSparse plugin), `eigen` (compiled in), `superlu` (plugin) — the last three are opt-in at configure time (`-DGTOPT_SPARSE_LU_KLU=ON` / `_EIGEN` / `_SUPERLU`; BUILDING.md); `auto` = `builtin` (see planning-options.md); the summary log line reports the backend, analyses, factors / refactors, nnz(J), nnz(L+U) and the LU bytes per task |
 | `ac_check_lu_pivot_mode` | string | `"relative"` | — | Pivot test of the `builtin` LU: `relative` (a pivot against the largest entry of its row of J and U; row-scaling invariant) or `absolute` (against 1e-12, the old behaviour); a failing pivot takes the dense-LU fallback (planning-options.md) |
+| `ac_check_tie_mode` | string | `"merge"` | — | The LP's zero-impedance ties in the AC check: `merge` (their buses joined; tie flows from the bus balance) or `floor` (stamped at \|z\| >= 1e-9 p.u., the old behaviour) (planning-options.md) |
+| `ac_check_lindistflow` | string | `"skip"` | — | `ac_check` under `network_model = "lindistflow"`: `skip` (the behaviour before: skipped with a warning) or `system` (one AC power flow of the whole network per checked block — the DC zone at its LP dispatch, the LinDistFlow buses at the LP's active and reactive bus balances, the optimised transformers at their solved taps; `derate` and `ac_check_calibrate` run as `report`) (planning-options.md) |
+| `ac_check_slack_buses` | string | — | — | Comma-separated bus names / uids: the slack of an AC island is the first of them in it, held at its unit's `vset`, else its `reference_voltage`, else 1 p.u.; an island without one takes the `reference_theta` bus, then the PV bus with the most capacity, then the bus with the most generation |
+| `ac_check_voltage_control` | boolean | `true` | — | Units with `Generator::vset` are PV buses (Q within `qmin`/`qmax`, PV → PQ at the limit with `ac_check_q_limits`); `false` treats every unit as PQ (the no-voltage-control reference) |
+| `ac_check_pv_dispatched` | boolean | `false` | — | A unit with `vset` holds its bus only when dispatched (P > 0); an offline unit is PQ at Q = 0 |
+| `ac_check_q_limits_retry` | boolean | system: `true`, else `false` | — | With `ac_check_q_limits`: a power flow that fails with every PV bus at its set point is re-solved with the PV buses beyond their Q range at the best Newton iterate held at that limit |
 | `ac_check_lu_growth_limit` | number | `1e8` | — | Element-growth check of the `builtin` LU: `max\|U\| > limit · max\|J\|` takes the dense-LU fallback; `0` = off, else >= 1 |
 | `ac_check_base_mva` | number | `100` | MVA | Base of the impedances of lines without a `voltage` (per-unit lines) |
 | `ac_check_iterations` | integer | `5` | — | Max LP re-solves of `ac_check = "derate"` |
@@ -216,8 +479,9 @@ The table lists the commonly used ones; the full list is in
 | `use_single_bus`       | boolean | `false`   | --            | Collapse network to a single bus (copper-plate model) |
 | `kirchhoff_threshold`  | number  | `0`       | kV            | Minimum bus voltage below which Kirchhoff is not applied |
 | `dc_line_reactance_threshold` | number | `1e-6` | p.u.   | `\|X/V²\|` below which a line's KVL flow term is dropped (see `tiny_reactance_mode`); `0` disables |
-| `tiny_reactance_mode`  | string  | `"tie"`   | --            | Lines with `reactance` 0 or below `dc_line_reactance_threshold`: `"tie"` = zero-impedance tie (bus angles forced equal, `θ_a − θ_b = φ`); `"dc"` = legacy free-flow DC link. Lines without `reactance` are always DC links |
-| `tiny_reactance_rel_threshold` | number | `0.01` | -- | Relative tie floor: a line is a zero-impedance tie when `\|X/V²\|` < max(`dc_line_reactance_threshold`, this × median `\|X/V²\|`); `0` = absolute floor only |
+| `tiny_reactance_mode`  | string  | `"tie"`   | --            | Lines with `reactance` 0 or below `dc_line_reactance_threshold`: `"tie"` = zero-impedance tie (bus angles forced equal, `θ_a − θ_b = φ`); `"dc"` = legacy free-flow DC link. Lines without `reactance` are always DC links. An exact `reactance: 0` is a declared tie (info log); a nonzero value below the floor is warned about as ambiguous data |
+| `tiny_reactance_rel_threshold` | number | `0.01` | -- | Relative tie floor: a line is a zero-impedance tie when `\|X/V²\|` < max(`dc_line_reactance_threshold`, this × median `\|X/V²\|` of its voltage level, see `tiny_reactance_rel_scope`); `0` = absolute floor only |
+| `tiny_reactance_rel_scope` | string | `"voltage_level"` | -- | Median population of the relative tie floor: `"voltage_level"` (one median of `\|X/V²\|` per line voltage level) or `"global"` (legacy: one median over every line) |
 | `tie_line_losses` | boolean | `false` | -- | `false`: zero-impedance ties are lossless (no loss rows); `true`: legacy, ties keep their loss model |
 | `loss_segment_bound` | boolean | `true` | -- | Ordered-fill upper bound `min(w_k, max(0, tmax − b_{k−1}))` on PWL loss segment columns (valid tightening cut); `false` = width-only bounds |
 | `scale_objective`      | number  | `1000`    | dimensionless | Divisor applied to all objective coefficients for numerical stability |
@@ -231,8 +495,10 @@ The table lists the commonly used ones; the full list is in
 | `ramp_formula`         | string  | `"backward"` | --         | Ramp discretisation: `"backward"` (default, also on point stages: the interval slope `p_k − p_{k−1} ≤ RU·h_k`, `h_k = t_k − t_{k−1}`, cyclic wrap `h_0 = t_0 + H − t_{N−1}`) or `"central2"` (opt-in, NOT recommended: a convex combination of the adjacent slopes that lets zig-zag dispatch through; see formulation C4/C5) |
 | `uc_formulation`       | string  | `"energy_block"` | --     | Unit-commitment formulation on chronological block stages: `"energy_block"` (default, block-average power) or `"power_based"` (power at the block boundaries, block energy = trapezoid, exact ramps, start-up / shut-down trajectories, ramp-capability reserves; see [Unit Commitment §4.6](unit-commitment.md#46-power-based-formulation-uc_formulation--power_based)). `Commitment.uc_formulation` overrides it per unit |
 | `ramp_wrap`            | boolean | `false`   | --            | `central2` only: wrap the end nodes cyclically over the stage period |
+| `commitment_cross_stage` | boolean | `true`  | --            | Commitment status carried across consecutive stages of one phase (`false`: restart from `initial_status` each stage) |
 | `storage_integration` | string | per type | -- | Point-sampled stages only (block stages always use `block`). Storage balance time integration: `block` (`e_b = e_{b−1} + f_b·Δt_b`), `trapezoid` / `lg4` / `lg6` (banded 2- / 4- / 6-point Lagrange rule on `Block.time`, level at the node; rows balanced so interval sums = interval lengths and column sums = block weights), `lg4_pos` / `lg6_pos` (nonnegative weights; `lg4_pos` is the recommended high-order rule — plain `lg4` / `lg6` have negative weights and are not recommended for LP); every banded rule adds charge-only / discharge-only envelope rows (`max(D_kj, 0)`). Resolution: element `storage_integration` → `reservoir_storage_integration` / `battery_storage_integration` → this value → `lg4_pos` (reservoirs) / `block` (others) |
 | `reservoir_storage_integration` | string | `"lg4_pos"` | -- | Point-stage rule of reservoirs (see `storage_integration`) |
+| `reservoir_spill_mode` | string | `"free"` | -- | Default `Reservoir.spill_mode`: `free`, `overflow` or `overflow_mip` |
 | `battery_storage_integration` | string | `"block"` | -- | Point-stage rule of batteries and the other energy storages (see `storage_integration`) |
 | `commitment_breaks` | number[] | unset | -- | Planning default of the daily commitment grid (cell boundaries in hours of the day, e.g. `[3.5, 7.5, 10.5, 14.5, 17.5, 23.5]`) for units without their own `commitment_breaks` / `commitment_period` / `commitment_grid` `"block"` / `"cells"`; `Stage.commitment_breaks` overrides it per stage. See `Commitment.commitment_breaks` |
 
@@ -265,9 +531,9 @@ The table lists the commonly used ones; the full list is in
 
 | Field                       | Type    | Default  | Description |
 |-----------------------------|---------|----------|-------------|
-| `log_directory`             | string  | `"logs"` | Directory for log, trace, and error LP files |
-| `lp_debug`                  | boolean | `false`  | Save LP debug files to `log_directory` before solving. Monolithic: one file per `(scene, phase)` named `gtopt_lp_<scene>_<phase>.lp`. SDDP: one file per `(iteration, scene, phase)` named `gtopt_iter_<iter>_<scene>_<phase>.lp` |
-| `lp_compression`            | string  | `""`     | Compression codec for LP debug files: `""` (inherit from output), `"none"` (no compression), or a codec name (`"zstd"`, `"gzip"`, `"lz4"`, `"bzip2"`, `"xz"`) |
+| `log_directory`             | string  | `<output_directory>/logs` | Directory for log, trace, and error LP files (unset: the `logs` subdirectory of `output_directory`) |
+| `lp_debug`                  | boolean | `false`  | Save LP debug files to `log_directory` before solving. Monolithic: one file per `(scene, phase)` named `gtopt_lp_<scene>_<phase>.lp.zst`. SDDP: one file per `(iteration, scene, phase)` named `gtopt_iter_<iter>_<scene>_<phase>.lp.zst` (`.lp.gz` / plain `.lp` with `lp_compression` `gzip` / `none`; `gtopt_check_lp` reads every form, `zstd -d` gives the plain file) |
+| `lp_compression`            | string  | `""`     | Compression of every LP / MPS model file gtopt writes (`--lp-file`, `lp_only`, `lp_debug`, error / aperture-failure dumps): unset or `"zstd"` → `<stem>.lp.zst` (default), `"gzip"` → `<stem>.lp.gz`, `"none"` → plain `<stem>.lp` (`.mps` likewise) |
 | `lp_only`                   | boolean | `false`  | Build all LP matrices but skip solving entirely (CLI: `--lp-only` / `-c`). Combine with `lp_debug: true` to export every scene/phase LP |
 | `lp_scales`               | string  | `none`   | `none`, `summary` (JSON `<lp-file>.scales.json` with objective scale, block weights, numerics) or `full` (plus Parquet tables of the scaled columns/rows); `true`/`false` mean `full`/`none` (CLI: `--lp-scales`; see [LP scales](lp-scales.md)) |
 | `lp_matrix_options.lp_coeff_ratio_threshold` | number | `1e7` | When the global max/min coefficient ratio exceeds this value, per-scene/phase breakdown is printed (a `lp_matrix_options` field, not a top-level key; CLI `--lp-coeff-ratio`) |
@@ -337,7 +603,8 @@ The defaults above apply when a `solver_options` object is given;
 further fields (`mip_gap`, `mip_gap_abs`, `memory_emphasis`,
 `mip_polish`, `barrier_solver`, `mip_lp_algorithm`,
 `mip_heuristic_effort`, `kappa_mode`, `cold_solve_without_basis`,
-`deterministic_parallel`, `accept_optimal_infeas`, `param_file`,
+`deterministic_parallel`, `accept_optimal_infeas`, `dual_pricing`,
+`reset_native_params`, `param_file`,
 `advanced_basis`) are described in
 [Planning Options](planning-options.md#solveroptions-fields).
 
@@ -430,7 +697,7 @@ defaults is in [Planning Options → SddpOptions](planning-options.md#sddpoption
 | Field                | Type    | Default        | Description |
 |----------------------|---------|----------------|-------------|
 | `elastic_penalty`    | number  | `1.0`          | Penalty for elastic slack variables in feasibility |
-| `elastic_mode`       | string  | `"farkas_recursive"` | Elastic filter mode: `"farkas_recursive"`, `"state_repair"` (alias `"plp"`), `"chinneck"` (alias `"iis"`), `"single_cut"` (alias `"cut"`), or `"multi_cut"` |
+| `elastic_mode`       | string  | `"elastic_recursive"` | Elastic filter mode: `"elastic_recursive"`, `"state_repair"` (alias `"plp"`), `"chinneck"` (alias `"iis"`), `"single_cut"` (alias `"cut"`), or `"multi_cut"` |
 | `multi_cut_threshold`| integer | `100`          | Cumulative forward-pass infeasibility count at a (scene, phase) before auto-switching to multi_cut (counter is persistent; 0 = always; <0 = disabled) |
 | `cut_sharing_mode`   | string  | `"none"`       | Cut sharing across scenes: `"none"`, `"multicut"` or `"markov"` (experimental); the removed `"expected"` / `"accumulate"` / `"max"` names are rejected |
 | `update_lp_skip` | integer | `0`        | Iterations to skip between LP coefficient updates, e.g. volume-dependent production factors (0 = every iteration) |
@@ -471,6 +738,9 @@ time with a warning.
 | `apertures`           | int array | *(absent)*| Aperture UIDs for backward pass. Absent = use per-phase `apertures`. Empty `[]` = pure Benders. Non-empty = use exactly these UIDs |
 | `num_apertures`       | integer   | *(absent)*| Apertures per phase taken from `Phase.apertures`: absent = all, `0` = none (pure Benders), `N` = first `N`. CLI `--sddp-num-apertures` |
 | `aperture_selection_mode` | string | `"head"` | Which `num_apertures` entries are taken: `head` (first N, the wettest with `plp2gtopt` ordering), `stride` (evenly spaced), `tail` (last N) |
+| `aperture_solve_order` | string | `"reverse"` | Order in which the backward pass solves the apertures of a (scene, phase), after `num_apertures` picked them: `given` (the `Phase.apertures` order, wettest first with `plp2gtopt`), `reverse`, `uid` (ascending uid, PLP's order). Only the warm-chain pivot path changes |
+| `dependent_hydrology_mode` | string | `"apertures"` | Backward apertures of stages flagged `dependent_hydrology`: `apertures` re-draws only the flows marked `independent_hydrology` (the others keep the scene's forward inflow), `off` ignores the stage flag; `persistent` = `apertures` plus PLP's pricing of a dependent phase (only the scene's own future-cost column under `multicut`) |
+| `aperture_dedup` | boolean | `true` | Solve identical backward apertures once, with the summed weight of the copies; report phases whose aperture list repeats a hydrology. `false` solves every listed aperture |
 | `aperture_directory`  | string    | `""`      | Directory for aperture-specific scenario data (empty = use `input_directory`) |
 | `aperture_timeout`    | number    | `30.0`    | Timeout in seconds for individual aperture LP solves (0 = no timeout) |
 | `save_aperture_lp`    | boolean   | `false`   | Save LP files for infeasible apertures to `log_directory` |
@@ -529,6 +799,7 @@ The `cascade_options` object contains these top-level fields:
 | `sddp_options`  | object | Global `SddpOptions` defaults for all levels. `max_iterations` here is the global budget across all levels |
 | `level_array`   | array  | Array of `CascadeLevel` objects. When empty or omitted, a single level with the global options is run (plain SDDP) |
 | `write_level_outputs` | boolean | `false` (default): only the last active level writes results. `true`: every intermediate level also writes a full output set (results, `solution.csv`, cuts, `solver_status.json`, `level_summary.json`) to `<output_directory>/<level name>/`. See [Cascade Method](methods/cascade.md) |
+| `lazy_base_build` | boolean | `true` (default): when level 0 swaps in its own `system_file` (or is inactive) the full-system base LP is not built up front; every level builds its own. `false`: eager base build. See [Cascade Method](methods/cascade.md) |
 
 Each element in the `level_array` is an object with the following optional
 fields:
@@ -578,6 +849,7 @@ forgetting semantics and the two-phase solve behavior.
 | Field                        | Type    | Default | Description |
 |------------------------------|---------|---------|-------------|
 | `inherit_optimality_cuts`    | integer | `0`     | `0` = do not inherit; `-1` = inherit and keep forever; `N > 0` = inherit, then forget after N training iterations |
+| `inherit_feasibility_cuts`   | integer | `0`     | Same values for the feasibility cuts (no α; rows on the state variables) |
 
 **SDDP example:**
 
@@ -795,6 +1067,7 @@ A stage groups consecutive blocks into a planning/investment period.
 | `month`          | string  | —     | No       | Calendar month of the stage (`january` … `december`, or `jan` … `dec`), used by seasonal lookups such as `UserParam.monthly` and `RightBoundRule` with `axis = stage_month` |
 | `active`         | boolean | —     | No       | Whether the stage is active |
 | `chronological`  | boolean | —     | No       | Whether blocks are sequential time periods (enables unit commitment). Default: `false`. See [Unit Commitment](unit-commitment.md) |
+| `dependent_hydrology` | boolean | — | No | Dependent-hydrology (snowmelt) stage, PLP `FDesh = T`: the SDDP backward apertures of this stage re-draw only the flows marked `independent_hydrology`; every other flow keeps the scene's own inflow. Default: `false`. See [SDDP](methods/sddp.md#dependent-hydrology-stages) |
 | `cycle_group`    | integer | —     | No       | Storage cycle group: consecutive stages of one phase with the same id form one weighted cycle for `daily_cycle` storages (Σ w·ΔSoC = 0, see formulation §5.7). Default: unset (each stage closes its own day) |
 | `cycle_weight`   | number  | —     | No       | Repetitions of the stage inside its `cycle_group` (e.g. days per typical week). Must be > 0. Default: duration / 24 |
 | `period_hours`   | number  | —     | No       | Real length (h) of the chronological period sampled by the stage (168 typical week, 24 day). Block durations become weights; real step Δt = duration · period_hours / stage duration drives `daily_cycle` storage cycles, ramps and min up/down. Default: unset |
@@ -849,6 +1122,8 @@ automatically with defaults covering all stages.
 | `first_stage`  | integer | —     | Yes      | 0-based index of the first stage in this phase |
 | `count_stage`  | integer | —     | No       | Number of stages (`-1` or omit = all remaining) |
 | `apertures`    | array   | —     | No       | Array of aperture UIDs for this phase's SDDP backward pass (empty = use all) |
+| `aperture_probabilities` | array | p.u. | No | Per-phase aperture weights, parallel to `apertures` (same length, finite, non-negative, positive sum). The weight of an aperture in this phase is the sum of its entries, normalised over the entries kept by `num_apertures`; replaces `probability_factor` × multiplicity. Empty (default) = `probability_factor` × multiplicity. See [formulation](formulation/mathematical-formulation.md#per-phase-aperture-weights) |
+| `hydro_dependent` | boolean | — | No | Snowmelt phase, PLP `FDesh = T` on the phase's last stage: flags that stage `dependent_hydrology` (an explicit flag on the stage wins). Under `dependent_hydrology_mode = persistent` + `multicut` the phase LP of scene s prices only its own future-cost column (identity transition out of the phase). Default: `false`. See [SDDP](methods/sddp.md#dependent-hydrology-stages) |
 
 ### 2.5 Scene
 
@@ -864,6 +1139,7 @@ provided, a single default scene covering all scenarios is created.
 | `active`         | boolean | —     | No       | Whether the scene is active |
 | `first_scenario` | integer | —     | Yes      | 0-based index of the first scenario in this scene |
 | `count_scenario` | integer | —     | No       | Number of scenarios (`-1` or omit = all remaining) |
+| `exchange_group` | integer | —     | No       | SDDP cut sharing: scenes of one group share the same future (`one_phi` needs a single group; `exchangeable` shares cuts inside each group).  Written by the converters; gtopt verifies it against the input data (`sddp_options.exchangeability_check = input`) and computes it when absent |
 
 ### 2.6 Aperture
 
@@ -970,6 +1246,7 @@ array is optional; an absent array is empty.
 | `future_cost_array` | FutureCost | [§3.26](#326-future-cost) |
 | `gas_node_array`, `gas_supply_array`, `gas_demand_array`, `gas_pipe_array`, `gas_compressor_array`, `gas_turbine_array` | Gas network | [§3.27](#327-gas-network) |
 | `hydrogen_node_array`, `hydrogen_storage_array`, `hydrogen_demand_array`, `ammonia_node_array`, `ammonia_storage_array`, `thermal_node_array`, `thermal_storage_array`, `carrier_converter_array` | Multi-carrier | [§3.28](#328-multi-carrier-nodes-and-storage-hydrogen-ammonia-thermal) |
+| `commodity_node_array`, `commodity_storage_array`, `commodity_demand_array`, `carrier_process_array` | Commodities and technologies | [§3.38](#338-commodities-and-carrier-processes-osemosys-style) |
 | `fuel_array` | Fuel | [§3.29](#329-fuel) |
 | `plant_array` | Plant | [§3.30](#330-plant) |
 | `line_commitment_array` | LineCommitment | [§3.31](#331-line-commitment) |
@@ -979,9 +1256,107 @@ array is optional; an absent array is empty.
 | `lng_terminal_array` | LngTerminal | [§3.35](#335-lng-terminal) |
 | `contingency_array` | Contingency | [§3.37](#337-contingency) |
 
+### 3.0 Geographic metadata (optional)
+
+Elements may carry their geographic position.  It is **pure metadata**
+for the GUI map view and the GeoJSON / KMZ exports: no LP code reads
+it, and a case builds the same LP with or without it.
+
+**Convention.**  WGS84 geographic coordinates (EPSG:4326) in decimal
+degrees: `lat` in [-90, 90] (north positive), `lon` in [-180, 180]
+(east positive).  Chile, for example, spans `lat` ≈ -17..-56 and
+`lon` ≈ -66..-76.  Projected coordinates (UTM, local grids) must be
+converted before they are written (the converters do it, e.g.
+`opendss2gtopt --buscoords-crs`).
+
+| Field | On | Type | Description |
+|-------|----|------|-------------|
+| `lat`, `lon` | `bus_array` | number | Bus position; a bus without it is not placed on the map (the map lists it as unplaced) |
+| `lat`, `lon` | `generator_array`, `demand_array`, `battery_array`, `capacitor_array` | number | Position of the plant / load / bank when it is not at its bus (unset: at its bus) |
+| `lat`, `lon` | `reservoir_array`, `junction_array`, `turbine_array` | number | Position of the hydro element (unset: at its junction / generator) |
+| `waypoints` | `line_array` | array of route items | Route (trace) of the line: the **interior** vertices from `bus_a` to `bus_b` in tower sequence (the endpoints are the bus positions; consecutive towers bound one span).  Each item is a plain point or a tower (table below).  Unset or `[]`: a straight segment between the two bus positions |
+
+Route item fields (a bare `{"lat", "lon"}` is a plain point):
+
+| Field | Type | Required | Description | Same as |
+|-------|------|----------|-------------|---------|
+| `lat`, `lon` | number | yes | WGS84 / EPSG:4326 position [deg] | |
+| `kind` | string | no | `"point"` (default: a bend of the trace) or `"tower"` (case-insensitive) | |
+| `name` | string | no | Tower number / ref as in the operator's tower list (e.g. CEN Infotécnica) | OSM `ref`, CIM `IdentifiedObject.name` |
+| `elevation` | number | no | **Ground** elevation at the vertex [m a.s.l., geoid EGM2008] | DLR `Tower.elevation` |
+| `structure_type` | string | no | Structure type code (e.g. `"22AD+3"`) | OSM `design:ref`, CIM `Tower.constructionKind`, DLR `Tower.structure_type` |
+| `attachment` | number | no | Conductor attachment height above ground [m], >= 0 | DLR `Tower.attachment` |
+| `structure_height` | number | no | Total structure height above ground [m], >= 0 | OSM `height`, CIM `Structure.height` |
+
+The tower fields carry the names of the DLR tower model
+(`dlr2gtopt._spans.Tower`), so one tower list can feed both the map and
+the DLR critical spans.  `dlr.critical_spans[]` keep their own explicit
+`azimuth` / `elevation`; an optional `span` index links a critical span
+to the route: span *k* (1-based) joins the *k*-th and (*k*+1)-th towers
+of `waypoints`, as `dlr2gtopt` numbers spans.  No LP code reads the
+route or the link.
+
+**Validation** (always on, O(route length)): errors, naming the line and
+the item index, for an invalid position, an unknown `kind` and a
+negative `attachment` / `structure_height`; warnings for `attachment`
+above `structure_height` and for a linked critical span whose `azimuth`
+differs by more than 5° from the bearing of its two route towers (axes
+compared modulo 180°).
+
+**Export rules** (GUI GeoJSON / KMZ, `gtopt_shared.geo_route`):
+
+1. Coordinate order: gtopt names `lat` / `lon`, so exports swap
+   explicitly.  GeoJSON, WKT, CIM and PyPSA are lon-first; GridCal and
+   OpenDSS `GISCoords` are lat-first.
+2. The CRS is always EPSG:4326; exports state it (`SRID = 4326` for
+   PyPSA, `urn:ogc:def:crs:EPSG::4326` for a CIM `crsUrn`).
+3. GeoJSON coordinates are 2-D: RFC 7946's third coordinate is height
+   above the ellipsoid, which differs from the a.s.l. `elevation` by
+   10–40 m in Chile.  `elevation` goes into the feature properties.
+4. `elevation` and `attachment` / `structure_height` are never summed
+   into one altitude.
+5. A line's LineString starts at the `bus_a` position, runs through the
+   waypoints and ends at the `bus_b` position.
+
+The GUI GeoJSON export writes each line as a LineString and each tower
+as a Point feature with properties `line`, `seq` (tower sequence),
+`name`, `kind`, `elevation`, `structure_type`, `attachment`,
+`structure_height`.  `gtopt_shared.geo_route` adds a WKT `LINESTRING`
+(PyPSA-Eur `geometry` column), the pandapower 3 `line.geo` string,
+per-span segments (length, midpoint, axis azimuth, chainage) and
+`read_tower_csv` (a tower CSV with `lat,lon` plus any of `line`, `seq`,
+`name`, `elevation`, `structure_type`, `attachment`,
+`structure_height`, read with the `csv` library).
+
+```json
+"bus_array": [
+  {"uid": 1, "name": "Quillota220", "voltage": 220, "lat": -32.88, "lon": -71.25},
+  {"uid": 2, "name": "Polpaico220", "voltage": 220, "lat": -33.16, "lon": -70.86}
+],
+"line_array": [
+  {"uid": 1, "name": "l1", "bus_a": 1, "bus_b": 2, "reactance": 0.05,
+   "waypoints": [
+     {"lat": -32.93, "lon": -71.18, "kind": "tower", "name": "T-001",
+      "elevation": 212, "structure_type": "22AD+3", "attachment": 21.5,
+      "structure_height": 38.0},
+     {"lat": -33.00, "lon": -71.08},
+     {"lat": -33.08, "lon": -70.97, "kind": "tower", "name": "T-002"}
+   ]}
+]
+```
+
+Transformers are lines (`tap_ratio`): when both buses share a position
+the map draws them as a point symbol.  Sources and licences of
+coordinates are the user's responsibility; the converters only copy
+positions that are present in their input (see
+[the GUI map guide](../guiservice/GTOPT_GUI.md#map-view)).
+
 ### 3.1 Bus
 
 An electrical bus (node) in the network.
+
+`active` (every element) takes `true` / `false` or `1` / `0`, a per-stage
+array of them (`[1, false, true]`) or the name of a schedule file.
 
 | Field             | Type    | Units | Required | Description |
 |-------------------|---------|-------|----------|-------------|
@@ -995,6 +1370,7 @@ An electrical bus (node) in the network.
 | `reference_voltage` | number | p.u. | No | LinDistFlow fixed voltage of the slack bus (1.0 when only `reference_theta` is set) |
 | `shunt_q` | number | MVAr | No | LinDistFlow shunt injection at 1 p.u. (`shunt_q·V²`; capacitive > 0: line charging, capacitor banks) |
 | `network_model` | string | — | No | Mixed per-zone model (`ldf_voltage_max` set): `"dc"` or `"lindistflow"` for this bus, overriding the voltage threshold |
+| `lat` / `lon` | number | deg | No | Optional WGS84 position (map metadata, [§3.0](#30-geographic-metadata-optional)) |
 | `ldf_radial` | boolean | — | No | Radial-zone membership for `ldf_radiality` (default true).  `false` marks a bus of a meshed sector: lines between two meshed buses carry no radiality rows, and a meshed bus is a root of the radial feeders hanging from it |
 
 #### Capacitor banks (`capacitor_array`, LinDistFlow)
@@ -1111,9 +1487,10 @@ An electrical demand (load) connected to a bus.
 | `fcost`            | number\|array\|string| $/MWh       | No       | Demand curtailment cost; falls back to `model_options.demand_fail_cost` (default 1000). `0` = freely dispatchable load |
 | `fail_segments`    | array of objects    | —            | No       | Stepwise curtailment (VoLL) curve `[{fraction, cost}, …]`; overrides `fcost` (see below) |
 | `forced`           | boolean             | —            | No       | When `true`, load is fixed at `lmax` (hard, non-sheddable demand; no curtailment) |
-| `emin`             | number\|array\|string| MWh         | No       | Minimum energy that must be served per stage |
-| `ecost`            | number\|array\|string| $/MWh       | No       | Energy-shortage cost |
-| `emin_period`      | string              | —            | No       | `"stage"` or `"day"`: `emin` applies to the SERVED load, `Σ Δt·load = emin` per stage, or per calendar day (`emin` in MWh/day; 24 h windows of the real block hours, a partial last day pro rata). Hard unless `ecost` is set (then a shortfall column `eshort` priced at `ecost`). Use `fcost: 0` for a flexible load (a managed EV fleet: `lmax` = plugged × charger power). Unset = the legacy stage-level extra load `lman` |
+| `emin`             | number\|array\|string| MWh         | No       | Minimum energy per stage (per day with `emin_period = "day"`); formulation set by `emin_mode` |
+| `ecost`            | number\|array\|string| $/MWh       | No       | `served`: price of the shortfall `eshort` (unset = hard floor).  `lman`: reward of the extra load (unset = top tranche cost → `fcost` → `demand_fail_cost`) |
+| `emin_mode`        | string              | —            | No       | `"served"` (default): the floor acts on the served load, `Σ Δ·load + eshort ≥ emin`.  `"lman"`: the legacy PLP extra load `lman` (independent of `lmax`) rewarded at `ecost`.  Unset = `"served"` when `emin_period` is set, else `model_options.demand_emin_mode`.  See [demand.md](elements/demand.md) |
+| `emin_period`      | string              | —            | No       | `"stage"` or `"day"`: `emin` applies to the SERVED load, `Σ Δt·load ≥ emin` per stage, or per calendar day (`emin` in MWh/day; 24 h windows of the real block hours, a partial last day pro rata). Hard unless `ecost` is set (then a shortfall column `eshort` priced at `ecost`). Use `fcost: 0` for a flexible load (a managed EV fleet: `lmax` = plugged × charger power). Unset = `"stage"`; not allowed under `emin_mode = "lman"` |
 | `capacity`         | number\|array\|string| MW          | No       | Installed capacity |
 | `expcap`           | number\|array\|string| MW          | No       | Capacity added per expansion module |
 | `expmod`           | number\|array\|string| —           | No       | Maximum number of expansion modules |
@@ -1170,14 +1547,14 @@ A transmission line connecting two buses.
 | `bus_a`            | integer\|string     | —            | Yes      | Sending-end (from) bus |
 | `bus_b`            | integer\|string     | —            | Yes      | Receiving-end (to) bus |
 | `active`           | boolean             | —            | No       | Whether the line is active |
-| `voltage`          | number\|array\|string| kV          | No       | Nominal voltage level. Omit or set to 1.0 for per-unit mode |
+| `voltage`          | number\|array\|string| kV          | No       | Nominal voltage level. Omit for per-unit mode: R / X on a 1 MVA base (`x_τ = X` [rad/MW], V = 1); with `model_options.line_impedance_units = "pu"`, R / X in p.u. on the system base `model_options.ac_check_base_mva` (default 100 MVA), also for `resistance` losses, `angle_max_deg` and `phase_shift_deg` |
 | `resistance`       | number\|array\|string| Ω (p.u.)    | No       | Series resistance. Use Ω when voltage is in kV; p.u. when voltage is omitted |
-| `reactance`        | number\|array\|string| Ω (p.u.)    | No       | Series reactance (DC power flow). Use Ω when voltage is in kV; p.u. when voltage is omitted. Susceptance: $B = V^2 / X$. Omit for a DC/HVDC link (no KVL). `0` or `\|X/V²\|` below `dc_line_reactance_threshold` is a zero-impedance tie forcing equal bus angles (unless `tiny_reactance_mode = "dc"`) |
+| `reactance`        | number\|array\|string| Ω (p.u.)    | No       | Series reactance (DC power flow). Use Ω when voltage is in kV; p.u. when voltage is omitted. Susceptance: $B = V^2 / X$. Omit for a DC/HVDC link (no KVL). `0` or `\|X/V²\|` below `dc_line_reactance_threshold` is a zero-impedance tie forcing equal bus angles (unless `tiny_reactance_mode = "dc"`); write `0` to declare a bus coupler (no warning) |
 | `lossfactor`       | number\|array\|string| p.u.        | No       | Lumped loss factor |
 | `line_losses_mode` | string              | —            | No       | Loss model of this line (`none`, `linear`, `piecewise`, `bidirectional`, `adaptive`, `dynamic`, `piecewise_direct`, `tangent_signed_flow`); unset inherits `model_options.line_losses_mode` |
 | `loss_segments`    | integer             | —            | No       | Piecewise-linear segments of the quadratic loss curve; unset inherits `model_options.loss_segments` (4) Unit depends on the mode: under `tangent_signed_flow` K counts pieces in total over the signed range, K = 8 (4 per direction); under `piecewise` / `bidirectional` / `adaptive` it counts segments **per direction**. |
 | `loss_pwl_layout`  | string              | —            | No       | Segment layout of the loss approximation: `uniform` (default), `equal_error`, `tangent`, `midpoint` |
-| `loss_allocation_mode` | string          | —            | No       | Bus that carries the loss: `receiver` (default), `sender`, or `split` (half at each end) |
+| `loss_allocation_mode` | string          | —            | No       | Bus that carries the loss: `receiver`, `sender`, or `split` (half at each end).  Unset inherits `model_options.loss_allocation_mode`, else `split` for `tangent_signed_flow` and `receiver` for the other modes |
 | `loss_envelope`    | number\|array\|string| MW          | No       | Flow range over which the loss segments are spread (e.g. the original rating when `tmax` is lifted). Unset = `max(tmax_ab, tmax_ba)`. It never caps the flow: between `loss_envelope` and `tmax` losses stay quadratic and are priced by `loss_overflow_cost` |
 | `loss_secant_segments` | integer         | —            | No       | `tangent_signed_flow` only: secant segments of the loss chord (default 1); unset inherits `model_options.loss_secant_segments` |
 | `loss_use_sos2`    | boolean             | —            | No       | `tangent_signed_flow` only: SOS2 fill order on the secant segments (needs native SOS2 — CPLEX, Gurobi, SCIP — or `model_options.sos2_fallback: binary`; default `false`) |
@@ -1192,6 +1569,10 @@ A transmission line connecting two buses.
 | `type`             | string              | —            | No       | Element type tag; use `"transformer"` for transformers |
 | `tap_ratio`        | number\|array\|string| p.u.        | No       | Off-nominal tap ratio τ (default 1.0). A tap-changing transformer with τ ≠ 1 has effective susceptance $B/\tau$. Supports per-stage schedule. |
 | `phase_shift_deg`  | number\|array\|string| degrees     | No       | Phase-shift angle φ in degrees (default 0). Models a Phase-Shifting Transformer (PST); shifts the Kirchhoff constraint RHS by $-\sigma_\theta \cdot \phi_{\text{rad}}$. |
+| `phase_shift_mode` | string | — | No | `"fixed"` (default) or `"controllable"`: a controllable phase-shifting transformer whose angle α is a per-block LP column in `[phase_shift_min_deg, phase_shift_max_deg]`, replacing `phase_shift_deg` in the DC KVL row (see [network](elements/network.md#controllable-phase-shifting-transformer)). |
+| `phase_shift_min_deg` | number\|array\|string | degrees | No | Lower bound of the controllable angle α (per stage). Required in controllable mode. |
+| `phase_shift_max_deg` | number\|array\|string | degrees | No | Upper bound of the controllable angle α (per stage). Required in controllable mode. |
+| `phase_shift_cost` | number\|array\|string | $/(deg·h) | No | Optional tie-breaker cost on \|α\| (default 0 = none). |
 | `tap_ratio_min` / `tap_ratio_max` | number | p.u. | No | LinDistFlow optimised (continuous) tap range $[\underline{t},\overline{t}]$; one side unset → `tap_ratio`; ignored by the DC model ([§5.6 bis](formulation/mathematical-formulation.md#56-bis-lindistflow-distribution-network)) |
 | `tap_steps` | integer | — | No | LinDistFlow discrete taps: `tap_steps + 1` evenly spaced positions of the tap range, one binary each (unset / 0 = continuous) |
 | `replaces` | integer\|string | — | No | LinDistFlow replacement alternative: this candidate (capacity 0, expansion modules) replaces the named existing line when built (reconductoring, a regulator); the alternatives of one line are mutually exclusive. The replaced line needs a finite rating and must come earlier in `line_array` |
@@ -1226,6 +1607,7 @@ A transmission line connecting two buses.
 | `in_service`       | integer\|array\|string| —          | No       | Per-(stage, block) in-service flag (PLEXOS `Units`): `0` opens the line for that block — no flow column, loss, balance or KVL contribution. Default: in service |
 | `scenario_in_service` | integer\|array\|string| —       | No       | Per-(scenario, stage, block) in-service flag: `0` opens the line in that scenario and block only (same open-circuit semantics as `in_service`; investment stays shared across scenarios). Default: in service. See [formulation §scenario outages](formulation/mathematical-formulation.md#scenario-line-outage) |
 | `enforce_level`    | integer             | —            | No       | Legacy PLEXOS `Enforce Limits` (0/1/2). Kept for backward compatibility; a no-op — the flow cap is always enforced (express soft limits with `tmax_normal_*` + `overload_penalty`) |
+| `waypoints`        | array of objects    | deg (WGS84)  | No       | Route of the line: the interior vertices from `bus_a` to `bus_b` in tower sequence, each a `{lat, lon}` point or a tower (`kind`, `name`, `elevation` [m], `structure_type`, `attachment` [m], `structure_height` [m]); unset = straight segment.  Map metadata only, never read by the LP ([§3.0](#30-geographic-metadata-optional)) |
 | `dlr`              | object              | —            | No       | Dynamic line rating through critical spans — see [Dynamic line rating](#dynamic-line-rating-dlr) |
 | `tcost`            | number\|array\|string| $/MWh       | No       | Variable transmission cost |
 | `capacity`         | number\|array\|string| MW          | No       | Installed transfer capacity. Unset: unbounded on a fixed line; on a line marked for expansion (`expcap`·`expmod` > 0 in some stage) no fixed capacity — the line carries only what it builds, see [Unset capacity on an expansion line](#unset-capacity-on-an-expansion-line) |
@@ -1382,9 +1764,11 @@ over the fields that are set**. With none set, the line is bounded only by
   `outage_min_rating` are signed, as in PLEXOS: `min_rating = -490` limits
   the B→A flow to 490 MW. Validation rejects a positive `min_*` value and a
   negative `max_*` value. The `_ab` / `_ba` fields are magnitudes (≥ 0).
-- **Unset cells.** In a schedule, a NaN cell (or a missing value in a
-  file) means "unset in this block". An explicit `0` is a real limit of
-  0 MW.
+- **Unset cells.** In an inline (JSON) schedule, a NaN entry means
+  "unset in this block". An explicit `0` is a real limit of 0 MW. Input
+  files cannot carry unset cells: an empty / `NA` / `NaN` cell is an
+  error (`input_options.null_cells`, see
+  [Input settings](#input-settings)).
 
 **PLEXOS ↔ gtopt.**
 
@@ -1506,6 +1890,7 @@ per-block right-hand side: the LP stays linear. See formulation §5.5
 | `name`                        | string | — | `<line>_s<k>` | Span name |
 | `azimuth`                     | number | deg | 0 | Bearing of the span axis |
 | `elevation`                   | number | m | 0 | Altitude above sea level (air density) |
+| `span`                        | integer | — | — | Optional metadata link to the route: span *k* joins towers *k* and *k*+1 of `Line.waypoints` (dlr2gtopt numbering); only a validation warning (azimuth vs tower bearing > 5°) reads it ([§3.0](#30-geographic-metadata-optional)) |
 | `ambient_temperature`         | number\|array\|string | °C | — | Per-(scenario, stage, block) ambient temperature |
 | `wind_speed`                  | number\|array\|string | m/s | — | Wind speed (below `low_wind_speed`, default 0.5 m/s, the attack angle is `low_wind_angle`, default 45°) |
 | `wind_direction`              | number\|array\|string | deg | — | Wind bearing; attack angle `φ = \|((dir − azimuth + 90) mod 180) − 90\|` |
@@ -1674,6 +2059,7 @@ The fields of every battery, whichever definition is used:
 | `source_generator`  | integer\|string     | —            | No       | Source generator for generation-coupled mode (battery name or UID) |
 | `input_efficiency`  | number\|array\|string| p.u.        | No       | Charging efficiency |
 | `output_efficiency` | number\|array\|string| p.u.        | No       | Discharging efficiency |
+| `energy_equivalent_factor` | number | MWh/MWh | No | Deliverable MWh per stored MWh: prices SDDP state violations and sets the LP energy scale. Default: the mean `output_efficiency` (1 when unset). The same field exists on ThermalStorage, HydrogenStorage, AmmoniaStorage and CommodityStorage |
 | `annual_standing_loss`       | number\|array\|string| p.u./year   | No       | Annual self-discharge rate (linear: hourly drain = value/8760). **Default when absent: 0.48 (4 %/month)** — see [Battery self-discharge default](#battery-self-discharge-default) |
 | `emin`              | number\|array\|string| MWh         | No       | Minimum state of charge |
 | `emax`              | number\|array\|string| MWh         | No       | Maximum state of charge |
@@ -1681,11 +2067,11 @@ The fields of every battery, whichever definition is used:
 | `eini`              | number              | MWh          | No       | Initial state of charge |
 | `efin`              | number              | MWh          | No       | Terminal state of charge |
 | `efin_cost`         | number              | $/MWh        | No       | Penalty per MWh of `efin` shortfall; makes `efin` soft (see the reservoir note on [terminal targets and SDDP apertures](#terminal-targets-and-sddp-apertures)) |
-| `pmax_charge`       | number\|array\|string| MW          | No       | Max charging power (unified definition) |
-| `pmax_discharge`    | number\|array\|string| MW          | No       | Max discharging power (unified definition) |
+| `pmax_charge`       | number\|array\|string| MW          | No       | Max charging power (unified definition). Required when a charge-mode gate uses it as big-M: `commitment` with the converter model, a `pmin_charge` floor, or the charge / discharge exclusivity |
+| `pmax_discharge`    | number\|array\|string| MW          | No       | Max discharging power (unified definition). Unset: the largest inline per-stage power rating (`power_capmax`, else `power_capacity` + `power_expcap`·`power_expmod`, else `power_capacity`); with none, `<bat>_gen` stays unbounded, which is valid unless a mode floor (`pmin_discharge` with `commitment`) or the charge / discharge exclusivity needs it as big-M (validation error) |
 | `pmin_charge`       | number\|array\|string| MW          | No       | Min charging power: hard floor every block, or the when-charging floor with `commitment` |
 | `pmin_discharge`    | number\|array\|string| MW          | No       | Min discharging power: hard floor every block (`Generator.pmin`), or the when-discharging floor (`Commitment.pmin`) with `commitment` |
-| `commitment`        | boolean             | —            | No       | Gate `pmin_charge` / `pmin_discharge` with per-block charge / discharge mode binaries (MIP). Shorthand: with `model_options.battery_commitment_model = "commitment"` it expands to two binary battery-mode Commitments (`uc_<bat>_gen`, `uc_<bat>_dem`), see [§3.23](#323-commitment). See formulation §5.8 *Charge / Discharge Rate Floors* |
+| `commitment`        | boolean             | —            | No       | Gate `pmin_charge` / `pmin_discharge` with per-block charge / discharge mode binaries (MIP). Shorthand: with `model_options.battery_commitment_model = "commitment"` it expands to two binary battery-mode Commitments (`uc_<bat>_gen`, `uc_<bat>_dem`), see [§3.23](#323-commitment). Unset: no `uc_<bat>_gen` and no commitment rows at all (battery UC is opt-in; the legacy relaxed `uc_<bat>_gen` for every battery is `model_options.battery_commitment_synthetic`). See formulation §5.8 *Charge / Discharge Rate Floors* |
 | `exclusive_charge_discharge` | boolean    | —            | No       | With `commitment` or a charge-mode Commitment: charge/discharge exclusivity constraint `u_charge + u_discharge ≤ 1` per block. **Default when absent: `true`**; `false` allows both modes in one block. Ignored without mode binaries (warning if `true`) |
 | `discharge_cost`    | number\|array\|string| $/MWh       | No       | Cost per MWh discharged, per (stage, block) (unified definition; set on the synthesized discharge generator) |
 | `charge_cost`       | number\|array\|string| $/MWh       | No       | Cost per MWh charged, per (stage, block) (unified definition; counterpart of `discharge_cost`) |
@@ -1710,9 +2096,10 @@ The fields of every battery, whichever definition is used:
 | `energy_power_ratio` | number             | h            | No       | Fixed storage duration: installed energy = ratio × installed power, so both axes are built together. Unset = energy and power expand independently |
 | `offtake`          | number\|array\|string | MW         | No       | Exogenous energy withdrawn from the state of charge per (stage, block) (MWh/h), never through the bus: `e_b = e_{b−1} + η_in·c·Δt − d·Δt/η_out − offtake·Δt`. EV driving of a V2G fleet; heat demand of a pre-heating virtual battery. Hard: keep `eini` / charging availability sufficient. Unset = none |
 | `integer_expmod`    | boolean             | —            | No       | Build whole expansion modules only (MIP), on the energy axis and, when the power axis is expandable, on the converter's power modules too |
-| `cost_eps`          | number              | $/MWh        | No       | Throughput cost on both charge and discharge (anti-cycling guard). Unset = `model_options.battery_cost_eps` (default 0, off; 0.1 $/MWh recommended to suppress simultaneous charge/discharge under negative prices); `0` disables |
+| `cost_eps`          | number              | $/MWh        | No       | Throughput cost on both charge and discharge (anti-cycling guard). Under `flow_mode = single` it prices \|p\| through one `throughput` column + two rows per block (built only when > 0), so charging to spill pays only below a bus price of −`cost_eps`. Unset = `model_options.battery_cost_eps` (default 0, off; 0.1 $/MWh recommended to suppress simultaneous charge/discharge under negative prices); `0` disables |
 | `flow_mode`         | string              | --           | No       | `split` or `single` (one signed flow in the bus balance, two SoC rows; no synthetic Generator / Demand / Converter); unset = `model_options.battery_flow_mode`.  `single` rejects `source_generator`, `commitment`, `pmin_*`, `charge_cost` / `discharge_cost`, `max_cycles_day`, `reserve_*`, `power_*` and banded `storage_integration` |
 | `max_cycles_day`    | number              | cycles/day   | No       | Hard daily throughput limit `Σ discharge·Δt ≤ N · capacity` per day (PLEXOS *Max Cycles Day*); a constraint, not a cost |
+| `cycle_window`      | number              | h            | No       | Cyclic window inside a closing stage: the SoC returns to the stage start level at every window boundary (24 = one cycle per day inside a chronological week) |
 | `type`              | string              | —            | No       | Optional battery type tag (metadata, e.g. `"lithium"`, `"flow"`) |
 | `soft_emin`         | number\|array\|string| MWh         | No       | Soft minimum energy per stage (penalized slack below `emin`) |
 | `soft_emin_cost`    | number\|array\|string| $/MWh       | No       | Penalty cost per unit of `soft_emin` slack violation |
@@ -1738,8 +2125,9 @@ battery (one with `bus`) is expanded into `<name>_gen`, `<name>_dem`,
 general file-reference grammar is `"<field>"`, `"<Class>@<field>"` and
 `"<Class>@<field>#<uid>"` (the last reads the rows of element `<uid>`).
 A file-backed `charge_cost` must still hold the **negated** value (it
-lands on the charge demand's `fcost`, as for an inline cost the expansion
-negates it).
+lands on the charge demand's `sink_price`, as for an inline cost the
+expansion negates it).  The charge cost adds no objective constant: the
+charge demand is a sink, not a soft demand with a failure baseline.
 
 #### Unserved-demand cost and hard demand
 
@@ -1848,6 +2236,7 @@ Links a battery to a discharge generator and a charge demand.
 | `capacity`         | number\|array\|string| MW              | No       | Installed power capacity |
 | `expcap`           | number\|array\|string| MW              | No       | Power capacity per expansion module |
 | `expmod`           | number\|array\|string| —               | No       | Maximum number of expansion modules |
+| `integer_expmod`   | boolean             | —               | No       | Restrict the expansion-module count to integer values (default `false`: continuous) |
 | `capmax`           | number\|array\|string| MW              | No       | Absolute maximum power capacity |
 | `annual_capcost`   | number\|array\|string| $/MW-year       | No       | Annualized investment cost |
 | `annual_derating`  | number\|array\|string| p.u./year       | No       | Annual capacity derating factor |
@@ -1888,6 +2277,41 @@ A water channel connecting two junctions.
 | `fmin`       | number\|array\|string| m³/s  | No       | Minimum required water flow |
 | `fmin_fcost` | number\|array\|string| $/(m³/s·h) | No | Makes `fmin` soft (`flow + unserved ≥ fmin`, e.g. an ecological flow under drought); unset = hard |
 | `fmax`       | number\|array\|string| m³/s  | No       | Maximum allowed water flow |
+| `fcost`      | number\|array\|string| $/(m³/s·h) | No | Cost per unit of flow, charged on the waterway flow column as `fcost × flow × duration` per block (e.g. spillway penalties); per-stage schedule; unset = no cost |
+| `travel_time` | number             | h      | No       | Water travel time to `junction_b` (unset/0 = instantaneous; see [hydro: water travel time](elements/hydro.md#water-travel-time)) |
+| `travel_mode` | string             | —      | No       | `none`, `lag` (pure delay) or `buffer` (linear reservoirs); unset = `lag` when `travel_time > 0` |
+| `travel_buffers` | integer         | —      | No       | Buffers of the `buffer` mode (1..8, default 1) |
+| `initial_transit_flow` | number    | m³/s   | No       | Steady flow released before the horizon start (water in transit at t = 0); unset = empty channel |
+
+The same four fields delay the water of every other link that carries it
+downstream: the built-in outlet of a [Turbine](#310-turbine)
+(`travel_time`, ...), the spill of a [Reservoir](#39-reservoir)
+(`spill_travel_time`, ...) and the `junction_b` credit of a
+[Flow Right](#320-flow-right) (`travel_time`, ...).  Filtration flows on a
+Waterway (Reservoir Seepage acts on a waterway), so it uses that
+waterway's fields.  One C++ implementation serves all links.
+
+**Travel-time table (converters).**  `plp2gtopt --travel-time-table FILE.csv`
+(`gtopt_shared.water_travel`) fills those fields on a converted case.  It
+never creates or rewires elements.  CSV with a header row; extra columns
+(basin, length, slope, topology, relevance, sources, ...) are ignored:
+
+| Column | Units | Required | Meaning |
+|--------|-------|----------|---------|
+| `element` | — | Yes | Element / plant name (unmatched rows are warned) |
+| `link` | — | No | Link kind, default `waterway` (table below) |
+| `travel_time_h` | h | Yes | τ; an empty cell skips the row, `0` removes any delay |
+| `travel_mode` | — | No | `lag` (default), `buffer` or `none` |
+| `travel_buffers` | — | No | Buffers of the `buffer` mode (1..8) |
+| `initial_transit_flow_m3s` | m³/s | No | Steady flow before the horizon start |
+
+| `link` | `element` names | Fields written |
+|--------|-----------------|----------------|
+| `waterway` | a `Waterway` | `Waterway.travel_*` |
+| `turbined` | a `Turbine` (plant) | built-in turbine (`junction_a`/`junction_b`): `Turbine.travel_*`; turbine on a waterway: that waterway's `travel_*` |
+| `spill` | a plant / `Reservoir` | reservoir with `spill_junction`: `Reservoir.spill_travel_*`; else the plant's `<plant>_ver_*` waterways |
+| `filtration` | a plant | the `filt_<plant>_*` waterways |
+| `flow_right` | a `FlowRight` | `FlowRight.travel_*` |
 
 ### 3.9 Reservoir
 
@@ -1901,7 +2325,10 @@ A water reservoir connected to a junction.  Volume units: **hm³** (1 hm³ = 10�
 | `junction`             | integer\|string     | —           | Yes      | Associated junction UID or name |
 | `spillway_capacity`    | number              | m³/s        | No       | Maximum uncontrolled spill capacity |
 | `spillway_cost`        | number              | $/(m³/s·h) | No       | Cost per unit of spilled flow; setting it (0 = free) creates the spill column |
+| `spill_om_cost`        | number              | $/hm³      | No       | Spill operation & maintenance cost of this reservoir's own spill (gates, tunnel), added to every column that carries it: the spill column, the drain of the reservoir's junction and its spill waterways (`_ver`, `Vert_`, `type = "spill"`). Unset: `model_options.spill_om_cost` (1 $/hm³) with the energy cap below; an explicit value (0 = off) is used as given |
 | `spill_junction`       | integer\|string     | —           | No       | Junction that receives the spilled water (unset = spill leaves the system) |
+| `spill_mode`           | string              | —           | No       | `free` (default: spill at any level), `overflow` (only water above `spill_crest`; LP hull, no cost) or `overflow_mip` (exact, one binary per block); unset = `model_options.reservoir_spill_mode` |
+| `spill_crest`          | number              | hm³         | No       | Overflow crest of the `overflow` modes (default `emax`; a crest below `emax` also caps the storage) |
 | `capacity`             | number\|array\|string| hm³       | No       | Total usable storage capacity |
 | `annual_standing_loss`          | number\|array\|string| p.u./year  | No       | Annual evaporation/seepage loss rate |
 | `emin`                 | number\|array\|string| hm³       | No       | Minimum allowed stored volume |
@@ -1916,16 +2343,24 @@ A water reservoir connected to a junction.  Volume units: **hm³** (1 hm³ = 10�
 | `scost`                | number\|array\|string| $/hm³     | No       | Short-run water shortage cost |
 | `soft_emin`            | number\|array\|string| hm³       | No       | Soft minimum volume per stage (penalized slack below `emin`) |
 | `soft_emin_cost`       | number\|array\|string| $/hm³     | No       | Penalty cost per unit of `soft_emin` slack violation |
+| `emin_ramp`            | string              | —           | No       | `none` (default: `model_options.emin_ramp`) or `from_eini`: with `strict_storage_emin`, the hard floor is `min(emin, ramp level from eini)`, the deliverable level (no penalty). Needs `eini` |
+| `emin_ramp_mode`       | string              | —           | No       | `rate` (`eini + emin_ramp_rate · hours`) or `inflow` (scenario-minimum junction inflow minus waterway `fmin` and seepage); default `rate` when `emin_ramp_rate` is set, else `inflow` |
+| `emin_ramp_rate`       | number              | hm³/h       | No       | Ramp rate of mode `rate` (> 0) |
 | `use_state_variable`   | boolean             | —           | No       | Enable stage/phase coupling of the reservoir state variable |
 | `daily_cycle`          | boolean             | —           | No       | Enforce daily cycling (initial volume equals final volume each day) |
 | `cycle_close`          | string or array     | —           | No       | Form of the per-stage close without a state variable: `equal` (default), `le` (`efin <= eini`) or `none` (level carries to the next stage); one name or one per active stage |
 | `storage_integration`  | string              | —           | No       | Point-stage storage integration of this reservoir (overrides `model_options.reservoir_storage_integration`; default `lg4_pos`) |
-| `mean_production_factor` | number          | MWh/hm³     | No       | Mean production factor; converts the state-violation cost (`scost`, \$/MWh) to \$/hm³. Default: 5 |
+| `energy_equivalent_factor` | number        | MWh/hm³     | No       | Energy-equivalent factor; converts the state-violation cost (\$/MWh) to \$/hm³ and sets the LP energy scale. Default: downstream hydro chain (validation). Alias: `mean_production_factor` (deprecated) |
 | `seepage`              | array               | —           | No       | Inline [Reservoir Seepage](#312-reservoir-seepage-formerly-filtration) entries; `reservoir` is filled in from this reservoir |
 | `discharge_limit`      | array               | —           | No       | Inline [Reservoir Discharge Limit](#314-reservoir-discharge-limit) entries |
 | `production_factor`    | array               | —           | No       | Inline [Reservoir Production Factor](#313-reservoir-production-factor) entries |
 | `water_value_hint`     | number              | $/hm³       | No       | Expected magnitude of the water value; only read when `lp_matrix_options.water_dual_target > 0` to rescale the energy-balance row (outputs unchanged) |
 | `dual_scale`           | number              | —           | No       | Explicit row factor `c` for the energy-balance row (overrides `water_value_hint`); the LP dual becomes `y/c`, physical duals and outputs unchanged. Unset / 1 = off |
+| `spill_travel_time` | number | h | No | Travel time of the spill to `spill_junction` (see [Waterway travel time](#38-waterway)) |
+| `spill_travel_mode` | string | — | No | `none` / `lag` / `buffer` |
+| `spill_travel_buffers` | integer | — | No | Buffers of the `buffer` mode (1..8) |
+| `spill_initial_transit_flow` | number | m³/s | No | Steady spill before the horizon start |
+| `cycle_window` | number | h | No | Cyclic window inside a closing stage: the volume returns to the stage start volume at every window boundary (24 = daily) |
 
 #### Terminal targets and SDDP apertures
 
@@ -1942,12 +2377,50 @@ stored water to bind, yet it enters the objective and the cuts), and the
 solution may then never reach `efin` — it pays the penalty instead, so
 the target is silently unmet.  Check the `efin` slack in the output.
 
-All reservoir costs are opt-in: gtopt adds none by default.  A positive
+All reservoir costs except the spill O&M cost are opt-in.  A positive
 `spillway_cost` (or `ecost`, or a cost on every outflow path) makes the
 water value negative, down to −cost, while the reservoir spills: one
 more m³ in a full reservoir must be spilled at that cost.  Set them only
 when the source model publishes the value; use `spillway_cost = 0` for a
 free spillway.
+
+#### Spill O&M cost
+
+By default every reservoir pays a small **spill operation & maintenance
+cost** on its own spill (operating, maintaining and cleaning the spill
+gates and the spill tunnel): `model_options.spill_om_cost`, default
+**1 $/hm³**, overridden per reservoir by `Reservoir.spill_om_cost`.  It
+is priced per spilled volume — not an opportunity cost, not tied to the
+downstream energy value — and it removes the spill-degenerate faces of
+the SDDP forward pass (several end volumes with the same cost, where the
+barrier centre and the crossover vertex pick different trajectories).
+
+- **Columns.**  It is added (summed, never replacing a user cost) to the
+  reservoir's spill column (when `spillway_cost` creates it), the drain of
+  the reservoir's junction (`Junction.drain`, on top of `drain_cost`) and
+  the spill waterways leaving that junction — name `<x>_ver` /
+  `<x>_ver_<a>_<b>` (plp2gtopt), `Vert_<x>` (plexos2gtopt) or
+  `type = "spill"` (on top of `fcost`).  Turbine, extraction and
+  seepage (`filt_*`) arcs are never charged.
+- **Units.**  Always physical: `c` $ per hm³ (10⁶ m³) becomes
+  `c × 0.0036` $ per (m³/s)·h of spilled flow, whatever the reservoir's
+  `flow_conversion_rate` (its volume unit: 0.0036 = hm³, 1/24 =
+  (m³/s)·day as in CEN PCP), weighted per block like `spillway_cost`
+  (duration × probability × discount / `scale_objective`).
+- **Energy cap.**  With `E_chain` [MW/(m³/s)] the sum of the production
+  factors of the plants below the reservoir (from an explicit
+  `energy_equivalent_factor` f: `E_chain = f × flow_conversion_rate`),
+  1 \$/hm³ is worth `0.0036 / E_chain` \$/MWh.  The global value must stay
+  **below 0.01 $/MWh for every reservoir**, so it is applied as
+  `min(spill_om_cost, 0.01 · E_chain / 0.0036)` $/hm³.  The cap binds
+  when `E_chain < 0.36` MW/(m³/s) (E < 100 MWh per hm³).  A reservoir
+  with no plant downstream (`E_chain = 0`, e.g. irrigation-only) has no
+  energy to compare and keeps the plain global value.  Validation logs
+  one info line naming the capped reservoirs.  An explicit
+  per-reservoir value is never capped.
+- **Off.**  `spill_om_cost = 0` (globally, or per reservoir) gives the LP
+  of earlier versions, byte for byte.  A spilling reservoir now has a
+  water value of about −`spill_om_cost` (−1 $/hm³) instead of 0.
 
 ### 3.10 Turbine
 
@@ -1968,6 +2441,16 @@ A hydro turbine linking a waterway to a generator.
 | `efficiency`      | number\|array\|string| p.u.      | No       | Turbine efficiency (default 1); the effective rate is `efficiency × production_factor` |
 | `capacity`        | number\|array\|string| m³/s      | No       | Maximum turbine **flow** (the power cap is `capacity × efficiency × production_factor`) |
 | `main_reservoir`  | integer\|string     | —          | No       | Reservoir whose volume drives the efficiency curve |
+| `travel_time` | number | h | No | Built-in mode only: travel time of the turbined water to `junction_b` |
+| `travel_mode` | string | — | No | `none` / `lag` / `buffer` |
+| `travel_buffers` | integer | — | No | Buffers of the `buffer` mode (1..8) |
+| `initial_transit_flow` | number | m³/s | No | Steady turbined flow before the horizon start |
+| `regulation_volume` | number | hm³ | No | Regulation pond at the plant intake (data; a cyclic storage only with `model_options.regulation_ponds = cyclic`, see [hydro: regulation pond](elements/hydro.md#turbine-turbine_array)) |
+| `regulation_vmin` | number | hm³ | No | Minimum pond volume (default 0) |
+| `regulation_cycle` | string | — | No | `daily` (default), `weekly` or `stage` |
+| `regulation_energy` | number | MWh | No | Pond energy; unset = `regulation_volume` × efficiency × production_factor / 0.0036 |
+| `regulation_source` | string | — | No | Source of the pond data (notes, not read by the LP) |
+| `regulation_hours` | number | h | No | Pond size as hours of the turbine flow capacity: volume = hours × `capacity` [m³/s] × 0.0036.  Volume only: hours derived; hours only: volume derived (needs a scalar `capacity`); both: must agree (relative 1e-6), else a validation error |
 
 ### 3.11 Flow (Inflow)
 
@@ -1983,6 +2466,7 @@ A water inflow or outflow at a junction.
 | `discharge` | number\|array\|string| m³/s | No       | Water discharge schedule per (scenario, stage, block). Unset: no column, unless `fcost` is set (then the upper bound is +∞) |
 | `fcost`     | number\|array\|string| $/(m³/s·h) | No | Makes the flow a costed slack: `0 ≤ flow ≤ discharge` priced at `fcost` instead of `flow = discharge` (non-physical inflow penalty) |
 | `inflow_model` | object       | —     | No       | Opt-in AR(1) inflow model `{type, phi, sigma}` for SDDP: `type` `"ar1"` (only value), `phi` lag-1 coefficient (default 0), `sigma` residual std-dev in m³/s (metadata, not read by the LP). The lagged inflow becomes a cross-phase state variable. See [AR inflows](formulation/sddp-ar-inflows.md) |
+| `independent_hydrology` | boolean | — | No | Independent (rain-fed) hydrology, PLP `Hid_Indep = T`: the SDDP backward apertures re-draw this inflow also in stages flagged `dependent_hydrology`. No effect in other stages. Default: `false` |
 
 ### 3.12 Reservoir Seepage (formerly Filtration)
 
@@ -2001,9 +2485,10 @@ captures the hydrostatic-head dependence of seepage.  Corresponds to PLP
 **plpfilemb.dat**.
 
 With piecewise-linear `segments`, `model_options.seepage_mode` selects
-the form: `max_of_lines` (default) writes one `>=` row per segment
-(the upper envelope of the lines at `efin`, capped by its chord over
-the stage's volume range); `segment_at_start` (PLP) freezes the
+the form: `convex_hull` (default) writes the convex hull of the curve
+over the stage's volume range; `max_of_lines` writes one `>=` row per
+segment (the upper envelope of the lines at `efin`, capped by its chord
+over the stage's volume range); `segment_at_start` (PLP) freezes the
 segment of the start-of-stage volume and writes one equality row, and
 the segment, slope and RHS are re-selected between SDDP iterations.
 If `segments` is empty, the static `slope` and `constant` fields are
@@ -2034,7 +2519,7 @@ filtration envelope:
 `constant` is each segment's y-intercept at V = 0.  How the segments
 enter the LP is `model_options.seepage_mode`:
 
-- `max_of_lines` (default): `q_filt ≥ constant_k + slope_k × efin` for
+- `max_of_lines`: `q_filt ≥ constant_k + slope_k × efin` for
   every segment (plus `q_filt ≥ fmin`), i.e. the curve evaluated at the
   end-of-stage volume as the upper envelope of its lines, and one cap
   row `q_filt ≤` the chord of that envelope over the stage's efin
@@ -2044,6 +2529,70 @@ enter the LP is `model_options.seepage_mode`:
   largest `volume` breakpoint ≤ the start-of-stage volume (PLP
   `FFiltracionesi`), and the row of the stage is
   `q_filt = constant_k + slope_k × efin`.
+- `convex_hull` (default since 2026-12-06): the convex hull of the
+  curve's graph over the stage's
+  efin range (curve = the segment selected at efin, clipped at `fmin`):
+  `q_filt ≥` each lower hull line and `q_filt ≤` each upper hull line.
+  The tightest linear form of any curve: for a convex curve it equals
+  `max_of_lines` (curve below, chord above), for a concave one it is
+  `chord ≤ q_filt ≤ curve` (where `max_of_lines` would force seepage),
+  for a curve with both kinds of break-point (CEN CIPRESES) both hull
+  sides are chords.  The rows are fixed (SDDP-valid).  q_filt can leave
+  the curve by at most the hull gaps, logged once per element at build:
+  above it when the water is worth more downstream (fictitious seepage),
+  below it when the water has value (hidden seepage).
+- `exact_mip`: `q_filt = curve(efin)` exactly: the `convex_hull` rows
+  plus one binary per piece of the curve that selects the piece efin
+  lies on (`Σ z = 1`, `Σ v0·z ≤ efin ≤ Σ v1·z`, and per block
+  `|q_filt − line_p(efin)| ≤ M_p (1 − z_p)` with `M_p` the curve's own
+  distance to the line, finite and tight).  Neither inflatable nor
+  deflatable, any curve shape.  A MIP: an SDDP phase LP must hold no
+  integer variable, so validation refuses it under `method = sddp` and
+  `cascade` (global `model_options`, the cascade base and every
+  `cascade_options.level_array.N.model_options`), and the LP build
+  refuses it for any non-monolithic method; there is no silent
+  fallback.  Use `convex_hull` there.
+- `segment_at_start_hull`: `segment_at_start` on the first stage of
+  each phase (its start volume is data: the case `eini`, or the previous
+  phase's solved `efin` through `update_lp`) and `convex_hull` on the
+  later stages of the phase, whose start volume is a column of the same
+  LP.  Plain `segment_at_start` selects every stage's segment from the
+  case `eini` when the rows are written; in a one-phase monolithic run
+  nothing re-selects it, so one segment is frozen for the whole horizon
+  (CEN CIPRESES, eini 115.8 hm³: segment 3 in every stage, at least
+  6.76 m³/s forced at the minimum volume).
+
+For a curve that is not convex under SDDP / cascade, use `convex_hull`
+(fixed rows, valid cuts): `segment_at_start` re-selects the segment from
+the trial state, so the phase LP changes with the state and a cut built
+on one segment can be infeasible on another.
+
+| Mode | Rows | Seepage off the curve | SDDP |
+|------|------|-----------------------|------|
+| `max_of_lines` | segment lines + chord cap | above, up to the chord gap; a non-convex curve forces seepage | yes |
+| `convex_hull` | hull lines | above / below, up to the hull gaps | yes |
+| `exact_mip` | hull + 1 binary per piece | none | monolithic only |
+| `segment_at_start` | 1 equality (segment of eini) | none, but the line of eini (per-stage floor) | yes (PLP) |
+| `segment_at_start_hull` | 1 equality on the first stage of a phase, hull rows on its later stages | as the two forms | yes |
+
+`gtopt_check_output` (`seepage_floor`) reports every block where the
+solved seepage exceeds the modelled curve at the solved efin
+(fictitious seepage, m³/s and hm³).
+
+`model_options.seepage_mode_reservoirs` scopes the mode to a list of
+reservoirs (uid or name). Unset, an empty list or the entry `"all"`
+select every reservoir. Any other reservoir keeps the default
+(`convex_hull`). This
+lets one curve that is not convex (for example a secant through the
+origin below the minimum volume, steeper than the curve above it) use
+`segment_at_start` while the rest of the system keeps the envelope:
+
+```json
+"model_options": {
+  "seepage_mode": "segment_at_start",
+  "seepage_mode_reservoirs": ["Lago Laja"]
+}
+```
 
 **Seepage-line check.**  The seepage flow is a waterway
 flow with bounds `[fmin, fmax]` (`fmin` = 0 by default), so the row also
@@ -2064,7 +2613,8 @@ see [planning-options](planning-options.md#sanityoptions-fields)):
 | negative slope | `slope < 0` | warning |
 | non-monotone | a `volume` breakpoint ≤ the previous one | warning |
 | uncovered | first breakpoint above `emin` | warning |
-| discontinuous | the lines of two segments differ at their breakpoint by more than `seepage_tolerance` m³/s | warning |
+| discontinuous | `segment_at_start` only: the lines of two segments differ at their breakpoint by more than `seepage_tolerance` m³/s | warning |
+| not convex | `max_of_lines` only: a segment slope is below the previous one and the max of the lines exceeds the curve by more than `seepage_tolerance` m³/s; the message gives the seepage the rows force at the first breakpoint (e.g. 15.09 m³/s at an empty reservoir) and the largest excess.  Scope the reservoir to `convex_hull`, `exact_mip` or `segment_at_start` with `model_options.seepage_mode_reservoirs` | warning |
 
 `strict` turns every warning into an input error, `off` disables the
 check.  The segment structure is checked when the case is validated;
@@ -2101,9 +2651,14 @@ Piecewise-linear turbine efficiency as a function of reservoir volume
 conversion rate varies with the current water level in the reservoir.
 Corresponds to PLP **plpcenre.dat** (*Archivo de Rendimiento de Embalses*).
 
-When the SDDP solver runs, it updates the turbine's conversion-rate LP
-coefficient at each forward-pass iteration using the current reservoir
-volume.  For the first iteration, the reservoir's `eini` value is used.
+`model_options.production_factor_mode` selects how the curve enters the
+turbine row: `iterative` (default) — the SDDP solver re-evaluates the
+conversion-rate coefficient at $V_0 = (v_{ini} + v_{fin})/2$ of the last
+solve (the reservoir's `eini` before the first solve); `fixed` — the
+turbine's `production_factor` is kept; `taylor` — the first-order plane
+`gen ≤ pf(V0)·q + pf'(V0)·q0·(V − V0)` on the reservoir volume
+`V = (eini + efin)/2`, plus the guard `gen ≤ pf_max·q`, so stored water
+carries its head value inside the LP (formulation §5.10).
 If the LP solver does not support in-place coefficient modification
 (`supports_set_coeff()`), the static `conversion_rate` from the Turbine
 element is used unchanged.
@@ -2117,7 +2672,7 @@ element is used unchanged.
 | `active`                     | boolean | —              | No       | Whether the element is active |
 | `turbine`                    | integer\|string | —      | Yes      | Associated turbine UID or name |
 | `reservoir`                  | integer\|string | —      | Yes      | Associated reservoir UID or name |
-| `mean_production_factor`     | number  | MW·s/m³        | No       | Fallback production factor (default: 1.0) |
+| `mean_production_factor`     | number  | MW·s/m³        | No       | Fallback production factor; unset = 1.0 in the LP, while the energy-equivalent factor then evaluates the `segments` curve |
 | `segments`                   | array   | —              | No       | Piecewise-linear concave segments |
 
 Each segment in the `segments` array has the following fields:
@@ -2187,9 +2742,10 @@ Generalizes the PLP "Ralco" constraint (`plpralco.dat`).
 | `uid`       | integer | —       | Yes      | Unique identifier |
 | `name`      | string  | —       | Yes      | Discharge limit element name |
 | `active`    | boolean | —       | No       | Whether the element is active |
-| `waterway`  | integer\|string | — | One of | Source waterway UID or name (classic Reservoir → Waterway topology) |
+| `waterway`  | integer\|string | — | One of | Source waterway UID or name (classic Reservoir → Waterway topology); not needed with `applies_to = net_drawdown` |
 | `turbine`   | integer\|string | — | One of | Source turbine (built-in waterway mode, `junction_a`); exactly one of `waterway` / `turbine` |
 | `reservoir` | integer\|string | — | Yes   | Associated reservoir UID or name |
+| `applies_to` | string | —       | No       | `turbine` (default: the rows above) or `net_drawdown`: one stage row capping the stage-average net storage drawdown (turbine + spill net of inflows, PLP `qe`); no `waterway` / `turbine` needed |
 | `segments`  | array   | —       | No       | Piecewise-linear segments |
 
 Each segment has:
@@ -2272,6 +2828,18 @@ A spinning-reserve requirement zone.
 | `ursurplus_cost` / `drsurplus_cost` | number\|array\|string | $/MW | No | Surplus penalty of an `"eq"` balance (no column when unset: provision pinned).  Ignored with planes: $R$ absorbs the excess (`validate_planning` warns) |
 | `contingency_includes_reserve` | boolean | — | No | $C \ge a(p + r)$: the lost unit's provision into this zone counts (default false, as PLEXOS) |
 | `flow_lines` | array | — | No | Lines whose signed flow sum is the `flow_coef` term.  **Couples dispatch into the requirement** (the term enters the LMP spread; `validate_planning` warns).  Decoupled alternative: an exogenous `alpha` schedule (expected flow or fixed MW contingency) |
+| `reactive_req` | number\|array\|string | MVAr | No | Reactive injection (capacitive) reserve requirement (see [reactive and fault-level reserve](#reactive-and-fault-level-reserve-same-zones-and-provisions)) |
+| `reactive_absorb_req` | number\|array\|string | MVAr | No | Reactive absorption (inductive) reserve requirement |
+| `reactive_cost` | number\|array\|string | $/MVAr·h | No | Reactive shortage penalty, both directions (unset: `model_options.reserve_shortage_cost`, else a hard requirement) |
+| `reactive_kind` | string | — | No | `"static"` (default: capacitors, generators, condensers, inverters count) or `"dynamic"` (capacitor banks do not count) |
+| `fault_level_req` | number\|array\|string | MVA | No | Minimum fault level (short-circuit MVA) of the zone |
+| `fault_level_cost` | number\|array\|string | $/MVA·h | No | Fault-level shortage penalty (unset: as `reactive_cost`) |
+| `scr_min` | number\|array\|string | p.u. | No | Minimum short-circuit ratio: adds `scr_min`·Σ capacity of `ibr_generators` to the fault-level requirement (an expandable IBR enters with its capacity column) |
+| `ibr_generators` | array | — | No | Inverter-based generators of the SCR term |
+| `fault_level_base` | number\|array\|string | MVA | No | Fault level $S_0$ from sources that are not provisions, subtracted from the requirement (unset: 0, or the Z-bus value of the AC-check calibration) |
+| `buses` | array | — | No | Buses of the zone, AC-check calibration only (default: the buses of the zone's provisions) |
+| `pilot_bus` | integer\|string | — | No | Pilot bus of the zone, AC-check calibration only: where the deficit is measured and the fault level evaluated (default: the worst bus) |
+| `auto_calibrate` | boolean | — | No | Let `model_options.ac_check_calibrate` raise the reactive requirement and set unset factors (default `false`) |
 
 Example (CEN CPF+@10s, two of the twelve planes; see
 [formulation §5.9](formulation/mathematical-formulation.md)):
@@ -2334,6 +2902,7 @@ A generator's contribution to reserve zones.
 | `reserve_zones`        | string              | —      | Yes      | Comma-separated reserve zone UIDs or names |
 | `urmax`                | number\|array\|string| MW    | No       | Maximum up-reserve offer |
 | `drmax`                | number\|array\|string| MW    | No       | Maximum down-reserve offer |
+| `urmin` / `drmin`     | number\|array\|string| MW    | No       | Hard floor of this provision's up / down reserve per (stage, block): lower bound `provision ≥ urmin`; with a unit commitment it becomes `provision ≥ urmin·u`, binding only when committed (PLEXOS `Min Provision`) |
 | `ur_capacity_factor`   | number\|array\|string| p.u.  | No       | Up-reserve capacity factor |
 | `dr_capacity_factor`   | number\|array\|string| p.u.  | No       | Down-reserve capacity factor |
 | `ur_provision_factor`  | number\|array\|string| p.u.  | No       | Up-reserve provision factor |
@@ -2401,19 +2970,11 @@ AC-check calibration (`model_options.ac_check_calibrate`, §4.6 of
 [monolithic](methods/monolithic.md)) can raise them but never lowers a
 given value.
 
-| ReserveZone field | Type | Units | Description |
-|---|---|---|---|
-| `reactive_req` | number\|array\|string | MVAr | Reactive injection (capacitive) reserve requirement |
-| `reactive_absorb_req` | number\|array\|string | MVAr | Reactive absorption (inductive) reserve requirement |
-| `reactive_cost` | number\|array\|string | $/MVAr·h | Shortage penalty (both directions; unset: `reserve_shortage_cost`, else hard) |
-| `reactive_kind` | string | — | `"static"` (default) or `"dynamic"` (capacitor banks do not count) |
-| `fault_level_req` | number\|array\|string | MVA | Minimum fault level (short-circuit MVA) |
-| `fault_level_cost` | number\|array\|string | $/MVA·h | Fault-level shortage penalty |
-| `scr_min` | number\|array\|string | p.u. | Minimum SCR: adds `scr_min`·Σ capacity of `ibr_generators` (an expandable IBR with its capacity column) |
-| `ibr_generators` | array | — | Inverter-based generators of the SCR term |
-| `fault_level_base` | number\|array\|string | MVA | Fault level $S_0$ from sources that are not provisions (subtracted; unset: 0 or the calibrated Z-bus value) |
-| `buses`, `pilot_bus` | array, id | — | Bus set / pilot bus of the zone (calibration only; default: the provisions' buses, the worst bus) |
-| `auto_calibrate` | boolean | — | Let `ac_check_calibrate` raise the reactive requirement and set unset factors (default false) |
+The ReserveZone requirement fields (`reactive_req`, `reactive_absorb_req`,
+`reactive_cost`, `reactive_kind`, `fault_level_req`, `fault_level_cost`,
+`scr_min`, `ibr_generators`, `fault_level_base`, `buses`, `pilot_bus`,
+`auto_calibrate`) are listed in the [§3.17](#317-reserve-zone) field
+table.  The provision side:
 
 | ReserveProvision field | Type | Units | Description |
 |---|---|---|---|
@@ -2549,6 +3110,7 @@ Water-right constraints on waterway flow (m³/s).  See
 | `fcost`      | number\|array\|string | $/m³/s·h | No | Penalty on the shortfall below `target`; unset = `model_options.hydro_spill_cost` on blocks with `target > 0` |
 | `uvalue`     | number\|array\|string | $/m³/s·h | No | Value of flow above `target` (positive = benefit, negative = cost); formerly `use_value` |
 | `flow_mode`  | string          | —     | No       | `per_block` (default), `stage_average` (kink and costs on the stage-average flow), `stage_uniform` (one flow for the whole stage). Legacy `use_average: true` = `stage_average` |
+| `use_average`| boolean         | —     | No       | Deprecated: `true` = `flow_mode: "stage_average"`, `false` = `"per_block"`; ignored when `flow_mode` is set |
 | `priority`   | number          | —     | No       | Allocation priority (metadata for ordering) |
 | `bound_rule` | object          | —     | No       | Volume- or month-dependent bound, see [RightBoundRule](#right-bound-rule) |
 | `junction_b` | integer\|string | —     | No       | Return junction (carry mode and/or the opt-in bypass) |
@@ -2556,6 +3118,10 @@ Water-right constraints on waterway flow (m³/s).  See
 | `use_bypass` | boolean         | —     | No       | Opt-in pass-through arc `junction_a → junction_b` (default: off; implied by `bypass_cost`/`bypass_fmax`) |
 | `bypass_cost`| number          | $/m³/s·h | No    | Cost on the bypass arc (default: 0) |
 | `bypass_fmax`| number          | m³/s  | No       | Capacity of the bypass arc (default: unbounded) |
+| `travel_time` | number | h | No | Travel time of the water credited to `junction_b` (non-consumptive return + bypass) |
+| `travel_mode` | string | — | No | `none` / `lag` / `buffer` |
+| `travel_buffers` | integer | — | No | Buffers of the `buffer` mode (1..8) |
+| `initial_transit_flow` | number | m³/s | No | Steady flow before the horizon start |
 
 **Outputs** (`FlowRight/`): `flow_sol` / `flow_cost`, `fail_sol`,
 `excess_sol`, `flow_kink_dual`, and — only when the bypass is built —
@@ -2583,7 +3149,8 @@ full reference.
 | `right_reservoir` | integer\|string | — | No     | Parent VolumeRight whose balance receives this right's flow (with `direction`); must appear earlier in the array |
 | `direction`  | integer         | —     | No       | `+1` supply / `-1` withdrawal in the parent balance |
 | `emin` / `emax` | number\|array\|string | hm³ | No | Bounds on the accumulated volume |
-| `ecost`      | number\|array\|string | $/hm³ | No | Holding cost of the accumulated volume |
+| `ecost`      | number\|array\|string | $/hm³ | No | Cost of the accumulated volume, charged as `ecost_mode` says |
+| `ecost_mode` | string          | —     | No       | `per_stage` (default): `ecost` once per stage on the stage-end volume (PLP `FVol · EconInvernCosto`); `per_block` (legacy): on every block's volume |
 | `eini` / `efin` | number       | hm³   | No       | Initial volume / end-of-horizon minimum (`efin_cost` makes it soft) |
 | `soft_emin` / `soft_emin_cost` | number\|array\|string | hm³, $/hm³ | No | Soft floor and its penalty |
 | `demand`     | number\|array\|string | hm³/stage | No | Required delivery per stage; shortfall pays `fail_cost` |
@@ -2618,7 +3185,12 @@ segments `{volume, slope, constant}` sorted by their breakpoint
 | `floor`    | `0`                | Lower floor of the computed bound |
 
 Rules are re-evaluated in `update_lp` each SDDP iteration from the
-stage-start volume.  The agreements' coupling rows are user constraints,
+stage-start volume.  The Benders cuts do not see that dependence, so
+under `method = sddp` / `cascade` a `reservoir_volume` rule may make the
+cuts invalid (negative gap, LB > UB); gtopt warns once (silence with
+`sanity_options.state_bound_rule_check = false`).  See
+[SDDP §8.1](methods/sddp.md#81-hydrothermal-coordination-with-non-convex-irrigation-rules)
+for the linear-envelope remedy.  The agreements' coupling rows are user constraints,
 usually loaded from PAMPL files that use named sets and `state(var)`
 (see [User Constraints](user-constraints.md)).
 
@@ -2687,7 +3259,7 @@ default `"converter"` keeps the legacy expansion (Converter `u_charge`).
 | `active` | boolean | — | No | Whether this commitment is active (default: `true`) |
 | `generator` | integer\|string | — | One target | Foreign key to Generator (uid or name).  Exactly one of `generator`, `demand`, `battery` is set |
 | `demand` | integer\|string | — | One target | Foreign key to a dispatchable Demand: the served load is gated (`load ≤ lmax·u`, `load ≥ pmin·u`).  `Demand.lmin` stays a hard floor (use `pmin`).  Generator-only fields (`noload_fuel`, `uc_formulation = "power_based"`, trajectories) are rejected |
-| `battery` | integer\|string | — | One target | Foreign key to a Battery: commits one operating mode (`mode`).  Unified batteries: the mode's floor (`pmin_discharge` / `pmin_charge`) becomes this commitment's `pmin` when unset; a discharge-mode commitment replaces the synthetic `uc_<bat>_gen` (name it `uc_<bat>_gen` if user constraints reference that name).  Multi-element batteries resolve through their Converter |
+| `battery` | integer\|string | — | One target | Foreign key to a Battery: commits one operating mode (`mode`).  Unified batteries: the mode's floor (`pmin_discharge` / `pmin_charge`) becomes this commitment's `pmin` when unset; a discharge-mode commitment replaces the synthetic `uc_<bat>_gen` (name it `uc_<bat>_gen` if user constraints reference that name; with `relax: true` it is the cost-free relaxed status that `model_options.battery_commitment_synthetic` used to add to every battery, which is no longer synthesised by default).  Multi-element batteries resolve through their Converter |
 | `mode` | string | — | No | With `battery`: `"discharge"` (default) or `"charge"`.  At most one commitment per battery mode |
 | `startup_cost` | number\|array\|string | $/start | No | Cost per startup event |
 | `shutdown_cost` | number\|array\|string | $/stop | No | Cost per shutdown event |
@@ -2913,6 +3485,8 @@ element.  The first active element is used.
 | `cut_source_discount_rate` | number | manifest | Annual discount rate of the source run |
 | `cut_pv_offset_hours` | number | `0` | Hours from the source start to this case's start |
 | `cut_missing_state` | string | `"drop"` | Cut states with no element here: `"drop"` (warn) or `"fail"` |
+| `load_feasibility_cuts` | bool | `false` | Install the `type = feasibility` rows of `cuts_file` (CSV `type` column, or SDDP fcuts of an internal Parquet file) as `Σ −coeff·x ≥ rhs` on the last phase's state variables, no α; `false` skips them with a warning |
+| `cut_target_discount` | string | `"stage"` | Target PV factor of the splice: `"stage"` (annual factor x the last stage's `discount_factor` override; same-case cuts load as written) or `"annual"` (annual factor only, the behaviour before 1.4.0) |
 
 **Example:**
 
@@ -3011,8 +3585,9 @@ is controlled by `slp_iterations` (0 = single pass), `slp_tolerance`
 (ρ = 1e-6 \$ per km³/h per hour on |f̄ − f₀|).  The proximal term makes
 the SLP settle when the LP is degenerate: equal-cost vertices otherwise
 alternate between passes.  `linepack_cyclic` (default `true`) closes
-each stage with at least its initial line pack.  Set it to `false` for
-outage studies, so that the pack can be drawn down.
+the horizon with at least its initial line pack; the pack is carried
+across stages and phases (an SDDP state).  Set it to `false` for outage
+studies, so that the pack can be drawn down.
 
 | `gas_options` field | Default | Description |
 |---------------------|---------|-------------|
@@ -3025,7 +3600,7 @@ outage studies, so that the pack can be drawn down.
 | `slp_min_flow` | 1e-3 | Floor on \|f₀\| as a fraction of `fmax` |
 | `slp_initial_flow` | 0.1 | First-pass \|f₀\| as a fraction of `fmax` (no `reference_flow`) |
 | `slp_proximal_cost` | 1e-6 | ρ on \|f̄ − f₀\| (0 = off) |
-| `linepack_cyclic` | true | Each stage closes with at least its initial line pack |
+| `linepack_cyclic` | true | The horizon closes with at least its initial line pack |
 
 Every gas element accepts the common fields `uid` (integer, required),
 `name` (string), `active` (boolean or per-stage array, default active)
@@ -3044,6 +3619,7 @@ and `type` (free string tag, e.g. `lng_regas`, `fuel_gas_booster`,
 | `pressure_cost` | number\|array\|string | $/(bar²·h) | No | Cost on π; a tiny negative value (−1e-4) selects the highest-pressure optimum |
 | `p_init` | number | bar | No | Initial pressure of adjacent line-pack pipes |
 | `elevation` | number | m | No | Elevation above datum (default 0); see `elevation_exponent` |
+| `combustion_co2_factor` | number | tCO₂/km³ | No | CO₂ of burning the node gas (default 2.113 = 56.1 tCO₂/TJ × 37.67 GJ/km³, LHV): a `GasTurbine` generator without emission data of its own emits `heat_rate × combustion_co2_factor`, with no fuel price |
 
 **`gas_supply_array`** — source (field, import, LNG regasification).
 
@@ -3080,7 +3656,7 @@ and `type` (free string tag, e.g. `lng_regas`, `fuel_gas_booster`,
 | `weymouth_mode` | string | — | No | `radial` (default: fixed direction, tangents), `linearized` (meshed: signed flow, one equality per block, SLP) or `none` (capacity-only arc a → b, 0 ≤ f ≤ fmax, no pressure coupling: a transfer through a parallel system) |
 | `linearization` | string | — | No | `linearized` mode: `secant` (default) or `tangent` |
 | `reference_flow` | number | km³/h | No | `linearized` mode: signed first-pass reference flow f₀ (default `slp_initial_flow` · fmax) |
-| `linepack` | boolean | — | No | Model line pack (intra-stage cycle) |
+| `linepack` | boolean | — | No | Model line pack (a storage stock carried across stages and phases) |
 | `linepack_coeff` | number | km³/bar | No | Default: geometric volume / (Z·Pb) |
 | `linepack_pressure_ref` | number | bar | No | Linearisation pressure |
 | `linepack_ini` | number | km³ | No | Initial pack (default from the nodes' `p_init`) |
@@ -3130,7 +3706,8 @@ and `type` (free string tag, e.g. `lng_regas`, `fuel_gas_booster`,
 
 Outputs: `GasNode/{pressure_sol, pi_sol, balance_dual}` (gas price
 $/km³), `GasSupply/flow_sol`, `GasDemand/{load_sol, fail_sol}`,
-`GasPipe/{flow_sol | flow_in_sol, flow_out_sol, linepack_sol}` and the
+`GasPipe/{flow_sol | flow_in_sol, flow_out_sol, linepack_sol,
+linepack_dual, eini_sol, sini_sol, efin_sol}` and the
 exactness report `GasPipe/{weymouth_gap_sol, pressure_error_sol}`,
 `GasCompressor/{flow_sol, fuel_sol, ratio_sol, power_sol}`,
 `GasTurbine/{fuel_sol, pressure_gate_dual, derate_dual}`.
@@ -3307,6 +3884,44 @@ constraints under one name and tag; `user_constraint_file(s)` load
 PAMPL files.  All three are described in
 [User Constraints](user-constraints.md).
 
+**DecisionVariable** (`decision_variable_array`; also the entries of
+`UserModel.variable_array`):
+
+| Field | Type | Units | Required | Description |
+|-------|------|-------|----------|-------------|
+| `uid` | integer | — | Yes | Unique identifier |
+| `name` | string | — | Yes | Variable name, referenced in user constraints as `decision_variable('name').value` |
+| `active` | boolean | — | No | Activation flag (default: true) |
+| `type`, `description` | string | — | No | Category tag / free text |
+| `lower_bound` | number | user unit | No | Lower bound of the column.  Unset = `0` (non-negative), or free below when `obj_constant` is set; set a negative value (or `-LP_INFINITY`) for a free column |
+| `upper_bound` | number | user unit | No | Upper bound of the column (unset: free above) |
+| `cost` | number | $/user unit | No | Objective coefficient per unit of `value` (default 0), folded as `cost_type` says |
+| `cost_type` | string | — | No | `"raw"` (default: `cost · value` at face value, no probability, discount or duration), `"power"` (`value` is a rate: × block duration, like `Generator.gcost`) or `"energy"` (`value` is a total: probability × discount, no duration) |
+| `scope` | string | — | No | Column granularity: `"block"` (default, one per (scenario, stage, block)), `"stage"`, `"phase"` or `"global"` (one per (scene, phase) cell) |
+| `block` | integer | — | No | Single-block scope: the column exists only on this block uid (e.g. an end-of-horizon cost-to-go) |
+| `state` | boolean | — | No | Cross-phase state variable (coupled by the SDDP cuts); coarse scopes only, requires `link`.  Default false, except `scope = "global"` with several phases (implicit `state` + `link`) |
+| `link` | boolean | — | No | Link a `state` variable to its column in the previous phase (start value = previous end value) |
+| `nonanticipative` | boolean | — | No | `scope = "global"` only: one value for every scene (the active scenes are solved as one extensive-form LP per phase).  Default false |
+| `block_state` | boolean | — | No | Per-block storage state (like a reservoir volume): an incoming column pinned by the SDDP forward pass, the last block's column is the cross-phase state.  Block scope, requires `link`, exclusive with `state`.  Default false |
+| `initial_value` | number | user unit | No | `block_state` only: value of the incoming column at the first stage of the first phase (unset: `lower_bound`) |
+| `obj_constant` | number | $ | No | Objective constant of a mean-shifted (rebased) variable, added once per created column as given (not × `cost`, probability or discount) |
+| `integer` | boolean | — | No | Integer columns (binary when the bounds are exactly [0, 1]).  Default false |
+| `relax` | boolean | — | No | LP relaxation of an `integer` variable (a continuous phase or `--no-mip` relaxes it too).  Default false |
+
+**UserModel** (`user_model_array`):
+
+| Field | Type | Units | Required | Description |
+|-------|------|-------|----------|-------------|
+| `uid` | integer | — | Yes | Unique identifier |
+| `name` | string | — | Yes | Model name |
+| `active` | boolean | — | No | Activation flag (default: true) |
+| `description` | string | — | No | Free text |
+| `tag` | string | — | No | Output namespace: results land under `UserModel/<tag>/<name>_{sol,cost,dual}` (constraint slacks under `UserModel/<tag>/<con>/slack_sol`, `slack_neg_sol`) (unset: the model `name`) |
+| `variable_array` | array of DecisionVariable | — | No | Columns of the model (fields as above, each with its own `scope`) |
+| `constraint_array` | array of UserConstraint | — | No | Rows of the model ([§3.19](#319-user-constraint) fields) |
+
+Generated field tables: [Constraints](elements/constraints.md).
+
 ### 3.35 LNG Terminal
 
 **JSON array name:** `lng_terminal_array`.  An LNG tank with deliveries,
@@ -3323,6 +3938,12 @@ regasification and boil-off that fuels linked generators (formulation
 | `annual_standing_loss` | p.u./year | Boil-off |
 | `delivery` | m³/stage | Scheduled (contracted) cargo arrivals |
 | `delivery_cost` | $/m³ | Contract purchase price of `delivery` per stage (a constant of the objective; unset = costless) |
+| `delivery_mode` | — | When `delivery` lands: `uniform` (default; constant rate over the stage) or `arrival` (the whole stage volume in the stage's first block: a ship berthing at the stage start) |
+| `room_bound` | — | `arrival` only (default true): hard room for the landing cargo, `V_start + cargo (+ spot) ≤ emax`; the room is made before the ship berths by burning, flaring or releasing the cargo.  Dual: `LngTerminal/room_dual` [$/m³] |
+| `diversion_cost` | $/m³ | Avoidable cost of releasing (diverting / cancelling) the stage `delivery`: reroute, cancellation fee, profit share — never the purchase price (`delivery_cost` is sunk).  Set (or `diversion_value` set) = a release column `x ∈ [0, diversion_max]` per stage; unset = none |
+| `diversion_value` | $/m³ | Resale net-back of a released cargo (column cost `(diversion_cost − diversion_value)·delivery·x`) |
+| `diversion_max` | p.u. | Largest releasable share of the stage delivery (default 1) |
+| `diversion_integer` | — | All-or-nothing release (binary; MIP) when true; continuous by default |
 | `sendout_max` / `sendout_min` | m³/h | Regasification rate bounds on Σ heat_rate × generation, per block (each applies only when set) |
 | `enforce_sendout` | — | Apply `sendout_max` / `sendout_min` (default true; false ignores them, the former behaviour) |
 | `use_generator_fuel_curve` | — | Draw tank gas along each linked generator's own curve (`pmax_segments` / `heat_rate_segments`, scalar `heat_rate`, `Commitment.noload_fuel`) × the link `heat_rate` (then m³ per fuel unit); r_up backed at the top slope (default false: link `heat_rate` × P) |
@@ -3333,22 +3954,41 @@ regasification and boil-off that fuels linked generators (formulation
 | `spot_cost` | $/m³ | Spot purchase price per stage |
 | `spot_integer` | — | Whole cargoes (MIP: HiGHS / CPLEX, never CLP) when true; continuous by default |
 | `spot_annual_max` | cargoes/year | Cap on spot cargoes per planning year (8760-h windows of the horizon) |
-| `spillway_capacity` / `spillway_cost` | m³/h, $/m³ | Venting limit (default 1000 m³/h) and penalty |
+| `surplus_mode` | — | Outlet of the gas the plants cannot use before a ship: `hard` (take-or-pay; infeasible if they cannot), `reroute` (release at `diversion_cost`, default 3.21 $/m³) or `flare` (at `spillway_cost`); unset = from the `diversion_*` / `spillway_*` data, none = `hard` |
+| `spillway_capacity` / `spillway_cost` | m³/h, $/m³ | Flare outlet: limit (default 1000 m³/h; 0 = no flare) and O&M cost (default 1.1 $/m³) |
+| `flare_co2_factor` / `flare_ch4_factor` | t/m³ | CO₂ and CH₄ slip per m³ of LNG flared (defaults 1.224 and 0.0083); reported only in the cost objective (`flare_co2_sol`, `flare_ch4_sol`, `flare_co2e_sol`), never priced; counted (CO₂-eq) under `objective_mode = emissions` |
 | `use_state_variable` | — | Carry the tank level between phases |
-| `mean_production_factor` | MWh/m³ | Used to convert the state penalty `scost` |
+| `energy_equivalent_factor` | MWh/m³ | Converts the state penalty; default mean 1/heat_rate (alias `mean_production_factor`) |
 | `scost` | $/m³ | State-violation penalty |
 | `flow_conversion_rate` | — | m³/h × h → m³ (default 1) |
 | `generators` | — | Linked generators: `[{generator, heat_rate}]`, `heat_rate` in m³ LNG/MWh (default 1) |
+| `combustion_co2_factor` | tCO₂/m³ | CO₂ of burning one m³ of the LNG (default 1.268 = 56.1 tCO₂/TJ × 22.6 GJ/m³): a linked plant without emission data of its own emits `heat_rate × combustion_co2_factor`, with no fuel price |
+| `gas_node` | — | GasNode the regasified send-out feeds (uid or name); unset = no gas-network link |
+| `regas_factor` | km³/m³ | Gas per m³ of LNG regasified (default 0.6: 1 m³ LNG ≈ 600 Sm³); read only with `gas_node` |
 
 The linked generators burn tank gas priced by the tank balance dual
 (its shadow value), so their `gcost` should carry only the non-fuel VOM;
 the purchase cost goes on `delivery_cost` / `spot_cost`, and
-`spillway_cost` is the extra loss of venting or diverting a surplus
-cargo (not its price).  A spot cargo arrives in the first block of its
-stage and only fits if the tank has room (`emax`).  Outputs:
+`spillway_cost` is the O&M cost of the flare outlet (not the gas price,
+and no emission price; its emissions are only reported).  The gas is
+used first (plants, gas network); the rest goes out by `surplus_mode`
+(`hard`: nowhere, `reroute`: the `diversion_*` column, `flare`: the
+flare), never by a penalty; terminals never cold-vent.  A spot cargo arrives in the first block of its
+stage and only fits if the tank has room (`emax`; in `arrival` mode
+also the room row before berthing).  Outputs:
 `LngTerminal/spot_sol` (cargoes per stage), `spot_cost` (reduced cost),
-`spot_annual_dual`, `sendout_dual`; `lng_terminal("X").spot` is a PAMPL
-variable.  Example: [`cases/lng_spot_1b`](../cases/lng_spot_1b/README.md).
+`spot_annual_dual`, `sendout_dual`, `room_dual`, `diversion_sol`;
+`lng_terminal("X").spot` and `.diversion` are PAMPL variables.  Example: [`cases/lng_spot_1b`](../cases/lng_spot_1b/README.md).
+
+With `gas_node` set the terminal feeds the gas network: a send-out
+column `regas` [m³/h] per block drains the tank and injects
+`regas_factor · regas` [km³/h] into the node balance, bounded by
+`sendout_max` / `sendout_min` (shared with the linked generators' draw
+when there are any).  Outputs `LngTerminal/regas_sol` [m³/h] and
+`gas_injection_sol` [km³/h]; PAMPL `lng_terminal("X").regas`.  Do not
+also add a `GasSupply` of type `lng_regas` at the node (validation
+error: double count).  Example:
+[`cases/lng_gasnode_2n`](../cases/lng_gasnode_2n/README.md).
 
 ### 3.36 Reserve Market
 
@@ -3379,6 +4019,7 @@ outputs are described in [Reserve Market](reserve-market.md).
 | `offer_array` | array | $/MW·h | No | Price-only offers `{configuration, service, block, price, day}` |
 | `pivotal_array` | array | — | No | Optional pivotal flags `{service, block, group, day}` |
 | `participant_table`, `configuration_table`, `capacity_table`, `theta_table`, `offer_table`, `pivotal_table` | string | — | No | Input tables with more rows of the matching array |
+| `raw_offer_table` | string | — | No | Raw bidder-facing offer table, read from `<input_directory>/ReserveMarket/<name>.{parquet,csv}` (optionally sealed, `.gtseal`) and expanded in memory through the configuration mapping; exclusive with `offer_array` / `offer_table` (see the reserve-market guide, section 7, sealed offer book) |
 
 Example (one zone `z1`, one unit `g1`):
 
@@ -3422,9 +4063,11 @@ converter.  See [formulation §5.6 quater](formulation/mathematical-formulation.
 | `rating` | — | Post-contingency rating `normal`, `lte` or `ste` (unset: `contingency_rating`) |
 | `penalty` | $/MWh | Soft-row price (unset: `contingency_penalty`; both unset: hard rows) |
 | `generators` | — | Reserved for generator contingencies (Phase 1): a non-empty list is rejected |
+| `monitored` | — | Lines (uid or name) this contingency monitors; unset: every line with `Line.monitored` ≠ false.  Set: only these (exact outage × monitored pairs of an operator security list such as the PCP's; never more pairs than listed; `[]` monitors nothing) |
 
 The monitored lines are every in-service AC branch with a finite
-post-contingency limit and `Line.monitored` ≠ false.  The limit per
+post-contingency limit and `Line.monitored` ≠ false (or the
+contingency's own `monitored` list, when set).  The limit per
 direction is `ste_rating_*`, else `lte_rating_*`, else the base-case
 hard limit (`contingency_rating = ste`; `lte` skips the first step,
 `normal` uses the base-case limit).  A contingency that splits an
@@ -3445,6 +4088,133 @@ violations, convergence, rating use) and `contingency_flows_*.csv`
 violation, binding`, then block, outaged lines, pre-contingency flow and
 both directions' limits, for every added row and residual violation).
 A skipped islanding contingency is warned in the run log.
+
+### 3.38 Commodities and carrier processes (OSeMOSYS-style)
+
+Fuels and energy services that need no physics of their own (coal,
+oil products, uranium, "residential heating", "transport") are
+**commodities**: `CommodityNode`s with one balance row per block, like a
+bus.  A **carrier process** is a technology with any number of inputs
+and outputs on any carrier (`electric` → Bus, `commodity` →
+CommodityNode, `hydrogen`, `thermal`, `ammonia`), in fixed ratios per
+unit of activity, with up to 8 modes of operation sharing one
+capacity.  It follows the OSeMOSYS technology model
+([mapping](design/osemosys-mapping.md)); `scripts/osemosys2gtopt`
+converts OSeMOSYS models.  Units are the case's: the activity is a
+rate (power unit), a block's energy is `rate × hours`.
+
+| Array | Element |
+|-------|---------|
+| `commodity_node_array` | CommodityNode |
+| `commodity_storage_array` | CommodityStorage |
+| `commodity_demand_array` | CommodityDemand |
+| `carrier_process_array` | CarrierProcess |
+
+**CommodityNode**: `uid`, `name`, `active`, `type` (tag only).
+
+**CommodityStorage** has the fields of `HydrogenStorage` (§3.28) with
+`commodity_node` in place of `hydrogen_node`; "energy" below is the
+case's commodity energy unit (power unit × h):
+
+| Field | Type | Units | Required | Description |
+|-------|------|-------|----------|-------------|
+| `uid`, `name`, `active` | | — | Yes / Yes / No | As for every element |
+| `type` | string | — | No | Tag (e.g. `tank`, `stockpile`); metadata only |
+| `commodity_node` | integer\|string | — | No | CommodityNode the storage charges from and discharges to |
+| `input_efficiency` | number\|array\|string | p.u. | No | Charge efficiency (default 1) |
+| `output_efficiency` | number\|array\|string | p.u. | No | Discharge efficiency (default 1) |
+| `annual_standing_loss` | number\|array\|string | p.u./year | No | Self-discharge (linear: hourly drain = value/8760) |
+| `emin` / `emax` | number\|array\|string | energy | No | Stored-energy bounds |
+| `ecost` | number\|array\|string | $/energy | No | Holding cost on the stored energy |
+| `eini` / `efin` | number | energy | No | Initial energy / minimum terminal energy |
+| `efin_cost` | number | $/energy | No | Penalty per unit of `efin` shortfall (makes `efin` soft) |
+| `soft_emin` / `soft_emin_cost` | number\|array\|string | energy, $/energy | No | Soft minimum level and the penalty of its shortfall |
+| `capacity`, `expcap`, `expmod`, `capmax`, `annual_capcost`, `annual_derating`, `integer_expmod` | number\|array\|string, boolean | energy, $/energy-year | No | Installed size and its expansion, as for a battery |
+| `use_state_variable` | boolean | — | No | Carry the level across stages / phases (default `true`) |
+| `daily_cycle` | boolean | — | No | PLP-style daily-cycle scaling: close the level on each day (default `false`) |
+
+**CommodityDemand** has the fields of `HydrogenDemand` with
+`commodity_node`: a fixed service demand is `lmin = lmax = rate`; an
+annual demand that may be met in any block (OSeMOSYS
+`AccumulatedAnnualDemand`) is `min_energy`.
+
+| Field | Type | Units | Required | Description |
+|-------|------|-------|----------|-------------|
+| `uid`, `name`, `active` | | — | Yes / Yes / No | As for every element |
+| `type` | string | — | No | Tag; metadata only |
+| `commodity_node` | integer\|string | — | Yes | CommodityNode the offtake withdraws from |
+| `lmax` / `lmin` | number\|array\|string | power | No | Offtake rate bounds per (stage, block); `lmax` unset = unbounded, `lmin` default 0 |
+| `min_energy` / `max_energy` | number\|array\|string | energy/stage | No | Energy delivered per stage, `Σ dur·load` |
+| `min_energy_cost` | number\|array\|string | $/energy | No | Penalty below `min_energy` (set = soft, unset = hard) |
+| `price` | number\|array\|string | $/energy | No | Value of the offtake (price-responsive buyer); default 0 |
+
+Generated field tables: [Carriers](elements/carriers.md).
+
+**CarrierProcess**:
+
+| Field | Type | Units | Required | Description |
+|-------|------|-------|----------|-------------|
+| `uid`, `name`, `active` | | — | Yes / Yes / No | As for every element |
+| `type` | string | — | No | Tag; metadata only |
+| `inputs` / `outputs` | array of flows | — | No | `{"node_carrier": "commodity", "node": "OIL", "ratio": 1, "mode": 1}`; `node_carrier` default `commodity`, `ratio` [node unit per activity unit] default 1, `mode` default 1 |
+| `vcost` | number\|array\|string | $/energy | No | Variable cost per unit of activity, every mode |
+| `capacity_factor` | number\|array\|string | p.u. | No | Usable share of the capacity per (stage, block); default 1 |
+| `capacity_to_activity` | number | activity/capacity | No | Activity rate of one capacity unit (OSeMOSYS `CapacityToActivityUnit`, 31.536 PJ/GW-yr); default 1 |
+| `capacity` | number\|array\|string | capacity | No | Residual (existing) capacity per stage; unset with no expansion = no capacity limit |
+| `capmin` | number\|array\|string | capacity | No | Minimum installed capacity per stage |
+| `annual_fixed_cost` | number\|array\|string | $/capacity-year | No | Fixed cost of the whole installed capacity (residual + built) |
+| `lifetime` | number | years | No | Each build retires `lifetime` years after its stage: its capacity and its annuity leave `capainst` / `capacost`; unset = never retires |
+| `expcap`, `expmod`, `capmax`, `annual_capcost`, `annual_derating`, `integer_expmod`, `overnight_capcost`, `economic_life`, `wacc` | number\|array\|string, boolean | capacity, $/capacity-year | No | Capacity expansion, as for a converter |
+
+The capacity row is `Σ_m activity_m ≤ capacity_factor ×
+capacity_to_activity × capainst` per block.  `lifetime` needs the build
+and its retirement stage in the same phase (an error otherwise).
+
+### 3.39 Data Center
+
+An AI data center (`datacenter_array`) is a site at a bus that sells
+**tokens**.  Its GPU cohorts are synthesised into sink demands
+`<dc>_<cohort>` (`type: "datacenter"`, `sink_price: 0`) that carry the
+IT load, its expansion and the retirement of each vintage; the site
+adds the facility envelope, a capped token market, a firm share, a
+curtailment budget and optional spatial shifts.  Formulation:
+[§5.21](formulation/mathematical-formulation.md#521-data-center-token-market).
+Element guide: [Data center](elements/demand.md#data-center-datacenter_array).
+
+| Field | Type | Unit | Required | Description |
+|-------|------|------|----------|-------------|
+| `uid`, `name`, `active`, `type` | | | Yes (uid, name) | Identity; cohort demands are named `<name>_<cohort>` |
+| `bus` | integer\|string | | Yes | Bus of the site |
+| `cohort_array` | array | | Yes | GPU cohorts (below) |
+| `token_tranches` | array | | No | Token-demand curve: `{price, quantity}` per tranche, at most 8 |
+| `firm_share` | number | p.u. | No | Share φ of the built IT capacity served every block; default 0 |
+| `utilization` | number | p.u. | No | Nominal utilisation ν in the budget row; default 1 |
+| `curtail_budget` | number | p.u. | No | Largest unserved share ψ of the nominal window energy; unset = no budget row |
+| `flex_window` | string | | No | Window of the budget: `"day"` (default, 24 h of real block hours) or `"stage"` |
+| `shift_array` | array | | No | Spatial shifts `{datacenter, cost, quantity}`, at most 8 |
+| `capacity`, `expcap`, `expmod`, `capmax`, `annual_capcost`, `annual_derating`, `integer_expmod`, `overnight_capcost`, `economic_life`, `wacc`, `fixed_om_cost` | number\|array\|string, boolean | MW, \$/MW-year | No | Facility (shell + connection) envelope `Σ_k load_k ≤ F` and its expansion; unset = no envelope |
+| `lifetime` | number | years | No | Facility service life (retirement of each build) |
+
+Cohort (`cohort_array` entry):
+
+| Field | Type | Unit | Required | Description |
+|-------|------|------|----------|-------------|
+| `uid`, `name`, `active` | | | Yes (uid, name) | Identity; `active` defaults to the site's |
+| `tokens_per_mwh` | number | Gtok/MWh | Yes | Token yield η of the vintage (> 0) |
+| `capacity`, `expcap`, `expmod`, `capmax`, `annual_capcost`, `overnight_capcost`, `economic_life`, `wacc`, `fixed_om_cost`, `integer_expmod` | number\|array\|string, boolean | MW, \$/MW-year | capacity or expansion | IT capacity of the vintage and its expansion (Demand fields) |
+| `lifetime` | number | years | No | Service life: the vintage leaves `capainst` and its annuity at that age (Demand `lifetime`) |
+
+Token tranche: `price` [\$/Gtok] and `quantity` [Gtok/h, average rate over
+the stage], both per-stage schedules.  Shift: `datacenter` (target
+site), `cost` [\$/Gtok, default 0], `quantity` [Gtok/h, unset = none].
+
+Validation: a tranche with a positive price and no `quantity` together with
+no `capmax` on the facility nor on every expandable cohort is an error
+(the LP would build without limit).  `firm_share < 0.5` (flexible share
+over 50 %) and `curtail_budget > 0.05` raise warnings.
+`model_options.datacenter_priority` (`"below_public"` default,
+`"economic"`) decides whether a data center may outbid public demand
+([planning options](planning-options.md)).
 
 ## 4. External Data Files
 
@@ -3497,7 +4267,7 @@ output/
 │   └── balance_dual.csv      # Marginal costs per bus
 ├── Generator/
 │   ├── generation_sol.csv    # Generation dispatch
-│   └── generation_cost.csv   # Generation costs
+│   └── generation_cost.csv   # Reduced costs of generation
 └── Demand/
     ├── load_sol.csv           # Served load
     ├── fail_sol.csv           # Unserved demand
@@ -3505,8 +4275,18 @@ output/
     └── ...
 ```
 
-Output files use the same tabular format as input files, with
-`scenario`, `stage`, `block`, and `uid:<N>` columns.
+Output files use a long layout, not the wide `uid:<N>` layout of the
+input files: one row per non-zero `(scenario, stage, block, uid)` cell
+with the value in `value` (see [usage: output files](usage.md#output-files)).
+
+The suffix of a file says what it holds: `_sol` the primal solution,
+`_dual` the dual value of a row, `_cost` the **reduced cost** of a column
+(not a cost paid).  By default (`write_out` unset) gtopt writes every
+primal solution and dual and the reduced costs of Generator and Line
+only.  The files of each element are listed in the **Output** subsection
+of its element reference section (e.g. [generation](elements/generation.md),
+[demand](elements/demand.md)); see also
+[Usage — Output Files](usage.md#output-files).
 
 ---
 

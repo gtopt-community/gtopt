@@ -71,6 +71,11 @@ struct Bus
   /// `shunt_q · |V|²` (positive = capacitive, e.g. line charging or a
   /// fixed capacitor bank; negative = reactor).
   OptReal shunt_q {};
+  /// Shunt active injection at 1 p.u. [MW]; the AC power flow consumes
+  /// `shunt_p · |V|²` (positive = a constant-conductance load, e.g. a
+  /// resistive shunt or corona loss; negative = conductance generation).
+  /// The DC LP ignores it (AC check / LinDistFlow / stability data).
+  OptReal shunt_p {};
   /// Radial zone membership for `model_options.ldf_radiality` (default
   /// true).  A `false` bus belongs to a meshed sector: the radiality
   /// rows skip the lines between two meshed buses and treat a meshed
@@ -81,6 +86,11 @@ struct Bus
   /// unset: from the voltage threshold.
   OptName network_model {};
   /// @}
+
+  /// Optional geographic position, WGS84 decimal degrees (EPSG:4326).
+  /// Pure metadata for maps and exports: never read by the LP.
+  OptReal lat {};  ///< Latitude [deg], -90..90 (north positive)
+  OptReal lon {};  ///< Longitude [deg], -180..180 (east positive)
 
   /**
    * @brief Determines if Kirchhoff's law should be applied

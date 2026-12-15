@@ -23,16 +23,21 @@ File format (tabular with comment lines starting with #)::
     # header (per delivery)
     StageIndex  DeliveryVolume
 
-Field semantics (from ``genpdgnl.f``):
+Field semantics (from ``genpdgnl.f`` ``LeeTermGnl``; volumes are kept in
+the file unit, assumed m³ — PLP itself works in 10³ m³ internally,
+``VMax/1e3`` at line 336, and scales costs back by ``1e3``):
 
-- **VMax**: maximum tank volume [m³]
-- **Vini**: initial tank volume [m³]
-- **CGnl**: fuel cost [$/m³] (used to compute generator variable cost)
-- **CVer**: venting penalty cost [$/m³]
-- **CReg**: regasification cost [$/m³]
-- **CAlm**: storage holding cost [$/m³/day]
-- **GnlRen**: LNG-to-gas conversion efficiency [p.u.]
-- **Efficiency** (per generator): generator thermal efficiency [p.u.]
+- **VMax**: maximum tank volume [m³] (l.336)
+- **Vini**: initial tank volume [m³] (l.337)
+- **CGnl**: read but never used by PLP (l.331; ``TGnl%CGnl`` is not set)
+- **CVer**: venting cost [$/m³] (l.133 ``CVer·1e3/FPhi`` on 10³ m³)
+- **CReg**: regasification cost; PLP sets the linked central's variable
+  cost to ``CReg / Efficiency`` [$/MWh] (l.363)
+- **CAlm**: storage holding cost [$/m³/day] (l.339 ``/24``, l.132 ``× edur``
+  on the end-of-stage volume)
+- **GnlRen**: LNG energy factor; with **Efficiency** (per generator)
+  ``GnlRen × Efficiency × 3.6`` is the MWh per m³ (l.36)
+- **Deliveries**: per-stage volume [m³] (l.388)
 
 The combined heat rate for a linked generator is::
 

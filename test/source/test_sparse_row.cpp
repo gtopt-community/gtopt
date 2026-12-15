@@ -1,4 +1,10 @@
+#include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <random>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -284,5 +290,131 @@ TEST_SUITE("SparseRow")
       constexpr auto idx = row_index_size(arr);
       static_assert(idx == RowIndex {3});
     }
+  }
+
+  TEST_CASE("reserve keeps overwrite and sum semantics")
+  {
+    // The hot LP builders reserve their rows up front; the coefficients
+    // must be the same as without: `row[c] = v` overwrites a repeated
+    // column, `row[c] += v` sums it, in any insert order.
+    const std::array<std::pair<int, double>, 7> writes {{
+        {5, 1.0},
+        {2, -2.0},
+        {5, 3.0},
+        {9, 0.5},
+        {2, 4.0},
+        {0, 7.0},
+        {9, -0.5},
+    }};
+    const auto build = [&](bool reserve, bool sum)
+    {
+      SparseRow row;
+      if (reserve) {
+        row.reserve(writes.size());
+      }
+      for (const auto& [c, v] : writes) {
+        if (sum) {
+          row[ColIndex {c}] += v;
+        } else {
+          row[ColIndex {c}] = v;
+        }
+      }
+      return row.cmap;
+    };
+    for (const bool sum : {false, true}) {
+      const auto plain = build(false, sum);
+      const auto reserved = build(true, sum);
+      CHECK(plain == reserved);
+      CHECK(plain.size() == 4);
+    }
+    const auto over = build(true, false);
+    CHECK(over.at(ColIndex {5}) == doctest::Approx(3.0));
+    CHECK(over.at(ColIndex {2}) == doctest::Approx(4.0));
+    CHECK(over.at(ColIndex {9}) == doctest::Approx(-0.5));
+    const auto summed = build(true, true);
+    CHECK(summed.at(ColIndex {5}) == doctest::Approx(4.0));
+    CHECK(summed.at(ColIndex {2}) == doctest::Approx(2.0));
+    CHECK(summed.at(ColIndex {9}) == doctest::Approx(0.0));
+    // Keys stay sorted.
+    std::vector<ColIndex> keys;
+    for (const auto& [c, v] : summed) {
+      keys.push_back(c);
+    }
+    CHECK(std::ranges::is_sorted(keys));
+  }
+
+  TEST_CASE("set_coeff_back equals operator[] assignment bitwise")
+  {
+    // `set_coeff_back` appends with an end hint when the column is above
+    // every key, else falls back to `cmap[c] = e`: the row must be the
+    // same as with plain `row[c] = e` for ANY write sequence (ascending
+    // appends, repeats, out-of-order keys, signed zeros).
+    const auto same = [](const SparseRow::cmap_t& a, const SparseRow::cmap_t& b)
+    {
+      if (a.size() != b.size()) {
+        return false;
+      }
+      auto ia = a.begin();
+      auto ib = b.begin();
+      for (; ia != a.end(); ++ia, ++ib) {
+        const auto [ka, va] = *ia;
+        const auto [kb, vb] = *ib;
+        if (ka != kb
+            || std::bit_cast<std::uint64_t>(va)
+                != std::bit_cast<std::uint64_t>(vb))
+        {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    std::mt19937 rng {2026};  // NOLINT(bugprone-random-generator-seed)
+    std::uniform_int_distribution<int> pick_col(0, 40);
+    std::uniform_int_distribution<int> pick_kind(0, 9);
+    std::uniform_real_distribution<double> pick_val(-3.0, 3.0);
+    int bad = 0;
+    for (int trial = 0; trial < 400; ++trial) {
+      SparseRow ref;
+      SparseRow fast;
+      if (trial % 2 == 0) {
+        fast.reserve(8);
+      }
+      int next = 0;  // ascending "new column" stream
+      for (int w = 0; w < 30; ++w) {
+        const int kind = pick_kind(rng);
+        // 60 %: a new, larger column (the build pattern); 40 %: any key
+        const int c = kind < 6 ? next++ : pick_col(rng);
+        double v = pick_val(rng);
+        if (kind == 9) {
+          v = (w % 2 == 0) ? 0.0 : -0.0;
+        }
+        ref[ColIndex {c}] = v;
+        fast.set_coeff_back(ColIndex {c}, v);
+      }
+      if (!same(ref.cmap, fast.cmap)) {
+        ++bad;
+      }
+    }
+    CHECK(bad == 0);
+
+    SparseRow row;
+    row.set_coeff_back(ColIndex {3}, 1.0)
+        .set_coeff_back(ColIndex {7}, 2.0)
+        .set_coeff_back(ColIndex {5}, 3.0)  // below the last key
+        .set_coeff_back(ColIndex {7}, -4.0);  // overwrite of the last key
+    REQUIRE(row.size() == 3);
+    CHECK(row.get_coeff(ColIndex {3}) == doctest::Approx(1.0));
+    CHECK(row.get_coeff(ColIndex {5}) == doctest::Approx(3.0));
+    CHECK(row.get_coeff(ColIndex {7}) == doctest::Approx(-4.0));
+    std::vector<ColIndex> keys;
+    for (const auto& [c, v] : row.cmap) {
+      keys.push_back(c);
+    }
+    CHECK(std::ranges::is_sorted(keys));
+    // -0.0 is stored as -0.0 (no `0.0 + v` round trip).
+    SparseRow z;
+    z.set_coeff_back(ColIndex {1}, -0.0);
+    CHECK(std::signbit(z.get_coeff(ColIndex {1})));
   }
 }

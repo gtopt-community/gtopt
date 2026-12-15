@@ -73,7 +73,8 @@ TEST_CASE("stationary_gap_floor default is off (-1e30)")  // NOLINT
   ir.upper_bound = 188.2e6;
   ir.gap = (ir.upper_bound - ir.lower_bound) / ir.upper_bound;
   ir.gap_change = 0.0;
-  ir.ub_best_change = 0.0;  // default stationary_bound = ub_best
+  ir.ub_best_change = 0.0;  // default stationary_bound = ub_best_lb:
+  ir.lb_change = 0.0;  // the best UB and the LB both stalled
   const auto c = evaluate_convergence_check(
       ir, IterationIndex {5}, IterationIndex {0}, def, 5, 0);
   CHECK(c.converged());

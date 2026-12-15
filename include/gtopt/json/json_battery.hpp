@@ -184,7 +184,11 @@ struct json_data_contract<Battery>
       json_number_null<"energy_power_ratio", OptReal>,
       json_variant_null<"offtake", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
       json_number_null<"cost_eps", OptReal>,
-      json_string_null<"flow_mode", OptName>>;
+      json_string_null<"flow_mode", OptName>,
+      json_number_null<"lat", OptReal>,
+      json_number_null<"lon", OptReal>,
+      json_number_null<"cycle_window", OptReal>,
+      json_number_null<"energy_equivalent_factor", OptReal>>;
 
   /**
    * @brief Converts a Battery object to a tuple for JSON serialization
@@ -252,7 +256,11 @@ struct json_data_contract<Battery>
                                  battery.energy_power_ratio,
                                  battery.offtake,
                                  battery.cost_eps,
-                                 battery.flow_mode);
+                                 battery.flow_mode,
+                                 battery.lat,
+                                 battery.lon,
+                                 battery.cycle_window,
+                                 battery.energy_equivalent_factor);
   }
 };
 }  // namespace daw::json

@@ -283,9 +283,11 @@ class PlpWriter:
     def gtopt_set(self) -> list[str]:
         """``gtopt --set`` overrides for solving the read-back case alike.
 
-        plp2gtopt makes reservoir ``emin`` soft (``strict_storage_emin =
-        false``, PLP's per-stage emin), while a gtopt case defaults to a
-        hard ``emin``.
+        Pins ``strict_storage_emin = true`` (the hard vmin of a gtopt
+        case) for the read-back solve.  plp2gtopt writes it too since
+         (it wrote ``false`` before); the pin keeps the
+        comparison right when the read-back case is converted with the
+        lax mode.
         """
         mo = self.case.options.get("model_options") or {}
         strict = mo.get("strict_storage_emin", True)
@@ -304,6 +306,13 @@ class PlpWriter:
         )
         if rate:
             flags += ["-d", f"{rate}"]
+        # plp2gtopt --rules-mode hard_first writes battery_cost_eps = 0.1
+        # when not given; carry the case's own value (gtopt default 0).
+        mo = self.case.options.get("model_options") or {}
+        if self.case.elements("battery_array"):
+            flags += ["--battery-cost-eps", f"{mo.get('battery_cost_eps', 0.0)}"]
+        if mo.get("loss_cost_eps") is not None:
+            flags += ["--loss-cost-eps", f"{mo['loss_cost_eps']}"]
         return flags
 
     # ── naming / numbering ─────────────────────────────────────────────

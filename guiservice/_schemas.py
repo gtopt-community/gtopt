@@ -8,13 +8,24 @@ Three exports:
 * ``MODEL_OPTION_KEYS`` / ``nest_model_options`` — flat form keys that
   belong under ``options.model_options``.
 
-Pure data — no executable logic.  Imported by :mod:`guiservice.app` and
+The hand-written schemas below are the curated forms (labels, field
+order, select options).  :func:`_merge_catalog` completes them from the
+generated contract catalog ``data/element_catalog.json``
+(:mod:`guiservice.catalog_gen`): every ``System`` array gets a form, and
+every contract field missing from a curated form is appended as an
+``advanced`` field, so the GUI cannot fall behind the model again.
+
+Imported by :mod:`guiservice.app` and
 re-exported for back-compat with existing call sites:
 
     from guiservice.app import OPTIONS_SCHEMA  # still works.
 """
 
 from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, cast
 
 # ---------------------------------------------------------------------------
 # Schema definitions – mirrors the C++ JSON interfaces in include/gtopt/json/
@@ -125,7 +136,7 @@ def nest_model_options(options: dict) -> dict:
     return out
 
 
-ELEMENT_SCHEMAS = {
+ELEMENT_SCHEMAS: dict[str, dict[str, Any]] = {
     "bus": {
         "label": "Bus",
         "fields": [
@@ -615,6 +626,8 @@ ELEMENT_SCHEMAS["future_cost"] = {
         {"name": "cut_source_discount_rate", "type": "number", "required": False},
         {"name": "cut_pv_offset_hours", "type": "number", "required": False},
         {"name": "cut_missing_state", "type": "string", "required": False},
+        {"name": "cut_target_discount", "type": "string", "required": False},
+        {"name": "load_feasibility_cuts", "type": "boolean", "required": False},
     ],
 }
 
@@ -644,3 +657,92 @@ ELEMENT_TO_ARRAY_KEY = {
     "user_constraint": "user_constraint_array",
     "future_cost": "future_cost_array",
 }
+
+
+# ---------------------------------------------------------------------------
+# Generated catalog (guiservice/catalog_gen.py) -> complete the schemas
+# ---------------------------------------------------------------------------
+
+CATALOG_PATH = Path(__file__).resolve().parent / "data" / "element_catalog.json"
+
+#: Element groups of the navigation, in order: ``[{slug, title, elements}]``.
+ELEMENT_GROUPS: list[dict[str, Any]] = []
+
+#: Option sections (top level + nested objects) of the generated catalog.
+OPTION_SECTIONS: list[dict[str, Any]] = []
+
+#: Number of leading non-required fields a generated form shows before
+#: the "more fields" fold.
+_PRIMARY_FIELDS = 10
+
+
+def load_catalog(path: Path = CATALOG_PATH) -> dict[str, Any]:
+    """The generated catalog, or an empty one when the file is missing."""
+    try:
+        return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {}
+
+
+def _enrich(field: dict[str, Any], gen: dict[str, Any], key_of: dict[str, str]) -> None:
+    """Copy description / unit / default / ref of a generated field."""
+    for attr in ("description", "unit", "default", "item_type"):
+        if attr in gen and attr not in field:
+            field[attr] = gen[attr]
+    if "ref" in gen and "ref" not in field:
+        field["ref"] = key_of.get(gen["ref"], gen["ref"])
+
+
+def _merge_catalog(catalog: dict[str, Any]) -> None:
+    """Complete ``ELEMENT_SCHEMAS`` / ``ELEMENT_TO_ARRAY_KEY`` from *catalog*."""
+    elements: dict[str, Any] = catalog.get("elements", {})
+    curated_by_array = {array: key for key, array in ELEMENT_TO_ARRAY_KEY.items()}
+    # generated key -> GUI key (curated keys win: "reservoir_seepage" -> "seepage")
+    key_of = {gk: curated_by_array.get(el["array"], gk) for gk, el in elements.items()}
+    for gkey, el in elements.items():
+        key = key_of[gkey]
+        gen_fields = {f["name"]: f for f in el["fields"]}
+        if key in ELEMENT_SCHEMAS:
+            spec = ELEMENT_SCHEMAS[key]
+            have = {f["name"] for f in spec["fields"]}
+            for field in spec["fields"]:
+                if field["name"] in gen_fields:
+                    _enrich(field, gen_fields[field["name"]], key_of)
+            for name, gen in gen_fields.items():
+                if name not in have:
+                    extra = dict(gen, advanced=True)
+                    if "ref" in extra:
+                        extra["ref"] = key_of.get(extra["ref"], extra["ref"])
+                    spec["fields"].append(extra)
+        else:
+            fields = []
+            shown = 0
+            for gen in el["fields"]:
+                field = dict(gen)
+                if "ref" in field:
+                    field["ref"] = key_of.get(field["ref"], field["ref"])
+                primary = field["required"] or field["name"] in ("uid", "name")
+                if not primary:
+                    shown += 1
+                    primary = shown <= _PRIMARY_FIELDS and field["type"] != "json"
+                if not primary:
+                    field["advanced"] = True
+                fields.append(field)
+            ELEMENT_SCHEMAS[key] = {"label": el["label"], "fields": fields}
+            ELEMENT_TO_ARRAY_KEY[key] = el["array"]
+        ELEMENT_SCHEMAS[key].setdefault("plural", el.get("plural", el["label"] + "s"))
+        ELEMENT_SCHEMAS[key]["type"] = el["type"]
+    ELEMENT_GROUPS.clear()
+    for group in catalog.get("groups", []):
+        ELEMENT_GROUPS.append(
+            {
+                "slug": group["slug"],
+                "title": group["title"],
+                "elements": [key_of.get(k, k) for k in group["elements"]],
+            }
+        )
+    OPTION_SECTIONS.clear()
+    OPTION_SECTIONS.extend(catalog.get("options", []))
+
+
+_merge_catalog(load_catalog())

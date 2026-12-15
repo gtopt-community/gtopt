@@ -48,7 +48,7 @@ from gtopt_shared.pampl_ident import (
     pampl_ident,
     penalty_param_name,
 )
-from gtopt_shared.pampl_rhs import pampl_rhs_vector
+from gtopt_shared.pampl_rhs import pampl_rhs_clause, pampl_rhs_vector
 
 __all__ = [
     "DEFAULT_EMISSIONS_FILE",
@@ -78,6 +78,7 @@ __all__ = [
     "apply_emission_defaults_from_file",
     "load_emission_defaults",
     "pampl_ident",
+    "pampl_rhs_clause",
     "pampl_rhs_vector",
     "parse_bus_kv",
     "penalty_param_name",

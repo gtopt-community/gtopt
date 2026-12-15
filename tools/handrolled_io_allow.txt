@@ -1,0 +1,37 @@
+# Allowlist of tools/check_handrolled_io.py: files that may keep code the
+# check flags as hand-rolled JSON / CSV.  One entry per line:
+#
+#   <path relative to the checkout> | <reason>
+#
+# An entry needs a reason.  A full-tree run fails on an entry whose file
+# is gone or no longer has a finding: delete it when the code is fixed.
+# New entries need a real reason (a canonical / signed byte layout, a
+# native non-CSV format, a literal parsed by daw_json_link), never "too
+# much work".  Conversions still to do are marked FOLLOW-UP.
+
+# --- Signed / canonical byte layouts (committed vectors, RFC 8785 JCS) ---
+source/json_canonical.cpp | RFC 8785 (JCS) canonical writer (moved from attestation.cpp; attestations + merge_by_uid); byte layout pinned by test/fixtures/certification vectors
+source/case_credential.cpp | signed case credential: canonical byte layout pinned by committed certification vectors
+source/output_cert.cpp | signed output certificate: canonical byte layout pinned by committed certification vectors
+source/run_policy.cpp | signed run policy (Ed25519): canonical byte layout pinned by committed vectors
+source/cut_audit.cpp | cut-audit manifest + CutVerifyReport: hashed/sealed canonical layout; FOLLOW-UP to daw only with new vectors
+source/cut_audit_lp.cpp | cut-audit LP digest lines (hashed canonical layout shared with cut_audit.cpp)
+source/lp_fingerprint.cpp | LP fingerprint layout compared byte-for-byte with committed goldens in integration_test/fingerprints/
+
+# --- JSON tooling that works on JSON text by design ---
+source/json_schema.cpp | JSON Schema generator: emits schema text from the type registry; FOLLOW-UP to a daw document model
+source/run_manifest.cpp | run manifest embeds raw sub-documents (options, cut_audit, credential, policy, fingerprints) already serialised by daw; FOLLOW-UP to json_raw members
+source/gtopt_json_io_write.cpp | splices the daw-serialised provenance object into the daw-serialised planning document
+source/names_registry.cpp | empty-registry JSON literal parsed by daw_json_link (input, not output)
+source/unit_registry.cpp | empty-registry JSON literal parsed by daw_json_link (input, not output)
+source/validate_planning.cpp | user-facing error message quoting JSON option syntax, not a JSON document
+source/ac_check.cpp | capacitor-planning JSON overlay written for the user to merge; FOLLOW-UP to a daw struct
+
+# --- Not CSV files: comma-separated lists inside other formats ---
+include/gtopt/planning_enums.hpp | comma-separated option flag list (CLI / option text), not a CSV file
+include/gtopt/solution_csv.hpp | solution_csv_header(): header string for tests; solution.csv itself is written by Arrow
+source/sddp_cut_transfer.cpp | uid list inside a key=value cut-transfer block, not a CSV file
+tools/nightly_crosscheck.py | lcov tracefile records (DA:<line>,<hits>), not CSV
+scripts/plp2gtopt/planos_parser.py | PLP .dat records (comma or whitespace separated Fortran list-directed input), not CSV
+scripts/psse2gtopt/raw_parser.py | PSS/E RAW records (single-quoted strings, '/' comments), not CSV
+scripts/plexos2gtopt/aemo_isp_constraints.py | quotes an element name inside a gtopt PAMPL expression, not JSON

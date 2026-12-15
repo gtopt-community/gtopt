@@ -13,7 +13,9 @@
 
 #pragma once
 
+#include <array>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 
@@ -25,9 +27,14 @@
 #include <gtopt/capacitor_lp.hpp>
 #include <gtopt/capacity_profile_lp.hpp>
 #include <gtopt/carrier_converter_lp.hpp>
+#include <gtopt/carrier_process_lp.hpp>
 #include <gtopt/collection.hpp>
 #include <gtopt/commitment_lp.hpp>
+#include <gtopt/commodity_demand_lp.hpp>
+#include <gtopt/commodity_node_lp.hpp>
+#include <gtopt/commodity_storage_lp.hpp>
 #include <gtopt/converter_lp.hpp>
+#include <gtopt/datacenter_lp.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/demand_profile_lp.hpp>
@@ -60,6 +67,7 @@
 #include <gtopt/lp_matrix_options.hpp>
 #include <gtopt/mip_start.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/output_plan.hpp>
 #include <gtopt/phase_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/plant_lp.hpp>
@@ -89,6 +97,7 @@
 namespace gtopt
 {
 class LinearInterface;
+class OutputSceneSink;
 
 /**
  * @concept AddToLP
@@ -205,9 +214,14 @@ static_assert(AddToLP<ThermalStorageLP>);
 static_assert(AddToLP<HydrogenNodeLP>);
 static_assert(AddToLP<HydrogenStorageLP>);
 static_assert(AddToLP<HydrogenDemandLP>);
+static_assert(AddToLP<DataCenterLP>);
 static_assert(AddToLP<AmmoniaNodeLP>);
 static_assert(AddToLP<AmmoniaStorageLP>);
 static_assert(AddToLP<CarrierConverterLP>);
+static_assert(AddToLP<CommodityNodeLP>);
+static_assert(AddToLP<CommodityStorageLP>);
+static_assert(AddToLP<CommodityDemandLP>);
+static_assert(AddToLP<CarrierProcessLP>);
 static_assert(AddToLP<AllowancePoolLP>);
 static_assert(AddToLP<ConverterLP>);
 static_assert(AddToLP<ReserveZoneLP>);
@@ -249,6 +263,8 @@ static_assert(AddToLP<ReservoirProductionFactorLP>);
 static_assert(AddToLP<FlowRightLP>);
 static_assert(AddToLP<VolumeRightLP>);
 static_assert(AddToLP<LngTerminalLP>);
+// An attached LNG terminal stamps its send-out into the GasNode balance.
+static_assert(lp_type_index_v<GasNodeLP> < lp_type_index_v<LngTerminalLP>);
 static_assert(AddToLP<DecisionVariableLP>);
 // DecisionVariableLP builds its `phase` / `global`-scoped columns (incl. the
 // AMPL `state` α) once per (scene, phase) cell in the `add_cell_cols`
@@ -274,7 +290,9 @@ static_assert(HasAddCellCols<UserModelLP>);
 // Ordering: UserModelLP reuses the same resolver/registry as
 // UserConstraintLP and may reference reservoir/AMPL terminal columns, so it
 // sits AFTER UserConstraintLP in the type list (before the planning-only
-// FutureCostLP).
+// FutureCostLP).  Its block/stage variable COLUMNS are built earlier, in a
+// pre-pass right before the first UserConstraintLP of each (scenario,
+// stage), so standalone constraints can reference them.
 static_assert(lp_type_index_v<UserModelLP> > lp_type_index_v<UserConstraintLP>);
 
 // FutureCostLP is a planning-level element: GLOBAL-scope build + output, with
@@ -372,6 +390,20 @@ public:
                     LpMatrixOptions flat_opts = {},
                     SystemKind kind = SystemKind::forward);
 
+  /// `SystemLP` keeps a reference to @p system and re-reads it whenever
+  /// it rebuilds its collections (write-out, apertures, eviction), so a
+  /// temporary `System` would dangle: binding one is a compile error
+  ///.
+  SystemLP(System&& system,
+           SimulationLP& simulation,
+           PhaseLP phase,
+           SceneLP scene,
+           LpMatrixOptions flat_opts = {},
+           SystemKind kind = SystemKind::forward) = delete;
+  SystemLP(System&& system,
+           SimulationLP& simulation,
+           const LpMatrixOptions& flat_opts = {}) = delete;
+
   /// Forward (regular) vs aperture (simplified backward-pass) system.
   /// State variables/links registered by this LP route to the matching
   /// registry in `SimulationLP` (see `SystemKind`).
@@ -422,7 +454,9 @@ public:
   // gating — "one true source for u_commit".  CommitmentLP
   // also runs BEFORE FuelLP / EmissionSourceLP so the
   // no-load fuel burn (`Commitment.noload_fuel · u`) can join the fuel
-  // offtake and emission rows.  Keep in sync with
+  // offtake and emission rows.  GasNodeLP runs BEFORE LngTerminalLP so a
+  // terminal attached to a node (`LngTerminal.gas_node`) finds the gas
+  // balance rows its send-out stamps into.  Keep in sync with
   // `lp_element_types_t` in `lp_element_types.hpp`.
   using collections_t = std::tuple<Collection<BusLP>,
                                    Collection<DemandLP>,
@@ -431,6 +465,7 @@ public:
                                    Collection<GeneratorProfileLP>,
                                    Collection<DemandProfileLP>,
                                    Collection<CapacityProfileLP>,
+                                   Collection<DataCenterLP>,
                                    Collection<BatteryLP>,
                                    Collection<CapacitorLP>,
                                    Collection<ThermalNodeLP>,
@@ -441,6 +476,10 @@ public:
                                    Collection<AmmoniaNodeLP>,
                                    Collection<AmmoniaStorageLP>,
                                    Collection<CarrierConverterLP>,
+                                   Collection<CommodityNodeLP>,
+                                   Collection<CommodityStorageLP>,
+                                   Collection<CommodityDemandLP>,
+                                   Collection<CarrierProcessLP>,
                                    Collection<AllowancePoolLP>,
                                    Collection<ReserveZoneLP>,
                                    Collection<ReserveProvisionLP>,
@@ -464,8 +503,8 @@ public:
                                    Collection<ReservoirProductionFactorLP>,
                                    Collection<FlowRightLP>,
                                    Collection<VolumeRightLP>,
-                                   Collection<LngTerminalLP>,
                                    Collection<GasNodeLP>,
+                                   Collection<LngTerminalLP>,
                                    Collection<GasSupplyLP>,
                                    Collection<GasDemandLP>,
                                    Collection<GasPipeLP>,
@@ -697,12 +736,16 @@ public:
    *                 are appended automatically).
    * @param format   File format (extension `.lp` or `.mps`).
    * @param fallback See LinearInterface::write_lp.
-   * @return The full path of the written file (with extension).
+   * @param codec    See LinearInterface::write_lp (nullopt = the
+   *                 process-wide `lp_compression` codec).
+   * @return The full path of the written file (with the model and codec
+   *         extensions).
    */
   [[nodiscard]] std::expected<std::string, Error> write_lp(
       const std::string& filename,
       LpFileFormat format = LpFileFormat::lp,
-      LpFormatFallback fallback = LpFormatFallback::other_format) const;
+      LpFormatFallback fallback = LpFormatFallback::other_format,
+      std::optional<fio::FileCodec> codec = std::nullopt) const;
 
   /**
    * @brief Resolves the linear programming problem
@@ -731,8 +774,13 @@ public:
 
   /**
    * @brief Write output for all linear interfaces
+   *
+   * @p sink: the run's per-scene writer (`output_partition = per_scene`,
+   * owned by `PlanningLP::write_out`); the cell's tables are queued
+   * there instead of written as `per_phase` files.  The caller marks the
+   * cell done (`OutputSceneSink::cell_done`).
    */
-  void write_out();
+  void write_out(OutputSceneSink* sink = nullptr);
 
   /// Process-wide write_out instrumentation.  These accumulate the
   /// per-cell wall time and cell count across every `SystemLP::write_out`
@@ -755,6 +803,130 @@ public:
   /// against other costs (e.g. cumulative solve time).
   [[nodiscard]] static double total_write_ms() noexcept;
   [[nodiscard]] static std::size_t total_write_cells() noexcept;
+  /// Cumulative per-cell wall [ms] of the write_out stages: collection
+  /// rebuild, element visit, `OutputContext::write`.
+  [[nodiscard]] static std::array<double, 3> write_stage_ms() noexcept;
+
+  /// Process-wide `output_plan = capture` counters: cells that recorded
+  /// a usable plan, cells written by replaying it, cells that fell back
+  /// to the rebuild, and the summed plan bytes at capture (after the
+  /// optional compression).
+  struct OutputPlanStats
+  {
+    std::size_t captured {0};
+    std::size_t replayed {0};
+    std::size_t fallback {0};
+    std::size_t bytes {0};  ///< plan bytes in RAM at capture
+    std::size_t spilled_bytes {0};  ///< plan bytes on disk at capture
+  };
+  [[nodiscard]] static OutputPlanStats output_plan_stats() noexcept;
+
+  /// Process-wide collection accounting: cells that keep the
+  /// aperture-updatable types resident (`aperture_resident_collections`)
+  /// with the summed approximate bytes of those types, and the number of
+  /// collection rebuilds (`rebuild_collections_if_needed` that re-created
+  /// the tuple: write-out under `output_plan = rebuild`, aperture visits
+  /// without resident types, eviction reloads).
+  struct CollectionStats
+  {
+    std::size_t aperture_resident_cells {0};
+    std::size_t aperture_resident_bytes {0};
+    std::size_t rebuilds {0};
+    std::size_t aperture_state_ram_bytes {0};  ///< packed, in RAM
+    std::size_t aperture_state_disk_bytes {0};  ///< packed, spilled
+  };
+  [[nodiscard]] static CollectionStats collection_stats() noexcept;
+
+  /// `lp_matrix_options.aperture_resident_collections` for this cell
+  /// (cell value, else the planning option; default true).
+  [[nodiscard]] bool aperture_types_resident() const noexcept;
+
+  /// The collections an SDDP aperture step reads are resident: the
+  /// tuple is built and the disposable types are either all resident or
+  /// the aperture-updatable ones are kept (`aperture_types_resident`).
+  /// False after an eviction: the aperture pass then rebuilds.
+  [[nodiscard]] bool aperture_collections_resident() const noexcept
+  {
+    return m_collections_built_
+        && (m_disposable_collections_built_ || aperture_types_resident());
+  }
+
+  /// `lp_matrix_options.aperture_resident_storage` for this cell (cell
+  /// value, else the planning option).
+  [[nodiscard]] ResidentStorage aperture_storage() const noexcept;
+
+  /// `aperture_resident_storage = compressed | disk`: read the packed
+  /// aperture state back into the aperture-resident element objects
+  /// before an aperture visit / sampled realization / write-out (no-op
+  /// when not freed).  Not thread-safe per cell: call it before the
+  /// cell's aperture tasks are dispatched.
+  /// @throws MemoryChecksumError on a corrupted buffer or blob.
+  void restore_aperture_state();
+
+  /// Free the aperture state again after the visit (the packed copy is
+  /// kept: `update_aperture` does not change it).  No-op unless packed and
+  /// restored.
+  void release_aperture_state() noexcept;
+
+  /// Whether the aperture state is currently freed (packed only).
+  [[nodiscard]] bool aperture_state_freed() const noexcept
+  {
+    return m_aperture_state_freed_;
+  }
+
+  /// A column whose bounds `pin_cols` fixed, with the raw bounds it had
+  /// before (restored by `unpin_cols`).
+  struct ColPin
+  {
+    ColIndex col {};
+    double low_raw {0.0};
+    double upp_raw {0.0};
+  };
+
+  /// Fix each column of @p cols to the physical value of the same index in
+  /// @p phys_values (lo = hi), keeping its original bounds so `unpin_cols`
+  /// can put them back.  The SDDP simulation pass pins the outgoing state
+  /// columns of a phase to the last training forward trajectory
+  /// (`simulation_state_mode = training`).  Re-pinning a pinned column
+  /// keeps the bounds saved by the first pin.  The pins live on the cell
+  /// (not on the SDDP method) because the LP can outlive the method that
+  /// set them (cascade levels reuse it); every solve that must see the
+  /// original bounds calls `unpin_cols` first.
+  void pin_cols(std::span<const ColIndex> cols,
+                std::span<const double> phys_values);
+
+  /// Restore the bounds saved by `pin_cols`.  Returns the number of columns
+  /// restored (0, and no LP mutation, when nothing is pinned).
+  std::size_t unpin_cols();
+
+  /// The currently pinned columns (empty when none).
+  [[nodiscard]] std::span<const ColPin> pinned_cols() const noexcept
+  {
+    return m_col_pins_;
+  }
+
+  /// The packed aperture state (empty under `memory`).
+  [[nodiscard]] const PackedState& aperture_state() const noexcept
+  {
+    return m_aperture_state_;
+  }
+
+  /// Approximate bytes of the resident aperture-updatable elements
+  /// (`FlowLP` / profile `aperture_state_bytes`).
+  [[nodiscard]] std::size_t aperture_resident_bytes() const noexcept;
+
+  /// The cell's output plan (`output_plan = capture`), null when none
+  /// was recorded or it was released after the write.
+  [[nodiscard]] const OutputPlan* output_plan() const noexcept
+  {
+    return m_output_plan_.get();
+  }
+
+  /// Record an output plan of the CURRENT collections (all must be
+  /// resident): one capturing `add_to_output` visit per element type.
+  /// `capture_output_plan` stores it at the build; public so tests can
+  /// compare its replay with the live visit type by type.
+  [[nodiscard]] std::unique_ptr<OutputPlan> build_output_plan();
 
   /// True when `write_out()` has already emitted this cell's element
   /// tables (set by the SDDP simulation pass right after its final
@@ -940,6 +1112,38 @@ private:
   /// for cross-phase boundaries.  nullptr when phase == 0 or not set.
   const SystemLP* m_prev_phase_sys_ {nullptr};
 
+  /// `output_plan = capture`: the element output streams recorded at the
+  /// first build (see `output_plan.hpp`).  Its per-type `planned` flags
+  /// also tell `clear_disposable_collections()` which disposable types
+  /// must stay resident (visited live at write-out).
+  std::unique_ptr<OutputPlan> m_output_plan_ {};
+
+  /// `aperture_resident_storage = compressed | disk`: the packed index
+  /// state of the aperture-resident element types, and whether it is
+  /// currently freed from the element objects (`release_aperture_state`)
+  /// or restored into them (`restore_aperture_state`).
+  PackedState m_aperture_state_ {};
+  bool m_aperture_state_freed_ {false};
+
+  /// Columns fixed by `pin_cols`, with their original raw bounds.
+  std::vector<ColPin> m_col_pins_ {};
+
+  /// Serialize (first time) and free the aperture state of the
+  /// aperture-resident types (`clear_disposable_collections`).
+  void pack_aperture_state();
+  /// Forget the packed aperture state: the collections were re-created.
+  void discard_aperture_state() noexcept;
+
+  /// Record `m_output_plan_` (ctor, right after `create_lp`).
+  void capture_output_plan();
+
+  /// Feed the aperture-resident accounting (ctor, after the drop).
+  void account_aperture_resident_collections() const noexcept;
+
+  /// Write-out from the plan: replay the planned types, visit the
+  /// resident ones live, in collection order.  Returns the visit count.
+  std::size_t visit_with_output_plan(OutputContext& oc);
+
 public:
   /// Set the previous phase's SystemLP (nullptr for phase 0).
   constexpr void set_prev_phase_sys(const SystemLP* prev_sys) noexcept
@@ -989,6 +1193,7 @@ public:
     // active mode + codec.
     m_flat_opts_.low_memory_mode = mode;
     m_flat_opts_.memory_codec = codec;
+    apply_solution_cache_storage();
   }
 
   /// Store an XXH3-64 integrity checksum in this cell's compressed
@@ -998,7 +1203,18 @@ public:
   {
     m_linear_interface_.set_memory_checksum(enable);
     m_flat_opts_.memory_checksum = enable;
+    apply_solution_cache_storage();
   }
+
+  /// `lp_matrix_options.solution_cache_storage` for this cell (cell
+  /// value, else the planning option).
+  [[nodiscard]] ResidentStorage solution_cache_storage() const noexcept;
+
+  /// Configure the LinearInterface's solution-cache parking from the
+  /// cell options (storage, memory codec / checksum, the run's spill
+  /// store, a per-cell blob key).  Called after every LP (re)creation and
+  /// codec / checksum change.
+  void apply_solution_cache_storage() noexcept;
 
   /// Opt into dropping the disposable XLP collection wrappers on every
   /// `release_backend()` (see `m_drop_collections_on_release_`).  Enabled
@@ -1239,5 +1455,35 @@ public:
     return m_linear_interface_.low_memory_mode();
   }
 };
+
+static_assert(HasInflowRuleUpdate<WaterwayLP>);
+static_assert(HasInflowRuleUpdate<FlowRightLP>);
+
+/**
+ * @brief Re-evaluate every inflow-driven bound rule of a phase on @p li.
+ *
+ * `Waterway.fmin_rule` / `FlowRight.fmin_rule` (`axis = "inflow"`) read
+ * the same-stage inflow from the CURRENT bounds of the pinned Flow
+ * columns of @p li.  Call it right AFTER the `FlowLP::update_aperture`
+ * visit (aperture backward pass, sampled forward realization), with the
+ * `FlowLP` index state resident, so each LP's floors follow its own
+ * inflow.  The writes are dense over the rule cells, so successive
+ * apertures on one clone (per_scene / chunked modes) overwrite each
+ * other with no reset.  No-op (two empty scans) without rules.
+ *
+ * @return true iff a ROW was rewritten (soft `fmin_fcost` waterway
+ *         floor) — the dual-shared synthesis prices column-bound deltas
+ *         only and must fall back to exact solves.
+ */
+[[nodiscard]] bool apply_inflow_bound_rules(
+    const SystemLP::collections_t& collections,
+    LinearInterface& li,
+    const ScenarioLP& scenario,
+    const PhaseLP& phase);
+
+/// True when any Waterway / FlowRight of @p collections carries an
+/// inflow-driven `fmin_rule`.
+[[nodiscard]] bool has_inflow_bound_rules(
+    const SystemLP::collections_t& collections) noexcept;
 
 }  // namespace gtopt

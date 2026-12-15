@@ -60,6 +60,12 @@ def test_missing_and_absent(tmp_path: Path, grid: TimeGrid) -> None:
     np.testing.assert_allclose(res.stage_of("Reservoir", "efin_sol", 7), 0.0)
     assert res.block_of("Generator", "generation_sol", None).shape == (2, 4)
     assert res.stage_of("Reservoir", "efin_sol", 7).shape == (2, 2)
+    # callers that cannot do without a stream ask for it (#887)
+    res.require(("Generator", "generation_sol"))
+    with pytest.raises(FileNotFoundError, match=r"Nope/x_sol, Nope/y_sol"):
+        res.require(
+            ("Generator", "generation_sol"), ("Nope", "x_sol"), ("Nope", "y_sol")
+        )
 
 
 def test_empty_stream_and_no_scenario(tmp_path: Path, grid: TimeGrid) -> None:

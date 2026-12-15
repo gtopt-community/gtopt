@@ -32,6 +32,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "test_csv_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -167,7 +168,8 @@ struct Solved
   const PlanningOptionsLP options {base_opts()};
   const auto sim = make_sim();
   SimulationLP simulation_lp(sim, options);
-  SystemLP system_lp(make_system(pc), simulation_lp);
+  const auto system = make_system(pc);
+  SystemLP system_lp(system, simulation_lp);
 
   auto&& lp = system_lp.linear_interface();
   REQUIRE(lp.resolve().has_value());
@@ -633,7 +635,7 @@ TEST_CASE(  // NOLINT
   // and > 0 in stage 2 (slack column read back): both stages must report
   // the same 0.5 × 200 − 80 = 20 MW of spillover.
   const auto dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_profile_form_mixed";
+      gtopt::test::unique_test_path("gtopt_test_profile_form_mixed");
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
 

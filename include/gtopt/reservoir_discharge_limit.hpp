@@ -131,6 +131,14 @@ struct ReservoirDischargeLimit
   /// ``select_rdl_coeffs``).
   SingleId reservoir {unknown_uid};
 
+  /// Which flow the cap applies to: `"turbine"` (default; the per-block
+  /// flow of `waterway` / `turbine`) or `"net_drawdown"` (the
+  /// stage-average net storage drawdown `qe` = extraction + drain, i.e.
+  /// turbine + spill net of the arrivals, as PLP's `genpdralco.f`; spill
+  /// cannot bypass it).  With `"net_drawdown"` the `waterway` / `turbine`
+  /// reference is optional and unused.  See `DischargeLimitScope`.
+  OptName applies_to {};
+
   /// Piecewise-linear segments (sorted ascending by volume breakpoint).
   /// At least one segment is required.
   std::vector<ReservoirDischargeLimitSegment> segments {};

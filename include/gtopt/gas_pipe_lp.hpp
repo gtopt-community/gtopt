@@ -16,9 +16,14 @@
  *   flow_in[b], flow_out[b] ∈ [0, F]   (−flow_in at a, +flow_out at b)
  *   weymouth_k[b] on f̄ = (flow_in + flow_out)/2
  *   linepack_def[b]:  LP − α (π_a + π_b) = β,  α = c/(4 p_r), β = c p_r/2
- *   linepack_balance[b]:  Δt (flow_in − flow_out) − LP[b] + LP[b−1] = 0
- *                         (LP[0] = linepack_ini)
- *   linepack_end:  LP[last] ≥ linepack_ini
+ *
+ * The line pack LP is a ``StorageLP`` stock (the common storage base):
+ * ``energy_balance[b]``  LP[b] − LP[b−1] + Δt flow_out − Δt flow_in = 0,
+ * carried from stage to stage and across phases as an SDDP state
+ * (``efin`` / ``sini``), started at ``linepack_ini`` (``eini`` column)
+ * and, with ``gas_options.linepack_cyclic``, closed at the horizon's
+ * last stage by the base's ``efin`` row LP_end ≥ linepack_ini.  Only
+ * ``linepack_def`` (the pressure relation) is the pipe's own row.
  *
  * ``weymouth_mode: linearized`` (meshed networks): flows are signed in
  * [−F, F] and the N tangents become one equality per block,
@@ -31,7 +36,8 @@
  * ``gas_options.slp_iterations``, see ``gas_slp.hpp``).
  *
  * Outputs ``GasPipe/flow_sol`` (steady) or ``flow_in_sol``,
- * ``flow_out_sol``, ``linepack_sol``; ``linepack_balance_dual``; the
+ * ``flow_out_sol``, ``linepack_sol``, ``linepack_dual`` (stored-gas
+ * value), ``eini_sol`` / ``sini_sol`` / ``efin_sol``; the
  * exactness report ``weymouth_gap_sol`` [bar²] and
  * ``pressure_error_sol`` [bar].
  */
@@ -45,6 +51,7 @@
 #include <gtopt/index_holder.hpp>
 #include <gtopt/object_lp.hpp>
 #include <gtopt/schedule.hpp>
+#include <gtopt/storage_lp.hpp>
 
 namespace gtopt
 {
@@ -56,17 +63,17 @@ class SystemLP;
 class OutputContext;
 class SystemContext;
 
-class GasPipeLP : public ObjectLP<GasPipe>
+class GasPipeLP : public StorageLP<ObjectLP<GasPipe>>
 {
 public:
+  using StorageBase = StorageLP<ObjectLP<GasPipe>>;
+
   static constexpr std::string_view FlowName {"flow"};
   static constexpr std::string_view FlowInName {"flow_in"};
   static constexpr std::string_view FlowOutName {"flow_out"};
   static constexpr std::string_view LinepackName {"linepack"};
   static constexpr std::string_view WeymouthName {"weymouth"};
   static constexpr std::string_view LinepackDefName {"linepack_def"};
-  static constexpr std::string_view LinepackBalanceName {"linepack_balance"};
-  static constexpr std::string_view LinepackEndName {"linepack_end"};
   static constexpr std::string_view ProximalName {"slp_proximal"};
   static constexpr std::string_view ProxUpName {"slp_dev_up"};
   static constexpr std::string_view ProxDownName {"slp_dev_down"};
@@ -81,6 +88,14 @@ public:
   {
     return self.object();
   }
+
+  /// Active in @p stage AND every part the element needs to build is
+  /// active (its bus / junction / node ends).  `add_to_lp` builds
+  /// nothing when this is false, and the UserConstraint resolver's
+  /// activity probe reads it, so a term on such an element is an
+  /// implicit 0 (active audit; ).
+  [[nodiscard]] bool is_built(const SystemContext& sc,
+                              const StageLP& stage) const;
 
   [[nodiscard]] bool add_to_lp(SystemContext& sc,
                                const ScenarioLP& scenario,
@@ -156,10 +171,11 @@ public:
   {
     return flow_out_cols_.at({scenario.uid(), stage.uid()});
   }
+  /// Line-pack columns per block: the StorageLP level columns.
   [[nodiscard]] const auto& linepack_cols_at(const ScenarioLP& scenario,
                                              const StageLP& stage) const
   {
-    return linepack_cols_.at({scenario.uid(), stage.uid()});
+    return energy_cols_at(scenario, stage);
   }
   /// Tangent rows (k = 1..N) per block.
   [[nodiscard]] const auto& weymouth_rows_at(const ScenarioLP& scenario,
@@ -210,9 +226,7 @@ private:
   STBIndexHolder<ColIndex> flow_cols_;
   STBIndexHolder<ColIndex> flow_in_cols_;
   STBIndexHolder<ColIndex> flow_out_cols_;
-  STBIndexHolder<ColIndex> linepack_cols_;
   STBIndexHolder<std::vector<RowIndex>> weymouth_rows_;
-  STBIndexHolder<RowIndex> linepack_balance_rows_;
   STIndexHolder<std::vector<double>> tangents_;
 };
 

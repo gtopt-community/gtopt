@@ -60,6 +60,7 @@
 #include <gtopt/reservoir_discharge_limit.hpp>
 #include <gtopt/reservoir_production_factor.hpp>
 #include <gtopt/reservoir_seepage.hpp>
+#include <gtopt/water_travel_mode.hpp>
 
 namespace gtopt
 {
@@ -94,8 +95,16 @@ struct Reservoir
   /// @{
   static constexpr Real default_flow_conversion_rate =
       0.0036;  ///< [hm³/(m³/s·h)]
-  static constexpr Real default_mean_production_factor =
-      5.0;  ///< [MWh/hm³] — fallback when no turbine data available
+  /// Legacy energy factor [MWh/hm³] of the reservoir's water-value dual
+  /// hint (`water_value_hint` unset); kept so the balance-row scaling of
+  /// existing cases does not change with the energy-factor fill.
+  static constexpr Real default_mean_production_factor = 5.0;
+  /// Energy-equivalent ceiling [USD/MWh] of the GLOBAL spill O&M cost:
+  /// `model_options.spill_om_cost` is capped per reservoir at
+  /// `spill_om_max_energy_cost × E_chain / 0.0036` [USD per physical hm³],
+  /// `E_chain` the downstream chain [MW/(m³/s)] (no cap when no plant lies
+  /// downstream).
+  static constexpr Real spill_om_max_energy_cost = 0.01;
   /// @}
 
   Uid uid {unknown_uid};  ///< Unique identifier
@@ -128,15 +137,45 @@ struct Reservoir
                              ///< column (m³/s), so the LP pays
                              ///< ``spillway_cost · q · duration`` per block.
                              ///< Same unit convention as ``Waterway.fcost``.
+  /// Spill operation & maintenance cost [USD/hm³] of this reservoir's OWN
+  /// spill (operating / maintaining / cleaning the spill gates and the
+  /// spill tunnel).  Priced per spilled volume, not an opportunity cost.
+  /// Added on top of any user cost on every column that carries the
+  /// reservoir's spill: the storage drain (``spillway_cost``), the drain
+  /// of the reservoir's junction and its spill waterways (``_ver`` /
+  /// ``Vert_`` / ``type = "spill"``; see spill_om_cost.hpp).  Unset: the
+  /// global ``model_options.spill_om_cost`` (default 1 USD/hm³), capped so
+  /// its energy equivalent stays below ``spill_om_max_energy_cost``.  An
+  /// explicit value (0 disables) is used as given, never capped.
+  OptReal spill_om_cost {};
+
+  /// Use of the drain (spillway) column: `"free"` (drain usable at any
+  /// storage level, up to `spillway_capacity`) or `"overflow"` (an
+  /// uncontrolled overflow spillway: storage capped at `spill_crest`,
+  /// drain bounded by the convex hull of "no spill below the crest";
+  /// no cost added).  Unset: `model_options.reservoir_spill_mode`
+  /// (default `"free"`).  See `SpillMode`.
+  OptName spill_mode {};
+  /// Storage level [hm³] at which the overflow spillway starts to
+  /// discharge (`spill_mode = "overflow"` only).  Unset: the block's
+  /// `emax`.  A crest below `emax` also caps the storage at the crest
+  /// (water above it would spill).  PLP: `VolReb` of `plpvrebemb.dat`.
+  OptReal spill_crest {};
 
   OptTRealFieldSched capacity {};  ///< Total usable storage capacity [hm³]
   OptTRealFieldSched
       annual_standing_loss {};  ///< Annual fractional evaporation/seepage
                                 ///< loss [p.u./year]
-  OptTBRealFieldSched emin {};  ///< Minimum allowed stored volume [hm³] —
-                                ///< per-(stage, block); accepts a scalar
-                                ///< (broadcasts), a 2-D nested array, or a
-                                ///< file-backed schedule.
+  /// PHYSICAL floor vmin [hm³]: the lowest volume the reservoir can
+  /// reach (e.g. the intake level the turbines need); PLP's `vmin`
+  /// (plpcnfce), overwritten per stage by plpmanem.  Per-(stage, block);
+  /// accepts a scalar (broadcasts), a 2-D nested array, or a file-backed
+  /// schedule.  Under `strict_storage_emin = true` (default) it is a hard
+  /// column bound of sini, every block and the stage end; no slack ever
+  /// relaxes it (the `efin` slack is capped at `efin − vmin`).
+  /// `strict_storage_emin = false` drops it in every stage but the last
+  /// (iteration-0 relaxation, not physical).
+  OptTBRealFieldSched emin {};
   OptTBRealFieldSched emax {};  ///< Maximum allowed stored volume [hm³] —
                                 ///< same shapes as ``emin``.
   OptTBRealFieldSched
@@ -146,9 +185,13 @@ struct Reservoir
   OptReal eini {};  ///< Initial stored volume at start of horizon [hm³].
                     ///< Sets an equality constraint vol_start = eini in the
                     ///< first stage of the first phase only.
-  OptReal efin {};  ///< Minimum required stored volume at end of horizon
-                    ///< [hm³].  Sets a >= constraint vol_end >= efin in the
-                    ///< last stage of the last phase (not an equality).
+  /// END-OF-HORIZON TARGET vfin [hm³] (physical floor vs end-of-horizon
+  /// target: `emin` is the floor, `efin` the target).  Sets a >= row
+  /// `vol_end >= efin` in the last stage of the last phase (not an
+  /// equality).  `efin >= vmin` (the last block's `emin`) is an input
+  /// invariant: a lower `efin` is treated as vmin (validate_planning
+  /// warns).
+  OptReal efin {};
   OptReal efin_cost {};  ///< Penalty cost per unit of `efin` shortfall
                          ///< [$/hm³].  When set (and > 0), the hard
                          ///< ``vol_end >= efin`` row becomes soft:
@@ -161,19 +204,20 @@ struct Reservoir
                          ///< cuts have clamped `sini` below what one
                          ///< stage of inflows can recover.  Without this
                          ///< field, ``efin`` is enforced as a hard >=
-                         ///< constraint (the historical behaviour).
+                         ///< constraint (the historical behaviour).  The
+                         ///< slack is capped at ``max(0, efin − vmin)``:
+                         ///< the target may be missed, the physical
+                         ///< floor ``emin`` never.
 
-  OptReal mean_production_factor {};  ///< Expected turbine production factor
-                                      ///< [MWh/hm³].  Converts the global
-                                      ///< `state_violation_cost` ($/MWh) into
-                                      ///< reservoir-specific units ($/hm³).
-                                      ///< Defaults to 5.0 MWh/hm³.
-  OptTBRealFieldSched
-      scost {};  ///< State cost: elastic penalty for SDDP state variable
-                 ///< violations [$/hm³] — per-(stage, block).  If not
-                 ///< set, computed as
-                 ///< `state_fail_cost × mean_production_factor`.
-
+  /// Energy-equivalent factor [MWh/hm³]: the electricity the released
+  /// water still produces on its way to the sink.  Prices the SDDP
+  /// elastic slack (VOLL = `demand_fail_cost` × factor, $/hm³) and
+  /// picks the LP energy scale (`energy_scale_mode = energy`).  Unset:
+  /// validation fills it from the downstream hydro chain (sum of the
+  /// average production factor of every plant the water passes through,
+  /// largest branch at a split; see `fill_energy_equivalent_factors`).
+  /// The legacy JSON key `mean_production_factor` is a deprecated alias.
+  OptReal energy_equivalent_factor {};
   OptTBRealFieldSched
       soft_emin {};  ///< Soft minimum volume [hm³] — per-(stage, block);
                      ///< accepts a scalar (broadcasts), a 2-D nested
@@ -190,6 +234,22 @@ struct Reservoir
                           ///< Applied to the slack variable that relaxes
                           ///< the soft_emin constraint.  Must be > 0 for
                           ///< the constraint to be active.
+
+  /// emin ramp from eini (emin_ramp.hpp): `none` (default: the
+  /// `model_options.emin_ramp` value, else none) or `from_eini`.  With
+  /// `strict_storage_emin = true` and `eini` below `emin`, the hard floor
+  /// of each block becomes `min(emin, ramp level)`: the level the
+  /// reservoir can deliver, rising from `eini` until it reaches `emin`.
+  /// No penalty, no slack.  Requires `eini`.
+  OptName emin_ramp {};
+  /// Growth of the ramp level: `rate` (`eini + emin_ramp_rate · hours`)
+  /// or `inflow` (`eini` + the scenario-minimum exogenous inflow of the
+  /// reservoir's junction minus its mandatory outflows: waterway `fmin`
+  /// and seepage).  Unset: `rate` when `emin_ramp_rate` is set, else
+  /// `inflow`.
+  OptName emin_ramp_mode {};
+  /// Ramp rate of mode `rate` [hm³/h] (> 0).
+  OptReal emin_ramp_rate {};
 
   OptReal fmin {};  ///< Minimum net flow into the reservoir junction [m³/s].
                     ///< When unset, ``ReservoirLP::add_to_lp`` falls back to
@@ -250,12 +310,55 @@ struct Reservoir
   /// (e.g. from PLP boundary cuts).  Only used when
   /// `lp_matrix_options.water_dual_target > 0`: the energy-balance row is
   /// multiplied post-equilibration by `c = expected|y_LP| / target` so its LP
-  /// dual lands near the target.  Unset = use the state-violation cost.
+  /// dual lands near the target.  Unset = VOLL (`demand_fail_cost`) × 5
+  /// MWh/hm³.
   OptReal water_value_hint {};
   /// Explicit post-equilibration row factor `c` for the energy-balance row
   /// (overrides `water_value_hint` / auto).  LP dual becomes `y_LP / c`;
   /// physical duals, cuts and outputs are unchanged.  Unset/1 = off.
   OptReal dual_scale {};
+
+  /// Optional geographic position, WGS84 decimal degrees (EPSG:4326).
+  /// Pure metadata for maps and exports: never read by the LP.
+  OptReal lat {};  ///< Latitude [deg], -90..90 (north positive)
+  OptReal lon {};  ///< Longitude [deg], -180..180 (east positive)
+
+  /// @name Water travel time of the spill (`spill_junction`)
+  /// Same model as `Waterway.travel_time` (water_travel_mode.hpp): the
+  /// water spilled at this reservoir reaches `spill_junction`
+  /// `spill_travel_time` hours later.  Needs `spill_junction`.
+  /// @{
+  OptReal spill_travel_time {};  ///< Travel time to `spill_junction` [h]
+  OptName spill_travel_mode {};  ///< `none` / `lag` / `buffer`
+  OptInt spill_travel_buffers {};  ///< Buffers of the `buffer` mode (1..8)
+  OptReal spill_initial_transit_flow {};  ///< Steady spill before t = 0
+                                          ///< [m³/s]
+  /// @}
+
+  /// Cyclic window [h] inside a closing stage (no state variable): the
+  /// volume at every window boundary returns to the stage start volume,
+  /// e.g. 24 = one cycle per day inside a chronological week
+  /// (StorageOptions::cycle_window_hours).  Unset / 0 = stage close only.
+  OptReal cycle_window {};
+
+  /// Travel-time fields of the spill link.
+  [[nodiscard]] constexpr WaterTravelFields spill_water_travel() const noexcept
+  {
+    return {
+        .travel_time = spill_travel_time,
+        .travel_mode = spill_travel_mode,
+        .travel_buffers = spill_travel_buffers,
+        .initial_transit_flow = spill_initial_transit_flow,
+    };
+  }
+  /// Internal, not part of the JSON contract: ceiling [USD/hm³] of the
+  /// global `spill_om_cost` for this reservoir [USD per physical hm³],
+  /// filled by validation (`fill_energy_equivalent_factors`) as
+  /// `spill_om_max_energy_cost × E_chain / 0.0036`, E_chain [MW/(m³/s)] =
+  /// (explicit `energy_equivalent_factor` or the downstream-chain value)
+  /// × `flow_conversion_rate`, so it does not depend on the volume unit.  0 =
+  /// no energy downstream (no cap); unset = not validated (no cap).
+  OptReal spill_om_cost_cap {};
 };
 
 }  // namespace gtopt

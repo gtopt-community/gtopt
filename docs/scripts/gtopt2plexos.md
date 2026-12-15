@@ -110,7 +110,8 @@ Periods (`period_id`) are the gtopt blocks in order; `t_phase_3` maps
 every hour of a block to it, phase 3 (short term), band 1.  Scenario `s`
 is sample `s` and sample 0 is the probability-weighted mean (the sample
 `PlexosSolution` reads).  Output tables are read as Parquet (file or
-hive directory) or CSV, whole or per scene / phase (`*_s0_p0`), long or
+hive directory) or CSV, whole, per scene (`*_s0`) or per scene / phase
+(`*_s0_p0`), long or
 legacy wide (`uid:N`).
 
 ## What is not carried

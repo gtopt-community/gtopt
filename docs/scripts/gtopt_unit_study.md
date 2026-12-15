@@ -82,7 +82,7 @@ Run control (`run`):
 
 `derive` and `stats` take `-o`, `--out DIR`; `stats` also takes
 `--base-results DIR` (for the impact section) and `--tol`.  Every
-sub-command takes `-v` for INFO logs.
+sub-command takes `-v, --verbose` for INFO logs.
 
 ## Outputs
 

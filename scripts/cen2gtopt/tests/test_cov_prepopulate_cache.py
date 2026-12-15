@@ -199,3 +199,13 @@ def test_main_adaptive_throttle_and_retry(
     assert sleeps[6] < 0.4
     # Retry pass sleeps at the ceiling delay (max(16*base, 4 s)).
     assert sleeps[-1] == pytest.approx(4.0)
+
+
+def test_docstring_delay_matches_default(capsys: pytest.CaptureFixture[str]) -> None:
+    """The module docstring states the real ``--delay-ms`` default."""
+    with pytest.raises(SystemExit):
+        pc.main(["--help"])
+    assert "default 500" in capsys.readouterr().out
+    assert pc.__doc__ is not None
+    assert "500 ms" in pc.__doc__
+    assert "1-2 s" not in pc.__doc__

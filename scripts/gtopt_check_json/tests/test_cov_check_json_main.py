@@ -21,6 +21,7 @@ from gtopt_check_json._hydro_checks import (
     check_affluent_nonneg,
     check_seepage_at_vmin,
 )
+from gtopt_shared import gtopt_binary as gb
 
 _PKG_DIR = Path(cj.__file__).resolve().parent
 
@@ -294,26 +295,23 @@ def test_main_ai_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_find_binary_search_order(
+def test_find_binary_uses_the_shared_closed_resolver(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("GTOPT_BIN", raising=False)
-    monkeypatch.setattr(ev.shutil, "which", lambda _n: "/opt/bin/gtopt")
-    assert ev._find_gtopt_binary() == "/opt/bin/gtopt"  # noqa: SLF001
-
-    monkeypatch.setattr(ev.shutil, "which", lambda _n: None)
-    monkeypatch.setattr(ev, "_standard_build_paths", lambda: [tmp_path / "none"])
-    assert ev._find_gtopt_binary() is None  # noqa: SLF001
-
     exe = tmp_path / "gtopt"
     exe.write_text("#!/bin/sh\n", encoding="utf-8")
     exe.chmod(0o755)
-    monkeypatch.setattr(ev, "_standard_build_paths", lambda: [tmp_path / "none", exe])
-    assert ev._find_gtopt_binary() == str(exe)  # noqa: SLF001
-
-    monkeypatch.setattr(ev, "_standard_build_paths", list)
     monkeypatch.setenv("GTOPT_BIN", str(exe))
     assert ev._find_gtopt_binary() == str(exe)  # noqa: SLF001
+
+    # A gtopt on PATH is never picked up implicitly.
+    monkeypatch.delenv("GTOPT_BIN", raising=False)
+    monkeypatch.delenv("GTOPT_ALLOW_PATH_TOOLS", raising=False)
+    monkeypatch.setattr(gb, "_standard_build_paths", list)
+    monkeypatch.setattr(gb, "marker_bin_dir", lambda: None)
+    monkeypatch.setattr(gb, "interpreter_bin_dirs", list)
+    monkeypatch.setattr(gb.shutil, "which", lambda _n: "/opt/bin/gtopt")
+    assert ev._find_gtopt_binary() is None  # noqa: SLF001
 
 
 def test_engine_validate_invocation_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -488,3 +486,98 @@ def test_seepage_at_vmin() -> None:
     assert "index 1" in findings[0].message
     assert "q=6.0000" in findings[0].message
     assert "'r2s'" in findings[1].message
+
+
+def test_seepage_at_vmin_uses_lp_floor() -> None:
+    # strict_storage_emin = false: efin >= 0, the check point is 0, not
+    # emin; reservoirs referenced by uid are resolved too.
+    def planning(strict: bool | None) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "system": {
+                "reservoir_array": [{"uid": 7, "name": "r1", "emin": 10.0}],
+                "reservoir_seepage_array": [
+                    {
+                        "uid": 1,
+                        "name": "at_zero",
+                        "reservoir": 7,
+                        "segments": [{"slope": 0.5, "constant": 0.0}],
+                    },
+                    {
+                        "uid": 2,
+                        "name": "at_emin",
+                        "reservoir": "r1",
+                        "segments": [{"slope": 0.5, "constant": -5.0}],
+                    },
+                ],
+            },
+        }
+        if strict is not None:
+            out["options"] = {"model_options": {"strict_storage_emin": strict}}
+        return out
+
+    relaxed = check_seepage_at_vmin(planning(False))
+    assert [f.message.split("'")[1] for f in relaxed] == ["at_emin"]
+    assert "q=-5.0000 m³/s at vmin=0.0" in relaxed[0].message
+    for strict in (True, None):
+        found = check_seepage_at_vmin(planning(strict))
+        assert [f.message.split("'")[1] for f in found] == ["at_zero"]
+
+
+def _fake_engine(
+    monkeypatch: pytest.MonkeyPatch, returncode: int, log: str | None
+) -> None:
+    """Patch the engine run: write ``log`` (if any) and exit ``returncode``."""
+    monkeypatch.setattr(ev, "_find_gtopt_binary", lambda: "/opt/bin/gtopt")
+
+    def _fake_run(cmd: list[str], **_k: Any) -> SimpleNamespace:
+        if log is not None:
+            out_dir = Path(
+                next(a for a in cmd if a.startswith("log_directory=")).split("=", 1)[1]
+            )
+            (out_dir / "gtopt_1.log").write_text(log, "utf-8")
+        return SimpleNamespace(returncode=returncode)
+
+    monkeypatch.setattr(ev.subprocess, "run", _fake_run)
+
+
+def test_engine_validate_case_that_does_not_load_is_critical(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A strict-JSON load failure (exit 2, `[critical]`) is never clean."""
+    _fake_engine(
+        monkeypatch,
+        2,
+        "[2026] [critical] Invalid JSON in file 'case.json' at "
+        "system.line_array[202].loss_segments: expected an integer\n",
+    )
+    findings = ev.check_engine_validate({}, json_paths=["c.json"])
+    assert [f.severity for f in findings] == [Severity.CRITICAL]
+    assert "loss_segments" in findings[0].message
+
+
+def test_engine_validate_bad_exit_without_log_is_critical(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_engine(monkeypatch, 2, None)
+    findings = ev.check_engine_validate({}, json_paths=["c.json"])
+    assert [f.severity for f in findings] == [Severity.CRITICAL]
+    assert "exited with code 2" in findings[0].message
+
+
+def test_engine_validate_bad_exit_with_silent_log_is_critical(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exit != 0/1 and no recognised message: one CRITICAL is appended."""
+    _fake_engine(monkeypatch, 134, "[2026] [warning] Validation: low pmax\n")
+    findings = ev.check_engine_validate({}, json_paths=["c.json"])
+    assert [f.severity for f in findings] == [Severity.WARNING, Severity.CRITICAL]
+    assert "exited with code 134" in findings[1].message
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_engine_validate_validation_exit_codes_add_nothing(
+    monkeypatch: pytest.MonkeyPatch, returncode: int
+) -> None:
+    _fake_engine(monkeypatch, returncode, "[2026] [warning] Validation: low pmax\n")
+    findings = ev.check_engine_validate({}, json_paths=["c.json"])
+    assert [f.severity for f in findings] == [Severity.WARNING]

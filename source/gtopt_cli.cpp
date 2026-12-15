@@ -20,24 +20,31 @@
 #include <ostream>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <gtopt/build_info.hpp>
 #include <gtopt/builtin_defaults.hpp>
 #include <gtopt/check_solvers.hpp>
+#include <gtopt/closed_runtime.hpp>
 #include <gtopt/config_file.hpp>
+#include <gtopt/exit_code.hpp>
 #include <gtopt/gtopt_cli.hpp>
 #include <gtopt/gtopt_main.hpp>
 #include <gtopt/install_manifest.hpp>
 #include <gtopt/json/json_strict.hpp>
 #include <gtopt/json_schema.hpp>
 #include <gtopt/kappa_mode.hpp>
+#include <gtopt/log_async.hpp>
 #include <gtopt/log_redact.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/main_options.hpp>
+#include <gtopt/merge_by_uid.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/nlp_registry.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_check_default.hpp>
 #include <gtopt/resolve_planning_args.hpp>
 #include <gtopt/run_manifest.hpp>
@@ -50,7 +57,6 @@
 #include <gtopt/unit_registry.hpp>
 #include <spdlog/cfg/argv.h>
 #include <spdlog/cfg/env.h>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -303,7 +309,8 @@ int print_available_solvers(std::ostream& out)
     out << "\nHints:\n";
     if (refused.empty()) {
       out << "  - Set GTOPT_PLUGIN_DIR to the directory containing solver "
-             "plugin libraries\n"
+             "plugin libraries (outside this gtopt's install or build tree "
+             "it also needs --allow-external-plugins)\n"
           << "  - Ensure solver plugins (osi and/or highs) are installed\n"
           << "  - Install COIN-OR (coinor-libcbc-dev) for CLP/CBC support\n"
           << "  - Install HiGHS for HiGHS support\n";
@@ -461,6 +468,28 @@ int print_naming_dialects(std::string_view filter,
   return 0;
 }
 
+int dump_case(const std::vector<std::string>& files,
+              std::ostream& out,
+              std::ostream& err)
+{
+  if (files.empty()) {
+    err << "ERROR: --dump-case needs the case files to merge\n";
+    return exit_code::usage;
+  }
+  std::vector<std::filesystem::path> paths;
+  paths.reserve(files.size());
+  for (const auto& f : files) {
+    paths.emplace_back(f);
+  }
+  const auto merged = merge_case_files(paths);
+  if (!merged) {
+    err << "ERROR: --dump-case: " << merged.error() << '\n';
+    return exit_code::input_error;
+  }
+  out << merged->report_json() << '\n';
+  return merged->ok() ? exit_code::success : exit_code::input_error;
+}
+
 int print_json_schema(std::string_view name, std::ostream& out)
 {
   // An empty name dumps the full Planning schema; a name selects a known
@@ -571,10 +600,11 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
         cli::command_line_parser(args).options(desc).positional(pos_desc);
     cli::store(parser, vm);
     cli::notify(vm);
+    check_cli_string_numbers(vm);
   } catch (cli::parse_error& e) {
     out << "ERROR: " << e.what() << "\n";
     out << desc << "\n";
-    return 1;
+    return exit_code::usage;
   }
 
   if (vm.contains("verbose")) {
@@ -593,7 +623,7 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
     if (!mode) {
       err << "ERROR: --plugin-check must be 'warning' or 'error', got '" << text
           << "'\n";
-      return 1;
+      return exit_code::usage;
     }
     SolverRegistry::set_plugin_check_mode(mode);
   }
@@ -604,7 +634,7 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
     if (!mode) {
       err << "ERROR: --security-checks must be 'auto', 'full' or 'light', got '"
           << text << "'\n";
-      return 1;
+      return exit_code::usage;
     }
     set_security_checks_cli(mode);
   }
@@ -618,22 +648,40 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
     if (!mode) {
       err << "ERROR: --plugin-trust must be 'standard' or 'strict', got '"
           << text << "'\n";
-      return 1;
+      return exit_code::usage;
     }
-    ::setenv(std::string {k_plugin_trust_env}.c_str(),
-             std::string {to_string(*mode)}.c_str(),
-             1);
+    platform::set_env(std::string {k_plugin_trust_env},
+                      std::string {to_string(*mode)});
+  }
+  // Closed by default (closed_runtime.hpp): the opt-ins travel as
+  // environment variables, read by the plugin registries.
+  if (vm.contains("allow-external-plugins")) {
+    platform::set_env(std::string {k_allow_external_plugins_env}, "1");
+  }
+  if (vm.contains("strict-loader")) {
+    platform::set_env(std::string {k_strict_loader_env}, "1");
+  }
+  switch (const auto loader = running_loader_env_verdict(); loader.level) {
+    case LoaderEnvVerdict::Level::none:
+      break;
+    case LoaderEnvVerdict::Level::debug:
+      SPDLOG_DEBUG("{}", loader.message);
+      break;
+    case LoaderEnvVerdict::Level::warn:
+      err << "gtopt: WARNING: " << loader.message << '\n';
+      break;
+    case LoaderEnvVerdict::Level::error:
+      err << "ERROR: " << loader.message << '\n';
+      return 2;
   }
   // --verify-binary travels as GTOPT_VERIFY_BINARY (gtopt_main reads it).
   if (vm.contains("verify-binary")) {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv(std::string {install_manifest::verify_env}.c_str(), "1", 1);
+    platform::set_env(std::string {install_manifest::verify_env}, "1");
   }
   // --json-lenient travels as GTOPT_JSON_LENIENT, read by every JSON
   // parse site (planning files, --set overlays, user-constraint files).
   if (get_opt<bool>(vm, "json-lenient").value_or(false)) {
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    ::setenv(std::string {k_json_lenient_env}.c_str(), "1", 1);
+    platform::set_env(std::string {k_json_lenient_env}, "1");
   }
   for (const auto& [flag, env] :
        {
@@ -646,11 +694,10 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
       if (!std::filesystem::is_regular_file(*file, ec)) {
         err << std::format(
             "ERROR: --{} file '{}' does not exist\n", flag, *file);
-        return 1;
+        return exit_code::usage;
       }
       const auto abs = std::filesystem::absolute(*file, ec);
-      ::setenv(
-          std::string {env}.c_str(), (ec ? *file : abs.string()).c_str(), 1);
+      platform::set_env(std::string {env}, ec ? *file : abs.string());
     }
   }
 
@@ -695,6 +742,14 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
         get_opt<std::string>(vm, "json-schema").value_or(""), out);
   }
 
+  if (vm.contains("dump-case")) {
+    std::vector<std::string> files;
+    if (vm.contains("system-file")) {
+      files = vm["system-file"].as<std::vector<std::string>>();
+    }
+    return dump_case(files, out, err);
+  }
+
   // The built-in option defaults: load and validate the
   // installed defaults file before any option is resolved, so a missing
   // or invalid file ends the run here with a clear message (exit 2,
@@ -732,7 +787,7 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
     if (!std::filesystem::is_regular_file(config_path, ec)) {
       err << std::format("ERROR: --config file '{}' does not exist\n",
                          config_path.string());
-      return 1;
+      return exit_code::usage;
     }
   } else {
     config_path = find_config_file();
@@ -762,14 +817,14 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
     }
     if (auto ok = install_path_sandbox(*sandbox_cfg); !ok) {
       err << "ERROR: " << ok.error() << '\n';
-      return 1;
+      return exit_code::usage;
     }
   } else if (vm.contains("sandbox-read-root")
              || vm.contains("sandbox-no-symlinks"))
   {
     err << "ERROR: --sandbox-read-root / --sandbox-no-symlinks need "
            "--sandbox-root (or $GTOPT_SANDBOX_ROOT)\n";
-    return 1;
+    return exit_code::usage;
   }
 
   const auto quiet = get_opt<bool>(vm, "quiet").value_or(false);
@@ -785,6 +840,14 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
   // We pre-resolve directory arguments here so the log file lands next
   // to the rest of the output (e.g. case_dir/results/logs/...);
   // gtopt_main() repeats resolve_planning_args() and is idempotent.
+  // The logger policy (`--log-async-policy`, `--no-async-logger`,
+  // `--trace-log`) is selected before the log file sink is built, so
+  // gtopt_N.log gets it from its first line.  An unknown policy name is
+  // reported by gtopt_main.
+  if (const auto policy = resolve_log_async_policy(main_opts); policy) {
+    set_log_async_policy(*policy);
+  }
+
   if (!quiet && !stdout_is_tty) {
     if (auto resolved = resolve_planning_args(main_opts); resolved) {
       main_opts = std::move(*resolved);
@@ -792,19 +855,19 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
     setup_file_logging(main_opts, /*suppress_stdout=*/true);
   }
 
-  spdlog::info("starting gtopt {}", build_info().version_string());
+  SPDLOG_INFO("starting gtopt {}", build_info().version_string());
   if (config_path.empty()) {
-    spdlog::info("config file: none loaded");
+    SPDLOG_INFO("config file: none loaded");
   } else {
     std::error_code ec;
     const auto shown = std::filesystem::absolute(config_path, ec);
-    spdlog::info("config file: {}", (ec ? config_path : shown).string());
+    SPDLOG_INFO("config file: {}", (ec ? config_path : shown).string());
   }
   if (const auto sb = active_path_sandbox(); sb != nullptr) {
-    spdlog::info("{}", sb->describe());
+    SPDLOG_INFO("{}", sb->describe());
   }
   if (has_ignored_cwd_config(config_path)) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "ignoring ./.gtopt.conf in the current directory: it is no longer "
         "read implicitly; pass --config ./.gtopt.conf (or set "
         "$GTOPT_CONFIG) to use it");
@@ -815,11 +878,12 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
   RunManifest::instance().stage_cli(args, config_path);
 
   auto result = gtopt_main(main_opts);
+  std::ignore = report_log_health();
   if (result.has_value()) {
     flush_default_logger_best_effort();
     return *result;  // 0 = optimal, 1 = non-optimal
   }
-  spdlog::critical(result.error());
+  SPDLOG_CRITICAL(result.error());
   const int exit_code = classify_error_exit_code(result.error());
   flush_default_logger_best_effort();
   return exit_code;
@@ -836,14 +900,14 @@ int gtopt_cli_main(const std::vector<std::string>& args,
     return run_cli(args, out, err, stdout_is_tty);
   } catch (const std::exception& ex) {
     try {
-      spdlog::critical("Exception: {}", ex.what());
+      SPDLOG_CRITICAL("Exception: {}", ex.what());
     } catch (...) {
-      spdlog::critical(ex.what());
+      SPDLOG_CRITICAL(ex.what());
     }
     flush_default_logger_best_effort();
     return 3;  // internal error
   } catch (...) {
-    spdlog::critical("Unknown exception");
+    SPDLOG_CRITICAL("Unknown exception");
     flush_default_logger_best_effort();
     return 3;  // internal error
   }

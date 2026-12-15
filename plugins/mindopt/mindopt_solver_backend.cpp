@@ -8,9 +8,11 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -26,6 +28,7 @@
 
 #include <Mindopt.h>
 #include <dlfcn.h>
+#include <gtopt/hardware_info.hpp>
 #include <gtopt/log_and_throw.hpp>
 #include <gtopt/scoped_stdout_silencer.hpp>
 #include <gtopt/solver_cfg.hpp>
@@ -159,8 +162,32 @@ void set_mindopt_param(MDOenv* env,
       return;
     }
   }
-  spdlog::warn(
+  SPDLOG_WARN(
       "MindOpt: invalid value '{}' for parameter '{}' — ignored", value, name);
+}
+
+/// Reset MindOpt parameter @p name to its default (int, double; a string
+/// parameter has no queried default and is left as is).  Undoes the keys
+/// of the `mindopt_warmstart.prm` sibling before a cold solve on a reused
+/// env, as the CPLEX (CPXsetdefaults) and HiGHS plugins do
+///.
+void reset_mindopt_param(MDOenv* env, const std::string& name)
+{
+  int ival = 0;
+  int imin = 0;
+  int imax = 0;
+  int idef = 0;
+  if (MDOgetintparaminfo(env, name.c_str(), &ival, &imin, &imax, &idef) == 0) {
+    MDOsetintparam(env, name.c_str(), idef);
+    return;
+  }
+  double dval = 0.0;
+  double dmin = 0.0;
+  double dmax = 0.0;
+  double ddef = 0.0;
+  if (MDOgetdblparaminfo(env, name.c_str(), &dval, &dmin, &dmax, &ddef) == 0) {
+    MDOsetdblparam(env, name.c_str(), ddef);
+  }
 }
 
 /// Apply every SolverOptions field onto a *fresh* MindOpt env.
@@ -178,9 +205,19 @@ void apply_options_to_env(MDOenv* env, const SolverOptions& opts)
   if (env == nullptr) {
     return;
   }
+  if (const auto* warm =
+          cached_sibling_param_file(opts.param_file, "mindopt_warmstart.prm"))
+  {
+    for (const auto& kv : *warm) {
+      reset_mindopt_param(env, kv.first);
+    }
+  }
 
   if (opts.threads > 0) {
     MDOsetintparam(env, MDO_INT_PAR_NUM_THREADS, opts.threads);
+  } else if (const auto cap = thread_cap(); cap > 0) {
+    // $GTOPT_TEST_THREADS: bound the "every core" default (test runners).
+    MDOsetintparam(env, MDO_INT_PAR_NUM_THREADS, static_cast<int>(cap));
   }
 
   MDOsetintparam(env, MDO_INT_PAR_PRESOLVE, opts.presolve ? 1 : 0);
@@ -1199,7 +1236,7 @@ int MindOptSolverBackend::optimize_()
     std::call_once(warned,
                    []
                    {
-                     spdlog::info(
+                     SPDLOG_INFO(
                          "mindopt: barrier (Method 2) is not used on a MIP "
                          "model (MindOpt 2.3.0 crashes on it); the MIP "
                          "solves with Method auto, LP solves keep barrier");
@@ -1351,6 +1388,7 @@ bool MindOptSolverBackend::is_proven_dual_infeasible() const
 
 void MindOptSolverBackend::apply_options(const SolverOptions& opts)
 {
+  warn_dual_pricing_ignored_once("mindopt", opts.dual_pricing);
   m_prep_.options = opts;
   m_algorithm_ = opts.algorithm;
   m_threads_ = opts.threads;
@@ -1413,6 +1451,31 @@ std::optional<double> MindOptSolverBackend::get_mip_gap_abs() const
     return std::nullopt;
   }
   return value;
+}
+
+auto MindOptSolverBackend::get_native_option(std::string_view name) const
+    -> std::optional<NativeOptionValue>
+{
+  // The live model's env copy (what the next solve reads).  MindOpt has no
+  // type query: try int, double, string in turn (a typed getter fails on
+  // a parameter of another type).
+  auto* const env = model_env_();
+  if (env == nullptr) {
+    return std::nullopt;
+  }
+  const std::string key {name};
+  if (int v = 0; MDOgetintparam(env, key.c_str(), &v) == 0) {
+    return NativeOptionValue {static_cast<std::int64_t>(v)};
+  }
+  if (double v = 0.0; MDOgetdblparam(env, key.c_str(), &v) == 0) {
+    return NativeOptionValue {v};
+  }
+  if (std::array<char, MDO_MAX_STRLEN> v {};
+      MDOgetstrparam(env, key.c_str(), v.data()) == 0)
+  {
+    return NativeOptionValue {std::string {v.data()}};
+  }
+  return std::nullopt;
 }
 
 // ── diagnostics ──────────────────────────────────────────────────────────

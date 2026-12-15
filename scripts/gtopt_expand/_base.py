@@ -33,6 +33,7 @@ from typing import Any
 
 import jinja2
 
+from gtopt_expand import irrigation_model
 from gtopt_expand._template_engine import (
     _TEMPLATE_DIR,
     render_tson,
@@ -93,6 +94,17 @@ class _RightsAgreementBase:
         if not self._ARTIFACT:
             raise TypeError(f"{type(self).__name__} must set _ARTIFACT class attribute")
         self._cfg = config
+        # Agreement-text vs PLP variant of every selectable mechanism
+        # (``irrigation_model`` + ``irrigation_options``); exposed to the
+        # .tampl renderer, which renders from the raw config.
+        self._variant = irrigation_model.resolve(config)
+        self._cfg["irrigation_variant"] = dict(self._variant)
+        # Hard-first policy (``rules_mode``, default hard_first; legacy =
+        # the earlier output).  Exposed to the .tampl renderer too.
+        self._rules = irrigation_model.resolve_rules(config)
+        self._cfg["rules_mode_resolved"] = self._rules.mode
+        #: Decision log of the hard-first screen (one dict per rule).
+        self.rules_report: list[dict[str, Any]] = []
         self._stage_parser = stage_parser
         self._options = options or {}
         # Optional :class:`plp2gtopt._water_value.WaterValueResolver`.  When
@@ -129,6 +141,11 @@ class _RightsAgreementBase:
         stage_parser: Any = None,
         options: dict[str, Any] | None = None,
         water_value_resolver: Any = None,
+        irrigation_model: str | None = None,
+        irrigation_options: dict[str, str] | None = None,
+        rules_mode: str | None = None,
+        infeasible_rules: str | None = None,
+        rule_split_cost: float | None = None,
     ) -> _RightsAgreementBase:
         """Load the canonical JSON file and construct an agreement instance.
 
@@ -136,9 +153,27 @@ class _RightsAgreementBase:
         auto water-fail-cost pipeline into the rendered template context —
         legacy PLP cost fields stay untouched when the resolver is ``None``
         or inactive, mirroring the constructor contract.
+
+        ``irrigation_model`` / ``irrigation_options`` (CLI) replace the
+        model and are merged over the per-item overrides of the file;
+        ``rules_mode`` / ``infeasible_rules`` / ``rule_split_cost`` (CLI
+        ``--rules-mode`` ...) replace the file's.
         """
         with open(json_path, "r", encoding="utf-8") as fh:
             cfg = json.load(fh)
+        if irrigation_model is not None:
+            cfg["irrigation_model"] = irrigation_model
+        if irrigation_options:
+            merged = dict(cfg.get("irrigation_options") or {})
+            merged.update(irrigation_options)
+            cfg["irrigation_options"] = merged
+        for key, value in (
+            ("rules_mode", rules_mode),
+            ("infeasible_rules", infeasible_rules),
+            ("rule_split_cost", rule_split_cost),
+        ):
+            if value is not None:
+                cfg[key] = value
         return cls(
             cfg,
             stage_parser=stage_parser,
@@ -352,6 +387,25 @@ class _RightsAgreementBase:
 
         return pampl_name
 
+    def write_rules_report(self, output_dir: Path) -> Path:
+        """Write ``<artifact>_rules_screen.json`` (the hard-first log)."""
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        path = output_dir / f"{self._ARTIFACT}_rules_screen.json"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "rules_mode": self._rules.mode,
+                    "infeasible_rules": self._rules.infeasible_rules,
+                    "rule_split_cost": self._rules.split_cost,
+                    "rules": self.rules_report,
+                },
+                fh,
+                indent=1,
+            )
+            fh.write("\n")
+        return path
+
     def to_json_dict(
         self,
         output_dir: Path | None = None,
@@ -361,8 +415,12 @@ class _RightsAgreementBase:
         Args:
             output_dir: If provided, generates a .pampl file in this
                 directory and sets ``user_constraint_file`` instead of
-                embedding constraints in ``user_constraint_array``.
+                embedding constraints in ``user_constraint_array``.  The
+                hard-first decision log (``rules_report``), when not
+                empty, is written there as ``<artifact>_rules_screen.json``.
         """
+        if output_dir is not None and self.rules_report:
+            self.write_rules_report(output_dir)
         result: dict[str, Any] = {}
         if self.flow_rights:
             result["flow_right_array"] = self.flow_rights

@@ -41,19 +41,23 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string_view>
 
 #include <gtopt/basic_types.hpp>
 #include <gtopt/enum_option.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/reservoir_lp.hpp>
+#include <gtopt/right_bound_rule.hpp>
 #include <gtopt/scenario_lp.hpp>
+#include <gtopt/solver_stats.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/stage_lp.hpp>
 #include <gtopt/state_variable.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -172,12 +176,32 @@ template<typename SystemLPT>
   return std::nullopt;
 }
 
+/// Number of state reads that found no solved value although the LP had
+/// an OPTIMAL solve of its own (a real data-flow drop).  Process-wide and
+/// counted on every occurrence, unlike the once-per-process warning, so
+/// tests can assert that a run dropped nothing.
+[[nodiscard]] inline std::atomic<std::size_t>&
+state_reader_dropped_count() noexcept
+{
+  static std::atomic<std::size_t> count {0};
+  return count;
+}
+
 /// The initial estimate a state reader uses when `solved_stage_state`
-/// found nothing.  `initial` (the case `eini`) is the correct value only
-/// while the LP has never been solved (SDDP iteration 0 before the first
-/// forward solve, build time).  Once the LP HAS been solved the solved
-/// value existed and was lost, which is a bug in the caller's data flow:
-/// warn once with context instead of silently substituting `initial`.
+/// found nothing.  `initial` (the case `eini`) is the correct value while
+/// no solve of the LP has ended optimal: SDDP iteration 0 before the first
+/// forward solve, build time, and a forward-pass phase whose only solves
+/// so far were non-optimal (the phase went elastic, a feasibility cut was
+/// installed on its predecessor and the pass backtracked: the re-entry's
+/// `update_lp` runs before the phase's first optimal solve, so no efin
+/// StateVariable exists yet — identical under every `low_memory` mode;
+/// the elastic clone's optimal solve, folded into this LP's
+/// `SolverStats`, does not count: `LinearInterface::own_optimal_solves`).
+/// That case is logged at DEBUG.  Once an OPTIMAL solve happened the
+/// solved value existed and was lost, which is a bug in the caller's data
+/// flow: warn once with context (and count every occurrence in
+/// `state_reader_dropped_count`) instead of silently substituting
+/// `initial`.
 template<typename SystemLPT>
 [[nodiscard]] Real initial_state_fallback(const SystemLPT& sys,
                                           const ScenarioLP& scenario,
@@ -189,12 +213,16 @@ template<typename SystemLPT>
 {
   const auto& li = sys.linear_interface();
   const auto& stats = li.solver_stats();
-  if (stats.initial_solve_calls + stats.resolve_calls > 0) {
+  // `own_optimal_solves`, not `solver_stats()`: the latter also holds the
+  // solves of elastic clones folded in by `merge_solver_stats`, and an
+  // elastic phase's clone solve leaves no state on this LP (#920).
+  if (li.own_optimal_solves() > 0) {
+    state_reader_dropped_count().fetch_add(1, std::memory_order_relaxed);
     static WarnOnceFlag warned;
     warn_once(warned,
               "state reader: no solved '{}' for {}:{} (scenario {}, stage "
-              "{}) although the LP was solved (low_memory={}); using the "
-              "initial value {} — the solved state was dropped",
+              "{}) although the LP was solved to optimality (low_memory={}); "
+              "using the initial value {} — the solved state was dropped",
               col_name,
               class_name.full_name(),
               uid,
@@ -202,6 +230,20 @@ template<typename SystemLPT>
               stage.uid(),
               enum_name(li.low_memory_mode()),
               initial);
+  } else if (stats.initial_solve_calls + stats.resolve_calls > 0) {
+    SPDLOG_DEBUG(
+        "state reader: no solved '{}' for {}:{} (scenario {}, stage {}) "
+        "yet: the solve(s) of this LP so far were non-optimal ({} counted, "
+        "elastic-clone solves included; e.g. an elastic forward phase "
+        "re-entered after a backtrack); using the initial value {} as the "
+        "estimate",
+        col_name,
+        class_name.full_name(),
+        uid,
+        scenario.uid(),
+        stage.uid(),
+        stats.initial_solve_calls + stats.resolve_calls,
+        initial);
   }
   return initial;
 }
@@ -399,6 +441,52 @@ template<typename SystemContextT>
     return svar_opt->get().col_sol_physical();
   }
   return def;
+}
+
+/// Build-time input of a `reservoir_volume` `RightBoundRule`: the
+/// build-time volume of `rule_reservoirs(rule)` — one reservoir (legacy
+/// form) or the SUM over the `reservoirs` list, each term exactly
+/// `build_time_reservoir_volume`.  A one-element list returns that
+/// reservoir's volume unchanged (no `0.0 +` rounding path).
+template<typename SystemContextT>
+[[nodiscard]] Real build_time_rule_volume(const SystemContextT& sc,
+                                          const ScenarioLP& scenario,
+                                          const StageLP& stage,
+                                          const RightBoundRule& rule)
+{
+  const auto sids = rule_reservoirs(rule);
+  Real sum = build_time_reservoir_volume(
+      sc,
+      scenario,
+      stage,
+      sc.template element<ReservoirLP>(ReservoirLPSId(sids.front())));
+  for (const auto& sid : sids.subspan(1)) {
+    sum += build_time_reservoir_volume(
+        sc,
+        scenario,
+        stage,
+        sc.template element<ReservoirLP>(ReservoirLPSId(sid)));
+  }
+  return sum;
+}
+
+/// Stage-start input of a `reservoir_volume` rule in `update_lp`:
+/// `physical_eini_from_cache` of the first (or only) reservoir plus that
+/// of every further reservoir of a `reservoirs` sum.  With no further
+/// reservoirs it is exactly the single-reservoir value.
+template<typename SystemLPT>
+[[nodiscard]] Real physical_eini_sum_from_caches(
+    const SystemLPT& sys,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    const ReservoirRefCache& first,
+    std::span<const ReservoirRefCache> rest)
+{
+  Real sum = physical_eini_from_cache(sys, scenario, stage, first);
+  for (const auto& rc : rest) {
+    sum += physical_eini_from_cache(sys, scenario, stage, rc);
+  }
+  return sum;
 }
 
 /// Convenience: return the (vini + vfin) / 2 average that all four

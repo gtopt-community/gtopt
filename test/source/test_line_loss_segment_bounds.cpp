@@ -41,6 +41,8 @@
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -140,7 +142,7 @@ struct Result
 
 [[nodiscard]] Result solve(const Case& c)
 {
-  auto planning = daw::json::from_json<Planning>(to_json(c), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(to_json(c));
   LpMatrixOptions flat;
   flat.col_with_names = true;
   flat.col_with_name_map = true;

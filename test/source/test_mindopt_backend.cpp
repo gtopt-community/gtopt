@@ -47,6 +47,7 @@
 #include <gtopt/solver_registry.hpp>
 
 #include "solver_test_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -188,7 +189,7 @@ struct MindoptTrivialLP3
     std::string_view tag)
 {
   namespace fs = std::filesystem;
-  auto dir = fs::temp_directory_path() / "gtopt_mindopt_log_test";
+  auto dir = gtopt::test::unique_test_path("gtopt_mindopt_log_test");
   fs::create_directories(dir);
   return dir / std::string(tag);
 }
@@ -235,7 +236,8 @@ TEST_CASE("MindOpt default ctor is silent (no stray *.log)")  // NOLINT
   // file when explicitly told to via set_log_filename(level>0), and we
   // simply assert no stray *.log file lands in the scratch dir.
   namespace fs = std::filesystem;
-  const auto dir = fs::temp_directory_path() / "gtopt_mindopt_silent_default";
+  const auto dir =
+      gtopt::test::unique_test_path("gtopt_mindopt_silent_default");
   fs::create_directories(dir);
   // Clean out any pre-existing *.log files from a previous run.
   for (const auto& entry : fs::directory_iterator {dir}) {

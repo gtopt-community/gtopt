@@ -66,6 +66,14 @@ def test_find_gtopt_csv_prefers_shards(tmp_path):
     assert _find_gtopt_csv(tmp_path, "generation_sol") == shard
 
 
+def test_find_gtopt_csv_per_scene_shard(tmp_path):
+    """output_partition = per_scene shards (no ``_p``) are found too."""
+    (tmp_path / "generation_sol_extra_s1.csv").write_text("x\n")
+    shard = tmp_path / "generation_sol_s1.csv"
+    shard.write_text("x\n")
+    assert _find_gtopt_csv(tmp_path, "generation_sol") == shard
+
+
 def test_long_form_reader_orders_and_pads(tmp_path):
     path = tmp_path / "g.csv"
     _long(path, [(2, 3, 30.0), (2, 1, 10.0), (4, 2, 7.0)])

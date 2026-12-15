@@ -22,15 +22,18 @@ Usage::
     tech = detect_technology("embalse", "RAPEL")  # → "hydro_reservoir"
 
     # Override specific centrals
-    overrides = load_overrides("SolarAlmeyda:solar,Canela:wind")
+    overrides = load_overrides("SolarAlmeyda=solar,Canela=wind")
 """
 
 from __future__ import annotations
 
+import csv
 import logging
 import os
 import re
 from typing import Any
+
+from gtopt_shared.element_options import parse_name_value, split_names
 
 log = logging.getLogger(__name__)
 
@@ -226,9 +229,18 @@ def detect_technology(
         if fuel_tech is not None:
             return fuel_tech
 
-    # 3. Name-based detection (only for ambiguous PLP types)
+    # 3. Name-based detection (only for ambiguous PLP types).  A PLP
+    #    ``termica`` has no water balance (no inflow, no hydraulic links),
+    #    so a hydro keyword in its name never makes it a hydro plant: the
+    #    hydro patterns are greedy substrings (``AGUAFRESCA`` and
+    #    ``ENAP_ACONCAGUA`` -> "agua", ``SAN_GREGORIO`` -> "rio") and
+    #    ``hydro_*`` maps back to the PLP serie / embalse categories.  They
+    #    apply to pasada only; a zero-cost small termica is still labelled
+    #    ``renewable:hydro`` by the ``CentralWriter`` fallback.
     if auto_detect and plp_type in ("termica", "pasada"):
         for pattern, tech in _NAME_PATTERNS:
+            if plp_type == "termica" and tech.startswith("hydro"):
+                continue
             if pattern.search(central_name):
                 return tech
 
@@ -305,7 +317,7 @@ def load_centipo_csv(input_dir: str | os.PathLike[str]) -> dict[str, str]:
     """
     from pathlib import Path  # noqa: PLC0415
 
-    from .compressed_open import find_compressed_path, compressed_open
+    from .compressed_open import compressed_open, find_compressed_path
 
     centipo_resolved = find_compressed_path(Path(input_dir) / "centipo.csv")
     if centipo_resolved is None:
@@ -324,7 +336,7 @@ def load_centipo_csv(input_dir: str | os.PathLike[str]) -> dict[str, str]:
                     continue
                 # CEN export is comma-separated; legacy fixtures use
                 # whitespace.  Pick the delimiter present on the line.
-                parts = line.split(",") if "," in line else line.split()
+                parts = next(csv.reader([line])) if "," in line else line.split()
                 if len(parts) >= 2:
                     name = parts[0].strip().strip("'\"")
                     label = parts[1].strip().strip("'\"").upper()
@@ -340,9 +352,10 @@ def load_centipo_csv(input_dir: str | os.PathLike[str]) -> dict[str, str]:
 
 
 def load_overrides(spec: str | None) -> dict[str, str]:
-    """Parse a comma-separated ``name:type`` specification.
+    """Parse a comma-separated ``NAME=TYPE`` specification.
 
-    Example: ``"SolarAlmeyda:solar,Canela:wind"``
+    Example: ``"SolarAlmeyda=solar,Canela=wind"`` (the old
+    ``NAME:TYPE`` spelling is still read, with a deprecation warning)
     returns ``{"SolarAlmeyda": "solar", "Canela": "wind"}``.
 
     If *spec* is a file path (ends with ``.json`` or ``.csv``), reads
@@ -357,17 +370,18 @@ def load_overrides(spec: str | None) -> dict[str, str]:
     if spec.endswith(".csv"):
         return _load_csv_overrides(spec)
 
-    # Inline spec
+    # Inline spec: NAME=TYPE (NAME:TYPE deprecated); a malformed token is
+    # skipped with a warning, as before.
     result: dict[str, str] = {}
-    for token in spec.split(","):
-        token = token.strip()
-        if not token:
+    for token in split_names(spec):
+        try:
+            name, tech = parse_name_value(
+                token, option="--tech-overrides", legacy_colon=True
+            )
+        except ValueError:
+            log.warning("invalid override token '%s' (expected NAME=TYPE)", token)
             continue
-        if ":" not in token:
-            log.warning("invalid override token '%s' (expected name:type)", token)
-            continue
-        name, tech = token.split(":", maxsplit=1)
-        result[name.strip()] = tech.strip()
+        result[name] = tech
     return result
 
 
@@ -397,8 +411,8 @@ def _load_csv_overrides(path: str) -> dict[str, str]:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            parts = line.split(",", maxsplit=1)
-            if len(parts) == 2:
+            parts = next(csv.reader([line]))
+            if len(parts) >= 2:
                 result[parts[0].strip()] = parts[1].strip()
     return result
 

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <gtopt/sddp_method.hpp>
+#include <gtopt/solver_status_document.hpp>
 
 namespace gtopt
 {
@@ -48,7 +49,8 @@ struct SolverStatusSnapshot
   std::string solver {};  ///< Solver identity ("name/version")
   std::string method {};  ///< Planning method ("sddp", "monolithic", …)
   /// Terminal status label written once the solve has ended
-  /// ("converged", "max_iterations", "stopped", "error").  Empty
+  /// ("converged", "max_iterations", "stopped", "error",
+  /// "simulation_ub_mismatch").  Empty
   /// while the solve is live: the label is then derived from `converged`
   /// / `iteration_index` ("initializing" / "running" / "converged").  A
   /// non-empty value also makes `write_solver_status()` the LAST write
@@ -111,19 +113,26 @@ struct SolverStatusSnapshot
   /// Distinct (scene, phase, aperture) switched from drop to feasibility
   /// cuts (`aperture_fcut_after_drops`).
   int aperture_fcut_switched {};
+  /// Expected cuts of cells with dropped apertures
+  /// (`aperture_drop_weighting`): completed with the lower bound,
+  /// skipped, and renormalised (possibly invalid) cuts installed.
+  int aperture_lb_cuts {};
+  int aperture_skipped_cuts {};
+  int aperture_renormalised_cuts {};
+
+  /// Simulation-vs-training upper bound check (`simulation_ub_check`):
+  /// true = the simulation upper bound departed from the last training
+  /// one by more than `convergence_tol`; nullopt = the check did not run.
+  std::optional<bool> simulation_ub_mismatch {};
 };
 
-/// Build the ITERATION portion of the solver-status JSON document.
+/// Build the ITERATION portion of the solver-status document.
 ///
-/// Serialises every field that depends on live solver state (top-level
+/// Fills every member that depends on live solver state (top-level
 /// scalars, async block, lp_task_stats, per-iteration `history`, and the
-/// `phase_grid`) EXCEPT the real-time pool/`realtime` block, which the
-/// `SolverMonitor` owns and refreshes on its own sampling cadence.
-///
-/// The returned string is a partial JSON document: it begins with `{`
-/// and ends WITHOUT the closing `}` — the caller (or the monitor thread)
-/// appends the freshly-sampled pool/realtime block and the closing brace
-/// via `build_realtime_status_json()`.
+/// `phase_grid`) EXCEPT the real-time `pool_*` scalars and the `realtime`
+/// block, which the `SolverMonitor` owns and refreshes on its own
+/// sampling cadence (`SolverMonitor::fill_realtime()`).
 ///
 /// This is intended to be called on the SOLVER thread, where `results`
 /// and `phase_grid` are stable (i.e. the per-iteration synchronisation
@@ -132,17 +141,21 @@ struct SolverStatusSnapshot
 /// @param results         Vector of per-iteration results
 /// @param elapsed_seconds Total elapsed time since solve() started
 /// @param snapshot        Current solver state snapshot
-/// @return Partial JSON string (no trailing `}`)
-[[nodiscard]] std::string build_iteration_status_json(
+/// @return The document without the monitor-owned members
+[[nodiscard]] SolverStatusDocument build_iteration_status(
     const std::vector<SDDPIterationResult>& results,
     double elapsed_seconds,
     const SolverStatusSnapshot& snapshot);
 
-/// The `"solver_plugins"` member of the status JSON: name,
-/// path, content SHA-256 (hashed before dlopen) and ELF build-id of every
-/// solver plugin loaded by this process, as one `  "solver_plugins": [...],\n`
-/// line.  Empty when no plugin is loaded.
-[[nodiscard]] std::string solver_plugins_status_json();
+/// The `"solver_plugins"` entries of the status document: name, path,
+/// content SHA-256 (hashed before dlopen) and ELF build-id of every
+/// solver plugin loaded by this process.  Empty when none is loaded.
+[[nodiscard]] std::vector<StatusPluginReport> solver_plugins_status();
+
+/// Fill the members every status document carries: gtopt version and
+/// revision, the run-manifest `audit` reference (when the manifest is
+/// on) and the loaded `solver_plugins` (when any).
+void fill_status_header(SolverStatusDocument& doc);
 
 /// Register this run in the run-discovery registry (idempotent).
 ///
@@ -153,9 +166,9 @@ void register_solver_run(const std::string& filepath);
 
 /// Write solver status JSON to a file.
 ///
-/// Builds a JSON string with the solver's current state, per-iteration
-/// history, and real-time workpool statistics, then writes it atomically
-/// (via `SolverMonitor::write_status()`).
+/// Builds the status document (solver state, per-iteration history and
+/// real-time workpool statistics) and writes it as JSON atomically (via
+/// `SolverMonitor::write_status()`).
 ///
 /// @param filepath        Output JSON file path
 /// @param results         Vector of per-iteration results

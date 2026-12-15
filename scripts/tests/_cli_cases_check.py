@@ -150,12 +150,37 @@ def case_fingerprint_fresh_lp(ctx: CliRun) -> None:
     case_dir.mkdir()
     case_json = Path(shutil.copy(_CASE4, case_dir))
     ctx.run_gtopt(case_json, "--lp-only", "-l", "model")
-    lp = case_dir / "model.lp"
-    assert lp.is_file(), sorted(p.name for p in case_dir.iterdir())
+    # gtopt compresses LP files by default (zstd: model.lp.zst); the tool
+    # reads the LP as written, whatever the codec.
+    lps = sorted(case_dir.glob("model.lp*"))
+    assert len(lps) == 1, sorted(p.name for p in case_dir.iterdir())
+    lp = lps[0]
+    assert lp.name in ("model.lp", "model.lp.zst", "model.lp.gz"), lp.name
     golden = ctx.tmp_path / "golden.json"
     ctx.run(["compute", _LP4, "-o", golden])
     res = ctx.run(["verify", "--lp-file", lp, "--golden", golden])
     assert "PASS" in res.output
+
+
+@e2e("gtopt_lp_parity")
+def case_lp_parity_self(ctx: CliRun) -> None:
+    """Parity of a gtopt phase LP with itself: every class matches, and a
+    second LP with an extra integer column fails ``--strict``."""
+    report = ctx.tmp_path / "parity.json"
+    dialects = ["--left-dialect", "gtopt", "--right-dialect", "gtopt"]
+    res = ctx.run([_LP4, _LP4, *dialects, "--strict", "--json", report])
+    assert "Columns by class" in res.stdout
+    data = load_json(report)
+    assert data["ok"] is True, data["issues"]
+    assert data["classes"], "no model class in the parity report"
+    text = _LP4.read_text(encoding="utf-8")
+    mip = ctx.tmp_path / "mip.lp"
+    assert text.rstrip().endswith("\nend")
+    mip.write_text(
+        text.rstrip()[: -len("end")] + "generals\n generator_generation_1_1_1_1\nend\n",
+        encoding="utf-8",
+    )
+    ctx.run([_LP4, mip, *dialects, "--strict", "--quiet"], expect_rc=1)
 
 
 @e2e("gtopt_check_topology")
@@ -166,6 +191,40 @@ def case_topology_ieee_4b(ctx: CliRun) -> None:
     assert "Summary:" in res.output
     data = load_json(report)
     assert data, "empty topology report"
+
+
+def _system_check(ctx: CliRun, script: str) -> None:
+    """Synthetic system vs a synthetic infotec2gtopt build (offline)."""
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_check_system.tests import _fixtures as fx
+
+    case = fx.write_case(ctx.tmp_path / "case")
+    peer = fx.write_case(ctx.tmp_path / "peer", "peer", peer=True)
+    net = fx.write_reference(ctx.tmp_path / "net")
+    out = ctx.tmp_path / "report"
+    args = ["all", case, "--network", net, "--peer", peer, "-o", out]
+    ctx.run(args, script=script)
+    ctx.run([*args, "--fail-on", "case_wrong"], script=script, expect_rc=2)
+    for name in ("lines.csv", "units.csv", "location.csv", "summary.md",
+                 "corrections_parameters.csv", "corrections_relocation.csv"):  # fmt: skip
+        assert (out / name).exists(), name
+    report = load_json(out / "report.json")
+    assert report["source_format"] == "plp" and report["case_wrong"] > 0
+
+
+@e2e("gtopt_check_system")
+def case_system_check(ctx: CliRun) -> None:
+    """System-definition audit, every subcommand, report files."""
+    _system_check(ctx, "gtopt_check_system")
+
+
+@e2e("gtopt-check-system")
+def case_system_check_dash(ctx: CliRun) -> None:
+    """Same tool under its dashed name; topology only on the 4-bus case."""
+    _system_check(ctx, "gtopt-check-system")
+    ctx.run(["topology", _CASE4, "-o", ctx.tmp_path / "topo"],
+            script="gtopt-check-system")  # fmt: skip
+    assert (ctx.tmp_path / "topo" / "topology.json").exists()
 
 
 @e2e("gtopt_compress_lp")

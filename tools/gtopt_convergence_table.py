@@ -68,6 +68,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+# The JSON input readers of the scripts packages of this checkout (a case
+# may be stored as <name>.json.gz / <name>.json.zst).
+_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+# pylint: disable-next=wrong-import-position
+from gtopt_shared.json_input import json_files_in, load_json, logical_json_path
+
 CUT_FILE_RE = re.compile(r"^sddp_cuts_(\d+)\.parquet$")
 LOG_FILE_RE = re.compile(r"^gtopt_\d+\.log$")
 
@@ -190,8 +198,8 @@ def find_input_json(case_dir: Path) -> Path:
     """
     candidates = [
         p
-        for p in case_dir.glob("*.json")
-        if p.name not in {"planning.json", "solver_status.json"}
+        for p in json_files_in(case_dir)
+        if logical_json_path(p).name not in {"planning.json", "solver_status.json"}
     ]
     if not candidates:
         sys.exit(
@@ -208,8 +216,7 @@ def parse_level_configs(input_json: Path) -> list[LevelConfig]:
     Falls back to a single anonymous level when the JSON is plain SDDP (no
     `cascade_options.level_array`).
     """
-    with input_json.open() as f:
-        cfg = json.load(f)
+    cfg = load_json(input_json)
 
     cascade = cfg.get("options", {}).get("cascade_options", {}) or cfg.get(
         "cascade_options", {}

@@ -27,6 +27,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -76,6 +77,22 @@ public:
                                const StageLP& stage,
                                LinearProblem& lp);
 
+  /// First half of `add_to_lp`: the block/stage columns of every bundled
+  /// variable.  `SystemLP` runs it for ALL user models before the first
+  /// standalone `UserConstraintLP`, so a standalone constraint can reference
+  /// a bundled variable.
+  [[nodiscard]] bool add_variables_to_lp(SystemContext& sc,
+                                         const ScenarioLP& scenario,
+                                         const StageLP& stage,
+                                         LinearProblem& lp);
+
+  /// Second half of `add_to_lp`: the block/stage rows of every bundled
+  /// constraint (after `add_variables_to_lp`).
+  [[nodiscard]] bool add_constraints_to_lp(SystemContext& sc,
+                                           const ScenarioLP& scenario,
+                                           const StageLP& stage,
+                                           LinearProblem& lp);
+
   /// Cell-column pre-pass: builds the single (scene, phase) column of every
   /// bundled `phase` / `global`-scoped variable BEFORE the operational sweep,
   /// so block/stage-scoped constraints (bundled or standalone) can reference
@@ -108,7 +125,24 @@ public:
   /// internal LP detail and are NOT captured (see the policy note in the cpp).
   [[nodiscard]] bool add_to_output(OutputContext& out) const;
 
+  /// The bundled variable with uid @p uid, nullptr when none.
+  [[nodiscard]] const DecisionVariableLP* find_variable(Uid uid) const
+  {
+    const auto it = std::ranges::find_if(
+        m_variables_, [&](const auto& dv) { return dv.uid() == uid; });
+    return it == m_variables_.end() ? nullptr : &*it;
+  }
+
 private:
+  /// The model is active in at least one stage of @p phase: the coarse
+  /// (`phase` / `global`) passes build nothing in a phase where the model
+  /// is inactive throughout.
+  [[nodiscard]] bool active_in_phase(const PhaseLP& phase) const
+  {
+    return std::ranges::any_of(phase.stages(),
+                               [&](const auto& st) { return is_active(st); });
+  }
+
   /// Owned output field stems for one bundled constraint.  The
   /// `OutputContext` field key is `std::array<string_view, 3>` and keeps the
   /// view for the whole solve, so the composed `"<tag>/<name>"` strings must
@@ -118,6 +152,10 @@ private:
   {
     std::string field;  ///< `<tag>/<constraint-name>` — :dual stem
     std::string slack;  ///< `<tag>/<constraint-name>/slack` — :sol/:cost stem
+    /// `<tag>/<constraint-name>/slack_pos`: the positive slack of a soft
+    /// equality / range (paired with `slack_neg`), named as the standalone
+    /// UserConstraintLP names it.
+    std::string slack_pos;
     std::string slack_neg;  ///< `<tag>/<constraint-name>/slack_neg` stem
   };
 

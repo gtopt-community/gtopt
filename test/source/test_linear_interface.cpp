@@ -23,7 +23,9 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "lp_file_helpers.hpp"
 #include "solver_test_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -564,6 +566,7 @@ TEST_CASE(
 
 TEST_CASE("LinearInterface - LP file output")
 {
+  const test::PlainLpFiles plain_lp_files;
   using namespace gtopt;
 
   // Create simple LP with names so both col and row names are tracked.
@@ -735,8 +738,7 @@ TEST_CASE("LinearInterface - EPOPT optimality tolerance folds scale_objective")
   {
     // The typed optimal_eps would override the file's value (CPLEX applies
     // param_file first), so it must stay unset.
-    const auto prm =
-        std::filesystem::temp_directory_path() / "gtopt_test_epopt_prm.prm";
+    const auto prm = gtopt::test::unique_test_path("gtopt_test_epopt_prm.prm");
     {
       std::ofstream f {prm};
       f << "CPLEX Parameter File Version 22.1.0\n"
@@ -1247,25 +1249,31 @@ TEST_CASE("LinearInterface - log file handling")
 {
   using namespace gtopt;
 
-  const std::string log_file = "/tmp/gtopt_test_lp_log";
+  // Under the (private) temp dir: "/tmp" does not exist on Windows.
+  const std::string log_file =
+      (std::filesystem::temp_directory_path() / "gtopt_test_lp_log").string();
 
-  LinearInterface interface(std::string_view {}, log_file);
+  // Scoped: the interface keeps its log file open while it lives, and
+  // Windows cannot remove an open file.
+  {
+    LinearInterface interface(std::string_view {}, log_file);
 
-  const auto x1 = interface.add_col(SparseCol {
-      .uppb = 10.0,
-      .cost = 1.0,
-  });
+    const auto x1 = interface.add_col(SparseCol {
+        .uppb = 10.0,
+        .cost = 1.0,
+    });
 
-  SparseRow row;
-  row[x1] = 1.0;
-  row.uppb = 5.0;
-  (void)interface.add_row(row);  // NOLINT
+    SparseRow row;
+    row[x1] = 1.0;
+    row.uppb = 5.0;
+    (void)interface.add_row(row);  // NOLINT
 
-  SolverOptions opts;
-  opts.log_level = 1;
+    SolverOptions opts;
+    opts.log_level = 1;
 
-  auto result = interface.resolve(opts);
-  REQUIRE(result.has_value());
+    auto result = interface.resolve(opts);
+    REQUIRE(result.has_value());
+  }
 
   // Clean up log file
   const std::string log_filename = log_file + ".log";
@@ -1814,27 +1822,33 @@ TEST_CASE("LinearInterface - set_log_file direct call")  // NOLINT
 {
   using namespace gtopt;
 
-  LinearInterface li;
-  li.set_log_file("/tmp/test_direct_log");
+  const auto log_stem =
+      (std::filesystem::temp_directory_path() / "test_direct_log").string();
+  // Scoped: the interface keeps its log file open while it lives, and
+  // Windows cannot remove an open file.
+  {
+    LinearInterface li;
+    li.set_log_file(log_stem);
 
-  const auto x1 = li.add_col(SparseCol {
-      .uppb = 10.0,
-      .cost = 1.0,
-  });
+    const auto x1 = li.add_col(SparseCol {
+        .uppb = 10.0,
+        .cost = 1.0,
+    });
 
-  SparseRow row;
-  row[x1] = 1.0;
-  row.uppb = 5.0;
-  (void)li.add_row(row);  // NOLINT
+    SparseRow row;
+    row[x1] = 1.0;
+    row.uppb = 5.0;
+    (void)li.add_row(row);  // NOLINT
 
-  // Solve with logging enabled — exercises open/close log handler
-  SolverOptions opts;
-  opts.log_level = 1;
-  auto result = li.resolve(opts);
-  REQUIRE(result.has_value());
+    // Solve with logging enabled — exercises open/close log handler
+    SolverOptions opts;
+    opts.log_level = 1;
+    auto result = li.resolve(opts);
+    REQUIRE(result.has_value());
+  }
 
   // Cleanup
-  const std::string log_file = "/tmp/test_direct_log.log";
+  const std::string log_file = log_stem + ".log";
   if (std::filesystem::exists(log_file)) {
     std::filesystem::remove(log_file);
   }

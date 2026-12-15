@@ -13,6 +13,12 @@ cmake_minimum_required(VERSION 3.14)
 #         [-DEXPECT_FILES=<|-list>]     paths (relative to WORK_DIR) that
 #                                       must exist afterwards (globs OK)
 #         [-DEXPECT_NO_FILES=<|-list>]  paths that must NOT exist afterwards
+#         [-DLOG_REGEX=<regex>]         must match the run log(s)
+#         [-DNOT_LOG_REGEX=<regex>]     must NOT match the run log(s)
+#                                       (WORK_DIR/LOG_GLOB, default
+#                                       out/logs/gtopt_*.log: where the
+#                                       INFO / WARN lines go when stdout
+#                                       is a pipe)
 #         [-DINPUT_NAME=<file> -DINPUT_CONTENT=<text>]
 #                                       write a fixture file into WORK_DIR
 #         -P run_cli_case.cmake
@@ -69,6 +75,24 @@ if(DEFINED NOT_STDOUT_REGEX AND _stdout MATCHES "${NOT_STDOUT_REGEX}")
 endif()
 if(DEFINED STDERR_REGEX AND NOT _stderr MATCHES "${STDERR_REGEX}")
   string(APPEND _fail "stderr does not match '${STDERR_REGEX}'\n")
+endif()
+if(DEFINED LOG_REGEX OR DEFINED NOT_LOG_REGEX)
+  if(NOT DEFINED LOG_GLOB)
+    set(LOG_GLOB "out/logs/gtopt_*.log")
+  endif()
+  file(GLOB _logs "${WORK_DIR}/${LOG_GLOB}")
+  set(_log "")
+  foreach(_l IN LISTS _logs)
+    file(READ "${_l}" _content)
+    string(APPEND _log "${_content}")
+  endforeach()
+  if(DEFINED LOG_REGEX AND NOT _log MATCHES "${LOG_REGEX}")
+    string(APPEND _fail "log (${LOG_GLOB}) does not match '${LOG_REGEX}'\n")
+  endif()
+  if(DEFINED NOT_LOG_REGEX AND _log MATCHES "${NOT_LOG_REGEX}")
+    string(APPEND _fail
+           "log (${LOG_GLOB}) unexpectedly matches '${NOT_LOG_REGEX}'\n")
+  endif()
 endif()
 foreach(_f IN LISTS EXPECT_FILES)
   file(GLOB _hits "${WORK_DIR}/${_f}")

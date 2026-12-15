@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
 from plp2gtopt.central_parser import CentralParser
 from plp2gtopt.gtopt_writer import GTOptWriter
+from plp2gtopt.tests._falla_case import falla_case_parser
 from plp2gtopt.idsim_parser import IdSimParser
 from plp2gtopt.plp_parser import PLPParser
 from plp2gtopt.simulation_writer import SimulationWriter
@@ -221,19 +223,19 @@ class TestGTOptWriterProcessMethods:
 
     def test_process_options_default_discount(self):
         """process_options sets annual_discount_rate=0 on simulation."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out"})
         assert writer.planning["simulation"]["annual_discount_rate"] == 0.0
 
     def test_process_options_default_method(self):
         """process_options defaults to method='sddp' at top level."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out"})
         assert writer.planning["options"]["method"] == "sddp"
 
     def test_process_options_keeps_line_losses_pwl(self):
         """model_options.line_losses_pwl rides the writer's allowlist."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
@@ -245,19 +247,30 @@ class TestGTOptWriterProcessMethods:
         )
         model = writer.planning["options"]["model_options"]
         assert model["line_losses_pwl"] == "centered"
-        writer2 = GTOptWriter(MagicMock())
+        writer2 = GTOptWriter(falla_case_parser())
         writer2.process_options({"output_dir": "out"})
         assert "line_losses_pwl" not in writer2.planning["options"]["model_options"]
 
     def test_process_options_monolithic_method(self):
         """process_options normalizes 'mono' to 'monolithic' in JSON output."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "method": "mono"})
         assert writer.planning["options"]["method"] == "monolithic"
 
+    def test_cascade_algorithm_switch_user_value_wins(self):
+        """A user algorithm_switch_iteration applies cascade-wide, no per-level."""
+        writer = GTOptWriter(MagicMock())
+        cascade = writer._build_default_cascade_options(  # pylint: disable=protected-access
+            {}, {"max_iterations": 4, "algorithm_switch_iteration": 0}
+        )
+        assert cascade["sddp_options"]["algorithm_switch_iteration"] == 0
+        for lvl in cascade["level_array"]:
+            assert "algorithm_switch_iteration" not in lvl["sddp_options"]
+            assert "algorithm_after_switch" not in lvl["sddp_options"]
+
     def test_process_options_cascade_method(self):
         """process_options emits cascade_options with 4-level default config."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "method": "cascade"})
         opts = writer.planning["options"]
         assert opts["method"] == "cascade"
@@ -284,6 +297,12 @@ class TestGTOptWriterProcessMethods:
             assert "stationary_gap_ceiling" not in so
             assert so["stationary_window"] == 2
             assert so["stationary_tol"] == expected_tol
+        # Mixed LP algorithm schedule: barrier for 10 iterations on the
+        # warm-up level, 2 on the later ones, then dual simplex.
+        switches = [lvl["sddp_options"]["algorithm_switch_iteration"] for lvl in levels]
+        assert switches == [10, 2, 2, 2]
+        for lvl in levels:
+            assert lvl["sddp_options"]["algorithm_after_switch"] == "dual"
         # Level 0: warmup (single-bus, 1 head aperture → THE wettest hydrology).
         assert levels[0]["name"] == "warmup"
         assert levels[0]["model_options"]["use_single_bus"] is True
@@ -333,7 +352,7 @@ class TestGTOptWriterProcessMethods:
         makes the warm/dual/reduction config actually reach the solved LP.
         """
         for method in ("sddp", "cascade"):
-            writer = GTOptWriter(MagicMock())
+            writer = GTOptWriter(falla_case_parser())
             writer.process_options({"output_dir": "out", "method": method})
             opts = writer.planning["options"]
             assert opts["model_options"]["lp_reduction"] is True, method
@@ -341,17 +360,15 @@ class TestGTOptWriterProcessMethods:
             assert so["aperture_solve_mode"] == "warm", method
             assert so["aperture_chunk_mode"] == "per_scene", method
             assert "aperture_chunk_size" not in so, method
-            assert so["forward_solver_options"] == {
-                "algorithm": "dual",
-                "advanced_basis": True,
-            }, method
-            assert so["backward_solver_options"]["algorithm"] == "dual", method
+            #: no per-pass algorithm is emitted.
+            assert "forward_solver_options" not in so, method
+            assert "backward_solver_options" not in so, method
         # cascade base options carry lp_reduction for every level to inherit.
         assert opts["cascade_options"]["model_options"]["lp_reduction"] is True
 
     def test_process_options_monolithic_skips_iterative_fast_path(self):
         """Monolithic must NOT get the iterative knobs (barrier prm wins there)."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "method": "monolithic"})
         opts = writer.planning["options"]
         assert "lp_reduction" not in opts["model_options"]
@@ -363,7 +380,7 @@ class TestGTOptWriterProcessMethods:
         the C++ α-output (FutureCostLP::add_to_output self-finds the
         cost-to-go from the SDDP cut registries)."""
         for method in ("sddp", "cascade", "cascade-reduced"):
-            writer = GTOptWriter(MagicMock())
+            writer = GTOptWriter(falla_case_parser())
             writer.process_options({"output_dir": "out", "method": method})
             fca = writer.planning["system"].get("future_cost_array")
             assert fca == [{"uid": 1, "name": "fcf"}], method
@@ -375,13 +392,13 @@ class TestGTOptWriterProcessMethods:
     def test_process_options_monolithic_skips_future_cost_array(self):
         """Monolithic must NOT emit a FutureCost element — the SDDP α-output
         is SDDP-specific; monolithic α is handled separately on the C++ side."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "method": "monolithic"})
         assert "future_cost_array" not in writer.planning["system"]
 
     def test_process_options_iterative_fast_path_overridable(self):
         """Source-conf model_options / sddp_options override the fast-path."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
@@ -411,7 +428,7 @@ class TestGTOptWriterProcessMethods:
         stationary-converge or hit its own explicit budget — no magic
         ratios.
         """
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
@@ -433,7 +450,7 @@ class TestGTOptWriterProcessMethods:
         the rest never ran.  The global budget must be >= the sum of
         per-level budgets for all levels to execute.
         """
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
@@ -456,7 +473,7 @@ class TestGTOptWriterProcessMethods:
         budget must now leave room for all four levels.  Each level's
         per-level budget floors at 1.
         """
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
@@ -482,7 +499,7 @@ class TestGTOptWriterProcessMethods:
         envelope at every level (at the cost of a larger master LP at
         the tail).
         """
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "method": "cascade"})
         levels = writer.planning["options"]["cascade_options"]["level_array"]
         # L0 (warmup) has no transition: it's the first level.
@@ -500,32 +517,32 @@ class TestGTOptWriterProcessMethods:
         level would never trip the stationary early-exit gate at the
         default.  1 % is a more useful default for these cases.
         """
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "method": "cascade"})
         cascade = writer.planning["options"]["cascade_options"]
         assert cascade["sddp_options"]["stationary_tol"] == 0.01
 
     def test_process_options_cascade_no_cascade_for_sddp(self):
         """cascade_options is NOT emitted for plain sddp."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "method": "sddp"})
         assert "cascade_options" not in writer.planning["options"]
 
     def test_process_options_no_num_apertures_in_sddp(self):
         """num_apertures is never emitted in sddp_options (C++ has no such field)."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "num_apertures": "5"})
         sddp = writer.planning["options"]["sddp_options"]
         assert "num_apertures" not in sddp
 
     def test_process_options_no_num_apertures_all(self):
         """num_apertures is absent for 'all'/-1 and default cases."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "num_apertures": "all"})
         sddp = writer.planning["options"]["sddp_options"]
         assert "num_apertures" not in sddp
 
-        writer2 = GTOptWriter(MagicMock())
+        writer2 = GTOptWriter(falla_case_parser())
         writer2.process_options({"output_dir": "out"})
         sddp2 = writer2.planning["options"]["sddp_options"]
         assert "num_apertures" not in sddp2
@@ -535,15 +552,13 @@ class TestGTOptWriterProcessMethods:
         """Build a mock parser with a plpmat_parser in parsed_data."""
         from types import SimpleNamespace
 
-        mock_parser = MagicMock()
-        mock_parser.parsed_data = {
-            "plpmat_parser": SimpleNamespace(
+        return falla_case_parser(
+            plpmat_parser=SimpleNamespace(
                 max_iterations=max_iterations,
                 pd_error=pd_error,
                 default_cuts=default_cuts,
             )
-        }
-        return mock_parser
+        )
 
     def test_process_options_max_iterations_from_plpmat(self):
         """max_iterations defaults to PDMaxIte from plpmat.dat when > 1."""
@@ -571,9 +586,7 @@ class TestGTOptWriterProcessMethods:
 
     def test_process_options_max_iterations_no_plpmat(self):
         """Without plpmat.dat, max_iterations is absent when not specified."""
-        mock_parser = MagicMock()
-        mock_parser.parsed_data = {}
-        writer = GTOptWriter(mock_parser)
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out"})
         sddp = writer.planning["options"]["sddp_options"]
         assert "max_iterations" not in sddp
@@ -604,9 +617,7 @@ class TestGTOptWriterProcessMethods:
 
     def test_process_options_convergence_tol_no_plpmat(self):
         """convergence_tol defaults to 0.01 when no plpmat.dat is present."""
-        mock_parser = MagicMock()
-        mock_parser.parsed_data = {}
-        writer = GTOptWriter(mock_parser)
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out"})
         sddp = writer.planning["options"]["sddp_options"]
         assert sddp["convergence_tol"] == pytest.approx(0.01)
@@ -648,110 +659,132 @@ class TestGTOptWriterProcessMethods:
 
     def test_process_options_min_iterations_explicit_overrides(self):
         """Explicit min_iterations is forwarded into the JSON."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "min_iterations": 10})
         sddp = writer.planning["options"]["sddp_options"]
         assert sddp["min_iterations"] == 10
 
     def test_process_options_convergence_confidence_explicit_overrides(self):
         """Explicit convergence_confidence is forwarded into the JSON."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "convergence_confidence": 0.95})
         sddp = writer.planning["options"]["sddp_options"]
         assert sddp["convergence_confidence"] == pytest.approx(0.95)
 
     def test_process_options_stationary_tol_explicit_overrides(self):
         """Explicit stationary_tol is forwarded into the JSON."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "stationary_tol": 0.005})
         sddp = writer.planning["options"]["sddp_options"]
         assert sddp["stationary_tol"] == pytest.approx(0.005)
 
     def test_process_options_stationary_gap_ceiling_explicit_overrides(self):
         """Explicit stationary_gap_ceiling is forwarded into the JSON."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "stationary_gap_ceiling": 0.10})
         sddp = writer.planning["options"]["sddp_options"]
         assert sddp["stationary_gap_ceiling"] == pytest.approx(0.10)
 
-    def test_process_options_demand_fail_cost_default(self):
-        """demand_fail_cost defaults to 0 when not specified.
-
-        Real demands receive their curtailment cost via per-demand
-        ``fcost`` (from plpcnfce.dat falla centrals).  The global
-        default is 0 so that synthetic demands created by C++
-        ``System::expand_batteries`` (for battery AC-side charging)
-        inherit fcost=0 and are truly dispatchable — without this
-        the LP would otherwise force batteries to charge at pmax.
-        """
-        writer = GTOptWriter(MagicMock())
-        writer.process_options({"output_dir": "out"})
-        assert writer.planning["options"]["model_options"]["demand_fail_cost"] == 0
-
-    def test_process_options_demand_fail_cost_ignores_falla_max(self):
-        """The global stays 0 even when the case has priced falla centrals.
-
-        PLP prices curtailment per demand (falla units); the global must
-        be written explicitly as 0 because gtopt's unset default is 1000.
-        Regression guard for the former ``self.central_parser`` path
-        (an attribute GTOptWriter never had) that pretended to default
-        the global to ``max(falla.gcost)``.
-        """
+    @staticmethod
+    def _voll(centrals, costs=None, stages=(1, 2, 3), **model):
+        """``demand_fail_cost`` written for *centrals* (+ plpcosce *costs*)."""
         central_parser = MagicMock()
-        central_parser.max_falla_cost.return_value = 500.0
-        central_parser.avg_falla_cost.return_value = 400.0
+        central_parser.centrals = centrals
+        cost_parser = MagicMock()
+        cost_parser.get_cost_by_name.side_effect = (costs or {}).get
+        stage_parser = MagicMock()
+        stage_parser.items = [{"number": st} for st in stages]
         parser = MagicMock()
-        parser.parsed_data = {"central_parser": central_parser}
+        parser.parsed_data = {
+            "central_parser": central_parser,
+            "cost_parser": cost_parser,
+            "stage_parser": stage_parser,
+        }
         writer = GTOptWriter(parser)
-        writer.process_options({"output_dir": "out"})
-        model = writer.planning["options"]["model_options"]
-        assert model["demand_fail_cost"] == 0.0
+        writer.process_options({"output_dir": "out", "model_options": model})
+        return writer.planning["options"]["model_options"]["demand_fail_cost"]
 
-        writer = GTOptWriter(parser)
-        writer.process_options(
-            {"output_dir": "out", "model_options": {"demand_fail_cost": 750.0}}
-        )
-        model = writer.planning["options"]["model_options"]
-        assert model["demand_fail_cost"] == pytest.approx(750.0)
+    def test_demand_fail_cost_uniform_falla(self):
+        """Uniform falla (plp_23y / pet27: 850 on every bus) → that value."""
+        centrals = [
+            {"type": "falla", "bus": b, "name": f"F{b}", "gcost": 850.0}
+            for b in (1, 2, 3)
+        ]
+        assert self._voll(centrals) == pytest.approx(850.0)
+
+    def test_demand_fail_cost_cheapest_escalon_and_bus(self):
+        """Escalones / buses differ (plp_2y: 492.4..742.1) → the minimum."""
+        centrals = [
+            {"type": "falla", "bus": 1, "name": "F1_1", "gcost": 742.1},
+            {"type": "falla", "bus": 1, "name": "F1_2", "gcost": 492.4},
+            {"type": "falla", "bus": 2, "name": "F2_1", "gcost": 600.0},
+            {"type": "termica", "bus": 2, "name": "T", "gcost": 10.0},
+            {"type": "falla", "bus": 0, "name": "F0", "gcost": 1.0},
+        ]
+        assert self._voll(centrals) == pytest.approx(492.4)
+
+    def test_demand_fail_cost_stage_schedule_minimum(self):
+        """A plpcosce schedule below the base cost sets the floor."""
+        centrals = [{"type": "falla", "bus": 1, "name": "F1", "gcost": 800.0}]
+        costs = {"F1": {"stage": np.array([2]), "cost": np.array([450.0])}}
+        assert self._voll(centrals, costs) == pytest.approx(450.0)
+        # A schedule on a stage outside the case does not count.
+        costs = {"F1": {"stage": np.array([9]), "cost": np.array([450.0])}}
+        assert self._voll(centrals, costs) == pytest.approx(800.0)
+
+    def test_demand_fail_cost_explicit_wins(self):
+        """An explicit --demand-fail-cost overrides the falla floor."""
+        centrals = [{"type": "falla", "bus": 1, "name": "F1", "gcost": 800.0}]
+        assert self._voll(centrals, demand_fail_cost=750.0) == pytest.approx(750.0)
+
+    def test_demand_fail_cost_no_falla_is_an_error(self):
+        """No FALLA central → no VOLL: fail unless one is given."""
+        thermal = [{"type": "termica", "bus": 1, "name": "T", "gcost": 10.0}]
+        with pytest.raises(ValueError, match="no FALLA central"):
+            self._voll(thermal)
+        with pytest.raises(ValueError, match="no FALLA central"):
+            GTOptWriter(MagicMock()).process_options({"output_dir": "out"})
+        assert self._voll(thermal, demand_fail_cost=1200.0) == pytest.approx(1200.0)
+
+    def test_demand_fail_cost_non_positive_falla_is_an_error(self):
+        """A zero-cost falla would make curtailment free: refused."""
+        centrals = [{"type": "falla", "bus": 1, "name": "F1", "gcost": 0.0}]
+        with pytest.raises(ValueError, match="must be positive"):
+            self._voll(centrals)
 
     def test_process_options_with_discount(self):
         """process_options passes discount_rate to simulation."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "discount_rate": 0.08})
         assert writer.planning["simulation"]["annual_discount_rate"] == pytest.approx(
             0.08
         )
 
-    def test_process_options_strict_storage_emin_default_false(self):
-        """plp2gtopt always emits ``strict_storage_emin = False``.
-
-        gtopt's C++ default for ``model_options.strict_storage_emin`` was
-        flipped to ``true`` in 3581a80e (per-stage emin floor as a HARD
-        lower bound on ``reservoir_sini`` and last-block ``efin``).  PLP's
-        per-stage LP, however, treats ``ve<u>`` as Free mid-stage and only
-        ``vf<u>`` (future volume) carries the ``vmin`` floor.  Without an
-        explicit override, plp2gtopt-generated cases would silently switch
-        to strict semantics and may go infeasible at iter-0 of an SDDP
-        cascade whenever an upstream Benders cut clamps ``sini`` near 0
-        but the schedule still demands ``efin >= emin``.
+    def test_process_options_strict_storage_emin_default_true(self):
+        """plp2gtopt emits ``strict_storage_emin = True``.
+        PLP's vmin (plpcnfce, overwritten per stage by plpmanem) is a hard
+        bound of the stage-end volume ``vf<u>`` in every stage
+        (genpdcot.f:146).  The lax mode dropped it in every stage but the
+        last, so plp2gtopt now writes the strict mode: emin bounds sini,
+        every block and the stage end.
         """
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out"})
         assert (
-            writer.planning["options"]["model_options"]["strict_storage_emin"] is False
+            writer.planning["options"]["model_options"]["strict_storage_emin"] is True
         )
 
     def test_process_options_strict_storage_emin_explicit_override(self):
-        """User can opt back into strict mode by setting it in model_options."""
-        writer = GTOptWriter(MagicMock())
+        """The lax mode stays reachable through model_options."""
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
-                "model_options": {"strict_storage_emin": True},
+                "model_options": {"strict_storage_emin": False},
             }
         )
         assert (
-            writer.planning["options"]["model_options"]["strict_storage_emin"] is True
+            writer.planning["options"]["model_options"]["strict_storage_emin"] is False
         )
 
     # ---- SDDP (default) scenario/scene tests --------------------------------
@@ -1091,7 +1124,7 @@ class TestKirchhoffMode:
         injects ``args.kirchhoff_mode``.  Here we pin ``cycle_basis`` to
         prove an arbitrary value propagates.)
         """
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         # Simulate what main.py does: always injects kirchhoff_mode from args.
         writer.process_options(
             {
@@ -1105,7 +1138,7 @@ class TestKirchhoffMode:
 
     def test_override_kirchhoff_mode_emitted_top_level(self):
         """Explicit node_angle override lands in top-level model_options."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
@@ -1123,14 +1156,14 @@ class TestKirchhoffMode:
         must NOT emit an implicit value so that a future C++ default change
         propagates without re-running the converter.
         """
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "method": "sddp"})
         model_opts = writer.planning["options"]["model_options"]
         assert "kirchhoff_mode" not in model_opts
 
     def test_l3_full_network_propagates_cycle_basis(self):
         """cascade L3 full_network model_options includes kirchhoff_mode=cycle_basis."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
@@ -1145,7 +1178,7 @@ class TestKirchhoffMode:
 
     def test_l3_full_network_propagates_node_angle(self):
         """cascade L3 full_network model_options includes kirchhoff_mode=node_angle."""
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
@@ -1165,7 +1198,7 @@ class TestKirchhoffMode:
         need kirchhoff_mode.  L2 (transport) explicitly sets use_kirchhoff=False
         so kirchhoff_mode is irrelevant.  Only L3 (full_network) should carry it.
         """
-        writer = GTOptWriter(MagicMock())
+        writer = GTOptWriter(falla_case_parser())
         writer.process_options(
             {
                 "output_dir": "out",
@@ -1348,30 +1381,24 @@ class TestFallaFcost:
         writer = GTOptWriter(mock_parser)
         assert not writer._falla_by_bus()
 
-    def test_process_demands_sets_fcost(self, tmp_path):
-        """process_demands populates fcost from falla centrals."""
+    def test_process_demands_uniform_falla_is_the_global(self, tmp_path):
+        """One falla cost → demand_fail_cost carries it, no per-demand fcost."""
         parser = PLPParser({"input_dir": _PLPMin1Bus})
         parser.parse_all()
         writer = GTOptWriter(parser)
-        opts = _make_opts(tmp_path)
-        writer.to_json(opts)
+        writer.to_json(_make_opts(tmp_path))
 
-        demand_array = writer.planning["system"].get("demand_array", [])
-        if not demand_array:
-            pytest.skip("plp_min_1bus has no demands")
-
-        # Check that at least one demand got an fcost
-        demands_with_fcost = [d for d in demand_array if "fcost" in d]
-        # If the case has falla centrals, demands should have fcost
-        central_parser = parser.parsed_data.get("central_parser")
-        if central_parser:
-            fallas = [
-                c
-                for c in central_parser.centrals
-                if c.get("type") == "falla" and c.get("bus", 0) > 0
-            ]
-            if fallas:
-                assert len(demands_with_fcost) > 0
+        fallas = [
+            c
+            for c in parser.parsed_data["central_parser"].centrals
+            if c.get("type") == "falla"
+        ]
+        assert len({c["gcost"] for c in fallas}) == 1
+        model = writer.planning["options"]["model_options"]
+        assert model["demand_fail_cost"] == pytest.approx(fallas[0]["gcost"])
+        demand_array = writer.planning["system"]["demand_array"]
+        assert demand_array
+        assert all("fcost" not in d for d in demand_array)
 
 
 class TestWriteFcostParquet:
@@ -1379,8 +1406,6 @@ class TestWriteFcostParquet:
 
     def _make_mocks(self, fallas, cost_entries, stages):
         """Build mock parsers for falla+cost+stage data."""
-        import numpy as np
-
         mock_cp = MagicMock()
         mock_cp.centrals = fallas
 
@@ -1690,6 +1715,42 @@ class TestValidatePiecewiseSegments:
         seg = planning["system"]["reservoir_seepage_array"][0]["segments"][0]
         assert seg["slope"] == 0.01
         assert seg["constant"] == -0.5
+
+    def test_seepage_anchor_floor_when_emin_not_strict(self):
+        from plp2gtopt.gtopt_writer import _validate_piecewise_segments
+
+        # strict_storage_emin = false: efin >= 0, so the anchor is 0.
+        # q(0) = -0.5 ≠ 0; q(500) = 4.5 kept -> slope 0.009, constant 0.
+        def planning(strict):
+            out = self._planning_with(
+                seepages=[
+                    {
+                        "name": "seep1",
+                        "reservoir": 1,
+                        "waterway": 10,
+                        "segments": [
+                            {"volume": 0, "slope": 0.01, "constant": -0.5},
+                            {"volume": 500, "slope": 0.02, "constant": -5.5},
+                        ],
+                    },
+                ],
+            )
+            out["options"] = {"model_options": {"strict_storage_emin": strict}}
+            return out
+
+        floor = planning(False)
+        warns = _validate_piecewise_segments(floor)
+        assert any("qfilt(efin=0, emin=100)" in w for w in warns)
+        seg0 = floor["system"]["reservoir_seepage_array"][0]["segments"][0]
+        assert seg0["slope"] == pytest.approx(0.009)
+        assert seg0["constant"] == 0.0
+        # Strict emin (or seepage_anchor = emin): anchored at emin = 100.
+        for plan, mode in ((planning(True), "floor"), (planning(False), "emin")):
+            warns = _validate_piecewise_segments(plan, mode)
+            assert any("qfilt(efin=emin=100)" in w for w in warns)
+            seg0 = plan["system"]["reservoir_seepage_array"][0]["segments"][0]
+            assert seg0["slope"] == pytest.approx(4.5 / 400.0)
+            assert seg0["constant"] == pytest.approx(-100 * 4.5 / 400.0)
 
     def test_seepage_q_at_emin_nonzero_two_segments_auto_anchored(self):
         from plp2gtopt.gtopt_writer import _validate_piecewise_segments

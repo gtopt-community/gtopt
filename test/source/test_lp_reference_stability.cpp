@@ -21,10 +21,7 @@
 #include <string>
 #include <tuple>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/line.hpp>
 #include <gtopt/line_losses.hpp>
 #include <gtopt/linear_problem.hpp>
@@ -32,6 +29,8 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/stable_vector.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -174,7 +173,7 @@ TEST_CASE("line_losses::add_block stamps survive a row reallocation")  // NOLINT
     },
     "system": {"name": "s", "bus_array": [{"uid": 1, "name": "a"}]}
   })"};
-  auto planning = daw::json::from_json<Planning>(json, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(json);
   const PlanningOptionsLP options_lp(planning.options);
   const SimulationLP simulation_lp(planning.simulation, options_lp);
   const auto& scenario = simulation_lp.scenarios().front();

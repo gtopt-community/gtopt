@@ -8,7 +8,10 @@ generator whose ``plpcnfce.dat`` ``CosVar`` is the tier cost and whose
 ``plpmance.dat`` ``PotMax`` schedule is a fixed fraction of the bus
 demand (CEN: 5 % / 5 % / 10 % / 80 %).  gtopt has a single ``fcost``
 per demand, so by default (``--falla-segments first``) only the
-cheapest tier survives as the demand ``fcost``.
+cheapest tier survives.  The cheapest falla cost of the case is the
+global ``model_options.demand_fail_cost`` (the VOLL, see
+:func:`falla_cost_floor`); a demand gets its own ``fcost`` only where
+its bus prices curtailment differently.
 
 With ``--falla-segments all`` each demand on a bus with two or more
 falla tiers is replaced by one *sibling demand per tier*:
@@ -31,7 +34,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from gtopt_shared.demand_tiers import (
     DEFAULT_TIER_SEGMENTS,
@@ -47,6 +50,8 @@ __all__ = [
     "FALLA_SEGMENT_CHOICES",
     "FallaTier",
     "build_falla_tiers",
+    "falla_cost_floor",
+    "falla_cost_series",
     "split_fractions",
     "tier_name",
     "tier_uid",
@@ -60,15 +65,57 @@ FALLA_SEGMENT_CHOICES: Tuple[str, ...] = TIER_SEGMENT_CHOICES
 #: Default mode — keeps the historical single-``fcost`` output.
 DEFAULT_FALLA_SEGMENTS = DEFAULT_TIER_SEGMENTS
 
-#: Global ``model_options.demand_fail_cost`` written when
-#: ``--demand-fail-cost`` is not given.  PLP has no global curtailment
-#: cost: every real demand carries its own ``fcost`` (cheapest FALLA tier
-#: of its bus), so the global only reaches demands without one.
-DEFAULT_GLOBAL_DEMAND_FAIL_COST: float = 0.0
-#: Per-demand ``fcost`` for real demands on a bus without a FALLA central
-#: when the case has no FALLA centrals at all (otherwise the average
-#: first-tier FALLA cost is used).
-DEFAULT_REAL_DEMAND_FAIL_COST_FALLBACK: float = 1000.0
+#: Tolerance (absolute, $/MWh) under which a per-demand falla cost is
+#: taken as equal to the global ``demand_fail_cost`` and not emitted.
+FALLA_COST_ATOL: float = 1e-9
+
+
+def falla_cost_series(
+    falla: Dict[str, Any], cost_parser: Any, stages: List[int]
+) -> List[float]:
+    """Per-stage cost of one falla central.
+
+    The ``plpcosce.dat`` schedule of the central where it has one, its
+    ``plpcnfce.dat`` ``CosVar`` (``gcost``) on every stage it does not
+    cover.  Without *stages* the list holds only the base ``gcost``.
+    """
+    base = float(falla.get("gcost", 0.0))
+    if not stages:
+        return [base]
+    entry = cost_parser.get_cost_by_name(falla.get("name", "")) if cost_parser else None
+    if entry is None:
+        return [base] * len(stages)
+    by_stage: Dict[int, float] = {}
+    for stage, cost in zip(entry["stage"].tolist(), entry["cost"]):
+        by_stage[int(stage)] = float(cost)  # last row of a stage wins
+    return [by_stage.get(int(st), base) for st in stages]
+
+
+def falla_cost_floor(
+    centrals: Iterable[Dict[str, Any]],
+    cost_parser: Any = None,
+    stages: Iterable[int] = (),
+) -> Optional[float]:
+    """System VOLL of a PLP case: the cheapest falla cost.
+
+    PLP prices unserved energy with ``falla`` centrals: fictitious
+    generators at each load bus (``CenCVar`` = tier cost, optionally a
+    ``plpcosce.dat`` schedule).  ``model_options.demand_fail_cost``
+    carries the MINIMUM over every falla central and every stage (owner
+    decision 2026-12-09); demands whose bus prices curtailment above it
+    keep a per-demand ``fcost``.  ``None`` when the case has no falla
+    central at all (falla centrals without a bus are ignored, as by the
+    demand writer).
+    """
+    stage_list = list(stages)
+    floor: Optional[float] = None
+    for central in centrals:
+        if central.get("type") != "falla" or int(central.get("bus", 0) or 0) <= 0:
+            continue
+        low = min(falla_cost_series(central, cost_parser, stage_list))
+        if floor is None or low < floor:
+            floor = low
+    return floor
 
 
 @dataclass(frozen=True)

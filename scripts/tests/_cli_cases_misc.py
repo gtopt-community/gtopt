@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import shutil
 
-from _cli_e2e import CASES_DIR, CliRun, e2e, load_json
+from _cli_e2e import CASES_DIR, CliRun, assert_solved, e2e, load_json
 
 
 def _mini_collection(ctx: CliRun):
@@ -163,10 +164,9 @@ def case_case_keygen_certify_verify(ctx: CliRun) -> None:
 @e2e("gtopt_sced", needs_gtopt=True)
 def case_sced_rolling_then_agc(ctx: CliRun) -> None:
     """Hourly UC -> two rolling 15-min SCED windows -> 1-min AGC."""
-    import csv  # pylint: disable=import-outside-toplevel
 
     case_dir = CASES_DIR / "sced_3b_solar"
-    snaps = case_dir / "snapshots_1min.csv"
+    snaps = case_dir / "snapshots_1min.csv.zst"
     out = ctx.tmp_path / "sced"
     ctx.run(
         [
@@ -291,3 +291,99 @@ def case_gridrecon2gtopt_help(ctx: CliRun) -> None:
     """``--help`` lists the build / validate sub-commands."""
     res = ctx.run(["--help"])
     assert "build" in res.stdout and "validate" in res.stdout
+
+
+@e2e("gtopt-wildfire")
+def case_gtopt_wildfire_emit(ctx: CliRun) -> None:
+    """``emit``: a daily line-risk JSON -> LineCommitment.status_cost
+    schedule + line_commitment_array snippet (no network, no rasters)."""
+    risk = ctx.tmp_path / "risk.json"
+    risk.write_text(
+        json.dumps({"days": ["2026-12-04", "2026-12-05"], "lines": {"L1": [1.5, 3.0]}}),
+        encoding="utf-8",
+    )
+    out = ctx.tmp_path / "out"
+    ctx.run(
+        ["emit", "--risk", str(risk), "-K", "100", "--block-hours", "24"]
+        + ["--format", "csv", "-o", str(out)]
+    )
+    snip = load_json(out / "wildfire_line_commitment.json")
+    row = snip["system"]["line_commitment_array"][0]
+    assert row["status_cost"] == "wildfire_status_cost", row
+    text = (out / "LineCommitment" / "wildfire_status_cost.csv").read_text()
+    assert "150.0000" in text and "300.0000" in text, text
+
+
+# ---------------------------------------------------------------------------
+# gtopt_node_price -- the hand-checked oracle case of its tests: 2 buses,
+# 2 stages x 2 blocks, 2 hydrologies (p = 0.25 / 0.75).
+# ---------------------------------------------------------------------------
+
+
+@e2e("gtopt_node_price", needs_gtopt=True)
+def case_gtopt_node_price_oracle(ctx: CliRun) -> None:
+    """Solve the oracle case -> expected nodal CMg -> basic energy price."""
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_node_price.tests.oracle import write_oracle_case
+
+    case_dir = ctx.tmp_path / "oracle"
+    write_oracle_case(case_dir, "sddp")
+    output = ctx.run_gtopt(
+        case_dir / "oracle.json", "--solver", "highs", output_dir=case_dir / "results"
+    )
+    assert_solved(output)
+    table = ctx.tmp_path / "cmg.csv"
+    ctx.run(["cmg", case_dir / "oracle.json", "--first-month", "2026-01", "-o", table])
+    with table.open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) == 8, rows
+    odd = [float(r["cmg_mean"]) for r in rows if int(r["block"]) % 2]
+    assert all(abs(v - (0.25 * 30.0 + 0.75 * 50.0)) < 1e-6 for v in odd), odd
+    result = ctx.run(["pbe", table, "--start", "2026-01", "--months", "2"])
+    assert "b1\t" in result.stdout, result.stdout
+
+
+# ---------------------------------------------------------------------------
+# opendss2gtopt-td-decomp (T&D Benders decomposition of a mixed case)
+# ---------------------------------------------------------------------------
+
+
+@e2e("opendss2gtopt-td-decomp", needs_gtopt=True)
+def case_td_decomp_itdep36_c1_lp(ctx: CliRun) -> None:
+    """itdep36_c1 relaxed: the decomposed bounds meet the monolithic optimum."""
+    out = ctx.tmp_path / "td"
+    assert ctx.gtopt_bin
+    ctx.run(
+        [
+            CASES_DIR / "itdep36_c1" / "itdep36_c1.json",
+            "-o",
+            out,
+            "--gtopt",
+            ctx.gtopt_bin,
+            "--lp",
+            "--no-radiality",
+            "--max-iter",
+            "60",
+        ],
+        timeout=900,
+    )
+    res = load_json(out / "td_result.json")
+    mono = res["monolithic"]["obj"]
+    dec = res["decomposed"]
+    tol = 1e-6 * max(abs(mono), 1.0)
+    assert abs(dec["ub"] - mono) <= tol, res
+    assert abs(dec["lb"] - mono) <= tol, res
+
+
+@e2e("gtopt_lng_econ")
+def case_lng_econ_write_and_list(ctx: CliRun) -> None:
+    """Write one LNG economics cell and list the matrix."""
+    out = ctx.tmp_path / "cells"
+    res = ctx.run(["write", out, "--only", "lng_econ_spot_marginal"])
+    case = out / "lng_econ_spot_marginal" / "lng_econ_spot_marginal.json"
+    assert case.is_file(), res.stderr[-1000:]
+    data = load_json(case)
+    assert data["system"].get("lng_terminal_array"), "expected an lng_terminal_array"
+    assert (out / "lng_econ_spot_marginal" / "README.md").is_file()
+    listed = ctx.run(["list"])
+    assert "lng_econ_spot_marginal" in listed.stdout

@@ -15,6 +15,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <expected>
 #include <iterator>
 #include <memory>
@@ -25,6 +26,7 @@
 
 #include <gtopt/basic_types.hpp>
 #include <gtopt/error.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/fmap.hpp>
 #include <gtopt/label_maker.hpp>
 #include <gtopt/linear_problem.hpp>
@@ -34,6 +36,7 @@
 
 namespace arrow
 {
+class Schema;
 class Table;
 }  // namespace arrow
 
@@ -150,11 +153,46 @@ struct BoundaryCutCoeffStats
 /// reader (iteration / scene int32, rhs float64, states inferred), a
 /// Parquet cut file (certified or internal SDDP layout, detected by its
 /// magic) through the Parquet cut reader (`cuts::read_cut_file`) — same
-/// `[phase,][iteration,][scene,]rhs,<states>` columns either way.  The
-/// one reader of `load_boundary_cuts_csv`, `boundary_cut_coeff_stats` and
-/// `boundary_cut_scene_count`.
-[[nodiscard]] auto read_boundary_cuts_table(const std::string& filepath)
+/// `[phase,][iteration,][scene,][type,]rhs,<states>` columns either way
+/// (`type`: a CSV column read as text, `optimality` / `feasibility` or
+/// `0` / `1`; int32 from Parquet).  The one reader of
+/// `load_boundary_cuts_csv`, `boundary_cut_coeff_stats` and
+/// `boundary_cut_scene_count`.  @p keep_feasibility: keep the
+/// feasibility rows of an internal SDDP Parquet file (default: skipped).
+[[nodiscard]] auto read_boundary_cuts_table(const std::string& filepath,
+                                            bool keep_feasibility = false)
     -> std::expected<std::shared_ptr<arrow::Table>, std::string>;
+
+/// Number of leading metadata columns of a boundary-cut table: the leading
+/// headers among `phase`, `iteration`, `scene`, `type` and `rhs` (2 for the
+/// legacy `scene,rhs,...`, 3 for `iteration,scene,rhs,...`).  Every later
+/// column is a state variable.
+[[nodiscard]] auto boundary_cut_state_start(const arrow::Schema& schema) -> int;
+
+/// Per-row "feasibility" flags of a boundary-cut table's `type` column
+/// (all false when the table has none).  Fails on a cell that is neither
+/// `optimality` / `0` nor `feasibility` / `1`.
+[[nodiscard]] auto boundary_cut_feasibility_flags(const arrow::Table& table)
+    -> std::expected<std::vector<bool>, std::string>;
+
+/// Input-bomb caps of the boundary-cut materialisation (audit 2026-12,
+/// P1): `load_boundary_cuts_csv` builds one heap-allocated coefficient
+/// vector per row, so a small file of tiny rows would OOM the planner
+/// long before the LP sees a cut.  Real files sit near 10^3 rows × 10^1
+/// state columns; the caps leave 4+ orders of magnitude of headroom and
+/// turn the bomb into a clean error.
+inline constexpr std::int64_t k_max_boundary_cut_rows = 10'000'000;
+inline constexpr std::size_t k_max_boundary_cut_state_columns = 100'000;
+/// Rows × state columns: the total coefficient count the materialised
+/// `std::vector<double>` per row adds up to.
+inline constexpr std::size_t k_max_boundary_cut_coefficients = 100'000'000;
+
+/// Why a boundary-cut table of @p num_rows rows and @p num_state_cols
+/// state columns must not be materialised (over one of the caps above),
+/// or "" when it is loadable.
+[[nodiscard]] auto boundary_cut_table_problem(std::int64_t num_rows,
+                                              std::size_t num_state_cols)
+    -> std::string;
 
 /// Extract the per-state-variable coefficient statistics from a boundary-cut
 /// CSV: ``{state_var_name → {min, avg, max}}`` over every cut row, read
@@ -275,6 +313,12 @@ struct CutParquetWriteOptions
   /// Seal the file for a cascade hand-off (`gtopt.cut_seal.*`: run id,
   /// row digest, HMAC); nullptr = unsealed.
   const CutSealKey* seal {nullptr};
+  /// fsync class (`critical` for the final combined save).
+  fio::FileClass file_class {fio::FileClass::bulk};
+  /// Write @p filepath in place instead of through the atomic writer:
+  /// only when the caller's own atomic writer already owns that path
+  /// (the cascade hand-off inside `sealed_private_write`).
+  bool in_place {false};
 };
 
 /// Save accumulated cuts to a Parquet file with typed schema.
@@ -356,6 +400,11 @@ struct CutParquetWriteOptions
 /// Files matching `scene_<N>.parquet` and the combined
 /// `sddp_cuts.parquet` are loaded.  Files with the `error_` prefix
 /// (from infeasible scenes in a previous run) are skipped.
+///
+/// @p cut_store: when non-null, every installed cut (optimality and
+/// feasibility) is also recorded in the SDDP cut store, so it is saved
+/// again and handed to the next cascade level (,
+/// `sddp_options.hot_start_cuts_persist`); null = LP rows only.
 [[nodiscard]] auto load_scene_cuts_from_directory_parquet(
     PlanningLP& planning_lp,
     const std::string& directory,
@@ -363,7 +412,8 @@ struct CutParquetWriteOptions
     const LabelMaker& label_maker,
     const StrongIndexVector<SceneIndex,
                             StrongIndexVector<PhaseIndex, PhaseStateInfo>>*
-        scene_phase_states = nullptr) -> std::expected<CutLoadResult, Error>;
+        scene_phase_states = nullptr,
+    SDDPCutManager* cut_store = nullptr) -> std::expected<CutLoadResult, Error>;
 
 }  // namespace gtopt
 

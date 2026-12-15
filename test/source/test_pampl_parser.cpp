@@ -221,6 +221,19 @@ TEST_SUITE("PamplParser")
       CHECK(ucs[0].expression.find("<= 0") != std::string::npos);
     }
 
+    SUBCASE("a single rhs value is a scalar (broadcast to every stage)")
+    {
+      const auto& ucs = PamplParser::parse(
+                            "constraint cap rhs [40]: "
+                            "generator('RALCO').generation <= 0;")
+                            .constraints;
+      REQUIRE(ucs.size() == 1);
+      REQUIRE(ucs[0].rhs.has_value());
+      const auto rhs = ucs[0].rhs.value_or(TBRealFieldSched {});
+      REQUIRE(std::holds_alternative<Real>(rhs));
+      CHECK(std::get<Real>(rhs) == doctest::Approx(40.0));
+    }
+
     SUBCASE("rhs after penalty, any order")
     {
       const auto& ucs = PamplParser::parse(
@@ -582,6 +595,59 @@ constraint gen_cap:
     using namespace gtopt;
 
     CHECK_THROWS_AS((void)PamplParser::parse("param bad[month] = [1, 2, 3];"),
+                    std::invalid_argument);
+  }
+
+  TEST_CASE("Param re-declaration with an identical value is accepted")
+  {
+    using namespace gtopt;
+
+    // Legacy converter output declares the shared soft-penalty tier once
+    // per file; within ONE file the duplicate would previously abort the
+    // load (exit 3).  An identical re-declaration now adds no entry and
+    // keeps the first definition (#1000).
+    SUBCASE("scalar")
+    {
+      const auto result = PamplParser::parse(
+          "param soft_floor_penalty = 10;\n"
+          "param soft_floor_penalty = 10;");
+      REQUIRE(result.params.size() == 1);
+      CHECK(result.params[0].name == "soft_floor_penalty");
+      CHECK(result.params[0].value.value_or(0) == doctest::Approx(10.0));
+    }
+    SUBCASE("scalar, equivalent expression forms")
+    {
+      const auto result = PamplParser::parse(
+          "param soft_floor_penalty = 10;\n"
+          "param soft_floor_penalty = 100 / 10;");
+      REQUIRE(result.params.size() == 1);
+      CHECK(result.params[0].value.value_or(0) == doctest::Approx(10.0));
+    }
+    SUBCASE("monthly")
+    {
+      const auto result = PamplParser::parse(
+          "param seasonal[month] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];\n"
+          "param seasonal[month] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];");
+      REQUIRE(result.params.size() == 1);
+      const auto& monthly =
+          test_support::require_value(result.params[0].monthly);
+      CHECK(monthly.front() == doctest::Approx(1.0));
+      CHECK(monthly.back() == doctest::Approx(12.0));
+    }
+  }
+
+  TEST_CASE("Param re-declaration with a different value throws")
+  {
+    using namespace gtopt;
+
+    CHECK_THROWS_AS((void)PamplParser::parse("param soft_floor_penalty = 10;\n"
+                                             "param soft_floor_penalty = 20;"),
+                    std::invalid_argument);
+    CHECK_THROWS_AS((void)PamplParser::parse(
+                        "param seasonal[month] = [1, 2, 3, 4, 5, 6, 7, 8, 9, "
+                        "10, 11, 12];\n"
+                        "param seasonal[month] = [1, 2, 3, 4, 5, 6, 7, 8, 9, "
+                        "10, 11, 13];"),
                     std::invalid_argument);
   }
 

@@ -13,24 +13,29 @@
 #include <format>
 #include <fstream>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
 #include <daw/json/daw_json_link.h>
 #include <gtopt/attestation.hpp>
-#include <gtopt/cut_audit.hpp>
 #include <gtopt/defaults_file_hash.hpp>
 #include <gtopt/install_manifest.hpp>
+#include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/minisign.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/sealed_mode.hpp>
 #include <gtopt/security_checks.hpp>
 #include <gtopt/sha256.hpp>
+#include <gtopt/trusted_key_file.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::install_manifest
 {
@@ -39,7 +44,6 @@ namespace
 {
 
 namespace fs = std::filesystem;
-using JsonValue = daw::json::json_value;
 
 [[nodiscard]] std::string j_str(const JsonValue& v)
 {
@@ -110,6 +114,31 @@ void parse_source(const JsonValue& deps, Manifest& m)
              { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
+/// `prefix_relpath` is the manifest directory -> install prefix relative
+/// path (the standard layout is `<prefix>/share/gtopt/install-manifest.json`,
+/// i.e. "../.."), so unlike sums_safe_path a ".." component is legal.
+/// Same hardening spirit: relative only (an absolute value would hijack
+/// the path join and point the verification anywhere), no backslash /
+/// CR / LF, and the ".." climb is bounded so a manifest cannot wander
+/// the filesystem with "../../../../../..".
+[[nodiscard]] bool prefix_safe_path(std::string_view path) noexcept
+{
+  constexpr std::size_t max_climb = 8;
+  if (path.empty() || path.front() == '/' || path.contains('\\')
+      || path.contains('\n') || path.contains('\r'))
+  {
+    return false;
+  }
+  std::size_t climb = 0;
+  for (const auto& part : std::views::split(path, '/')) {
+    const std::string_view p {part.begin(), part.end()};
+    if (p == ".." && ++climb > max_climb) {
+      return false;
+    }
+  }
+  return true;
+}
+
 [[nodiscard]] std::optional<std::string> read_file(const fs::path& p)
 {
   const std::ifstream in(p, std::ios::binary);
@@ -123,13 +152,7 @@ void parse_source(const JsonValue& deps, Manifest& m)
 
 [[nodiscard]] fs::path running_executable()
 {
-#ifdef __linux__
-  std::error_code ec;
-  const auto p = fs::read_symlink("/proc/self/exe", ec);
-  return ec ? fs::path {} : p;
-#else
-  return {};
-#endif
+  return platform::executable_path();
 }
 
 [[nodiscard]] fs::path canonical_or_empty(const fs::path& p)
@@ -149,6 +172,9 @@ std::expected<Manifest, std::string> parse(std::string_view text)
   std::string format;
   int version = 0;
   bool subject_seen = false;
+  if (auto err = validate_json_syntax(text)) {
+    return std::unexpected(std::format("invalid JSON {}", *err));
+  }
   try {
     const JsonValue doc {daw::string_view {text.data(), text.size()}};
     if (!doc.is_class()) {
@@ -268,6 +294,11 @@ std::expected<Manifest, std::string> parse(std::string_view text)
   }
   if (m.prefix_relpath.empty()) {
     return std::unexpected("internalParameters.prefix_relpath is missing");
+  }
+  if (!prefix_safe_path(m.prefix_relpath)) {
+    return std::unexpected(std::format(
+        "internalParameters.prefix_relpath '{}' is not a safe relative path",
+        m.prefix_relpath));
   }
   return m;
 }
@@ -463,7 +494,7 @@ std::expected<void, std::string> check_running_binary(bool requested, bool full)
           manifest.string()));
     }
     if (running_install_detection().installed) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "Install: no install manifest {} (installed before it existed); "
           "reinstall to get the binary check",
           manifest.string());
@@ -483,12 +514,12 @@ std::expected<void, std::string> check_running_binary(bool requested, bool full)
         manifest.string(),
         all));
   }
-  spdlog::info("Install: {} files match the install manifest {} ({}; {}{})",
-               r.checked,
-               manifest.string(),
-               r.version.empty() ? std::string {"no version"} : r.version,
-               r.signature,
-               r.source.empty() ? std::string {} : "; " + r.source);
+  SPDLOG_INFO("Install: {} files match the install manifest {} ({}; {}{})",
+              r.checked,
+              manifest.string(),
+              r.version.empty() ? std::string {"no version"} : r.version,
+              r.signature,
+              r.source.empty() ? std::string {} : "; " + r.source);
   return {};
 }
 

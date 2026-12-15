@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <stdexcept>
+#include <string_view>
+
 #include <doctest/doctest.h>
 #include <gtopt/names_registry.hpp>
+#include <gtopt/path_sandbox.hpp>
 
 #include "require_value.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -216,9 +226,9 @@ TEST_CASE(
     // §11.10 rename: hydro_fail_cost → hydro_spill_cost.
     CHECK(r.canonical_for("hydro_fail_cost").value_or("")
           == "hydro_spill_cost");
-    // §11.10 rename: state_fail_cost → state_violation_cost.
-    CHECK(r.canonical_for("state_fail_cost").value_or("")
-          == "state_violation_cost");
+    // state_violation_cost was removed (elastic slacks are priced at
+    // demand_fail_cost): its legacy alias is gone too.
+    CHECK_FALSE(r.canonical_for("state_fail_cost").has_value());
     // §11.10 rename: demand_option_c → demand_fail_rhs_shift.
     // The legacy name is now the alias; the descriptive name is canonical.
     CHECK(r.canonical_for("demand_option_c").value_or("")
@@ -289,4 +299,66 @@ TEST_CASE("NamesRegistry — dialect_for + alias_for round-trip")  // NOLINT
       CHECK(r.dialect_for(alias_name).value_or("") == d);
     }
   }
+}
+
+TEST_CASE("NamesRegistry — file over the 8 MiB cap is refused")  // NOLINT
+{
+  // Sparse files: only the size matters, the cap is checked before the
+  // read.  At the cap the file is read (and rejected as JSON, not as
+  // too large); one byte more is refused by size.
+  constexpr std::uintmax_t cap = std::uintmax_t {8} * 1024 * 1024;
+  const auto dir = gtopt::test::unique_test_dir("dialects_cap");
+  const auto path = dir / "dialects.json";
+  {
+    std::ofstream out {path};
+    out << "{}";
+  }
+  std::filesystem::resize_file(path, cap);
+  try {
+    const NamesRegistry r {path};
+  } catch (const std::exception& e) {
+    CHECK_FALSE(std::string_view {e.what()}.contains("-byte limit"));
+  }
+  std::filesystem::resize_file(path, cap + 1);
+  const auto expected = std::format("over the {}-byte limit", cap);
+  CHECK_THROWS_WITH_AS(static_cast<void>(NamesRegistry {path}),
+                       doctest::Contains(expected.c_str()),
+                       std::runtime_error);
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE(  // NOLINT
+    "NamesRegistry — dialects file outside the path sandbox is refused")
+{
+  // Options fuzz, secure mode (1.4.1): GTOPT_NAMING_DIALECTS_FILE outside
+  // --sandbox-root was opened unchecked.
+  namespace fs = std::filesystem;
+  const auto base = gtopt::test::unique_test_dir("names_sandbox");
+  const auto root = base / "root";
+  const auto outside = base / "outside";
+  fs::create_directories(root);
+  fs::create_directories(outside);
+  const auto inside_file = root / "dialects.json";
+  const auto outside_file = outside / "dialects.json";
+  for (const auto& f : {inside_file, outside_file}) {
+    std::ofstream(f) << kMinimalDict;
+  }
+
+  struct NamesSandboxReset
+  {
+    NamesSandboxReset() = default;
+    NamesSandboxReset(const NamesSandboxReset&) = delete;
+    NamesSandboxReset& operator=(const NamesSandboxReset&) = delete;
+    NamesSandboxReset(NamesSandboxReset&&) = delete;
+    NamesSandboxReset& operator=(NamesSandboxReset&&) = delete;
+    ~NamesSandboxReset() { clear_path_sandbox(); }
+  } const reset;
+
+  REQUIRE(install_path_sandbox(PathSandboxConfig {.root = root}).has_value());
+  CHECK_THROWS_AS(NamesRegistry {outside_file}, SandboxViolation);
+  CHECK_NOTHROW(NamesRegistry {inside_file});
+
+  clear_path_sandbox();
+  CHECK_NOTHROW(NamesRegistry {outside_file});  // no sandbox: plain read
+  fs::remove_all(base);
 }

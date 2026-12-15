@@ -34,12 +34,14 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <numeric>
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -48,7 +50,9 @@
 #include <gtopt/basic_types.hpp>
 #include <gtopt/iteration.hpp>
 #include <gtopt/phase.hpp>
+#include <gtopt/saturating.hpp>
 #include <gtopt/scene.hpp>
+#include <gtopt/sparse_row.hpp>
 
 namespace gtopt
 {
@@ -75,6 +79,38 @@ struct ApertureDrop
   /// the aperture is dropped as usual and also counted in
   /// `fcut_fallbacks`.
   bool fcut_fallback {false};
+  /// `aperture_fcut_eps > 0`: the feasibility cut carries a positive
+  /// repetition margin (counted in `fcuts_relaxed`).
+  bool fcut_relaxed {false};
+  /// `aperture_fcut_eps > 0`: the triple reached
+  /// `aperture_fcut_max_repeats` and was dropped instead of cut
+  /// (counted in `relax_capped`, also a `fcut_fallback`).
+  bool relax_capped {false};
+  /// `aperture_failure_value`: the failed aperture was valued by its
+  /// elastic solve (`valued_elastic`) or its stale cut (`valued_stale`)
+  /// and kept at full probability — NOT a drop (no streak, not in
+  /// `apertures_dropped`), but still a proven infeasibility for the
+  /// repetition counter when `infeasible`.
+  bool valued_elastic {false};
+  bool valued_stale {false};
+  /// `aperture_failure_value = wettest`: the failed aperture's
+  /// probability mass was TRANSFERRED onto the next wetter feasible aperture of
+  /// its cell (nearest on the wet side of the ordered wetness list) —
+  /// "mass_transferred".  Without a feasibility cut it is handled like
+  /// `valued_elastic` / `valued_stale` (not a drop); with one
+  /// (`feasibility_cut` also set) it still counts as a feasibility cut.
+  bool valued_wettest {false};
+};
+
+/// How the expected optimality cut of one (scene, phase) cell was built
+/// when some of its apertures were dropped (`aperture_drop_weighting`).
+enum class ApertureDropCutOutcome : std::uint8_t
+{
+  none,  ///< no aperture dropped (or a feasibility cut replaced the cell)
+  lower_bound,  ///< probability-preserving cut, dropped mass at alpha_min
+  skipped,  ///< no optimality cut (`skip_cut`)
+  skipped_no_bound,  ///< `lower_bound` without a finite alpha_min → skip
+  renormalised,  ///< legacy renormalised cut (possibly invalid), `rcut`
 };
 
 /// One (scene, phase, aperture) triple that just crossed the
@@ -114,7 +150,7 @@ struct ApertureDropRecord
 /// `SolverStatusSnapshot` and in `PlanningLP::SddpSummary`) are plain
 /// `int`: they are bounded by scenes x phases x apertures x iterations
 /// (~1e7 on real cases, far below 2^31).  The whole-solve / cascade
-/// totals are summed with `std::add_sat`, so even an out-of-range run
+/// totals are summed with `gtopt::add_sat`, so even an out-of-range run
 /// saturates at INT_MAX instead of overflowing.
 struct ApertureIterationCounts
 {
@@ -127,12 +163,65 @@ struct ApertureIterationCounts
   /// Dropped infeasible apertures whose feasibility cut could not be
   /// built (a subset of `infeasible`).
   int fcut_fallbacks {};
+  /// `feasibility_cut_reforward`: forward re-runs after aperture
+  /// feasibility cuts (PLP "Se resuelven infactibilidades"), of which
+  /// `reforwards_full` ran to the last phase and `reforward_failures`
+  /// did not reach the end of their window.
+  int reforwards {};
+  int reforwards_full {};
+  int reforward_failures {};
+  /// `feasibility_cut_reforward`: (scene, phase) cells whose aperture
+  /// solves reached `fact_max_cycles` (PLP FactMXC) and fell back to drop.
+  int fcut_capped {};
+  /// `aperture_fcut_eps > 0`: feasibility cuts built with a positive
+  /// repetition margin, and infeasible apertures dropped because their
+  /// triple reached `aperture_fcut_max_repeats`.
+  int fcuts_relaxed {};
+  int relax_capped {};
+  /// `aperture_failure_value`: failed apertures valued (kept, not
+  /// dropped) by an elastic solve / a stale per-aperture cut.
+  int valued_elastic {};
+  int valued_stale {};
+  /// `aperture_failure_value = wettest`: failed apertures whose
+  /// probability was transferred onto the next wetter feasible aperture of the
+  /// cell (with or without a feasibility cut next to it).
+  int valued_wettest {};
+  /// Cells with dropped apertures whose expected cut was built with the
+  /// probability-preserving lower-bound completion
+  /// (`aperture_drop_weighting = lower_bound`).
+  int lb_cuts {};
+  /// Cells with dropped apertures that installed no optimality cut
+  /// (`skip_cut`, or `lower_bound` without a finite `alpha_min`).
+  int skipped_cuts {};
+  /// Cells whose expected cut was renormalised over the feasible
+  /// apertures (`renormalise`): possibly invalid cuts installed.
+  int renormalised_cuts {};
 
   [[nodiscard]] constexpr auto dropped() const noexcept -> int
   {
-    return std::add_sat(infeasible, failed);
+    return gtopt::add_sat(infeasible, failed);
+  }
+
+  /// Proven-infeasible aperture solves (cut or dropped): PLP's
+  /// "Apert Infac" count.
+  [[nodiscard]] constexpr auto infeasible_solves() const noexcept -> int
+  {
+    return gtopt::add_sat(infeasible, fcuts);
   }
 };
+
+/// Why a met convergence criterion was refused for aperture reasons:
+/// "<d> dropped, <f> aperture fcut(s)", plus ", the LB is over a rescaled
+/// distribution" when @p dropped > 0.  Feasibility cuts (`fcuts`) are
+/// not drops, so a pass with only fcuts used to print "0 aperture(s)
+/// infeasible".
+[[nodiscard]] std::string aperture_blocked_text(int dropped, int fcuts);
+
+/// "<n> aperture solve(s) dropped (<i> infeasible, <f> failed: time limit
+/// / numerical / non-optimal)": time-limit and other failures are not
+/// counted as infeasible.
+[[nodiscard]] std::string aperture_drop_kinds_text(
+    const ApertureIterationCounts& counts);
 
 /// (uid, drop count) entry of the summary's top lists.
 struct ApertureDropCount
@@ -152,6 +241,28 @@ struct ApertureSummary
   /// Dropped infeasible apertures whose feasibility cut could not be
   /// built (subset of `infeasible`).
   int fcut_fallbacks {};
+  /// `feasibility_cut_reforward` totals (see `ApertureIterationCounts`).
+  int reforwards {};
+  int reforwards_full {};
+  int reforward_failures {};
+  int fcut_capped {};
+  /// `aperture_fcut_eps` totals (see `ApertureIterationCounts`).
+  int fcuts_relaxed {};
+  int relax_capped {};
+  /// `aperture_failure_value`: failed apertures valued (kept, not
+  /// dropped) by an elastic solve / a stale per-aperture cut.
+  int valued_elastic {};
+  int valued_stale {};
+  /// `aperture_failure_value = wettest`: failed apertures whose
+  /// probability was transferred onto the next wetter feasible aperture of the
+  /// cell (with or without a feasibility cut next to it).
+  int valued_wettest {};
+  /// Expected-cut construction of cells with dropped apertures (see
+  /// `ApertureIterationCounts`): lower-bound completed / skipped /
+  /// renormalised (possibly invalid) cuts installed.
+  int lb_cuts {};
+  int skipped_cuts {};
+  int renormalised_cuts {};
   /// Distinct (scene, phase, aperture) triples switched from
   /// drop-and-rescale to feasibility cuts (`aperture_fcut_after_drops`).
   int switched_to_hard {};
@@ -171,7 +282,7 @@ struct ApertureSummary
 
   [[nodiscard]] constexpr auto dropped() const noexcept -> int
   {
-    return std::add_sat(infeasible, failed);
+    return gtopt::add_sat(infeasible, failed);
   }
 
   /// Dropped share of the aperture solves (0 when nothing was solved).
@@ -187,6 +298,15 @@ struct ApertureSummary
   /// end state; `first` and the top lists are kept from the first
   /// non-empty solve.
   void accumulate(const ApertureSummary& other);
+};
+
+/// `aperture_fcut_eps`: the last feasibility cut of one (scene, phase,
+/// aperture), rhs WITHOUT its margin, and its same-cut streak k (0 = it
+/// was a new cut; k = its k-th consecutive repeat).
+struct ApertureLastFcut
+{
+  SparseRow cut {};
+  int streak {0};
 };
 
 class ApertureDropTracker
@@ -224,6 +344,25 @@ public:
   /// `iteration_index`, summed over every cell.
   [[nodiscard]] int fcuts_in_iteration(IterationIndex iteration_index) const;
 
+  /// Record one forward re-run after aperture feasibility cuts
+  /// (`feasibility_cut_reforward`): @p full = the window ran to the last
+  /// phase, @p ok = it reached the end of its window.
+  void record_reforward(IterationIndex iteration_index, bool full, bool ok);
+
+  /// Record one (scene, phase) cell that reached `fact_max_cycles`.
+  void record_fcut_capped(IterationIndex iteration_index);
+
+  /// Record how the expected cut of one cell with dropped apertures was
+  /// built.  Returns true exactly once per tracker lifetime (until
+  /// `reset()`): on the first `renormalised` outcome, so the caller can
+  /// emit its once-per-run WARNING.
+  bool record_drop_cut(IterationIndex iteration_index,
+                       ApertureDropCutOutcome outcome);
+
+  /// All counters of `iteration_index` (zero when nothing was recorded).
+  [[nodiscard]] ApertureIterationCounts iteration_counts(
+      IterationIndex iteration_index) const;
+
   /// Number of aperture drops recorded for one scene at
   /// `iteration_index`.
   [[nodiscard]] int scene_drops_in_iteration(
@@ -257,6 +396,43 @@ public:
   [[nodiscard]] int infeasible_drops(SceneUid scene_uid,
                                      PhaseUid phase_uid,
                                      Uid aperture_uid) const;
+
+  /// Proven-infeasible solves recorded for one (scene, phase, aperture)
+  /// over the solve, cut or dropped: the repetition counter k of
+  /// `aperture_fcut_eps` (0 before the first infeasibility).
+  [[nodiscard]] int infeasible_repeats(SceneUid scene_uid,
+                                       PhaseUid phase_uid,
+                                       Uid aperture_uid) const;
+
+  /// (aperture, k) of every aperture of (scene, phase) with k > 0 —
+  /// the read-only snapshot the chunk tasks of one cell use.
+  [[nodiscard]] std::vector<std::pair<Uid, int>> infeasible_repeats(
+      SceneUid scene_uid, PhaseUid phase_uid) const;
+
+  /// `aperture_fcut_eps`: remember the last (un-margined) feasibility
+  /// cut of a triple and its same-cut streak (replaces the previous).
+  void record_last_fcut(SceneUid scene_uid,
+                        PhaseUid phase_uid,
+                        Uid aperture_uid,
+                        ApertureLastFcut last);
+
+  /// (aperture, last cut) of every aperture of (scene, phase) that has
+  /// one — the read-only snapshot the chunk tasks of one cell use.
+  [[nodiscard]] std::vector<std::pair<Uid, ApertureLastFcut>> last_fcuts(
+      SceneUid scene_uid, PhaseUid phase_uid) const;
+
+  /// `aperture_failure_value`: remember the last optimality cut of a
+  /// triple (replaces the previous), the `stale` value of a later
+  /// failure.
+  void record_last_value_cut(SceneUid scene_uid,
+                             PhaseUid phase_uid,
+                             Uid aperture_uid,
+                             SparseRow cut);
+
+  /// (aperture, last optimality cut) of every aperture of (scene,
+  /// phase) that has one — the read-only snapshot of one cell.
+  [[nodiscard]] std::vector<std::pair<Uid, SparseRow>> last_value_cuts(
+      SceneUid scene_uid, PhaseUid phase_uid) const;
 
   /// Infeasible apertures of one scene replaced by a feasibility cut at
   /// `iteration_index` (async per-scene convergence gate).
@@ -305,7 +481,14 @@ private:
   // Soft→hard switch.
   std::optional<int> m_hard_after_ {};
   std::map<TripleKey, int> m_infeasible_drops_;
+  /// Proven-infeasible solves per triple (cut or dropped).
+  std::map<TripleKey, int> m_infeasible_repeats_;
+  /// Last un-margined feasibility cut per triple (`aperture_fcut_eps`).
+  std::map<TripleKey, ApertureLastFcut> m_last_fcuts_;
+  /// Last per-aperture optimality cut (`aperture_failure_value`).
+  std::map<TripleKey, SparseRow> m_last_value_cuts_;
   std::set<TripleKey> m_hard_;
+  bool m_renormalised_warned_ {false};
 };
 
 /// Log `summary` as a compact INFO block (nothing when no aperture was

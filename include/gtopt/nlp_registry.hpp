@@ -34,6 +34,12 @@ class NlpRegistry
 public:
   [[nodiscard]] static NlpRegistry& instance();
 
+  /// The directories the registry scans when it is built (once per
+  /// process): the sealed install's directory in sealed mode, else the
+  /// closed-by-default path shared with the LP solver and sparse-LU
+  /// registries (`closed_plugin_search_dirs`).
+  [[nodiscard]] static std::vector<std::filesystem::path> search_dirs();
+
   /// Scan `dir` for `libgtopt_nlp_*.so` (no dlopen).
   void discover_plugins(const std::filesystem::path& dir);
   /// Names of the usable NLP backends (loads and probes every plugin).

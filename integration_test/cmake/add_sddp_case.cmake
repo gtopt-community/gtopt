@@ -20,6 +20,9 @@
 #                                    invariants (reservoir efin bounds,
 #                                    generation ≥ 0, demand shortage ≥ 0, …)
 
+# Checkout scripts/ (gtopt_shared) for the validator, fixed at include time.
+set(_GTOPT_SDDP_CASE_SCRIPTS_DIR "${CMAKE_CURRENT_LIST_DIR}/../../scripts")
+
 function(add_sddp_case case_name system_json)
   cmake_parse_arguments(
     ARG "RECOVER"
@@ -152,8 +155,11 @@ function(add_sddp_case case_name system_json)
   # environment, so setting `GTOPT_SOLVER=highs` before `ctest` is
   # enough; no explicit ENVIRONMENT property needed.  Falls back to
   # the shared golden when no variant file exists.
+  # The validator imports gtopt_shared (output_reader): resolve it from
+  # this checkout, never from an older copy installed in site-packages.
   set_tests_properties(e2e_${case_name}_sddp_validate PROPERTIES
     DEPENDS e2e_${case_name}_sddp_solve
     LABELS "${_labels}"
+    ENVIRONMENT "PYTHONPATH=${_GTOPT_SDDP_CASE_SCRIPTS_DIR}"
   )
 endfunction()

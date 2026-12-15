@@ -20,7 +20,9 @@ struct json_data_contract<Junction>
                        json_string_null<"description", OptName>,
                        json_bool_null<"drain", OptBool>,
                        json_number_null<"drain_capacity", OptReal>,
-                       json_number_null<"drain_cost", OptReal>>;
+                       json_number_null<"drain_cost", OptReal>,
+                       json_number_null<"lat", OptReal>,
+                       json_number_null<"lon", OptReal>>;
 
   constexpr static auto to_json_data(Junction const& junction)
   {
@@ -31,7 +33,9 @@ struct json_data_contract<Junction>
                                  junction.description,
                                  junction.drain,
                                  junction.drain_capacity,
-                                 junction.drain_cost);
+                                 junction.drain_cost,
+                                 junction.lat,
+                                 junction.lon);
   }
 };
 }  // namespace daw::json

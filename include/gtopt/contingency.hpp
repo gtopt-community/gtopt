@@ -31,6 +31,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object.hpp>
 
@@ -70,6 +72,11 @@ struct Contingency
   Array<SingleId> generators {};  ///< Reserved (Phase 1): rejected
   OptName rating {};  ///< `normal` / `lte` / `ste` (unset: model option)
   OptReal penalty {};  ///< Soft-row price [$/MWh] (unset: model option)
+  /// Lines this contingency monitors (uids or names).  Unset: every line
+  /// with `Line.monitored` (default true).  Set: only these lines (the
+  /// outage × monitored pairs of an operator's security list, e.g. the
+  /// PCP); an empty list monitors nothing.
+  std::optional<Array<SingleId>> monitored {};
 };
 
 }  // namespace gtopt

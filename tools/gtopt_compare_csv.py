@@ -28,6 +28,13 @@ Handles:
     known width of a degenerate dual, see
     ``integration_test/golden_abs_tolerance.txt``); never applied to the
     objective.
+  - Compressed files: a ``.csv.zst`` / ``.csv.gz`` (also ``.xz`` /
+    ``.bz2``) is decompressed, and a named ``x.csv`` that does not exist
+    is read from ``x.csv.zst`` (then ``x.csv.gz``) -- committed goldens
+    >= 4 KiB are stored as ``.csv.zst`` (``docs/input-data.md``).  Only the
+    standard library is required: zstd uses ``compression.zstd``
+    (Python >= 3.14), else the ``zstandard`` package, else the ``zstd``
+    command.
   - Larger numeric differences (degenerate LP solutions) are logged as
     warnings but accepted by default.  Use ``--strict`` to treat them
     as errors.
@@ -41,10 +48,71 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import bz2
+import csv
+import gzip
+import importlib
+import io
+import lzma
 import re
+import shutil
+import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
+
+# Variant probe order of a named-but-missing ``x.csv`` (gtopt's C++ readers
+# use the same: plain, then gzip, then zstd).
+_CSV_VARIANTS = (".gz", ".zst")
+
+
+def resolve_csv_path(path: str) -> str:
+    """*path* when it exists, else ``<path>.gz`` / ``<path>.zst`` if present."""
+    if Path(path).exists() or not path.endswith(".csv"):
+        return path
+    for ext in _CSV_VARIANTS:
+        if Path(path + ext).exists():
+            return path + ext
+    return path
+
+
+def _zstd_decompress(data: bytes, path: str) -> bytes:
+    """Decompress a zstd frame with whatever is available (stdlib first)."""
+    for module, attr in (("compression.zstd", "decompress"), ("zstandard", None)):
+        try:
+            mod = importlib.import_module(module)
+        except ImportError:
+            continue
+        if attr is not None:
+            return bytes(getattr(mod, attr)(data))
+        reader = mod.ZstdDecompressor().stream_reader(io.BytesIO(data))
+        return bytes(reader.read())
+    exe = shutil.which("zstd")
+    if exe is None:
+        raise RuntimeError(
+            f"{path}: zstd needs Python >= 3.14, the zstandard package or "
+            "the zstd command"
+        )
+    return subprocess.run(
+        [exe, "-dc", "-q"], input=data, capture_output=True, check=True
+    ).stdout
+
+
+def read_csv_text(path: str) -> str:
+    """The text of the CSV *path* (resolved, decompressed by extension)."""
+    real = resolve_csv_path(path)
+    raw = Path(real).read_bytes()
+    if real.endswith(".zst"):
+        raw = _zstd_decompress(raw, real)
+    elif real.endswith(".gz"):
+        raw = gzip.decompress(raw)
+    elif real.endswith(".xz"):
+        raw = lzma.decompress(raw)
+    elif real.endswith(".bz2"):
+        raw = bz2.decompress(raw)
+    return raw.decode("utf-8")
+
 
 _NUMERIC_RE = re.compile(r"^-?[0-9]+(\.[0-9]+(e[+-]?[0-9]+)?)?$", re.IGNORECASE)
 
@@ -81,9 +149,22 @@ def _parse_float(value: str) -> float:
     return 0.0 if v == 0.0 else v
 
 
+def _fields(line: str) -> list[str]:
+    """The fields of one CSV line (``csv`` module: quotes handled)."""
+    row = next(csv.reader([line]), [])
+    return [f.strip() for f in row]
+
+
+def _csv_line(fields: Sequence[object]) -> str:
+    """One CSV line (no terminator) written by the ``csv`` module."""
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="").writerow(fields)
+    return buf.getvalue()
+
+
 def _parse_header(line: str) -> list[str]:
     """Return unquoted column names from a CSV header line."""
-    return [f.strip().strip('"') for f in line.split(",")]
+    return _fields(line)
 
 
 def _is_long_layout(header: list[str]) -> bool:
@@ -136,7 +217,7 @@ def _explode_wide_to_long(lines: list[str]) -> list[str]:
     for line in lines[1:]:
         if not line.strip():
             continue
-        fields = [f.strip() for f in line.split(",")]
+        fields = _fields(line)
         try:
             key_vals = tuple(int(fields[i]) for i in key_idxs)
         except (ValueError, IndexError):
@@ -166,9 +247,9 @@ def _explode_wide_to_long(lines: list[str]) -> list[str]:
 
     out_rows.sort(key=lambda kv: kv[0])
     header_long = [*key_cols, "uid", "value"]
-    out_lines = [",".join(header_long)]
+    out_lines = [_csv_line(header_long)]
     for key, val_str in out_rows:
-        out_lines.append(",".join(str(v) for v in key) + f",{val_str}")
+        out_lines.append(_csv_line([*key, val_str]))
     return out_lines
 
 
@@ -192,7 +273,7 @@ def _sort_long_lines(lines: list[str]) -> list[str]:
         return lines
 
     def _key(line: str) -> tuple[int, ...]:
-        fs = [f.strip() for f in line.split(",")]
+        fs = _fields(line)
         out: list[int] = []
         for i in key_idxs:
             if i >= len(fs):
@@ -204,7 +285,7 @@ def _sort_long_lines(lines: list[str]) -> list[str]:
         return tuple(out)
 
     sorted_data = sorted(lines[1:], key=_key)
-    canonical_header = ",".join(header)
+    canonical_header = _csv_line(header)
     return [canonical_header, *sorted_data]
 
 
@@ -236,7 +317,7 @@ def _parse_long_keyed_values(
     for line in lines[1:]:
         if not line.strip():
             continue
-        fs = [f.strip() for f in line.split(",")]
+        fs = _fields(line)
         try:
             key = tuple(int(fs[i]) for i in key_idxs)
             val = _parse_float(fs[i_va])
@@ -449,8 +530,8 @@ class _ObjectiveColumns:
         degenerate, so — unlike per-element primal values — an objective
         mismatch is always a hard error, also in non-strict mode.
         """
-        a_fields = [f.strip() for f in actual_line.split(",")]
-        e_fields = [f.strip() for f in expected_line.split(",")]
+        a_fields = _fields(actual_line)
+        e_fields = _fields(expected_line)
         a_val = self._float_at(a_fields, self.a_obj)
         e_val = self._float_at(e_fields, self.e_obj)
         if a_val is None or e_val is None:
@@ -546,8 +627,8 @@ def _compare_row(  # pylint: disable=too-many-arguments
     abs_tolerance: float = 0.0,
 ) -> None:
     """Compare one data row on the matched columns, appending diagnostics."""
-    actual_fields = [f.strip() for f in actual_line.split(",")]
-    expected_fields = [f.strip() for f in expected_line.split(",")]
+    actual_fields = _fields(actual_line)
+    expected_fields = _fields(expected_line)
 
     for name, a_idx, e_idx in col_pairs:
         if a_idx >= len(actual_fields) or e_idx >= len(expected_fields):
@@ -627,10 +708,8 @@ def compare_csv(
     *tie_groups* lists groups of uids whose values are compared as one
     sum (see :func:`_merge_tie_groups`); it needs the long layout.
     """
-    with open(actual_path, encoding="utf-8") as f:
-        actual_lines = f.read().splitlines()
-    with open(expected_path, encoding="utf-8") as f:
-        expected_lines = f.read().splitlines()
+    actual_lines = read_csv_text(actual_path).splitlines()
+    expected_lines = read_csv_text(expected_path).splitlines()
 
     # Normalise to a common shape when the two sides used different
     # ``output_layout`` settings.  When both are already wide (or both
@@ -769,10 +848,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     for path, label in [(args.actual, "Actual"), (args.expected, "Expected")]:
-        try:
-            with open(path, encoding="utf-8"):
-                pass
-        except FileNotFoundError:
+        if not Path(resolve_csv_path(path)).is_file():
             print(f"{label} file not found: {path}", file=sys.stderr)
             return 2
 

@@ -268,7 +268,7 @@ Subsystem (topology only):
   -s, --subsystem            full (default) | electrical | hydro
 
 Layout (Graphviz):
-  -l, --layout               dot | neato | fdp | sfdp | circo | twopi (auto)
+  -L, --layout               dot | neato | fdp | sfdp | circo | twopi (auto)
   --clusters                 Group electrical/hydro in Graphviz sub-clusters
 
 Mermaid:
@@ -280,11 +280,38 @@ Reduction options:
   -g, --top-gens N           Top-N generators per bus by pmax (0 = all)
   --filter-type TYPE...      Show only: hydro solar wind thermal battery
   --focus-bus BUS...         Show only N-hop neighbourhood of these buses
+  --focus-generator GEN...   Focus on the bus(es) of these generators
+                             (name or uid)
+  --focus-area KV            Focus on buses at or above this voltage (kV)
   --focus-hops N             Hops for --focus-bus (default: 2)
   --max-nodes N              Hard cap: escalate aggregation to stay ≤ N nodes
-  -V, --voltage-threshold KV Lump buses below KV into nearest HV neighbour
+  --voltage-threshold KV     Lump buses below KV into nearest HV neighbour
   --hide-isolated            Remove unconnected nodes
   --compact                  Omit pmax/gcost/reactance labels
+
+Extra elements and HTML grouping:
+  --draw-logical             Also draw logical / LP-internal entities
+                             (Commitment, ReserveZone, UserConstraint,
+                             DecisionVariable, Emission family, profile
+                             references); off by default
+  --collapse PREFIXES        Group prefixes the interactive HTML collapses
+                             on load: basin, community, substation, plant,
+                             fuel, reserve_zone, or all (default: none,
+                             groups only gather members spatially);
+                             ignored for SVG / DOT / PNG
+  --show                     Open the output in a viewer after writing it
+                             (on automatically when no --output is given)
+
+Value resolution and style:
+  --palette                  default (default) | colorblind
+  --scenario UID             Scenario for file-referenced values (default: 1)
+  --stage UID                Stage for file-referenced values (default: 1)
+  --block UID                Block for file-referenced values (default: 1)
+
+General:
+  -V, --version              Show version and exit
+  -l, --log-level LEVEL      Logging verbosity (default: INFO)
+  --no-color                 Disable coloured output
 ```
 
 ---
@@ -319,6 +346,54 @@ gtopt_diagram cases/c0/system_c0.json --diagram-type planning -o c0_planning.svg
 ```
 
 Shows the scenario → phase → stage → block hierarchy and the objective function.
+
+### Large case — `gtopt_case_2y` (2 794 elements)
+
+The large `gtopt_case_2y` case is not shipped with gtopt; it lives in the
+companion case repository [gtopt-cases](https://github.com/gtopt-community/gtopt-cases) (`tools/get_cases.sh`).  The examples use
+`C2Y=$GTOPT_CASES_DIR/chile/medium_long_term/gtopt_case_2y`.
+
+```bash
+# Auto mode picks type + smart threshold (345 kV; 16 buses remain)
+gtopt_diagram $C2Y/gtopt_case_2y.json -o case2y_auto.svg
+
+# Network topology only (no generators)
+gtopt_diagram $C2Y/gtopt_case_2y.json \
+    --no-generators -o case2y_topo.svg
+
+# HV backbone ≥ 220 kV, no generators
+gtopt_diagram $C2Y/gtopt_case_2y.json \
+    --no-generators --voltage-threshold 220 -o case2y_hv_topo.svg
+
+# Global summary — fastest overview
+gtopt_diagram $C2Y/gtopt_case_2y.json \
+    --aggregate global --subsystem electrical --compact -o case2y_global.svg
+
+# Hydro cascade only
+gtopt_diagram $C2Y/gtopt_case_2y.json \
+    --subsystem hydro -o case2y_hydro.svg
+
+# Interactive HTML for exploration
+gtopt_diagram $C2Y/gtopt_case_2y.json \
+    --aggregate type --voltage-threshold 100 --compact \
+    --format html -o case2y_interactive.html
+
+# Focus on a local area (3 hops from a specific bus)
+gtopt_diagram $C2Y/gtopt_case_2y.json \
+    --focus-bus "AltaRapel" --focus-hops 3 --aggregate type \
+    --format html -o case2y_focus.html
+```
+
+### Generating the large case from PLP sources
+
+```bash
+plp2gtopt \
+    -i $GTOPT_CASES_DIR/chile/medium_long_term/plp_case_2y \
+    -o $C2Y \
+    -f $C2Y/gtopt_case_2y.json \
+    -n gtopt_case_2y \
+    -s 24
+```
 
 ---
 

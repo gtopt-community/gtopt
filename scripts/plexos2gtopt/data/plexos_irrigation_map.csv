@@ -1,0 +1,62 @@
+# PLP agreement references (Laja / Maule, gtopt_expand) -> CEN PCP PLEXOS
+# elements, used by plexos2gtopt --irrigation-source (_irrigation.py).
+# kind:
+#   offtake   PLP district node; plexos = PLEXOS source junction; mode:
+#             junction (new dead-end junction + feed waterway, fmax),
+#             series (consumptive <node>_irrigation_right at the source),
+#             carry (non-consumptive <node>_irrigation_right source->target)
+#   turbine / waterway / seepage   flow reference: ';'-separated
+#             turbine:<glob> / waterway:<glob> PLEXOS terms (summed)
+#   flow      natural inflow: PLEXOS Flow element (empty = PLP plpaflce
+#             stage mean of the case, pinned on an accounting carrier)
+#   reservoir PLEXOS reservoir (volumes rescaled hm3 -> reservoir unit)
+#   drop      PLEXOS soft irrigation FlowRight the agreements replace
+# Sources: PLP CEN 2026-05 topology (plpcnfce.dat) and the PCP 2026-05-25
+# PLEXOS network; offtakes at Machicura per the Maule agreement
+# deliveries (Res. DGA 105 canals), Laja at Polcura/Quilleco.
+# topology: empty = both --irrigation-topology modes; plexos = only the
+# PLEXOS-network approximation (offtake snapped to an existing PLEXOS
+# junction); physical = only the true Maule topology, whose nodes and arcs
+# data/plexos_irrigation_topology.csv adds (Armerillo, BPretilCol, ...).
+kind,plp_name,plexos,mode,fmax,note,topology
+offtake,RieSur123SCDZ,Post_Machicura,series,,Maule sur canals below Machicura,
+offtake,RieCMNB,COLBUN,junction,30,Canal Maule Norte Bajo (PLP BPretilCol_gen fmax 30): toma directa del embalse Colbun en el Pretil El Colorado (Acuerdo JVRM-Pehuenche-Colbun 2025 §4.d),plexos
+offtake,RieCMNA,B_Maule,junction,26,Canal Maule Norte A (PLP BPasoNevado_gen fmax 26),plexos
+offtake,RieMelado,PEHUENCHE,junction,19,Canal Melado (PLP C_Melado_gen fmax 19),plexos
+offtake,RieMaitenes,COLBUN,junction,,Maitenes (PLP San Clemente),plexos
+offtake,RieMauleSur,COLBUN,junction,24,Maule Sur (PLP COLBUN_extrac_0 fmax 24),plexos
+offtake,RieMolinosOtros,SANIGNACIO,junction,,Molinos y otros (below San Ignacio),plexos
+offtake,RieCMNB,BPretilCol,junction,30,CMNB from the Pretil El Colorado node (PLP BPretilCol_gen fmax 30; Acuerdo 2025 §4.d),physical
+offtake,RieCMNA,BPasoNevado,junction,26,CMN Alto below Bocatoma Armerillo (PLP BPasoNevado_gen fmax 26),physical
+offtake,RieMelado,C_Melado,junction,19,Canal El Melado on the Melado river above the dam (PLP C_Melado_gen fmax 19; OSM way 52114956),physical
+offtake,RieMaitenes,SanClemente_toma,junction,,Maitenes system below the Pretil (San Clemente bypass; CDM PDD San Clemente),physical
+offtake,RieMauleSur,Chiburgo_toma,junction,,Maule Sur below the Chiburgo intake (Chiburgo bypass),physical
+offtake,RieMolinosOtros,Post_SanIgnacio,junction,,Molinos y otros on the Maule below the San Ignacio plant,physical
+offtake,RIEGZACO,Post_Antuco,series,70,Laja Zañartu canal (PLP RIEGZACO),
+offtake,RieTucapel,Post_Quilleco,junction,,Laja Tucapel canal,
+offtake,RieSaltos,Post_Quilleco,carry,,Saltos del Laja (returns at LAJA_I),
+turbine,ELTORO,turbine:turbine_EL_TORO_U*,,,El Toro generation (laja anchor),
+turbine,CIPRESES,turbine:turbine_CIPRESES_U*,,,Cipreses generation (Invernada anchor),
+waterway,LMAULE_gen,turbine:turbine_LOS_CONDORES_U*;waterway:Ext_Maule,,,Laguna del Maule release (Los Condores + Ext_Maule),
+waterway,BCanelon_gen,,,180,Canelon intake (no PLEXOS arc: carrier pinned 0),plexos
+waterway,COLBUN_extrac_1,waterway:feed_RieCMNB,,50,Colbun cota-425 extraction -> RieCMNB feed,plexos
+waterway,BCanelon_gen,waterway:Canalon,,180,Canalon (Pehuenche discharge -> Pretil),physical
+waterway,COLBUN_extrac_1,waterway:COLBUN_extrac_425,,50,Colbun cota-425 extraction -> Pretil El Colorado,physical
+seepage,CIPRESES_seepage_1,waterway:Filt_Inv,,,Invernada filtration,
+flow,B_LaMina,inflow_LA_MINA,,,,
+flow,B_Maule,inflow_B_Maule,,,,
+flow,B_M_Isla,inflow_B_M_Isla,,,,
+flow,CIPRESES,inflow_CIPRESES,,,,
+flow,COLBUN,inflow_COLBUN,,,,
+flow,LMAULE,inflow_L_Maule,,,,
+flow,CMNTronco,,,,no PLEXOS inflow: PLP plpaflce stage mean,plexos
+flow,Rio_Melado,,,,no PLEXOS inflow: PLP plpaflce stage mean,plexos
+flow,CMNTronco,inflow_Armerillo,,,intermediate basin at Armerillo (split off inflow_COLBUN),physical
+flow,Rio_Melado,inflow_Rio_Melado|inflow_PEHUENCHE,,,Melado river: the PLP gap-fill when the PCP has none; else the PLEXOS (net) inflow_PEHUENCHE moved to Rio_Melado,physical
+reservoir,ELTORO,ELTORO,,,,
+reservoir,COLBUN,COLBUN,,,,
+reservoir,LMAULE,L_Maule,,,,
+drop,soft_Riego_NoGen_Colbun,,,,Maule irrigation as a soft forced flow,
+drop,soft_Riego_RUCUE,,,,Laja irrigation as a soft forced flow,
+drop,soft_Riego_B_Maule,,,,Maule river irrigation pass-through as a soft forced flow (Res. 105 at Armerillo),
+drop,soft_Riego_SANIGNACIO,,,,Maule sur / Molinos irrigation at San Ignacio as a soft forced flow,

@@ -194,6 +194,65 @@ class PlexosSolution:
                 continue
         return out
 
+    def fetch_members(
+        self,
+        parent_class: str,
+        collections: Iterable[str],
+        properties: Iterable[str],
+        sample: str = "0",
+    ) -> dict[tuple[str, str, str], dict[int, float]]:
+        """Member series of ``parent_class`` collections (e.g. Reserve ->
+        Generators ``Provision``): ``{(parent, child, property): {period:
+        value}}`` for the band-1 keys of the phase and ``sample``."""
+        collections = tuple(collections)
+        properties = tuple(properties)
+        classes = {r["name"]: r["class_id"] for r in self._table("t_class")}
+        parent_id = classes.get(parent_class)
+        colls = {
+            r["collection_id"]
+            for r in self._table("t_collection")
+            if r["parent_class_id"] == parent_id and r["name"] in collections
+        }
+        props = {
+            r["property_id"]: r["name"]
+            for r in self._table("t_property")
+            if r["collection_id"] in colls and r["name"] in properties
+        }
+        if not props:
+            return {}
+        objects = {r["object_id"]: r["name"] for r in self._table("t_object")}
+        members = {
+            r["membership_id"]: (
+                objects.get(r["parent_object_id"], ""),
+                objects.get(r["child_object_id"], ""),
+            )
+            for r in self._table("t_membership")
+            if r["collection_id"] in colls
+        }
+        keys: dict[str, tuple[str, str, str]] = {}
+        for r in self._table("t_key"):
+            prop = props.get(r["property_id"])
+            pair = members.get(r["membership_id"])
+            if (
+                prop is None
+                or pair is None
+                or r.get("phase_id", self.phase_id) != self.phase_id
+                or r.get("sample_id", "0") != sample
+                or r.get("band_id", "1") not in ("1", "0")
+            ):
+                continue
+            keys[r["key_id"]] = (pair[0], pair[1], prop)
+        out: dict[tuple[str, str, str], dict[int, float]] = {}
+        for row in self.source("t_data_0"):
+            key = keys.get(row["key_id"])
+            if key is None:
+                continue
+            try:
+                out.setdefault(key, {})[int(row["period_id"])] = float(row["value"])
+            except (KeyError, ValueError):
+                continue
+        return out
+
     def value_at_hour(self, series: Mapping[int, float], hour: int) -> float | None:
         """Value of the block holding 1-based ``hour`` (``None`` if absent)."""
         period = self.interval_period.get(hour)

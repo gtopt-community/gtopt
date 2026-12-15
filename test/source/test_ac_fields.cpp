@@ -35,6 +35,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 namespace ac_fields_test
@@ -108,8 +110,7 @@ struct Result
 
 Result solve(const Feeder& f)
 {
-  auto planning =
-      daw::json::from_json<Planning>(feeder_json(f), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(feeder_json(f));
   const PlanningOptionsLP options_lp(planning.options);
   SimulationLP simulation_lp(planning.simulation, options_lp);
   SystemLP system_lp(planning.system, simulation_lp);

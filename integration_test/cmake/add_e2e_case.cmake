@@ -136,10 +136,16 @@ function(add_e2e_case case_name system_json)
 
   # Test 3: compare each expected CSV file against actual output
   # Use solver-specific golden files when available
+  # A golden >= 4 KiB is committed as <csv>.zst (docs/input-data.md):
+  # its test keeps the logical <csv> name (compare_csv.cmake resolves it).
   file(GLOB_RECURSE expected_csvs
     RELATIVE "${expected_dir}"
     "${expected_dir}/*.csv"
+    "${expected_dir}/*.csv.zst"
+    "${expected_dir}/*.csv.gz"
   )
+  list(TRANSFORM expected_csvs REPLACE "\\.csv\\.(zst|gz)$" ".csv")
+  list(REMOVE_DUPLICATES expected_csvs)
 
   foreach(csv_file ${expected_csvs})
     string(REPLACE "/" "_" test_suffix "${csv_file}")

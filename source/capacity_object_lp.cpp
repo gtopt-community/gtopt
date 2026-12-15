@@ -12,8 +12,12 @@
  */
 
 #include <algorithm>
+#include <format>
 #include <limits>
+#include <stdexcept>
 
+#include <gtopt/annual_discount_rate.hpp>
+#include <gtopt/build_lifetime.hpp>
 #include <gtopt/capacity_object_lp.hpp>
 #include <gtopt/capital_recovery.hpp>
 #include <gtopt/output_context.hpp>
@@ -98,9 +102,8 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
 
   // Social rate: the one the stage discount factors use (simulation
   // first, then options) — the `wacc` fallback of an overnight cost.
-  const auto social_rate =
-      sc.simulation().simulation().annual_discount_rate.value_or(
-          sc.options().annual_discount_rate());
+  const auto social_rate = effective_annual_discount_rate(
+      sc.simulation().simulation(), sc.options());
   // Annuity plus, when set, the fixed O&M of the expansion capacity:
   // both are yearly costs of each MW built (an unset fixed O&M leaves
   // the coefficient bit-identical).
@@ -278,6 +281,50 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
 
     capainst_row[expmod_col] = +stage_expcap;
     capacost_row[expmod_col] = -stage_expcap * stage_hour_capcost;
+    if (m_lifetime_) {
+      m_build_hour_capcost_[stage_uid] = stage_hour_capcost;
+    }
+  }
+
+  // Lifetime (opt-in): the build of an earlier stage s leaves service at
+  // the first stage whose start is lifetime years or more after the start
+  // of s — `capainst` and `capacost` drop its capacity and its annuity
+  // (OSeMOSYS CAa1: in service while y − yy < OperationalLife).
+  // The stages run in `timeinit` order, so the age of the build of `s`
+  // falls as `s` advances: once it is below the lifetime, every later
+  // build is too (break).
+  if (m_lifetime_ && prev_stage != nullptr) {
+    const double life = *m_lifetime_;
+    for (const auto& s : sc.simulation().stages()) {
+      if (s.stage_index() >= stage.stage_index()) {
+        break;
+      }
+      const double age_now = stage.timeinit() - s.timeinit();
+      if (!lifetime_reached(age_now, life)) {
+        break;
+      }
+      const double age_prev = prev_stage->timeinit() - s.timeinit();
+      if (!lifetime_retires_at(age_now, age_prev, life)) {
+        continue;
+      }
+      const auto s_expcap = m_expcap_.at(s.uid()).value_or(0.0);
+      if (s_expcap * m_expmod_.at(s.uid()).value_or(0.0) <= 0.0) {
+        continue;
+      }
+      const auto it = expmod_cols.find(s.uid());
+      if (it == expmod_cols.end()) {
+        throw std::invalid_argument {std::format(
+            "{} uid={}: lifetime retires the build of stage uid={} in "
+            "stage uid={}, but that build is in another phase (lifetime "
+            "is supported within one phase, e.g. the monolithic method)",
+            m_class_name_.full_name(),
+            uid(),
+            s.uid(),
+            stage_uid)};
+      }
+      capainst_row[it->second] = -s_expcap;
+      capacost_row[it->second] = +s_expcap * m_build_hour_capcost_.at(s.uid());
+    }
   }
 
   if (prev_capainst_col) {

@@ -49,6 +49,7 @@ Run as ``python -m plexos2gtopt.aemo_isp --help``.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import logging
@@ -65,16 +66,19 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ._numfmt import fmt_exact
+from gtopt_shared.cli_flags import add_spill_om_cost_argument, apply_spill_om_cost
+from gtopt_shared.committed_csv import open_csv_text
+
 from . import aemo_isp_constraints as isp_c
 from . import aemo_isp_odp as odp_mod
+from ._numfmt import fmt_exact
 from .isp_traces import (
     TimesliceCalendar,
     TraceLocator,
     parse_month_pattern,
     read_interval_trace,
-    steps_per_day,
     read_yearly_column,
+    steps_per_day,
 )
 from .plexos_xml import PlexosDataRow, PlexosDb, load_xml
 
@@ -171,7 +175,10 @@ class IspResolver:
             if text and mem is not None:
                 self.filename[self.obj[mem.child_object_id].name] = text
         self.missing_traces: set[str] = set()
-        #: number of trace() calls answered with zeros (file missing)
+        #: ``(file, column)`` of yearly traces without the element's column
+        self.missing_columns: set[tuple[str, str]] = set()
+        #: number of trace() calls answered with zeros (file or column
+        #: missing)
         self.missing_hits = 0
         #: PLEXOS ``Filename`` texts actually read (for provenance)
         self.used_files: set[str] = set()
@@ -326,7 +333,14 @@ class IspResolver:
         return out
 
     def trace(self, data_file: str, day: date, *, column: str) -> np.ndarray:
-        """24 hourly values of ``data_file`` for ``day`` (zeros if missing)."""
+        """24 hourly values of ``data_file`` for ``day``.
+
+        A missing file (or a yearly file without the element's column) is
+        answered with zeros, counted in :attr:`missing_hits` and recorded
+        in :attr:`missing_traces` / :attr:`missing_columns`;
+        :func:`build_dispatch_case` turns any such record into an error
+        unless ``IspCaseOptions.missing_traces == "zero"`` (#871).
+        """
         fname = self.filename.get(data_file)
         path = self.locator.resolve(fname) if fname else None
         if path is None:
@@ -338,8 +352,8 @@ class IspResolver:
                 self.missing_traces.add(data_file)
             return np.zeros(steps_per_day())
         self.used_files.add(str(fname))
-        with open(path, encoding="utf-8-sig") as fh:
-            header = fh.readline().strip().split(",")
+        with open_csv_text(path, encoding="utf-8-sig") as fh:
+            header = next(csv.reader(fh), [])
         if (
             header
             and header[0].strip() == "Year"
@@ -347,7 +361,20 @@ class IspResolver:
             and header[1].strip() != "Month"
         ):
             val = read_yearly_column(path, day.year, column)
-            return np.full(steps_per_day(), 0.0 if val is None else val)
+            if val is None:
+                self.missing_hits += 1
+                key = (str(fname), column)
+                if key not in self.missing_columns:
+                    logger.warning(
+                        "trace %s (Data File %r) has no column %r for %s",
+                        fname,
+                        data_file,
+                        column,
+                        day.year,
+                    )
+                    self.missing_columns.add(key)
+                return np.zeros(steps_per_day())
+            return np.full(steps_per_day(), val)
         return read_interval_trace(path, day, 1)
 
 
@@ -387,6 +414,46 @@ class IspCaseOptions:
     #: :mod:`plexos2gtopt.aemo_isp_expansion`); their capacity terms in
     #: PLEXOS constraints become variables instead of constants
     expansion_names: frozenset[str] = frozenset()
+    #: a Data File trace the model references but that is not under the
+    #: trace roots (or a yearly trace without the element's column):
+    #: ``"error"`` (default) fails the conversion listing every one;
+    #: ``"zero"`` zero-fills them (old behaviour) with a WARNING each
+    missing_traces: str = "error"
+    #: ``model_options.spill_om_cost`` [USD/hm3] (``--spill-om-cost``;
+    #: ``None`` = the converter default 0.1, 0 = off)
+    spill_om_cost: float | None = None
+
+
+class MissingTraceError(FileNotFoundError):
+    """Data File traces referenced by the ISP model are missing."""
+
+
+def check_missing_traces(res: IspResolver, policy: str) -> None:
+    """Raise :class:`MissingTraceError` for missing traces unless ``zero``.
+
+    A missing AEMO ISP trace used to become an all-zero series silently
+    (demand, capacity, inflow -> 0 / #871).
+    """
+    if policy not in ("error", "zero"):
+        raise ValueError(f"missing_traces must be 'error' or 'zero', got {policy!r}")
+    if policy == "zero" or not (res.missing_traces or res.missing_columns):
+        return
+    lines = [
+        f"  Data File {name!r}: {res.filename.get(name)!r} not found"
+        for name in sorted(res.missing_traces)
+    ]
+    lines += [
+        f"  {fname}: no column {col!r}" for fname, col in sorted(res.missing_columns)
+    ]
+    roots = ", ".join(str(r) for r in res.locator.roots)
+    raise MissingTraceError(
+        f"{len(lines)} ISP trace(s) referenced by the model are missing "
+        f"(trace roots: {roots}):\n"
+        + "\n".join(lines)
+        + "\nFix: point --trace-root at the unpacked AEMO trace folders, "
+        "or pass --missing-traces zero to zero-fill them (the affected "
+        "demand / capacity / inflow series are then 0)."
+    )
 
 
 @dataclass
@@ -724,6 +791,7 @@ def build_dispatch_case(opts: IspCaseOptions, db: PlexosDb | None = None) -> Isp
                 "use_kirchhoff": False,
                 "demand_fail_cost": voll,
                 "scale_objective": 1000.0,
+                **apply_spill_om_cost({}, opts.spill_om_cost),
             },
         },
         "simulation": {
@@ -747,12 +815,14 @@ def build_dispatch_case(opts: IspCaseOptions, db: PlexosDb | None = None) -> Isp
             "demands": len(system["demand_array"]),
             "user_constraints": len(user_constraints),
             "missing_traces": sorted(res.missing_traces),
+            "missing_trace_columns": sorted(f"{f}:{c}" for f, c in res.missing_columns),
             "trace_files": sorted(res.used_files),
             "voll": voll,
         }
     )
     for key, arr in hydro.items():
         stats[key.replace("_array", "s")] = len(arr)
+    check_missing_traces(res, opts.missing_traces)
     return IspCase(planning=planning, schedules=dict(sched), stats=dict(stats))
 
 
@@ -1403,6 +1473,19 @@ def write_provenance(provenance: dict[str, Any], out_dir: Path, name: str) -> Pa
     return path
 
 
+def add_missing_traces_argument(p: argparse.ArgumentParser) -> None:
+    """``--missing-traces {error,zero}``."""
+    p.add_argument(
+        "--missing-traces",
+        choices=("error", "zero"),
+        default="error",
+        help="a Data File trace referenced by the model but absent from "
+        "the trace roots (or a yearly trace without the element's column): "
+        "'error' (default) fails listing all of them; 'zero' zero-fills "
+        "them (the old behaviour; demand / capacity / inflow become 0)",
+    )
+
+
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="python -m plexos2gtopt.aemo_isp",
@@ -1420,6 +1503,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="directory searched for Traces\\<kind>\\<file>.csv (repeatable; "
         "the XML's folder is always searched first)",
     )
+    add_missing_traces_argument(p)
     p.add_argument("-s", "--start", required=True, help="first day, YYYY-MM-DD")
     p.add_argument("-d", "--days", type=int, default=7)
     p.add_argument("-o", "--output-dir", type=Path, required=True)
@@ -1446,6 +1530,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     p.add_argument("--no-batteries", action="store_true")
     p.add_argument("--demand-fail-cost", type=float, default=None)
+    add_spill_om_cost_argument(p)
     g = p.add_argument_group(
         "PLEXOS constraints, purchasers, hydrogen, emissions (default: all on)"
     )
@@ -1544,6 +1629,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         hydro_water_value=args.hydro_water_value,
         include_batteries=not args.no_batteries,
         demand_fail_cost=args.demand_fail_cost,
+        missing_traces=args.missing_traces,
+        spill_om_cost=args.spill_om_cost,
         isp=isp_c.ConstraintOptions(
             constraints=not (args.no_isp_constraints or args.legacy),
             purchasers=not (args.no_purchasers or args.legacy),
@@ -1561,7 +1648,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             ),
         ),
     )
-    case = build_dispatch_case(opts)
+    try:
+        case = build_dispatch_case(opts)
+    except MissingTraceError as exc:
+        logger.error("%s", exc)
+        return 1
     path = write_case(case, args.output_dir, name)
     write_provenance(
         build_provenance(case, opts, sys.argv[1:] if argv is None else argv),

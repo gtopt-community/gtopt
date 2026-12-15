@@ -82,6 +82,9 @@ def _maule_cfg(agreements: dict[str, Any] | None, **extra: Any) -> dict[str, Any
 
 
 def _expand(tmp_path: Path, agreements: dict[str, Any] | None, **extra: Any):
+    # These classes pin the agreement's penalty semantics (rules_mode
+    # legacy); TestHardFirst covers the hard-first default.
+    extra.setdefault("rules_mode", "legacy")
     agr = MauleAgreement(_maule_cfg(agreements, **extra), stage_parser=_stages())
     out = agr.to_json_dict(output_dir=tmp_path)
     pampl = (tmp_path / out["user_constraint_file"]).read_text("utf-8")
@@ -1202,7 +1205,9 @@ def _near(tmp_path: Path, **savings: Any) -> MauleAgreement:
     )
     agreements["first_stage_year"] = 2026
     agreements.pop("doh_enel_upper_portion")
-    agr = MauleAgreement(_maule_cfg(agreements), stage_parser=stages)
+    agr = MauleAgreement(
+        _maule_cfg(agreements, rules_mode="legacy"), stage_parser=stages
+    )
     agr.to_json_dict(output_dir=tmp_path)
     return agr
 

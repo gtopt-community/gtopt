@@ -155,3 +155,14 @@ def test_enrich_run_info(tmp_path: Path) -> None:
     assert (info.lower_bound, info.upper_bound, info.gap) == (1.0, 2.0, 0.5)
     assert info.elapsed_s == 12.5 and info.method == "sddp"
     assert info.case_name == "case"
+
+
+def test_enrich_run_info_lower_bound_raw(tmp_path: Path) -> None:
+    """``lower_bound_raw`` (#947, ``lower_bound_mode = best``) is read."""
+    out = tmp_path / "case" / "output"
+    _write(
+        out / STATUS_FILE,
+        {"status": "running", "lower_bound": 42.0, "lower_bound_raw": -2.87e9},
+    )
+    info = enrich_run_info(RunInfo(pid=7, output_dir=out))
+    assert info.lower_bound == 42.0 and info.lower_bound_raw == -2.87e9

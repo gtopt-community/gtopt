@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtopt/solver_backend.hpp>
@@ -207,6 +208,8 @@ public:
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<NativeOptionValue> get_native_option(
+      std::string_view name) const override;
   [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
@@ -256,6 +259,25 @@ private:
   /// bulk load starts with a pristine model — mirrors the MindOpt
   /// plugin's reset_model_() pattern.
   void reset_model_();
+
+  /// Env whose parameters the next solve reads: the live model's own env
+  /// copy (GRBnewmodel / GRBcopymodeltoenv give every model a COPY of the
+  /// env, so later changes to `m_env_` never reach it), else `m_env_`.
+  [[nodiscard]] GRBenv* param_env_() const noexcept;
+
+  /// Run @p f on `m_env_` (the template every future model copies) and on
+  /// the live model's env copy, so a parameter set now reaches both the
+  /// current solve and every reload / clone.
+  template<typename F>
+  void for_each_param_env_(F&& f) const
+  {
+    if (m_env_ != nullptr) {
+      f(m_env_);
+    }
+    if (auto* menv = param_env_(); menv != nullptr && menv != m_env_) {
+      f(menv);
+    }
+  }
 
   GRBenv* m_env_ {};
   GRBmodel* m_model_ {};

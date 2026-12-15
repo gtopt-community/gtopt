@@ -12,8 +12,8 @@
 #include <limits>
 
 #include <gtopt/fmap.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_stats.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -23,7 +23,7 @@ namespace
 
 void log_stats_line(std::string_view label, const ScenePhaseLPStats& stats)
 {
-  spdlog::info(
+  SPDLOG_INFO(
       "  {:<28s} vars={:>7} cons={:>7} "
       "|coeff| [{:.3e}, {:.3e}] ratio={:.2e} ({})",
       label,
@@ -40,30 +40,30 @@ void log_stats_line(std::string_view label, const ScenePhaseLPStats& stats)
   // without requiring a `std::formatter<std::optional<ColIndex>>`.
   if (stats.stats_max_col) {
     if (!stats.stats_max_col_name.empty()) {
-      spdlog::info("    max |coeff|={:.3e}  col={}  name={}",
-                   stats.stats_max_abs,
-                   stats.stats_max_col->value_of(),
-                   stats.stats_max_col_name);
+      SPDLOG_INFO("    max |coeff|={:.3e}  col={}  name={}",
+                  stats.stats_max_abs,
+                  stats.stats_max_col->value_of(),
+                  stats.stats_max_col_name);
     } else {
-      spdlog::info("    max |coeff|={:.3e}  col={}",
-                   stats.stats_max_abs,
-                   stats.stats_max_col->value_of());
+      SPDLOG_INFO("    max |coeff|={:.3e}  col={}",
+                  stats.stats_max_abs,
+                  stats.stats_max_col->value_of());
     }
   }
   if (stats.stats_min_col) {
     if (!stats.stats_min_col_name.empty()) {
-      spdlog::info("    min |coeff|={:.3e}  col={}  name={}",
-                   stats.stats_min_abs,
-                   stats.stats_min_col->value_of(),
-                   stats.stats_min_col_name);
+      SPDLOG_INFO("    min |coeff|={:.3e}  col={}  name={}",
+                  stats.stats_min_abs,
+                  stats.stats_min_col->value_of(),
+                  stats.stats_min_col_name);
     } else {
-      spdlog::info("    min |coeff|={:.3e}  col={}",
-                   stats.stats_min_abs,
-                   stats.stats_min_col->value_of());
+      SPDLOG_INFO("    min |coeff|={:.3e}  col={}",
+                  stats.stats_min_abs,
+                  stats.stats_min_col->value_of());
     }
   }
   if (stats.stats_zeroed > 0) {
-    spdlog::info("    zeroed by eps: {} entries", stats.stats_zeroed);
+    SPDLOG_INFO("    zeroed by eps: {} entries", stats.stats_zeroed);
   }
 }
 
@@ -103,7 +103,7 @@ void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
   // `stats_nnz == 0` and the sentinel `stats_min_abs = DBL_MAX` has never
   // been overwritten.  Report "unavailable" instead of printing garbage.
   if (global.stats_nnz == 0) {
-    spdlog::info(
+    SPDLOG_INFO(
         "  LP coefficient analysis: {} LP(s), stats unavailable "
         "(compute_stats disabled or low-memory path)",
         entries.size());
@@ -118,7 +118,7 @@ void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
   // passing it as a `std::string` defeats spdlog's lazy formatting.
   if (global.coeff_ratio() <= ratio_threshold) {
     if (global.stats_zeroed > 0) {
-      spdlog::info(
+      SPDLOG_INFO(
           "  LP coefficient analysis: {} LP(s), "
           "global |coeff| [{:.3e}, {:.3e}], ratio={:.2e} ({}), zeroed={}",
           entries.size(),
@@ -128,7 +128,7 @@ void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
           global.quality_label(),
           global.stats_zeroed);
     } else {
-      spdlog::info(
+      SPDLOG_INFO(
           "  LP coefficient analysis: {} LP(s), "
           "global |coeff| [{:.3e}, {:.3e}], ratio={:.2e} ({})",
           entries.size(),
@@ -143,7 +143,7 @@ void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
   // Show global summary + worst-case entry only (not all 51 phases).
   // Same lazy-format split as above.
   if (global.stats_zeroed > 0) {
-    spdlog::info(
+    SPDLOG_INFO(
         "  LP coefficient analysis: {} LP(s), "
         "global |coeff| [{:.3e}, {:.3e}], ratio={:.2e} ({}) — "
         "exceeds threshold {:.0e}, zeroed={}",
@@ -155,7 +155,7 @@ void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
         ratio_threshold,
         global.stats_zeroed);
   } else {
-    spdlog::info(
+    SPDLOG_INFO(
         "  LP coefficient analysis: {} LP(s), "
         "global |coeff| [{:.3e}, {:.3e}], ratio={:.2e} ({}) — "
         "exceeds threshold {:.0e}",
@@ -224,9 +224,9 @@ void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
                       [](const RowTypeStats& a, const RowTypeStats& b)
                       { return a.coeff_ratio() > b.coeff_ratio(); });
 
-    spdlog::info("  Per-row-type coefficient breakdown:");
+    SPDLOG_INFO("  Per-row-type coefficient breakdown:");
     for (const auto& rts : sorted_types) {
-      spdlog::info(
+      SPDLOG_INFO(
           "    {:<12s} rows={:>6} nnz={:>8} "
           "|coeff| [{:.3e}, {:.3e}] ratio={:.2e}",
           rts.type,

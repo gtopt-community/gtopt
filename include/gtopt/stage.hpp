@@ -69,6 +69,17 @@ struct Stage
   /// are enforced.  When false or absent, commitment is silently skipped.
   OptBool chronological {};
 
+  /// Dependent-hydrology stage (PLP `FDesh = T`, a snowmelt stage).
+  ///
+  /// In the SDDP backward pass the apertures of such a stage re-draw only
+  /// the inflows marked `Flow.independent_hydrology`; every other Flow
+  /// keeps the inflow of the scene being solved (the forward value).  The
+  /// hydrology of a snowmelt basin is known once its year is known, so
+  /// only the rain-fed series stay uncertain inside the stage.
+  /// Default false: every Flow follows the aperture.  Honoured when
+  /// `sddp_options.dependent_hydrology_mode` is not `off`.
+  OptBool dependent_hydrology {};
+
   /// Storage cycle group (weighted representative-day cycle).
   ///
   /// Consecutive stages of the same phase that share a `cycle_group` id

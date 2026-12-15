@@ -22,11 +22,14 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include <gtopt/as_label.hpp>
 #include <gtopt/basic_types.hpp>
 #include <gtopt/constraint_parser.hpp>
 #include <gtopt/enum_option.hpp>
+#include <gtopt/field_sched.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/pampl_parser.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/run_manifest.hpp>
@@ -546,6 +549,65 @@ std::vector<double> parse_value_list(Scanner& sc,
   return values;
 }
 
+/// Parse a nested value matrix `[[v, ...], [v, ...], ...]` (the scanner
+/// sits before the outer `[`): one inner list per stage, as the JSON TB
+/// matrix of a `UserConstraint.rhs`.  @p max_entries bounds the total
+/// number of values (every row counts against the same budget).  Rows may
+/// differ in length (stages with different block counts); an empty row
+/// or an empty matrix is an error.
+std::vector<std::vector<double>> parse_value_matrix(Scanner& sc,
+                                                    const Declarations& params,
+                                                    std::size_t max_entries,
+                                                    std::string_view what)
+{
+  if (!sc.consume('[')) {
+    throw std::invalid_argument(
+        std::format("PAMPL: expected '[' for {}", what));
+  }
+  std::vector<std::vector<double>> rows;
+  std::size_t total = 0;
+  while (true) {
+    const char c = sc.peek_char();
+    if (c == ']') {
+      (void)sc.consume(']');
+      break;
+    }
+    if (sc.at_end()) {
+      throw std::invalid_argument(
+          std::format("PAMPL: unterminated '[' matrix of {}", what));
+    }
+    if (c != '[') {
+      throw std::invalid_argument(std::format(
+          "PAMPL: expected '[' for row {} of {} (a nested rhs has one "
+          "[block values] list per stage)",
+          rows.size() + 1,
+          what));
+    }
+    auto row =
+        parse_value_list(sc,
+                         params,
+                         max_entries - total,
+                         std::format("row {} of {}", rows.size() + 1, what));
+    if (row.empty()) {
+      throw std::invalid_argument(std::format(
+          "PAMPL: row {} of {} has no values", rows.size() + 1, what));
+    }
+    total += row.size();
+    rows.push_back(std::move(row));
+    const char next = sc.peek_char();
+    if (next == ',') {
+      (void)sc.consume(',');
+    } else if (next != ']') {
+      throw std::invalid_argument(std::format(
+          "PAMPL: expected ',' or ']' between the rows of {}", what));
+    }
+  }
+  if (rows.empty()) {
+    throw std::invalid_argument(std::format("PAMPL: {} has no values", what));
+  }
+  return rows;
+}
+
 // ── Stage sets and stage-indexed params ─────────────────────────────────────
 
 /// Words of the PAMPL statement grammar.  Together with the expression
@@ -788,9 +850,15 @@ UserParam parse_indexed_param(Scanner& sc,
 /// ``params`` holds the params declared earlier in the file so a value
 /// expression may reference them (``param b = a / 7;``); ``sets`` holds
 /// the sets declared earlier.
-UserParam parse_param(Scanner& sc,
-                      const ParseContext& ctx,
-                      const Declarations& params)
+///
+/// Returns ``std::nullopt`` when the declaration re-defines a param that
+/// an earlier statement already declared with an IDENTICAL value: the
+/// duplicate is swallowed with a warning (legacy converter output
+/// re-declares shared penalty tiers per file).  A re-definition with a
+/// different value still throws — that one is a genuine conflict.
+std::optional<UserParam> parse_param(Scanner& sc,
+                                     const ParseContext& ctx,
+                                     const Declarations& params)
 {
   UserParam param;
 
@@ -799,77 +867,90 @@ UserParam parse_param(Scanner& sc,
     throw std::invalid_argument(
         "PAMPL: expected identifier (param name) after 'param'");
   }
+  // Diagnostic location for a duplicate-name rejection below: token
+  // reads while parsing the value move the mark off the name.
+  const auto name_mark = sc.mark();
   check_declared_name(ctx, param.name, "param");
   if (params.find_set(param.name) != nullptr) {
     throw std::invalid_argument(std::format(
         "PAMPL: param '{}' has the same name as a set", param.name));
   }
-  // Every param kind: a redefinition used to be accepted, with the
-  // value expressions of this file reading the FIRST definition and
-  // the LP reading the LAST one.
-  if (params.find_param(param.name) != nullptr) {
-    throw std::invalid_argument(
-        std::format("PAMPL: duplicate param '{}'", param.name));
-  }
+  // A redefinition used to be rejected up-front; it is now parsed to
+  // completion first so an identical re-declaration can be accepted
+  // (see below) — the value expression reads the FIRST definition.
+  const UserParam* existing = params.find_param(param.name);
 
   if (sc.peek_char() == '{') {
-    return parse_indexed_param(sc, std::move(param), params);
-  }
-
-  // Check for [month] indexing
-  bool is_monthly = false;
-  sc.skip_ws_comments();
-  if (sc.peek_char() == '[') {
-    (void)sc.consume('[');
-    const std::string index_dim = sc.read_ident();
-    if (index_dim != "month") {
-      throw std::invalid_argument(std::format(
-          "PAMPL: unsupported index dimension '{}' (only 'month' is "
-          "supported)",
-          index_dim));
-    }
-    if (!sc.consume(']')) {
-      throw std::invalid_argument(
-          "PAMPL: expected ']' after 'month' in param declaration");
-    }
-    is_monthly = true;
-  }
-
-  // Expect '='
-  if (!sc.consume('=')) {
-    throw std::invalid_argument(
-        std::format("PAMPL: expected '=' after param name '{}'", param.name));
-  }
-
-  if (is_monthly) {
-    sc.skip_ws_comments();
-    const auto list_pos = sc.pos();
-    // 13 entries is enough to report a wrong count.
-    auto values = parse_value_list(
-        sc,
-        params,
-        std::min<std::size_t>(ctx.max_expansion, 13),
-        std::format("monthly values of param '{}'", param.name));
-    if (values.size() != 12) {
-      sc.set_mark(list_pos);
-      throw std::invalid_argument(
-          std::format("PAMPL: param '{}' has {} monthly values (expected 12)",
-                      param.name,
-                      values.size()));
-    }
-    param.monthly = std::move(values);
+    param = parse_indexed_param(sc, std::move(param), params);
   } else {
-    // Scalar value — arithmetic expression over literals + earlier params
-    // (e.g. ``1000 / 24 / 7`` or ``a / 7``).
-    param.value = parse_checked_value(
-        sc, params, std::format("value of param '{}'", param.name));
+    // Check for [month] indexing
+    bool is_monthly = false;
+    sc.skip_ws_comments();
+    if (sc.peek_char() == '[') {
+      (void)sc.consume('[');
+      const std::string index_dim = sc.read_ident();
+      if (index_dim != "month") {
+        throw std::invalid_argument(std::format(
+            "PAMPL: unsupported index dimension '{}' (only 'month' is "
+            "supported)",
+            index_dim));
+      }
+      if (!sc.consume(']')) {
+        throw std::invalid_argument(
+            "PAMPL: expected ']' after 'month' in param declaration");
+      }
+      is_monthly = true;
+    }
+
+    // Expect '='
+    if (!sc.consume('=')) {
+      throw std::invalid_argument(
+          std::format("PAMPL: expected '=' after param name '{}'", param.name));
+    }
+
+    if (is_monthly) {
+      sc.skip_ws_comments();
+      const auto list_pos = sc.pos();
+      // 13 entries is enough to report a wrong count.
+      auto values = parse_value_list(
+          sc,
+          params,
+          std::min<std::size_t>(ctx.max_expansion, 13),
+          std::format("monthly values of param '{}'", param.name));
+      if (values.size() != 12) {
+        sc.set_mark(list_pos);
+        throw std::invalid_argument(
+            std::format("PAMPL: param '{}' has {} monthly values (expected 12)",
+                        param.name,
+                        values.size()));
+      }
+      param.monthly = std::move(values);
+    } else {
+      // Scalar value — arithmetic expression over literals + earlier
+      // params (e.g. ``1000 / 24 / 7`` or ``a / 7``).
+      param.value = parse_checked_value(
+          sc, params, std::format("value of param '{}'", param.name));
+    }
+
+    // Expect ';'
+    sc.skip_ws_comments();
+    if (!sc.consume(';')) {
+      throw std::invalid_argument(std::format(
+          "PAMPL: expected ';' after param '{}' declaration", param.name));
+    }
   }
 
-  // Expect ';'
-  sc.skip_ws_comments();
-  if (!sc.consume(';')) {
-    throw std::invalid_argument(std::format(
-        "PAMPL: expected ';' after param '{}' declaration", param.name));
+  if (existing != nullptr) {
+    if (*existing == param) {
+      SPDLOG_WARN(
+          "PAMPL: ignoring duplicate declaration of param '{}' (identical "
+          "value)",
+          param.name);
+      return std::nullopt;
+    }
+    sc.set_mark(name_mark);
+    throw std::invalid_argument(
+        std::format("PAMPL: duplicate param '{}'", param.name));
   }
 
   return param;
@@ -958,6 +1039,10 @@ PamplParseResult do_parse(Scanner& sc,
     std::string description;
     std::optional<double> penalty;
     std::optional<std::vector<double>> rhs_sched;
+    /// `rhs [[stage 1 blocks], [stage 2 blocks], ...]`: one row per stage.
+    std::optional<std::vector<std::vector<double>>> rhs_matrix;
+    /// `rhs "field"`: a FileSched reference (input table / AMPL name).
+    std::optional<std::string> rhs_file;
     std::optional<std::string> scope;
     bool has_header = false;
     std::size_t name_pos = 0;
@@ -969,8 +1054,11 @@ PamplParseResult do_parse(Scanner& sc,
     const std::string first_word = sc.read_ident();
 
     if (first_word == "param") {
-      // Parameter declaration
-      decl.add(parse_param(sc, ctx, decl));
+      // Parameter declaration (an identical re-declaration of an earlier
+      // param is swallowed with a warning and adds no entry).
+      if (auto param = parse_param(sc, ctx, decl)) {
+        decl.add(std::move(*param));
+      }
       continue;
     }
 
@@ -1083,12 +1171,20 @@ PamplParseResult do_parse(Scanner& sc,
       //
       //   rhs [v0, v1, ..., vK]
       //       Per-block (scheduled) RHS override (mirrors UserConstraint.rhs
-      //       in its TB-matrix form ``[[v0, ..., vK]]``).  Each element is a
-      //       param-value expression so derived/named constants work.  When
-      //       present, the scalar RHS parsed from the inline ``<op> NUMBER``
-      //       tail of the expression is the per-block fallback for blocks the
-      //       schedule does not cover.  Example:
+      //       in its TB-matrix form ``[[v0, ..., vK]]``); a single value
+      //       ``rhs [v]`` is a scalar broadcast to every stage and block.  Each
+      //       element is a param-value expression so derived/named constants
+      //       work.  When present, the scalar RHS parsed from the inline ``<op>
+      //       NUMBER`` tail of the expression is the per-block fallback for
+      //       blocks the schedule does not cover.  Example:
       //         constraint ramp_cap rhs [40, 40, 60]: ... <= 0;
+      //
+      //   rhs [[s1b1, s1b2, ...], [s2b1, ...], ...]
+      //       Multi-stage form: one inner list per stage, one value per
+      //       block of that stage -- the JSON TB matrix verbatim.
+      //
+      //   rhs "field"
+      //       Field reference (FileSched), as the JSON ``"rhs": "field"``.
       //
       //   scope block|stage|phase|global
       //       Row granularity (mirrors UserConstraint.scope).  `stage` emits
@@ -1126,20 +1222,42 @@ PamplParseResult do_parse(Scanner& sc,
                 *penalty));
           }
         } else if (kw == "rhs") {
-          if (rhs_sched.has_value()) {
+          if (rhs_sched || rhs_matrix || rhs_file) {
             throw std::invalid_argument(std::format(
                 "PAMPL: duplicate 'rhs' clause on constraint '{}'", name));
           }
-          auto values =
-              parse_value_list(sc,
-                               decl,
-                               ctx.max_expansion,
-                               std::format("'rhs' of constraint '{}'", name));
-          if (values.empty()) {
-            throw std::invalid_argument(std::format(
-                "PAMPL: 'rhs' clause on constraint '{}' has no values", name));
+          const auto what = std::format("'rhs' of constraint '{}'", name);
+          const char first = sc.peek_char();
+          if (first == '"' || first == '\'') {
+            auto field = sc.read_string();
+            if (field.empty()) {
+              throw std::invalid_argument(std::format(
+                  "PAMPL: 'rhs' clause on constraint '{}' names an empty "
+                  "field",
+                  name));
+            }
+            rhs_file = std::move(field);
+          } else if (first == '[' &&
+                     [&]
+                     {
+                       // `[[` opens the nested [stage][block] form.
+                       const auto at = sc.pos();
+                       (void)sc.consume('[');
+                       const bool nested = sc.peek_char() == '[';
+                       sc.rewind(at);
+                       return nested;
+                     }())
+          {
+            rhs_matrix = parse_value_matrix(sc, decl, ctx.max_expansion, what);
+          } else {
+            auto values = parse_value_list(sc, decl, ctx.max_expansion, what);
+            if (values.empty()) {
+              throw std::invalid_argument(std::format(
+                  "PAMPL: 'rhs' clause on constraint '{}' has no values",
+                  name));
+            }
+            rhs_sched = std::move(values);
           }
-          rhs_sched = std::move(values);
         } else if (kw == "scope") {
           if (scope.has_value()) {
             throw std::invalid_argument(std::format(
@@ -1252,12 +1370,27 @@ PamplParseResult do_parse(Scanner& sc,
     if (!description.empty()) {
       uc.description = std::move(description);
     }
-    // A scheduled RHS maps onto UserConstraint.rhs as a single-row TB matrix
-    // ``[[v0, ..., vK]]`` — the exact shape the JSON path produces — so the
-    // same OptTBRealFieldSched / per-block override machinery in
-    // UserConstraintLP applies with no parallel code path.
+    // A single value ``rhs [v]`` is a scalar RHS, broadcast to every
+    // (stage, block) of the case.  Several values map onto
+    // UserConstraint.rhs as a single-row TB matrix ``[[v0, ..., vK]]``
+    // (one value per block of a single-stage case) — the exact shape the
+    // JSON path produces — so the same OptTBRealFieldSched / per-block
+    // override machinery in UserConstraintLP applies with no parallel
+    // code path; on a multi-stage case it is a clear build error (use the
+    // nested `rhs [[...], ...]` form there).
     if (rhs_sched.has_value()) {
-      uc.rhs = std::vector<std::vector<double>> {std::move(*rhs_sched)};
+      if (rhs_sched->size() == 1) {
+        uc.rhs = rhs_sched->front();
+      } else {
+        uc.rhs = std::vector<std::vector<double>> {std::move(*rhs_sched)};
+      }
+    } else if (rhs_matrix.has_value()) {
+      // Multi-stage form: the JSON TB matrix verbatim (row s = stage s,
+      // entry b = block b of that stage).
+      uc.rhs = std::move(*rhs_matrix);
+    } else if (rhs_file.has_value()) {
+      // FileSched reference, same as a JSON string `"rhs": "field"`.
+      uc.rhs = FileSched {std::move(*rhs_file)};
     }
 
     // Slack-name binding by naming convention: when a top-level

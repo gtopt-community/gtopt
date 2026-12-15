@@ -66,6 +66,7 @@
 #include <memory>
 #include <set>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -73,11 +74,14 @@
 #include <arrow/io/api.h>
 #include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/cut_seal.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/fmap.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/run_manifest.hpp>
+#include <gtopt/scope_exit.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_cut_io_internal.hpp>
 #include <gtopt/sddp_cut_transfer.hpp>
@@ -88,12 +92,6 @@
 #include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
 #include <parquet/file_reader.h>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -767,13 +765,6 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
 
     const auto out_path = resolve_save_path(filepath, append_mode);
 
-    auto open_result = sandbox_open_output(out_path);
-    if (!open_result.ok()) {
-      return std::unexpected(
-          make_io_error(out_path, open_result.status().ToString()));
-    }
-    const auto& out = *open_result;
-
     parquet::WriterProperties::Builder props_builder;
     // Codecs (snappy / lz4 / zstd) give essentially zero size
     // reduction on cut tables — the row data is already mostly
@@ -805,19 +796,36 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
     arrow_props_builder.store_schema();
     const auto arrow_props = arrow_props_builder.build();
 
-    if (const auto s =
-            parquet::arrow::WriteTable(*table,
-                                       arrow::default_memory_pool(),
-                                       out,
-                                       /*chunk_size=*/1024UL * 1024UL,
-                                       props,
-                                       arrow_props);
-        !s.ok())
+    if (extras.in_place) {
+      // The caller's own atomic writer owns this path (a cascade
+      // hand-off: `sealed_private_write`): write it in place.
+      auto open_result = sandbox_open_output(out_path);
+      if (!open_result.ok()) {
+        return std::unexpected(
+            make_io_error(out_path, open_result.status().ToString()));
+      }
+      const auto& out = *open_result;
+      const auto s = parquet::arrow::WriteTable(*table,
+                                                arrow::default_memory_pool(),
+                                                out,
+                                                /*chunk_size=*/1024UL * 1024UL,
+                                                props,
+                                                arrow_props);
+      // Close in every case; the write error wins.
+      const auto c = out->Close();
+      if (!s.ok()) {
+        return std::unexpected(make_io_error(out_path, s.ToString()));
+      }
+      if (!c.ok()) {
+        return std::unexpected(make_io_error(out_path, c.ToString()));
+      }
+    } else if (auto w = fio::write_parquet_atomic(
+                   out_path, *table, props, arrow_props, extras.file_class);
+               !w)
     {
-      return std::unexpected(make_io_error(out_path, s.ToString()));
-    }
-    if (const auto s = out->Close(); !s.ok()) {
-      return std::unexpected(make_io_error(out_path, s.ToString()));
+      // Atomic: the combined file is rewritten every
+      // iteration; a full disk used to truncate the previous good cuts.
+      return std::unexpected(make_io_error(out_path, w.error().message()));
     }
 
     SPDLOG_TRACE("SDDP: saved {} cuts to {}", cuts.size(), out_path);
@@ -868,13 +876,6 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
     }
     const auto& table = *table_result;
 
-    auto open_result = sandbox_open_output(filepath);
-    if (!open_result.ok()) {
-      return std::unexpected(
-          make_io_error(filepath, open_result.status().ToString()));
-    }
-    const auto& out = *open_result;
-
     parquet::WriterProperties::Builder props_builder;
     // Codecs (snappy / lz4 / zstd) give essentially zero size
     // reduction on cut tables — the row data is already mostly
@@ -893,19 +894,13 @@ auto resolve_save_path(const std::string& filepath, bool append_mode)
     parquet::ArrowWriterProperties::Builder arrow_props_builder;
     arrow_props_builder.store_schema();
     const auto arrow_props = arrow_props_builder.build();
-    if (const auto s =
-            parquet::arrow::WriteTable(*table,
-                                       arrow::default_memory_pool(),
-                                       out,
-                                       /*chunk_size=*/1024UL * 1024UL,
-                                       props,
-                                       arrow_props);
-        !s.ok())
+    // Atomic: a full disk keeps the previous per-scene
+    // file instead of truncating it in place.
+    if (auto w = fio::write_parquet_atomic(
+            filepath, *table, props, arrow_props, fio::FileClass::bulk);
+        !w)
     {
-      return std::unexpected(make_io_error(filepath, s.ToString()));
-    }
-    if (const auto s = out->Close(); !s.ok()) {
-      return std::unexpected(make_io_error(filepath, s.ToString()));
+      return std::unexpected(make_io_error(filepath, w.error().message()));
     }
 
     SPDLOG_TRACE("SDDP: saved {} cuts for scene UID {} to {}",
@@ -947,11 +942,20 @@ auto seal_error(const std::string& fname, std::string_view detail) -> Error
 /// @param file_seal   when non-null (a `file` seal key), the file is read
 ///        once into memory, its `<file>.seal` MAC is checked over those
 ///        bytes and only then are the SAME bytes parsed.
+///
+/// ReadTable materialises the whole file, and a cut file can come from a
+/// third party (copied between machines, hot-started from elsewhere):
+/// bound the file bytes before a byte reaches the decoder and the row
+/// count of the materialised table.
 auto read_parquet_table(const std::string& filepath,
                         bool verify_crc,
                         const CutSealKey* file_seal)
     -> std::expected<std::shared_ptr<arrow::Table>, Error>
 {
+  constexpr std::int64_t max_cut_file_bytes =
+      std::int64_t {1024} * 1024 * 1024;  // 1 GiB
+  constexpr std::int64_t max_cut_rows = 50'000'000;
+
   auto open_result = sandbox_open_readable(filepath);
   if (!open_result.ok()) {
     return std::unexpected(
@@ -959,12 +963,28 @@ auto read_parquet_table(const std::string& filepath,
   }
   record_input_file(manifest_role::cuts, filepath, "parquet");
   std::shared_ptr<arrow::io::RandomAccessFile> input = *open_result;
+  // Close the OS handle on every exit, after the reader is gone: the
+  // parquet reader's pre-buffer may keep a reference to the file past
+  // ReadTable(), and Windows cannot delete a file that is still open.
+  const ScopeExit close_input {[file = *open_result]
+                               { std::ignore = file->Close(); }};
+
+  auto size = input->GetSize();
+  if (!size.ok()) {
+    return std::unexpected(make_io_error(filepath, size.status().ToString()));
+  }
+  if (*size > max_cut_file_bytes) {
+    return std::unexpected(Error {
+        .code = ErrorCode::InvalidInput,
+        .message = std::format(
+            "{}: cut file is {} bytes, over the {}-byte limit: refused",
+            filepath,
+            *size,
+            max_cut_file_bytes),
+    });
+  }
 
   if (file_seal != nullptr) {
-    auto size = input->GetSize();
-    if (!size.ok()) {
-      return std::unexpected(make_io_error(filepath, size.status().ToString()));
-    }
     auto buffer = input->ReadAt(0, *size);
     if (!buffer.ok()) {
       return std::unexpected(
@@ -1017,6 +1037,16 @@ auto read_parquet_table(const std::string& filepath,
     table = std::move(otable).ValueUnsafe();
   } catch (const std::exception& e) {
     return std::unexpected(crc_error(e.what()));
+  }
+  if (table->num_rows() > max_cut_rows) {
+    return std::unexpected(Error {
+        .code = ErrorCode::InvalidInput,
+        .message = std::format(
+            "{}: cut file has {} rows, over the {}-row limit: refused",
+            filepath,
+            table->num_rows(),
+            max_cut_rows),
+    });
   }
   reject_nan_in_float_columns(*table, filepath);
   return table;
@@ -1483,10 +1513,10 @@ struct CellCuts
           // ``max_iteration`` tracker would then under-count for
           // hot-start offset, but the routing + dedup still works
           // correctly.
-          const auto cut_iter_idx = iter_arr
-              ? index_of(make_uid<Iteration>(
-                    std::max(iter_arr->Value(i), int32_t {1})))
-              : IterationIndex {};
+          const auto cut_iter_idx = load_opts.iteration_shift
+              + (iter_arr ? index_of(make_uid<Iteration>(
+                                std::max(iter_arr->Value(i), int32_t {1})))
+                          : IterationIndex {});
           // ``extra`` defaults to 0 for legacy files (schema v3+
           // emits this column; older files don't).  Zero is a safe
           // default for single-cut paths; multi-cut feasibility cuts
@@ -1502,6 +1532,16 @@ struct CellCuts
           };
           if (!loaded_keys.insert(row_key).second) {
             continue;  // already seen (combined + append duplicate)
+          }
+          // Check before recording: `read_keys_out` may alias `skip_keys`.
+          const bool skip_row = load_opts.skip_keys != nullptr
+              && load_opts.skip_keys->contains(row_key);
+          if (load_opts.read_keys_out != nullptr) {
+            load_opts.read_keys_out->insert(row_key);
+          }
+          if (skip_row) {
+            ++result.duplicates_skipped;  // already installed in this LP
+            continue;
           }
           ++result.rows_read;
 
@@ -1622,7 +1662,13 @@ struct CellCuts
               row_max = std::max(row_max, std::abs(rc.coeff));
             }
             const double drop_threshold = cut_coeff_eps * row_max;
-            if (drop_threshold > 0.0) {
+            // Legacy plain drop (can invalidate the cut).  Under
+            // `cut_coeff_safe_drop` the install-time filter
+            // (`LinearInterface::filter_cut_row`) drops these terms and
+            // relaxes the bound by their worst case over the box.
+            if (drop_threshold > 0.0
+                && !planning_lp.options().sddp_cut_coeff_safe_drop())
+            {
               std::erase_if(resolved_coeffs,
                             [drop_threshold](const ResolvedCoeff& rc)
                             { return std::abs(rc.coeff) < drop_threshold; });
@@ -1635,7 +1681,13 @@ struct CellCuts
               .uppb = LinearProblem::DblMax,
               .variable_uid = phase_uid,
           };
-          sddp_loaded_cut_tag.apply_to(row);
+          // A feasibility cut gets its own constraint name: an optimality
+          // and a feasibility cut of one (scene, phase, iteration, extra)
+          // otherwise share the row label and the second one is refused
+          // as a duplicate (every file holding both types failed to load).
+          (cut_type == CutType::Feasibility ? sddp_loaded_fcut_tag
+                                            : sddp_loaded_cut_tag)
+              .apply_to(row);
 
           // Preserve the original ``extra`` discriminator (from the
           // parquet column).  Falls back to ``result.count`` for
@@ -1803,15 +1855,18 @@ struct CellCuts
         // Capture base row index BEFORE add_rows so each cut's
         // assigned row index can be reconstructed as ``base + i``.
         const auto base_row = static_cast<std::size_t>(li.get_numrows());
+        for (auto& cut : cell_cuts.opt) {
+          std::ignore = li.filter_cut_row(
+              cut, planning_lp.options().sddp_cut_coeff_eps());
+        }
         li.add_rows(cell_cuts.opt);
         for (const auto& cut : cell_cuts.opt) {
           li.record_cut_row(cut);
         }
         // Release / floor α only once the rows are in `active_cuts()`:
         // the floor is derived from them (see `add_cut_row`).
-        for (const auto& cut : cell_cuts.opt) {
-          bound_alpha_for_cut(planning_lp, scene_index, phase_index, cut);
-        }
+        bound_alpha_for_cuts(
+            planning_lp, scene_index, phase_index, cell_cuts.opt);
         if (cut_store != nullptr) {
           for (std::size_t i = 0; i < cell_cuts.opt.size(); ++i) {
             cut_store->store_cut(scene_index,
@@ -1829,6 +1884,10 @@ struct CellCuts
         auto& li =
             planning_lp.system(scene_index, phase_index).linear_interface();
         const auto base_row = static_cast<std::size_t>(li.get_numrows());
+        for (auto& cut : cell_cuts.feas) {
+          std::ignore = li.filter_cut_row(
+              cut, planning_lp.options().sddp_cut_coeff_eps());
+        }
         li.add_rows(cell_cuts.feas);
         for (const auto& cut : cell_cuts.feas) {
           li.record_cut_row(cut);
@@ -1863,13 +1922,16 @@ struct CellCuts
           std::pair {cell_key.scene, cell_key.phase};
       auto& li =
           planning_lp.system(scene_index, phase_index).linear_interface();
+      for (auto& cut : cell_cuts.opt) {
+        std::ignore =
+            li.filter_cut_row(cut, planning_lp.options().sddp_cut_coeff_eps());
+      }
       li.add_rows(cell_cuts.opt);
       for (const auto& cut : cell_cuts.opt) {
         li.record_cut_row(cut);
       }
-      for (const auto& cut : cell_cuts.opt) {
-        bound_alpha_for_cut(planning_lp, scene_index, phase_index, cut);
-      }
+      bound_alpha_for_cuts(
+          planning_lp, scene_index, phase_index, cell_cuts.opt);
     }
 
     SPDLOG_TRACE("SDDP: loaded {} cuts from {} parquet file(s)",
@@ -1981,13 +2043,24 @@ auto cut_transfer_needs_report(const CutLoadResult& result) noexcept -> bool
     const LabelMaker& label_maker,
     const StrongIndexVector<SceneIndex,
                             StrongIndexVector<PhaseIndex, PhaseStateInfo>>*
-        scene_phase_states) -> std::expected<CutLoadResult, Error>
+        scene_phase_states,
+    SDDPCutManager* cut_store) -> std::expected<CutLoadResult, Error>
 {
   CutLoadResult total {};
 
   if (!std::filesystem::exists(directory)) {
     return total;  // No directory = no cuts to load (not an error)
   }
+
+  // The combined `sddp_cuts.parquet` and the `scene_*.parquet` files hold
+  // the same cuts: one key set across the files installs each cut once
+  // (a second copy collided on its row label and dropped the rest of
+  // that file).
+  std::set<CutKey> seen_keys;
+  const CutLoadOptions dir_load_opts {
+      .skip_keys = &seen_keys,
+      .read_keys_out = &seen_keys,
+  };
 
   for (const auto& entry : std::filesystem::directory_iterator(directory)) {
     if (!entry.is_regular_file()) {
@@ -2020,7 +2093,9 @@ auto cut_transfer_needs_report(const CutLoadResult& result) noexcept -> bool
                                     entry.path().string(),
                                     scale_alpha,
                                     label_maker,
-                                    scene_phase_states);
+                                    scene_phase_states,
+                                    cut_store,
+                                    dir_load_opts);
     if (result.has_value()) {
       if (cut_transfer_needs_report(*result)) {
         SPDLOG_WARN("SDDP hot-start: {}: inherited-cut transfer\n    {}",
@@ -2028,6 +2103,7 @@ auto cut_transfer_needs_report(const CutLoadResult& result) noexcept -> bool
                     format_cut_transfer_report(*result));
       }
       total.count += result->count;
+      total.duplicates_skipped += result->duplicates_skipped;
       total.max_iteration =
           std::max(total.max_iteration, result->max_iteration);
       SPDLOG_TRACE(

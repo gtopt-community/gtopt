@@ -435,6 +435,11 @@ def write_csvs(root: Path) -> None:
     req = ["NAME,PATTERN,VALUE"]
     req += [f'CSF_RS,"TR_1,H{h}",{v:g}' for h, v in enumerate(CSF_REQUIREMENT, 1)]
     (root / "Res_Requirement.csv").write_text("\n".join(req) + "\n", encoding="utf-8")
+    # Day types of Res_Requirement's PATTERN (TR_1 = working day) every day
+    # around the 2026-11-07 horizon, as CEN ships Res_Timeslice.csv.
+    ts = ["YEAR,MONTH,DAY,DO_1,TR_1"]
+    ts += [f"2026,11,{d},0,-1" for d in range(1, 31)]
+    (root / "Res_Timeslice.csv").write_text("\n".join(ts) + "\n", encoding="utf-8")
     zones = ("CPF_RS_BESS", "CSF_RS_BESS", "CSF_LW_BESS")
     lines = ["Year,Pattern," + ",".join(zones)]
     for h in range(1, 24, 2):

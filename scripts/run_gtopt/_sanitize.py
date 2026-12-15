@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_shared.future_cost import resolve_legacy_future_cost_keys
+from gtopt_shared.json_input import load_json, logical_json_path
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +39,9 @@ _VALID_RECOVERY_MODES = {"none", "cuts", "full"}
 # docs/formulation/sddp-cut-validity.md section 7) -- gtopt now hard-errors.
 # "markov" (opt-in, experimental) additionally requires markov_states +
 # markov_transition in sddp_options (docs/formulation/sddp-markov.md).
-_VALID_CUT_SHARING_MODES = {"none", "multicut", "markov"}
+# "one_phi" (opt-in): PLP one-phi sharing; gtopt refuses it at start-up when
+# the scenes do not share the same future.
+_VALID_CUT_SHARING_MODES = {"none", "multicut", "markov", "one_phi", "exchangeable"}
 _VALID_FORWARD_SAMPLING_MODES = {"persistent", "resampled"}
 _VALID_INTEGER_CUTS_MODES = {"none", "strengthened"}
 # Canonical names + back-compat aliases (warm_start -> warm,
@@ -63,9 +66,20 @@ _VALID_ELASTIC_MODES = {
     "iis",
     "state_repair",
     "plp",  # legacy alias for state_repair
-    "farkas_recursive",
+    "elastic_recursive",
+    "farkas_recursive",  # deprecated alias for elastic_recursive
 }
 _VALID_BOUNDARY_MODES = {"noload", "separated", "combined", "phi_expectation"}
+
+
+def sanitized_path_for(json_path: Path) -> Path:
+    """``<name>_sanitized.json`` next to *json_path* (always plain JSON).
+
+    ``case.json``, ``case.json.gz`` and ``case.json.zst`` all give
+    ``case_sanitized.json``: the sanitized copy is written uncompressed.
+    """
+    logical = logical_json_path(json_path)
+    return logical.with_stem(logical.stem + "_sanitized")
 
 
 def _get_model_opt(opts: dict, key: str, default: Any = None) -> Any:
@@ -463,8 +477,7 @@ def sanitize_json(
         changed), or ``None`` on read/parse failure.
     """
     try:
-        with open(json_path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = load_json(json_path)
     except (OSError, json.JSONDecodeError) as exc:
         log.error("cannot load JSON for sanitization: %s", exc)
         return None
@@ -564,7 +577,7 @@ def sanitize_json(
         return json_path
 
     # Write the sanitized JSON
-    out_path = export_path or json_path.with_stem(json_path.stem + "_sanitized")
+    out_path = export_path or sanitized_path_for(json_path)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
@@ -590,8 +603,7 @@ def is_certified_case(json_path: Path) -> bool:
     if (json_path.parent / CREDENTIAL_FILE_NAME).is_file():
         return True
     try:
-        with open(json_path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = load_json(json_path)
     except (OSError, json.JSONDecodeError):
         return False
     integ = (data.get("options") or {}).get("integrity_options") or {}
@@ -621,8 +633,7 @@ def certified_overrides(
     Returns ``None`` when the JSON cannot be read.
     """
     try:
-        with open(json_path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = load_json(json_path)
     except (OSError, json.JSONDecodeError) as exc:
         log.error("cannot load JSON: %s", exc)
         return None

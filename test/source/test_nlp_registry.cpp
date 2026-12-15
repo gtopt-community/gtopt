@@ -88,12 +88,13 @@ TEST_CASE("NlpRegistry never dlcloses a refused plugin")  // NOLINT
   const auto dir = gtopt::test::unique_test_dir("nlp_refused");
   const auto plugin = dir / "libgtopt_nlp_refusedfake.so";
   std::filesystem::copy_file(zstd->path, plugin);
-  const auto id = read_elf_identity(plugin).value_or(ElfIdentity {});
-  if (!id.build_id.empty()) {
+  // ELF build-id, or the Mach-O LC_UUID on macOS (as the build writes it).
+  const auto id = read_file_build_id(plugin).value_or(std::string {});
+  if (!id.empty()) {
     auto sidecar = plugin;
     sidecar += k_build_id_manifest_suffix;
     std::ofstream(sidecar) << std::format(
-        "{}  {}\n", id.build_id, plugin.filename().string());
+        "{}  {}\n", id, plugin.filename().string());
   }
 
   auto& reg = NlpRegistry::instance();

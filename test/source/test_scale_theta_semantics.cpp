@@ -6,20 +6,23 @@
 // Physical results must not depend on it; LP column bounds and values
 // scale by exactly scale_theta.
 
+#include <cmath>
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/bus_lp.hpp>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
+#include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -88,8 +91,7 @@ struct ThetaRun
 [[nodiscard]] auto solve_mesh(std::string_view mode,
                               std::optional<double> scale_theta) -> ThetaRun
 {
-  auto planning =
-      daw::json::from_json<Planning>(meshed_json, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(meshed_json);
   planning.options.model_options.kirchhoff_mode = OptName {std::string {mode}};
   planning.options.model_options.scale_theta = scale_theta;
   // The raw-θ checks isolate scale_theta: pin row_max so the multi-bus
@@ -195,4 +197,64 @@ TEST_CASE("scale_theta — cycle_basis row scaling is invariant")  // NOLINT
   CHECK(c1k.obj == doctest::Approx(na.obj).epsilon(1e-6));
   CHECK(ca.obj == doctest::Approx(na.obj).epsilon(1e-6));
   CHECK(ca.scale_theta == doctest::Approx(1.0 / (3.0 * 0.04)));
+}
+
+TEST_CASE("kvl_theta_row_scale changes numerics only")  // NOLINT
+{
+  // node_angle rows with (default) and without the 1/scale_theta row
+  // scale: same optimum, same physical θ, same bus
+  // balance duals [USD/MWh] and KVL row duals [USD/rad], under both
+  // equilibrations.
+  struct Run
+  {
+    double obj {0.0};
+    std::vector<double> values;  ///< θ [rad], balance and KVL duals
+  };
+  const auto run = [](std::optional<bool> row_scale,
+                      LpEquilibrationMethod eq) -> Run
+  {
+    auto planning = gtopt::test_json::planning_from_json_strict(meshed_json);
+    planning.options.model_options.kirchhoff_mode = OptName {"node_angle"};
+    planning.options.lp_matrix_options.kvl_theta_row_scale = row_scale;
+    planning.options.lp_matrix_options.equilibration_method = eq;
+    PlanningLP planning_lp(std::move(planning));
+    REQUIRE(planning_lp.resolve().has_value());
+    auto&& systems = planning_lp.systems();
+    auto&& sys_lp = systems.front().front();
+    auto&& li = sys_lp.linear_interface();
+    const auto sol = li.get_col_sol();
+    const auto dual = li.get_row_dual();
+    const auto& sim_lp = sys_lp.system_context().simulation();
+    const auto& scenario = sim_lp.scenarios().front();
+    const auto& stage = sim_lp.stages().front();
+    const auto buid = stage.blocks().front().uid();
+    Run out {.obj = li.get_obj_value(), .values = {}};
+    for (const auto& bus : sys_lp.elements<BusLP>()) {
+      if (const auto c = bus.lookup_theta_col(scenario, stage, buid)) {
+        out.values.push_back(sol[*c]);
+      }
+      out.values.push_back(dual[bus.balance_rows_at(scenario, stage).at(buid)]);
+    }
+    for (const auto& line : sys_lp.elements<LineLP>()) {
+      out.values.push_back(dual[line.theta_rows_at(scenario, stage).at(buid)]);
+    }
+    return out;
+  };
+  for (const auto eq :
+       {LpEquilibrationMethod::ruiz, LpEquilibrationMethod::row_max})
+  {
+    CAPTURE(enum_name(eq));
+    const auto on = run(std::nullopt, eq);
+    const auto off = run(false, eq);
+    CHECK(on.obj == doctest::Approx(off.obj).epsilon(1e-9));
+    REQUIRE(on.values.size() == off.values.size());
+    bool any_kvl_dual = false;
+    for (std::size_t i = 0; i < on.values.size(); ++i) {
+      CAPTURE(i);
+      CHECK(on.values[i]
+            == doctest::Approx(off.values[i]).epsilon(1e-7).scale(1.0));
+      any_kvl_dual = any_kvl_dual || std::abs(on.values[i]) > 1e-6;
+    }
+    CHECK(any_kvl_dual);
+  }
 }

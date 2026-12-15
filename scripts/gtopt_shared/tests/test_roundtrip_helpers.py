@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from gtopt_shared.testing.roundtrip import gtopt_binary, run_module, solve_cost
+from gtopt_shared import gtopt_binary as gtopt_binary_mod
 
 _FAKE = r"""
 import json, os, sys
@@ -122,9 +123,17 @@ def test_gtopt_binary_lookup(
 ) -> None:
     monkeypatch.setenv("GTOPT_BIN", fake_gtopt)
     assert gtopt_binary() == fake_gtopt
-    # a GTOPT_BIN that is not a file falls back to PATH
+    # Closed by default (#798): no build tree, no install, and a gtopt on
+    # PATH is not used ...
+    monkeypatch.setattr(gtopt_binary_mod, "_standard_build_paths", list)
+    monkeypatch.setattr(gtopt_binary_mod, "interpreter_bin_dirs", list)
+    monkeypatch.setattr(gtopt_binary_mod, "marker_bin_dir", lambda: None)
     monkeypatch.setenv("GTOPT_BIN", str(tmp_path / "missing"))
     monkeypatch.setenv("PATH", str(Path(fake_gtopt).parent))
+    monkeypatch.delenv(gtopt_binary_mod.ALLOW_PATH_ENV, raising=False)
+    assert gtopt_binary() is None
+    # ... unless GTOPT_ALLOW_PATH_TOOLS=1 opens it.
+    monkeypatch.setenv(gtopt_binary_mod.ALLOW_PATH_ENV, "1")
     assert gtopt_binary() == fake_gtopt
     monkeypatch.delenv("GTOPT_BIN")
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))

@@ -280,7 +280,9 @@ struct Commitment
   /// without this field the first-block LP is infeasible because
   /// the pmin floor of 62 collides with the ramp-up cap of 60).
   /// Unset → ``Generator.initial_generation`` at the horizon start
-  /// (first stage of the first phase), else 0.
+  /// (first stage of the first phase), else 0.  Never re-applied at the
+  /// first stage of a LATER phase (another LP): there the first block
+  /// has no backward ramp rows at all.
   OptReal initial_power {};
 
   OptBool relax {};  ///< LP relaxation: u/v/w continuous in [0,1]

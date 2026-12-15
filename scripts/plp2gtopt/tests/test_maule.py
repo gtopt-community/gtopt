@@ -369,7 +369,17 @@ class TestMauleWriter:
         )
         assert comp["purpose"] == "generation"
         assert comp["fmax"] == pytest.approx(maule_config["gasto_elec_dia_max"])
-        assert "bound_rule" not in comp  # no volume-dependent bound
+        # Usable only in the normal regime (PLP FijaMaule: IQMCEH bound
+        # DINFTY in RegimenNormal, 0 otherwise; genpdmaule.f:818/827):
+        # 0 below the normal zone, fmax from it up.
+        segs = comp["bound_rule"]["segments"]
+        v_zone_normal = (
+            maule_config["v_reserva_extraord"] + maule_config["v_reserva_ordinaria"]
+        )
+        assert segs[0]["volume"] == pytest.approx(0)
+        assert segs[0]["constant"] == pytest.approx(0)
+        assert segs[1]["volume"] == pytest.approx(v_zone_normal)
+        assert segs[1]["constant"] == pytest.approx(maule_config["gasto_elec_dia_max"])
 
     def test_priced_flow_rights_have_target(self, maule_config):
         """Every FlowRight carrying a uvalue/fcost has its kink point."""
@@ -671,7 +681,12 @@ class TestMauleWriterMinimalConfig:
         writer = MauleWriter(cfg)
         assert len(writer.flow_rights) >= 6
         # 3 spending ledgers + compensation + 2 ordinary-reserve ledgers
-        assert len(writer.volume_rights) == 6
+        # + the Invernada economias (1947 art. 8, agreement default)
+        assert len(writer.volume_rights) == 7
+        legacy = MauleWriter(
+            {**cfg, "irrigation_options": {"invernada_economy": "none"}}
+        )
+        assert len(legacy.volume_rights) == 6
         assert len(writer.user_constraints) >= 2  # district constraints
 
     def test_district_percentage_sum(self):
@@ -748,19 +763,27 @@ class TestMauleInvernadaBalance:
 
     def test_invernada_storage_use_value(self):
         """Storing natural inflow is a PENALTY: PLP FO(IQHINV) =
-        +CostoEmbalsar, emitted as a negative uvalue."""
-        writer = MauleWriter(self._rule_cfg())
+        +CostoEmbalsar, emitted as a negative uvalue (rules_mode legacy;
+        hard_first drops the steering cost)."""
+        writer = MauleWriter({**self._rule_cfg(), "rules_mode": "legacy"})
         storage = next(
             fr for fr in writer.flow_rights if fr["name"] == "invernada_embalsar"
         )
         assert storage["uvalue"] == pytest.approx(-1500.0)
 
     def test_invernada_bypass_use_value(self):
-        writer = MauleWriter(self._rule_cfg())
+        writer = MauleWriter({**self._rule_cfg(), "rules_mode": "legacy"})
         bypass = next(
             fr for fr in writer.flow_rights if fr["name"] == "invernada_no_embalsar"
         )
         assert bypass["uvalue"] == pytest.approx(-1000.0)
+
+    def test_invernada_hard_first_drops_steering_costs(self):
+        """hard_first (default): CostoEmbalsar / CostoNoEmbalsar dropped."""
+        writer = MauleWriter(self._rule_cfg())
+        for name in ("invernada_embalsar", "invernada_no_embalsar"):
+            fr = next(f for f in writer.flow_rights if f["name"] == name)
+            assert "uvalue" not in fr
 
     def test_invernada_storage_zero_cost_omitted(self):
         cfg = self._rule_cfg()

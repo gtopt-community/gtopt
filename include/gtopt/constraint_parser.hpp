@@ -45,6 +45,7 @@
 
 #include <gtopt/constraint_expr.hpp>
 #include <gtopt/pampl_limits.hpp>
+#include <gtopt/utf8.hpp>
 
 namespace gtopt
 {
@@ -117,16 +118,6 @@ private:
  */
 [[nodiscard]] std::expected<double, std::string> parse_numeric_literal(
     std::string_view text);
-
-/**
- * @brief Byte offset of the first invalid UTF-8 sequence in @p text, or
- *        `std::nullopt` when @p text is valid UTF-8.
- *
- * Rejects overlong encodings, surrogates (U+D800..U+DFFF), code points
- * above U+10FFFF and truncated sequences.
- */
-[[nodiscard]] std::optional<std::size_t> find_invalid_utf8(
-    std::string_view text) noexcept;
 
 /**
  * @brief @p text with every control byte (< 0x20, 0x7F) replaced by `?`
@@ -220,6 +211,17 @@ public:
   /// True when @p name has a meaning inside an expression (a keyword
   /// such as `sum` / `for` / `if`, an element type such as `generator`,
   /// or a singleton class such as `stage`), so it cannot name a param.
+  /// Fold an accepted attribute spelling of @p type onto its registered
+  /// LP-variable attribute (`bus` `angle` → `theta`; a `_prev` suffix is
+  /// kept).  Unknown spellings are returned unchanged.  Table:
+  /// `ampl_attribute_aliases.hpp`.
+  [[nodiscard]] static std::string canonical_attribute(std::string_view type,
+                                                       std::string attribute);
+
+  /// Is @p name an element class the parser accepts in
+  /// `class("id").attr` / `sum(class(...).attr)`?
+  [[nodiscard]] static bool is_element_class(std::string_view name) noexcept;
+
   [[nodiscard]] static bool is_reserved_name(std::string_view name) noexcept;
 
   /// Default maximum nesting depth of an expression (parentheses, unary

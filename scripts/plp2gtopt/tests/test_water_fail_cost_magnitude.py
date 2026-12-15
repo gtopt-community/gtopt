@@ -44,6 +44,7 @@ from gtopt_shared.testing.external_cases import (
     external_case_path,
     missing_case_reason,
 )
+from gtopt_shared.testing.planning_json import find_planning_json
 from gtopt_shared.water_values import WaterValueResolver, cut_lower_bound
 
 # Reference cascade ``lost_pf`` per reservoir on plp_2y, in MW/(m³/s).
@@ -174,17 +175,7 @@ def _convert(case_dir: Path, output_dir: Path, *, extra_flags: list[str]) -> dic
     assert result.returncode == 0, (
         f"plp2gtopt failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
     )
-    # Filter out auxiliary fragments that share the .json extension.
-    _aux = {
-        "laja_water_rights.json",
-        "maule_water_rights.json",
-        "ror_promoted.json",
-        # State snapshot — written at run end by main.py, not part
-        # of the converter's planning artefact set.
-        "plp2gtopt_state.json",
-    }
-    json_files = [p for p in output_dir.glob("*.json") if p.name not in _aux]
-    assert len(json_files) == 1, f"Expected 1 main JSON file, got {json_files}"
+    json_files = [find_planning_json(output_dir)]
     with open(json_files[0], encoding="utf-8") as f:
         planning = json.load(f)
     planning["_output_dir"] = str(output_dir)

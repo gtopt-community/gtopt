@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -217,13 +218,28 @@ auto run_4aperture_fixture(bool soft_efin,
   PlanningLP plp(std::move(planning));
   SDDPOptions sddp_opts;
   sddp_opts.max_iterations = max_iterations;
+  // Vertex forward trial states, as these fixtures were designed under
+  // (made the training forward interior by default).
+  sddp_opts.forward_crossover_with_simulation = true;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::nullopt;  // per-phase aperture lists
   sddp_opts.aperture_solve_mode = ApertureSolveMode::warm;
+  // Pin the basis reuse these fixtures were designed under (the
+  // pre-1.3 default full_cross): with basis_cross_mode off the forward
+  // trial states, and so whether apertures turn infeasible, depend on
+  // the forward crossover policy, and the fixture reaches no infeasible
+  // aperture at all.
+  sddp_opts.basis_cross_mode = BasisCrossMode::full_cross;
+  // ... and the seeded forward re-solved warm (dual simplex off the
+  // seed), the previous behaviour of a seeded forward.
+  sddp_opts.forward_param_profile = ForwardParamProfile::warm;
   // These tests cover the drop-and-renormalise bookkeeping, which
   // is no longer the default since feasibility cuts took over.
   sddp_opts.aperture_infeasibility = ApertureInfeasibilityMode::drop;
+  // Pinned to the pre-1.4 `aperture_failure_value` (the default is now
+  // `wettest`): these fixtures assert the drop accounting.
+  sddp_opts.aperture_failure_value = ApertureFailureValue::drop_weighting;
   if (max_async_spread > 0) {
     sddp_opts.cut_sharing = CutSharingMode::none;
     sddp_opts.max_async_spread = max_async_spread;
@@ -382,4 +398,30 @@ TEST_CASE(  // NOLINT
   }
   CHECK(async_run.results.front().lower_bound
         == doctest::Approx(sync_run.results.front().lower_bound).epsilon(1e-6));
+}
+
+TEST_CASE(  // NOLINT
+    "aperture_blocked_text reports drops and fcuts")
+{
+  // Only feasibility cuts: no "0 aperture(s) infeasible", no rescaling.
+  CHECK(aperture_blocked_text(0, 3) == "0 dropped, 3 aperture fcut(s)");
+  CHECK(aperture_blocked_text(2, 1)
+        == "2 dropped, 1 aperture fcut(s), the LB is over a rescaled "
+           "distribution");
+}
+
+TEST_CASE(  // NOLINT
+    "aperture_drop_kinds_text splits infeasible from failed")
+{
+  ApertureIterationCounts counts {};
+  counts.infeasible = 0;
+  counts.failed = 7;
+  CHECK(aperture_drop_kinds_text(counts)
+        == "7 aperture solve(s) dropped (0 infeasible, 7 failed: time limit "
+           "/ numerical / non-optimal)");
+  counts.infeasible = 2;
+  counts.failed = 1;
+  CHECK(aperture_drop_kinds_text(counts)
+        == "3 aperture solve(s) dropped (2 infeasible, 1 failed: time limit "
+           "/ numerical / non-optimal)");
 }

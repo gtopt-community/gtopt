@@ -12,14 +12,34 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
+#include <gtopt/compressed_text_file.hpp>
 #include <gtopt/gtopt_json_io.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/resolve_planning_args.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
+
+namespace
+{
+
+/// The existing file for the JSON name @p json_path: itself, else its
+/// `.json.gz` / `.json.zst` variant (plain wins; `resolve_json_file`).
+[[nodiscard]] std::optional<std::filesystem::path> find_json_variant(
+    const std::filesystem::path& json_path)
+{
+  auto resolved = resolve_json_file(json_path);
+  std::error_code ec;
+  if (std::filesystem::exists(resolved, ec)) {
+    return resolved;
+  }
+  return std::nullopt;
+}
+
+}  // namespace
 
 [[nodiscard]] std::expected<MainOptions, std::string> resolve_planning_args(
     MainOptions opts)
@@ -47,11 +67,11 @@ namespace gtopt
       }
       const auto dir_name = norm.filename().string();
       const auto json_path = path / (dir_name + ".json");
-      if (fs::exists(json_path)) {
-        spdlog::info("directory argument '{}' -> planning file '{}'",
-                     pf,
-                     json_path.string());
-        pf = json_path.string();
+      if (const auto found = find_json_variant(json_path)) {
+        SPDLOG_INFO("directory argument '{}' -> planning file '{}'",
+                    pf,
+                    found->string());
+        pf = found->string();
 
         // Set directories relative to the given directory (unless already
         // set by the user via CLI).  plp2gtopt writes input_directory="."
@@ -90,10 +110,11 @@ namespace gtopt
         // for "bat4b24.json" in CWD).
         auto with_ext = path;
         with_ext.replace_extension(".json");
-        if (fs::exists(with_ext)) {
-          spdlog::info(
-              "'{}' is a directory but '{}.json' found as sibling", pf, pf);
-          pf = with_ext.string();
+        if (const auto found = find_json_variant(with_ext)) {
+          SPDLOG_INFO("'{}' is a directory but '{}' found as sibling",
+                      pf,
+                      found->string());
+          pf = found->string();
         } else {
           return std::unexpected(std::format(
               "Directory '{}' given but neither '{}' nor '{}' exist",
@@ -103,12 +124,16 @@ namespace gtopt
         }
       }
     } else if (!fs::exists(path)) {
-      // Not a directory and doesn't exist — try appending .json
+      // Not a directory and doesn't exist — try appending .json (and the
+      // compressed `.json.gz` / `.json.zst` variants); a missing
+      // `case.json` also falls back to `case.json.zst`.
       auto with_ext = path;
-      with_ext.replace_extension(".json");
-      if (fs::exists(with_ext)) {
-        spdlog::info("'{}' not found, using '{}'", pf, with_ext.string());
-        pf = with_ext.string();
+      if (!text_file_stem(with_ext, ".json")) {
+        with_ext.replace_extension(".json");
+      }
+      if (const auto found = find_json_variant(with_ext)) {
+        SPDLOG_INFO("'{}' not found, using '{}'", pf, found->string());
+        pf = found->string();
       }
       // If still not found, parse_planning_files will report the error.
     }
@@ -130,11 +155,11 @@ namespace gtopt
   if (opts.planning_files.empty()) {
     const auto cwd = fs::current_path();
     const auto cwd_name = cwd.filename().string();
-    const auto candidate = cwd / (cwd_name + ".json");
-    if (fs::exists(candidate)) {
-      spdlog::info("auto-detected planning file '{}' in current directory",
-                   candidate.filename().string());
-      opts.planning_files.push_back(candidate.string());
+    const auto candidate = find_json_variant(cwd / (cwd_name + ".json"));
+    if (candidate) {
+      SPDLOG_INFO("auto-detected planning file '{}' in current directory",
+                  candidate->filename().string());
+      opts.planning_files.push_back(candidate->string());
 
       // Running inside the input directory: all relative paths in the JSON
       // resolve correctly against CWD, so no directory overrides are needed.

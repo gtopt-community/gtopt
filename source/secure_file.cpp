@@ -17,8 +17,8 @@
 #include <system_error>
 #include <utility>
 
+#include <gtopt/logging.hpp>
 #include <gtopt/secure_file.hpp>
-#include <spdlog/spdlog.h>
 
 #ifdef _WIN32
 #  ifndef NOMINMAX
@@ -63,7 +63,7 @@ void warn_owner_check_skipped(std::string_view what)
     return;
   }
   logged.emplace(what);
-  spdlog::warn(
+  SPDLOG_WARN(
       "{}: the owner / permission check is skipped on this platform (no "
       "POSIX owner); protect the directory with ACLs (writable only by "
       "Administrators / the owning account)",

@@ -1,0 +1,43 @@
+{
+  "_comment": "Synthetic 3-node radial instance TERM -> MID -> PLANT with a managed LNG tank (lng_regas source with tank data) at TERM and a pipeline import at MID (flat 24 h, single power bus).  Hand solution: the 2 000 m3 tank = 1 200 km3 of gas = 50 km3/h, the pipeline the other 20 km3/h at 400 $/km3: objective 192 000 $.",
+  "name": "lng_tank",
+  "profiles": {},
+  "gas_network": {
+    "network_model": "radial",
+    "pressure_tiebreak": 0,
+    "gas_node_array": [
+      {"uid": 1, "name": "TERM", "pmin": 20, "pmax": 70, "p_init": 70},
+      {"uid": 2, "name": "MID", "pmin": 20, "pmax": 70, "p_init": 60},
+      {"uid": 3, "name": "PLANT", "pmin": 20, "pmax": 70, "p_init": 50}
+    ],
+    "gas_pipeline_array": [
+      {"uid": 1, "name": "TERM_MID", "node_a": "TERM", "node_b": "MID",
+       "length": 50, "diameter": 406, "fmax": 300, "segments": 8},
+      {"uid": 2, "name": "MID_PLANT", "node_a": "MID", "node_b": "PLANT",
+       "length": 80, "diameter": 406, "fmax": 300, "segments": 8}
+    ],
+    "gas_source_array": [
+      {"uid": 1, "name": "GNL", "node": "TERM", "type": "lng_regas",
+       "fmax": 120, "cost": 0.0,
+       "tank": {"emin": 0, "emax": 10000, "eini": 2000,
+                "annual_standing_loss": 0, "regas_factor": 0.6}},
+      {"uid": 2, "name": "PIPE", "node": "MID", "type": "pipeline_import",
+       "fmax": 30, "cost": 400.0}
+    ],
+    "gas_demand_array": [
+      {"uid": 1, "name": "CITY", "node": "MID", "load": 20, "fail_cost": 3000.0}
+    ],
+    "generator_gas_link_array": [
+      {"generator": "G_T", "gas_node": "PLANT", "heat_rate": 0.2}
+    ]
+  },
+  "power_system": {
+    "bus_array": [{"uid": 1, "name": "B"}],
+    "generator_array": [
+      {"uid": 1, "name": "G_T", "bus": "B", "pmax": 300, "capacity": 300, "gcost": 0},
+      {"uid": 2, "name": "DIESEL", "bus": "B", "pmax": 2000, "capacity": 2000, "gcost": 220}
+    ],
+    "demand_array": [{"uid": 1, "name": "D", "bus": "B", "lmax": 250}],
+    "line_array": []
+  }
+}

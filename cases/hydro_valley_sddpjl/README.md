@@ -105,8 +105,10 @@ default GTOpt writes to `output/`, which here holds the reference
 results.  `--write-out all` writes every result (costs and duals
 included), as the tests do; without it GTOpt writes the main ones.
 The objective value is in `results/solution.csv` (`obj_value`), and the
-per-element results in `results/<Element>/<field>_s0_p0.csv` (scene 0,
-phase 0), which correspond to `output/<Element>/<field>.csv`.
+per-element results in `results/<Element>/<field>_s0.csv` (scene 0,
+every phase; `_s0_p0.csv` per phase under
+`--set output_partition=per_phase`), which correspond to
+`output/<Element>/<field>.csv`.
 
 ## Checking against the reference
 
@@ -128,6 +130,6 @@ This runs `e2e_hydro_valley_sddpjl_solve`,
 python3 tools/gtopt_compare_csv.py \
   cases/hydro_valley_sddpjl/results/solution.csv cases/hydro_valley_sddpjl/output/solution.csv
 python3 tools/gtopt_compare_csv.py \
-  cases/hydro_valley_sddpjl/results/Bus/balance_dual_s0_p0.csv \
+  cases/hydro_valley_sddpjl/results/Bus/balance_dual_s0.csv \
   cases/hydro_valley_sddpjl/output/Bus/balance_dual.csv
 ```

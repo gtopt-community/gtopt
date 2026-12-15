@@ -69,6 +69,7 @@
 #include <gtopt/future_cost.hpp>
 #include <gtopt/integer_variable.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/phase_lp.hpp>
 #include <gtopt/scene_lp.hpp>
@@ -77,7 +78,6 @@
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/user_constraint_enums.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -427,9 +427,17 @@ void DecisionVariableLP::register_block_state(SystemContext& sc,
   const auto stg_ctx = make_stage_context(scenario.uid(), stage.uid());
   const auto [prev_stage, prev_phase] = sc.prev_stage(stage);
 
+  // A run that starts after an inactive stage of the same phase is a
+  // commissioning: the chain restarts at `initial_value`, as StorageLP
+  // starts a storage commissioned mid-phase at eini.  Before, the missing
+  // previous end column threw.
+  const bool commissioned_mid_phase =
+      prev_stage != nullptr && prev_phase == nullptr && !is_active(*prev_stage);
+
   ColIndex incoming_col {unknown_index};
-  if (prev_stage == nullptr) {
-    // First stage of the first phase: incoming = initial_value (fixed).
+  if (prev_stage == nullptr || commissioned_mid_phase) {
+    // First stage of the first phase (or first active stage after a gap
+    // in this phase): incoming = initial_value (fixed).
     const auto vini = decision_variable().initial_value.value_or(lower);
     incoming_col = lp.add_col({
         .lowb = vini,
@@ -493,7 +501,6 @@ void DecisionVariableLP::register_block_state(SystemContext& sc,
                    StateVariable::key(
                        scenario, stage, BlockStateClassName, uid(), ValueName),
                    last_vol_col,
-                   0.0 /*scost*/,
                    1.0 /*var_scale*/,
                    stg_ctx);
 }
@@ -680,7 +687,6 @@ bool DecisionVariableLP::build_cell_col(SystemContext& sc,
         StateVariable::key(
             scenario, *rep_stage, StateClassName, uid(), ValueName),
         std::move(col),
-        0.0 /*scost*/,
         1.0 /*var_scale*/);
 
     // Defer a link from this phase's column to the previous phase's
@@ -726,6 +732,7 @@ bool DecisionVariableLP::build_cell_col(SystemContext& sc,
   // stage) so `add_to_output` emits it exactly once.  Every block of the
   // representative stage aliases the one column.
   BIndexHolder<ColIndex> vcols;
+  map_reserve(vcols, rep_stage->blocks().size());
   for (auto&& b : rep_stage->blocks()) {
     vcols[b.uid()] = col_idx;
   }

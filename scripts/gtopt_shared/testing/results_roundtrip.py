@@ -2,7 +2,7 @@
 """Helpers for results round-trip tests (``gtopt -> gtopt2X -> X2gtopt``).
 
 * :func:`check_layout` asserts an output directory has the exact layout
-  a gtopt run writes (hive partitions, schema, codec, run files),
+  a gtopt run writes (either ``output_partition``, schema, codec, run files),
 * :func:`stream_diffs` compares two output directories stream by stream,
   matching elements by name (the converted case renumbers / renames them).
 """
@@ -54,17 +54,32 @@ GTOPT_SCHEMA = pa.schema(
 def check_layout(out_dir: Path) -> list[Path]:
     """Assert ``out_dir`` is laid out as a gtopt run; returns the parts.
 
-    The value codec is the one ``planning.json`` asks for (gtopt's
-    ``output_compression``, default ``zstd``).
+    The partition and the value codec are the ones ``planning.json`` asks
+    for (gtopt's ``output_partition``, default ``per_scene``: one
+    ``scene=<S>/part.parquet`` per stream and scene with an int32 ``phase``
+    column last and the ``gtopt.output_partition`` key; ``per_phase``:
+    ``scene=<S>/phase=<P>/part.parquet``; ``output_compression``, default
+    ``zstd``).
     """
-    parts = sorted(out_dir.glob("*/*.parquet/scene=*/phase=*/part.parquet"))
-    assert parts, f"{out_dir}: no hive-partitioned streams"
     plan = json.loads((out_dir / "planning.json").read_text(encoding="utf-8"))
-    codec = str((plan.get("options") or {}).get("output_compression") or "zstd")
+    opts = plan.get("options") or {}
+    codec = str(opts.get("output_compression") or "zstd")
+    per_scene = str(opts.get("output_partition") or "per_scene") == "per_scene"
+    if per_scene:
+        parts = sorted(out_dir.glob("*/*.parquet/scene=*/part.parquet"))
+        assert not list(out_dir.glob("*/*.parquet/scene=*/phase=*")), out_dir
+        want = GTOPT_SCHEMA.append(pa.field("phase", pa.int32()))
+    else:
+        parts = sorted(out_dir.glob("*/*.parquet/scene=*/phase=*/part.parquet"))
+        want = GTOPT_SCHEMA
+    assert parts, f"{out_dir}: no hive-partitioned streams"
     for part in parts:
         meta = pq.ParquetFile(part).metadata
         schema = pq.read_schema(part)
-        assert schema.remove_metadata().equals(GTOPT_SCHEMA), (part, schema)
+        assert schema.remove_metadata().equals(want), (part, schema)
+        if per_scene:
+            kv = schema.metadata or {}
+            assert kv.get(b"gtopt.output_partition") == b"per_scene", (part, kv)
         if meta.num_row_groups:
             col = meta.row_group(0).column(4)
             assert col.compression == codec.upper(), (part, col.compression)

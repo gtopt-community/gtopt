@@ -38,6 +38,14 @@ import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from gtopt_expand.colbun_reach import (
+    DEFAULT_SUBSTEPS,
+    REACHABILITY_MODES,
+    colbun_volume_ub,
+    reachable_rhs,
+    seepage_flow,
+)
+
 _logger = logging.getLogger(__name__)
 
 HM3_PER_M3S_H = 0.0036
@@ -117,21 +125,6 @@ ACCUMULATION_MODES = ("max_allowed", "user_schedule", "none", "optimised")
 NEAR_TERM_MODES = ("assumed", "reported")
 
 
-def seepage_flow(segments: list[dict[str, Any]], volume: float) -> float:
-    """Piecewise ReservoirSeepage flow [m3/s] at *volume* [hm3].
-
-    The active segment is the last one whose ``volume`` breakpoint is
-    <= *volume* (the ReservoirSeepage convention); never negative.
-    """
-    ordered = sorted(segments, key=lambda seg: float(seg.get("volume", 0.0)))
-    active = ordered[0]
-    for seg in ordered:
-        if float(seg.get("volume", 0.0)) <= volume:
-            active = seg
-    q = float(active.get("constant", 0.0)) + float(active.get("slope", 0.0)) * volume
-    return max(q, 0.0)
-
-
 def month_number(token: Any) -> int:
     """Return the calendar month number (1..12) of a name or number."""
     if isinstance(token, int) and 1 <= token <= 12:
@@ -197,14 +190,33 @@ class MauleAgreements2025:
             and optionally ``duration`` [h]).
         to_tb: Converter of per-stage values to a FlowRight/VolumeRight
             ``TBRealFieldSched`` (``MauleAgreement._to_tb_sched``).
+        hard_first: ``rules_mode = hard_first`` (owner 2026-12-06): the
+            rows the agreement texts make binding are HARD (no penalty)
+            and clipped only where the data prove them undeliverable;
+            targets that are not obligations are dropped (see
+            :meth:`_hard_first_note`).  ``False`` = the earlier output.
+        report: Decision log (one dict per rule) appended to under
+            ``hard_first``.
+        split_cost: Tie-breaker [$/(m³/s·h)] that replaces the shortfall
+            step on a trajectory the hard-first screen cannot prove
+            deliverable.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         cfg: dict[str, Any],
         stages: list[dict[str, Any]],
         to_tb: Callable[[list[float]], Any],
+        *,
+        hard_first: bool = False,
+        report: list[dict[str, Any]] | None = None,
+        split_cost: float = 0.1,
     ):
+        self._hard_first = hard_first
+        self._split_cost = float(split_cost)
+        #: saving-stage uid -> static §4.b deficit cap [m³/s] (hard_first)
+        self._dep_caps: dict[int, float] = {}
+        self._report: list[dict[str, Any]] = report if report is not None else []
         self._cfg = cfg
         self._agr: dict[str, Any] = dict(cfg.get("agreements") or {})
         self._stages = stages
@@ -214,6 +226,12 @@ class MauleAgreements2025:
         self._years = self._calendar_years()
         self._cap_reports: list[dict[str, Any]] = []
         self._seep: dict[str, Any] | None = None
+        #: hard-fixed physical savings return out of Colbún [m³/s] per
+        #: stage (mandatory release of the 422.3 m reachability bound)
+        self._ret_fixed: list[float] | None = None
+        #: hard-fixed deposit credit [hm³] per stage (the savings balance
+        #: the 422.3 m rule deducts, provably present)
+        self._dep_credit: list[float] | None = None
         self._lam: list[float] = []
 
     # ------------------------------------------------------------ calendar
@@ -367,6 +385,18 @@ class MauleAgreements2025:
         seepage = self._seepage_context(sav, traj, seasons, expiry, loss, rain)
         if traj["accumulation_exogenous"]:
             plan = []  # the deposit schedule replaces the planned-saving row
+        if self._hard_first and plan:
+            # A25: the plan agreed before 31 Aug caps the season's saving
+            # ("Volumen de Ahorro Final <= the agreed volume", hard through
+            # the account's emax); the irrigators are not obliged to save
+            # it, so the penalised floor row is not a rule.
+            self._hard_first_note(
+                "maule_savings_plan",
+                "maule_ahorro_plan",
+                "dropped",
+                "planned saving is a cap (emax), not an obligation (A25 §4.a)",
+            )
+            plan = []
 
         vmax = cfg.get("colbun_vmax")
         room_groups = []
@@ -409,6 +439,14 @@ class MauleAgreements2025:
                 )
             ),
         }
+        deficit = self._deficit_context(sav, curve, set(saving_stages))
+        if deficit:
+            self._dep_caps = {
+                uid: float(grp["cap"])
+                for grp in deficit["groups"]
+                if grp["saving"]
+                for uid in grp["stages"]
+            }
         fin = self._finish_trajectories(traj)
         ctx.update(fin)
         ctx["vr_fmax"] = max(
@@ -419,10 +457,10 @@ class MauleAgreements2025:
         )
         ctx["seepage"] = seepage
         ctx["seepage_mode"] = "proportional" if seepage else "none"
-        ctx["deficit"] = self._deficit_context(sav, curve, set(saving_stages))
+        ctx["deficit"] = deficit
         ctx["accumulation"] = traj["accumulation"]
         ctx["near_term"] = sav.get("near_term")
-        ctx["level"] = self._level_context(sav)
+        ctx["level"] = self._level_context(sav, seasons)
         ctx["pehuenche"] = self._pehuenche_context(sav, seasons, rain, ret_fmax, expiry)
         return ctx
 
@@ -893,6 +931,8 @@ class MauleAgreements2025:
     def _finish_trajectories(self, traj: dict[str, Any]) -> dict[str, Any]:
         """Per-stage lists -> the schedules the templates render."""
         ret_exo, dep_exo = traj["return_exogenous"], traj["accumulation_exogenous"]
+        if self._hard_first and (ret_exo or dep_exo):
+            return self._finish_hard(traj, ret_exo, dep_exo)
         return {
             "ret_fmax": self._to_tb(traj["ret_rate"]),
             "ret_target": self._to_tb(traj["ret_rate"]) if ret_exo else None,
@@ -911,6 +951,117 @@ class MauleAgreements2025:
             "release": traj["release"],
             "colbun_junction": traj["colbun_junction"],
         }
+
+    def _deposits_provable(self, dep_rate: list[float]) -> bool:
+        """True when the deposit schedule fits every static cap.
+
+        The §4.b deficit cap (``qa105 + s <= cap`` when Laguna del Maule
+        holds < 800 hm³ on 1 Sep) is state-dependent: a schedule above it
+        in a saving stage is undeliverable in the deficit state.
+        """
+        return all(
+            dep_rate[i] <= self._dep_caps[uid] + 1e-9
+            for i, uid in enumerate(self._uids)
+            if uid in self._dep_caps
+        )
+
+    def _finish_hard(
+        self, traj: dict[str, Any], ret_exo: bool, dep_exo: bool
+    ) -> dict[str, Any]:
+        """Hard-first schedules of the exogenous trajectories.
+
+        The time-ordered shortfall step (``shortfall_penalty``, 1e7 $/hm³
+        per remaining stage) is dropped.  A trajectory provably
+        deliverable is HARD-fixed (``fmin = fmax = schedule``):
+
+        * the deposits (the agreed saving under the planning assumption)
+          when the schedule fits the §4.b deficit caps of the saving
+          stages (:meth:`_deposits_provable`);
+        * the return (the irrigators' right, A25 §4.a / §5: the return
+          plan binds the generators) when the deposits are exogenous and
+          provable too, so the balance it draws is fixed.
+
+        Otherwise the schedule stays a ``target`` whose shortfall is
+        priced at the small tie-breaker ``rule_split_cost`` (the
+        delivery is not provable: the balance or the state is the LP's).
+        What the live balance cannot pay (Colbún spill deduction, seepage
+        share) stays on the existing accounting slacks.
+        """
+        dep_hard = dep_exo and self._deposits_provable(traj["dep_rate"])
+        ret_hard = ret_exo and dep_hard
+        if dep_hard:
+            self._dep_credit = [
+                (self._lam[i] if i < len(self._lam) else 1.0)
+                * float(rate)
+                * self._stage_hours(i)
+                * HM3_PER_M3S_H
+                for i, rate in enumerate(traj["dep_rate"])
+            ]
+        if ret_hard and traj["release"] == "physical":
+            self._ret_fixed = [float(r) for r in traj["ret_rate"]]
+        out: dict[str, Any] = {
+            "ret_fmax": self._to_tb(traj["ret_rate"]),
+            "ret_target": (
+                self._to_tb(traj["ret_rate"]) if ret_exo and not ret_hard else None
+            ),
+            "ret_fcost": self._split_cost if ret_exo and not ret_hard else None,
+            "ret_fmin": (
+                self._to_tb(traj["ret_rate"])
+                if ret_hard and any(traj["ret_rate"])
+                else traj.get("ret_fmin")
+            ),
+            "dep_fmax": self._to_tb(traj["dep_rate"]),
+            "dep_target": (
+                self._to_tb(traj["dep_rate"]) if dep_exo and not dep_hard else None
+            ),
+            "dep_fcost": self._split_cost if dep_exo and not dep_hard else None,
+            "dep_fmin": (
+                self._to_tb(traj["dep_rate"])
+                if dep_hard and any(traj["dep_rate"])
+                else traj.get("dep_fmin")
+            ),
+            "return_mode": traj["return_mode"],
+            "accumulation_mode": traj["accumulation_mode"],
+            "accumulation_exogenous": dep_exo,
+            "plan_adjustments": traj.get("plan_adjustments", []),
+            "cap_reports": list(self._cap_reports),
+            "vr_rate_max": max(traj["ret_rate"], default=0.0),
+            "release": traj["release"],
+            "colbun_junction": traj["colbun_junction"],
+        }
+        for exo, hard, name in (
+            (ret_exo, ret_hard, "maule_ahorro_devolucion"),
+            (dep_exo, dep_hard, "maule_ahorro_deposito"),
+        ):
+            if not exo:
+                continue
+            self._hard_first_note(
+                "maule_savings_trajectory",
+                name,
+                "hard" if hard else "adjusted",
+                "exogenous schedule hard-fixed; 1e7 shortfall step dropped"
+                if hard
+                else "not provable (deficit caps / LP-chosen balance): target"
+                f" kept, 1e7 step replaced by the {self._split_cost:g} tie-breaker",
+            )
+        return out
+
+    def _hard_first_note(
+        self, kind: str, element: str, action: str, note: str, **extra: Any
+    ) -> None:
+        """Append one hard-first decision to the report (and log it)."""
+        entry: dict[str, Any] = {
+            "kind": kind,
+            "element": element,
+            "action": action,
+            "note": note,
+        }
+        entry.update(extra)
+        self._report.append(entry)
+        if action == "adjusted":
+            _logger.info(
+                "maule savings (hard_first): %s %s adjusted: %s", kind, element, note
+            )
 
     # ------------------------------------------------- near-term state
     def _near_term(self, sav: dict[str, Any]) -> dict[str, Any]:
@@ -1526,7 +1677,11 @@ class MauleAgreements2025:
             "res_maule": self._cfg["central_maule"],
         }
 
-    def _level_context(self, sav: dict[str, Any]) -> dict[str, Any] | None:
+    def _level_context(
+        self,
+        sav: dict[str, Any],
+        seasons: list[dict[str, Any] | None] | None = None,
+    ) -> dict[str, Any] | None:
         lcfg = dict(sav.get("colbun_level") or {})
         if not lcfg.get("enabled", True) or lcfg.get("volume_422_3") is None:
             if lcfg.get("enabled", False):
@@ -1543,13 +1698,223 @@ class MauleAgreements2025:
             and (i + 1 == len(self._uids) or self._months[i + 1] != month)
         ]
         ns = float(self._cfg.get("costo_riego_ns_maule", 1000.0) or 1000.0)
-        penalty = _round(float(lcfg.get("penalty") or ns / HM3_PER_M3S_H))
+        penalty: Any = _round(float(lcfg.get("penalty") or ns / HM3_PER_M3S_H))
+        volume = float(lcfg["volume_422_3"])
+        if self._hard_first:
+            # A25 §6: Colbún reaches >= 422.3 m.s.n.m. by 1 Oct, net of
+            # the savings balance.  The clause adds "siempre que la
+            # condición hidrológica así lo permita", but the owner
+            # decided (2026-12-10) that the rule is HARD under
+            # hard_first: no penalty.  In dry states the SDDP
+            # feasibility cuts and the elastic filter carry it, as for
+            # the other hard_first rules.  The priced target
+            # (``colbun_level.penalty``) stays only under
+            # ``rules_mode = legacy``.
+            penalty = None
+            self._hard_first_note(
+                "maule_colbun_422_3",
+                "maule_ahorro_cota_colbun_1oct",
+                "hard",
+                "A25 §6 Colbún volume end-Sep − savings balance >= V(422.3 m)"
+                f" = {volume:g} hm3: hard row (owner decision 2026-12-10;"
+                " the clause 'siempre que la condición hidrológica así lo"
+                " permita' is carried by the SDDP feasibility cuts)",
+                volume=volume,
+            )
+        rows: list[dict[str, Any]] = []
+        if self._hard_first and stages:
+            stages, rows = self._level_reachability(lcfg, volume, stages, seasons)
         return {
-            "volume": float(lcfg["volume_422_3"]),
+            "volume": volume,
             "stages": stages,
             "domain": domain(stages) if stages else None,
             "penalty": penalty,
+            "rows": rows,
         }
+
+    # ------------------------------------------- 422.3 m reachability
+    def _level_deduction(
+        self, idx: int, seasons: list[dict[str, Any] | None] | None
+    ) -> float:
+        """Savings balance provably held at the end of stage *idx* [hm³].
+
+        The credit of the hard-fixed deposits of the saving window that
+        contains *idx*, up to *idx*.  Deposits the LP may skip (not
+        hard-fixed), the initial balance (the return or the spill
+        deduction may have drawn it) and every other term count 0: the
+        bound must hold for any decision.
+        """
+        if self._dep_credit is None or not seasons:
+            return 0.0
+        for run in self._runs(seasons, "saving_months"):
+            if idx in run:
+                return sum(self._dep_credit[i] for i in run if i <= idx)
+        return 0.0
+
+    def _reach_inputs(self, lcfg: dict[str, Any]) -> dict[str, Any] | None:
+        """Validated hydrology data of the reachability bound, or None.
+
+        ``None`` (with a log line) keeps the single hard row: the bound
+        is only computed when every input is known.
+        """
+        mode = str(lcfg.get("reachability", "relax"))
+        if mode not in REACHABILITY_MODES:
+            raise ValueError(
+                "maule savings: colbun_level.reachability must be"
+                f" {'|'.join(REACHABILITY_MODES)}, got {mode!r}"
+            )
+        reach = self._cfg.get("colbun_reach")
+        if mode == "off" or not isinstance(reach, dict):
+            return None
+        eini = self._cfg.get("colbun_eini")
+        n = len(self._stages)
+        inflow = [list(row) for row in reach.get("inflow") or []]
+        scenarios = [int(u) for u in reach.get("scenarios") or []]
+        why = None
+        if eini is None:
+            why = "no Colbún initial volume (colbun_eini)"
+        elif not scenarios or len(scenarios) != len(inflow):
+            why = "the scenario list does not match the inflow table"
+        elif any(len(row) < n for row in inflow):
+            why = f"the inflow table covers fewer than {n} stages"
+        elif any(not s.get("duration") for s in self._stages):
+            why = "a stage has no duration"
+        if why is not None:
+            _logger.warning(
+                "maule savings: Colbún 422.3 m reachability not computed (%s)"
+                " — the row stays hard in every scenario.",
+                why,
+            )
+            return None
+        vmax = self._cfg.get("colbun_vmax")
+        emax = list(reach.get("emax") or [])
+        emax += [None] * (n - len(emax))
+        emax = [
+            float(e) if e is not None else (float(vmax) if vmax is not None else None)
+            for e in emax[:n]
+        ]
+        return {
+            "eini": float(self._cfg["colbun_eini"]),
+            "scenarios": scenarios,
+            "hydrologies": (
+                list(reach.get("hydrologies") or []) + [None] * len(scenarios)
+            )[: len(scenarios)],
+            "inflow": inflow,
+            "emax": emax,
+            "seepage": list(self._cfg.get("colbun_seepage_segments") or []),
+            "upstream_capacity": float(reach.get("upstream_capacity", 0.0) or 0.0),
+            "upstream_initial": float(reach.get("upstream_initial", 0.0) or 0.0),
+            "substeps": int(lcfg.get("reach_substeps", DEFAULT_SUBSTEPS)),
+        }
+
+    def _level_reachability(
+        self,
+        lcfg: dict[str, Any],
+        volume: float,
+        stages: list[int],
+        seasons: list[dict[str, Any] | None] | None,
+    ) -> tuple[list[int], list[dict[str, Any]]]:
+        """Split the 422.3 m row where the hydrology cannot reach it.
+
+        Per (scenario, end-of-September stage): ``rhs = min(V(422.3),
+        UB − deduction)`` with ``UB`` from :func:`colbun_volume_ub`.
+        Returns the stages that keep the single all-scenario row (all
+        scenarios reach the level: byte-identical output when that is
+        every stage) and the extra scenario-scoped rows.
+        """
+        inp = self._reach_inputs(lcfg)
+        if inp is None:
+            return stages, []
+        n = len(self._stages)
+        hours = [self._stage_hours(i) for i in range(n)]
+        mandatory = self._ret_fixed
+        idx_of = {uid: i for i, uid in enumerate(self._uids)}
+        # (stage uid) -> {scenario uid: rhs}; relaxed pairs reported
+        rhs_of: dict[int, dict[int, float]] = {uid: {} for uid in stages}
+        relaxed: list[dict[str, Any]] = []
+        for sc, hyd, row in zip(inp["scenarios"], inp["hydrologies"], inp["inflow"]):
+            ub = colbun_volume_ub(
+                eini=inp["eini"],
+                inflow=row[:n],
+                hours=hours,
+                emax=inp["emax"],
+                seepage=inp["seepage"],
+                mandatory=mandatory,
+                upstream_capacity=inp["upstream_capacity"],
+                upstream_initial=inp["upstream_initial"],
+                substeps=inp["substeps"],
+            )
+            for uid in stages:
+                i = idx_of[uid]
+                ded = self._level_deduction(i, seasons)
+                rhs, ub_net = reachable_rhs(volume, ub[i], ded)
+                rhs_of[uid][sc] = rhs
+                if rhs < volume:
+                    relaxed.append(
+                        {
+                            "scenario": sc,
+                            "hydrology": hyd,
+                            "stage": uid,
+                            "year": self._years[i],
+                            "ub": float(ub[i]),
+                            "deduction": ded,
+                            "ub_net": ub_net,
+                            "rhs": rhs,
+                        }
+                    )
+        keep = [uid for uid in stages if all(r >= volume for r in rhs_of[uid].values())]
+        groups: dict[tuple[float, tuple[int, ...]], list[int]] = {}
+        for uid in stages:
+            if uid in keep:
+                continue
+            by_rhs: dict[float, list[int]] = {}
+            for sc, rhs in rhs_of[uid].items():
+                by_rhs.setdefault(_round(rhs), []).append(sc)
+            for value, members in by_rhs.items():
+                groups.setdefault((value, tuple(members)), []).append(uid)
+        rows: list[dict[str, Any]] = []
+        for k, ((rhs, scs), uids) in enumerate(groups.items(), start=1):
+            rows.append(
+                {
+                    "name": f"maule_ahorro_cota_colbun_1oct_{k}",
+                    "rhs": rhs,
+                    "relaxed": rhs < volume,
+                    "scenarios": list(scs),
+                    "stages": uids,
+                    "domain": "for(scenario in {"
+                    + ", ".join(str(s) for s in scs)
+                    + "}, stage in {"
+                    + ", ".join(str(u) for u in uids)
+                    + "})",
+                }
+            )
+        row_of = {
+            (uid, sc): row["name"]
+            for row in rows
+            for uid in row["stages"]
+            for sc in row["scenarios"]
+        }
+        for rel in relaxed:
+            self._hard_first_note(
+                "maule_colbun_422_3",
+                row_of[(rel["stage"], rel["scenario"])],
+                "relaxed",
+                "A25 §6 'siempre que la condición hidrológica así lo permita':"
+                f" hydrology {rel['hydrology']} cannot reach V(422.3 m) ="
+                f" {volume:g} hm3 for any decision (upper bound"
+                f" {rel['ub']:.3f} hm3 − fixed savings {rel['deduction']:.3f}"
+                f" hm3 = {rel['ub_net']:.3f} hm3): hard row at the bound, no"
+                " penalty",
+                volume=volume,
+                scenario=rel["scenario"],
+                hydrology=rel["hydrology"],
+                stage=rel["stage"],
+                year=rel["year"],
+                ub=_round(rel["ub"]),
+                deduction=_round(rel["deduction"]),
+                rhs=_round(rel["rhs"]),
+            )
+        return keep, rows
 
     def _pehuenche_context(  # noqa: PLR0913
         self,
@@ -1694,6 +2059,9 @@ class MauleAgreements2025:
                 "maule DOH-Enel: mixed-use volume needs the Invernada release"
                 " ('mixed_use_flow' or the anchored Invernada central)"
             )
+        if self._hard_first and mixed:
+            penalty = None
+            mixed = self._hard_mixed(mixed, doh)
         return {
             "ledger": bool(gen_stages),
             "emax": self._to_tb(emax),
@@ -1707,6 +2075,37 @@ class MauleAgreements2025:
             "mixed_flow": flow,
             "penalty": penalty,
         }
+
+    def _hard_mixed(
+        self, mixed: list[dict[str, Any]], doh: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """Hard-first DOH–Enel mixed-use volumes (DOS b–d: Enel supplies).
+
+        The supply is an obligation of Enel: a HARD row.  A stage's
+        volume above what the Invernada release can turbine in the stage
+        (``mixed_use_fmax`` or ``qmax_invernada`` m³/s × hours) is
+        provably undeliverable and is clipped.
+        """
+        qmax = float(
+            doh.get("mixed_use_fmax") or self._cfg.get("qmax_invernada", 200.0) or 0.0
+        )
+        hours = {uid: self._stage_hours(i) for i, uid in enumerate(self._uids)}
+        out = []
+        for m in mixed:
+            cap = qmax * hours.get(m["stage"], 0.0) * HM3_PER_M3S_H
+            vol = float(m["volume"])
+            action = "hard"
+            if 0.0 < cap < vol:
+                vol = cap
+                action = "adjusted"
+            self._hard_first_note(
+                "maule_doh_mixed_use",
+                f"maule_doh_enel_uso_mixto_s{m['stage']}",
+                action,
+                f"{float(m['volume']):g} hm3 -> {vol:g} hm3 (release cap {cap:g} hm3)",
+            )
+            out.append({**m, "volume": _round(vol)})
+        return out
 
     # ------------------------------------------------------------ public
     def context(self) -> dict[str, Any] | None:

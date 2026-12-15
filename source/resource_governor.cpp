@@ -14,8 +14,8 @@
 #include <system_error>
 
 #include <gtopt/gpu_monitor.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/resource_governor.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -69,7 +69,7 @@ void ResourceGovernor::ensure_configured_unlocked() noexcept
     free_tokens_.assign(static_cast<std::size_t>(std::max(0, devices)),
                         per_device_capacity_);
     if (devices > 0) {
-      spdlog::info(
+      SPDLOG_INFO(
           "ResourceGovernor: GPU admission enabled — {} device(s) x {} "
           "token(s) (GTOPT_GPU_CONCURRENCY)",
           devices,

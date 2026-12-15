@@ -10,10 +10,10 @@
  * the simulation, system LP, cost helpers, and element collection pointers.
  */
 
+#include <gtopt/logging.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
-#include <spdlog/spdlog.h>
 
 namespace
 {
@@ -76,8 +76,7 @@ auto SystemContext::get_bus(const ObjectSingleId<BusLP>& id) const
   try {
     return system().element(get_bus_index(id));
   } catch (const std::out_of_range& e) {
-    SPDLOG_ERROR(
-        std::format("Bus with ID {} not found: {}", id.uid(), e.what()));
+    SPDLOG_ERROR("Bus with ID {} not found: {}", id.uid(), e.what());
     throw;
   }
 }
@@ -297,6 +296,23 @@ void SystemContext::register_ampl_element_metadata(
                                                      class_name,
                                                      element_uid,
                                                      std::move(metadata));
+}
+
+bool SystemContext::need_ampl_element_metadata(std::string_view class_name,
+                                               Uid element_uid) const noexcept
+{
+  if (!simulation().need_ampl_variables()) {
+    return false;  // no user constraint / PAMPL consumer reads it
+  }
+  if (m_silent_flatten_pass_ && !m_replay_ampl_registry_) {
+    return false;  // metadata unchanged across rebuilds
+  }
+  // One bundle per (scene, phase) cell: it is a static attribute of the
+  // element, identical for every (scenario, stage) the cell builds.
+  return !simulation().has_ampl_element_metadata(system().scene().index(),
+                                                 system().phase().index(),
+                                                 class_name,
+                                                 element_uid);
 }
 
 const AmplElementMetadata* SystemContext::find_ampl_element_metadata(

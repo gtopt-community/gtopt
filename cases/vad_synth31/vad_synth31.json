@@ -1,0 +1,2060 @@
+{
+ "options": {
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "scale_objective": 1,
+   "network_model": "lindistflow",
+   "loss_segments": 16,
+   "demand_fail_cost": 795.11
+  },
+  "output_directory": "output"
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1
+   },
+   {
+    "uid": 2,
+    "duration": 1
+   },
+   {
+    "uid": 3,
+    "duration": 1
+   },
+   {
+    "uid": 4,
+    "duration": 1
+   },
+   {
+    "uid": 5,
+    "duration": 1
+   },
+   {
+    "uid": 6,
+    "duration": 1
+   },
+   {
+    "uid": 7,
+    "duration": 1
+   },
+   {
+    "uid": 8,
+    "duration": 1
+   },
+   {
+    "uid": 9,
+    "duration": 1
+   },
+   {
+    "uid": 10,
+    "duration": 1
+   },
+   {
+    "uid": 11,
+    "duration": 1
+   },
+   {
+    "uid": 12,
+    "duration": 1
+   },
+   {
+    "uid": 13,
+    "duration": 1
+   },
+   {
+    "uid": 14,
+    "duration": 1
+   },
+   {
+    "uid": 15,
+    "duration": 1
+   },
+   {
+    "uid": 16,
+    "duration": 1
+   },
+   {
+    "uid": 17,
+    "duration": 1
+   },
+   {
+    "uid": 18,
+    "duration": 1
+   },
+   {
+    "uid": 19,
+    "duration": 1
+   },
+   {
+    "uid": 20,
+    "duration": 1
+   },
+   {
+    "uid": 21,
+    "duration": 1
+   },
+   {
+    "uid": 22,
+    "duration": 1
+   },
+   {
+    "uid": 23,
+    "duration": 1
+   },
+   {
+    "uid": 24,
+    "duration": 1
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 24,
+    "active": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ],
+  "annual_discount_rate": 0.06
+ },
+ "system": {
+  "name": "vad_synth31_vad",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "sourcebus_src",
+    "voltage": 12.47,
+    "reference_theta": 0.0,
+    "reference_voltage": 1.0
+   },
+   {
+    "uid": 2,
+    "name": "sourcebus",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 3,
+    "name": "n1",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 4,
+    "name": "n2",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 5,
+    "name": "n3",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 6,
+    "name": "n4",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 7,
+    "name": "n5",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 8,
+    "name": "n6",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 9,
+    "name": "n7",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 10,
+    "name": "n8",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 11,
+    "name": "n9",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 12,
+    "name": "n10",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 13,
+    "name": "n11",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 14,
+    "name": "n12",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 15,
+    "name": "n13",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 16,
+    "name": "n14",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 17,
+    "name": "n15",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 18,
+    "name": "n16",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 19,
+    "name": "n17",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 20,
+    "name": "n18",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 21,
+    "name": "n19",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 22,
+    "name": "n20",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 23,
+    "name": "n21",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 24,
+    "name": "n22",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 25,
+    "name": "n23",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 26,
+    "name": "n24",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 27,
+    "name": "n25",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 28,
+    "name": "n26",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 29,
+    "name": "n27",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 30,
+    "name": "n28",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 31,
+    "name": "n29",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   },
+   {
+    "uid": 32,
+    "name": "n30",
+    "voltage": 12.47,
+    "vmin_pu": 0.94,
+    "vmax_pu": 1.06
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "source",
+    "bus": "sourcebus_src",
+    "pmin": 0.0,
+    "pmax": 10000.0,
+    "gcost": 97.888,
+    "type": "import",
+    "qmin": -10000.0,
+    "qmax": 10000.0
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "ld0",
+    "bus": "n2",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 2,
+    "name": "ld1",
+    "bus": "n3",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 3,
+    "name": "ld2",
+    "bus": "n4",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 4,
+    "name": "ld3",
+    "bus": "n5",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 5,
+    "name": "ld4",
+    "bus": "n7",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 6,
+    "name": "ld5",
+    "bus": "n8",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 7,
+    "name": "ld6",
+    "bus": "n9",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 8,
+    "name": "ld7",
+    "bus": "n10",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 9,
+    "name": "ld8",
+    "bus": "n11",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 10,
+    "name": "ld9",
+    "bus": "n12",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 11,
+    "name": "ld10",
+    "bus": "n13",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 12,
+    "name": "ld11",
+    "bus": "n16",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 13,
+    "name": "ld12",
+    "bus": "n17",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 14,
+    "name": "ld13",
+    "bus": "n19",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 15,
+    "name": "ld14",
+    "bus": "n20",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 16,
+    "name": "ld15",
+    "bus": "n22",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 17,
+    "name": "ld16",
+    "bus": "n23",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 18,
+    "name": "ld17",
+    "bus": "n24",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 19,
+    "name": "ld18",
+    "bus": "n26",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 20,
+    "name": "ld19",
+    "bus": "n28",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 21,
+    "name": "ld20",
+    "bus": "n29",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   },
+   {
+    "uid": 22,
+    "name": "ld21",
+    "bus": "n30",
+    "lmax": [
+     [
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095,
+      0.40909095
+     ]
+    ],
+    "power_factor": 0.9,
+    "forced": true
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "source_impedance",
+    "bus_a": "sourcebus_src",
+    "bus_b": "sourcebus",
+    "voltage": 12.47,
+    "resistance": 0.18857254,
+    "reactance": 0.75429016,
+    "loss_envelope": 31.534063
+   },
+   {
+    "uid": 2,
+    "name": "l1",
+    "bus_a": "sourcebus",
+    "bus_b": "n1",
+    "voltage": 12.47,
+    "resistance": 0.0320382,
+    "reactance": 0.0656469,
+    "tmax_ab": 11.447297,
+    "tmax_ba": 11.447297
+   },
+   {
+    "uid": 3,
+    "name": "l2",
+    "bus_a": "n1",
+    "bus_b": "n2",
+    "voltage": 12.47,
+    "resistance": 0.021267,
+    "reactance": 0.0435765,
+    "tmax_ab": 11.447297,
+    "tmax_ba": 11.447297
+   },
+   {
+    "uid": 4,
+    "name": "l3",
+    "bus_a": "sourcebus",
+    "bus_b": "n3",
+    "voltage": 12.47,
+    "resistance": 0.0585488,
+    "reactance": 0.0648784,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 5,
+    "name": "l4",
+    "bus_a": "n3",
+    "bus_b": "n4",
+    "voltage": 12.47,
+    "resistance": 0.0613312,
+    "reactance": 0.0679616,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 6,
+    "name": "l5",
+    "bus_a": "sourcebus",
+    "bus_b": "n5",
+    "voltage": 12.47,
+    "resistance": 0.0119584,
+    "reactance": 0.0132512,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 7,
+    "name": "l6",
+    "bus_a": "n1",
+    "bus_b": "n6",
+    "voltage": 12.47,
+    "resistance": 0.0253968,
+    "reactance": 0.0281424,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 8,
+    "name": "l7",
+    "bus_a": "sourcebus",
+    "bus_b": "n7",
+    "voltage": 12.47,
+    "resistance": 0.0136752,
+    "reactance": 0.0151536,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 9,
+    "name": "l8",
+    "bus_a": "n5",
+    "bus_b": "n8",
+    "voltage": 12.47,
+    "resistance": 0.0674288,
+    "reactance": 0.0747184,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 10,
+    "name": "l9",
+    "bus_a": "n8",
+    "bus_b": "n9",
+    "voltage": 12.47,
+    "resistance": 0.0368224,
+    "reactance": 0.0408032,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 11,
+    "name": "l10",
+    "bus_a": "n9",
+    "bus_b": "n10",
+    "voltage": 12.47,
+    "resistance": 0.0377696,
+    "reactance": 0.0418528,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 12,
+    "name": "l11",
+    "bus_a": "n10",
+    "bus_b": "n11",
+    "voltage": 12.47,
+    "resistance": 0.0255152,
+    "reactance": 0.0282736,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 13,
+    "name": "l12",
+    "bus_a": "n9",
+    "bus_b": "n12",
+    "voltage": 12.47,
+    "resistance": 0.029008,
+    "reactance": 0.032144,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 14,
+    "name": "l13",
+    "bus_a": "n6",
+    "bus_b": "n13",
+    "voltage": 12.47,
+    "resistance": 0.0447552,
+    "reactance": 0.0495936,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 15,
+    "name": "l14",
+    "bus_a": "n13",
+    "bus_b": "n14",
+    "voltage": 12.47,
+    "resistance": 0.0706256,
+    "reactance": 0.0782608,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 16,
+    "name": "l15",
+    "bus_a": "n14",
+    "bus_b": "n15",
+    "voltage": 12.47,
+    "resistance": 0.0315536,
+    "reactance": 0.0349648,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 17,
+    "name": "l16",
+    "bus_a": "n11",
+    "bus_b": "n16",
+    "voltage": 12.47,
+    "resistance": 0.0672512,
+    "reactance": 0.0745216,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 18,
+    "name": "l17",
+    "bus_a": "n11",
+    "bus_b": "n17",
+    "voltage": 12.47,
+    "resistance": 0.051504,
+    "reactance": 0.057072,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 19,
+    "name": "l18",
+    "bus_a": "n15",
+    "bus_b": "n18",
+    "voltage": 12.47,
+    "resistance": 0.0640544,
+    "reactance": 0.0709792,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 20,
+    "name": "l19",
+    "bus_a": "n16",
+    "bus_b": "n19",
+    "voltage": 12.47,
+    "resistance": 0.0467088,
+    "reactance": 0.0517584,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 21,
+    "name": "l20",
+    "bus_a": "n19",
+    "bus_b": "n20",
+    "voltage": 12.47,
+    "resistance": 0.0590224,
+    "reactance": 0.0654032,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 22,
+    "name": "l21",
+    "bus_a": "n20",
+    "bus_b": "n21",
+    "voltage": 12.47,
+    "resistance": 0.0443408,
+    "reactance": 0.0491344,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 23,
+    "name": "l22",
+    "bus_a": "n18",
+    "bus_b": "n22",
+    "voltage": 12.47,
+    "resistance": 0.03404,
+    "reactance": 0.03772,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 24,
+    "name": "l23",
+    "bus_a": "n20",
+    "bus_b": "n23",
+    "voltage": 12.47,
+    "resistance": 0.0578976,
+    "reactance": 0.0641568,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 25,
+    "name": "l24",
+    "bus_a": "n22",
+    "bus_b": "n24",
+    "voltage": 12.47,
+    "resistance": 0.040848,
+    "reactance": 0.045264,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 26,
+    "name": "l25",
+    "bus_a": "n24",
+    "bus_b": "n25",
+    "voltage": 12.47,
+    "resistance": 0.0534576,
+    "reactance": 0.0592368,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 27,
+    "name": "l26",
+    "bus_a": "n23",
+    "bus_b": "n26",
+    "voltage": 12.47,
+    "resistance": 0.0351648,
+    "reactance": 0.0389664,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 28,
+    "name": "l27",
+    "bus_a": "n24",
+    "bus_b": "n27",
+    "voltage": 12.47,
+    "resistance": 0.0699744,
+    "reactance": 0.0775392,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 29,
+    "name": "l28",
+    "bus_a": "n25",
+    "bus_b": "n28",
+    "voltage": 12.47,
+    "resistance": 0.062752,
+    "reactance": 0.069536,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 30,
+    "name": "l29",
+    "bus_a": "n26",
+    "bus_b": "n29",
+    "voltage": 12.47,
+    "resistance": 0.0681984,
+    "reactance": 0.0755712,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 31,
+    "name": "l30",
+    "bus_a": "n27",
+    "bus_b": "n30",
+    "voltage": 12.47,
+    "resistance": 0.0277648,
+    "reactance": 0.0307664,
+    "tmax_ab": 6.695589,
+    "tmax_ba": 6.695589
+   },
+   {
+    "uid": 32,
+    "name": "l1_x2",
+    "bus_a": "sourcebus",
+    "bus_b": "n1",
+    "voltage": 12.47,
+    "resistance": 0.0320382,
+    "reactance": 0.0656469,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 11.447297,
+    "expmod": 1,
+    "overnight_capcost": 730.984346,
+    "economic_life": 40.0,
+    "fixed_om_cost": 34.356264
+   },
+   {
+    "uid": 33,
+    "name": "l2_x2",
+    "bus_a": "n1",
+    "bus_b": "n2",
+    "voltage": 12.47,
+    "resistance": 0.021267,
+    "reactance": 0.0435765,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 11.447297,
+    "expmod": 1,
+    "overnight_capcost": 485.228387,
+    "economic_life": 40.0,
+    "fixed_om_cost": 22.805734
+   },
+   {
+    "uid": 34,
+    "name": "l3_x2",
+    "bus_a": "sourcebus",
+    "bus_b": "n3",
+    "voltage": 12.47,
+    "resistance": 0.0585488,
+    "reactance": 0.0648784,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1180.515959,
+    "economic_life": 40.0,
+    "fixed_om_cost": 55.48425
+   },
+   {
+    "uid": 35,
+    "name": "l4_x2",
+    "bus_a": "n3",
+    "bus_b": "n4",
+    "voltage": 12.47,
+    "resistance": 0.0613312,
+    "reactance": 0.0679616,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1236.617324,
+    "economic_life": 40.0,
+    "fixed_om_cost": 58.121014
+   },
+   {
+    "uid": 36,
+    "name": "l5_x2",
+    "bus_a": "sourcebus",
+    "bus_b": "n5",
+    "voltage": 12.47,
+    "resistance": 0.0119584,
+    "reactance": 0.0132512,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 241.116505,
+    "economic_life": 40.0,
+    "fixed_om_cost": 11.332476
+   },
+   {
+    "uid": 37,
+    "name": "l6_x2",
+    "bus_a": "n1",
+    "bus_b": "n6",
+    "voltage": 12.47,
+    "resistance": 0.0253968,
+    "reactance": 0.0281424,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 512.074162,
+    "economic_life": 40.0,
+    "fixed_om_cost": 24.067486
+   },
+   {
+    "uid": 38,
+    "name": "l7_x2",
+    "bus_a": "sourcebus",
+    "bus_b": "n7",
+    "voltage": 12.47,
+    "resistance": 0.0136752,
+    "reactance": 0.0151536,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 275.732241,
+    "economic_life": 40.0,
+    "fixed_om_cost": 12.959415
+   },
+   {
+    "uid": 39,
+    "name": "l8_x2",
+    "bus_a": "n5",
+    "bus_b": "n8",
+    "voltage": 12.47,
+    "resistance": 0.0674288,
+    "reactance": 0.0747184,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1359.562869,
+    "economic_life": 40.0,
+    "fixed_om_cost": 63.899455
+   },
+   {
+    "uid": 40,
+    "name": "l9_x2",
+    "bus_a": "n8",
+    "bus_b": "n9",
+    "voltage": 12.47,
+    "resistance": 0.0368224,
+    "reactance": 0.0408032,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 742.447853,
+    "economic_life": 40.0,
+    "fixed_om_cost": 34.895049
+   },
+   {
+    "uid": 41,
+    "name": "l10_x2",
+    "bus_a": "n9",
+    "bus_b": "n10",
+    "voltage": 12.47,
+    "resistance": 0.0377696,
+    "reactance": 0.0418528,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 761.54619,
+    "economic_life": 40.0,
+    "fixed_om_cost": 35.792671
+   },
+   {
+    "uid": 42,
+    "name": "l11_x2",
+    "bus_a": "n10",
+    "bus_b": "n11",
+    "voltage": 12.47,
+    "resistance": 0.0255152,
+    "reactance": 0.0282736,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 514.461454,
+    "economic_life": 40.0,
+    "fixed_om_cost": 24.179688
+   },
+   {
+    "uid": 43,
+    "name": "l12_x2",
+    "bus_a": "n9",
+    "bus_b": "n12",
+    "voltage": 12.47,
+    "resistance": 0.029008,
+    "reactance": 0.032144,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 584.886572,
+    "economic_life": 40.0,
+    "fixed_om_cost": 27.489669
+   },
+   {
+    "uid": 44,
+    "name": "l13_x2",
+    "bus_a": "n6",
+    "bus_b": "n13",
+    "voltage": 12.47,
+    "resistance": 0.0447552,
+    "reactance": 0.0495936,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 902.396426,
+    "economic_life": 40.0,
+    "fixed_om_cost": 42.412632
+   },
+   {
+    "uid": 45,
+    "name": "l14_x2",
+    "bus_a": "n13",
+    "bus_b": "n14",
+    "voltage": 12.47,
+    "resistance": 0.0706256,
+    "reactance": 0.0782608,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1424.019757,
+    "economic_life": 40.0,
+    "fixed_om_cost": 66.928929
+   },
+   {
+    "uid": 46,
+    "name": "l15_x2",
+    "bus_a": "n14",
+    "bus_b": "n15",
+    "voltage": 12.47,
+    "resistance": 0.0315536,
+    "reactance": 0.0349648,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 636.213353,
+    "economic_life": 40.0,
+    "fixed_om_cost": 29.902028
+   },
+   {
+    "uid": 47,
+    "name": "l16_x2",
+    "bus_a": "n11",
+    "bus_b": "n16",
+    "voltage": 12.47,
+    "resistance": 0.0672512,
+    "reactance": 0.0745216,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1355.981931,
+    "economic_life": 40.0,
+    "fixed_om_cost": 63.731151
+   },
+   {
+    "uid": 48,
+    "name": "l17_x2",
+    "bus_a": "n11",
+    "bus_b": "n17",
+    "voltage": 12.47,
+    "resistance": 0.051504,
+    "reactance": 0.057072,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1038.472077,
+    "economic_life": 40.0,
+    "fixed_om_cost": 48.808188
+   },
+   {
+    "uid": 49,
+    "name": "l18_x2",
+    "bus_a": "n15",
+    "bus_b": "n18",
+    "voltage": 12.47,
+    "resistance": 0.0640544,
+    "reactance": 0.0709792,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1291.525043,
+    "economic_life": 40.0,
+    "fixed_om_cost": 60.701677
+   },
+   {
+    "uid": 50,
+    "name": "l19_x2",
+    "bus_a": "n16",
+    "bus_b": "n19",
+    "voltage": 12.47,
+    "resistance": 0.0467088,
+    "reactance": 0.0517584,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 941.786746,
+    "economic_life": 40.0,
+    "fixed_om_cost": 44.263977
+   },
+   {
+    "uid": 51,
+    "name": "l20_x2",
+    "bus_a": "n19",
+    "bus_b": "n20",
+    "voltage": 12.47,
+    "resistance": 0.0590224,
+    "reactance": 0.0654032,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1190.065128,
+    "economic_life": 40.0,
+    "fixed_om_cost": 55.933061
+   },
+   {
+    "uid": 52,
+    "name": "l21_x2",
+    "bus_a": "n20",
+    "bus_b": "n21",
+    "voltage": 12.47,
+    "resistance": 0.0443408,
+    "reactance": 0.0491344,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 894.040903,
+    "economic_life": 40.0,
+    "fixed_om_cost": 42.019922
+   },
+   {
+    "uid": 53,
+    "name": "l22_x2",
+    "bus_a": "n18",
+    "bus_b": "n22",
+    "voltage": 12.47,
+    "resistance": 0.03404,
+    "reactance": 0.03772,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 686.346488,
+    "economic_life": 40.0,
+    "fixed_om_cost": 32.258285
+   },
+   {
+    "uid": 54,
+    "name": "l23_x2",
+    "bus_a": "n20",
+    "bus_b": "n23",
+    "voltage": 12.47,
+    "resistance": 0.0578976,
+    "reactance": 0.0641568,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1167.385852,
+    "economic_life": 40.0,
+    "fixed_om_cost": 54.867135
+   },
+   {
+    "uid": 55,
+    "name": "l24_x2",
+    "bus_a": "n22",
+    "bus_b": "n24",
+    "voltage": 12.47,
+    "resistance": 0.040848,
+    "reactance": 0.045264,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 823.615785,
+    "economic_life": 40.0,
+    "fixed_om_cost": 38.709942
+   },
+   {
+    "uid": 56,
+    "name": "l25_x2",
+    "bus_a": "n24",
+    "bus_b": "n25",
+    "voltage": 12.47,
+    "resistance": 0.0534576,
+    "reactance": 0.0592368,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1077.862398,
+    "economic_life": 40.0,
+    "fixed_om_cost": 50.659533
+   },
+   {
+    "uid": 57,
+    "name": "l26_x2",
+    "bus_a": "n23",
+    "bus_b": "n26",
+    "voltage": 12.47,
+    "resistance": 0.0351648,
+    "reactance": 0.0389664,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 709.025763,
+    "economic_life": 40.0,
+    "fixed_om_cost": 33.324211
+   },
+   {
+    "uid": 58,
+    "name": "l27_x2",
+    "bus_a": "n24",
+    "bus_b": "n27",
+    "voltage": 12.47,
+    "resistance": 0.0699744,
+    "reactance": 0.0775392,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1410.88965,
+    "economic_life": 40.0,
+    "fixed_om_cost": 66.311814
+   },
+   {
+    "uid": 59,
+    "name": "l28_x2",
+    "bus_a": "n25",
+    "bus_b": "n28",
+    "voltage": 12.47,
+    "resistance": 0.062752,
+    "reactance": 0.069536,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1265.26483,
+    "economic_life": 40.0,
+    "fixed_om_cost": 59.467447
+   },
+   {
+    "uid": 60,
+    "name": "l29_x2",
+    "bus_a": "n26",
+    "bus_b": "n29",
+    "voltage": 12.47,
+    "resistance": 0.0681984,
+    "reactance": 0.0755712,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 1375.080268,
+    "economic_life": 40.0,
+    "fixed_om_cost": 64.628773
+   },
+   {
+    "uid": 61,
+    "name": "l30_x2",
+    "bus_a": "n27",
+    "bus_b": "n30",
+    "voltage": 12.47,
+    "resistance": 0.0277648,
+    "reactance": 0.0307664,
+    "type": "candidate",
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 559.820005,
+    "economic_life": 40.0,
+    "fixed_om_cost": 26.31154
+   },
+   {
+    "uid": 62,
+    "name": "l8_reg",
+    "bus_a": "n5",
+    "bus_b": "n8",
+    "voltage": 12.47,
+    "resistance": 0.0674288,
+    "reactance": 0.0747184,
+    "type": "candidate",
+    "replaces": "l8",
+    "tap_ratio_min": 0.9,
+    "tap_ratio_max": 1.1,
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 24792.441711,
+    "economic_life": 30.0,
+    "fixed_om_cost": 1165.24476
+   },
+   {
+    "uid": 63,
+    "name": "l19_reg",
+    "bus_a": "n16",
+    "bus_b": "n19",
+    "voltage": 12.47,
+    "resistance": 0.0467088,
+    "reactance": 0.0517584,
+    "type": "candidate",
+    "replaces": "l19",
+    "tap_ratio_min": 0.9,
+    "tap_ratio_max": 1.1,
+    "capacity": 0.0,
+    "expcap": 6.695589,
+    "expmod": 1,
+    "overnight_capcost": 24792.441711,
+    "economic_life": 30.0,
+    "fixed_om_cost": 1165.24476
+   }
+  ],
+  "capacitor_array": [
+   {
+    "uid": 1,
+    "name": "cap_n29",
+    "bus": "n29",
+    "q_step": 0.3,
+    "switched": true,
+    "integer_steps": false,
+    "capacity": 0.0,
+    "expcap": 0.3,
+    "expmod": 8,
+    "annual_capcost": 3306.298254
+   },
+   {
+    "uid": 2,
+    "name": "cap_n28",
+    "bus": "n28",
+    "q_step": 0.3,
+    "switched": true,
+    "integer_steps": false,
+    "capacity": 0.0,
+    "expcap": 0.3,
+    "expmod": 8,
+    "annual_capcost": 3306.298254
+   },
+   {
+    "uid": 3,
+    "name": "cap_n26",
+    "bus": "n26",
+    "q_step": 0.3,
+    "switched": true,
+    "integer_steps": false,
+    "capacity": 0.0,
+    "expcap": 0.3,
+    "expmod": 8,
+    "annual_capcost": 3306.298254
+   }
+  ],
+  "battery_array": [
+   {
+    "uid": 1,
+    "name": "bess_nwa",
+    "bus": "n29",
+    "eini": 0.0,
+    "capacity": 0.0,
+    "expcap": 2.25,
+    "expmod": 8,
+    "input_efficiency": 0.95,
+    "output_efficiency": 0.95,
+    "pmax_charge": 4.5,
+    "pmax_discharge": 4.5,
+    "overnight_capcost": 400000.0,
+    "economic_life": 20.0,
+    "fixed_om_cost": 18800.0
+   }
+  ]
+ }
+}

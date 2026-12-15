@@ -1,0 +1,3 @@
+INum,Año,IAño,EtaTip,EtaNum,EtaNom,BarNum,BarNom,BarCMgMed [US$/MWh],BarCMgSig [US$/MWh],BarCMgAsi [PU],SisGbl,SisPri,SisSec,BarDemEne [GWh],BarTipPNd,EtaHrs,EtaTas
+1,2006,1,EtaMes,11,MesFeb,1,Norte 220,       61.5,  10.0,  0.5,Chile,SIC,SIC Norte,  67.2,BarPriPNd,  672,  1
+2,2006,1,EtaMes,12,MesMar,1,Norte 220,       65.0,  12.0,  0.5,Chile,SIC,SIC Norte,  74.4,BarPriPNd,  744,  0.99

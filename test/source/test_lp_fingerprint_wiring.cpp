@@ -23,6 +23,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -107,7 +109,7 @@ TEST_CASE(
     "options.lp_fingerprint computes and writes the fingerprint")  // NOLINT
 {
   const auto [system, simulation] = make_tiny_case();
-  const auto tmpdir = fs::temp_directory_path() / "gtopt_fp_wiring";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_fp_wiring");
   fs::remove_all(tmpdir);
 
   SUBCASE("enabled: non-empty template and hash on disk")
@@ -150,7 +152,7 @@ TEST_CASE(
 
 TEST_CASE("gtopt_main --set lp_fingerprint=true writes a real hash")  // NOLINT
 {
-  const auto base = fs::temp_directory_path() / "gtopt_fp_wiring_main";
+  const auto base = gtopt::test::unique_test_path("gtopt_fp_wiring_main");
   fs::remove_all(base);
   fs::create_directories(base);
   const auto json = base / "fp_case.json";

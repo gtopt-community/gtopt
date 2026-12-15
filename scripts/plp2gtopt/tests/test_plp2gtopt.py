@@ -16,6 +16,7 @@ from plp2gtopt.bus_parser import BusParser
 from plp2gtopt.central_parser import CentralParser
 from plp2gtopt.demand_parser import DemandParser
 from plp2gtopt.gtopt_writer import GTOptWriter
+from plp2gtopt.tests._falla_case import falla_case_parser
 from plp2gtopt.line_parser import LineParser
 from plp2gtopt.main import (
     _infer_output_dir,
@@ -286,6 +287,8 @@ def test_gtopt_writer_to_json_returns_planning(tmp_path):
             "output_file": str(tmp_path / "out.json"),
             "hydrologies": "1",
             "discount_rate": 0.0,
+            # The mock case has no FALLA central: the VOLL must be given.
+            "model_options": {"demand_fail_cost": 1000.0},
         }
 
         writer = GTOptWriter(mock_parser)
@@ -299,8 +302,7 @@ def test_gtopt_writer_to_json_returns_planning(tmp_path):
 
 def test_gtopt_writer_process_options_discount():
     """process_options sets annual_discount_rate from options."""
-    mock_parser = MagicMock()
-    writer = GTOptWriter(mock_parser)
+    writer = GTOptWriter(falla_case_parser())
     writer.process_options({"discount_rate": 0.05, "output_dir": "out"})
     assert writer.planning["simulation"]["annual_discount_rate"] == pytest.approx(0.05)
 
@@ -1304,13 +1306,14 @@ def test_install_solver_param_files_empty_bundle(tmp_path):
 
 
 def test_install_solver_param_files_iterative_retunes_cplex(tmp_path):
-    """iterative=True rewrites cplex.prm to dual simplex + warm start + no
-    presolve, and STRIPS MIP-only params.
+    """iterative=True makes cplex.prm METHOD-NEUTRAL and strips MIP params.
 
     The bundled prm forces barrier (LPMethod 4) and MIP cut families
-    (Gomory) for monolithic MIPs; sddp/cascade are pure LP, so we want
-    dual + warm-start + presolve-off and NO MIP params on the warm
-    per-iteration LPs.  The .opts/non-cplex prm is untouched.
+    (Gomory) for monolithic MIPs.  For sddp/cascade the copy pins no
+    LPMethod / Advance / Presolve at all: gtopt applies the prm first and
+    its per-pass typed options on top, so the method and
+    presolve of every SDDP solve come from gtopt's pass defaults.  The
+    .opts/non-cplex files are untouched.
     """
     bundle = tmp_path / "bundle"
     bundle.mkdir()
@@ -1319,6 +1322,7 @@ def test_install_solver_param_files_iterative_retunes_cplex(tmp_path):
         "CPXPARAM_MIP_Cuts_Gomory   2\n"
         "CPXPARAM_LPMethod          4\n"
         "CPXPARAM_Preprocessing_Presolve   1\n"
+        "CPXPARAM_Simplex_Tolerances_Feasibility   1e-07\n"
     )
     (bundle / "highs.opts").write_text("solver = simplex\n")
 
@@ -1331,17 +1335,12 @@ def test_install_solver_param_files_iterative_retunes_cplex(tmp_path):
         _plp2gtopt_mod._BUNDLED_SOLVERS_DIR = original
 
     cplex_txt = (target / "solvers" / "cplex.prm").read_text()
-    # barrier directive dropped; dual + warm-start + no-presolve appended once.
-    assert "CPXPARAM_LPMethod                               2" in cplex_txt
-    assert "CPXPARAM_Advance                                1" in cplex_txt
-    assert "CPXPARAM_Preprocessing_Presolve                 0" in cplex_txt
-    assert cplex_txt.count("CPXPARAM_LPMethod") == 1
-    assert cplex_txt.count("CPXPARAM_Preprocessing_Presolve") == 1
-    assert "LPMethod          4" not in cplex_txt
-    # MIP-only params are stripped (no-ops on a pure LP); .opts left alone.
-    assert "CPXPARAM_MIP" not in cplex_txt
+    params = [ln for ln in cplex_txt.splitlines() if ln.startswith("CPXPARAM_")]
+    # No method / warm-start / presolve pin, no MIP knob; other params kept.
+    assert params == ["CPXPARAM_Simplex_Tolerances_Feasibility   1e-07"]
     # the version header is preserved so CPLEX can still parse the file.
-    assert "CPLEX Parameter File Version" in cplex_txt
+    assert cplex_txt.startswith("CPLEX Parameter File Version 22.1.1.0\n")
+    assert "METHOD-NEUTRAL" in cplex_txt
     assert (target / "solvers" / "highs.opts").read_text() == "solver = simplex\n"
 
 

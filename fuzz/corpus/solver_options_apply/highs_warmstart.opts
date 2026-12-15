@@ -1,0 +1,5 @@
+# HiGHS warm-start options, as shipped next to a case
+solver = simplex
+presolve = off
+run_crossover = off
+simplex_strategy = 1

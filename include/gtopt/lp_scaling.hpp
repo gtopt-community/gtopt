@@ -295,6 +295,11 @@ struct ScalingState
   /// `add_rows` skip the per-row normalisation of `SparseRow::pin_scale`
   /// rows while it is on.
   bool pin_logic_rows {false};  // LpMatrixOptions::default_pin_logic_rows
+  /// `LpMatrixOptions::drop_tiny_cut_coeffs` at load_flat() time:
+  /// `add_row` / `add_rows` drop (with a valid bound relaxation) cut-row
+  /// coefficients whose LP magnitude is below the validator's tiny
+  /// threshold.
+  bool drop_tiny_cut_coeffs {true};  // ::default_drop_tiny_cut_coeffs
   /// Moved from flatten.  `shared_ptr` so shallow clones can share
   /// it with the source instead of value-copying — see `CloneKind`.
   /// Mutated only via `load_flat` (source-side, before any clones)

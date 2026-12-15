@@ -25,7 +25,10 @@ Categories
     Lines below the tie threshold: gtopt turns them into
     zero-impedance ties (``θ_a = θ_b``).
 ``line_xr``
-    ``X/R`` above ``line_xr_max``.
+    ``X/R`` above ``line_xr_max`` (same-kV branches).
+``trafo_xr``
+    Transformers with ``X/R`` above ``transformer_xr_max`` (their ``R``
+    carries only the copper loss, so large units exceed the line ceiling).
 ``trafo_low_xpu``
     Transformers (buses of different kV) whose short-circuit impedance on
     their own rating, ``x · max(tmax)``, is below ``trafo_xpu_min``
@@ -81,12 +84,14 @@ import json
 import logging
 import math
 import re
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from gtopt_shared.bound_check import check_bounds
 from gtopt_shared.field_sched import StageSchedResolver
+from gtopt_shared.json_input import is_json_name, load_json, resolve_json_path
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +164,13 @@ STANDARD_KV_LEVELS: frozenset[float] = frozenset(
 DEFAULT_TIE_THRESHOLD = 1e-6
 #: C++ ``PlanningOptionsLP::default_tiny_reactance_rel_threshold``.
 DEFAULT_TIE_REL_THRESHOLD = 0.01
-#: Line ratings at or above this (MW) are "unbounded" placeholders (9999).
+#: C++ ``PlanningOptionsLP::default_tiny_reactance_rel_scope``: one median
+#: per line voltage level (``"global"``: one median over every line).
+DEFAULT_TIE_REL_SCOPE = "voltage_level"
+#: Line ratings at or above this (MW) are "unbounded" placeholders (9999),
+#: skipped by the transformer-rating check.  The fix for such a line is to
+#: leave ``tmax`` empty (absent = unlimited in gtopt): the converters no
+#: longer write placeholders.
 _UNBOUNDED_RATING = 9000.0
 #: C++ ``PlanningOptionsLP::default_dc_line_resistance_threshold``.
 DEFAULT_RESISTANCE_THRESHOLD = 1e-7
@@ -176,6 +187,7 @@ class SanityThresholds:
     line_x_outlier_factor: float = 50.0
     line_x_min_class_size: int = 5
     line_xr_max: float = 100.0
+    transformer_xr_max: float = 300.0
     #: Transformers whose short-circuit impedance on their own rating,
     #: ``|X|/V² · max(tmax)``, is below this have a rating understated for
     #: their impedance (IEC 60076-5 minimums: 4-12.5 %).
@@ -211,6 +223,10 @@ class SanityReport:
     line_classes: list[dict[str, Any]] = field(default_factory=list)
     tie_threshold: float = DEFAULT_TIE_THRESHOLD
     tie_rel_threshold: float = DEFAULT_TIE_REL_THRESHOLD
+    tie_rel_scope: str = DEFAULT_TIE_REL_SCOPE
+    #: Per voltage level [kV] the tie floor (``tie_rel_scope =
+    #: voltage_level``); empty: ``tie_threshold`` applies to every line.
+    tie_floors: dict[float, float] = field(default_factory=dict)
     resistance_threshold: float = DEFAULT_RESISTANCE_THRESHOLD
 
     def finding(self, category: str, message: str) -> Finding:
@@ -229,6 +245,7 @@ class SanityReport:
         return {
             "case": self.case,
             "tie_threshold": self.tie_threshold,
+            "tie_floors": {f"{kv:g}": fl for kv, fl in self.tie_floors.items()},
             "line_classes": self.line_classes,
             "findings": {k: asdict(f) for k, f in self.findings.items()},
         }
@@ -291,6 +308,25 @@ class _Values:
         if ext is None:
             return None
         return max(abs(ext[0]), abs(ext[1]))
+
+
+def _report_unresolved(report: SanityReport, resolver: StageSchedResolver) -> None:
+    """Input tables / uids the case names but the checks could not read.
+
+    The per-field checks skip a value they cannot resolve; without this
+    finding a missing table silently disabled them.
+    """
+    if not (resolver.missing_files or resolver.missing_uids):
+        return
+    fnd = report.finding(
+        "unresolved_input",
+        "input tables (or uids in them) named by the case but not found; "
+        "the checks of those fields were skipped",
+    )
+    for path in sorted(resolver.missing_files):
+        fnd.add(1.0, name=path)
+    for path, uid in sorted(resolver.missing_uids):
+        fnd.add(1.0, name=path, uid=uid)
 
 
 def _leaves(value: Any) -> Iterable[float]:
@@ -388,6 +424,9 @@ def _line_class(
         kv = _num(bus.get("voltage")) if bus else None
         return kv if kv and kv > 1.0 else None  # 1.0 = p.u. placeholder
 
+    tag = line.get("type")
+    if isinstance(tag, str) and tag.strip().lower() == "transformer":
+        return "transformer", "type"
     va, vb = side_kv("bus_a"), side_kv("bus_b")
     if va and vb and abs(va - vb) > 0.05 * max(va, vb):
         return "transformer", "bus"
@@ -403,6 +442,37 @@ def _line_class(
     return "p.u.", "none"
 
 
+def _tie_floors(
+    report: SanityReport, rows: list[dict[str, Any]], row_levels: list[float]
+) -> list[float]:
+    """Tie floor of every row; fills ``report.tie_threshold`` / ``tie_floors``.
+
+    ``tie_threshold`` becomes the global floor (``global`` scope) or the
+    lowest level floor (``voltage_level``, one floor per level in
+    ``tie_floors``).
+    """
+    if not rows or report.tie_rel_threshold <= 0.0:
+        return [report.tie_threshold] * len(rows)
+    if report.tie_rel_scope == "global":
+        sys_median = _percentile(sorted(r["x"] for r in rows), 0.5)
+        report.tie_threshold = max(
+            report.tie_threshold, report.tie_rel_threshold * sys_median
+        )
+        return [report.tie_threshold] * len(rows)
+    by_level: dict[float, list[float]] = defaultdict(list)
+    for row, level in zip(rows, row_levels):
+        by_level[level].append(row["x"])
+    report.tie_floors = {
+        level: max(
+            report.tie_threshold,
+            report.tie_rel_threshold * _percentile(sorted(xs), 0.5),
+        )
+        for level, xs in sorted(by_level.items())
+    }
+    report.tie_threshold = min(report.tie_floors.values())
+    return [report.tie_floors[level] for level in row_levels]
+
+
 def _check_lines(
     report: SanityReport,
     system: Mapping[str, Any],
@@ -411,6 +481,7 @@ def _check_lines(
 ) -> None:
     buses = _index(system.get("bus_array", []) or [])
     rows: list[dict[str, Any]] = []
+    row_levels: list[float] = []
     for line in system.get("line_array", []) or []:
         if not _is_active(line):
             continue
@@ -441,35 +512,45 @@ def _check_lines(
             | ({"r": r_eff} if r_eff is not None else {})
             | ({"xr": x / r} if r else {})
         )
+        row_levels.append(round(v, 6))
 
-    # Effective zero-impedance floor (C++ ``effective_tiny_reactance_
-    # threshold``): max(absolute, rel x system median |X|/V²).  Lines below
-    # it are ties with no KVL flow term (and lossless by default), so they
-    # skip the X/R check; they stay in the kV-class outlier list, which
-    # hunts conversion unit bugs.
-    if rows and report.tie_rel_threshold > 0.0:
-        sys_median = _percentile(sorted(r["x"] for r in rows), 0.5)
-        report.tie_threshold = max(
-            report.tie_threshold, report.tie_rel_threshold * sys_median
-        )
+    # Effective zero-impedance floor (C++ ``tiny_reactance_level_floors`` /
+    # ``effective_tiny_reactance_threshold``): max(absolute, rel x median
+    # |X|/V²), the median per line voltage level (default) or over every
+    # line (``tiny_reactance_rel_scope = global``).  Lines below it are
+    # ties with no KVL flow term (and lossless by default), so they skip
+    # the X/R check; they stay in the kV-class outlier list, which hunts
+    # conversion unit bugs.
+    row_floors = _tie_floors(report, rows, row_levels)
     xr = report.finding("line_xr", f"lines with X/R > {th.line_xr_max:g}")
+    trafo_xr = report.finding(
+        "trafo_xr", f"transformers with X/R > {th.transformer_xr_max:g}"
+    )
+    if len(report.tie_floors) > 1:
+        floors = report.tie_floors.values()
+        tie_text = (
+            "the tie floor of their voltage level "
+            f"({min(floors):.3g}..{max(floors):.3g})"
+        )
+    else:
+        tie_text = f"the tie threshold {report.tie_threshold:.3g}"
     below = report.finding(
         "line_below_tie",
-        f"lines with |X|/V² below the tie threshold {report.tie_threshold:.3g} "
-        "(become zero-impedance ties)",
+        f"lines with |X|/V² below {tie_text} (become zero-impedance ties)",
     )
-    for row in rows:
-        if row["x"] < report.tie_threshold:
+    for row, floor in zip(rows, row_floors):
+        if row["x"] < floor:
             row["tie"] = True
             below.add(
                 1.0 / row["x"], name=row["name"], kv_class=row["kv_class"], x=row["x"]
             )
-        elif (
-            "xr" in row
-            and row.get("r", 0.0) >= report.resistance_threshold
-            and row["xr"] > th.line_xr_max
-        ):
-            xr.add(row["xr"], name=row["name"], kv_class=row["kv_class"], xr=row["xr"])
+        elif "xr" in row and row.get("r", 0.0) >= report.resistance_threshold:
+            is_trafo = row["kv_class"] == "transformer"
+            ceiling = th.transformer_xr_max if is_trafo else th.line_xr_max
+            if row["xr"] > ceiling:
+                (trafo_xr if is_trafo else xr).add(
+                    row["xr"], name=row["name"], kv_class=row["kv_class"], xr=row["xr"]
+                )
 
     trafo = report.finding(
         "trafo_low_xpu",
@@ -776,16 +857,17 @@ def _constraint_texts(
         for base in (input_root, Path(case_dir) if case_dir is not None else None):
             if base is not None and not path.is_absolute():
                 candidates.append(base / path)
+        candidates = [resolve_json_path(c) for c in candidates]
         found = next((c for c in candidates if c.is_file()), None)
         if found is None:
             continue
-        text = found.read_text(encoding="utf-8", errors="replace")
-        if found.suffix == ".json":
-            for uc in json.loads(text):
+        if is_json_name(found):
+            for uc in load_json(found):
                 out.append(
                     (str(uc.get("name", uc.get("uid"))), str(uc.get("expression", "")))
                 )
             continue
+        text = found.read_text(encoding="utf-8", errors="replace")
         for stmt in _STATEMENT_SPLIT.split(_COMMENT.sub("", text)):
             match = _CONSTRAINT_NAME.search(stmt)
             if match:
@@ -873,11 +955,15 @@ def build_sanity_report(
     model = (planning.get("options", {}) or {}).get("model_options", {}) or {}
     tie = _num(model.get("dc_line_reactance_threshold"))
     tie_rel = _num(model.get("tiny_reactance_rel_threshold"))
+    tie_scope = model.get("tiny_reactance_rel_scope")
     r_floor = _num(model.get("dc_line_resistance_threshold"))
     report = SanityReport(
         case=case or str(system.get("name") or "case"),
         tie_threshold=DEFAULT_TIE_THRESHOLD if tie is None else tie,
         tie_rel_threshold=DEFAULT_TIE_REL_THRESHOLD if tie_rel is None else tie_rel,
+        tie_rel_scope=(
+            tie_scope if isinstance(tie_scope, str) else DEFAULT_TIE_REL_SCOPE
+        ),
         resistance_threshold=(
             DEFAULT_RESISTANCE_THRESHOLD if r_floor is None else r_floor
         ),
@@ -896,6 +982,8 @@ def build_sanity_report(
     _check_rewards(report, planning, values, th)
     _check_coupled_rewards(report, planning, values, th, case_dir)
     check_bounds(report, planning, case_dir)
+    if resolver is not None:
+        _report_unresolved(report, resolver)
     for fnd in report.findings.values():
         fnd.sort()
     return report
@@ -988,7 +1076,7 @@ def run_sanity_report(
     try:
         if isinstance(planning_or_path, (str, Path)):
             path = Path(planning_or_path)
-            planning = json.loads(path.read_text(encoding="utf-8"))
+            planning = load_json(path)
             case_dir = path.parent if case_dir is None else case_dir
             case = path.stem
         else:

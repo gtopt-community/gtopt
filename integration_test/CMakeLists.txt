@@ -143,6 +143,8 @@ endif()
 enable_testing()
 include(TestParallelism)
 include(TestPrivateTmpdir)
+include(TestHermeticPython)
+include(TestThreadCap)
 
 set(CASES_DIR "${CMAKE_CURRENT_LIST_DIR}/../cases")
 set(CMAKE_SCRIPTS_DIR "${CMAKE_CURRENT_LIST_DIR}/cmake")
@@ -273,6 +275,23 @@ set_tests_properties(
     FAIL_REGULAR_EXPRESSION "unknown"
 )
 
+# ---- Signals and graceful stop (gtopt/signal_manager.hpp) ----
+# Each scenario fork/execs the real binary on a small case (HiGHS) and
+# sends it signals: SIGTERM save-and-stop with hot-start-loadable cuts,
+# SIGINT twice, Ctrl-Z / SIGCONT, SIGUSR1 checkpoint, a closed stdout
+# pipe, SIGTERM during a MIP and `--signal-handling os`.
+foreach(_sig_scn sddp_sigterm sigint_twice tstp_cont usr1_checkpoint
+                 pipe_head mip_sigterm os_mode)
+  add_test(NAME signals_${_sig_scn}
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/signals/signal_e2e.py"
+      --gtopt "${GTOPT_EXECUTABLE_FILE}" --cases "${CASES_DIR}"
+      --work "${CMAKE_CURRENT_BINARY_DIR}/signals_output/${_sig_scn}"
+      --scenario ${_sig_scn})
+  set_tests_properties(signals_${_sig_scn} PROPERTIES
+    LABELS "signals;integration" TIMEOUT 600 SKIP_RETURN_CODE 77)
+endforeach()
+
 # ---- CLI front end: info commands, exit codes, output formats ----
 # Each test runs the real binary through integration_test/cmake/
 # run_cli_case.cmake in a fresh work directory (cwd) and checks the exit
@@ -282,7 +301,7 @@ set_tests_properties(
 set(RUN_CLI_CASE "${CMAKE_SCRIPTS_DIR}/run_cli_case.cmake")
 
 function(add_cli_test name)
-  cmake_parse_arguments(A "" "EXIT;STDOUT;STDERR;NOT_STDOUT;INPUT_NAME;INPUT_CONTENT"
+  cmake_parse_arguments(A "" "EXIT;STDOUT;STDERR;NOT_STDOUT;LOG;NOT_LOG;INPUT_NAME;INPUT_CONTENT"
                         "ARGS;FILES;NO_FILES" ${ARGN})
   if(NOT DEFINED A_EXIT)
     set(A_EXIT 0)
@@ -302,7 +321,8 @@ function(add_cli_test name)
     list(APPEND _defs "-DEXPECT_NO_FILES=${_no_files}")
   endif()
   foreach(_kv STDOUT:STDOUT_REGEX STDERR:STDERR_REGEX
-              NOT_STDOUT:NOT_STDOUT_REGEX INPUT_NAME:INPUT_NAME
+              NOT_STDOUT:NOT_STDOUT_REGEX LOG:LOG_REGEX
+              NOT_LOG:NOT_LOG_REGEX INPUT_NAME:INPUT_NAME
               INPUT_CONTENT:INPUT_CONTENT)
     string(REPLACE ":" ";" _kv "${_kv}")
     list(GET _kv 0 _k)
@@ -320,9 +340,9 @@ set(_ieee4 "${CASES_DIR}/ieee_4b_ori/ieee_4b_ori.json")
 
 # Informational sub-commands (no planning file).
 add_cli_test(help ARGS --help STDOUT "--lp-only.*Examples.*Outputs")
-add_cli_test(unknown_flag ARGS --definitely-not-a-flag EXIT 1
+add_cli_test(unknown_flag ARGS --definitely-not-a-flag EXIT 2
              STDOUT "^ERROR: ")
-add_cli_test(bad_typed_value ARGS --threads abc EXIT 1
+add_cli_test(bad_typed_value ARGS --threads abc EXIT 2
              STDOUT "^ERROR: invalid value 'abc' for option '--threads'")
 add_cli_test(list_dialects ARGS --list-dialects
              STDOUT "^# canonical.*# [0-9]+ rows [(]")
@@ -388,6 +408,34 @@ add_cli_test(bound_check_4b_off
                   --set sanity_options.bound_check=off
              FILES out/gtopt_state.json)
 
+# ---- Scene exchangeability from the input ----
+# exch_input_3s: three scenes with different inflows, the same three
+# backward apertures in every phase -> one exchange group, one_phi
+# accepted, and the cut oracle (cut_audit_oracle = full) finds no invalid
+# shared cut.  exch_input_3s_bad: scene 3's stage-3 inflow changed in a
+# deshielo (hydro_dependent) phase, where the apertures keep each scene's
+# own inflow -> two groups, one_phi refused at validation (exit 2, no
+# LP) naming the field, the scenes and the phase.
+set(_exch3 "${CMAKE_CURRENT_LIST_DIR}/cases/exch_input_3s")
+add_cli_test(exch_input_3s_one_phi
+             ARGS "${_exch3}/exch_input_3s.json" --output-directory out
+             LOG "Exchangeability [(]input[)]: 3 scene[(]s[)] in 1 group.*the input check found the scenes exchangeable.*SDDP cut oracle [[]i[0-9]+[]]: [1-9][0-9]* row[(]s[)] checked, 0 violation"
+             NOT_LOG "SDDP cut oracle [[]i[0-9]+[]]: [0-9]+ row[(]s[)] checked, [1-9][0-9]* violation"
+             FILES out/solution.csv)
+add_cli_test(exch_input_3s_bad
+             ARGS "${_exch3}/exch_input_3s_bad.json" --lp-only
+                  --output-directory out
+             EXIT 2
+             STDERR "cut_sharing_mode = one_phi: the scenes are not all exchangeable [(]2 groups.*scene 3 vs scene 1 [(]group 0[)]: phase 3: phase 3 stage 3 block 3 [(]deshielo.*Flow 'inflow' [(]uid 1[)][.]discharge [[]inline[]] = 9 vs 5"
+             NO_FILES out/gtopt_state.json)
+# Same bad case under exchangeable: accepted, two groups.
+add_cli_test(exch_input_3s_bad_exchangeable
+             ARGS "${_exch3}/exch_input_3s_bad.json" --lp-only
+                  --output-directory out
+                  --set sddp_options.cut_sharing_mode=exchangeable
+             LOG "Exchangeability [(]input[)]: 3 scene[(]s[)] in 2 group[(]s[)] [[]0 0 1[]]"
+             FILES out/gtopt_state.json)
+
 # ---- Unchargeable battery close ----
 # BAT starts with eini 50 MWh, a standing loss and pmax_charge = 0 in
 # stage 1: the default efin == eini close is infeasible.  Strict bound
@@ -433,6 +481,8 @@ add_e2e_case(ieee_14b ieee_14b.json)
 add_e2e_case(ieee_9b_ori ieee_9b_ori.json)
 add_e2e_case(ieee_14b_ori ieee_14b_ori.json)
 add_e2e_case(ieee_4b_ori ieee_4b_ori.json)
+add_e2e_case(pst_3bus pst_3bus.json)
+add_e2e_case(tie_double_4b tie_double_4b.json)
 add_e2e_case(s1b s1b.json)
 add_e2e_case(s1b_fail_segments s1b_fail_segments.json)
 add_e2e_case(bat_4b bat_4b.json)
@@ -485,6 +535,9 @@ add_e2e_case(exp_bat_4b_24 exp_bat_4b_24.json)
 # Per-candidate private rate (overnight_capcost + wacc): the 7 % large
 # block beats the 9 % small modules.  See cases/invest_wacc_2c/README.md.
 add_e2e_case(invest_wacc_2c invest_wacc_2c.json)
+# DataCenter load shifting into free solar and cheap gas hours (firm
+# share + daily energy window).  See cases/datacenter_shift_1b/README.md.
+add_e2e_case(datacenter_shift_1b datacenter_shift_1b.json)
 # LinDistFlow distribution feeder (squared voltages, reactive flows).
 add_e2e_case(ldf_tiny ldf_tiny.json)
 # LinDistFlow Phase 3: reconfiguration, replacement alternatives, capacitors.
@@ -497,7 +550,7 @@ add_e2e_case(ldf_vad3 ldf_vad3.json)
 add_e2e_case(aysen_sea_dc aysen_sea_dc.json
              CASE_DIR "${CASES_DIR}/aysen_sea/dc_equiv")
 if(GTOPT_SLOW_TESTS)
-  add_e2e_case(aysen_sea aysen_sea.json LABELS "slow;lindistflow")
+  add_e2e_case(aysen_sea aysen_sea.json.zst LABELS "slow;lindistflow")
   # The solve is not time-limited (no timeouts on compute): TIMEOUT 0
   # lifts CTest's default limit.
   if(TEST e2e_aysen_sea_solve)
@@ -516,6 +569,27 @@ add_e2e_case(ldf_ac_slp ldf_ac_slp.json)
 # disjunctive candidate KVL, feeder replacements, radiality, budget.
 # See cases/itdep36_c1/README.md.
 add_e2e_case(itdep36_c1 itdep36_c1.json)
+# Whole-system AC check of the mixed DC + LinDistFlow model
+# (ac_check_lindistflow = system): one AC power flow of the
+# Garver transmission (100 kV, DC zone) and both 10 kV LinDistFlow systems
+# per block, the slack at the transmission reference n1.  Without it no
+# AC check covers the case (ldf_ac_check finds no reference voltage).
+# 11 of the 12 blocks converge; block 3 has no AC solution at the lossless
+# LP dispatch (Newton collapses at n6, 0.68 p.u., from every cold start)
+# and is reported AC-infeasible.
+add_test(
+  NAME e2e_itdep36_c1_ac_system
+  COMMAND ${CMAKE_COMMAND}
+    -DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}
+    -DINPUT_FILE=${CASES_DIR}/itdep36_c1/itdep36_c1.json
+    -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_output/itdep36_c1_ac_system
+    "-DEXTRA_ARGS=--set|model_options.ac_check=report|--set|model_options.ac_check_lindistflow=system|--set|model_options.ac_check_blocks=all"
+    "-DPATTERN=AC check (report): 11/12 block(s) converged"
+    -P ${CMAKE_SCRIPTS_DIR}/check_log_contains.cmake
+)
+set_tests_properties(e2e_itdep36_c1_ac_system PROPERTIES
+  TIMEOUT 300
+  LABELS "e2e")
 # DC Kirchhoff expansion (Garver 6-bus, two stages) checked by an AC power
 # flow on every block (model_options.ac_check = report).  See
 # cases/ac_check_garver/README.md.
@@ -550,6 +624,36 @@ add_e2e_case(invest_fom_1c invest_fom_1c.json)
 # The split of the gas burn between stages 2 and 3 is degenerate, so only
 # the prices, duals, cargoes and vent are compared.
 add_e2e_case(lng_spot_1b lng_spot_1b.json)
+# LNG cargo landing at the stage start (delivery_mode: arrival) with the
+# hard room bound.  Tank-fed plants cost only their non-fuel VOM (the gas
+# is paid on the ship): the gas is used first (lng_room_2s: burnt in
+# stage 1 although it is worth more in stage 2); what the plants cannot
+# take goes out by the terminal's surplus_mode (hard / reroute / flare),
+# never by a penalty.  Hand solutions in
+# cases/lng_room_2s/README.md (toy) and cases/lng_bog_room_2w/README.md
+# (160 000 m3 terminal, BOG 0.1 %/day, heel, 150 000 m3 cargo, burn
+# route only).
+add_e2e_case(lng_room_2s lng_room_2s.json)
+add_e2e_case(lng_bog_room_2w lng_bog_room_2w.json)
+# Cargo-release contracts (diversion_cost): the release makes the room
+# the plant cannot (lng_diversion_2s: cheaper than the flare) or that
+# would cost a forced burn (lng_bog_divert_2w).  Hand solutions in the
+# READMEs.
+add_e2e_case(lng_diversion_2s lng_diversion_2s.json)
+add_e2e_case(lng_bog_divert_2w lng_bog_divert_2w.json)
+# The same terminal with the flare outlet (surplus_mode: flare): the
+# surplus is flared at its O&M instead of curtailing free renewables;
+# the room lowers the bus price by at most 1.1 USD/m3 x heat rate.
+add_e2e_case(lng_bog_flare_2w lng_bog_flare_2w.json)
+# The flare outlet (surplus_mode: flare; O&M cost only, CO2/CH4
+# reported, not priced) takes the gas a 30 MW plant cannot burn before
+# the ship; hand solution in cases/lng_flare_2s/README.md.
+add_e2e_case(lng_flare_2s lng_flare_2s.json)
+# LNG tank attached to a gas network (LngTerminal.gas_node): the
+# send-out is a GasNode injection that drains the tank; the network use
+# makes the ship room, nothing is flared.  Hand solution in
+# cases/lng_gasnode_2n/README.md.
+add_e2e_case(lng_gasnode_2n lng_gasnode_2n.json)
 # Gas-backed up reserve of an LNG-fed unit (reserve_sustain_hours): the
 # reserve price rises to the peaker bid once the tank is empty.  See
 # cases/lng_reserve_1b/README.md.
@@ -730,6 +834,40 @@ add_sddp_case(reserve_sddp_hydro_off reserve_sddp_hydro.json
 add_sddp_case(reserve_sddp_hydro_compress reserve_sddp_hydro.json
   CASE_DIR reserve_sddp_hydro MAX_ITERATIONS 200 LOW_MEMORY compress
   GOLDEN golden.json)
+# "fase A": the exact box-dominance filter must leave the
+# converged lower bound IDENTICAL (same golden pins lower_bound with
+# abs 1e-3) while deleting dominated optimality cuts on the way.
+add_sddp_case(reserve_sddp_hydro_dominance reserve_sddp_hydro.json
+  CASE_DIR reserve_sddp_hydro MAX_ITERATIONS 200 LOW_MEMORY off
+  EXTRA_SET "sddp_options.cut_filter_mode=dominance"
+  GOLDEN golden.json)
+# Same check with the sweep actually exercised: the plain case converges
+# at iteration 6 — long before any cell crosses the default sweep
+# threshold — so this variant forces 120 iterations (min_iterations) and
+# lowers the threshold/interval; the filter must still leave the golden
+# lower bound untouched while its per-sweep metrics land in the log.
+add_sddp_case(reserve_sddp_hydro_dominance_sweep reserve_sddp_hydro.json
+  CASE_DIR reserve_sddp_hydro MAX_ITERATIONS 200 LOW_MEMORY off
+  EXTRA_SET "sddp_options.cut_filter_mode=dominance"
+            "sddp_options.min_iterations=120"
+            "sddp_options.cut_filter_interval=5"
+            "sddp_options.cut_filter_min_cell_cuts=20"
+  GOLDEN golden.json)
+# Same sweep under LowMemoryMode::compress: the deletions must round-trip
+# through the compressed-LP replay bookkeeping (`record_cut_deletion`),
+# issue §3.7 risk 5.
+add_sddp_case(reserve_sddp_hydro_compress_dominance_sweep
+  reserve_sddp_hydro.json
+  CASE_DIR reserve_sddp_hydro MAX_ITERATIONS 200 LOW_MEMORY compress
+  EXTRA_SET "sddp_options.cut_filter_mode=dominance"
+            "sddp_options.min_iterations=120"
+            "sddp_options.cut_filter_interval=5"
+            "sddp_options.cut_filter_min_cell_cuts=20"
+  GOLDEN golden.json)
+add_sddp_case(reserve_sddp_hydro_compress_dominance reserve_sddp_hydro.json
+  CASE_DIR reserve_sddp_hydro MAX_ITERATIONS 200 LOW_MEMORY compress
+  EXTRA_SET "sddp_options.cut_filter_mode=dominance"
+  GOLDEN golden.json)
 add_sddp_case(reserve_cascade_hydro reserve_cascade_hydro.json
   CASE_DIR reserve_cascade_hydro MAX_ITERATIONS 200
   GOLDEN golden.json)
@@ -763,6 +901,106 @@ foreach(_rwv spill_free spill_cost spill_cost_free_exit drain_cost
     CASE_DIR reservoir_water_value LABELS "hydro")
 endforeach()
 
+# Waterway travel time (cases/water_travel_time/README.md): lag (integer
+# and fractional tau), linear-reservoir buffer and the global switch off,
+# hand-solved arrivals, transit volume and objective.
+foreach(_wtt travel_off travel_lag travel_lag_frac travel_buffer
+             travel_lag_sddp travel_buffer_sddp travel_turbine travel_spill
+             travel_spill_sddp)
+  add_expected_values_case(wtt_${_wtt} ${_wtt}.json
+    CASE_DIR water_travel_time LABELS "hydro")
+endforeach()
+# Literature: Orero & Irving (1998) 4-reservoir cascade with 2/3/4 h
+# delays (cases/water_travel_orero/README.md); objective vs an independent
+# LP of the paper's lagged balance (tools/water_travel_orero.py).
+foreach(_wto orero_lag orero_lag_q0 orero_nodelay orero_outlet orero_outlet_q0)
+  add_expected_values_case(${_wto} ${_wto}.json
+    CASE_DIR water_travel_orero LABELS "hydro")
+endforeach()
+
+# Regulation pond of a run-of-river plant (cases/regulation_pond/README.md):
+# Turbine.regulation_volume as a daily-cycle storage with
+# model_options.regulation_ponds = cyclic, hand-solved.
+foreach(_rp pond_off pond_cyclic pond_below_threshold pond_cyclic_sddp)
+  add_expected_values_case(rp_${_rp} ${_rp}.json
+    CASE_DIR regulation_pond LABELS "hydro")
+endforeach()
+# Inflow-linked environmental flow (cases/hydro_thermal_eflow/README.md):
+# SDDP.jl Hydro_thermal (finite 3-stage) with a river minimum release —
+# none, Tennant fixed (soft), Waterway.fmin_rule clamp(0.8·Q, 0, 26/15)
+# and Richter 0.8·Q.  Objectives from the independent extensive-form LP
+# reference_lp.py (scipy/HiGHS).  eflow_fixed.json (hard Tennant floor) is
+# infeasible in the dry hydrology by design and is not registered.
+foreach(_ef none fixed_soft rule richter)
+  add_expected_values_case(eflow_${_ef} eflow_${_ef}.json
+    CASE_DIR hydro_thermal_eflow EXPECTED expected_values.json
+    LABELS "hydro")
+endforeach()
+# SDDP variants: 3 scenes (first-stage inflow 0 / 3 / 10) + apertures
+# {0, 3, 10} on every phase = the 3x3x3 hazard-decision tree, with
+# fmin_rule re-evaluated per aperture.  cut_sharing none: the lower bound
+# after 30 iterations is pinned to the tree value of reference_lp.py
+# (golden_sddp_<v>.json, abs 1e-5); the upper bound is the scenes'
+# own-path cost and is not compared.
+foreach(_ef none fixed_soft rule richter)
+  add_sddp_case(eflow_${_ef} eflow_${_ef}_sddp.json
+    CASE_DIR hydro_thermal_eflow MAX_ITERATIONS 30
+    GOLDEN golden_sddp_${_ef}.json
+    LABELS "hydro")
+endforeach()
+# emin ramp from eini (cases/emin_ramp_hydro_thermal/README.md): SDDP.jl
+# Hydro_thermal (finite 3-stage) with the reservoir starting below emin
+# under strict_storage_emin.  Without a ramp the LP is infeasible; with
+# Reservoir.emin_ramp = from_eini (modes rate / inflow) the objective
+# equals the independent reference LP (reference_lp.py), monolithic and
+# SDDP with apertures.
+foreach(_er rate inflow rate_sddp inflow_sddp)
+  add_expected_values_case(emin_ramp_${_er} ${_er}.json
+    CASE_DIR emin_ramp_hydro_thermal LABELS "hydro")
+endforeach()
+if(DEFINED GTOPT_EXECUTABLE_FILE
+   AND EXISTS "${CASES_DIR}/emin_ramp_hydro_thermal/noramp.json")
+  add_test(
+    NAME e2e_emin_ramp_noramp_infeasible
+    COMMAND ${CMAKE_COMMAND}
+      -DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}
+      -DINPUT_FILE=${CASES_DIR}/emin_ramp_hydro_thermal/noramp.json
+      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_output/emin_ramp_noramp
+      -DWORKING_DIR=${CASES_DIR}/emin_ramp_hydro_thermal
+      -P ${CMAKE_SCRIPTS_DIR}/run_gtopt.cmake
+    WORKING_DIRECTORY "${CASES_DIR}/emin_ramp_hydro_thermal")
+  set_tests_properties(e2e_emin_ramp_noramp_infeasible
+    PROPERTIES WILL_FAIL TRUE LABELS "hydro")
+endif()
+# Chilean regulated-price studies, small cases (HiGHS goldens; the large
+# cases live in the case repository):
+# - vad_synth31: `opendss2gtopt --study vad` (LP) on a synthetic 31-bus
+#   feeder; built fractions and annuities of the reconductoring
+#   candidates, substation energy, loss-price structure.
+# - vad_atd1_f1: one synthetic área-típica feeder of
+#   `opendss2gtopt-atd` (public CNE / SEC VAD 2020-2024 data), the MIP
+#   on the LP shortlist; objective within the MIP gap, voltage band and
+#   served energy.
+# - pncp_sic2006_2m: the CNE OSE2000 database of the PNCP Oct-2006 (SIC)
+#   through `ose2gtopt`, two months; objective and the bar-to-bar price
+#   structure (balance_dual ratios to Polpaico 220).
+# See each case's README.md.
+add_expected_values_case(vad_synth31 vad_synth31.json
+  CASE_DIR vad_synth31 LABELS "lindistflow")
+add_expected_values_case(vad_atd1_f1 vad_atd1_f1.json
+  CASE_DIR vad_atd1_f1 LABELS "lindistflow")
+add_expected_values_case(pncp_sic2006_2m pncp_sic2006_2m.json
+  CASE_DIR pncp_sic2006_2m LABELS "hydro")
+
+# VolumeRight ecost once per stage (cases/volume_right_ecost/README.md):
+# `ecost_mode = per_stage` (default) charges the stage-end stock once,
+# PLP's FVol * EconInvernCosto (genpdmaule.f:529); `per_block` keeps the
+# legacy charge on every block.
+foreach(_vre per_stage per_block default)
+  add_expected_values_case(vre_${_vre} ${_vre}.json
+    CASE_DIR volume_right_ecost LABELS "hydro")
+endforeach()
+
 # PowerModels.jl case5_asym (cases/pm_case5_asym/README.md), branch angle
 # limits widened to +-30 deg: lossless gtopt equals PowerModels'
 # DCPPowerModel objective (rtol 1e-6) and piecewise losses (8 segments)
@@ -773,6 +1011,14 @@ foreach(_pm case5_asym_dc case5_asym_dcpll_sending)
   add_expected_values_case(pm_${_pm} ${_pm}.json
     CASE_DIR pm_case5_asym LABELS "line_losses")
 endforeach()
+
+# OSeMOSYS UTOPIA (cases/osemosys_utopia/README.md): the multi-carrier
+# long-term expansion test model of OSeMOSYS_GNU_MathProg (Apache-2.0),
+# converted by scripts/osemosys2gtopt.  The objective must equal the
+# upstream 29446.86269 M$ (tests/test_gnu_mathprog.py) and the key
+# activities / capacities the glpsol reference solution (reference/).
+add_expected_values_case(osemosys_utopia osemosys_utopia.json
+  CASE_DIR osemosys_utopia LABELS "carriers")
 
 # N-1 security-constrained dispatch (formulation §5.6 quater):
 # literature cases and synthetic
@@ -917,7 +1163,7 @@ add_e2e_case(ieee_24b_rts ieee_24b_rts.json)
 # only computable by solving the LP, so this case is registered
 # with an empty `output/` (solve + validate_solution only, no
 # compare_solution).  See cases/case3375wp/README.md.
-add_e2e_case(case3375wp case3375wp.json)
+add_e2e_case(case3375wp case3375wp.json.zst)
 
 # ---- Gas network (GasNode / GasPipe / GasCompressor / GasTurbine) ----
 # Small native gas cases with goldens from an independent scipy LP / NLP
@@ -932,6 +1178,26 @@ foreach(_gas_case IN ITEMS gas_mini3 gas_cmp_off gas_cmp_fixed gas_cmp_sald
         gas_case6_meshed)
   add_e2e_case(${_gas_case} ${_gas_case}.json)
 endforeach()
+
+# De Wolf & Smeers (2000) Belgian network (data via GAMS / MINLPLib
+# `gastrans`): the cost case reaches the published optimum 89.08584;
+# the fixed-supply case reproduces the flows / pressures of Bakhouya &
+# De Wolf (Tables 2-4).  See cases/gas_dewolf_belgium*/README.md.  The
+# LNG variant (cases/gas_dewolf_belgium_lng) waits for
+# LngTerminal.gas_node.
+#
+# Liu, Wang, Zeng & Zgheib (2023) IEGS-6-7 coupled power-gas system,
+# published point A1 (Table V, 7099.6 $).  See
+# cases/gas_liu_iegs_6b7n/README.md.
+foreach(_gas_case IN ITEMS gas_dewolf_belgium gas_dewolf_belgium_fixed
+        gas_liu_iegs_6b7n)
+  add_e2e_case(${_gas_case} ${_gas_case}.json)
+endforeach()
+
+# gas_lp_pack cut into four one-hour stages: the line pack is carried
+# from stage to stage, so the objective equals gas_lp_pack's (271755.08 $).
+# See cases/gas_lp_pack_stages/README.md.
+add_e2e_case(gas_lp_pack_stages gas_lp_pack_stages.json)
 
 # Central-Chile Renca 22.7 bar cases (booster off / on): their gas network
 # lives in the external case repository (chile/gas_network/
@@ -1090,6 +1356,57 @@ add_sddp_case(sddp_hydro_3phase_iter0_rebuild sddp_hydro_3phase.json
 add_sddp_case(sddp_hydro_3phase_iter3 sddp_hydro_3phase.json
   CASE_DIR sddp_hydro_3phase MAX_ITERATIONS 3
   GOLDEN golden_iter3.json)
+
+# PLP re-forward handling of infeasible backward apertures
+# (aperture_infeasibility = feasibility_cut_reforward): the dry aperture of
+# phase 3 is infeasible at the first trial state; the case solves and the
+# run log carries the per-iteration PLP fasedual counter line.
+add_sddp_case(sddp_aperture_reforward sddp_aperture_reforward.json
+  CASE_DIR sddp_aperture_reforward MAX_ITERATIONS 3)
+add_test(
+  NAME e2e_sddp_aperture_reforward_log
+  COMMAND ${CMAKE_COMMAND}
+    -DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}
+    -DINPUT_FILE=${CASES_DIR}/sddp_aperture_reforward/sddp_aperture_reforward.json
+    -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_output/sddp_aperture_reforward_log
+    "-DPATTERN=aperture infeasibility (PLP fasedual)"
+    -P ${CMAKE_SCRIPTS_DIR}/check_log_contains.cmake
+)
+set_tests_properties(e2e_sddp_aperture_reforward_log PROPERTIES
+  TIMEOUT 300
+  LABELS "sddp")
+
+# No state variables (sddp_options.stateless_mode = auto, default): the
+# training is skipped and each phase is solved once; LB = UB = 279 000 USD,
+# gap 0, converged.  The log carries the single-pass line.
+add_sddp_case(sddp_nostate_3phase sddp_nostate_3phase.json
+  CASE_DIR sddp_nostate_3phase MAX_ITERATIONS 20
+  GOLDEN golden.json)
+add_test(
+  NAME e2e_sddp_nostate_3phase_log
+  COMMAND ${CMAKE_COMMAND}
+    -DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}
+    -DINPUT_FILE=${CASES_DIR}/sddp_nostate_3phase/sddp_nostate_3phase.json
+    -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_output/sddp_nostate_3phase_log
+    "-DPATTERN=solved once in simulation mode (training skipped)"
+    -P ${CMAKE_SCRIPTS_DIR}/check_log_contains.cmake
+)
+set_tests_properties(e2e_sddp_nostate_3phase_log PROPERTIES
+  TIMEOUT 300
+  LABELS "sddp")
+
+# Battery end-of-phase SoC face (charge vs curtail at zero cost): the
+# default simulation_state_mode = training keeps the simulation on the
+# training trajectory (LB = UB = sim UB = 20,803.99 USD; the end SoC is
+# not pinned, it sits on the face).  With battery_cost_eps = 0.1 USD/MWh
+# the face collapses to the single optimal end SoC s* = 115 MWh.
+add_sddp_case(sddp_bess_degeneracy sddp_bess_degeneracy.json
+  CASE_DIR sddp_bess_degeneracy MAX_ITERATIONS 40
+  GOLDEN golden.json)
+add_sddp_case(sddp_bess_degeneracy_eps sddp_bess_degeneracy.json
+  CASE_DIR sddp_bess_degeneracy MAX_ITERATIONS 40
+  EXTRA_SET "model_options.battery_cost_eps=0.1"
+  GOLDEN golden_eps.json)
 
 # Converged runs (iter=50) across all three low-memory modes.
 add_sddp_case(sddp_hydro_3phase_iter50_off sddp_hydro_3phase.json
@@ -1533,3 +1850,37 @@ if(_bat_sf_2y)
   set_tests_properties(ext_battery_single_flow_case_2y PROPERTIES
     LABELS "battery;slow" TIMEOUT 7200 RUN_SERIAL TRUE)
 endif()
+
+# ---- A check runs its solve (keep this block last) ----
+# Every DEPENDS of this directory means "reads the output of" (a _check /
+# _validate / _compare of its _solve, a hot-start load of the save run).
+# DEPENDS only orders tests that are both selected: `ctest
+# --rerun-failed`, `-R <check>` or a label split that keeps the check but
+# not its solve ran the check against a missing or STALE output dir --
+# the tanda 22 "master" re-run of e2e_wtt_travel_*_sddp_check reported
+# "solution.csv: missing" for that reason alone.  Each dependency is now
+# also a fixture (FIXTURES_SETUP named after it), so ctest adds the solve
+# to any selection holding the check, and a failed solve marks the check
+# "Not Run" instead of checking a stale output.  Ordering is unchanged.
+get_property(_gtopt_fx_tests DIRECTORY PROPERTY TESTS)
+foreach(_t IN LISTS _gtopt_fx_tests)
+  get_test_property("${_t}" DEPENDS _deps)
+  if(NOT _deps)
+    continue()
+  endif()
+  foreach(_d IN LISTS _deps)
+    if(NOT TEST "${_d}")
+      continue()
+    endif()
+    set_property(TEST "${_d}" APPEND PROPERTY FIXTURES_SETUP "fx_${_d}")
+    set_property(TEST "${_t}" APPEND PROPERTY FIXTURES_REQUIRED "fx_${_d}")
+  endforeach()
+endforeach()
+# Regression: selecting only a check pulls in its solve.
+add_test(NAME e2e_check_selects_its_solve
+  COMMAND ${CMAKE_CTEST_COMMAND} --show-only=json-v1
+          -R "^e2e_wtt_travel_lag_sddp_check$"
+  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(e2e_check_selects_its_solve PROPERTIES
+  PASS_REGULAR_EXPRESSION "\"name\" *: *\"e2e_wtt_travel_lag_sddp_solve\""
+  TIMEOUT 120)

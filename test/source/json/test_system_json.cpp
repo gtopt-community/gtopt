@@ -5,6 +5,8 @@
 #include <doctest/doctest.h>
 #include <gtopt/json/json_system.hpp>
 
+#include "../json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 TEST_CASE("System daw json test 1")
@@ -46,7 +48,7 @@ TEST_CASE("System daw json test 1")
      }]
 })";
 
-  gtopt::System sys = daw::json::from_json<gtopt::System>(json_data);
+  gtopt::System sys = gtopt::test_json::system_from_json(json_data);
 
   using gtopt::False;
   using gtopt::True;
@@ -150,7 +152,7 @@ TEST_CASE("System daw json test 3")
 
   // BENCHMARK("read system")
   {
-    sys = daw::json::from_json<gtopt::System>(json_data);
+    sys = gtopt::test_json::system_from_json(json_data);
     // return sys.name;
   };
 

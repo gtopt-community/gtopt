@@ -106,6 +106,8 @@ function(gtopt_add_solver_plugin)
     TARGET_DIRECTORY ${_P_NAME}
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
   )
+  # Every plugin module (WindowsRuntimeDlls.cmake stages their imports).
+  set_property(GLOBAL APPEND PROPERTY GTOPT_PLUGIN_MODULE_TARGETS ${_P_NAME})
   # The table is generated once the directory has added every library the
   # plugin links (the osi plugin adds Clp/Cbc after this call).
   set(_inc_dir "${CMAKE_CURRENT_BINARY_DIR}/${_P_NAME}_linked_libraries")
@@ -168,21 +170,36 @@ function(gtopt_add_solver_plugin)
   gtopt_install_with_rpath(${_P_NAME} lib/gtopt/plugins)
 
   # Build-id manifest: `<plugin>.so.build-id` next to the plugin, written
-  # after every link from the ELF note (readelf -n).  One sidecar per plugin
+  # after every link from the ELF note (readelf -n; on macOS the Mach-O
+  # LC_UUID, otool -l).  One sidecar per plugin
   # (not one shared file) so parallel plugin links never race on it.
   # SolverRegistry compares the plugin's build-id with it BEFORE dlopen and
   # refuses a mismatch (a .so swapped or copied without its manifest).
   # Installed with the plugin: install-time RPATH_SET / strip keep the note.
-  if(CMAKE_READELF AND NOT APPLE AND NOT WIN32)
+  # macOS: the plugin's own LC_UUID (otool -l) takes the build-id's place.
+  set(_bid_tool "")
+  if(APPLE)
+    if(CMAKE_OTOOL)
+      set(_bid_tool "-DOTOOL=${CMAKE_OTOOL}")
+    else()
+      find_program(GTOPT_OTOOL otool)
+      if(GTOPT_OTOOL)
+        set(_bid_tool "-DOTOOL=${GTOPT_OTOOL}")
+      endif()
+    endif()
+  elseif(CMAKE_READELF AND NOT WIN32)
+    set(_bid_tool "-DREADELF=${CMAKE_READELF}")
+  endif()
+  if(_bid_tool)
     add_custom_command(TARGET ${_P_NAME} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} "-DREADELF=${CMAKE_READELF}"
+      COMMAND ${CMAKE_COMMAND} "${_bid_tool}"
               "-DFILE=$<TARGET_FILE:${_P_NAME}>"
               -P "${GTOPT_PLUGIN_CMAKE_DIR}/PluginBuildIdManifest.cmake"
       COMMENT "Writing build-id manifest for ${_P_NAME}"
       VERBATIM
     )
     set(_bid_optional "")
-    if(GTOPT_SEALED)
+    if(GTOPT_SEALED OR GTOPT_INSTALL_BUILT_PLUGINS_ONLY)
       set(_bid_optional OPTIONAL)  # see gtopt_install_with_rpath
     endif()
     install(FILES "$<TARGET_FILE:${_P_NAME}>.build-id"
@@ -205,7 +222,7 @@ endfunction()
 _gtopt_plugin_linked_libraries(<target> <inc_dir>)  (internal, deferred)
 
 Generate ``<inc_dir>/gtopt_plugin_linked_libraries.inc`` -- soname, GNU
-build-id (else SHA-256) and real path of every shared library ``<target>``
+build-id (Mach-O: install name and LC_UUID; else SHA-256) and real path of every shared library ``<target>``
 links -- with PluginLinkedLibraries.cmake, as a build step that reruns when
 one of those libraries changes.  Imported targets are resolved to their
 files (INTERFACE targets one level through INTERFACE_LINK_LIBRARIES).
@@ -252,10 +269,29 @@ function(_gtopt_plugin_linked_libraries _target _inc_dir)
   if(CMAKE_READELF AND NOT APPLE AND NOT WIN32)
     set(_readelf "${CMAKE_READELF}")
   endif()
+  # Mach-O (macOS): otool reads the install name (LC_ID_DYLIB) and LC_UUID.
+  set(_otool "")
+  set(_arch "")
+  if(APPLE)
+    if(CMAKE_OTOOL)
+      set(_otool "${CMAKE_OTOOL}")
+    else()
+      find_program(_otool_prog otool)
+      if(_otool_prog)
+        set(_otool "${_otool_prog}")
+      endif()
+    endif()
+    if(CMAKE_OSX_ARCHITECTURES)
+      list(GET CMAKE_OSX_ARCHITECTURES 0 _arch)
+    else()
+      set(_arch "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+  endif()
   file(MAKE_DIRECTORY "${_inc_dir}")
   add_custom_command(
     OUTPUT "${_out}"
-    COMMAND ${CMAKE_COMMAND} "-DREADELF=${_readelf}" "-DLIBS=${_joined}"
+    COMMAND ${CMAKE_COMMAND} "-DREADELF=${_readelf}" "-DOTOOL=${_otool}"
+            "-DARCH=${_arch}" "-DLIBS=${_joined}"
             "-DOUT=${_out}" "-DFULL_HASH=${GTOPT_SOLVER_LIB_FULL_HASH}"
             -P "${_script}"
     DEPENDS ${_files} "${_script}"

@@ -63,7 +63,7 @@ def test_run_state_notice_priority() -> None:
     assert (
         RunState(**base, quit_pending=True, shutdown_msg="x")
         .notice[0]
-        .startswith("Terminate gtopt now?")
+        .startswith("Stop gtopt now?")
     )
     assert RunState(**base, shutdown_msg="stopping…").notice == (
         "stopping…",

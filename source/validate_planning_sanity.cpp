@@ -22,6 +22,7 @@
  */
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <format>
@@ -36,10 +37,10 @@
 #include <vector>
 
 #include <gtopt/field_sched.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/validate_planning.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -103,9 +104,9 @@ template<typename OptFieldSched>
 }
 
 /// True when `sid` names the element with `uid` / `name`.
-[[nodiscard]] bool refers_to(const SingleId& sid,
-                             Uid uid,
-                             std::string_view name) noexcept
+[[nodiscard]] bool sanity_refers_to(const SingleId& sid,
+                                    Uid uid,
+                                    std::string_view name) noexcept
 {
   if (const auto* u = std::get_if<Uid>(&sid)) {
     return *u == uid;
@@ -126,7 +127,7 @@ public:
 
   void add(double score, std::string label)
   {
-    spdlog::debug("Sanity: {}", label);
+    SPDLOG_DEBUG("Sanity: {}", label);
     ++m_count_;
     m_items_.emplace_back(score, std::move(label));
   }
@@ -408,23 +409,23 @@ void check_zero_capacity_units(ValidationResult& result,
       continue;
     }
     std::vector<std::string_view> why;
-    const bool committed =
-        std::ranges::any_of(sys.commitment_array,
-                            [&gen](const Commitment& c)
-                            {
-                              return !is_inactive(c.active)
-                                  && refers_to(c.generator, gen.uid, gen.name);
-                            });
+    const bool committed = std::ranges::any_of(
+        sys.commitment_array,
+        [&gen](const Commitment& c)
+        {
+          return !is_inactive(c.active)
+              && sanity_refers_to(c.generator, gen.uid, gen.name);
+        });
     if (committed) {
       why.emplace_back("UC commitment");
     }
-    const bool simple_committed =
-        std::ranges::any_of(sys.simple_commitment_array,
-                            [&gen](const SimpleCommitment& c)
-                            {
-                              return !is_inactive(c.active)
-                                  && refers_to(c.generator, gen.uid, gen.name);
-                            });
+    const bool simple_committed = std::ranges::any_of(
+        sys.simple_commitment_array,
+        [&gen](const SimpleCommitment& c)
+        {
+          return !is_inactive(c.active)
+              && sanity_refers_to(c.generator, gen.uid, gen.name);
+        });
     if (simple_committed) {
       why.emplace_back("simple commitment");
     }
@@ -518,13 +519,40 @@ struct LineImpedance
   double x_eff;  ///< |X| / V² — the quantity the LP and the tie test use
 };
 
-/// kV class of a line: "transformer" when both bus voltages are known and
-/// differ, else the bus (or line) voltage.  1.0 is the per-unit
-/// placeholder and counts as unknown.
+/// True when the line is tagged a transformer (`type: "transformer"`,
+/// any case / surrounding blanks): e.g. a `gtopt-net reduce` equivalent
+/// whose two representatives share a kV but whose corridor crosses one.
+[[nodiscard]] bool tagged_transformer(const Line& line)
+{
+  if (!line.type) {
+    return false;
+  }
+  constexpr std::string_view blanks = " \t";
+  std::string_view t {*line.type};
+  const auto first = t.find_first_not_of(blanks);
+  if (first == std::string_view::npos) {
+    return false;
+  }
+  t = t.substr(first, t.find_last_not_of(blanks) - first + 1);
+  constexpr std::string_view tag = "transformer";
+  return std::ranges::equal(
+      t,
+      tag,
+      [](char a, char b)
+      { return std::tolower(static_cast<unsigned char>(a)) == b; });
+}
+
+/// kV class of a line: "transformer" when the line is tagged one or both
+/// bus voltages are known and differ, else the bus (or line) voltage.  1.0
+/// is the per-unit placeholder and counts as unknown.
 [[nodiscard]] std::string kv_class_label(std::optional<double> va,
                                          std::optional<double> vb,
-                                         std::optional<double> vline)
+                                         std::optional<double> vline,
+                                         bool tagged = false)
 {
+  if (tagged) {
+    return "transformer";
+  }
   const auto known = [](std::optional<double> v)
   { return v && *v > 1.0 ? v : std::nullopt; };
   va = known(va);
@@ -547,18 +575,22 @@ struct LineImpedance
   return v[mid];
 }
 
-/// `x_floor`: the effective zero-impedance floor on `|X|/V²`
+/// `x_floor_levels` / `x_floor`: the effective zero-impedance floor on
+/// `|X|/V²` per voltage level (`PlanningLP::tiny_reactance_level_floors`,
+/// read with `tie_floor_at`), else the scalar
 /// (`PlanningLP::effective_tiny_reactance_threshold`) — lines below it
 /// are ties / DC links with no KVL flow term, so their X/R is not checked
 /// (they stay in the kV-class outlier test, which hunts unit bugs).  `r_floor`:
 /// the per-unit resistance floor (`dc_line_resistance_threshold`) — a line
 /// below it is made lossless, so its X/R is meaningless.
-void check_line_impedance(ValidationResult& result,
-                          const System& sys,
-                          const SanityOptions& opts,
-                          std::size_t max_listed,
-                          double x_floor,
-                          double r_floor)
+void check_line_impedance(
+    ValidationResult& result,
+    const System& sys,
+    const SanityOptions& opts,
+    std::size_t max_listed,
+    const std::vector<std::pair<double, double>>& x_floor_levels,
+    double x_floor,
+    double r_floor)
 {
   std::unordered_map<Uid, std::optional<double>> kv_by_uid;
   std::unordered_map<std::string_view, std::optional<double>> kv_by_name;
@@ -577,8 +609,10 @@ void check_line_impedance(ValidationResult& result,
   };
 
   const double xr_max = opts.effective_line_xr_max();
+  const double trafo_xr_max = opts.effective_transformer_xr_max();
   const double x_pu_max = opts.effective_line_x_pu_max();
   Offenders xr_off {max_listed};
+  Offenders trafo_xr_off {max_listed};
   Offenders xpu_off {max_listed};
   std::vector<LineImpedance> lines;
 
@@ -596,12 +630,23 @@ void check_line_impedance(ValidationResult& result,
     // X/R is moot on a zero-impedance tie (no KVL flow term, lossless by
     // default) and on a line below the R floor (made lossless).  Ties stay
     // in the kV-class outlier test below: that one hunts unit bugs.
-    const bool is_tie = x_eff < x_floor;
+    const bool is_tie = x_eff < tie_floor_at(x_floor_levels, v, x_floor);
     const auto r = magnitude(line.resistance);
-    if (!is_tie && r && *r > 0.0 && *r / (v * v) >= r_floor && *x / *r > xr_max)
-    {
-      xr_off.add(*x / *r,
-                 std::format("Line '{}' X/R={:.3g}", line.name, *x / *r));
+    auto kv_class = kv_class_label(bus_kv(line.bus_a),
+                                   bus_kv(line.bus_b),
+                                   vline,
+                                   tagged_transformer(line));
+    // A transformer's R carries only its copper loss: its X/R is judged
+    // against its own (higher) ceiling.
+    const bool is_transformer = kv_class == "transformer";
+    if (!is_tie && r && *r > 0.0 && *r / (v * v) >= r_floor) {
+      const double xr = *x / *r;
+      if (is_transformer && xr > trafo_xr_max) {
+        trafo_xr_off.add(
+            xr, std::format("Transformer '{}' X/R={:.3g}", line.name, xr));
+      } else if (!is_transformer && xr > xr_max) {
+        xr_off.add(xr, std::format("Line '{}' X/R={:.3g}", line.name, xr));
+      }
     }
     if (vline && *vline > 1.0) {
       const double x_pu = 100.0 * x_eff;  // 100 MVA base
@@ -614,8 +659,7 @@ void check_line_impedance(ValidationResult& result,
     }
     lines.push_back({
         .name = line.name,
-        .kv_class =
-            kv_class_label(bus_kv(line.bus_a), bus_kv(line.bus_b), vline),
+        .kv_class = std::move(kv_class),
         .x_eff = x_eff,
     });
   }
@@ -657,6 +701,10 @@ void check_line_impedance(ValidationResult& result,
   xr_off.summarise(
       result,
       std::format("{} line(s) with X/R > {:g}", xr_off.count(), xr_max));
+  trafo_xr_off.summarise(result,
+                         std::format("{} transformer(s) with X/R > {:g}",
+                                     trafo_xr_off.count(),
+                                     trafo_xr_max));
   xpu_off.summarise(result,
                     std::format("{} line(s) with reactance above {:g} p.u. "
                                 "(100 MVA base) for their kV — check the "
@@ -690,13 +738,18 @@ void check_reserve_levels(ValidationResult& result,
     for (const auto& seg : rule->segments) {
       level = std::max(level, seg.volume);
     }
-    if (level <= 0.0) {
+    if (level <= 0.0 || rule_reservoirs(*rule).size() != 1) {
+      // No level, or a `reservoirs` sum: its breakpoints are levels of
+      // the summed storage, not of any one reservoir.
       return;
     }
     const auto it = std::ranges::find_if(
         sys.reservoir_array,
         [&rule](const Reservoir& r)
-        { return refers_to(rule->reservoir, r.uid, r.name); });
+        {
+          return sanity_refers_to(
+              rule_reservoirs(*rule).front(), r.uid, r.name);
+        });
     if (it == sys.reservoir_array.end()) {
       return;  // dangling reference — reported by the integrity check
     }
@@ -740,9 +793,104 @@ void check_reserve_levels(ValidationResult& result,
                             off.count()));
 }
 
+// ── (f) state-dependent bound rules under SDDP / cascade ──────────────────
+
+/// `bound_rule`s on the `reservoir_volume` axis set column bounds in
+/// `update_lp` as a (possibly step, non-convex) function of the
+/// stage-start volume.  The Benders cuts never see that dependence, so
+/// under `sddp` / `cascade` they may be invalid (LB > UB even in a
+/// deterministic run).  One summary warning; never an error.
+void check_state_bound_rules(ValidationResult& result,
+                             const Planning& planning,
+                             const SanityOptions& opts,
+                             std::size_t max_listed)
+{
+  if (!opts.effective_state_bound_rule_check()) {
+    return;
+  }
+  const auto method = planning.options.method.value_or(MethodType::monolithic);
+  if (method == MethodType::monolithic) {
+    return;
+  }
+  const auto& sys = planning.system;
+  const auto reservoir_label = [&sys](const SingleId& sid) -> std::string
+  {
+    if (const auto* n = std::get_if<Name>(&sid)) {
+      return *n;
+    }
+    const auto it =
+        std::ranges::find_if(sys.reservoir_array,
+                             [&sid](const Reservoir& r)
+                             { return sanity_refers_to(sid, r.uid, r.name); });
+    return it != sys.reservoir_array.end()
+        ? it->name
+        : std::format("uid {}", std::get<Uid>(sid));
+  };
+
+  Offenders off {max_listed};
+  const auto note = [&](std::string_view cls,
+                        std::string_view name,
+                        const std::optional<RightBoundRule>& rule)
+  {
+    if (!rule || rule->axis != BoundRuleAxis::reservoir_volume
+        || rule->segments.empty())
+    {
+      return;  // month axis / empty rule: no state dependence
+    }
+    const auto sids = rule_reservoirs(*rule);
+    if (sids.size() == 1) {
+      off.add(0.0,
+              std::format("{} '{}' (reservoir '{}')",
+                          cls,
+                          name,
+                          reservoir_label(sids.front())));
+      return;
+    }
+    std::vector<std::string> labels;
+    labels.reserve(sids.size());
+    for (const auto& sid : sids) {
+      labels.push_back(reservoir_label(sid));
+    }
+    off.add(0.0,
+            std::format("{} '{}' (sum of reservoirs '{}')",
+                        cls,
+                        name,
+                        std::ranges::to<std::string>(std::views::join_with(
+                            labels, std::string_view {"' + '"}))));
+  };
+  for (const auto& fr : sys.flow_right_array) {
+    if (!is_inactive(fr.active)) {
+      note("FlowRight", fr.name, fr.bound_rule);
+    }
+  }
+  for (const auto& vr : sys.volume_right_array) {
+    if (!is_inactive(vr.active)) {
+      note("VolumeRight", vr.name, vr.bound_rule);
+    }
+  }
+  if (off.count() == 0) {
+    return;
+  }
+  result.warnings.push_back(std::format(
+      "Sanity: method = {}: {} bound_rule(s) driven by a reservoir volume "
+      "— {}.  update_lp sets these bounds from the stage-start volume, a "
+      "dependence the Benders cuts never see: cut validity is not "
+      "guaranteed and a negative gap (LB > UB) can appear even in a "
+      "deterministic run.  When a valid bound is required, replace the "
+      "rule by state-linked linear rows (e.g. the concave envelope "
+      "`flow_right('x').flow <= a + b * reservoir('R').eini` in PAMPL); "
+      "sanity_options.state_bound_rule_check = false silences this "
+      "warning (docs/methods/sddp.md §8.1)",
+      enum_name(method),
+      off.count(),
+      off.top()));
+}
+
 }  // namespace
 
-void check_model_sanity(ValidationResult& result, const Planning& planning)
+void check_model_sanity_part(ValidationResult& result,
+                             const Planning& planning,
+                             std::size_t part)
 {
   const auto& opts = planning.options.sanity_options;
   if (!opts.effective_enable()) {
@@ -750,20 +898,50 @@ void check_model_sanity(ValidationResult& result, const Planning& planning)
   }
   const auto max_listed = static_cast<std::size_t>(
       std::max(opts.effective_max_offenders(), Int {1}));
-  check_reward_vs_fail_cost(result, planning, opts, max_listed);
-  check_reward_vs_coupled_penalty(result, planning.system, opts, max_listed);
-  check_profiles(result, planning.system, opts, max_listed);
-  check_zero_capacity_units(result, planning.system, max_listed);
-  check_negative_pmin(result, planning.system, max_listed);
-  check_line_impedance(
-      result,
-      planning.system,
-      opts,
-      max_listed,
-      PlanningLP::effective_tiny_reactance_threshold(planning),
-      planning.options.model_options.dc_line_resistance_threshold.value_or(
-          PlanningOptionsLP::default_dc_line_resistance_threshold));
-  check_reserve_levels(result, planning.system, max_listed);
+  switch (part) {
+    case 0:
+      check_reward_vs_fail_cost(result, planning, opts, max_listed);
+      break;
+    case 1:
+      check_reward_vs_coupled_penalty(
+          result, planning.system, opts, max_listed);
+      break;
+    case 2:
+      check_profiles(result, planning.system, opts, max_listed);
+      break;
+    case 3:
+      check_zero_capacity_units(result, planning.system, max_listed);
+      break;
+    case 4:
+      check_negative_pmin(result, planning.system, max_listed);
+      break;
+    case 5:
+      check_line_impedance(
+          result,
+          planning.system,
+          opts,
+          max_listed,
+          PlanningLP::tiny_reactance_level_floors(planning),
+          PlanningLP::effective_tiny_reactance_threshold(planning),
+          planning.options.model_options.dc_line_resistance_threshold.value_or(
+              PlanningOptionsLP::default_dc_line_resistance_threshold));
+      break;
+    case 6:
+      check_reserve_levels(result, planning.system, max_listed);
+      break;
+    case 7:
+      check_state_bound_rules(result, planning, opts, max_listed);
+      break;
+    default:
+      break;
+  }
+}
+
+void check_model_sanity(ValidationResult& result, const Planning& planning)
+{
+  for (std::size_t part = 0; part < kModelSanityParts; ++part) {
+    check_model_sanity_part(result, planning, part);
+  }
 }
 
 }  // namespace gtopt

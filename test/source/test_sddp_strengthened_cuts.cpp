@@ -551,7 +551,7 @@ TEST_CASE(  // NOLINT
             .scene_index = SceneIndex {0},
             .phase_index = PhaseIndex {0},
         };
-        StateVariable svar(key, source_col, /*scost=*/0.0, 1.0, LpContext {});
+        StateVariable svar(key, source_col, 1.0, LpContext {});
         svar.set_col_sol(0.4);  // v̂ (var_scale = 1 → physical 0.4)
 
         std::vector<StateVarLink> links = {

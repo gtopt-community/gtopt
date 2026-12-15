@@ -15,6 +15,7 @@
   "pmax": 6.6,
   "bus": "Aysen",
   "gcost": 0.0,
+  "vset": 1.03,
   "profile": "hydro"
  },
  {
@@ -24,6 +25,7 @@
   "pmax": 2.8,
   "bus": "Aysen",
   "gcost": 268.25,
+  "vset": 1.03,
   "litres_per_mwh": 256.2
  },
  {
@@ -33,6 +35,7 @@
   "pmax": 9.68,
   "bus": "Chacabuco",
   "gcost": 261.36,
+  "vset": 1.03,
   "litres_per_mwh": 249.4
  },
  {
@@ -54,6 +57,7 @@
   "pmax": 10.5,
   "bus": "LagoAtravesado",
   "gcost": 0.0,
+  "vset": 1.03,
   "profile": "hydro"
  },
  {
@@ -63,6 +67,7 @@
   "pmax": 1.625,
   "bus": "Manihuales",
   "gcost": 317.95,
+  "vset": 1.03,
   "litres_per_mwh": 305.9
  },
  {
@@ -96,6 +101,7 @@
   "pmax": 3.0,
   "bus": "SanVictor",
   "gcost": 0.0,
+  "vset": 1.03,
   "profile": "hydro"
  },
  {
@@ -105,6 +111,7 @@
   "pmax": 11.275,
   "bus": "Tehuelche",
   "gcost": 264.31,
+  "vset": 1.03,
   "litres_per_mwh": 252.3
  },
  {
@@ -114,6 +121,7 @@
   "pmax": 6.4,
   "bus": "Tehuelche",
   "gcost": 264.31,
+  "vset": 1.03,
   "litres_per_mwh": 252.3
  }
 ]

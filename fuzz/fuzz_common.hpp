@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #include <spdlog/spdlog.h>
 #include <unistd.h>
@@ -31,19 +32,36 @@ namespace gtopt::fuzz
   return {reinterpret_cast<const char*>(data), size};
 }
 
-/// A private scratch directory (mkdtemp under $TMPDIR), one per process.
+/// A private scratch directory (mkdtemp under $TMPDIR), one per process;
+/// removed at normal process exit, so the corpus replay ctests
+/// (replay_main.cpp) leave nothing behind (a crash keeps it).
 [[nodiscard]] inline const std::filesystem::path& scratch_dir()
 {
-  static const std::filesystem::path dir = []
+  struct Dir
   {
-    auto templ =
-        (std::filesystem::temp_directory_path() / "gtopt_fuzz_XXXXXX").string();
-    if (::mkdtemp(templ.data()) == nullptr) {
-      std::abort();
+    std::filesystem::path path;
+    Dir()
+    {
+      auto templ =
+          (std::filesystem::temp_directory_path() / "gtopt_fuzz_XXXXXX")
+              .string();
+      if (::mkdtemp(templ.data()) == nullptr) {
+        std::abort();
+      }
+      path = templ;
     }
-    return std::filesystem::path {templ};
-  }();
-  return dir;
+    Dir(const Dir&) = delete;
+    Dir(Dir&&) = delete;
+    Dir& operator=(const Dir&) = delete;
+    Dir& operator=(Dir&&) = delete;
+    ~Dir()
+    {
+      std::error_code ec;
+      std::filesystem::remove_all(path, ec);
+    }
+  };
+  static const Dir dir;
+  return dir.path;
 }
 
 /// Write the input to `<scratch>/<name>` and return that path.

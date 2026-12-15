@@ -11,7 +11,8 @@ from gtopt_reduce_network._topology import build_line_graph
 
 
 def test_parallel_merge_two_identical_lines() -> None:
-    """Two parallel X=0.2 lines → one equivalent X=0.1, F=110."""
+    """Two parallel X=0.2 lines → one equivalent X=0.1, F=100: equal
+    shares, so the 50 MW line binds at a 100 MW group flow (not 50+60)."""
     raw = {
         "options": {},
         "simulation": {},
@@ -47,7 +48,7 @@ def test_parallel_merge_two_identical_lines() -> None:
     assert len(sr.surviving_line_uids) == 1
     # parallel of 0.2 || 0.2, in p.u. on 100 MVA (V = 1 → 100·X)
     assert sr.surviving_x[0] == pytest.approx(10.0)
-    assert sr.surviving_fab[0] == pytest.approx(110.0)
+    assert sr.surviving_fab[0] == pytest.approx(100.0)
     assert sr.surviving_buses == [1, 2]
     # Both originals must point to the same equivalent line.
     eqs = sorted({r.equivalent_line_uid for r in sr.linemap})

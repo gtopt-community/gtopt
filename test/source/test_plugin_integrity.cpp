@@ -20,19 +20,30 @@
 #include <iterator>
 #include <memory>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include <dlfcn.h>
 #include <doctest/doctest.h>
-#include <elf.h>
-#include <gnu/libc-version.h>
 #include <gtopt/build_info.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/solver_registry.hpp>
-#include <link.h>
 #include <unistd.h>
+
+// The ELF reader tests need an ELF host (glibc); macOS has neither
+// header and read_elf_identity() reports "not available" there.
+#if __has_include(<elf.h>) && __has_include(<gnu/libc-version.h>)
+#  include <elf.h>
+#  include <gnu/libc-version.h>
+#  include <link.h>
+#  define PI_ELF_HOST 1
+#else
+#  define PI_ELF_HOST 0
+#endif
 
 #include "config_test_helpers.hpp"
 #include "log_capture.hpp"
@@ -58,6 +69,7 @@ void pi_write_file(const std::filesystem::path& p, std::string_view text)
   out << text;
 }
 
+#if PI_ELF_HOST
 /// `readelf -n <file>` build-id, or "" when readelf is unavailable.
 std::string pi_readelf_build_id(const std::filesystem::path& file)
 {
@@ -92,8 +104,11 @@ int pi_anchor_function()
   return 42;
 }
 
+#endif  // PI_ELF_HOST
+
 }  // namespace
 
+#if PI_ELF_HOST
 TEST_CASE("read_elf_identity - test executable build-id")  // NOLINT
 {
   const std::filesystem::path self = "/proc/self/exe";
@@ -142,6 +157,31 @@ TEST_CASE("find_loaded_object - shared library and null")  // NOLINT
   REQUIRE(on_disk.has_value());
   CHECK(on_disk.value_or(ElfIdentity {}).build_id == obj.build_id);
   CHECK(on_disk.value_or(ElfIdentity {}).soname.starts_with("libc.so"));
+}
+
+TEST_CASE("find_loaded_object_dladdr agrees with the ELF form")  // NOLINT
+{
+  // The dladdr form is what macOS uses (no ELF there): path and main
+  // program flag must match dl_iterate_phdr's; it has no build-id.
+  CHECK_FALSE(find_loaded_object_dladdr(nullptr).has_value());
+  for (const auto* addr :
+       {
+           // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+           reinterpret_cast<const void*>(&pi_anchor_function),
+           // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+           reinterpret_cast<const void*>(&::gnu_get_libc_version),
+       })
+  {
+    const auto elf = find_loaded_object(addr);
+    const auto dl = find_loaded_object_dladdr(addr);
+    REQUIRE(elf.has_value());
+    REQUIRE(dl.has_value());
+    const auto e = elf.value_or(LoadedObject {});
+    const auto d = dl.value_or(LoadedObject {});
+    CHECK(d.path == e.path);
+    CHECK(d.is_main_program == e.is_main_program);
+    CHECK(d.build_id.empty());
+  }
 }
 
 TEST_CASE("read_elf_identity - errors")  // NOLINT
@@ -276,6 +316,292 @@ TEST_CASE("read_elf_identity - wrapping string table offset")  // NOLINT
   CHECK(ok.value_or(ElfIdentity {}).soname == "libevil.so");
   std::filesystem::remove_all(dir);
 }
+#endif  // PI_ELF_HOST
+
+// ── Mach-O identity (macOS plugins; parsed on every host) ─────────────────
+
+namespace
+{
+
+void pi_put_u32(std::vector<std::byte>& out, std::uint32_t v)
+{
+  for (unsigned shift = 0; shift < 32; shift += 8) {
+    out.push_back(static_cast<std::byte>((v >> shift) & 0xffU));
+  }
+}
+
+/// A minimal 64-bit Mach-O dylib image: header, LC_ID_DYLIB @p name and
+/// LC_UUID 00 11 22 .. ff (load commands padded to 8 bytes).
+std::vector<std::byte> pi_macho_image(std::string_view name, bool with_uuid)
+{
+  std::vector<std::byte> cmds;
+  // LC_ID_DYLIB: cmd, cmdsize, name offset 24, timestamp, versions, name.
+  const auto id_size =
+      static_cast<std::uint32_t>((24 + name.size() + 1 + 7) / 8 * 8);
+  pi_put_u32(cmds, 0xdU);
+  pi_put_u32(cmds, id_size);
+  pi_put_u32(cmds, 24);
+  pi_put_u32(cmds, 2);
+  pi_put_u32(cmds, 0x10000U);
+  pi_put_u32(cmds, 0x10000U);
+  for (const char c : name) {
+    cmds.push_back(static_cast<std::byte>(c));
+  }
+  cmds.resize(cmds.size() + (id_size - 24 - name.size()), std::byte {0});
+  std::uint32_t ncmds = 1;
+  if (with_uuid) {
+    pi_put_u32(cmds, 0x1bU);
+    pi_put_u32(cmds, 24);
+    for (unsigned i = 0; i < 16; ++i) {
+      cmds.push_back(static_cast<std::byte>(i * 0x11U));
+    }
+    ++ncmds;
+  }
+  std::vector<std::byte> image;
+  pi_put_u32(image, 0xfeedfacfU);  // MH_MAGIC_64
+  pi_put_u32(image, 0x0100000cU);  // CPU_TYPE_ARM64
+  pi_put_u32(image, 0);
+  pi_put_u32(image, 6);  // MH_DYLIB
+  pi_put_u32(image, ncmds);
+  pi_put_u32(image, static_cast<std::uint32_t>(cmds.size()));
+  pi_put_u32(image, 0);
+  pi_put_u32(image, 0);
+  image.insert(image.end(), cmds.begin(), cmds.end());
+  return image;
+}
+
+}  // namespace
+
+TEST_CASE("parse_macho_identity - install name and LC_UUID")  // NOLINT
+{
+  const std::string name = "/opt/homebrew/opt/highs/lib/libhighs.1.16.dylib";
+  const auto image = pi_macho_image(name, /*with_uuid=*/true);
+  const auto id = parse_macho_identity(image);
+  REQUIRE(id.has_value());
+  const auto v = id.value_or(MachOIdentity {});
+  CHECK(v.install_name == name);
+  // Same spelling as the build-time record (otool's uuid, no dashes).
+  CHECK(v.uuid == "00112233445566778899aabbccddeeff");
+
+  SUBCASE("trailing file content is ignored")
+  {
+    auto longer = image;
+    longer.resize(longer.size() + 4096, std::byte {0x5a});
+    CHECK(parse_macho_identity(longer).value_or(MachOIdentity {}).uuid
+          == v.uuid);
+  }
+
+  SUBCASE("no LC_UUID: empty id, install name kept")
+  {
+    const auto r = parse_macho_identity(pi_macho_image("@rpath/libx.dylib",
+                                                       /*with_uuid=*/false));
+    REQUIRE(r.has_value());
+    CHECK(r.value_or(MachOIdentity {}).uuid.empty());
+    CHECK(r.value_or(MachOIdentity {}).install_name == "@rpath/libx.dylib");
+  }
+}
+
+TEST_CASE("parse_macho_identity - malformed images are errors")  // NOLINT
+{
+  const auto good = pi_macho_image("libh.dylib", /*with_uuid=*/true);
+
+  SUBCASE("short buffer")
+  {
+    CHECK_FALSE(parse_macho_identity(std::span(good).first(16)).has_value());
+    CHECK_FALSE(parse_macho_identity({}).has_value());
+  }
+
+  SUBCASE("ELF magic is not Mach-O")
+  {
+    auto elf = good;
+    elf[0] = std::byte {0x7f};
+    elf[1] = std::byte {'E'};
+    elf[2] = std::byte {'L'};
+    elf[3] = std::byte {'F'};
+    const auto r = parse_macho_identity(elf);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("not a 64-bit"));
+  }
+
+  SUBCASE("sizeofcmds past the end")
+  {
+    auto bad = good;
+    bad[20] = std::byte {0xff};
+    bad[21] = std::byte {0xff};
+    CHECK_FALSE(parse_macho_identity(bad).has_value());
+  }
+
+  SUBCASE("a load command larger than the commands")
+  {
+    auto bad = good;
+    bad[32 + 4] = std::byte {0xff};  // cmdsize of LC_ID_DYLIB
+    bad[32 + 5] = std::byte {0x7f};
+    const auto r = parse_macho_identity(bad);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("bad size"));
+  }
+
+  SUBCASE("ncmds beyond sizeofcmds: truncated, never read past it")
+  {
+    auto bad = good;
+    bad[16] = std::byte {9};
+    const auto r = parse_macho_identity(bad);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("truncated"));
+  }
+
+  SUBCASE("install name without NUL stops at the command end")
+  {
+    auto open = pi_macho_image("abcdefgh", /*with_uuid=*/false);
+    // 24 + 8 + 1 -> padded to 40: fill the padding with non-NUL bytes.
+    for (std::size_t i = 32 + 24 + 8; i < 32 + 40; ++i) {
+      open[i] = std::byte {'z'};
+    }
+    const auto r = parse_macho_identity(open);
+    REQUIRE(r.has_value());
+    CHECK(r.value_or(MachOIdentity {}).install_name == "abcdefghzzzzzzzz");
+  }
+}
+
+namespace
+{
+
+void pi_put_be32(std::vector<std::byte>& out, std::uint32_t v)
+{
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    out.push_back(
+        static_cast<std::byte>((v >> static_cast<unsigned>(shift)) & 0xffU));
+  }
+}
+
+void pi_write_bytes(const std::filesystem::path& p,
+                    const std::vector<std::byte>& bytes)
+{
+  std::ofstream out(p, std::ios::binary);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  out.write(reinterpret_cast<const char*>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()));
+}
+
+/// A universal file: an x86_64 slice with @p other, then an arm64 slice
+/// with @p arm64 (each at a 4096-aligned offset).
+std::vector<std::byte> pi_fat_image(const std::vector<std::byte>& other,
+                                    const std::vector<std::byte>& arm64)
+{
+  std::vector<std::byte> out;
+  pi_put_be32(out, 0xcafebabeU);
+  pi_put_be32(out, 2);
+  const std::uint32_t off1 = 4096;
+  const std::uint32_t off2 = 8192;
+  for (const auto& [cpu, off, size] :
+       {std::tuple {0x01000007U, off1, other.size()},
+        std::tuple {0x0100000cU, off2, arm64.size()}})
+  {
+    pi_put_be32(out, cpu);
+    pi_put_be32(out, 0);
+    pi_put_be32(out, off);
+    pi_put_be32(out, static_cast<std::uint32_t>(size));
+    pi_put_be32(out, 12);
+  }
+  out.resize(off1, std::byte {0});
+  out.insert(out.end(), other.begin(), other.end());
+  out.resize(off2, std::byte {0});
+  out.insert(out.end(), arm64.begin(), arm64.end());
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("read_macho_identity / read_file_build_id - plugin files")  // NOLINT
+{
+  // The plugin file's own id on macOS: its LC_UUID, as the build-id
+  // manifest written by PluginBuildIdManifest.cmake (otool -l) records it.
+  const auto dir = pi_make_tmp_dir("macho_file");
+  const auto image =
+      pi_macho_image("@rpath/libgtopt_solver_x.so", /*with_uuid=*/true);
+
+  SUBCASE("thin image")
+  {
+    const auto f = dir / "thin.so";
+    pi_write_bytes(f, image);
+    const auto id = read_macho_identity(f);
+    REQUIRE(id.has_value());
+    CHECK(id.value_or(MachOIdentity {}).uuid
+          == "00112233445566778899aabbccddeeff");
+    CHECK(read_file_build_id(f).value_or("")
+          == "00112233445566778899aabbccddeeff");
+    // The manifest check then compares it like an ELF build-id.
+    const auto ok = check_plugin_build_id(
+        f.string(),
+        std::string_view {"00112233445566778899aabbccddeeff"},
+        std::string_view {"00112233445566778899aabbccddeeff"},
+        PluginIntegrityPolicy {.mode = PluginCheckMode::error});
+    CHECK(ok.status == "match");
+    const auto bad = check_plugin_build_id(
+        f.string(),
+        std::string_view {"deadbeefdeadbeefdeadbeefdeadbeef"},
+        std::string_view {"00112233445566778899aabbccddeeff"},
+        PluginIntegrityPolicy {.mode = PluginCheckMode::error});
+    CHECK(bad.verdict == IntegrityVerdict::refuse);
+  }
+
+  SUBCASE("universal file: the slice of the requested CPU type")
+  {
+    auto other = pi_macho_image("@rpath/other.so", /*with_uuid=*/false);
+    const auto f = dir / "fat.so";
+    pi_write_bytes(f, pi_fat_image(other, image));
+    CHECK(read_macho_identity(f, 0x0100000cU).value_or(MachOIdentity {}).uuid
+          == "00112233445566778899aabbccddeeff");
+    const auto x86 = read_macho_identity(f, 0x01000007U);
+    REQUIRE(x86.has_value());
+    CHECK(x86.value_or(MachOIdentity {}).install_name == "@rpath/other.so");
+    CHECK(x86.value_or(MachOIdentity {}).uuid.empty());
+    const auto none = read_macho_identity(f, 0x12345678U);
+    REQUIRE_FALSE(none.has_value());
+    CHECK(none.error().contains("without a slice"));
+  }
+
+  SUBCASE("truncated, foreign or missing files are errors")
+  {
+    const auto cut = dir / "cut.so";
+    pi_write_bytes(cut,
+                   std::vector<std::byte>(image.begin(), image.begin() + 40));
+    CHECK_FALSE(read_macho_identity(cut).has_value());
+    const auto text = dir / "text.so";
+    pi_write_file(text, "not a binary at all, just some text\n");
+    CHECK_FALSE(read_macho_identity(text).has_value());
+    CHECK_FALSE(read_file_build_id(text).has_value());
+    CHECK_FALSE(read_macho_identity(dir / "missing.so").has_value());
+    auto huge = image;
+    huge[20] = std::byte {0};
+    huge[21] = std::byte {0};
+    huge[22] = std::byte {0};
+    huge[23] = std::byte {0x40};  // sizeofcmds = 1 GiB
+    const auto h = dir / "huge.so";
+    pi_write_bytes(h, huge);
+    const auto r = read_macho_identity(h);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("too large"));
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
+#ifdef __APPLE__
+TEST_CASE("find_loaded_object_dladdr reads the Mach-O LC_UUID")  // NOLINT
+{
+  // libSystem's getpid: the image header in the dyld shared cache still
+  // carries LC_ID_DYLIB and LC_UUID.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  const auto obj =
+      find_loaded_object_dladdr(reinterpret_cast<const void*>(&::getpid));
+  REQUIRE(obj.has_value());
+  const auto o = obj.value_or(LoadedObject {});
+  CHECK(o.build_id.size() == 32);
+  CHECK(o.soname.starts_with("/usr/lib/"));
+  CHECK_FALSE(o.is_main_program);
+}
+#endif
 
 TEST_CASE("parse_build_id_manifest")  // NOLINT
 {
@@ -600,6 +926,58 @@ TEST_CASE("resolve_in_runpath")  // NOLINT
   CHECK(resolve_in_runpath("libfake.so.1", {"${ORIGIN}/lib"}, dir) == canon);
   CHECK(resolve_in_runpath("libfake.so.1", {"/nonexistent"}, dir).empty());
   CHECK(resolve_in_runpath("", {"$ORIGIN/lib"}, dir).empty());
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("origin_dependencies")  // NOLINT
+{
+  const auto dir = pi_make_tmp_dir("origin_deps");
+  std::filesystem::create_directories(dir / "plugins");
+  std::filesystem::create_directories(dir / "abs");
+  pi_write_file(dir / "plugins" / "libhighs.so.1", "x");
+  pi_write_file(dir / "plugins" / "libnext.so.2", "x");
+  pi_write_file(dir / "abs" / "libnext.so.2", "x");
+  const auto plugins = std::filesystem::canonical(dir / "plugins");
+  const auto abs = std::filesystem::canonical(dir / "abs");
+
+  SUBCASE("$ORIGIN entries give the libraries next to the plugin")
+  {
+    const auto got =
+        origin_dependencies({"libhighs.so.1", "libspdlog.so.1.17", "libc.so.6"},
+                            {"$ORIGIN", "$ORIGIN/../.."},
+                            dir / "plugins");
+    REQUIRE(got.size() == 1);
+    CHECK(got.front() == plugins / "libhighs.so.1");
+  }
+  SUBCASE("${ORIGIN} spelling")
+  {
+    const auto got =
+        origin_dependencies({"libhighs.so.1"}, {"${ORIGIN}"}, dir / "plugins");
+    REQUIRE(got.size() == 1);
+    CHECK(got.front() == plugins / "libhighs.so.1");
+  }
+  SUBCASE("an earlier absolute entry wins, as for the loader")
+  {
+    const auto got = origin_dependencies({"libnext.so.2", "libhighs.so.1"},
+                                         {abs.string(), "$ORIGIN"},
+                                         dir / "plugins");
+    REQUIRE(got.size() == 1);
+    CHECK(got.front() == plugins / "libhighs.so.1");
+  }
+  SUBCASE("a missing absolute entry falls through to $ORIGIN")
+  {
+    const auto got = origin_dependencies(
+        {"libhighs.so.1"}, {"/nonexistent/lib", "$ORIGIN"}, dir / "plugins");
+    REQUIRE(got.size() == 1);
+    CHECK(got.front() == plugins / "libhighs.so.1");
+  }
+  SUBCASE("no $ORIGIN entry, empty origin: nothing")
+  {
+    CHECK(
+        origin_dependencies({"libhighs.so.1"}, {abs.string()}, dir / "plugins")
+            .empty());
+    CHECK(origin_dependencies({"libhighs.so.1"}, {"$ORIGIN"}, {}).empty());
+  }
   std::filesystem::remove_all(dir);
 }
 

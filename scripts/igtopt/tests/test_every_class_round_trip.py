@@ -160,6 +160,13 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
     "hydrogen_demand_array": [
         {"uid": 1, "name": "h2d", "hydrogen_node": "h2", "lmax": 0.5}
     ],
+    "commodity_node_array": [{"uid": 1, "name": "dsl"}],
+    "commodity_storage_array": [
+        {"uid": 1, "name": "dsl_tank", "commodity_node": "dsl", "emax": 10, "eini": 5}
+    ],
+    "commodity_demand_array": [
+        {"uid": 1, "name": "dsl_use", "commodity_node": "dsl", "lmax": 0.5}
+    ],
     "ammonia_node_array": [{"uid": 1, "name": "nh3"}],
     "ammonia_storage_array": [
         {"uid": 1, "name": "nh3s", "ammonia_node": "nh3", "emax": 10, "eini": 5}

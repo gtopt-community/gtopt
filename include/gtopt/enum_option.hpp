@@ -46,6 +46,8 @@
 #include <string>
 #include <string_view>
 
+#include <gtopt/logging.hpp>
+
 namespace gtopt
 {
 
@@ -67,6 +69,9 @@ struct EnumEntry
   std::string_view name;
   E value;
   bool is_alias = false;
+  /// Non-empty: a deprecated spelling; @ref require_enum still accepts it
+  /// and logs a warning naming this canonical value.
+  std::string_view deprecated_for {};
 };
 
 namespace detail
@@ -218,11 +223,21 @@ template<NamedEnum E>
 [[nodiscard]] auto require_enum(std::string_view option_name,
                                 std::string_view value) -> E
 {
-  if (auto opt = enum_from_name<E>(value)) {
-    return *opt;
-  }
   const auto entries = enum_entries(
       E {});  // NOLINT(bugprone-invalid-enum-default-initialization)
+  const auto it =
+      std::ranges::find_if(entries,
+                           [value](const EnumEntry<E>& e)
+                           { return detail::ascii_iequals(e.name, value); });
+  if (it != entries.end()) {
+    if (!it->deprecated_for.empty()) {
+      SPDLOG_WARN("option '{}': value '{}' is deprecated, use '{}'",
+                  option_name,
+                  value,
+                  it->deprecated_for);
+    }
+    return it->value;
+  }
   std::string valid;
   for (const auto& e : entries) {
     if (e.is_alias) {

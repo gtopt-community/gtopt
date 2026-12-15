@@ -41,6 +41,7 @@
 #include <gtopt/thermal_storage_lp.hpp>
 #include <gtopt/variable_scale.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -206,6 +207,7 @@ void check_same_physics(const std::vector<StorageSnapshot>& a,
     "model_options": {{
       "use_single_bus": true,
       "demand_fail_cost": 5000,
+      "energy_scale_mode": "magnitude",
       "auto_scale_batteries": {}
     }}
   }},
@@ -732,7 +734,7 @@ TEST_CASE("auto_scale_storage - options gate each class")  // NOLINT
 
 TEST_CASE("auto_scale_storage - JSON options round trip")  // NOLINT
 {
-  const auto planning = daw::json::from_json<Planning>(R"({
+  const auto planning = gtopt::test_json::planning_from_json(R"({
     "options": {"model_options": {"auto_scale_batteries": false,
                                   "auto_scale_storage": true}}
   })");
@@ -818,9 +820,9 @@ TEST_CASE("auto_scale_reservoirs - class-wide entry and sentinel")  // NOLINT
 
 TEST_CASE("Storage auto-scale - battery-only LP is invariant")  // NOLINT
 {
-  const auto on = solve_mono(daw::json::from_json<Planning>(
+  const auto on = solve_mono(gtopt::test_json::planning_from_json(
       mixed_case_json(/*batteries_on=*/true, /*with_reservoir=*/false)));
-  const auto off = solve_mono(daw::json::from_json<Planning>(
+  const auto off = solve_mono(gtopt::test_json::planning_from_json(
       mixed_case_json(/*batteries_on=*/false, /*with_reservoir=*/false)));
 
   REQUIRE(on.batteries.size() == 3);
@@ -851,10 +853,10 @@ TEST_CASE("Storage auto-scale - battery-only LP is invariant")  // NOLINT
 TEST_CASE(
     "Storage auto-scale - battery + 10 TWh reservoir LP is invariant")  // NOLINT
 {
-  const auto on = solve_mono(
-      daw::json::from_json<Planning>(mixed_case_json(/*batteries_on=*/true)));
-  const auto off = solve_mono(
-      daw::json::from_json<Planning>(mixed_case_json(/*batteries_on=*/false)));
+  const auto on = solve_mono(gtopt::test_json::planning_from_json(
+      mixed_case_json(/*batteries_on=*/true)));
+  const auto off = solve_mono(gtopt::test_json::planning_from_json(
+      mixed_case_json(/*batteries_on=*/false)));
 
   REQUIRE(on.reservoirs.size() == 1);
   // The reservoir keeps its historical scale in both runs.
@@ -871,8 +873,8 @@ TEST_CASE(
                             [](double d) { return std::abs(d) > 50.0; }));
 
   // auto-scale off for every class reproduces the off run as well.
-  auto all_off =
-      daw::json::from_json<Planning>(mixed_case_json(/*batteries_on=*/true));
+  auto all_off = gtopt::test_json::planning_from_json(
+      mixed_case_json(/*batteries_on=*/true));
   all_off.options.model_options.auto_scale_batteries = false;
   all_off.options.model_options.auto_scale_storage = false;
   const auto legacy = solve_mono(std::move(all_off));
@@ -887,12 +889,12 @@ TEST_CASE("Storage auto-scale - written outputs are identical")  // NOLINT
 {
   const auto dir_on = gtopt::test::unique_test_dir("storscale_out_on");
   const auto dir_off = gtopt::test::unique_test_dir("storscale_out_off");
-  std::ignore = solve_mono(
-      daw::json::from_json<Planning>(mixed_case_json(/*batteries_on=*/true)),
-      dir_on);
-  std::ignore = solve_mono(
-      daw::json::from_json<Planning>(mixed_case_json(/*batteries_on=*/false)),
-      dir_off);
+  std::ignore = solve_mono(gtopt::test_json::planning_from_json(
+                               mixed_case_json(/*batteries_on=*/true)),
+                           dir_on);
+  std::ignore = solve_mono(gtopt::test_json::planning_from_json(
+                               mixed_case_json(/*batteries_on=*/false)),
+                           dir_off);
 
   const auto a = read_csv_numbers(dir_on);
   const auto b = read_csv_numbers(dir_off);
@@ -987,6 +989,10 @@ template<typename ElementLP>
   };
   planning.options.model_options.demand_fail_cost = 1000.0;
   planning.options.model_options.auto_scale_storage = storage_on;
+  // This file tests the size rule (energy_scale_mode = magnitude);
+  // the energy-factor modes are covered by
+  // test_energy_equivalent_factor.cpp.
+  planning.options.model_options.energy_scale_mode = "magnitude";
   PlanningLP planning_lp(std::move(planning));
   const auto result = planning_lp.resolve();
   REQUIRE(result.has_value());
@@ -1287,6 +1293,7 @@ namespace
       },
   };
   planning.options.model_options.auto_scale_batteries = batteries_on;
+  planning.options.model_options.energy_scale_mode = "magnitude";
   return planning;
 }
 

@@ -29,14 +29,12 @@
 #include <string>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
 
 using namespace gtopt;
@@ -121,8 +119,7 @@ constexpr double kBoundLoad = 250.0;
 
 [[nodiscard]] BoundResult bound_solve(const BoundKnobs& k)
 {
-  auto planning =
-      daw::json::from_json<Planning>(bound_json(k), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(bound_json(k));
   LpMatrixOptions flat;
   flat.col_with_names = true;
   flat.col_with_name_map = true;
@@ -262,8 +259,8 @@ namespace secant_warn_test
 
 void secant_solve(std::string_view line, double tmax, int segments)
 {
-  auto planning = daw::json::from_json<Planning>(
-      secant_json(line, tmax, segments), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      secant_json(line, tmax, segments));
   PlanningLP plp(std::move(planning));
   REQUIRE(plp.resolve().has_value());
 }
@@ -283,9 +280,11 @@ TEST_CASE(  // NOLINT
 
   // a rated line (tmax 60 MW: loss factor 0.06) stays silent
   secant_solve("secant_rated_k1", 60.0, 1);
-  CHECK_FALSE(logs.contains("'secant_rated_k1'"));
+  CHECK_FALSE(
+      logs.contains("line 'secant_rated_k1' uses a single loss secant"));
 
   // the same unrated line with 4 segments is not a secant: silent
   secant_solve("secant_unrated_k4", 1000.0, 4);
-  CHECK_FALSE(logs.contains("'secant_unrated_k4'"));
+  CHECK_FALSE(
+      logs.contains("line 'secant_unrated_k4' uses a single loss secant"));
 }

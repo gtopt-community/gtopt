@@ -21,21 +21,30 @@ exercises the full pipeline:
 
 from __future__ import annotations
 
+import math
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
+import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
 from gtopt_reduce_network import load_case
-from gtopt_shared.testing.external_cases import (
-    missing_case_reason,
-)
+from gtopt_reduce_network._local_simplify import MergeNode
 from gtopt_reduce_network._reduce import ReduceConfig, reduce_case
+from gtopt_shared.dataframe import to_wide_layout
 from gtopt_shared.testing.external_cases import (
     external_case_path,
+    missing_case_reason,
 )
+
+
+def _wide(df: pd.DataFrame) -> pd.DataFrame:
+    """Reducer outputs are long on disk; the checks read them wide."""
+    wide = to_wide_layout(df)
+    assert wide is not None
+    return wide
 
 
 _CASE_REL = "chile/medium_long_term/gtopt_case_2y"
@@ -99,7 +108,8 @@ def test_reduce_2y_emits_three_parquets(case_2y_dir: Path, unique_tag) -> None:
     for field in ("active", "tmax_ab", "tmax_ba"):
         p = line_dir / f"{field}_{unique_tag}.parquet"
         assert p.exists(), f"missing {p}"
-        df = pq.read_table(p).to_pandas()
+        df = to_wide_layout(pq.read_table(p).to_pandas())
+        assert df is not None
         uid_cols = [c for c in df.columns if c.startswith("uid:")]
         assert len(uid_cols) == n_corridors, (
             f"{field}: expected {n_corridors} corridor cols, got {len(uid_cols)}"
@@ -134,11 +144,12 @@ def test_reduce_2y_rewrites_json_to_new_stems(case_2y_dir: Path, unique_tag) -> 
 
 
 def test_reduce_2y_invariants(case_2y_dir: Path, unique_tag) -> None:
-    """Smoke physics: where ALL originals in a corridor are active at a
-    given (stage, block), the corridor's tmax_ab should equal the sum
-    of those originals' tmax_ab values at that tick."""
+    """Every corridor's tmax at the first (stage, block) tick equals an
+    independent fold of its originals: series members (local-simplify
+    synthetic lines) take the minimum, parallel ones the sum over the
+    active members, each in the direction it runs along the corridor."""
     case = load_case(case_2y_dir / f"{_CASE_NAME}.json")
-    orig_line_array = list(case.array("line_array"))
+    lines = {int(ln["uid"]): ln for ln in case.array("line_array")}
     cfg = ReduceConfig(
         target_buses=40,
         reduced_tag=unique_tag,
@@ -147,59 +158,87 @@ def test_reduce_2y_invariants(case_2y_dir: Path, unique_tag) -> None:
         loss_mode="off",
     )
     result = reduce_case(case, cfg)
-
-    # Pick a corridor with > 1 original to make the check meaningful.
-    multi_eq = [eq for eq in result.aggregated_lines if len(eq.absorbed) > 1]
-    if not multi_eq:
-        pytest.skip("no multi-original corridor in this reduction")
-
-    eq = multi_eq[0]
-    line_dir = case_2y_dir / "Line"
-    df_act = pq.read_table(line_dir / "active.parquet").to_pandas()
-    df_red_act = pq.read_table(line_dir / f"active_{unique_tag}.parquet").to_pandas()
-    df_tmax = pq.read_table(line_dir / "tmax_ab.parquet").to_pandas()
-    df_red_tmax = pq.read_table(line_dir / f"tmax_ab_{unique_tag}.parquet").to_pandas()
-
-    # Original line scalar tmax_ab fallback for lines NOT in the parquet.
-    orig_scalar = {
-        int(ln["uid"]): float(ln.get("tmax_ab", 0.0))
-        for ln in orig_line_array
-        if isinstance(ln.get("tmax_ab"), (int, float))
-    }
-
-    # Pick a stage where ALL originals in the corridor are active (or
-    # default-active when not in active.parquet).
-    chosen_stage: int | None = None
-    for stage in df_red_act["stage"].astype(int).tolist():
-        all_active = True
-        for u in eq.absorbed:
-            col = f"uid:{u}"
-            if col in df_act.columns:
-                row = df_act.loc[df_act["stage"] == stage, col].iloc[0]
-                if int(row) == 0:
-                    all_active = False
-                    break
-        if all_active:
-            chosen_stage = stage
-            break
-    if chosen_stage is None:
-        pytest.skip("no stage where all originals in chosen corridor are active")
-
-    # First block of the chosen stage.
-    sb_row = df_tmax[df_tmax["stage"] == chosen_stage].iloc[0]
-    red_row = df_red_tmax[df_red_tmax["stage"] == chosen_stage].iloc[0]
-
-    expected = 0.0
-    for u in eq.absorbed:
-        col = f"uid:{u}"
-        expected += (
-            float(sb_row[col]) if col in df_tmax.columns else orig_scalar.get(u, 0.0)
-        )
-    actual = float(red_row[f"uid:{eq.uid}"])
-    assert actual == pytest.approx(expected, rel=1e-9), (
-        f"corridor {eq.uid} at stage {chosen_stage}: "
-        f"expected gated sum {expected}, got {actual}"
+    # the reduction must exercise merged (synthetic) members
+    assert any(
+        u in result.merge_trees for eq in result.aggregated_lines for u in eq.absorbed
     )
+
+    line_dir = case_2y_dir / "Line"
+    act_df = pq.read_table(line_dir / "active.parquet").to_pandas()
+    tmax = {
+        f: pq.read_table(line_dir / f"{f}.parquet").to_pandas()
+        for f in ("tmax_ab", "tmax_ba")
+    }
+    stage, block = (int(v) for v in tmax["tmax_ab"][["stage", "block"]].iloc[0])
+
+    def active(uid: int) -> bool:
+        rows = act_df[(act_df["uid"] == uid) & (act_df["stage"] == stage)]
+        if len(rows):
+            return bool(rows["value"].iloc[0])
+        value = lines[uid].get("active", 1)
+        assert not isinstance(value, str), f"uid {uid}: active stem without data"
+        return bool(value)
+
+    def cap(uid: int, field: str) -> float:
+        df = tmax[field]
+        rows = df[(df["uid"] == uid) & (df["stage"] == stage) & (df["block"] == block)]
+        if len(rows):
+            return float(rows["value"].iloc[0])
+        value = lines[uid].get(field)
+        assert not isinstance(value, str), f"uid {uid}: {field} stem without data"
+        return math.inf if value is None else float(value)
+
+    def fold(node: MergeNode) -> tuple[bool, float, float]:
+        if node.kind == "line":
+            return active(node.uid), cap(node.uid, "tmax_ab"), cap(node.uid, "tmax_ba")
+        parts = []
+        for child, forward in node.children:
+            on, ab, ba = fold(child)
+            parts.append((on, ab, ba) if forward else (on, ba, ab))
+        if node.kind == "series":
+            return (
+                all(p[0] for p in parts),
+                min(p[1] for p in parts),
+                min(p[2] for p in parts),
+            )
+        return (
+            any(p[0] for p in parts),
+            sum(p[1] for p in parts if p[0]),
+            sum(p[2] for p in parts if p[0]),
+        )
+
+    red = {
+        f: _wide(pq.read_table(line_dir / f"{f}_{unique_tag}.parquet").to_pandas())
+        for f in ("tmax_ab", "tmax_ba")
+    }
+    checked = 0
+    for eq in result.aggregated_lines:
+        forward = eq.absorbed_forward or [True] * len(eq.absorbed)
+        members = [
+            (
+                result.merge_trees.get(u)
+                or MergeNode(kind="line", uid=u, a_uid=0, b_uid=0),
+                fwd,
+            )
+            for u, fwd in zip(eq.absorbed, forward)
+        ]
+        _, exp_ab, exp_ba = fold(
+            MergeNode(
+                kind="parallel", uid=eq.uid, a_uid=0, b_uid=0, children=tuple(members)
+            )
+        )
+        for field, expected in (("tmax_ab", exp_ab), ("tmax_ba", exp_ba)):
+            df = red[field]
+            col = f"uid:{eq.uid}"
+            if not math.isfinite(expected):
+                assert col not in df.columns
+                continue
+            row = df[(df["stage"] == stage) & (df["block"] == block)]
+            assert float(row[col].iloc[0]) == pytest.approx(expected, rel=1e-9), (
+                f"corridor {eq.uid} {field} at (stage {stage}, block {block})"
+            )
+            checked += 1
+    assert checked > 0
 
 
 def test_reduce_2y_re_run_does_not_re_aggregate(case_2y_dir: Path, unique_tag) -> None:
@@ -221,7 +260,8 @@ def test_reduce_2y_re_run_does_not_re_aggregate(case_2y_dir: Path, unique_tag) -
     line_dir = case_2y_dir / "Line"
     for field in ("active", "tmax_ab", "tmax_ba"):
         p = line_dir / f"{field}_{unique_tag}.parquet"
-        df = pq.read_table(p).to_pandas()
+        df = to_wide_layout(pq.read_table(p).to_pandas())
+        assert df is not None
         uid_cols = [c for c in df.columns if c.startswith("uid:")]
         # Equivalent line uids start at 100_001 + N; never collide with
         # the original uid range (≤ 330 for this case).

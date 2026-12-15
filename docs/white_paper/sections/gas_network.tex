@@ -267,8 +267,11 @@ condition~\eqref{eq:gas_linepack_end} closes a daily cycle; it can be
 dropped so that the pack is drawn down to the pressure bounds, e.g.\ in
 multi-day supply-interruption studies.  The linearisation overestimates
 the pressure by $(\varrho - \varrho^{r}_a)^2/(2\varrho^{r}_a)$, about
-5\% of the pack for a $\pm 20$~bar swing.  The line pack is held
-within each stage; it is not an SDDP state variable.
+5\% of the pack for a $\pm 20$~bar swing.  The pack level is carried
+across the stages of a phase, the cyclic
+condition~\eqref{eq:gas_linepack_end} binds at the last stage of the
+horizon, and across phases the pack is an SDDP state variable whose cut
+coefficients value the stored gas.
 
 \subsection{Compressor Stations}
 

@@ -28,6 +28,13 @@ GasDemandLP::GasDemandLP(const GasDemand& demand, const InputContext& ic)
 {
 }
 
+bool GasDemandLP::is_built(const SystemContext& sc, const StageLP& stage) const
+{
+  return is_active(stage)
+      && sc.element<GasNodeLP>(GasNodeLPSId {gas_demand().gas_node})
+             .is_active(stage);
+}
+
 bool GasDemandLP::add_to_lp(SystemContext& sc,
                             const ScenarioLP& scenario,
                             const StageLP& stage,
@@ -56,6 +63,9 @@ bool GasDemandLP::add_to_lp(SystemContext& sc,
   // PAMPL `gas_demand.served = load − fail`: the scheduled load rides as
   // the per-block offset, the fail column (when built) as a −1 leg.
   BIndexHolder<std::vector<std::pair<ColIndex, double>>> served_terms;
+  if (fail_cost) {
+    map_reserve_all(blocks.size(), cols, served_terms);
+  }
   for (const auto& block : blocks) {
     const auto buid = block.uid();
     const double load = std::max(0.0, load_.at(stage_uid, buid).value_or(0.0));
@@ -64,7 +74,10 @@ bool GasDemandLP::add_to_lp(SystemContext& sc,
     // The balance row is an equality: shift both bounds by the load.
     brow.lowb += load;
     brow.uppb += load;
-    if (fail_cost) {
+    // ``lp_reduction``: with a zero load the fail column is [0, 0] — not
+    // built (optimum-neutral; `served` = load = 0 reads the offset).
+    const bool zero_load = load == 0.0 && sc.options().lp_reduction();
+    if (fail_cost && !zero_load) {
       const auto col = lp.add_col(SparseCol {
           .lowb = 0.0,
           .uppb = load,
@@ -83,7 +96,7 @@ bool GasDemandLP::add_to_lp(SystemContext& sc,
   const auto st_key = std::tuple {scen_uid, stage_uid};
   sc.add_ampl_variable(
       ampl_name, uid(), ServedName, scenario, stage, served_terms, loads);
-  {
+  if (sc.need_ampl_element_metadata(ampl_name, uid())) {
     AmplElementMetadata metadata;
     metadata.reserve(2);
     if (const auto& t = gas_demand().type) {

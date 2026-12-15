@@ -1,6 +1,10 @@
 # ts2gtopt — Time-Series Projector
 
-Projects **hourly (or finer) time-series data** onto a GTOpt planning horizon,
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
+Projects **hourly (or finer) time-series data** onto a gtopt planning horizon,
 producing block-aggregated schedule files (Parquet or CSV) ready for use as
 GTOpt input.  Also embeds an `hour_block_map` in the output planning JSON so
 that block-level solver results can be reconstructed back into a full hourly
@@ -99,6 +103,7 @@ ts2gtopt demand.csv -y 2023 --verify -o input/
 | `INPUT` (positional) | — | One or more input time-series files (CSV or Parquet) |
 | `-o, --output DIR` | `.` | Output directory for block-schedule files |
 | `-f, --format {parquet,csv}` | `parquet` | Output file format |
+| `--compress-csv {auto,never,always}` | `auto` | With `-f csv`: schedules >= 4 KiB as `<stem>.csv.zst`; `always` every table, `never` plain (`$GTOPT_COMPRESS_CSV`; [Compressed CSV files](../input-data.md#compressed-csv-files)) |
 | `-c, --compression ALG` | `zstd` | Parquet compression codec (pass `''` to disable) |
 
 ### Horizon source (mutually exclusive)
@@ -128,6 +133,19 @@ If neither is given, an auto-generated horizon is created from `-y`, `-s`, and
 | `-i, --interval-hours H` | auto-detected | Sampling interval of input data in hours |
 | `-t, --time-column COL` | `datetime` | Name of the datetime column in input files |
 | `-a, --agg FUNC` | `mean` | Aggregation function: `mean`, `median`, `min`, `max`, `sum` |
+
+### CSV input dialect
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--csv-delimiter {auto,comma,semicolon}` | `auto` (`$GTOPT_CSV_DELIMITER`) | Field separator of CSV inputs; `auto` reads `;` files as the semicolon/decimal-comma dialect, with a warning |
+| `--csv-decimal {auto,point,comma}` | `auto` (`$GTOPT_CSV_DECIMAL`) | Decimal mark; `auto` = comma in `;` files, point otherwise |
+| `--csv-encoding CODEC` | `utf-8` (`$GTOPT_CSV_ENCODING`) | Text encoding, e.g. `cp1252` / `latin-1` for Excel exports; a UTF-8 BOM is always stripped |
+
+The rules are gtopt's own (docs/input-data.md, "CSV dialect"): a file
+that cannot be read unambiguously (both separators in the header, a
+decimal comma in a `,` file, a thousands separator, cp1252 bytes) is an
+error naming the file, the line and these flags, never a silent misread.
 
 ### Output and verification
 

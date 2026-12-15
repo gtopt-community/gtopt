@@ -229,10 +229,12 @@ class PlexosWriter:
         self.db.write(self.out_dir / XML_NAME)
         self._write_csvs()
         g = self.case.grid
-        with (self.out_dir / BLOCK_LAYOUT).open("w", encoding="utf-8") as fh:
-            fh.write("block_uid,duration\n")
-            for uid, h in zip(g.block_uids, self.hours, strict=True):
-                fh.write(f"{uid},{h}\n")
+        with (self.out_dir / BLOCK_LAYOUT).open(
+            "w", encoding="utf-8", newline=""
+        ) as fh:
+            out = csv.writer(fh, lineterminator="\n")
+            out.writerow(["block_uid", "duration"])
+            out.writerows(zip(g.block_uids, self.hours, strict=True))
         meta = {
             "source": "gtopt2plexos",
             "start_date": self.start_date.isoformat(),

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 from gtopt_shared import safe_archive
 
+from ._scratch import scratch_root
 from .plexos_csv import densify_dated_csv
 
 
@@ -113,6 +114,11 @@ class PlexosBundle:
     #: ``{basename -> path}`` CSVs served instead of the bundle's own
     #: (see :meth:`normalize_dated_csvs`).
     csv_overrides: dict[str, Path] = field(default_factory=dict)
+    #: First day of the conversion horizon: the dated Data Files are read
+    #: by their calendar distance to it (:func:`plexos_csv.bundle_start`).
+    #: Set by ``extract_case`` from the Horizon ``Date From`` (or by
+    #: ``--plexos-start-date``); ``None`` = legacy file-order reading.
+    horizon_start: date | None = None
 
     @property
     def xml_path(self) -> Path:
@@ -162,7 +168,7 @@ class PlexosBundle:
         """
         # released by close() with the bundle
         tmp = tempfile.TemporaryDirectory(  # pylint: disable=consider-using-with
-            prefix="plexos_dense_"
+            prefix="plexos_dense_", dir=scratch_root()
         )
         self._extra_cleanup.append(tmp)
         done = []
@@ -229,7 +235,7 @@ def _locate_xml_file(xml_input: Path) -> PlexosBundle:
         )
     # Lifetime owned by the returned bundle (see ``locate_bundle``).
     # pylint: disable-next=consider-using-with
-    tmp = tempfile.TemporaryDirectory(prefix="plexos2gtopt-")
+    tmp = tempfile.TemporaryDirectory(prefix="plexos2gtopt-", dir=scratch_root())
     xml_name = xml_input.name[: -len(".xz")]
     try:
         out_xml = Path(tmp.name) / xml_name
@@ -239,6 +245,26 @@ def _locate_xml_file(xml_input: Path) -> PlexosBundle:
         tmp.cleanup()
         raise
     logger.info("decompressed PLEXOS XML %s -> %s", xml_input, tmp.name)
+    siblings = sorted(
+        p.name
+        for p in xml_input.parent.iterdir()
+        if p.is_file() and ".csv" in p.name.lower()
+    )
+    if siblings:
+        # The bundle root is the private tempdir: these per-class CSVs
+        # (Nod_Load, Gen_Rating, Hydro_WaterFlows, ...) are NOT read, and
+        # every optional CSV input falls back to the XML statics
+        #.
+        logger.warning(
+            "PLEXOS XML %s is read from a compressed copy, so the %d CSV "
+            "file(s) next to it are ignored (%s%s).  Decompress the XML in "
+            "place (xz -dk) and pass the directory or the plain .xml to "
+            "use them.",
+            xml_input,
+            len(siblings),
+            ", ".join(siblings[:5]),
+            ", ..." if len(siblings) > 5 else "",
+        )
     return PlexosBundle(
         root=Path(tmp.name), source=xml_input, _cleanup=tmp, xml_name=xml_name
     )
@@ -312,7 +338,7 @@ def locate_bundle(input_path: Path) -> PlexosBundle:
     # via ``.close()`` / context-manager exit), so a ``with`` block here
     # would tear it down before the caller has a chance to read anything.
     # pylint: disable-next=consider-using-with
-    tmp = tempfile.TemporaryDirectory(prefix="plexos2gtopt-")
+    tmp = tempfile.TemporaryDirectory(prefix="plexos2gtopt-", dir=scratch_root())
     work = Path(tmp.name)
 
     # Decompress .zip.xz first if applicable.

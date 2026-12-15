@@ -27,7 +27,11 @@ Interactive commands (single-key, no Enter required):
   s  Graceful stop — saves cuts, finishes current iteration
   i  Toggle system stats overlay (from planning JSON)
   h  Toggle help overlay
-  q  Quit — terminate the solver immediately
+  q  Quit — one stop request, like Ctrl-C (graceful, then fast, then
+     immediate)
+
+Ctrl-Z suspends gtopt together with the dashboard (:meth:`pause` /
+:meth:`resume`, driven by :mod:`run_gtopt._interrupt`).
 
 Structure: this module is the *controller* (:class:`SolverDisplay`:
 threads, keys, status polling, stop requests).  The pieces live in
@@ -140,6 +144,7 @@ from .tui.term import (
     UI_MODES,
     AsciiRender as _AsciiRender,
     ascii_wanted,
+    is_foreground,
     is_interactive,
     make_console,
     set_ui_mode,
@@ -241,7 +246,7 @@ _REFRESH_PER_SECOND = 2
 # ``poll_interval``).
 _KEY_INTERVAL = 0.05
 
-# ``q`` terminates the solver; past this run age it asks y/N first.
+# ``q`` asks gtopt to stop; past this run age it asks y/N first.
 _CONFIRM_QUIT_AFTER_S = 60.0
 
 
@@ -308,6 +313,10 @@ class SolverDisplay:  # pylint: disable=too-many-instance-attributes
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # Ctrl-Z: the controller sets ``_pause_req``; the render thread
+        # releases the terminal and acknowledges with ``_paused``.
+        self._pause_req = threading.Event()
+        self._paused = threading.Event()
         self._log_lines: deque[str] = deque(maxlen=_MAX_LOG_LINES)
         self._last_log_key: str | None = None
         self._last_log_repeat = 0
@@ -478,6 +487,30 @@ class SolverDisplay:  # pylint: disable=too-many-instance-attributes
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5.0)
+
+    def pause(self, timeout: float = 2.0) -> None:
+        """Release the terminal before a Ctrl-Z suspend.
+
+        The render thread stops the Live display (cursor restored, last
+        frame left on screen) and leaves cbreak mode; this waits (at most
+        *timeout* s) until it has, so the shell gets a sane terminal.
+        """
+        self._pause_req.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive() and not self.plain_fallback:
+            self._paused.wait(timeout)
+
+    def resume(self) -> None:
+        """Retake the terminal after SIGCONT (redraws the dashboard).
+
+        The render thread restarts the display once run_gtopt is the
+        terminal's foreground job again (after ``bg`` it waits for ``fg``:
+        touching the terminal from the background would stop us again
+        with SIGTTOU).
+        """
+        self._pause_req.clear()
+        with self._lock:
+            self._log_lines.append(">>> resumed")
 
     def print_final(self, result: RunResult | int) -> None:
         """Print a static completion banner after the live display ends.
@@ -854,12 +887,38 @@ class SolverDisplay:  # pylint: disable=too-many-instance-attributes
     def _run_loop(self) -> None:
         from rich.live import Live  # noqa: PLC0415
 
+        try:
+            # One Live "segment" per foreground period: a Ctrl-Z ends the
+            # segment (terminal released), SIGCONT starts the next one.
+            while self._run_segment(Live):
+                if not self._wait_resume():
+                    break
+        except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+            # Never let the TUI thread crash the solver; never die silently.
+            self._fall_back_to_plain(exc)
+
+    def _wait_resume(self) -> bool:
+        """Paused: wait for :meth:`resume` while in the foreground.
+
+        Returns False when the display was stopped meanwhile.
+        """
+        self._paused.set()
+        try:
+            while not self._stop.wait(_KEY_INTERVAL):
+                if not self._pause_req.is_set() and is_foreground():
+                    return True
+            return False
+        finally:
+            self._paused.clear()
+
+    def _run_segment(self, live_cls: Any) -> bool:
+        """Draw the dashboard until stopped (False) or paused (True)."""
         console = self.console
         old_settings = _enter_cbreak()
         cbreak_active = old_settings is not None
         self._keys_enabled = cbreak_active
         try:
-            with Live(
+            with live_cls(
                 self._render(self._build_display()),
                 console=console,
                 refresh_per_second=_REFRESH_PER_SECOND,
@@ -885,6 +944,8 @@ class SolverDisplay:  # pylint: disable=too-many-instance-attributes
                 render_interval = 1.0 / max(1, _REFRESH_PER_SECOND)
                 dirty = False
                 while not self._stop.wait(_KEY_INTERVAL):
+                    if self._pause_req.is_set():
+                        return True  # Ctrl-Z: Live.stop() restores the cursor
                     now = self._clock()
                     # Poll keyboard for interactive commands
                     key = _poll_key(cbreak_active)
@@ -906,8 +967,6 @@ class SolverDisplay:  # pylint: disable=too-many-instance-attributes
                 with self._lock:
                     self._phase_tracker.finish_all()
                 live.update(self._render(self._build_display()))
-        except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-            # Never let the TUI thread crash the solver; never die silently.
-            self._fall_back_to_plain(exc)
+                return False
         finally:
             _exit_cbreak(old_settings)

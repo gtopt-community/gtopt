@@ -15,23 +15,44 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
+#include <optional>
 #include <ranges>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/build_info.hpp>
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/solver_monitor.hpp>
 #include <gtopt/solver_status.hpp>
+#include <gtopt/solver_status_document.hpp>
 #include <unistd.h>
 
+#include "log_capture.hpp"
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
+
+namespace
+{
+
+/// Value at @p path (daw_json_link member path, e.g. `history[0].gap`) of
+/// a status document: the tests read the JSON, they never match its text.
+template<typename T>
+[[nodiscard]] T monitor_json_value(const std::string& json, const char* path)
+{
+  return daw::json::from_json<T>(json, path);
+}
+
+}  // namespace
 
 // ─── SolverStatusSnapshot tests
 // ───────────────────────────────────────────────
@@ -307,45 +328,53 @@ TEST_CASE("write_solver_status produces valid JSON")  // NOLINT
   oss << ifs.rdbuf();
   const auto content = oss.str();
 
-  // Verify key JSON fields are present
-  CHECK(content.find("\"version\": 1") != std::string::npos);
-  CHECK(content.find("\"iteration\": 3") != std::string::npos);
-  CHECK(content.find("\"gap\": 0.05") != std::string::npos);
-  CHECK(content.find("\"converged\": false") != std::string::npos);
-  CHECK(content.find("\"max_iterations\": 100") != std::string::npos);
-  CHECK(content.find("\"min_iterations\": 2") != std::string::npos);
-  CHECK(content.find("\"lower_bound\": 950.0") != std::string::npos);
-  CHECK(content.find("\"upper_bound\": 1000.0") != std::string::npos);
-  CHECK(content.find("\"status\": \"running\"") != std::string::npos);
-  CHECK(content.find("\"current_pass\": 1") != std::string::npos);
-  CHECK(content.find("\"scenes_done\": 4") != std::string::npos);
+  // Verify key JSON fields (parsed, not matched as text)
+  CHECK(monitor_json_value<int>(content, "version") == 1);
+  CHECK(monitor_json_value<int>(content, "iteration") == 3);
+  CHECK(monitor_json_value<double>(content, "gap") == doctest::Approx(0.05));
+  CHECK_FALSE(monitor_json_value<bool>(content, "converged"));
+  CHECK(monitor_json_value<int>(content, "max_iterations") == 100);
+  CHECK(monitor_json_value<int>(content, "min_iterations") == 2);
+  CHECK(monitor_json_value<double>(content, "lower_bound")
+        == doctest::Approx(950.0));
+  CHECK(monitor_json_value<double>(content, "upper_bound")
+        == doctest::Approx(1000.0));
+  CHECK(monitor_json_value<std::string>(content, "status") == "running");
+  CHECK(monitor_json_value<int>(content, "current_pass") == 1);
+  CHECK(monitor_json_value<int>(content, "scenes_done") == 4);
 
   // The gtopt build that wrote the file
   const auto build = build_info();
-  CHECK(content.find(std::format("\"gtopt_version\": \"{}\"", build.version))
-        != std::string::npos);
-  CHECK(content.find(
-            std::format("\"gtopt_revision\": \"{}\"", build.git_revision))
-        != std::string::npos);
+  CHECK(monitor_json_value<std::string>(content, "gtopt_version")
+        == build.version);
+  CHECK(monitor_json_value<std::string>(content, "gtopt_revision")
+        == build.git_revision);
 
   // Verify history array is present with iteration entries
-  CHECK(content.find("\"history\"") != std::string::npos);
-  CHECK(content.find("\"iteration\": 1") != std::string::npos);
-  CHECK(content.find("\"iteration\": 2") != std::string::npos);
+  CHECK(monitor_json_value<int>(content, "history[0].iteration") == 1);
+  CHECK(monitor_json_value<int>(content, "history[1].iteration") == 2);
   // Per-iteration dropped-aperture count (issue #551).
-  CHECK(content.find("\"apertures_dropped\": 0") != std::string::npos);
-  CHECK(content.find("\"apertures_dropped\": 3") != std::string::npos);
-  CHECK(content.find("\"aperture_summary\": {\"solves\": 72, "
-                     "\"infeasible\": 5, \"failed\": 1, "
-                     "\"dropped_last_iteration\": 2, \"fcuts\": 4, "
-                     "\"fcut_fallbacks\": 1, \"fcut_switched\": 2}")
-        != std::string::npos);
+  CHECK(monitor_json_value<int>(content, "history[0].apertures_dropped") == 0);
+  CHECK(monitor_json_value<int>(content, "history[1].apertures_dropped") == 3);
+  CHECK(monitor_json_value<double>(content, "history[1].scene_upper_bounds[0]")
+        == doctest::Approx(1050.0));
+  CHECK(monitor_json_value<int>(content, "aperture_summary.solves") == 72);
+  CHECK(monitor_json_value<int>(content, "aperture_summary.infeasible") == 5);
+  CHECK(monitor_json_value<int>(content, "aperture_summary.failed") == 1);
+  CHECK(monitor_json_value<int>(content,
+                                "aperture_summary.dropped_last_iteration")
+        == 2);
+  CHECK(monitor_json_value<int>(content, "aperture_summary.fcuts") == 4);
+  CHECK(monitor_json_value<int>(content, "aperture_summary.fcut_fallbacks")
+        == 1);
+  CHECK(monitor_json_value<int>(content, "aperture_summary.fcut_switched")
+        == 2);
 
   // Verify realtime monitoring block is present
   CHECK(content.find("\"realtime\"") != std::string::npos);
 
   // Clean up
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 }
 
 TEST_CASE("write_solver_status handles empty results")  // NOLINT
@@ -374,10 +403,10 @@ TEST_CASE("write_solver_status handles empty results")  // NOLINT
   const auto content = oss.str();
 
   // With iteration=0, status should be "initializing"
-  CHECK(content.find("\"status\": \"initializing\"") != std::string::npos);
+  CHECK(monitor_json_value<std::string>(content, "status") == "initializing");
   CHECK(content.find("\"history\": [") != std::string::npos);
 
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 }
 
 TEST_CASE(
@@ -413,14 +442,14 @@ TEST_CASE(
   CHECK(content.find("\"status\": \"converged\"") != std::string::npos);
   CHECK(content.find("\"converged\": true") != std::string::npos);
 
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 }
 
 // ─── Split iteration/realtime status tests ─────────────────────────────────
 
 TEST_CASE(
-    "build_iteration_status_json omits realtime/pool, "
-    "no trailing brace")  // NOLINT
+    "build_iteration_status leaves the realtime/pool members "
+    "to the monitor")  // NOLINT
 {
   using namespace gtopt;
 
@@ -433,26 +462,26 @@ TEST_CASE(
   };
   const std::vector<SDDPIterationResult> results;
 
-  const std::string iter = build_iteration_status_json(results, 1.0, snap);
+  const auto doc = build_iteration_status(results, 1.0, snap);
 
   // Iteration scalars present.
-  CHECK(iter.find("\"version\": 1") != std::string::npos);
-  CHECK(iter.find("\"iteration\": 2") != std::string::npos);
-  CHECK(iter.find("\"history\": [") != std::string::npos);
+  CHECK(doc.version == 1);
+  CHECK(doc.iteration.value_or(-1) == 2);
+  CHECK(doc.history.has_value());
 
   // Realtime + pool block NOT yet present (monitor-owned).
-  CHECK(iter.find("\"realtime\"") == std::string::npos);
-  CHECK(iter.find("\"pool_process_rss_mb\"") == std::string::npos);
+  CHECK_FALSE(doc.realtime.has_value());
+  CHECK_FALSE(doc.pool_process_rss_mb.has_value());
 
-  // Partial document — begins with '{', does NOT end with a closing '}'.
-  REQUIRE_FALSE(iter.empty());
-  CHECK(iter.front() == '{');
-  const auto last = iter.find_last_not_of(" \n\t");
-  CHECK((last != std::string::npos && iter[last] != '}'));
+  // Serialised: one complete JSON object, without the monitor members.
+  const auto json = solver_status_to_json(doc);
+  CHECK(monitor_json_value<int>(json, "iteration") == 2);
+  CHECK_FALSE(json.contains("\"realtime\""));
+  CHECK_FALSE(json.contains("\"pool_process_rss_mb\""));
 }
 
 TEST_CASE(
-    "build_realtime_status_json completes the document with "
+    "fill_realtime completes the document with "
     "pool/realtime keys")  // NOLINT
 {
   using namespace gtopt;
@@ -463,61 +492,239 @@ TEST_CASE(
   };
   const std::vector<SDDPIterationResult> results;
 
-  std::string doc = build_iteration_status_json(results, 0.5, snap);
+  auto doc = build_iteration_status(results, 0.5, snap);
 
   SolverMonitor monitor;  // no thread started; empty ring
-  monitor.build_realtime_status_json(doc);
+  monitor.fill_realtime(doc);
 
-  // Full schema restored: pool_* scalars + realtime block + closing brace.
-  CHECK(doc.find("\"pool_memory_percent\"") != std::string::npos);
-  CHECK(doc.find("\"pool_process_rss_mb\"") != std::string::npos);
-  CHECK(doc.find("\"pool_available_memory_mb\"") != std::string::npos);
-  CHECK(doc.find("\"realtime\"") != std::string::npos);
-  CHECK(doc.find("\"cpu_loads\"") != std::string::npos);
-  CHECK(doc.find("\"active_workers\"") != std::string::npos);
+  // Full schema restored: pool_* scalars + realtime block.
+  CHECK(doc.pool_memory_percent.has_value());
+  CHECK(doc.pool_process_rss_mb.has_value());
+  CHECK(doc.pool_available_memory_mb.has_value());
+  CHECK(doc.realtime.has_value());
 
-  const auto last = doc.find_last_not_of(" \n\t");
-  REQUIRE(last != std::string::npos);
-  CHECK(doc[last] == '}');
+  const auto json = solver_status_to_json(doc);
+  CHECK(json.contains("\"pool_memory_percent\""));
+  CHECK(json.contains("\"pool_process_rss_mb\""));
+  CHECK(json.contains("\"pool_available_memory_mb\""));
+  CHECK(json.contains("\"realtime\""));
+  CHECK(json.contains("\"cpu_loads\""));
+  CHECK(json.contains("\"active_workers\""));
+  CHECK(monitor_json_value<int>(json, "iteration") == 1);
+}
+
+TEST_CASE("solver_status_to_json writes non-finite bounds as absent")  // NOLINT
+{
+  using namespace gtopt;
+
+  const SolverStatusSnapshot snap {
+      .iteration_index = IterationIndex {1},
+      .gap = std::numeric_limits<double>::quiet_NaN(),
+      .lower_bound = -std::numeric_limits<double>::infinity(),
+      .upper_bound = std::numeric_limits<double>::infinity(),
+      .max_iterations = 10,
+  };
+  const auto doc = build_iteration_status({}, 0.5, snap);
+  CHECK_FALSE(doc.gap.has_value());
+  CHECK_FALSE(doc.lower_bound.has_value());
+  CHECK_FALSE(doc.upper_bound.has_value());
+  // Still a valid document (daw_json_link refuses inf / nan).
+  const auto json = solver_status_to_json(doc);
+  REQUIRE_FALSE(json.empty());
+  CHECK_FALSE(json.contains("\"gap\""));
+  // No non-finite VALUE (a bare "inf" also matches plugin paths such as
+  // a build dir under ".../wt-infra-.../plugins").
+  for (const auto* token : {": inf", ": -inf", ": nan", ": NaN", ": Infinity"})
+  {
+    CHECK_FALSE(json.contains(token));
+  }
+  CHECK(monitor_json_value<int>(json, "iteration") == 1);
+}
+
+TEST_CASE(  // NOLINT
+    "solver_status_to_json: non-finite history arrays and boundary")
+{
+  using namespace gtopt;
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+  constexpr double inf = std::numeric_limits<double>::infinity();
+
+  SDDPIterationResult r {};
+  r.iteration_index = IterationIndex {3};
+  r.lower_bound = nan;
+  r.upper_bound = 10.0;
+  r.forward_pass_s = nan;  // non-optional timing: written as 0
+  r.scene_upper_bounds = {1.5, nan, inf};
+  r.scene_lower_bounds = {-inf, 2.5};
+  r.boundary.active = true;
+  r.boundary.terminal_future_cost = nan;
+  r.boundary.alpha_offset = 4.0;
+  r.boundary.corrected_gap = -inf;
+  r.boundary.terminal_in_ub = true;
+
+  const SolverStatusSnapshot snap {
+      .iteration_index = IterationIndex {3},
+      .max_iterations = 10,
+  };
+  const auto doc = build_iteration_status({r}, 1.0, snap);
+  const auto json = solver_status_to_json(doc);
+  // Serialised (daw refuses NaN / inf, so a raw one would give "").
+  REQUIRE_FALSE(json.empty());
+
+  // Per-scene arrays keep every position: a non-finite bound is null.
+  using OptD = std::optional<double>;
+  CHECK(monitor_json_value<OptD>(json, "history[0].scene_upper_bounds[0]")
+            .value_or(0.0)
+        == doctest::Approx(1.5));
+  CHECK_FALSE(
+      monitor_json_value<OptD>(json, "history[0].scene_upper_bounds[1]"));
+  CHECK_FALSE(
+      monitor_json_value<OptD>(json, "history[0].scene_upper_bounds[2]"));
+  CHECK_FALSE(
+      monitor_json_value<OptD>(json, "history[0].scene_lower_bounds[0]"));
+  CHECK(monitor_json_value<OptD>(json, "history[0].scene_lower_bounds[1]")
+            .value_or(0.0)
+        == doctest::Approx(2.5));
+  const auto history = doc.history.value_or(std::vector<StatusHistoryEntry> {});
+  REQUIRE(history.size() == 1);
+  CHECK(history.front().scene_upper_bounds.size() == 3);
+
+  // Scalars: a non-finite optional is left out, a non-finite timing is 0.
+  CHECK_FALSE(monitor_json_value<OptD>(json, "history[0].lower_bound"));
+  CHECK(monitor_json_value<double>(json, "history[0].upper_bound")
+        == doctest::Approx(10.0));
+  CHECK(monitor_json_value<double>(json, "history[0].forward_pass_s")
+        == doctest::Approx(0.0));
+
+  // The boundary block: non-finite members left out, the rest written.
+  const auto bd = history.front().boundary.value_or(StatusBoundary {
+      .terminal_future_cost = 1.0,
+      .corrected_gap = 1.0,
+  });
+  CHECK(history.front().boundary.has_value());
+  CHECK_FALSE(bd.terminal_future_cost.has_value());
+  CHECK_FALSE(bd.corrected_gap.has_value());
+  CHECK_FALSE(monitor_json_value<OptD>(
+      json, "history[0].boundary.terminal_future_cost"));
+  CHECK_FALSE(
+      monitor_json_value<OptD>(json, "history[0].boundary.corrected_gap"));
+  CHECK(monitor_json_value<double>(json, "history[0].boundary.alpha_offset")
+        == doctest::Approx(4.0));
+  CHECK(monitor_json_value<bool>(json, "history[0].boundary.terminal_in_ub"));
+}
+
+TEST_CASE(  // NOLINT
+    "solver_status_to_json: a NaN in a non-optional member is a logged skip")
+{
+  using namespace gtopt;
+  gtopt::test::LogCapture logs;
+
+  // A successful serialisation first: the warning is per run of failures.
+  const SolverStatusDocument good {.status = "running"};
+  REQUIRE_FALSE(solver_status_to_json(good).empty());
+
+  // Built directly, bypassing status_rounded / status_number: daw refuses
+  // NaN, so the document is skipped (never invalid JSON) and a warning
+  // says so.
+  SolverStatusDocument bad {
+      .elapsed_s = std::numeric_limits<double>::quiet_NaN(),
+      .status = "running",
+  };
+  CHECK(solver_status_to_json(bad).empty());
+  CHECK(logs.contains("cannot be serialised"));
+
+  // Repeated failures do not repeat the warning ...
+  logs.clear();
+  CHECK(solver_status_to_json(bad).empty());
+  bad.lp_task_stats = StatusLpTaskStats {
+      .dispatched = 1,
+      .avg_cpu_pct = std::numeric_limits<double>::infinity(),
+  };
+  CHECK(solver_status_to_json(bad).empty());
+  CHECK_FALSE(logs.contains("cannot be serialised"));
+
+  // ... until a success re-arms it.
+  REQUIRE_FALSE(solver_status_to_json(good).empty());
+  CHECK(solver_status_to_json(bad).empty());
+  CHECK(logs.contains("cannot be serialised"));
+
+  // The writer skips an empty document: the previous file stays.
+  const auto tmp_file =
+      (std::filesystem::temp_directory_path()
+       / std::format("gtopt_test_status_nan_{}.json", ::getpid()))
+          .string();
+  SolverMonitor::write_status(solver_status_to_json(good), tmp_file);
+  SolverMonitor::write_status(solver_status_to_json(bad), tmp_file);
+  const std::ifstream ifs(tmp_file);
+  std::ostringstream oss;
+  oss << ifs.rdbuf();
+  CHECK(monitor_json_value<std::string>(oss.str(), "status") == "running");
+  gtopt::test::remove_test_path(tmp_file);
+}
+
+TEST_CASE("StatusLpTaskStats::dispatched is written unsigned")  // NOLINT
+{
+  using namespace gtopt;
+  const SolverStatusDocument doc {
+      .status = "running",
+      .lp_task_stats =
+          StatusLpTaskStats {
+              .dispatched = std::uint64_t {1} << 40U,
+          },
+  };
+  const auto json = solver_status_to_json(doc);
+  CHECK(monitor_json_value<std::uint64_t>(json, "lp_task_stats.dispatched")
+        == (std::uint64_t {1} << 40U));
+}
+
+TEST_CASE("solver_status_to_json escapes strings")  // NOLINT
+{
+  using namespace gtopt;
+
+  SolverStatusDocument doc {
+      .status = "running",
+      .solver = std::string {"odd \"name\"\\path\n"},
+  };
+  const auto json = solver_status_to_json(doc);
+  CHECK(monitor_json_value<std::string>(json, "solver")
+        == "odd \"name\"\\path\n");
 }
 
 TEST_CASE(
     "update_status drives a periodic refresh write off "
-    "the cached iteration JSON")  // NOLINT
+    "the cached iteration document")  // NOLINT
 {
   using namespace gtopt;
 
   const auto tmp_file = (std::filesystem::temp_directory_path()
                          / "gtopt_test_sddp_status_periodic.json")
                             .string();
-  std::filesystem::remove(tmp_file);
-
+  gtopt::test::remove_test_path(tmp_file);
   const SolverStatusSnapshot snap {
       .iteration_index = IterationIndex {7},
       .max_iterations = 20,
   };
   const std::vector<SDDPIterationResult> results;
-  const std::string iter = build_iteration_status_json(results, 3.0, snap);
+  const auto iter = build_iteration_status(results, 3.0, snap);
 
   SolverMonitor monitor;
   monitor.update_status(iter, tmp_file);
 
   // Simulate one monitor tick: it should write the cached iteration data
   // plus a fresh realtime/pool block, producing a complete document.
-  std::string doc = iter;
-  monitor.build_realtime_status_json(doc);
-  SolverMonitor::write_status(doc, tmp_file);
+  auto doc = iter;
+  monitor.fill_realtime(doc);
+  SolverMonitor::write_status(solver_status_to_json(doc), tmp_file);
 
   REQUIRE(std::filesystem::exists(tmp_file));
   const std::ifstream ifs(tmp_file);
   std::ostringstream oss;
   oss << ifs.rdbuf();
   const auto content = oss.str();
-  CHECK(content.find("\"iteration\": 7") != std::string::npos);
+  CHECK(monitor_json_value<int>(content, "iteration") == 7);
   CHECK(content.find("\"realtime\"") != std::string::npos);
   CHECK(content.find("\"pool_process_rss_mb\"") != std::string::npos);
 
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
 }
 
 namespace
@@ -661,5 +868,111 @@ TEST_CASE(  // NOLINT
   CHECK(content.find("\"status\": \"running\"") == std::string::npos);
   CHECK(content.find("\"converged\": false") != std::string::npos);
 
-  std::filesystem::remove(tmp_file);
+  gtopt::test::remove_test_path(tmp_file);
+}
+
+TEST_CASE(  // NOLINT
+    "write_solver_status iteration writes never leave an empty or partial "
+    "status file under a continuous periodic refresh ")
+{
+  using namespace gtopt;
+
+  const auto tmp_file =
+      (std::filesystem::temp_directory_path()
+       / std::format("gtopt_test_sddp_status_race_{}.json", ::getpid()))
+          .string();
+
+  // Interval 0: the sampler rewrites the status file continuously, so it
+  // overlaps the iteration-boundary writes as much as possible.  Before
+  // the fix both writers shared `<path>.tmp` without a common lock, and a
+  // read right after write_solver_status() could see an empty file.
+  FakeMonitorPool pool;
+  SolverMonitor monitor(SolverMonitor::Interval {0});
+  monitor.start(pool, std::chrono::steady_clock::now(), "TestMonitor");
+
+  const auto read_file = [&tmp_file]
+  {
+    const std::ifstream ifs(tmp_file);
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    return oss.str();
+  };
+
+  const std::vector<SDDPIterationResult> results;
+  constexpr int kWrites = 2000;
+  int bad = 0;
+  std::string first_bad;
+  // From iteration 1: iteration 0 is labelled "initializing", not
+  // "running" (build_iteration_status_json), so starting at 0 made this
+  // check fail on every run regardless of any race.
+  for (int i = 1; i <= kWrites; ++i) {
+    const SolverStatusSnapshot live {
+        .iteration_index = IterationIndex {i},
+        .converged = false,
+        .max_iterations = kWrites,
+    };
+    write_solver_status(tmp_file, results, 1.0, live, monitor);
+    const auto content = read_file();
+    const bool ok = content.contains(R"("status": "running")")
+        && content.rfind('}') != std::string::npos;
+    if (!ok && bad++ == 0) {
+      first_bad = std::format(
+          "i={} size={} head={}", i, content.size(), content.substr(0, 160));
+    }
+  }
+  monitor.stop();
+
+  CAPTURE(first_bad);
+  CHECK(bad == 0);
+  CHECK(pool.calls.load() > 0);
+
+  gtopt::test::remove_test_path(tmp_file);
+}
+
+TEST_CASE(  // NOLINT
+    "SolverMonitor: a failing status write only logs and the monitor keeps "
+    "running")
+{
+  using namespace gtopt;
+  using namespace std::chrono_literals;
+  namespace fs = std::filesystem;
+
+  // The status path lies below a regular file: every write fails.
+  const auto dir = fs::temp_directory_path()
+      / std::format("gtopt_test_monitor_fail_{}", ::getpid());
+  fs::create_directories(dir);
+  const auto blocker = dir / "not_a_dir";
+  std::ofstream(blocker) << "x";
+  const auto bad_path = (blocker / "status.json").string();
+
+  // the static writer: no exception, nothing created
+  CHECK_NOTHROW(SolverMonitor::write_status("{}", bad_path));
+  CHECK_FALSE(fs::exists(bad_path));
+
+  FakeMonitorPool pool;
+  SolverMonitor monitor(SolverMonitor::Interval {5});
+  monitor.start(pool, std::chrono::steady_clock::now(), "TestMonFail");
+  const std::vector<SDDPIterationResult> results;
+  for (int i = 0; i < 20; ++i) {
+    const SolverStatusSnapshot live {
+        .iteration_index = IterationIndex {i},
+        .converged = false,
+        .max_iterations = 20,
+    };
+    CHECK_NOTHROW(write_solver_status(bad_path, results, 1.0, live, monitor));
+  }
+  // the sampler keeps ticking (and failing to write) without stopping
+  const auto before = pool.calls.load();
+  std::this_thread::sleep_for(50ms);
+  CHECK(pool.calls.load() > before);
+  monitor.stop();
+
+  std::size_t tmp_left = 0;
+  for (const auto& e : fs::recursive_directory_iterator(dir)) {
+    if (e.path().extension() == ".tmp") {
+      ++tmp_left;
+    }
+  }
+  CHECK(tmp_left == 0);
+  gtopt::test::remove_test_path(dir);
 }

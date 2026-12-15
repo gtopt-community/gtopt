@@ -26,8 +26,11 @@ struct json_data_contract<Bus>
                        json_number_null<"vmax_pu", OptReal>,
                        json_number_null<"reference_voltage", OptReal>,
                        json_number_null<"shunt_q", OptReal>,
+                       json_number_null<"shunt_p", OptReal>,
                        json_bool_null<"ldf_radial", OptBool>,
-                       json_string_null<"network_model", OptName>>;
+                       json_string_null<"network_model", OptName>,
+                       json_number_null<"lat", OptReal>,
+                       json_number_null<"lon", OptReal>>;
 
   constexpr static auto to_json_data(Bus const& bus)
   {
@@ -43,8 +46,11 @@ struct json_data_contract<Bus>
                                  bus.vmax_pu,
                                  bus.reference_voltage,
                                  bus.shunt_q,
+                                 bus.shunt_p,
                                  bus.ldf_radial,
-                                 bus.network_model);
+                                 bus.network_model,
+                                 bus.lat,
+                                 bus.lon);
   }
 };
 

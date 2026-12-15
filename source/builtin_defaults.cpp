@@ -26,9 +26,10 @@
 #include <gtopt/builtin_defaults.hpp>
 #include <gtopt/config_file.hpp>
 #include <gtopt/defaults_file_hash.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/platform/file_security.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/sha256.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -43,16 +44,11 @@ constexpr std::string_view k_meta_schema_key = "schema-version";
 
 [[nodiscard]] bool others_can_write(const fs::path& p) noexcept
 {
-  std::error_code ec;
-  const auto st = fs::status(p, ec);
-  if (ec) {
-    return false;
-  }
-  return (st.permissions() & fs::perms::others_write) != fs::perms::none;
+  return platform::others_can_write(p);
 }
 
 template<typename T>
-[[nodiscard]] std::optional<T> parse_number(std::string_view text)
+[[nodiscard]] std::optional<T> defaults_parse_number(std::string_view text)
 {
   if (text.empty()) {
     return std::nullopt;
@@ -80,7 +76,7 @@ template<typename T>
       "{}{}, {}{}", s.min_open ? '(' : '[', lo, hi, s.max_open ? ')' : ']');
 }
 
-[[nodiscard]] bool in_range(const DefaultSpec& s, double v) noexcept
+[[nodiscard]] bool spec_in_range(const DefaultSpec& s, double v) noexcept
 {
   if (s.min_open ? !(v > s.min) : !(v >= s.min)) {
     return false;
@@ -104,11 +100,11 @@ template<typename T>
           std::format("'{}' is not a boolean (true/false/yes/no/1/0)", text));
 
     case DefaultType::integer: {
-      const auto v = parse_number<std::int64_t>(text);
+      const auto v = defaults_parse_number<std::int64_t>(text);
       if (!v) {
         return std::unexpected(std::format("'{}' is not an integer", text));
       }
-      if (!in_range(spec, static_cast<double>(*v))) {
+      if (!spec_in_range(spec, static_cast<double>(*v))) {
         return std::unexpected(
             std::format("{} is out of range {}", text, range_text(spec)));
       }
@@ -116,12 +112,12 @@ template<typename T>
     }
 
     case DefaultType::real: {
-      const auto v = parse_number<double>(text);
+      const auto v = defaults_parse_number<double>(text);
       if (!v || !std::isfinite(*v)) {
         return std::unexpected(
             std::format("'{}' is not a finite number", text));
       }
-      if (!in_range(spec, *v)) {
+      if (!spec_in_range(spec, *v)) {
         return std::unexpected(
             std::format("{} is out of range {}", text, range_text(spec)));
       }
@@ -224,7 +220,7 @@ std::expected<DefaultsTable, std::string> load_defaults_file(
     if (table.m_sha256_ == *options.expected_sha256) {
       table.m_hash_verified_ = true;
     } else if (options.allow_hash_mismatch) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "defaults file '{}': SHA-256 {} differs from the one this "
           "binary was built with ({}); accepted because "
           "GTOPT_TEST_DEFAULTS_ALLOW_MISMATCH=1",
@@ -266,7 +262,7 @@ std::expected<DefaultsTable, std::string> load_defaults_file(
         errors.push_back(std::format("{}: unknown key", at));
         continue;
       }
-      const auto v = parse_number<int>(e.value);
+      const auto v = defaults_parse_number<int>(e.value);
       if (!v) {
         errors.push_back(
             std::format("{}: '{}' is not an integer", at, e.value));

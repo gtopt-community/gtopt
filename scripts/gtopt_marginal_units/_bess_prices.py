@@ -25,7 +25,6 @@ Sources:
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass
@@ -36,6 +35,7 @@ import numpy as np
 import pandas as pd
 
 from gtopt_check_output._reader import read_table
+from gtopt_shared.json_input import load_json, resolve_json_path
 
 _LOG = logging.getLogger("gtopt_marginal_units.bess_screen")
 
@@ -194,13 +194,12 @@ def _fill_gaps(prices: np.ndarray, max_missing: int) -> np.ndarray:
 
 def load_planning(output_dir: Path, planning: Optional[Path] = None) -> dict[str, Any]:
     """The planning JSON of a run (``planning.json`` in the output dir)."""
-    path = planning or output_dir / "planning.json"
+    path = resolve_json_path(planning or output_dir / "planning.json")
     if not path.is_file():
         raise FileNotFoundError(
             f"{path} not found (pass --planning with the case JSON)"
         )
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
+    return load_json(path)
 
 
 def scenario_probabilities(planning: Mapping[str, Any]) -> dict[int, float]:

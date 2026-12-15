@@ -12,17 +12,22 @@
 // before the fix it was a tree edge in the cycles of l23 and l24, and
 // with l12 open the loop b2-b3-b4 was free.
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
+
+#include "log_capture.hpp"
 
 using namespace gtopt;
 
@@ -215,4 +220,49 @@ TEST_CASE("cycle_basis falls back to node_angle for a multi-cycle switch")
   one.options.model_options.kirchhoff_mode = OptName {"cycle_basis"};
   PlanningLP::resolve_candidate_kirchhoff_mode(one);
   CHECK(one.options.model_options.kirchhoff_mode.value_or("") == "cycle_basis");
+}
+
+TEST_CASE("cycle_basis fallback warning names the lines in line order")
+{
+  // The warning lists (up to five of) the switchable lines that lie in
+  // more than one loop.  They are kept in an ordered set: the list must
+  // follow the line array, not a hash order.
+  const std::string all_lc = R"(,
+        { "uid": 2, "name": "l13_ots", "line": "l13", "relax": true },
+        { "uid": 3, "name": "l14_ots", "line": "l14", "relax": true },
+        { "uid": 4, "name": "l23_ots", "line": "l23", "relax": true },
+        { "uid": 5, "name": "l24_ots", "line": "l24", "relax": true },
+        { "uid": 6, "name": "l34_ots", "line": "l34", "relax": true })";
+  Planning all;
+  all.merge(parse_planning_json(tree_json(150.0, /*l12_open=*/true, all_lc)));
+  all.options.model_options.kirchhoff_mode = OptName {"cycle_basis"};
+  const gtopt::test::LogCapture logs;
+  PlanningLP::resolve_candidate_kirchhoff_mode(all);
+  REQUIRE(all.options.model_options.kirchhoff_mode.value_or("")
+          == "node_angle");
+
+  std::string warning;
+  for (const auto& m : logs.messages()) {
+    if (m.contains("lie in more than one")) {
+      warning = m;
+    }
+  }
+  CAPTURE(warning);
+  REQUIRE_FALSE(warning.empty());
+  constexpr std::array<std::string_view, 6> kOrder {
+      "'l12'",
+      "'l13'",
+      "'l14'",
+      "'l23'",
+      "'l24'",
+      "'l34'",
+  };
+  std::vector<std::size_t> pos;
+  for (const auto name : kOrder) {
+    if (const auto p = warning.find(name); p != std::string::npos) {
+      pos.push_back(p);
+    }
+  }
+  REQUIRE(pos.size() >= 2);
+  CHECK(std::ranges::is_sorted(pos));
 }

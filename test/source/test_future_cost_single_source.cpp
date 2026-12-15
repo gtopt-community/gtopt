@@ -27,6 +27,7 @@
 
 #include "log_capture.hpp"
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -523,8 +524,7 @@ TEST_CASE("FutureCost.iteration_limit filters in both methods")  // NOLINT
 TEST_CASE(  // NOLINT
     "FutureCost relative cuts_file resolves against input_directory")
 {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "gtopt_test_fcss_inputdir";
+  const auto dir = gtopt::test::unique_test_path("gtopt_test_fcss_inputdir");
   std::filesystem::create_directories(dir);
   write_three_iteration_cuts((dir / "bc.csv").string());
 

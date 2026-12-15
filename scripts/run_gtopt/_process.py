@@ -38,13 +38,41 @@ _LEVEL_RE = re.compile(r"\[(critical|error|err)\]", re.IGNORECASE)
 # "[2026-11-25 02:36:16.304] " spdlog timestamp / "gtopt: " stderr prefix.
 _PREFIX_RE = re.compile(r"^(?:\[\d{4}-\d\d-\d\d [\d:.]+\]\s*|gtopt:\s*)+")
 
-#: gtopt's documented exit codes (include/gtopt/gtopt_cli.hpp).
+#: gtopt stopped on request (SIGTERM / SIGINT / SIGHUP), outputs complete.
+EXIT_STOPPED = 4
+#: gtopt stopped on request, outputs incomplete (fast stop, or the
+#: graceful stop could not write everything).
+EXIT_STOPPED_INCOMPLETE = 5
+#: gtopt exited immediately on request (3rd SIGTERM / 2nd SIGINT).
+EXIT_STOPPED_IMMEDIATE = 6
+#: The solve finished but a result file could not be written (logged at
+#: error level, listed in the run manifest); also stdout closed early.
+EXIT_OUTPUT_FAILURE = 7
+
+#: gtopt's documented exit codes (``gtopt::ExitCode``,
+#: include/gtopt/exit_code.hpp; docs/usage.md "Exit codes").
 GTOPT_EXIT_CODES = {
     0: "success",
     1: "non-optimal solution or CLI error",
     2: "input error",
     3: "internal error",
+    EXIT_STOPPED: "stopped on request: outputs complete",
+    EXIT_STOPPED_INCOMPLETE: "stopped on request: outputs incomplete",
+    EXIT_STOPPED_IMMEDIATE: "immediate exit on request: outputs incomplete",
+    EXIT_OUTPUT_FAILURE: "output failure: some result files were not written",
 }
+
+#: Exit codes of a run that ended because someone asked it to stop.
+STOP_EXIT_CODES = frozenset(
+    {EXIT_STOPPED, EXIT_STOPPED_INCOMPLETE, EXIT_STOPPED_IMMEDIATE}
+)
+
+
+def stop_message(rc: int | None) -> str | None:
+    """User message for a stop exit code (4 / 5 / 6), else ``None``."""
+    if rc is None or rc not in STOP_EXIT_CODES:
+        return None
+    return GTOPT_EXIT_CODES[rc]
 
 
 def is_error_line(line: str) -> bool:
@@ -98,7 +126,7 @@ class RunResult:
     log_path: Path | None = None
     output_dir: Path | None = None
     stop_requested: bool = False
-    #: ``"terminated"`` / ``"killed"`` when run_gtopt had to signal gtopt.
+    #: ``"killed"`` when run_gtopt had to SIGKILL gtopt.
     forced: str | None = None
     #: Final ``solver_status.json`` contents (empty when not written).
     status: dict[str, Any] = field(default_factory=dict)
@@ -184,9 +212,10 @@ def _set_parent_death_signal() -> None:
 class SolverProcess:
     """Run gtopt with its stdout+stderr captured (see module docstring).
 
-    The child gets its own session (``start_new_session``) so a terminal
-    Ctrl-C reaches only run_gtopt, which then decides how to stop gtopt
-    (graceful stop request first; see ``_interrupt``).  On Linux the
+    The child gets its own session (``start_new_session``) so terminal
+    signals (Ctrl-C, Ctrl-Z, hang-up) reach only run_gtopt, which then
+    forwards exactly one SIGTERM per stop request and handles Ctrl-Z
+    (see ``_interrupt`` for why gtopt must not share our process group).  On Linux the
     child is also armed with ``PR_SET_PDEATHSIG`` so it never outlives a
     killed run_gtopt.
     """

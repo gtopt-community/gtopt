@@ -255,6 +255,11 @@ gtopt_monitor --status-file <output>/solver_status.json
                            # --no-gui prints one line per poll)
 ```
 
+To stop a run gracefully from another shell (or an agent), use
+`run_gtopt --stop <output_dir|pid>`: it writes the stop file the way gtopt
+trusts it (mode 0600, atomic) and waits for the terminal status — see
+[usage.md](usage.md#stopping-a-run-gracefully-stop-file).
+
 See [scripts-guide.md](scripts-guide.md#run_gtopt) for all options.
 
 ## Regenerating the screenshots

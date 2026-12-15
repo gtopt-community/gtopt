@@ -176,6 +176,14 @@
           "default": 1.0,
           "title": "coefficient"
         },
+        "param_factors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "title": "param factors",
+          "description": "named params multiplying the coefficient (a * b * class(\"uid\").attribute); params are coefficients resolved per stage, so products of params stay linear. A monthly param may be written p[month] (synonym of the bare name)"
+        },
         "class": {
           "type": "string",
           "title": "element class",

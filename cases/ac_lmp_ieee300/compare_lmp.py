@@ -5,7 +5,7 @@
 usage: python compare_lmp.py acopf_lmp.csv LABEL=OUTDIR [LABEL=OUTDIR ...]
 
 For each gtopt output directory: the mean absolute percentage error
-(MAPE) of the bus LMPs (`Bus/balance_dual_s0_p0.csv`, block 1) against
+(MAPE) of the bus LMPs (`Bus/balance_dual`, block 1, any output layout) against
 the AC-OPF LMPs, the max absolute error and the LMP range; the DC-OPF
 reference (lossless, PowerModels) is listed as `dcopf (ref)`.
 """
@@ -13,6 +13,13 @@ reference (lossless, PowerModels) is listed as `dcopf (ref)`.
 import csv
 import sys
 from pathlib import Path
+
+# gtopt_shared of THIS checkout (cases/<case>/ -> <checkout>/scripts).
+_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+if (_SCRIPTS / "gtopt_shared").is_dir() and str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+from gtopt_shared import output_reader  # pylint: disable=wrong-import-position
 
 
 def read_ref(path: Path) -> tuple[dict[int, float], dict[int, float]]:
@@ -25,12 +32,15 @@ def read_ref(path: Path) -> tuple[dict[int, float], dict[int, float]]:
 
 
 def read_gtopt(out: Path) -> dict[int, float]:
-    lmp = {}
-    with (out / "Bus" / "balance_dual_s0_p0.csv").open(encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            if int(r["block"]) == 1:
-                lmp[int(r["uid"])] = float(r["value"])
-    return lmp
+    """Block-1 LMPs ``{bus uid: $/MWh}`` of one gtopt output directory, in
+    any output layout (``per_scene`` / ``per_phase``, CSV or Parquet)."""
+    df = output_reader.read_stream_pandas(out, "Bus/balance_dual", block=1)
+    if df is None:
+        raise FileNotFoundError(f"Bus/balance_dual not found under {out}")
+    return {
+        int(u): float(v)
+        for u, v in zip(df["uid"], df["value"].fillna(0.0), strict=True)
+    }
 
 
 def stats(lmp: dict[int, float], ref: dict[int, float]) -> tuple[float, ...]:

@@ -51,6 +51,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from gtopt_shared import output_reader
 from gtopt_shared.case_reader import GtoptCase
 from gtopt2plexos.writer import PlexosWriter, block_hours
 
@@ -108,21 +109,12 @@ _TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
 def read_output(results: Path, cls: str, name: str) -> pd.DataFrame:
     """A gtopt output table as long ``scenario, stage, block, uid, value``.
 
-    Accepts ``<Class>/<name>.parquet`` (file or hive directory),
-    ``<name>_s<scene>_p<phase>.parquet`` pieces and the ``.csv`` forms;
+    Every output layout (:mod:`gtopt_shared.output_reader`: single file,
+    ``per_phase`` / ``per_scene`` hive Parquet, CSV shards);
     legacy wide ``uid:<N>`` columns are melted.  Missing table: empty.
     """
-    base = results / cls
-    frames: list[pd.DataFrame] = []
-    if base.is_dir():
-        for path in sorted(base.iterdir()):
-            stem = path.name.split(".", 1)[0]
-            if stem != name and not stem.startswith(f"{name}_s"):
-                continue
-            if ".parquet" in path.name:
-                frames.append(pd.read_parquet(path))
-            elif ".csv" in path.name:
-                frames.append(pd.read_csv(path))
+    found = output_reader.read_stream_pandas(results, f"{cls}/{name}")
+    frames = [] if found is None else [found]
     cols = ["scenario", "stage", "block", "uid", "value"]
     if not frames:
         return pd.DataFrame(columns=cols)
@@ -130,6 +122,7 @@ def read_output(results: Path, cls: str, name: str) -> pd.DataFrame:
     if "uid" not in df.columns:
         ids = [c for c in ("scenario", "stage", "block") if c in df.columns]
         uid_cols = [c for c in df.columns if str(c).startswith("uid:")]
+        df = df.drop(columns=[c for c in ("phase", "scene") if c in df.columns])
         df = df.melt(id_vars=ids, value_vars=uid_cols, var_name="uid")
         df["uid"] = df["uid"].str.slice(4)
     for c in ("scenario", "stage", "block", "uid"):

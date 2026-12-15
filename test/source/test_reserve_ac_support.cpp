@@ -43,6 +43,7 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -101,7 +102,7 @@ struct RacBuilt
 std::unique_ptr<RacBuilt> rac_build(const std::string& text, bool ac = false)
 {
   auto b = std::make_unique<RacBuilt>();
-  b->planning = daw::json::from_json<Planning>(text, StrictParsePolicy);
+  b->planning = gtopt::test_json::planning_from_json_strict(text);
   b->planning.options.output_directory =
       gtopt::test::unique_test_dir("reserve_ac").string();
   b->options = std::make_unique<PlanningOptionsLP>(b->planning.options);

@@ -14,6 +14,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
+from gtopt_shared.committed_csv import read_csv_frame
 from gridrecon2gtopt.__main__ import main
 from gridrecon2gtopt.blocks import representative_blocks
 from gridrecon2gtopt.build import (
@@ -250,6 +251,50 @@ def test_build_variants(tmp_path: Path, variant: str) -> None:
         else:
             assert "network_model" not in names["A"]
             assert names["A"]["reference_voltage"] > 0
+        # every bus of the reconstructed feeders is placed (map view)
+        assert all("lat" in b and "lon" in b for b in s["bus_array"])
+        assert "lat" in names["reg1"]
+    assert gens["pv_solar"]["lat"] < 0.0 and gens["pv_solar"]["lon"] < 0.0
+    assert all(-90 <= b["lat"] <= 90 for b in s["bus_array"] if "lat" in b)
+
+
+@pytest.mark.parametrize("variant", ["mixed", "ldf", "dc_equiv"])
+def test_system_ac_check_and_vset(tmp_path: Path, variant: str) -> None:
+    """``system_ac_check`` adds the whole-system AC check to the mixed
+    variant only; a plant ``vset`` reaches its generator in every one."""
+    plants = [
+        {"name": "a_diesel", "bus": "A", "pmax": 5.0, "gcost": 250.0, "vset": 1.03},
+        {"name": "b_hydro", "near_substation": [-72.39, -45.6], "pmax": 1.0},
+    ]
+    cfg = _cfg(tmp_path, variant=variant, system_ac_check=True, plants=plants)
+    plan = build(cfg).planning
+    mo = plan["options"]["model_options"]
+    gens = {g["name"]: g for g in plan["system"]["generator_array"]}
+    assert gens["a_diesel"]["vset"] == 1.03
+    assert "vset" not in gens["b_hydro"]
+    if variant == "mixed":
+        assert mo["ac_check"] == "report"
+        assert mo["ac_check_lindistflow"] == "system"
+        assert mo["ac_check_pv_dispatched"] is True
+    else:
+        assert "ac_check_lindistflow" not in mo
+    if variant == "dc_equiv":
+        assert mo["ac_check_pv_dispatched"] is True
+        assert mo["ac_check_q_limits_retry"] is True
+    else:
+        assert "ac_check_q_limits_retry" not in mo
+    off = build(_cfg(tmp_path, variant=variant)).planning
+    off_mo = off["options"]["model_options"]
+    assert "ac_check_lindistflow" not in off_mo
+    assert "ac_check_q_limits_retry" not in off_mo
+
+
+def test_build_no_geo(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path, variant="ldf")
+    cfg.geo = False
+    s = build(cfg).planning["system"]
+    assert not any("lat" in b for b in s["bus_array"])
+    assert not any("lat" in g for g in s["generator_array"])
 
 
 def test_regulator_beyond_feeder_is_skipped(tmp_path: Path) -> None:
@@ -300,7 +345,7 @@ def test_write_parquet_and_cli(tmp_path: Path) -> None:
     assert t.num_rows == 3 * len(plan["system"]["demand_array"])
     p = pq.read_table(out / "sysdc/GeneratorProfile/profile.parquet").to_pandas()
     assert p["value"].tolist() == [0.5, 0.0, 0.9]
-    tx = pd.read_csv(out / "transformers.csv")
+    tx = read_csv_frame(out / "transformers.csv")
     assert "sub_feeder" in tx.columns and "customers" in tx.columns
 
 

@@ -10,7 +10,11 @@ See ``docs/network_reduction_proposal.md`` for the algorithm.
 
 from __future__ import annotations
 
-from gtopt_reduce_network._aggregate import aggregate_lines
+from gtopt_reduce_network._aggregate import (
+    CORRIDOR_CAPACITY_RULES,
+    aggregate_lines,
+    share_capacity,
+)
 from gtopt_reduce_network._busmap import (
     AggregatorRow,
     BusmapRow,
@@ -41,6 +45,7 @@ from gtopt_reduce_network._local_simplify import simplify_local
 from gtopt_reduce_network._topology import build_admittance, build_line_graph
 
 __all__ = [
+    "CORRIDOR_CAPACITY_RULES",
     "AggregatorRow",
     "BusmapRow",
     "Case",
@@ -64,6 +69,7 @@ __all__ = [
     "save_linemap",
     "save_state_map",
     "select_anchors",
+    "share_capacity",
     "simplify_local",
     "zbus_distance_matrix",
 ]

@@ -1,0 +1,59 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "method": "monolithic",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1,
+      "demand_fail_cost": 1000
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {"uid": 1, "duration": 168},
+      {"uid": 2, "duration": 168}
+    ],
+    "stage_array": [
+      {"uid": 1, "first_block": 0, "count_block": 1, "active": 1},
+      {"uid": 2, "first_block": 1, "count_block": 1, "active": 1}
+    ],
+    "scenario_array": [
+      {"uid": 1, "probability_factor": 1}
+    ]
+  },
+  "system": {
+    "name": "lng_bog_flare_2w",
+    "bus_array": [
+      {"uid": 1, "name": "b1"}
+    ],
+    "generator_array": [
+      {"uid": 1, "name": "ccgt", "bus": "b1", "gcost": 3, "capacity": 2400},
+      {"uid": 2, "name": "renewables", "bus": "b1", "gcost": 0,
+       "capacity": 2000}
+    ],
+    "demand_array": [
+      {"uid": 1, "name": "load", "bus": "b1", "lmax": 2500, "capacity": 2500}
+    ],
+    "lng_terminal_array": [
+      {
+        "uid": 1,
+        "name": "terminal",
+        "emin": 10000,
+        "emax": 160000,
+        "eini": 120000,
+        "annual_standing_loss": 0.365,
+        "delivery": [0, 150000],
+        "delivery_cost": 300,
+        "delivery_mode": "arrival",
+        "surplus_mode": "flare",
+        "sendout_max": 1000,
+        "use_state_variable": true,
+        "generators": [
+          {"generator": "ccgt", "heat_rate": 0.3}
+        ]
+      }
+    ]
+  }
+}

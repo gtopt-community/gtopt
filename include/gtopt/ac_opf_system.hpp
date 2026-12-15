@@ -114,6 +114,15 @@ struct AcOpfStats
   double seconds {0.0};
 };
 
+/// Load-shedding price [USD/MWh] of the AC-OPF bus shed columns:
+/// 0 (no shed column) when `ac_opf_load_shed` is off; else
+/// `max(PlanningOptionsLP::voll_fallback_price = 1, demand_fail_cost)`,
+/// so a case without VOLL (`demand_fail_cost: 0`) still gets its shed
+/// columns at 1 USD/MWh instead of losing them (a 0 price drops the
+/// column, `acopf::detail::column_sets`).
+[[nodiscard]] double ac_opf_shed_cost(bool load_shed,
+                                      double demand_fail_cost) noexcept;
+
 /// Run the AC-OPF of a solved system (no-op when `ac_opf_mode` is off).
 [[nodiscard]] std::expected<AcOpfStats, Error> ac_opf_refine(
     SystemLP& system, const SolverOptions& solver_options);

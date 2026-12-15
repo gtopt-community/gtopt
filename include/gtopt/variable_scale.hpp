@@ -40,15 +40,18 @@
 
 #pragma once
 
+#include <array>
+#include <bit>
+#include <cstdint>
 #include <functional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/hash_map.hpp>
 
 namespace gtopt
 {
@@ -108,8 +111,11 @@ static_assert(std::is_same_v<decltype(VariableScale::name), std::string>,
  *   3. Fallback: 1.0
  *
  * Optimized for millions of lookups with very few insertions.
- * Uses `std::unordered_map` with transparent hashing to avoid
- * temporary string allocations on every lookup.
+ * Open-addressing `gtopt::hash_map`s keyed by string_views (no temporary
+ * string allocations): `lookup` runs once per LP column (`add_col`) and
+ * each `LinearProblem` owns a copy, so a node-based map paid a pointer
+ * chase per probe and a node allocation per entry per copy.  The maps
+ * are only probed, never iterated.
  */
 class VariableScaleMap
 {
@@ -133,6 +139,10 @@ public:
     // lifetime — same contract as `std::string_view` keys in
     // `linear_problem.cpp:679`.
     for (const auto& vs : element_entries) {
+      m_element_classes_.emplace(ClassKey {
+          .class_name = vs.class_name,
+          .variable = vs.variable,
+      });
       m_element_scales_.emplace(
           ElementKey {
               .class_name = vs.class_name,
@@ -188,6 +198,33 @@ public:
   [[nodiscard]] bool empty() const noexcept
   {
     return m_element_scales_.empty() && m_class_scales_.empty();
+  }
+
+  /// The uid-independent part of `lookup` for one (class, variable)
+  /// pair: the per-class scale (1.0 when none) and whether any
+  /// per-element entry exists for the pair.  When `has_element_entries`
+  /// is false, `lookup(class_name, variable, uid)` equals `class_scale`
+  /// for EVERY uid, so a caller may memoise it (see
+  /// `VariableScaleCache`).
+  struct ClassResolution
+  {
+    double class_scale {1.0};
+    bool has_element_entries {false};
+  };
+
+  [[nodiscard]] ClassResolution resolve_class(
+      std::string_view class_name, std::string_view variable) const noexcept
+  {
+    const ClassKey kv {
+        .class_name = class_name,
+        .variable = variable,
+    };
+    const auto it = m_class_scales_.find(kv);
+    return {
+        .class_scale = (it != m_class_scales_.end()) ? it->second : 1.0,
+        .has_element_entries =
+            !m_element_classes_.empty() && m_element_classes_.contains(kv),
+    };
   }
 
 private:
@@ -262,9 +299,88 @@ private:
     }
   };
 
-  std::unordered_map<ElementKey, double, ElementHash, ElementEqual>
-      m_element_scales_;
-  std::unordered_map<ClassKey, double, ClassHash, ClassEqual> m_class_scales_;
+  hash_map<ElementKey, double, ElementHash, ElementEqual> m_element_scales_;
+  hash_map<ClassKey, double, ClassHash, ClassEqual> m_class_scales_;
+  /// (class, variable) pairs that have at least one per-element entry.
+  hash_set<ClassKey, ClassHash, ClassEqual> m_element_classes_;
+};
+
+/**
+ * @brief Memo of `VariableScaleMap::lookup` for one LP build.
+ *
+ * `LinearProblem::add_col` resolves the scale of every labelled column
+ * through the map: two string hashes and up to two probes per column,
+ * although a build adds millions of columns from a handful of
+ * (class, variable) pairs.  This cache keeps the uid-independent part
+ * (`VariableScaleMap::resolve_class`) of the last pairs seen in a small
+ * direct-mapped table keyed on the IDENTITY of the two string_views
+ * (data pointer + size, no hashing of the contents), like
+ * `detail::StringHashMemo` of the deferred label check.  That relies on
+ * the contract `LinearProblem` already has for `SparseCol::class_name` /
+ * `variable_name`: the viewed text stays alive and unchanged for the
+ * life of the problem (the labels are read again at `flatten`).  Equal
+ * text behind a different pointer only misses.  When the pair has
+ * per-element entries and the uid is known, the full
+ * `VariableScaleMap::lookup` runs, so the result is always exactly
+ * `vsm.lookup(class_name, variable, uid)`.
+ *
+ * Not thread-safe (one cache per `LinearProblem`, which one thread
+ * builds); the map is passed per call, so `clear()` must be called when
+ * the map changes.
+ */
+class VariableScaleCache
+{
+public:
+  static constexpr std::size_t kSlots = 16;
+
+  [[nodiscard]] double lookup(const VariableScaleMap& vsm,
+                              std::string_view class_name,
+                              std::string_view variable,
+                              Uid uid) noexcept
+  {
+    auto& slot = m_slots_[slot_of(class_name, variable)];
+    if (!slot.valid || slot.class_data != class_name.data()
+        || slot.class_size != class_name.size()
+        || slot.var_data != variable.data() || slot.var_size != variable.size())
+    {
+      slot = Slot {
+          .class_data = class_name.data(),
+          .class_size = class_name.size(),
+          .var_data = variable.data(),
+          .var_size = variable.size(),
+          .res = vsm.resolve_class(class_name, variable),
+          .valid = true,
+      };
+    }
+    if (slot.res.has_element_entries && uid != unknown_uid) {
+      return vsm.lookup(class_name, variable, uid);
+    }
+    return slot.res.class_scale;
+  }
+
+  void clear() noexcept { m_slots_ = {}; }
+
+private:
+  struct Slot
+  {
+    const char* class_data {nullptr};
+    std::size_t class_size {0};
+    const char* var_data {nullptr};
+    std::size_t var_size {0};
+    VariableScaleMap::ClassResolution res {};
+    bool valid {false};
+  };
+
+  [[nodiscard]] static std::size_t slot_of(std::string_view class_name,
+                                           std::string_view variable) noexcept
+  {
+    const auto a = std::bit_cast<std::uintptr_t>(class_name.data());
+    const auto b = std::bit_cast<std::uintptr_t>(variable.data());
+    const auto h = (a >> 3U) ^ ((b >> 3U) * 0x9e3779b97f4a7c15ULL);
+    return static_cast<std::size_t>((h ^ (h >> 17U)) & (kSlots - 1));
+  }
+
+  std::array<Slot, kSlots> m_slots_ {};
 };
 
 }  // namespace gtopt

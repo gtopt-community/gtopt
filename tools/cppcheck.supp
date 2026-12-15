@@ -27,6 +27,13 @@ passedByValue:*/include/gtopt/storage_lp.hpp
 passedByValue:*/source/flow_right_lp.cpp
 # sparse_lu::Options: doubles + bools.
 passedByValue:*/source/sparse_lu.cpp
+# json::PathStep: enum + string_view + size_t (32 bytes, trivially copyable).
+passedByValue:*/include/gtopt/json/json_write.hpp
+# --- syntaxError: cppcheck 2.x cannot parse these C++26 constructs ---------
+# consteval immediately-invoked lambda initialising a constexpr table.
+syntaxError:*/include/gtopt/as_label.hpp
+# static_assert over an immediately-invoked constexpr lambda.
+syntaxError:*/source/arrow_types.cpp
 passedByValueCallback:*/include/gtopt/ac_power_flow.hpp
 
 # --- returnByReference ----------------------------------------------------
@@ -45,3 +52,16 @@ danglingTemporaryLifetime:*/source/reserve_provision_ac_lp.cpp
 # open_verified() hands the fd to a VerifiedFile on the next line; its
 # destructor closes it on every early return (RAII, not tracked by cppcheck).
 resourceLeak:*/source/sealed_loader.cpp
+
+# --- syntaxError: TEST_CASE inside a namespace ----------------------------
+# The sparse-LU tests keep their TEST_CASEs inside
+# gtopt::sparse_lu::*_tests (no using-directive leaks into a unity batch);
+# cppcheck does not expand doctest's TEST_CASE and reports an unknown macro
+# followed by a block inside a namespace as a syntax error (parser
+# limitation, cppcheck 2.19).
+syntaxError:*/test/source/test_sparse_lu_api.cpp
+# test_validate_planning.cpp: same doctest TEST_CASE parser limitation
+# (cppcheck 2.19 reports a syntax error at the first TEST_CASE after the
+# anonymous helper namespace); present on master since the file was added,
+# surfaced when tanda6 touched the file.
+syntaxError:*/test/source/test_validate_planning.cpp

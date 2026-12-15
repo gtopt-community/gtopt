@@ -40,6 +40,8 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "output_stream_paths.hpp"
+
 using namespace gtopt;
 
 // Unique-named outer namespace avoids unity-build helper-name collisions.
@@ -111,6 +113,9 @@ auto make_json(std::string_view uc_body) -> std::string
   // The production solve path (gtopt_lp_runner) sets this so the per-cell
   // AMPL registry is freed after flatten — the precondition for the bug.
   flat_opts.release_ampl_after_flatten = true;
+  // This test pins the REBUILD path (the default `capture` replays a plan
+  // and never re-flattens at write-out).
+  flat_opts.output_plan = OutputPlanMode::rebuild;
 
   Planning base;
   base.merge(parse_planning_json(make_json(uc_body)));
@@ -149,8 +154,8 @@ TEST_CASE(  // NOLINT
 
   // The UserConstraint dual output is emitted only if the constraint was
   // assembled into the LP during the rebuild (i.e. it resolved).
-  const auto dual_file =
-      tmpdir / "UserConstraint" / "constraint_dual_s0_p0.csv";
+  const auto dual_file = gtopt::test::osp_csv_shard_file(
+      tmpdir / "UserConstraint" / "constraint_dual");
   CHECK(std::filesystem::exists(dual_file));
 
   std::filesystem::remove_all(tmpdir);
@@ -169,8 +174,8 @@ TEST_CASE(  // NOLINT
            "expression": "sum(generator(all).generation) <= 150" })",
       "gtopt_uc_compress_sum");
 
-  const auto dual_file =
-      tmpdir / "UserConstraint" / "constraint_dual_s0_p0.csv";
+  const auto dual_file = gtopt::test::osp_csv_shard_file(
+      tmpdir / "UserConstraint" / "constraint_dual");
   CHECK(std::filesystem::exists(dual_file));
 
   std::filesystem::remove_all(tmpdir);

@@ -53,6 +53,14 @@ enum class Carrier : std::uint8_t
                 ///< Long-term H₂ carrier (Haber-Bosch synthesis,
                 ///< NH₃ cracking back to H₂ for end-use).  Easier to
                 ///< liquefy (-33 °C @ 1 atm) and ship than H₂.
+  /// Generic energy commodity (any unit the case chooses: PJ, MWh,
+  /// passenger-km, ...).  One ``CommodityNode`` per commodity — e.g.
+  /// the OSeMOSYS / TIMES ``FUEL`` set (crude oil, diesel, coal,
+  /// uranium) and energy-service demands (heating, lighting,
+  /// transport).  Commodities never mix except through a
+  /// ``CarrierProcess`` or ``CarrierConverter``.  The value 12 leaves
+  /// room for the typed fuel carriers of the carrier roadmap.
+  Commodity = 12,
 };
 
 /// Human-readable name of a carrier (for diagnostics / error
@@ -71,6 +79,8 @@ enum class Carrier : std::uint8_t
       return "thermal";
     case Carrier::Ammonia:
       return "ammonia";
+    case Carrier::Commodity:
+      return "commodity";
   }
   return "unknown";
 }
@@ -83,6 +93,7 @@ inline constexpr auto carrier_entries = std::to_array<EnumEntry<Carrier>>({
     {.name = "hydrogen", .value = Carrier::Hydrogen},
     {.name = "thermal", .value = Carrier::Thermal},
     {.name = "ammonia", .value = Carrier::Ammonia},
+    {.name = "commodity", .value = Carrier::Commodity},
 });
 
 [[nodiscard]] constexpr auto enum_entries(Carrier) noexcept

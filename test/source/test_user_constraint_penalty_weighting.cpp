@@ -17,15 +17,15 @@
 #include <string_view>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/user_constraint_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -119,8 +119,8 @@ UcpwResult ucpw_solve(const UcpwCase& c)
   const auto simulation = ucpw_make_simulation(c);
   const auto options = ucpw_make_options();
   SimulationLP simulation_lp(simulation, options);
-  SystemLP system_lp(daw::json::from_json<System>(ucpw_uc_soft_json),
-                     simulation_lp);
+  const auto system = gtopt::test_json::system_from_json(ucpw_uc_soft_json);
+  SystemLP system_lp(system, simulation_lp);
   auto&& li = system_lp.linear_interface();
   const auto result = li.resolve();
   REQUIRE(result.has_value());

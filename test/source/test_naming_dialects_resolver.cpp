@@ -15,7 +15,14 @@
 // "parameter missing → constraint trivially satisfied" — and the
 // objective diverges.
 
+#include <format>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include <doctest/doctest.h>
+#include <gtopt/ampl_dispatch_registry.hpp>
+#include <gtopt/names_registry.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
@@ -193,4 +200,62 @@ TEST_CASE(  // NOLINT
   const auto canonical = solve_line_param_fixture("tmax_ab");
   const auto legacy_alias = solve_line_param_fixture("tmax");
   CHECK(legacy_alias == doctest::Approx(canonical).epsilon(1e-9));
+}
+
+TEST_CASE(  // NOLINT
+    "PAMPL resolver — generator.CVar (PLP dialect) resolves identically to "
+    "gcost")
+{
+  const auto canonical = solve_generator_param_fixture("gcost");
+  const auto plp = solve_generator_param_fixture("CVar");
+  CHECK(plp == doctest::Approx(canonical).epsilon(1e-9));
+}
+
+TEST_CASE(  // NOLINT
+    "PAMPL resolver — every dialect spelling of every AMPL parameter maps "
+    "back to it")
+{
+  // The resolver normalises `class('x').<attr>` with
+  // `canonical_for(class, attr)`.  For every registered AMPL parameter
+  // and every dialect, the dialect's spelling (the alias the output
+  // rewrite would write, or the parameter itself when the dialect passes
+  // it through) must resolve back to that parameter of that class — a
+  // class-scoped alias of another canonical must not capture it.
+  const Simulation simulation {
+      .block_array = {{.uid = Uid {1}, .duration = 1}},
+      .stage_array = {{.uid = Uid {1}, .first_block = 0, .count_block = 1}},
+      .scenario_array = {{.uid = Uid {0}}},
+  };
+  const PlanningOptionsLP options;
+  SimulationLP simulation_lp(simulation, options);
+  register_ampl_param_dispatchers(simulation_lp);
+  REQUIRE(simulation_lp.ampl_params().size() > 50);
+
+  const auto& registry = NamesRegistry::instance();
+  std::vector<std::string> broken;
+  std::size_t aliased = 0;
+  for (const auto dialect : registry.dialects()) {
+    for (const auto& [key, fn] : simulation_lp.ampl_params()) {
+      const auto spelling =
+          registry.alias_for(key.attribute, dialect).value_or(key.attribute);
+      aliased += spelling != key.attribute ? 1 : 0;
+      const auto back =
+          registry.canonical_for(key.class_name, spelling).value_or(spelling);
+      // A dialect spelling that is itself another registered parameter
+      // of the class would be ambiguous in a user constraint.
+      if (back != key.attribute) {
+        broken.push_back(std::format("{}: {}.{} -> '{}' -> {}",
+                                     dialect,
+                                     key.class_name,
+                                     key.attribute,
+                                     spelling,
+                                     back));
+      }
+    }
+  }
+  for (const auto& b : broken) {
+    FAIL_CHECK("dialect spelling does not resolve back: " << b);
+  }
+  CHECK(broken.empty());
+  CHECK(aliased > 0);
 }

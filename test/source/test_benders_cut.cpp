@@ -241,7 +241,6 @@ TEST_CASE("build_benders_cut_physical state_var overload matches span overload")
   StateVariable svar0 {
       key0,
       ColIndex {1},
-      /*scost=*/0.0,
       /*var_scale=*/2.0,
       mkctx(),
   };
@@ -251,7 +250,6 @@ TEST_CASE("build_benders_cut_physical state_var overload matches span overload")
   StateVariable svar1 {
       key0,
       ColIndex {2},
-      /*scost=*/0.0,
       /*var_scale=*/1.0,
       mkctx(),
   };
@@ -299,7 +297,6 @@ TEST_CASE("build_benders_cut_physical state_var overload eps filters small rc")
   StateVariable svar_tiny {
       key0,
       ColIndex {1},
-      0.0,
       1.0,
       LpContext {},
   };
@@ -309,7 +306,6 @@ TEST_CASE("build_benders_cut_physical state_var overload eps filters small rc")
   StateVariable svar_big {
       key0,
       ColIndex {2},
-      0.0,
       1.0,
       LpContext {},
   };
@@ -393,7 +389,6 @@ TEST_CASE(
       StateVariable svar {
           key0,
           ColIndex {1},
-          /*scost=*/0.0,
           target_var_scale,
           LpContext {},
       };
@@ -687,7 +682,7 @@ TEST_CASE(  // NOLINT
       .scene_index = SceneIndex {0},
       .phase_index = PhaseIndex {0},
   };
-  StateVariable svar(key, src_col, /*scost=*/0.0, kScale, LpContext {});
+  StateVariable svar(key, src_col, kScale, LpContext {});
   constexpr double kTrialLP = 233.44;
   svar.set_col_sol(kTrialLP);
   REQUIRE(svar.col_sol_physical()
@@ -756,7 +751,7 @@ TEST_CASE(  // NOLINT
       .scene_index = SceneIndex {0},
       .phase_index = PhaseIndex {0},
   };
-  StateVariable svar(key, src_col, /*scost=*/0.0, kSrcScale, LpContext {});
+  StateVariable svar(key, src_col, kSrcScale, LpContext {});
   constexpr double kSrcTrialLP = 100.0;  // raw LP on the source col.
   svar.set_col_sol(kSrcTrialLP);
 
@@ -1072,19 +1067,11 @@ TEST_CASE(  // NOLINT
   // structurally infeasible at the bottom phase — empirically
   // surfaced on the col_scale=10 / 2-reservoir backtracking test.
   //
-  // ``link.scost`` (the business state_violation_cost hint) is intentionally
-  // NOT used in slack pricing (line `(void)link.scost` in
-  // ``relax_fixed_state_variable``) — only the geometric ``var_scale``
-  // factor is applied.  PLP parity is preserved on the cost magnitude
-  // (``objs = 1.0`` flat per ``osicallsc.cpp:658`` — the gtopt
-  // ``penalty`` parameter); only the geometric correction is added.
+  // PLP parity is preserved on the cost magnitude (``objs = 1.0`` flat
+  // per ``osicallsc.cpp:658`` — the gtopt ``penalty`` parameter); only
+  // the geometric correction is added.
 
   constexpr double energy_scale = 1000.0;
-  constexpr double scale_obj = 1e7;
-  constexpr double state_fail_cost = 1000.0;
-  constexpr double mean_prod_factor = 5.0;
-  constexpr double scost = state_fail_cost * mean_prod_factor;  // 5000 $/hm³
-  constexpr double link_scost = scost / scale_obj;  // 5e-4
 
   // Build a 2-variable LP: efin (reservoir) + alpha (future cost)
   // min  cost_e * efin + alpha   s.t.  efin >= 0.5  (physical 500 hm³)
@@ -1139,7 +1126,6 @@ TEST_CASE(  // NOLINT
           .source_low = 0.0,
           .source_upp = 1.0,
           .var_scale = energy_scale,
-          .scost = link_scost,
       },
   };
 
@@ -1192,35 +1178,6 @@ TEST_CASE(  // NOLINT
       // which is small since the LP is feasible at efin=0.8
       CHECK(std::abs(cut.lowb) < 1e6);
     }
-  }
-
-  SUBCASE("slack cost independent of link.scost")
-  {
-    // When `link.scost == 0`, slack cost is still ``penalty × var_scale``
-    // — ``link.scost`` is a business-cost hint that is intentionally
-    // NOT used for the elastic-filter Chinneck Phase-1 price.  Only
-    // the global ``penalty`` and the geometric ``var_scale`` factor
-    // contribute.
-    auto link_no_scost = links[0];
-    link_no_scost.scost = 0.0;
-
-    constexpr double global_penalty = 1e3 / scale_obj;  // 1e-4
-
-    auto clone = li.clone();
-    auto info = relax_fixed_state_variable(clone,
-                                           link_no_scost,
-                                           PhaseIndex {
-                                               1,
-                                           },
-                                           global_penalty);
-
-    REQUIRE(info.relaxed);
-
-    // Expected: slack_cost == global_penalty × var_scale.  ``link.scost``
-    // is not used.
-    const auto obj = clone.get_obj_coeff();
-    CHECK(obj[info.sup_col] == doctest::Approx(global_penalty * energy_scale));
-    CHECK(obj[info.sdn_col] == doctest::Approx(global_penalty * energy_scale));
   }
 
   SUBCASE("slack cost scales linearly with var_scale (col_scale invariance)")
@@ -1308,7 +1265,6 @@ TEST_CASE(  // NOLINT
       .trial_value = 0.5,
       .source_low = 0.0,
       .source_upp = 1.0,
-      .scost = 0.0,  // use global penalty path
   };
   constexpr double penalty = 1.0;
 
@@ -1573,11 +1529,11 @@ TEST_CASE(  // NOLINT
         == ElasticFilterMode::chinneck);
 
   // Unknown name (including the retired "backpropagate" mode) falls back
-  // to the default mode (farkas_recursive — the canonical SDDP cut).
+  // to the default mode (elastic_recursive — the canonical SDDP cut).
   CHECK(parse_elastic_filter_mode("backpropagate")
-        == ElasticFilterMode::farkas_recursive);
+        == ElasticFilterMode::elastic_recursive);
   CHECK(parse_elastic_filter_mode("nonsense")
-        == ElasticFilterMode::farkas_recursive);
+        == ElasticFilterMode::elastic_recursive);
 }
 
 TEST_CASE(  // NOLINT
@@ -1645,7 +1601,7 @@ TEST_CASE(  // NOLINT
 // specifically:
 //   - plp-agrespd.f::AgrElastici         (feasibility-cut builder)
 //   - osicallsc.cpp::osi_lp_get_feasible_cut
-//                                        (elastic clone + Farkas-ray extract)
+//                                        (elastic clone + elastic-dual extract)
 //   - plp-faseprim.f / plp-fasedual.f    (forward/backward-pass callers)
 //
 // ----- Section A: PLP multi-cut pseudocode --------------------------------
@@ -1684,14 +1640,14 @@ TEST_CASE(  // NOLINT
 //        if |rhs| > FactMLD: rescale coeffs and rhs by FactMLD/|rhs|.
 //
 // KEY PROPERTIES (PLP multi-cut, i.e. FOneFeasRay=.FALSE.):
-//   - Per-column coefficient is `ray[i]` (signed Farkas multiplier),
+//   - Per-column coefficient is `ray[i]` (signed elastic-filter multiplier),
 //     NOT 1.0 — classical Benders feasibility cut, always implied by
 //     the original LP's feasible set.
-//   - Cuts are emitted only when ray[i] != 0 (non-zero Farkas component).
+//   - Cuts are emitted only when ray[i] != 0 (non-zero elastic-dual component).
 //   - ONE cut per reservoir, always in ≥ form.  PLP never emits both a
 //     lower AND upper bound cut on the same reservoir at the same event.
 //   - Cut RHS = (b + dx) * ray[i], perturbed outward by FactEPS*|rhs|.
-//     NOT clamped to physical [emin, emax] — the Farkas-ray form is
+//     NOT clamped to physical [emin, emax] — the elastic-dual form is
 //     already implied by the original polyhedron.
 //   - Slack columns have explicit finite upper bounds (colub/collb) =
 //     distance from fixing-row RHS to the physical column bound.  This
@@ -1736,13 +1692,13 @@ TEST_CASE(  // NOLINT
 //
 // | # | Aspect                | PLP                    | gtopt                |
 // |---|-----------------------|------------------------|----------------------|
-// | D1| Source-col coefficient| ray[i] (signed Farkas) | 1.0 always           |
-// | D2| Cut RHS               | (b+dx)*ray[i] + ε      | dep_val_phys         |
-// | D3| Slack col upper bound | colUpp−rhs / rhs−colLow| DblMax (unbounded)   |
-// | D4| Slack cost            | 1.0 const              | phase_disc/scale_obj |
-// | D5| Active criterion      | ray[i] != 0 (signed)   | sup/sdn > slack_tol  |
-// | D6| Cut direction         | always ≥ (one per i)   | two (mcut_lb +
-// mcut_ub)| | D7| Cut-RHS clamp         | only |rhs|>FactMLD     | [source_low,
+// | D1| Source-col coefficient| ray[i] (signed elastic)  | 1.0 always | | D2|
+// Cut RHS               | (b+dx)*ray[i] + ε      | dep_val_phys         | | D3|
+// Slack col upper bound | colUpp−rhs / rhs−colLow| DblMax (unbounded)   | | D4|
+// Slack cost            | 1.0 const              | phase_disc/scale_obj | | D5|
+// Active criterion      | ray[i] != 0 (signed)   | sup/sdn > slack_tol  | | D6|
+// Cut direction         | always ≥ (one per i)   | two (mcut_lb + mcut_ub)| |
+// D7| Cut-RHS clamp         | only |rhs|>FactMLD     | [source_low,
 // source_upp]| | D8| Outward ε perturb     | rhs += FactEPS*|rhs|   | none | |
 // D9| round_ray option      | FRoundRay → ±1         | none                 |
 // | D10| Which phase's LP    | lpo = lp(ISimul, IEtapaDest=IEtapaOri-1) |
@@ -1761,15 +1717,15 @@ TEST_CASE(  // NOLINT
 // `reservoir_energy_65_51` because the stacked mcuts enforce HARD
 // bounds on several reservoirs simultaneously.  PLP never stacks —
 // it emits ONE cut per reservoir with coefficient `ray[i]` (which can
-// cancel out infeasibility ε cleanly via Farkas) and only ONE form
+// cancel out infeasibility ε cleanly via the elastic duals) and only ONE form
 // per event (either single-aggregated OR per-reservoir, not both).
 //
 // Prime suspects (in descending order of likelihood):
-//   (H1) Stacking aggregated + multi (D11): doubles the Farkas
+//   (H1) Stacking aggregated + multi (D11): doubles the elastic
 //        coverage into both a soft (π-weighted) and a hard (1.0-weighted)
 //        form, overconstraining p27.
 //   (H2) 1.0 coefficient vs ray[i] (D1): emits strictly tighter bounds
-//        than the Farkas ray would, under-approximating the feasible set.
+//        than the elastic duals would, under-approximating the feasible set.
 //   (H3) Two-sided direction (D6): a single reservoir can land in both
 //        sup>0 AND sdn>0 regimes across a single IIS subset if the
 //        Chinneck filter sorts weirdly — cutting both sides is

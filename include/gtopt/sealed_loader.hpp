@@ -22,7 +22,7 @@
  *     vendor solver library, ...) are verified and loaded first, the
  *     same way; a needed library inside the install that the manifest
  *     does not list is refused;
- *  5. it is loaded with `dlopen("/proc/self/fd/<n>")` of the verified
+ *  5. it is loaded with `dlopen("/proc/<pid>/fd/<n>")` of the verified
  *     descriptor: replacing the file after step 3 cannot change what is
  *     loaded (no time-of-check / time-of-use gap).
  *
@@ -130,7 +130,7 @@ public:
     return m_path_;
   }
   [[nodiscard]] const std::string& sha256() const noexcept { return m_sha_; }
-  /// `/proc/self/fd/<n>`: what `dlopen` opens.
+  /// `/proc/<pid>/fd/<n>`: what `dlopen` opens.
   [[nodiscard]] std::string proc_path() const;
 
 private:
@@ -145,9 +145,23 @@ private:
     const TrustedFiles& trusted,
     unsigned euid);
 
-/// `dlopen` of an already verified file through its descriptor.
-[[nodiscard]] std::expected<void*, std::string> dlopen_fd(
-    const VerifiedFile& file, int flags);
+/// `dlopen` of an already verified file through its descriptor.  The
+/// descriptor is kept open for the process lifetime (the mapping's
+/// link-map name is `/proc/<pid>/fd/<n>`, resolved later by the identity
+/// checks), so @p file gives up ownership of it on success.
+[[nodiscard]] std::expected<void*, std::string> dlopen_fd(VerifiedFile& file,
+                                                          int flags);
+
+/// Libraries that the library named @p file_name dlopen()s by name at
+/// run time through its own `$ORIGIN` RUNPATH (not `DT_NEEDED`):
+/// `libhighs.so*` -> `libhighs_extras.so` (HiPO).  A verified library is
+/// mapped from `/proc/<pid>/fd/<n>`, where `$ORIGIN` no longer names its
+/// directory, so `dlopen_verified` verifies and loads the manifest-listed
+/// companions first; the later dlopen by name then matches the loaded
+/// object by its soname.  Mirrors `DLOPEN_COMPANIONS` of
+/// tools/sealed_package.py, which packages them.
+[[nodiscard]] std::vector<std::string_view> dlopen_companions(
+    std::string_view file_name);
 
 /// Steps 1–5: verify @p path and its manifest-listed dependencies and
 /// load it.  Returns the `dlopen` handle or why it was refused.

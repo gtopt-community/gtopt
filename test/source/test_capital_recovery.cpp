@@ -10,6 +10,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "require_value.hpp"
 
 using namespace gtopt;
@@ -61,7 +62,7 @@ struct Solved
 
 Solved solve(const std::string& json)
 {
-  auto planning = daw::json::from_json<Planning>(json);
+  auto planning = gtopt::test_json::planning_from_json(json);
   PlanningLP planning_lp(std::move(planning));
   const auto result = planning_lp.resolve();
   REQUIRE(result.has_value());
@@ -263,7 +264,7 @@ TEST_CASE("Line overnight_capcost and lossless expansion capacity")  // NOLINT
     ]
   }
 })json";
-  auto planning = daw::json::from_json<Planning>(json);
+  auto planning = gtopt::test_json::planning_from_json(json);
   PlanningLP planning_lp(std::move(planning));
   REQUIRE(planning_lp.resolve().has_value());
   auto& system_lp = planning_lp.systems().front().front();
@@ -281,7 +282,7 @@ TEST_CASE("Line overnight_capcost and lossless expansion capacity")  // NOLINT
 
   SUBCASE("fixed O&M is charged on the built corridor")
   {
-    auto p3 = daw::json::from_json<Planning>(json);
+    auto p3 = gtopt::test_json::planning_from_json(json);
     p3.system.line_array.front().fixed_om_cost = OptTRealFieldSched {20000.0};
     PlanningLP lp3(std::move(p3));
     REQUIRE(lp3.resolve().has_value());
@@ -293,7 +294,7 @@ TEST_CASE("Line overnight_capcost and lossless expansion capacity")  // NOLINT
 
   SUBCASE("too expensive a line is not built: the load pays 200 $/MWh")
   {
-    auto p2 = daw::json::from_json<Planning>(json);
+    auto p2 = gtopt::test_json::planning_from_json(json);
     p2.system.line_array.front().overnight_capcost = OptTRealFieldSched {1.0e8};
     PlanningLP lp2(std::move(p2));
     REQUIRE(lp2.resolve().has_value());
@@ -351,9 +352,9 @@ TEST_CASE("Battery power_overnight_capcost reaches the converter")  // NOLINT
 })json";
   };
   const double annual = 100000.0 * capital_recovery_factor(0.08, 15.0);
-  auto p1 = daw::json::from_json<Planning>(
+  auto p1 = gtopt::test_json::planning_from_json(
       bat_json("\"power_annual_capcost\": " + std::to_string(annual)));
-  auto p2 = daw::json::from_json<Planning>(
+  auto p2 = gtopt::test_json::planning_from_json(
       bat_json("\"power_overnight_capcost\": 1e5"));
   PlanningLP lp1(std::move(p1));
   PlanningLP lp2(std::move(p2));
@@ -366,9 +367,9 @@ TEST_CASE("Battery power_overnight_capcost reaches the converter")  // NOLINT
   CHECK(obj2 == doctest::Approx(obj1).epsilon(1e-9));
   // power_fixed_om_cost is forwarded to the converter and charged with
   // the power annuity.
-  auto p3 = daw::json::from_json<Planning>(bat_json(
+  auto p3 = gtopt::test_json::planning_from_json(bat_json(
       R"("power_overnight_capcost": 1e5, "power_fixed_om_cost": 5000)"));
-  auto p4 = daw::json::from_json<Planning>(
+  auto p4 = gtopt::test_json::planning_from_json(
       bat_json("\"power_annual_capcost\": " + std::to_string(annual + 5000.0)));
   PlanningLP lp3(std::move(p3));
   PlanningLP lp4(std::move(p4));
@@ -387,7 +388,7 @@ TEST_CASE("Battery power_overnight_capcost reaches the converter")  // NOLINT
 
 TEST_CASE("overnight_capcost fields round-trip through JSON")  // NOLINT
 {
-  const auto planning = daw::json::from_json<Planning>(gen_case(
+  const auto planning = gtopt::test_json::planning_from_json(gen_case(
       R"({"uid": 2, "name": "new", "bus": "b1", "gcost": 10,
           "capacity": 0, "expcap": 10, "expmod": 50,
           "overnight_capcost": 1000000, "economic_life": 25,
@@ -396,7 +397,7 @@ TEST_CASE("overnight_capcost fields round-trip through JSON")  // NOLINT
   CHECK(text.find("\"overnight_capcost\"") != std::string::npos);
   CHECK(text.find("\"economic_life\"") != std::string::npos);
   CHECK(text.find("\"wacc\"") != std::string::npos);
-  const auto back = daw::json::from_json<Planning>(text);
+  const auto back = gtopt::test_json::planning_from_json(text);
   const auto& gen = back.system.generator_array.back();
   CHECK(gen.wacc.has_value());
   CHECK(gen.economic_life.has_value());
@@ -410,12 +411,12 @@ namespace
 /// (`fcost`), up to 50 MW in 10-MW modules; @p cost is its capex JSON.
 double desal_obj(const std::string& cost, double social_rate)
 {
-  auto planning = daw::json::from_json<Planning>(std::string {R"json({
+  auto planning = gtopt::test_json::planning_from_json(std::string {R"json({
   "options": {"model_options": {"use_single_bus": true, "scale_objective": 1,
                                 "demand_fail_cost": 1000}},
   "simulation": {
     "annual_discount_rate": )json"} + std::to_string(social_rate)
-                                                 + R"json(,
+                                                       + R"json(,
     "block_array": [ {"uid": 1, "duration": 8760} ],
     "stage_array": [ {"uid": 1, "first_block": 0, "count_block": 1} ],
     "scenario_array": [ {"uid": 1, "probability_factor": 1} ]
@@ -428,8 +429,8 @@ double desal_obj(const std::string& cost, double social_rate)
     ],
     "demand_array": [
       {"uid": 1, "name": "desal", "bus": "b1", "lmax": 50, "fcost": 300,
-       "capacity": 0, "expcap": 10, "expmod": 5, )json"
-                                                 + cost + R"json(}
+       "capacity": 0, "expcap": 10, "expmod": 5, )json" + cost
+                                                       + R"json(}
     ]
   }
 })json");
@@ -466,7 +467,7 @@ TEST_CASE("CarrierConverter overnight_capcost equals annual_capcost")
   // (net 70 - 20 = 50 $/MWh_e margin), up to 40 MW in 10-MW modules.
   const auto run = [](const std::string& cost)
   {
-    auto planning = daw::json::from_json<Planning>(std::string {R"json({
+    auto planning = gtopt::test_json::planning_from_json(std::string {R"json({
   "options": {"model_options": {"use_single_bus": true, "scale_objective": 1}},
   "simulation": {
     "annual_discount_rate": 0.05,
@@ -489,7 +490,7 @@ TEST_CASE("CarrierConverter overnight_capcost equals annual_capcost")
       {"uid": 1, "name": "ely", "from_carrier": "electric",
        "to_carrier": "hydrogen", "from_node": "b1", "to_node": "h2",
        "efficiency": 0.7, "capacity": 0, "expcap": 10, "expmod": 4, )json"}
-                                                   + cost + R"json(}
+                                                         + cost + R"json(}
     ]
   }
 })json");

@@ -40,6 +40,8 @@ deficit x fail cost (a warning says so).
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -88,11 +90,11 @@ def _float(text: str) -> float:
 
 def read_graf(path: Path) -> Graf:
     """Parse a PSR graf CSV (see module doc)."""
-    lines = read_text(path, encoding="latin-1", errors="replace").splitlines()
+    text = read_text(path, encoding="latin-1", errors="replace")
+    rows = [[c.strip() for c in r] for r in csv.reader(io.StringIO(text))]
     out = Graf()
     head = None
-    for i, ln in enumerate(lines):
-        cells = [c.strip() for c in ln.split(",")]
+    for i, cells in enumerate(rows):
         low = cells[0].lower() if cells else ""
         if low.startswith("varies per block"):
             out.per_block = len(cells) < 2 or cells[1] != "0"
@@ -105,11 +107,10 @@ def read_graf(path: Path) -> Graf:
     if head is None:
         logger.warning("%s: no 'Stag' header row", path.name)
         return out
-    names = [c.strip() for c in lines[head].split(",")][3:]
+    names = rows[head][3:]
     for name in names:
         out.agents.setdefault(name, {})
-    for ln in lines[head + 1 :]:
-        cells = [c.strip() for c in ln.split(",")]
+    for cells in rows[head + 1 :]:
         if len(cells) < 4 or not cells[0]:
             continue
         try:

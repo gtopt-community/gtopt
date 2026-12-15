@@ -22,11 +22,11 @@ from typing import Any
 import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
-
 import pandas as pd
 
 from gtopt_shared.json_planning import write_planning
 from gtopt_shared.output_format import write_dataframe
+from gtopt_shared.ratings import is_unrated, log_ratings, rating_mw
 from gtopt_shared.system_builder import demand, generator
 from gtopt_shared.time_grid import (
     DEFAULT_START,
@@ -35,11 +35,23 @@ from gtopt_shared.time_grid import (
     hour_timestamps,
     write_block_schedule,
 )
+from pp2gtopt.network_rows import write_source_network_rows
+
+from .profiles import MPC_BUS_COLUMN
 
 logger = logging.getLogger(__name__)
 
 _BASE_MVA = 100.0  # system base (MVA) used for per-unit conversions
-_TMAX_UNLIMITED: float = 9999  # sentinel for unconstrained thermal limit
+# pandapower ``from_ppc`` writes an unrated MATPOWER branch (RATE_A = 0)
+# as ``max_i_ka = 99999`` (lines) or ``sn_mva = 99999`` (trafo /
+# impedance).  Such a branch, or one with an infinite limit, is written
+# WITHOUT ``tmax_ab`` / ``tmax_ba``: an absent tmax is gtopt's
+# "unlimited" (a finite placeholder such as 9999 MW was
+# taken as a physical range by the loss model).  Real ratings of any
+# size below this marker are written as they are.
+_PP_UNRATED: float = 99999.0
+# MATPOWER branch column RATE_A (its "unrated" placeholders: gtopt_shared.ratings)
+_RATE_A = 5
 
 # File extensions recognised by load_network()
 _FORMAT_JSON = ".json"
@@ -115,9 +127,93 @@ def _load_matpower(path: Path, mpc_var: str = "mpc") -> pp.pandapowerNet:
         ppc = _mat2ppc(str(path), mpc_var)
     else:
         ppc = _m2ppc(str(path))
+    _trim_polynomial_gencost(ppc, path.name)
+    _clear_unrated_rate_a(ppc)
     net = from_ppc(copy.deepcopy(ppc), f_hz=50)
     _fix_swapped_phase_shift(net, ppc)
+    # The source branch matrix, for the AC data from_ppc drops (ANGMIN /
+    # ANGMAX, a transformer's BR_B): see _ppc_branch_rows.
+    if "branch" in ppc:
+        net["gtopt_ppc_branch"] = np.array(ppc["branch"], dtype=float)
+    # ... and the bus matrix / base, the source of the network rows
+    if "bus" in ppc:
+        net["gtopt_ppc_bus"] = np.array(ppc["bus"], dtype=float)
+        net["gtopt_ppc_base"] = float(ppc.get("baseMVA", net.sn_mva))
+    # The MATPOWER bus numbers: _m2ppc / _mat2ppc shift them to
+    # number - 1 and from_ppc keeps that as the bus index.  Kept as a
+    # column (bus names stay None or mpc.bus_name) so that profile
+    # selectors such as load@bus:<n> address MATPOWER bus n.
+    bus = ppc.get("bus")
+    if bus is not None:
+        index = np.asarray(bus)[:, 0].astype(np.int64)
+        numbers = pd.Series(index + 1, index=index)
+        net.bus[MPC_BUS_COLUMN] = numbers.reindex(net.bus.index).to_numpy()
     return net
+
+
+def _trim_polynomial_gencost(ppc: dict[str, Any], source: str = "case") -> int:
+    """Trim MATPOWER polynomial costs of degree > 2 whose extra terms are 0.
+
+    pandapower's ``poly_cost`` holds at most a quadratic and ``from_ppc``
+    crashes (``IndexError``) on ``NCOST > 3``, e.g. every EPIGRIDS ``.m``
+    file writes a cubic with ``c3 = 0``. A row whose
+    leading coefficients are all zero is rewritten as ``NCOST = 3``; a
+    non-zero cubic (or higher) term raises ``ValueError``.  Returns the
+    number of rows trimmed.
+    """
+    gencost = ppc.get("gencost")
+    if gencost is None:
+        return 0
+    cost = np.atleast_2d(np.asarray(gencost, dtype=float))
+    if cost.size == 0:
+        return 0
+    rows: list[list[float]] = []
+    trimmed = 0
+    for i, row in enumerate(cost):
+        ncost = int(row[3])
+        if int(row[0]) != 2 or ncost <= 3:
+            rows.append(list(row[: 4 + 2 * ncost if int(row[0]) == 1 else 4 + ncost]))
+            continue
+        coeffs = row[4 : 4 + ncost]
+        extra = coeffs[: ncost - 3]
+        if np.any(extra != 0.0):
+            raise ValueError(
+                f"{source}: gencost row {i + 1} is a degree-{ncost - 1} "
+                f"polynomial with non-zero terms above c2 ({extra.tolist()}); "
+                "pandapower / gtopt hold at most a quadratic cost"
+            )
+        rows.append([*row[:3], 3.0, *coeffs[ncost - 3 :]])
+        trimmed += 1
+    if trimmed:
+        width = max(len(r) for r in rows)
+        ppc["gencost"] = np.array([r + [0.0] * (width - len(r)) for r in rows])
+        logger.info(
+            "%s: %d polynomial gencost row(s) with zero terms above c2 "
+            "trimmed to NCOST = 3",
+            source,
+            trimmed,
+        )
+    return trimmed
+
+
+def _clear_unrated_rate_a(ppc: dict[str, Any]) -> int:
+    """Set MATPOWER's ``RATE_A`` "unrated" placeholders (9900 / 9999 /
+    99999, :mod:`gtopt_shared.ratings`) to 0.
+
+    ``from_ppc`` then writes the branch as unrated (``max_i_ka`` /
+    ``sn_mva`` 99999) instead of a placeholder rating.
+    Returns the number of branches changed.
+    """
+    branch = ppc.get("branch")
+    if branch is None or len(branch) == 0:
+        return 0
+    rows = np.atleast_2d(np.asarray(branch, dtype=float))
+    if rows.shape[1] <= _RATE_A:
+        return 0
+    marker = np.array([is_unrated(float(v)) for v in rows[:, _RATE_A]], dtype=bool)
+    rows[marker, _RATE_A] = 0.0
+    ppc["branch"] = rows
+    return int(marker.sum())
 
 
 def _fix_swapped_phase_shift(net: pp.pandapowerNet, ppc: dict[str, Any]) -> int:
@@ -288,14 +384,83 @@ def _build_generators_keyed(
     return keyed
 
 
-def _build_demands(net: pp.pandapowerNet) -> list[dict[str, Any]]:
+def _split_absorbing_units(system: dict[str, Any]) -> int:
+    """Split every generator with ``pmin < 0`` into a unit plus a sink.
+
+    gtopt clamps a negative ``Generator.pmin`` to 0 (a generator column
+    cannot absorb power), so a MATPOWER unit with PMIN < 0 (pegase1354:
+ 67 units, -10 527 MW) silently lost its absorbing range.
+    The unit ``p in [PMIN, PMAX]`` at cost ``c`` becomes
+
+    * the generator, ``pmin = max(0, PMIN)``, ``pmax = max(0, PMAX)``;
+    * a Demand ``<name>_absorb`` at the same bus, ``lmin = max(0, -PMAX)``,
+      ``lmax = -PMIN``, with ``sink_price = c``: served load earns ``c``
+      per MWh, so ``c * g - c * d = c * (g - d)`` keeps the unit's cost
+      on its net output ``g - d in [PMIN, PMAX]``.
+
+    Returns the number of units split.
+    """
+    gens = system.get("generator_array", [])
+    demands = system.setdefault("demand_array", [])
+    next_uid = max((int(d["uid"]) for d in demands), default=0) + 1
+    split = 0
+    for gen in gens:
+        pmin = float(gen.get("pmin", 0.0) or 0.0)
+        if pmin >= 0.0:
+            continue
+        pmax = float(gen.get("pmax", 0.0) or 0.0)
+        gcost = float(gen.get("gcost", 0.0) or 0.0)
+        gen["pmin"] = 0.0
+        if pmax < 0.0:
+            gen["pmax"] = 0.0
+            gen["capacity"] = 0.0
+        fields: dict[str, Any] = {"lmax": -pmin, "sink_price": gcost}
+        if pmax < 0.0:
+            fields["lmin"] = -pmax
+        demands.append(demand(next_uid, f"{gen['name']}_absorb", gen["bus"], **fields))
+        next_uid += 1
+        split += 1
+    if split:
+        logger.info(
+            "%d generator(s) with pmin < 0 split into a unit plus an "
+            "absorbing Demand (sink_price = unit cost)",
+            split,
+        )
+    return split
+
+
+def _load_scaling(row: Any) -> float:
+    """pandapower ``load.scaling``: absent / NaN = 1 (its default).
+
+    ``0`` is a real value (the load is switched off by scaling); the old
+    ``scaling or 1.0`` turned it into full load.
+    """
+    raw = row.get("scaling", 1.0)
+    if raw is None:
+        return 1.0
+    val = float(raw)
+    return 1.0 if math.isnan(val) else val
+
+
+def _build_demands(
+    net: pp.pandapowerNet, keep_reactive: bool = False
+) -> list[dict[str, Any]]:
     """Build demand array from net.load, skipping zero-load entries."""
-    return [entry for _idx, entry in _build_demands_keyed(net)]
+    return [
+        entry for _idx, entry in _build_demands_keyed(net, keep_reactive=keep_reactive)
+    ]
+
+
+def _load_q(row: Any) -> float:
+    """Reactive load [MVAr] of a ``net.load`` row (``q_mvar`` x scaling)."""
+    q = float(row.get("q_mvar", 0.0) or 0.0)
+    return 0.0 if not math.isfinite(q) else q * _load_scaling(row)
 
 
 def _build_demands_keyed(
     net: pp.pandapowerNet,
     profiled: frozenset[int] = frozenset(),
+    keep_reactive: bool = False,
 ) -> list[tuple[int, dict[str, Any]]]:
     """Demand entries paired with their ``net.load`` index.
 
@@ -303,7 +468,9 @@ def _build_demands_keyed(
     loads with ``p_mw <= 0``.  In time-series mode a load in ``profiled``
     is always kept (``lmax`` is then rewritten to the ``"lmax"`` schedule
     reference by the caller) and unprofiled loads get a constant scalar
-    ``lmax``.
+    ``lmax``.  *keep_reactive* (``--ac``) also keeps a load with
+    ``p_mw <= 0`` but ``q_mvar != 0`` (its ``qload`` is written by
+    :func:`_apply_ac`).
     """
     keyed: list[tuple[int, dict[str, Any]]] = []
     uid = 1
@@ -311,9 +478,11 @@ def _build_demands_keyed(
     for idx, row in net.load.iterrows():
         if not _in_service(row):
             continue
-        p_mw = float(row["p_mw"]) * float(row.get("scaling", 1.0) or 1.0)
-        if p_mw <= 0.0 and int(idx) not in profiled:
+        p_mw = float(row["p_mw"]) * _load_scaling(row)
+        reactive = keep_reactive and _load_q(row) != 0.0
+        if p_mw <= 0.0 and int(idx) not in profiled and not reactive:
             continue
+        p_mw = max(p_mw, 0.0) if reactive else p_mw
         keyed.append(
             (
                 int(idx),
@@ -329,16 +498,32 @@ def _build_demands_keyed(
     return keyed
 
 
-def _line_tmax(max_i_ka: float, base_kv: float, max_loading: float = 100.0) -> float:
-    """Return thermal limit in MW; 9999 if the pandapower value is unconstrained.
+def _line_tmax(
+    max_i_ka: float, base_kv: float, max_loading: float = 100.0
+) -> float | None:
+    """Return thermal limit in MW; ``None`` if the pandapower value is unconstrained.
 
     The rating is the current limit at nominal voltage,
     ``sqrt(3) * V * max_i_ka``, scaled by ``max_loading_percent`` (the
     OPF limit pandapower applies to the larger end current).
     """
-    if math.isinf(max_i_ka) or max_i_ka >= _TMAX_UNLIMITED:
-        return _TMAX_UNLIMITED
-    return round(max_i_ka * base_kv * math.sqrt(3) * max_loading / 100.0, 1)
+    if not math.isfinite(max_i_ka) or max_i_ka >= _PP_UNRATED:
+        return None
+    return rating_mw(round(max_i_ka * base_kv * math.sqrt(3) * max_loading / 100.0, 1))
+
+
+def _rating_fields(tmax: float | None) -> dict[str, float]:
+    """``tmax_ab`` / ``tmax_ba`` of a branch; empty when unrated (#970)."""
+    if tmax is None:
+        return {}
+    return {"tmax_ab": tmax, "tmax_ba": tmax}
+
+
+def _sn_rating(sn_mva: float, max_loading: float = 100.0) -> float | None:
+    """MW rating from an element ``sn_mva``; ``None`` when unrated."""
+    if not math.isfinite(sn_mva) or sn_mva <= 0.0 or sn_mva >= _PP_UNRATED:
+        return None
+    return rating_mw(round(sn_mva * max_loading / 100.0, 1))
 
 
 def _loading_percent(row: Any) -> float:
@@ -371,9 +556,15 @@ def _impedance_fields(
 
 
 def _build_physical_lines(
-    net: pp.pandapowerNet, base_mva: float, losses: bool = False
+    net: pp.pandapowerNet,
+    base_mva: float,
+    losses: bool = False,
+    keys: list[GenKey] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build line entries for physical lines (not transformers)."""
+    """Build line entries for physical lines (not transformers).
+
+    *keys*, when given, receives the ``("line", index)`` of every entry.
+    """
     lines: list[dict[str, Any]] = []
     for _idx, row in net.line.iterrows():
         if not _in_service(row):
@@ -391,14 +582,15 @@ def _build_physical_lines(
         tmax = _line_tmax(
             float(row.get("max_i_ka", float("inf"))), base_kv, _loading_percent(row)
         )
+        if keys is not None:
+            keys.append(("line", int(_idx)))
         lines.append(
             {
                 "name": f"l{fb + 1}_{tb + 1}",
                 "bus_a": fb + 1,
                 "bus_b": tb + 1,
                 **_impedance_fields(x_pu, r_pu, base_kv, base_mva, losses),
-                "tmax_ab": tmax,
-                "tmax_ba": tmax,
+                **_rating_fields(tmax),
             }
         )
     return lines
@@ -429,8 +621,43 @@ def _get_tap_ratio(row: Any) -> float:
     return round(1.0 + deviation, 6)
 
 
+def _matpower_trafo_orientation(
+    net: pp.pandapowerNet,
+) -> dict[int, tuple[float, float]]:
+    """``trafo index -> (TAP, SHIFT)`` of the trafos from_ppc swapped.
+
+    ``from_ppc`` makes a MATPOWER branch whose ``to`` bus has the higher
+    kV a trafo with ``hv_bus = to`` but keeps the ``TAP`` on the HV side,
+    where MATPOWER has it at the ``from`` (LV) bus: a tap of 1.015 there
+    became 1.015 at the other end (IEEE RTS-96, IEEE 300 transformers).
+    Those trafos are written in the MATPOWER orientation (``bus_a`` =
+    ``from``) with the source ``TAP`` and ``SHIFT`` (found by the network
+    fingerprint rows).
+    """
+    if not hasattr(net, "get"):  # a duck-typed net (tests): no source
+        return {}
+    rows = _ppc_branch_rows(net)
+    bus = net.get("gtopt_ppc_bus")
+    if not rows or bus is None or net.trafo.empty:
+        return {}
+    pos_of = {int(r[0]): k for k, r in enumerate(np.atleast_2d(bus))}
+    index = list(net.bus.index)
+    out: dict[int, tuple[float, float]] = {}
+    for idx, trafo in net.trafo.iterrows():
+        src = rows.get(("trafo", int(idx)))
+        pos = None if src is None else pos_of.get(int(src[0]))
+        if src is None or pos is None or int(index[pos]) != int(trafo["lv_bus"]):
+            continue
+        tap = float(src[8])
+        out[int(idx)] = (tap if tap != 0.0 else 1.0, float(src[9]))
+    return out
+
+
 def _build_transformers(
-    net: pp.pandapowerNet, base_mva: float, losses: bool = False
+    net: pp.pandapowerNet,
+    base_mva: float,
+    losses: bool = False,
+    keys: list[GenKey] | None = None,
 ) -> list[dict[str, Any]]:
     """Build line entries for transformers (modelled as branches with tap support).
 
@@ -443,14 +670,19 @@ def _build_transformers(
     * ``phase_shift_deg`` set for phase-shifting transformers
       (from ``shift_degree``).
     * Thermal limit in MW derived from ``sn_mva`` when ``max_loading_percent``
-      is available, otherwise unconstrained (9999 MW).
+      is available; no ``tmax`` (unlimited) when pandapower marks the
+      trafo unrated (``sn_mva`` 99999, MATPOWER RATE_A = 0).
     """
     trafos: list[dict[str, Any]] = []
+    source = _matpower_trafo_orientation(net)
     for _idx, row in net.trafo.iterrows():
         if not _in_service(row):
             continue
         hv = int(row["hv_bus"])
         lv = int(row["lv_bus"])
+        # (bus_a, bus_b, tap, shift) of the MATPOWER source branch when
+        # from_ppc swapped it (from = LV bus): see the helper.
+        swapped = source.get(int(_idx))
         sn_mva = float(row["sn_mva"])
         # Series reactance from the short-circuit voltages: |z| = vk and
         # r = vkr, so x = sign(vk) * sqrt(vk^2 - vkr^2) (vk < 0 encodes a
@@ -463,53 +695,57 @@ def _build_transformers(
             continue
 
         r_pu = (vkr / 100.0) * (base_mva / sn_mva)
+        bus_a, bus_b = (lv, hv) if swapped is not None else (hv, lv)
         entry: dict[str, Any] = {
-            "name": f"t{hv + 1}_{lv + 1}",
-            "bus_a": hv + 1,
-            "bus_b": lv + 1,
+            "name": f"t{bus_a + 1}_{bus_b + 1}",
+            "bus_a": bus_a + 1,
+            "bus_b": bus_b + 1,
             **_impedance_fields(
                 x_pu,
                 r_pu,
-                get_bus_base_kv(net, hv) if losses else 0.0,
+                get_bus_base_kv(net, bus_a) if losses else 0.0,
                 base_mva,
                 losses,
             ),
             "type": "transformer",
         }
 
-        # Thermal limit: derive from sn_mva when loading percentage is given,
-        # otherwise leave unconstrained.
+        # Thermal limit from sn_mva x max_loading_percent; an unrated
+        # trafo gets no tmax (unlimited).
         max_loading = float(row.get("max_loading_percent", 100) or 100)
-        tmax_mw = round(sn_mva * max_loading / 100.0, 1)
-        if tmax_mw < _TMAX_UNLIMITED:
-            entry["tmax_ab"] = tmax_mw
-            entry["tmax_ba"] = tmax_mw
-        else:
-            entry["tmax_ab"] = _TMAX_UNLIMITED
-            entry["tmax_ba"] = _TMAX_UNLIMITED
+        entry.update(_rating_fields(_sn_rating(sn_mva, max_loading)))
 
-        # Off-nominal tap ratio
-        tau = _get_tap_ratio(row)
+        # Off-nominal tap ratio (at bus_a)
+        tau = _get_tap_ratio(row) if swapped is None else swapped[0]
         if abs(tau - 1.0) > 1e-6:
             entry["tap_ratio"] = tau
 
         # Phase-shift angle for PSTs
-        shift_deg = float(row.get("shift_degree", 0) or 0)
+        shift_deg = (
+            float(row.get("shift_degree", 0) or 0) if swapped is None else swapped[1]
+        )
         if abs(shift_deg) > 1e-6:
             entry["phase_shift_deg"] = round(shift_deg, 6)
 
+        if keys is not None:
+            keys.append(("trafo", int(_idx)))
         trafos.append(entry)
     return trafos
 
 
 def _build_impedances(
-    net: pp.pandapowerNet, base_mva: float, losses: bool = False
+    net: pp.pandapowerNet,
+    base_mva: float,
+    losses: bool = False,
+    keys: list[GenKey] | None = None,
 ) -> list[dict[str, Any]]:
     """Build line entries for pandapower ``impedance`` branches.
 
     ``from_ppc`` turns MATPOWER branches between buses of different
     nominal voltage with no tap ratio into ``impedance`` elements, whose
-    ``xft_pu`` is on the element base ``sn_mva``.
+    ``xft_pu`` is on the element base ``sn_mva``.  ``from_ppc`` stores the
+    MATPOWER ``RATE_A`` in that ``sn_mva`` (99999 when unrated), so it is
+    the branch rating, as for a trafo.
     """
     table = getattr(net, "impedance", None)
     entries: list[dict[str, Any]] = []
@@ -524,6 +760,9 @@ def _build_impedances(
         if abs(x_pu) < 1e-6:
             continue
         r_pu = float(row.get("rft_pu", 0.0) or 0.0) * base_mva / float(row["sn_mva"])
+        rating = _sn_rating(float(row["sn_mva"]))
+        if keys is not None:
+            keys.append(("impedance", int(_idx)))
         entries.append(
             {
                 "name": f"z{fb + 1}_{tb + 1}",
@@ -536,15 +775,17 @@ def _build_impedances(
                     base_mva,
                     losses,
                 ),
-                "tmax_ab": _TMAX_UNLIMITED,
-                "tmax_ba": _TMAX_UNLIMITED,
+                **_rating_fields(rating),
             }
         )
     return entries
 
 
 def _build_lines(
-    net: pp.pandapowerNet, base_mva: float, losses: bool = False
+    net: pp.pandapowerNet,
+    base_mva: float,
+    losses: bool = False,
+    keys: list[GenKey] | None = None,
 ) -> list[dict[str, Any]]:
     """Build line array: physical lines followed by transformers, with sequential UIDs.
 
@@ -554,9 +795,9 @@ def _build_lines(
     physical units (see :func:`_impedance_fields`).
     """
     entries = (
-        _build_physical_lines(net, base_mva, losses)
-        + _build_transformers(net, base_mva, losses)
-        + _build_impedances(net, base_mva, losses)
+        _build_physical_lines(net, base_mva, losses, keys)
+        + _build_transformers(net, base_mva, losses, keys)
+        + _build_impedances(net, base_mva, losses, keys)
     )
     seen: dict[str, int] = {}
     for uid, entry in enumerate(entries, start=1):
@@ -665,7 +906,10 @@ class TimeSeriesData:
     ``2023-01-01``) and ``hour_offset`` (position of the first hour in the
     source series) only feed the ``BlockHourMap`` traceability table.
     ``storage`` converts ``net.storage`` rows into gtopt batteries with
-    one-way efficiency ``storage_efficiency``.
+    one-way efficiency ``storage_efficiency``.  ``battery_state`` (one of
+    :data:`BATTERY_STATE_MODES`) and ``battery_state_hours`` decide which
+    batteries carry their state of charge between phases (see
+    :func:`battery_carries_state`).
     """
 
     grid: TimeGrid | BlockGrid
@@ -677,6 +921,86 @@ class TimeSeriesData:
     hour_offset: int = 0
     storage: bool = True
     storage_efficiency: float = 0.95
+    battery_state: str = "auto"
+    battery_state_hours: float = 24.0
+
+
+#: ``--battery-state`` modes: ``auto`` classifies each battery by its
+#: duration, ``daily`` closes every battery within each phase (gtopt's
+#: Battery class default), ``carry`` carries every battery's state.
+BATTERY_STATE_MODES: tuple[str, ...] = ("auto", "daily", "carry")
+#: ``auto`` threshold [h]: batteries with ``emax / pmax_discharge`` at or
+#: above it carry their state between phases like a reservoir.
+DEFAULT_BATTERY_STATE_HOURS: float = 24.0
+
+
+def battery_duration_hours(entry: dict[str, Any]) -> float:
+    """Energy-to-power duration [h] of a battery entry:
+    ``emax / pmax_discharge`` (the plexos2gtopt
+    ``battery_duration_hours`` rule); ``inf`` without discharge power."""
+    pdis = float(entry.get("pmax_discharge", 0.0) or 0.0)
+    if not (math.isfinite(pdis) and pdis > 0.0):
+        return math.inf
+    return float(entry.get("emax", 0.0) or 0.0) / pdis
+
+
+def battery_carries_state(
+    entry: dict[str, Any],
+    mode: str = "auto",
+    state_hours: float = DEFAULT_BATTERY_STATE_HOURS,
+) -> bool:
+    """True when the battery carries its state of charge between phases.
+
+    ``carry`` -> always, ``daily`` -> never, ``auto`` -> when
+    :func:`battery_duration_hours` >= *state_hours* (large, multi-day
+    storage behaves like a reservoir; short ones close every day).
+    """
+    if mode not in BATTERY_STATE_MODES:
+        raise ValueError(
+            f"unknown battery state mode {mode!r}; "
+            f"expected one of {BATTERY_STATE_MODES}"
+        )
+    if mode == "carry":
+        return True
+    if mode == "daily":
+        return False
+    if not (math.isfinite(state_hours) and state_hours >= 0.0):
+        raise ValueError(
+            f"battery carry threshold must be a finite value >= 0 h, "
+            f"got {state_hours!r}"
+        )
+    return battery_duration_hours(entry) >= state_hours
+
+
+def apply_battery_state(
+    batteries: list[dict[str, Any]],
+    mode: str = "auto",
+    state_hours: float = DEFAULT_BATTERY_STATE_HOURS,
+) -> tuple[int, int]:
+    """Write ``use_state_variable`` / ``daily_cycle`` on every battery.
+
+    A state-carrying battery gets ``use_state_variable: true,
+    daily_cycle: false`` (carried across stages and phases, as a
+    reservoir); the others ``daily_cycle: true`` (closed within each
+    phase, no state between phases).  Both are written explicitly so
+    the JSON says what the case does.  Returns ``(n_carry, n_daily)``.
+    """
+    n_carry = 0
+    for entry in batteries:
+        carry = battery_carries_state(entry, mode, state_hours)
+        if carry:
+            entry["use_state_variable"] = True
+            entry["daily_cycle"] = False
+            n_carry += 1
+        else:
+            entry["daily_cycle"] = True
+        logger.debug(
+            "battery %s: %.1f h duration -> %s",
+            entry.get("name"),
+            battery_duration_hours(entry),
+            "carries state between phases" if carry else "daily cycle",
+        )
+    return n_carry, len(batteries) - n_carry
 
 
 def _finite_pos(value: Any) -> float | None:
@@ -782,6 +1106,7 @@ def _apply_timeseries(
     net: pp.pandapowerNet,
     ts: TimeSeriesData,
     input_dir: Path,
+    keep_reactive: bool = False,
 ) -> dict[str, Any]:
     """Rewrite *data* for a multi-block horizon and write the schedules.
 
@@ -796,7 +1121,7 @@ def _apply_timeseries(
     data["simulation"]["block_hour_map"] = _write_block_hour_map(ts, input_dir)
 
     # -- demands ---------------------------------------------------------
-    demands_keyed = _build_demands_keyed(net, frozenset(ts.load_mw))
+    demands_keyed = _build_demands_keyed(net, frozenset(ts.load_mw), keep_reactive)
     system["demand_array"] = [entry for _idx, entry in demands_keyed]
     lmax_by_uid: dict[int, np.ndarray] = {}
     for idx, entry in demands_keyed:
@@ -860,11 +1185,25 @@ def _apply_timeseries(
         )
 
     batteries = _build_batteries(net, ts.storage_efficiency) if ts.storage else []
+    n_carry, n_daily = apply_battery_state(
+        batteries, ts.battery_state, ts.battery_state_hours
+    )
     if batteries:
         system["battery_array"] = batteries
+        logger.info(
+            "batteries (--battery-state %s, threshold %g h): %d carry their "
+            "state between phases (use_state_variable), %d close within "
+            "each phase (daily_cycle)",
+            ts.battery_state,
+            ts.battery_state_hours,
+            n_carry,
+            n_daily,
+        )
 
     return {
         "batteries": len(batteries),
+        "batteries_carry": n_carry,
+        "batteries_daily": n_daily,
         "hours": grid.n_hours,
         "blocks": grid.n_blocks,
         "stages": grid.n_stages,
@@ -885,32 +1224,214 @@ def _apply_timeseries(
 
 
 def _sddp_options(
-    has_state: bool, max_iterations: int | None, convergence_tol: float
+    n_carry: int, n_daily: int, max_iterations: int | None, convergence_tol: float
 ) -> dict[str, Any]:
-    """``sddp_options`` for a time-series case; logs why the iteration count."""
+    """``sddp_options`` for a time-series case; logs why the iteration count.
+
+    Only state-carrying batteries (*n_carry*) couple the phases; daily-cycle
+    ones (*n_daily*) close within each phase and carry nothing.
+    """
+    has_state = n_carry > 0
     if max_iterations is None:
         max_iterations = 100 if has_state else 0
         if has_state:
             logger.info(
-                "sddp: storage present (state carried between monthly / "
-                "staged phases) -> normal SDDP, max_iterations=%d, "
+                "sddp: %d battery(ies) carry state between phases (%d "
+                "daily-cycle) -> normal SDDP, max_iterations=%d, "
                 "convergence_tol=%g",
+                n_carry,
+                n_daily,
                 max_iterations,
                 convergence_tol,
             )
         else:
             logger.info(
-                "sddp: no storage / reservoirs -> phases are independent; "
+                "sddp: no state between phases (%d daily-cycle battery(ies), "
+                "none carrying state) -> phases are independent; "
                 "max_iterations=0 (forward pass only, same result as "
-                "--solver monolithic, SDDP output layout)"
+                "--solver monolithic, SDDP output layout)",
+                n_daily,
             )
     elif not has_state and max_iterations > 0:
         logger.warning(
-            "sddp: no storage in the case; %d iterations will not improve "
-            "on the forward pass (phases are independent)",
+            "sddp: no state between phases (%d daily-cycle battery(ies)); %d "
+            "iterations will not improve on the forward pass (phases are "
+            "independent)",
+            n_daily,
             max_iterations,
         )
     return {"max_iterations": max_iterations, "convergence_tol": convergence_tol}
+
+
+def _ppc_branch_rows(net: pp.pandapowerNet) -> dict[GenKey, np.ndarray]:
+    """MATPOWER branch rows keyed by pandapower ``(table, index)``.
+
+    Empty unless the net came from :func:`_load_matpower`, which keeps the
+    source ``branch`` matrix (``from_ppc`` drops ANGMIN / ANGMAX and folds
+    a transformer's BR_B into its magnetising data).
+    """
+    branch = net.get("gtopt_ppc_branch")
+    lookups = net.get("_from_ppc_lookups")
+    if branch is None or not lookups or "branch" not in lookups:
+        return {}
+    lk = lookups["branch"]
+    rows = np.atleast_2d(np.asarray(branch, dtype=float))
+    out: dict[GenKey, np.ndarray] = {}
+    for i, (elem, etype) in enumerate(
+        zip(lk["element"], lk["element_type"], strict=True)
+    ):
+        if i < len(rows):
+            out[(str(etype), int(elem))] = rows[i]
+    return out
+
+
+def _line_charging_mvar(net: pp.pandapowerNet, row: Any) -> float:
+    """Total charging [MVAr at nominal kV] of a ``net.line`` row."""
+    c_nf = float(row.get("c_nf_per_km", 0.0) or 0.0)
+    if not math.isfinite(c_nf) or c_nf == 0.0:
+        return 0.0
+    kv = get_bus_base_kv(net, int(row["from_bus"]))
+    length = float(row["length_km"]) * float(row.get("parallel", 1) or 1)
+    omega = 2.0 * math.pi * float(net.get("f_hz", 50.0) or 50.0)
+    return kv * kv * omega * c_nf * 1e-9 * length
+
+
+def _ac_branches(
+    net: pp.pandapowerNet,
+    lines: list[dict[str, Any]],
+    keys: list[GenKey],
+    base_mva: float,
+) -> None:
+    """``shunt_q`` / ``smax`` / ``angle_max_deg`` of every branch (#966)."""
+    ppc_rows = _ppc_branch_rows(net)
+    ppc_base = float(net.get("sn_mva", base_mva) or base_mva)  # MATPOWER baseMVA
+    asymmetric = 0
+    for entry, key in zip(lines, keys, strict=True):
+        row = ppc_rows.get(key)
+        if row is not None:  # MATPOWER source: exact BR_B, RATE_A, ANG*
+            shunt_q = float(row[4]) * ppc_base
+            rate_a = float(row[5])
+            smax = rating_mw(rate_a)
+            amin, amax = float(row[11]), float(row[12])
+            if amin > -360.0 and 0.0 < amax < 360.0:
+                entry["angle_max_deg"] = max(amax, -amin)
+                asymmetric += abs(amax + amin) > 1e-9
+        else:
+            shunt_q = (
+                _line_charging_mvar(net, net.line.loc[key[1]])
+                if key[0] == "line"
+                else 0.0
+            )
+            smax = entry.get("tmax_ab")
+        if shunt_q:
+            entry["shunt_q"] = float(f"{shunt_q:.9g}")
+        if smax is not None:
+            entry["smax"] = smax
+    if asymmetric:
+        logger.warning(
+            "--ac: %d branch(es) have asymmetric angle limits; "
+            "angle_max_deg = max(ANGMAX, -ANGMIN)",
+            asymmetric,
+        )
+
+
+def _ac_buses(net: pp.pandapowerNet, buses: list[dict[str, Any]]) -> None:
+    """Bus kV, voltage limits and fixed shunts (``net.shunt``) (#966)."""
+    shunt_q: dict[int, float] = {}
+    shunt_p = 0.0
+    shunts = getattr(net, "shunt", None)
+    if shunts is not None:
+        for _idx, row in shunts.iterrows():
+            if not _in_service(row):
+                continue
+            step = float(row.get("step", 1) or 1)
+            # pandapower: q_mvar > 0 absorbs; gtopt shunt_q > 0 injects
+            bus = int(row["bus"]) + 1
+            shunt_q[bus] = shunt_q.get(bus, 0.0) - float(row["q_mvar"]) * step
+            shunt_p += float(row.get("p_mw", 0.0) or 0.0) * step
+    for entry in buses:
+        idx = int(entry["uid"]) - 1
+        row = net.bus.loc[idx]
+        entry["voltage"] = float(row["vn_kv"])
+        for src, dst in (("min_vm_pu", "vmin_pu"), ("max_vm_pu", "vmax_pu")):
+            value = _finite_pos(row.get(src))
+            if value is not None:
+                entry[dst] = value
+        q = shunt_q.get(int(entry["uid"]), 0.0)
+        if q:
+            entry["shunt_q"] = float(f"{q:.9g}")
+    if shunt_p:
+        logger.warning(
+            "--ac: bus shunt conductance (MATPOWER GS) of %.6g MW at 1 p.u. "
+            "dropped: gtopt's Bus has no conductance field",
+            shunt_p,
+        )
+
+
+def _ac_generators(net: pp.pandapowerNet, gens: list[dict[str, Any]]) -> None:
+    """Generator ``qmin`` / ``qmax`` / ``vset`` (#966).
+
+    ``net.sgen`` units (every MATPOWER unit after the first on a bus) have
+    no set-point of their own: they take the bus's ``gen`` / ``ext_grid``
+    ``vm_pu`` (MATPOWER units on one bus share VG), so their Q range is
+    not dropped by the AC-OPF.
+    """
+    vset_by_bus: dict[int, float] = {}
+    for table in ("ext_grid", "gen"):
+        for _idx, row in getattr(net, table).iterrows():
+            vm = _finite_pos(row.get("vm_pu"))
+            if vm is not None and _in_service(row):
+                vset_by_bus.setdefault(int(row["bus"]) + 1, vm)
+    by_uid = {int(g["uid"]): g for g in gens}
+    quadratic = 0
+    for (table, idx), entry in _build_generators_keyed(net):
+        gen = by_uid.get(int(entry["uid"]))
+        if gen is None:
+            continue
+        row = getattr(net, table).loc[idx]
+        for src, dst in (("min_q_mvar", "qmin"), ("max_q_mvar", "qmax")):
+            value = float(row.get(src, math.nan))
+            if math.isfinite(value):
+                gen[dst] = value
+        vset = vset_by_bus.get(int(gen["bus"]))
+        if vset is not None and ("qmin" in gen or "qmax" in gen or table != "sgen"):
+            gen["vset"] = vset
+        mask = (net.poly_cost["et"] == table) & (net.poly_cost["element"] == idx)
+        cost = net.poly_cost[mask]
+        if not cost.empty and float(cost["cp2_eur_per_mw2"].iloc[0]) != 0.0:
+            quadratic += 1
+    if quadratic:
+        logger.warning(
+            "--ac: %d unit(s) have a quadratic cost term c2; gtopt keeps the "
+            "linear term c1 only",
+            quadratic,
+        )
+
+
+def _apply_ac(
+    system: dict[str, Any],
+    net: pp.pandapowerNet,
+    profiled: frozenset[int],
+    base_mva: float,
+) -> None:
+    """Write the AC data of *net* into *system* (``--ac``).
+    Branches are in physical units (``voltage`` kV, ``reactance`` /
+    ``resistance`` Ω) when ``--ac`` is set; this adds line charging
+    ``shunt_q``, ``smax``, ``angle_max_deg``, bus kV / ``vmin_pu`` /
+    ``vmax_pu`` / ``shunt_q``, ``Demand.qload`` and the generator
+    ``qmin`` / ``qmax`` / ``vset``.
+    """
+    keys: list[GenKey] = []
+    _build_lines(net, base_mva, True, keys)
+    _ac_branches(net, system["line_array"], keys, base_mva)
+    _ac_buses(net, system["bus_array"])
+    _ac_generators(net, system["generator_array"])
+    by_uid = {int(d["uid"]): d for d in system["demand_array"]}
+    for idx, entry in _build_demands_keyed(net, profiled, keep_reactive=True):
+        q = _load_q(net.load.loc[idx])
+        dem = by_uid.get(int(entry["uid"]))
+        if dem is not None and q:
+            dem["qload"] = q
 
 
 def convert(  # pylint: disable=too-many-arguments
@@ -928,6 +1449,7 @@ def convert(  # pylint: disable=too-many-arguments
     sddp_max_iterations: int | None = None,
     sddp_convergence_tol: float = 0.01,
     losses: "LineLossOptions | None" = None,
+    ac: bool = False,
 ) -> dict[str, Any]:
     """Load a pandapower network and write the gtopt JSON file.
 
@@ -959,12 +1481,18 @@ def convert(  # pylint: disable=too-many-arguments
     sddp_max_iterations / sddp_convergence_tol:
         ``options.sddp_options`` emitted for ``solver_type="sddp"`` in
         time-series mode.  ``sddp_max_iterations=None`` picks 100 (as
-        plp2gtopt) when the case has state (batteries from
-        ``net.storage``) and 0 — forward pass only, the same result as
-        ``monolithic`` with one phase per stage — when it has none.
+        plp2gtopt) when the case has state (state-carrying batteries
+        from ``net.storage``, see ``TimeSeriesData.battery_state``) and
+        0 — forward pass only, the same result as ``monolithic`` with one
+        phase per stage — when it has none (daily-cycle batteries only).
     losses:
         Line-loss model options (:class:`LineLossOptions`; ``None`` =
         the historical lossless per-unit output).
+    ac:
+        Also write the AC data (``--ac``): branches in
+        physical units with charging, ``smax`` and angle limits; bus kV,
+        voltage limits and shunts; ``Demand.qload``; generator ``qmin`` /
+        ``qmax`` / ``vset``.  See :func:`_apply_ac`.
 
     Returns
     -------
@@ -997,6 +1525,13 @@ def convert(  # pylint: disable=too-many-arguments
     if losses is None:
         losses = LineLossOptions()
     options["model_options"].update(losses.model_options())
+    if not (losses.physical_units or ac):
+        # Branch R / X are p.u. on _BASE_MVA without ``voltage``: declare
+        # it, so gtopt reads them on that system base (x_tau = X/S_base,
+        # phase_shift_deg / angle_max_deg in rad) instead
+        # of the undeclared V = 1 rule (a 1 MVA base).
+        options["model_options"]["line_impedance_units"] = "pu"
+        options["model_options"]["ac_check_base_mva"] = _BASE_MVA
     if solver_type == "cascade":
         options["cascade_options"] = _default_cascade_options()
 
@@ -1013,10 +1548,13 @@ def convert(  # pylint: disable=too-many-arguments
             "name": name,
             "bus_array": _build_buses(net),
             "generator_array": _build_generators(net),
-            "demand_array": _build_demands(net),
-            "line_array": _build_lines(net, _BASE_MVA, losses.physical_units),
+            "demand_array": _build_demands(net, keep_reactive=ac),
+            "line_array": _build_lines(net, _BASE_MVA, losses.physical_units or ac),
         },
     }
+
+    line_array = data["system"]["line_array"]
+    log_ratings(logger, f"pp2gtopt {name}", (e.get("tmax_ab") for e in line_array))
 
     if output_path is None:
         output_path = Path(__file__).parent / f"{name}.json"
@@ -1025,14 +1563,26 @@ def convert(  # pylint: disable=too-many-arguments
         input_dir = output_path.parent / output_path.stem
         options["input_directory"] = output_path.stem
         options["input_format"] = "parquet"
-        timeseries.summary.update(_apply_timeseries(data, net, timeseries, input_dir))
+        timeseries.summary.update(
+            _apply_timeseries(data, net, timeseries, input_dir, keep_reactive=ac)
+        )
         if solver_type == "sddp":
             options["sddp_options"] = _sddp_options(
-                timeseries.summary["batteries"] > 0,
+                timeseries.summary["batteries_carry"],
+                timeseries.summary["batteries_daily"],
                 sddp_max_iterations,
                 sddp_convergence_tol,
             )
 
+    if ac:
+        profiled = frozenset(timeseries.load_mw) if timeseries else frozenset()
+        _apply_ac(data["system"], net, profiled, _BASE_MVA)
+    _split_absorbing_units(data["system"])
+
     write_planning(data, output_path)
     print(f"Written: {output_path}")
+    # network fingerprint rows of the source network 
+    branch_keys: list[GenKey] = []
+    _build_lines(net, _BASE_MVA, False, branch_keys)
+    write_source_network_rows(output_path, net, branch_keys)
     return data

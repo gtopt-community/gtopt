@@ -14,7 +14,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace gtopt
 {
@@ -30,6 +32,25 @@ namespace gtopt
   }
   const double t = std::sqrt((1.0 / (a * a)) - 1.0);
   return power_factor < 0.0 ? -t : t;
+}
+
+/// Largest `|Q| / R` over the MVA polygon `cos θ_k·P + sin θ_k·Q ≤ R`,
+/// `θ_k = 2πk/n`, k = 0..n−1 (`Line.mva`): the polygon's vertices sit at
+/// `2π(k + ½)/n`, at a distance `R / cos(π/n)`, so the factor is
+/// `max_k sin(2π(k + ½)/n) / cos(π/n)` — 1 when 4 divides n (a vertex
+/// row at θ = π/2 caps Q at R), `1/cos(π/n)` for even n not divisible
+/// by 4 (a vertex on the Q axis).  0 for n < 3 (no polygon).
+[[nodiscard]] inline double ldf_polygon_q_factor(int nsides) noexcept
+{
+  if (nsides < 3) {
+    return 0.0;
+  }
+  const double n = nsides;
+  double best = 0.0;
+  for (int k = 0; k < nsides; ++k) {
+    best = std::max(best, std::sin(2.0 * std::numbers::pi * (k + 0.5) / n));
+  }
+  return best / std::cos(std::numbers::pi / n);
 }
 
 }  // namespace gtopt

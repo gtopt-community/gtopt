@@ -207,6 +207,18 @@ public:
   [[nodiscard]] auto&& drequirement_rows() const { return dr.requirement_rows; }
   [[nodiscard]] auto&& drequirement_cols() const { return dr.requirement_cols; }
 
+  /// True when the up (@p up) / down requirement of (scenario, stage,
+  /// block) is HARD: a fixed requirement without shortage cost, built as
+  /// `Σ pf · prov ≥ req` with no "requirement met" column.
+  [[nodiscard]] bool hard_requirement_at(bool up,
+                                         const ScenarioLP& scenario,
+                                         const StageLP& stage,
+                                         BlockUid buid) const noexcept
+  {
+    return lookup_inner(up ? ur.hard_rows : dr.hard_rows, scenario, stage, buid)
+        .has_value();
+  }
+
   /// Look up the up-requirement column for (scenario, stage, block).
   /// Fixed mode: the "served requirement" column of a priced zone.
   /// Planes mode: the dynamic requirement `R` itself.  Returns
@@ -501,6 +513,10 @@ private:
     std::vector<Plane> planes;  ///< empty = fixed requirement
     STBIndexHolder<ColIndex> requirement_cols;
     STBIndexHolder<RowIndex> requirement_rows;
+    /// Rows of the HARD (no shortage cost) requirement blocks: they have
+    /// no "requirement met" column, so the PAMPL `up` / `dn` attribute
+    /// is unavailable there (a resolver error, never a silent 0).
+    STBIndexHolder<RowIndex> hard_rows;
     STBIndexHolder<ColIndex> shortage_cols;
     STBIndexHolder<ColIndex> contingency_cols;
     STBIndexHolder<std::vector<RowIndex>> plane_rows;

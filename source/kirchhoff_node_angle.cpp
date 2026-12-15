@@ -7,9 +7,9 @@
 #include <gtopt/kirchhoff_node_angle.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::kirchhoff::node_angle
 {
@@ -75,8 +75,10 @@ BIndexHolder<RowIndex> add_line_kvl_rows(
   // the effective susceptance.  A tie has no flow term (x_τ ≡ 0: τ is
   // irrelevant, the phase shift φ is kept).
   const double X = inputs.reactance.value_or(0.0);  // set: kind != dc
-  const double V = inputs.voltage;
-  const double x = X / (V * V);
+  // V² of the impedance base: kV², or `line_pu_base_mva` of a per-unit
+  // line (S_base under line_impedance_units = "pu", so θ is in rad;
+  // else 1, the historical V = 1 rule)
+  const double x = X / inputs.impedance_v2;
   const double tau = inputs.tap_ratio;
   const double x_tau = is_tie ? 0.0 : tau * x;
   if (!is_tie && x_tau == 0.0) {
@@ -106,6 +108,22 @@ BIndexHolder<RowIndex> add_line_kvl_rows(
   BIndexHolder<RowIndex> trows;
   map_reserve(trows, blocks.size());
   const double kvl_factor = is_tie ? 1.0 : sc.options().kvl_row_factor(x_tau);
+  // Row level: the row is in rad (coefficients ±1 on θ, x_τ on f), so
+  // its magnitude follows x_τ, i.e. 1/S_base of a per-unit line and
+  // 1/kV² of an Ω line, far below the ±1 of the bus
+  // balance rows; Ruiz does not fully absorb such a uniform row factor
+  // (ieee_14b matrix 0.97 → 2.26 decades).  Store the row in physical
+  // units with `SparseRow::scale = 1 / scale_theta` (the cycle_basis
+  // row_scale): `flatten()` emits ±1 on θ_LP and x_τ·scale_theta ≈ 1/3
+  // on the median line's flow, and the dual reads back in $/rad.
+  // `lp_matrix_options.kvl_theta_row_scale` (unset: on only under
+  // line_impedance_units = "pu") switches it; off keeps the natural
+  // row (scale 1), the pre-#968 stamping.
+  const double scale_theta_value = sc.options().scale_theta();
+  const double inv_row_scale =
+      (scale_theta_value > 0.0 && sc.options().kvl_theta_row_scale())
+      ? 1.0 / scale_theta_value
+      : 1.0;
 
   for (const auto& block : blocks) {
     const auto buid = block.uid();
@@ -123,6 +141,7 @@ BIndexHolder<RowIndex> add_line_kvl_rows(
     }
     auto trow =
         SparseRow {
+            .scale = inv_row_scale,
             .class_name = inputs.class_name,
             .constraint_name = inputs.theta_constraint_name,
             .variable_uid = inputs.line_uid,
@@ -146,6 +165,16 @@ BIndexHolder<RowIndex> add_line_kvl_rows(
 
     trow[theta_a_cols.at(buid)] = -1.0;
     trow[theta_b_cols.at(buid)] = +1.0;
+
+    // Controllable PST: the angle column α [deg] replaces the fixed φ
+    // (RHS 0): −θ_a + θ_b + x_τ·f + (π/180)·α = 0.
+    if (inputs.phase_shift_cols != nullptr) {
+      if (const auto ait = inputs.phase_shift_cols->find(buid);
+          ait != inputs.phase_shift_cols->end())
+      {
+        trow[ait->second] = std::numbers::pi / 180.0;
+      }
+    }
 
     if (is_tie) {
       // Zero-impedance tie: θ_b − θ_a = −φ, no flow term.  The flow
@@ -213,10 +242,16 @@ BIndexHolder<RowIndex> add_line_kvl_rows(
           .class_name = Line::class_name.full_name(),
           .theta_constraint_name = LineLP::ThetaName,
           .reactance = line.param_reactance(stage.uid()),
-          .voltage = line.param_voltage(stage.uid()).value_or(1.0),
+          .voltage = line.kvl_class_voltage(stage.uid()),
+          .impedance_v2 =
+              line.impedance_v2(stage.uid(), sc.options().line_pu_base_mva()),
           .tap_ratio = line.param_tap_ratio(stage.uid()).value_or(1.0),
-          .phase_shift_deg =
-              line.param_phase_shift_deg(stage.uid()).value_or(0.0),
+          .phase_shift_deg = line.is_controllable_pst()
+              ? 0.0
+              : line.param_phase_shift_deg(stage.uid()).value_or(0.0),
+          .phase_shift_cols = line.is_controllable_pst()
+              ? &line.phase_shift_cols_at(scenario, stage)
+              : nullptr,
       };
       return node_angle::add_line_kvl_rows(sc,
                                            scenario,

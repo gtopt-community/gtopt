@@ -3,7 +3,10 @@
 #
 # Unit tests for install.sh: option parsing, solver selection and the
 # commercial-solver / GPU detection, run against fake directory trees and
-# a fake nvidia-smi.  Nothing is installed.
+# a fake nvidia-smi; the self-contained layout (GTOPT_HOME), the env
+# scripts in every installed shell and the rc block.  Nothing is
+# installed outside a temp dir (the end-to-end install uses a sandboxed
+# HOME and a fake release).
 #
 #   bash tools/test_install_sh.sh
 #
@@ -97,6 +100,15 @@ check() {  # check <name> <output> <grep -E pattern> [!]
     fail=$((fail + 1))
     printf 'FAIL: %s\n  expected %s/%s/\n  got:\n%s\n' "$name" "${neg:+not }" "$pat" \
       "$(sed 's/^/    /' <<<"$out")"
+  fi
+}
+
+ok() {  # ok <name> <command...>: passes when the command succeeds
+  local name=$1
+  shift
+  if "$@" >/dev/null 2>&1; then pass=$((pass + 1)); else
+    fail=$((fail + 1))
+    printf 'FAIL: %s\n  command failed: %s\n' "$name" "$*"
   fi
 }
 
@@ -304,6 +316,614 @@ check "default_jobs <= nproc" "$(( out <= $(nproc) ))" '^1$'
 out=$(env HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
   bash "$script" --dry-run --prefix "$work/pfx4" --solvers highs,cbc 2>&1)
 check "install_deps installs lld" "$out" 'apt-get install .* lld( |$)'
+
+# ---- Python launchers: closed by default (python -I), #798 -----------------
+# A real venv (no pip: fast) with one console script that reports how its
+# interpreter was started.
+lvenv="$work/lvenv" lbin="$work/lbin" evil="$work/evil"
+if python3 -m venv --without-pip "$lvenv" 2>/dev/null; then
+  mkdir -p "$evil"
+  printf 'raise SystemExit("evil module imported")\n' >"$evil/evilmod.py"
+  {
+    printf '#!%s/bin/python3\nimport sys\n' "$lvenv"
+    printf 'print("isolated=%%d" %% sys.flags.isolated)\n'
+    printf 'print("evil_on_path=%%d" %% any(p == "%s" for p in sys.path))\n' "$evil"
+  } >"$lvenv/bin/probe"
+  chmod +x "$lvenv/bin/probe"
+  links() {  # links [OPEN_LAUNCHERS]
+    env -i HOME="$home" PATH="/usr/bin:/bin" GTOPT_INSTALL_NO_MAIN=1 \
+      OPEN="${1:-0}" bash -c '
+        source "$0"; DRY=0 OPEN_LAUNCHERS=$OPEN
+        link_venv_tools "$1" "$2"' "$script" "$lvenv" "$lbin" 2>&1
+  }
+  # An old symlink launcher is replaced, never written through.
+  mkdir -p "$lbin"
+  ln -sf "$lvenv/bin/probe" "$lbin/probe"
+  out=$(links)
+  check "launchers: isolated by default" "$out" 'Wrote 1 isolated Python launchers'
+  check "launchers: old symlink replaced by a file" \
+    "$([[ -L $lbin/probe ]] && echo link || echo file)" '^file$'
+  check "launchers: venv script untouched" "$(head -1 "$lvenv/bin/probe")" "^#!$lvenv/bin/python3$"
+  check "launchers: python -I in the launcher" "$(cat "$lbin/probe")" "exec \"$lvenv/bin/python3\" -I \"$lvenv/bin/probe\""
+  check "launchers: tagged" "$(cat "$lbin/probe")" '^# gtopt launcher \(install.sh\)$'
+  check "launchers: venv records its install bindir" "$(cat "$lvenv/gtopt-bindir")" "^$lbin$"
+  out=$(env PYTHONPATH="$evil" "$lbin/probe" 2>&1)
+  check "launchers: run isolated" "$out" '^isolated=1$'
+  check "launchers: PYTHONPATH ignored" "$out" '^evil_on_path=0$'
+  check "launchers: no warning when closed" "$out" 'WARNING' !
+  out=$(env PYTHONPATH="$evil" GTOPT_ALLOW_EXTERNAL_PYTHON=1 "$lbin/probe" 2>&1)
+  check "GTOPT_ALLOW_EXTERNAL_PYTHON=1: opened" "$out" '^isolated=0$'
+  check "GTOPT_ALLOW_EXTERNAL_PYTHON=1: PYTHONPATH honoured" "$out" '^evil_on_path=1$'
+  check "GTOPT_ALLOW_EXTERNAL_PYTHON=1: warns" "$out" 'probe: WARNING: GTOPT_ALLOW_EXTERNAL_PYTHON'
+  out=$(env PYTHONPATH="$evil" GTOPT_ALLOW_EXTERNAL_PYTHON=0 "$lbin/probe" 2>&1)
+  check "GTOPT_ALLOW_EXTERNAL_PYTHON=0: stays closed" "$out" '^isolated=1$'
+  out=$(links 1)
+  check "--open-launchers: says so" "$out" 'OPEN Python launchers'
+  check "--open-launchers: no -I" "$(cat "$lbin/probe")" ' -I ' !
+  out=$(env PYTHONPATH="$evil" "$lbin/probe" 2>&1)
+  check "--open-launchers: open" "$out" '^evil_on_path=1$'
+  check "--open-launchers: warns on every run" "$out" 'probe: WARNING: open launcher'
+  out=$(env HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
+    bash "$script" --help 2>&1)
+  check "--help documents --open-launchers" "$out" '--open-launchers'
+else
+  echo "SKIP: python3 -m venv unavailable (launcher tests)"
+fi
+
+# ---- install.sh --check: stray gtopt distributions, open launchers (#798) --
+chome="$work/chome" croot="$work/croot"
+mkdir -p "$chome" "$croot"
+runcheck() {  # runcheck [installer options]
+  env -i HOME="$chome" PATH="/usr/bin:/bin" GTOPT_INSTALL_ROOT="$croot" \
+    bash "$script" --check "$@" 2>&1
+}
+out=$(runcheck); rc=$?
+check "--check: clean host" "$out" 'none'
+check "--check: clean host exit 0" "$rc" '^0$'
+usite="$chome/.local/lib/python3.99/site-packages"
+mkdir -p "$usite/gtopt_scripts-1.1.0.dist-info"
+printf 'Metadata-Version: 2.1\nName: gtopt-scripts\nVersion: 1.1.0\n' \
+  >"$usite/gtopt_scripts-1.1.0.dist-info/METADATA"
+out=$(runcheck); rc=$?
+check "--check: stale user dist reported" "$out" "stray: gtopt-scripts 1.1.0 in $usite"
+check "--check: stray -> exit 1" "$rc" '^1$'
+check "--check: removal hint" "$out" 'pip uninstall'
+rm -rf "$usite/gtopt_scripts-1.1.0.dist-info"
+# A loose package (no metadata) in the system site.
+ssite="$croot/usr/local/lib/python3.99/dist-packages"
+mkdir -p "$ssite/gtopt_shared"
+out=$(runcheck)
+check "--check: loose system package reported" "$out" "stray: gtopt_shared \(package without metadata\) in $ssite"
+rm -rf "$ssite/gtopt_shared"
+# Editable installs: of the own checkout (--src) fine, of another one stray.
+mkdir -p "$usite/gtopt_scripts-2.0.dist-info"
+printf 'Name: gtopt-scripts\nVersion: 2.0\n' >"$usite/gtopt_scripts-2.0.dist-info/METADATA"
+printf '{"url": "file://%s/scripts", "dir_info": {"editable": true}}\n' "$work/mycheckout" \
+  >"$usite/gtopt_scripts-2.0.dist-info/direct_url.json"
+out=$(runcheck --src "$work/mycheckout"); rc=$?
+check "--check --src: own editable install is fine" "$rc" '^0$'
+out=$(runcheck --src "$work/othercheckout")
+check "--check: editable install of another checkout is stray" "$out" \
+  "stray: gtopt-scripts 2.0 \(editable: $work/mycheckout/scripts\)"
+out=$(runcheck)
+check "--check: editable without --src is stray" "$out" 'stray: gtopt-scripts 2.0'
+rm -rf "$usite/gtopt_scripts-2.0.dist-info"
+# Open launchers: an old symlink into the gtopt venv, an --open-launchers file.
+mkdir -p "$chome/.local/bin" "$chome/.local/share/gtopt/venv/bin"
+: >"$chome/.local/share/gtopt/venv/bin/plp2gtopt"
+ln -s "$chome/.local/share/gtopt/venv/bin/plp2gtopt" "$chome/.local/bin/plp2gtopt"
+printf '#!/bin/sh\n# gtopt launcher (install.sh)\nexec "/v/bin/python3" "/v/bin/x" "$@"\n' \
+  >"$chome/.local/bin/x"
+printf '#!/bin/sh\n# gtopt launcher (install.sh)\nexec "/v/bin/python3" -I "/v/bin/y" "$@"\n' \
+  >"$chome/.local/bin/y"
+out=$(runcheck); rc=$?
+check "--check: old symlink launcher reported" "$out" "open launcher: $chome/.local/bin/plp2gtopt \(symlink"
+check "--check: open launcher file reported" "$out" "open launcher: $chome/.local/bin/x \(--open-launchers\)"
+check "--check: isolated launcher not reported" "$out" "open launcher: $chome/.local/bin/y" !
+check "--check: open launchers -> exit 1" "$rc" '^1$'
+check "--help documents --check" "$(bash "$script" --help 2>&1)" '--check'
+
+# ---- HiGHS precedence: a stray HiGHS in the prefix never wins (#804) ------
+mkhighs() {  # mkhighs ROOT MAJOR MINOR PATCH [HIPO]
+  mkdir -p "$1/include/highs" "$1/lib/cmake/highs"
+  printf '#define HIGHS_VERSION_MAJOR %s\n#define HIGHS_VERSION_MINOR %s\n#define HIGHS_VERSION_PATCH %s\n' \
+    "$2" "$3" "$4" >"$1/include/highs/HConfig.h"
+  if [[ -n ${5:-} ]]; then
+    printf '#define HIPO\n' >>"$1/include/highs/HConfig.h"
+  else
+    printf '/* #undef HIPO */\n' >>"$1/include/highs/HConfig.h"
+  fi
+  # Every HiGHS >= 1.16 ships libhighs_extras.so (a stub without HiPO).
+  : >"$1/lib/libhighs_extras.so"
+  : >"$1/lib/libhighs.so.$2.$3.$4"
+  ln -sfn "libhighs.so.$2.$3.$4" "$1/lib/libhighs.so.$2"
+}
+hpfx="$work/hpfx" hgood="$work/highs-1.16.1"
+mkhighs "$hpfx" 1 13 1
+mkhighs "$hgood" 1 16 1 hipo
+hdry() {  # hdry [VAR=value ...] -- <installer options>  (source build, no deps)
+  local -a envs=()
+  while [[ $1 != -- ]]; do envs+=("$1"); shift; done
+  shift
+  env -i HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
+    "${envs[@]}" bash "$script" --dry-run --no-deps --from-source \
+    --prefix "$hpfx" "$@" 2>&1
+}
+cfg() { grep -E -- "cmake -S .*/$1 " <<<"$2"; }
+out=$(hdry HIGHS_ROOT_DIR="$hgood" -- --solvers highs,cbc --with-tests)
+for t in standalone test; do
+  line=$(cfg "$t" "$out")
+  check "HIGHS_ROOT_DIR: $t configure gets -DHIGHS_ROOT_DIR" "$line" "-DHIGHS_ROOT_DIR=$hgood( |$)"
+  check "HIGHS_ROOT_DIR: $t configure gets -DHiGHS_ROOT" "$line" "-DHiGHS_ROOT=$hgood( |$)"
+  check "HIGHS_ROOT_DIR: $t configure gets -Dhighs_DIR" "$line" "-Dhighs_DIR=$hgood/lib/cmake/highs( |$)"
+  check "HIGHS_ROOT_DIR: $t configure drops cached HiGHS paths" "$line" '-UHIGHS_INCLUDE_DIR -UHIGHS_LIBRARY'
+  check "HIGHS_ROOT_DIR: $t wanted HiGHS ahead of the prefix" "$line" \
+    "-DCMAKE_PREFIX_PATH=$hgood;$hpfx( |$)"
+done
+check "stray HiGHS: warning names both paths and versions" "$out" \
+  "another HiGHS is in the install prefix: HiGHS 1\.13\.1 at $hpfx/include/highs/HConfig\.h .*building against HiGHS 1\.16\.1 at $hgood"
+check "stray HiGHS: warning names the stray cmake config" "$out" "also .*$hpfx/lib/cmake/highs"
+check "stray HiGHS: run-time note on the stray libhighs" "$out" "before the RUNPATH fix .*may load that libhighs"
+check "stray HiGHS: nothing deleted" "$out" "rm .*(include/highs|cmake/highs|libhighs)" !
+check "stray HiGHS: prefix left intact" "$(ls "$hpfx/include/highs" "$hpfx/lib/cmake")" 'HConfig.h'
+out=$(hdry HiGHS_ROOT="$hgood" -- --solvers highs,cbc)
+check "HiGHS_ROOT env is honoured too" "$(cfg standalone "$out")" "-DHiGHS_ROOT=$hgood .*-DCMAKE_PREFIX_PATH=$hgood;$hpfx|-DCMAKE_PREFIX_PATH=$hgood;$hpfx .*-DHiGHS_ROOT=$hgood"
+out=$(hdry HIGHS_ROOT_DIR="$hgood" HiGHS_ROOT="$hpfx" -- --solvers highs,cbc)
+check "HIGHS_ROOT_DIR beats HiGHS_ROOT" "$(cfg standalone "$out")" "-DHiGHS_ROOT=$hgood "
+out=$(hdry -- --solvers highs,cbc)
+line=$(cfg standalone "$out")
+check "no HiGHS root: prefix-only CMAKE_PREFIX_PATH" "$line" "-DCMAKE_PREFIX_PATH=$hpfx( |$)"
+check "no HiGHS root: no HiGHS_ROOT" "$line" 'HiGHS_ROOT|HIGHS_ROOT_DIR' !
+check "no HiGHS root: no stray warning" "$out" 'another HiGHS' !
+out=$(hdry HIGHS_ROOT_DIR="$hgood" -- --solvers cbc)
+check "HiGHS not selected: no HiGHS root args" "$(cfg standalone "$out")" 'HiGHS_ROOT|-DCMAKE_PREFIX_PATH=[^ ]*;' !
+mkhighs "$work/hsame" 1 13 1
+out=$(hdry HIGHS_ROOT_DIR="$work/hsame" -- --solvers highs,cbc)
+check "same HiGHS version in the prefix: no warning" "$out" 'another HiGHS' !
+
+# install_highs: an explicit root wins, else what it installed or found.
+hbin="$work/hbin"
+mkdir -p "$hbin"
+printf '#!/bin/sh\necho "  Candidate: (none)"\n' >"$hbin/apt-cache"
+chmod +x "$hbin/apt-cache"
+ih() {  # ih DRY PREFIX [VAR=value ...]
+  local d=$1 p=$2
+  shift 2
+  env -i HOME="$home" PATH="$hbin:$bin:/usr/bin:/bin" GTOPT_INSTALL_NO_MAIN=1 "$@" \
+    bash -c 'source "$0"; DRY=$1 PSUDO=""
+      install_highs "" cmake "$2" 1; echo "WANT=$HIGHS_ROOT_WANT"' \
+    "$script" "$d" "$p" 2>&1
+}
+out=$(ih 1 "$hpfx" HIGHS_ROOT_DIR="$hgood")
+check "install_highs: explicit root used" "$out" "Using HiGHS 1\.16\.1 from $hgood"
+check "install_highs: explicit root is the wanted one" "$out" "^WANT=$hgood$"
+check "install_highs: explicit root, no source build" "$out" 'git clone' !
+out=$(ih 0 "$hpfx" HIGHS_ROOT_DIR="$work/no-highs-here")
+check "install_highs: explicit root without HiGHS fails" "$out" 'holds no HiGHS'
+out=$(ih 1 "$hgood")
+check "install_highs: pinned HiGHS in the prefix kept" "$out" 'already installed in'
+check "install_highs: prefix HiGHS is the wanted one" "$out" "^WANT=$hgood$"
+out=$(ih 1 "$hpfx")
+check "install_highs: stale prefix HiGHS rebuilt" "$out" 'Building HiGHS v1\.16\.1 with HiPO from source'
+check "install_highs: rebuilt into the prefix is the wanted one" "$out" "^WANT=$hpfx$"
+# HiPO is required (1.4.0): a pinned HiGHS without it is never accepted.
+hnohipo="$work/highs-nohipo"
+mkhighs "$hnohipo" 1 16 1
+out=$(ih 1 "$hnohipo")
+check "install_highs: pinned prefix HiGHS without HiPO rebuilt" "$out" \
+  'Building HiGHS v1\.16\.1 with HiPO from source'
+out=$(ih 0 "$hpfx" HIGHS_ROOT_DIR="$hnohipo")
+check "install_highs: explicit root without HiPO fails" "$out" 'without HiPO'
+check "install_highs: explicit root without HiPO, no build" "$out" 'git clone' !
+# Distro libhighs-dev >= the pin: used only when it has HiPO.
+hapt="$work/hbin-apt" hsys="$work/hsysroot"
+mkdir -p "$hapt"
+printf '#!/bin/sh\necho "  Installed: 1.16.1+ds-1"\necho "  Candidate: 1.16.1+ds-1"\n' >"$hapt/apt-cache"
+chmod +x "$hapt/apt-cache"
+iha() {  # iha PREFIX [VAR=value ...]  (dry run, distro HiGHS in $hsys/usr)
+  local p=$1
+  shift
+  env -i HOME="$home" PATH="$hapt:$hbin:$bin:/usr/bin:/bin" GTOPT_INSTALL_NO_MAIN=1 \
+    GTOPT_INSTALL_ROOT="$hsys" "$@" \
+    bash -c 'source "$0"; DRY=1 PSUDO=""
+      install_highs "" cmake "$1" 1; echo "WANT=$HIGHS_ROOT_WANT"' \
+    "$script" "$p" 2>&1
+}
+rm -rf "$hsys" && mkhighs "$hsys/usr" 1 16 1
+out=$(iha "$hpfx")
+check "install_highs: distro HiGHS without HiPO rejected" "$out" \
+  'libhighs-dev 1\.16\.1\+ds-1 has no HiPO'
+check "install_highs: distro without HiPO -> source build" "$out" 'git clone'
+check "install_highs: distro without HiPO -> prefix wanted" "$out" "^WANT=$hpfx$"
+rm -rf "$hsys" && mkhighs "$hsys/usr" 1 16 1 hipo
+out=$(iha "$hpfx")
+check "install_highs: distro HiGHS with HiPO used" "$out" 'apt, with HiPO'
+check "install_highs: distro with HiPO -> /usr wanted" "$out" '^WANT=/usr$'
+check "install_highs: distro with HiPO, no build" "$out" 'git clone' !
+
+# Post-install report: the libhighs the installed plugin resolves to.
+lbin="$work/lddbin"
+mkdir -p "$lbin" "$hpfx/lib/gtopt/plugins"
+: >"$hpfx/lib/gtopt/plugins/libgtopt_solver_highs.so"
+fake_ldd() {  # fake_ldd LIBHIGHS_PATH | none
+  if [[ $1 == none ]]; then
+    printf '#!/bin/sh\necho "\tlibhighs.so.1 => not found"\n' >"$lbin/ldd"
+  else
+    printf '#!/bin/sh\necho "\tlibhighs.so.1 => %s (0x00007f0000000000)"\n' "$1" >"$lbin/ldd"
+  fi
+  chmod +x "$lbin/ldd"
+}
+rep() {  # rep [WANT]
+  env -i HOME="$home" PATH="$lbin:/usr/bin:/bin" GTOPT_INSTALL_NO_MAIN=1 \
+    bash -c 'source "$0"; HIGHS_ROOT_WANT=${2:-}; highs_link_report "$1"' \
+    "$script" "$hpfx" "${1:-}" 2>&1
+}
+fake_ldd "$hgood/lib/libhighs.so.1"
+out=$(rep "$hgood")
+check "report: path + version the plugin links" "$out" \
+  "HiGHS plugin linked against: $hgood/lib/libhighs\.so\.1\.16\.1 \(HiGHS 1\.16\.1\)"
+check "report: wanted HiGHS, no warning" "$out" 'warning' !
+fake_ldd "$hpfx/lib/libhighs.so.1"
+out=$(rep "$hgood")
+check "report: stray libhighs loaded -> warning" "$out" \
+  "loads HiGHS 1\.13\.1 .*not HiGHS 1\.16\.1 from $hgood"
+fake_ldd none
+out=$(rep)
+check "report: libhighs not found" "$out" 'libhighs not found'
+
+# ---- self-contained layout: GTOPT_HOME, defaults, precedence ----------------
+# A fresh fake root (Ubuntu 24.04, no commercial solvers): the prebuilt
+# fast path, so a dry run is quick.
+lroot="$work/lroot" lh="$work/lhome"
+mkdir -p "$lroot/etc" "$lh"
+printf 'ID=ubuntu\nVERSION_ID="24.04"\n' >"$lroot/etc/os-release"
+lay() {  # lay [VAR=value ...] -- <installer options>  (dry run)
+  local -a envs=()
+  while [[ $1 != -- ]]; do envs+=("$1"); shift; done
+  shift
+  env -i HOME="$lh" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$lroot" \
+    GTOPT_INSTALL_ARCH=x86_64 GTOPT_RELEASE_TAG=v9.9.9 SHELL=/bin/bash \
+    "${envs[@]}" bash "$script" --dry-run --no-deps --solvers highs,cbc "$@" 2>&1
+}
+out=$(lay --)
+check "layout: user default prefix ~/opt/gtopt" "$out" "prefix=$lh/opt/gtopt$"
+check "layout: prebuilt release under the prefix" "$out" "into $lh/opt/gtopt/opt/gtopt-9\.9\.9-linux-x86_64"
+check "layout: dry run prints the rc block" "$out" "Would write this block into $lh/\.bashrc"
+check "layout: dry run lists the env scripts" "$out" "\+ write $lh/opt/gtopt/env$"
+check "layout: dry run lists gtopt-env and the modulefile" "$out" "\+ write $lh/opt/gtopt/share/modulefiles/gtopt$"
+check "layout: dry run marks the prefix" "$out" "\+ write $lh/opt/gtopt/\.gtopt-install$"
+check "layout: dry run wrote nothing in HOME" "$(ls -A "$lh")" '.'  !
+out=$(lay GTOPT_INSTALL_EUID=0 --)
+check "layout: root default prefix /opt/gtopt" "$out" 'prefix=/opt/gtopt$'
+check "layout: root never edits an rc file" "$out" 'System install: no rc file was changed'
+check "layout: root prints the line for users" "$out" "if \[ -f '/opt/gtopt/env' \]; then \. '/opt/gtopt/env'; fi"
+check "layout: root without --profile-d: no profile.d" "$out" 'Writing .*/etc/profile\.d' !
+out=$(lay -- --system)
+check "layout: --system -> /opt/gtopt" "$out" 'prefix=/opt/gtopt$'
+check "layout: --system: no rc block" "$out" 'Would write this block' !
+out=$(lay GTOPT_HOME="$work/gh" --)
+check "layout: \$GTOPT_HOME is the default prefix" "$out" "prefix=$work/gh$"
+out=$(lay GTOPT_HOME="$work/gh" -- --prefix "$work/px")
+check "layout: --prefix wins over \$GTOPT_HOME" "$out" "prefix=$work/px$"
+check "layout: side --prefix: no rc block" "$out" 'Would write this block' !
+check "layout: side --prefix: says why" "$out" "Side install into $work/px: shell rc files not changed"
+check "layout: side --prefix: env scripts still written" "$out" "\+ write $work/px/env$"
+out=$(lay -- --prefix "$work/px" --shell-setup rc)
+check "layout: side --prefix --shell-setup rc: rc block" "$out" "Would write this block into $lh/\.bashrc"
+out=$(lay -- --prefix "$lh/opt/gtopt/")
+check "layout: --prefix = the default: rc block" "$out" "Would write this block into $lh/\.bashrc"
+out=$(lay -- --prefix "$work/px" --no-shell-setup)
+check "--no-shell-setup = --shell-setup scripts" "$out" 'Shell not changed \(--shell-setup scripts\)'
+out=$(lay GTOPT_HOME="$work/gh" -- --system)
+check "layout: --system wins over \$GTOPT_HOME" "$out" 'prefix=/opt/gtopt$'
+out=$(cd "$work" && lay -- --prefix rel/gt)
+check "layout: relative --prefix made absolute" "$out" "prefix=$work/rel/gt$"
+out=$(lay -- --legacy-layout)
+check "--legacy-layout: prefix /usr/local" "$out" 'prefix=/usr/local$'
+check "--legacy-layout: no shell setup" "$out" 'Would write this block|\+ write .*/env' !
+out=$(lay -- --legacy-layout --system)
+check "--legacy-layout --system rejected" "$out" 'exclude each other'
+out=$(lay -- --shell-setup bogus)
+check "--shell-setup: bad value rejected" "$out" "--shell-setup takes rc, scripts or none"
+out=$(lay -- --no-modify-path)
+check "--no-modify-path = --shell-setup scripts" "$out" 'Shell not changed \(--shell-setup scripts\)'
+check "--no-modify-path: env scripts still written" "$out" "\+ write $lh/opt/gtopt/env$"
+check "--no-modify-path: no rc block" "$out" 'Would write this block' !
+out=$(lay -- --shell-setup=none)
+check "--shell-setup none: no env scripts" "$out" '\+ write .*/env' !
+check "--help documents the layout options" "$(bash "$script" --help)" \
+  '--shell-setup M.*|--legacy-layout|--uninstall|GTOPT_HOME'
+
+# Every dependency install.sh builds goes under GTOPT_HOME (source build,
+# dry run, deps on; no HiGHS package -> built from source into the prefix).
+out=$(env -i HOME="$lh" PATH="$hbin:$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$lroot" \
+  SHELL=/bin/bash bash "$script" --dry-run --from-source --solvers highs,cbc 2>&1)
+check "deps: HiGHS built into GTOPT_HOME" "$out" \
+  "cmake -S /tmp/[^ ]+/HiGHS .*-DCMAKE_INSTALL_PREFIX=$lh/opt/gtopt$|cmake -S [^ ]*HiGHS .*-DCMAKE_INSTALL_PREFIX=$lh/opt/gtopt"
+check "deps: gtopt installed into GTOPT_HOME" "$out" "-DCMAKE_INSTALL_PREFIX=$lh/opt/gtopt( |$)"
+check "deps: no install prefix outside GTOPT_HOME" \
+  "$(grep -o -- '-DCMAKE_INSTALL_PREFIX=[^ ]*' <<<"$out" | sort -u)" "^-DCMAKE_INSTALL_PREFIX=$lh/opt/gtopt$"
+check "deps: nothing into ~/.local or /usr/local" "$out" "$lh/\.local|INSTALL_PREFIX=/usr/local" !
+
+# ---- end to end: a real (non-dry) prebuilt install in a sandboxed HOME ------
+# A fake release (gtopt is a shell script), a fake curl serving it and a
+# sudo that fails: nothing may need root, nothing may land outside PREFIX
+# except the one rc block.
+sb="$work/sbhome" rel="$work/release" ebin="$work/e2ebin"
+mkdir -p "$sb" "$rel/gtopt-9.9.9-linux-x86_64/bin" "$ebin"
+cat >"$rel/gtopt-9.9.9-linux-x86_64/bin/gtopt" <<'EOF'
+#!/bin/sh
+case $1 in
+  --version) echo "gtopt 9.9.9 (fake)" ;;
+  --solvers) printf 'Available LP solvers:\n  highs\n' ;;
+esac
+EOF
+chmod +x "$rel/gtopt-9.9.9-linux-x86_64/bin/gtopt"
+tar -C "$rel" -czf "$rel/gtopt-9.9.9-linux-x86_64.tar.gz" gtopt-9.9.9-linux-x86_64
+(cd "$rel" && sha256sum gtopt-9.9.9-linux-x86_64.tar.gz >SHA256SUMS)
+cat >"$ebin/curl" <<EOF
+#!/bin/sh
+out=""
+while [ \$# -gt 0 ]; do
+  case \$1 in -o) out=\$2; shift 2 ;; -*) shift ;; *) url=\$1; shift ;; esac
+done
+cp "$rel/\${url##*/}" "\$out"
+EOF
+printf '#!/bin/sh\necho "sudo $*" >>"%s"\nexit 1\n' "$work/sudo.calls" >"$ebin/sudo"
+chmod +x "$ebin/curl" "$ebin/sudo"
+e2e() {  # e2e [VAR=value ...] -- <installer options>
+  local -a envs=()
+  while [[ $1 != -- ]]; do envs+=("$1"); shift; done
+  shift
+  env -i HOME="$sb" PATH="$ebin:$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$lroot" \
+    GTOPT_INSTALL_ARCH=x86_64 GTOPT_RELEASE_TAG=v9.9.9 SHELL=/bin/bash \
+    "${envs[@]}" bash "$script" --no-deps --solvers highs,cbc "$@" 2>&1
+}
+printf "alias ll='ls -l'\n" >"$sb/.bashrc"
+stamp="$work/stamp"
+: >"$stamp"
+gh="$sb/opt/gtopt"
+out=$(e2e --); rc=$?
+check "e2e: exit 0" "$rc" '^0$'
+check "e2e: installed" "$out" 'Installed: gtopt 9\.9\.9 \(fake\)'
+check "e2e: gtopt link inside GTOPT_HOME" "$(readlink "$gh/bin/gtopt")" \
+  "^$gh/opt/gtopt-9\.9\.9-linux-x86_64/bin/gtopt$"
+for f in env env.csh env.fish bin/gtopt-env share/modulefiles/gtopt .gtopt-install; do
+  ok "e2e: $f written" test -f "$gh/$f"
+done
+check "e2e: only the rc file outside GTOPT_HOME" \
+  "$(cd "$sb" && find . -mindepth 1 -not -path './opt' -not -path './opt/gtopt' -not -path './opt/gtopt/*' | sort)" '^\./\.bashrc$'
+ok "e2e: no ~/.local" test ! -e "$sb/.local"
+check "e2e: sudo never called" "$(cat "$work/sudo.calls" 2>/dev/null)" '.' !
+check "e2e: /usr/local untouched" "$(find /usr/local -newer "$stamp" -print -quit 2>/dev/null)" '.' !
+check "e2e: rc block added" "$out" "Shell setup \(updated\): $sb/\.bashrc sources $gh/env"
+check "e2e: says how to load it now" "$out" "Open a new terminal, or run now: +if \[ -f '$gh/env' \]"
+check "e2e: user rc content kept" "$(head -1 "$sb/.bashrc")" "^alias ll='ls -l'$"
+check "e2e: one block" "$(grep -c '^# >>> gtopt >>>$' "$sb/.bashrc")" '^1$'
+check "e2e: rc puts gtopt on PATH" \
+  "$(env -i HOME="$sb" PATH=/usr/bin:/bin bash -c '. "$HOME/.bashrc"; command -v gtopt; echo "H=$GTOPT_HOME"')" \
+  "^$gh/bin/gtopt$"
+check "e2e: rc exports GTOPT_HOME" \
+  "$(env -i HOME="$sb" PATH=/usr/bin:/bin bash -c '. "$HOME/.bashrc"; echo "H=$GTOPT_HOME"')" "^H=$gh$"
+check "e2e: no LD_LIBRARY_PATH in the env scripts" "$(cat "$gh"/env "$gh"/env.csh "$gh"/env.fish)" 'LD_LIBRARY_PATH' !
+cp "$sb/.bashrc" "$work/bashrc.1"
+out=$(e2e --)
+check "e2e rerun: rc unchanged" "$out" "already sources $gh/env"
+ok "e2e rerun: rc byte-identical" cmp -s "$sb/.bashrc" "$work/bashrc.1"
+# A side install into another prefix leaves the rc file alone...
+out=$(e2e -- --prefix "$sb/opt/gtopt-side")
+ok "e2e side prefix: rc untouched" cmp -s "$sb/.bashrc" "$work/bashrc.1"
+ok "e2e side prefix: env script written" test -f "$sb/opt/gtopt-side/env"
+check "e2e side prefix: prints the line" "$out" "Side install into $sb/opt/gtopt-side"
+# ... unless asked: the block is replaced, never duplicated.
+out=$(e2e -- --prefix "$sb/opt/gtopt2" --shell-setup rc)
+check "e2e other prefix: block updated" "$out" "Shell setup \(updated\)"
+check "e2e other prefix: one block" "$(grep -c '^# >>> gtopt >>>$' "$sb/.bashrc")" '^1$'
+check "e2e other prefix: block points to it" "$(cat "$sb/.bashrc")" "$sb/opt/gtopt2/env'"
+check "e2e other prefix: old prefix gone from rc" "$(cat "$sb/.bashrc")" "$gh/env'" !
+check "e2e other prefix: user line kept" "$(cat "$sb/.bashrc")" "^alias ll='ls -l'$"
+cp "$sb/.bashrc" "$work/bashrc.2"
+out=$(e2e -- --prefix "$sb/opt/gtopt3" --no-modify-path)
+ok "e2e --no-modify-path: rc untouched" cmp -s "$sb/.bashrc" "$work/bashrc.2"
+ok "e2e --no-modify-path: env script written" test -f "$sb/opt/gtopt3/env"
+check "e2e --no-modify-path: prints the line" "$out" "add to $sb/\.bashrc:"
+out=$(e2e -- --prefix "$sb/opt/gtopt4" --shell-setup none)
+ok "e2e --shell-setup none: no env script" test ! -e "$sb/opt/gtopt4/env"
+ok "e2e --shell-setup none: rc untouched" cmp -s "$sb/.bashrc" "$work/bashrc.2"
+# --uninstall: the rc block of THAT prefix, then the marked prefix.
+out=$(e2e -- --uninstall --dry-run --prefix "$sb/opt/gtopt2")
+ok "uninstall --dry-run: prefix kept" test -d "$sb/opt/gtopt2"
+ok "uninstall --dry-run: rc kept" cmp -s "$sb/.bashrc" "$work/bashrc.2"
+out=$(e2e -- --uninstall -y --prefix "$sb/opt/gtopt2")
+check "uninstall: block removed" "$out" "$sb/\.bashrc: gtopt block removed"
+check "uninstall: rc has no block" "$(cat "$sb/.bashrc")" 'gtopt' !
+check "uninstall: user line kept" "$(cat "$sb/.bashrc")" "^alias ll='ls -l'$"
+ok "uninstall: prefix removed" test ! -e "$sb/opt/gtopt2"
+cp "$sb/.bashrc" "$work/bashrc.3"
+out=$(e2e -- --uninstall -y)
+ok "uninstall other prefix: rc untouched" cmp -s "$sb/.bashrc" "$work/bashrc.3"
+ok "uninstall default prefix: removed" test ! -e "$gh"
+mkdir -p "$sb/opt/foreign/bin"
+out=$(e2e -- --uninstall -y --prefix "$sb/opt/foreign")
+check "uninstall: unmarked prefix refused" "$out" 'not a dedicated gtopt prefix'
+ok "uninstall: unmarked prefix kept" test -d "$sb/opt/foreign/bin"
+out=$(e2e -- --uninstall -y --prefix "$sb/opt")
+check "uninstall: shared dir refused" "$out" 'shared directory, not removed'
+check "e2e: sudo never called (all runs)" "$(cat "$work/sudo.calls" 2>/dev/null)" '.' !
+
+# ---- rc file and block per shell ----------------------------------------------
+rh="$work/rchome"
+mkdir -p "$rh"
+rcf() {  # rcf [VAR=value ...] -> "KIND RCFILE" for the user's shell
+  env -i HOME="$rh" PATH=/usr/bin:/bin GTOPT_INSTALL_NO_MAIN=1 "$@" bash -c '
+    source "$0"; shell_rc "$(user_shell)" | tr "\t" " "' "$script"
+}
+check "rc: bash -> ~/.bashrc" "$(rcf SHELL=/bin/bash)" "^sh $rh/\.bashrc$"
+check "rc: zsh -> ~/.zshrc" "$(rcf SHELL=/usr/bin/zsh)" "^sh $rh/\.zshrc$"
+check "rc: zsh honours ZDOTDIR" "$(rcf SHELL=/usr/bin/zsh ZDOTDIR="$rh/zd")" "^sh $rh/zd/\.zshrc$"
+check "rc: fish -> conf.d/gtopt.fish" "$(rcf SHELL=/usr/bin/fish)" "^fish $rh/\.config/fish/conf\.d/gtopt\.fish$"
+check "rc: fish honours XDG_CONFIG_HOME" "$(rcf SHELL=/usr/bin/fish XDG_CONFIG_HOME="$rh/xc")" "^fish $rh/xc/fish/conf\.d/gtopt\.fish$"
+check "rc: tcsh -> ~/.tcshrc" "$(rcf SHELL=/usr/bin/tcsh)" "^csh $rh/\.tcshrc$"
+: >"$rh/.cshrc"
+check "rc: tcsh with only ~/.cshrc -> ~/.cshrc" "$(rcf SHELL=/usr/bin/tcsh)" "^csh $rh/\.cshrc$"
+rm -f "$rh/.cshrc"
+check "rc: csh -> ~/.cshrc" "$(rcf SHELL=/bin/csh)" "^csh $rh/\.cshrc$"
+check "rc: ksh -> ~/.profile" "$(rcf SHELL=/bin/ksh)" "^sh $rh/\.profile$"
+check "rc: unknown shell -> ~/.profile" "$(rcf SHELL=/opt/x/nush)" "^sh $rh/\.profile$"
+check "rc: no \$SHELL -> login shell (getent)" "$(rcf)" "^(sh|csh|fish) $rh/"
+blk() {  # blk KIND PREFIX
+  GTOPT_INSTALL_NO_MAIN=1 bash -c 'source "$0"; rc_block "$1" "$2"' "$script" "$1" "$2"
+}
+check "block sh" "$(blk sh /p/gt)" "^if \[ -f '/p/gt/env' \]; then \. '/p/gt/env'; fi$"
+check "block csh" "$(blk csh /p/gt)" "^if \( -f '/p/gt/env\.csh' \) source '/p/gt/env\.csh'$"
+check "block fish" "$(blk fish /p/gt)" "^if test -f '/p/gt/env\.fish'; source '/p/gt/env\.fish'; end$"
+check "block: begin marker" "$(blk sh /p/gt | head -1)" '^# >>> gtopt >>>$'
+check "block: end marker" "$(blk sh /p/gt | tail -1)" '^# <<< gtopt <<<$'
+check "block: 5 lines, only the source line is code" "$(blk sh /p/gt | grep -vc '^#')" '^1$'
+check "block: quote in the prefix" "$(blk sh "/p/it's")" "\. '/p/it'\\\\''s/env'"
+# rc_update: idempotent, in place, other text kept, broken block refused.
+upd() {  # upd FILE PREFIX
+  GTOPT_INSTALL_NO_MAIN=1 bash -c 'source "$0"; DRY=0; rc_update "$1" "$(rc_block sh "$2")"' "$script" "$1" "$2" 2>&1
+}
+f="$rh/rc.test"
+printf 'line1\n' >"$f"
+check "rc_update: new block -> updated" "$(upd "$f" /p/a)" '^updated$'
+printf 'line9\n' >>"$f"
+check "rc_update: same -> unchanged" "$(upd "$f" /p/a)" '^unchanged$'
+check "rc_update: other prefix -> updated" "$(upd "$f" /p/b)" '^updated$'
+check "rc_update: replaced in place" "$(cat "$f")" "^line9$"
+check "rc_update: last line still the user's" "$(tail -1 "$f")" '^line9$'
+check "rc_update: one block" "$(grep -c '>>> gtopt >>>' "$f")" '^1$'
+check "rc_update: old prefix gone" "$(cat "$f")" '/p/a/' !
+check "rc_update: new file -> new" "$(upd "$rh/rc.new" /p/a)" '^new$'
+check "rc_update: backslash kept" "$(upd "$f" '/p/x\y' >/dev/null; cat "$f")" '/p/x\\y/env'
+printf '# >>> gtopt >>>\nhalf\n' >"$rh/rc.broken"
+cp "$rh/rc.broken" "$rh/rc.broken.orig"
+check "rc_update: begin without end refused" "$(upd "$rh/rc.broken" /p/a)" 'without'
+ok "rc_update: broken file untouched" cmp -s "$rh/rc.broken" "$rh/rc.broken.orig"
+ln -s rc.test "$rh/rc.link"
+upd "$rh/rc.link" /p/c >/dev/null
+ok "rc_update: a symlinked rc stays a symlink" test -L "$rh/rc.link"
+check "rc_update: written through the symlink" "$(cat "$f")" '/p/c/env'
+
+# shell_setup for each shell, then that shell really starts with gtopt on
+# PATH (missing shells are skipped with a note).
+sp="$work/shp/gtopt"
+mkdir -p "$sp/bin"
+printf '#!/bin/sh\necho fake\n' >"$sp/bin/gtopt"
+chmod +x "$sp/bin/gtopt"
+ssetup() {  # ssetup HOME SHELL [MODE]
+  env -i HOME="$1" PATH=/usr/bin:/bin SHELL="$2" GTOPT_INSTALL_NO_MAIN=1 bash -c '
+    source "$0"; DRY=0 prefix=$1 SHELL_SETUP=${2:-rc}; shell_setup' "$script" "$sp" "${3:-rc}" 2>&1
+}
+for s in bash zsh fish tcsh csh ksh dash; do
+  sh_path=$(command -v "$s" 2>/dev/null) || { echo "SKIP: $s not installed (rc test)"; continue; }
+  hh="$work/sh-$s"
+  mkdir -p "$hh"
+  out=$(ssetup "$hh" "$sh_path")
+  out2=$(ssetup "$hh" "$sh_path")
+  check "shell_setup $s: idempotent" "$out2" 'already sources'
+  case $s in
+    bash) got=$(env -i HOME="$hh" PATH=/usr/bin:/bin bash -c '. ~/.bashrc; command -v gtopt') ;;
+    zsh) got=$(env -i HOME="$hh" PATH=/usr/bin:/bin zsh -c 'source ~/.zshrc; command -v gtopt') ;;
+    fish) got=$(env -i HOME="$hh" PATH=/usr/bin:/bin fish -c 'command -v gtopt') ;;
+    tcsh | csh) got=$(env -i HOME="$hh" PATH=/usr/bin:/bin "$s" -c 'which gtopt') ;;
+    ksh | dash) got=$(env -i HOME="$hh" PATH=/usr/bin:/bin "$s" -c '. ~/.profile; command -v gtopt') ;;
+  esac
+  check "shell_setup $s: new $s finds gtopt" "$got" "^$sp/bin/gtopt$"
+  check "shell_setup $s: one block" \
+    "$(cat "$hh"/.bashrc "$hh"/.zshrc "$hh"/.tcshrc "$hh"/.cshrc "$hh"/.profile \
+      "$hh"/.config/fish/conf.d/gtopt.fish 2>/dev/null | grep -c '>>> gtopt >>>')" '^1$'
+done
+out=$(ssetup "$work/sh-scripts" /bin/bash scripts)
+check "--shell-setup scripts: prints the source line" "$out" "if \[ -f '$sp/env' \]"
+ok "--shell-setup scripts: no rc" test ! -e "$work/sh-scripts/.bashrc"
+out=$(ssetup "$work/sh-unknown" /opt/x/nush)
+check "unknown shell: message" "$out" "Shell 'nush' not recognised: using $work/sh-unknown/\.profile"
+
+# System mode: profile.d only with --profile-d, never a user rc.
+pdr="$work/pdroot" pdh="$work/pdhome"
+mkdir -p "$pdr/etc/profile.d" "$pdh"
+psys() {  # psys PROFILE_D
+  env -i HOME="$pdh" PATH=/usr/bin:/bin SHELL=/bin/bash GTOPT_INSTALL_ROOT="$pdr" \
+    GTOPT_INSTALL_NO_MAIN=1 bash -c '
+    source "$0"; DRY=0 prefix=$1 SHELL_SETUP=rc SYSTEM_MODE=1 PROFILE_D=$2; shell_setup' \
+    "$script" "$sp" "$1" 2>&1
+}
+out=$(psys 0)
+ok "system: no profile.d without --profile-d" test ! -e "$pdr/etc/profile.d/gtopt.sh"
+ok "system: no user rc" test ! -e "$pdh/.bashrc"
+check "system: tells users the line" "$out" "if \[ -f '$sp/env' \]"
+out=$(psys 1)
+check "system --profile-d: profile.d sources env" "$(cat "$pdr/etc/profile.d/gtopt.sh" 2>&1)" \
+  "^if \[ -f '$sp/env' \]; then \. '$sp/env'; fi$"
+ok "system --profile-d: still no user rc" test ! -e "$pdh/.bashrc"
+
+# ---- the env scripts: every shell, idempotent, relocatable ---------------------
+ep="$work/env tree/gtopt"   # a space in the path on purpose
+mkdir -p "$ep/bin" "$ep/share/man"
+GTOPT_INSTALL_NO_MAIN=1 bash -c 'source "$0"
+  for k in sh csh fish cmd module; do
+    f="$1/$(env_file "$k")"; mkdir -p "$(dirname "$f")"; "env_$k" "$1" >"$f"
+  done
+  chmod 755 "$1/bin/gtopt-env"' "$script" "$ep"
+if command -v shellcheck >/dev/null; then
+  ok "shellcheck: generated env" shellcheck "$ep/env"
+  ok "shellcheck: generated gtopt-env" shellcheck "$ep/bin/gtopt-env"
+else
+  echo "SKIP: shellcheck not installed (generated env scripts)"
+fi
+envrun() {  # envrun SHELL FILE -> GTOPT_HOME, PATH, MANPATH after sourcing FILE twice
+  case $1 in
+    fish) env -i HOME="$work" PATH=/usr/bin:/bin fish -c "source '$2'; source '$2'; echo \$GTOPT_HOME; string join : \$PATH; string join : \$MANPATH" ;;
+    tcsh | csh) env -i HOME="$work" PATH=/usr/bin:/bin "$1" -f -c "source '$2'; source '$2'; echo \$GTOPT_HOME; echo \$PATH; echo \$MANPATH" ;;
+    *) env -i HOME="$work" PATH=/usr/bin:/bin "$1" -c ". '$2'; . '$2'; echo \$GTOPT_HOME; echo \$PATH; echo \$MANPATH" ;;
+  esac 2>&1
+}
+for s in bash dash zsh ksh tcsh csh fish; do
+  command -v "$s" >/dev/null || { echo "SKIP: $s not installed (env script test)"; continue; }
+  case $s in fish) f="$ep/env.fish" ;; tcsh | csh) f="$ep/env.csh" ;; *) f="$ep/env" ;; esac
+  out=$(envrun "$s" "$f")
+  check "env $s: GTOPT_HOME" "$(sed -n 1p <<<"$out")" "^$ep$"
+  # (fish's own config may append system dirs such as /snap/bin)
+  check "env $s: PATH first" "$(sed -n 2p <<<"$out")" "^$ep/bin:/usr/bin:/bin(:|$)"
+  check "env $s: PATH entry once" "$(sed -n 2p <<<"$out" | tr ':' '\n' | grep -cxF "$ep/bin")" '^1$'
+  check "env $s: MANPATH once, keeps defaults" "$(sed -n 3p <<<"$out")" "^$ep/share/man:$"
+done
+# A moved tree: bash, zsh, ksh93 and fish follow it (self-location).
+mv "$work/env tree" "$work/moved tree"
+mp="$work/moved tree/gtopt"
+for s in bash zsh ksh fish; do
+  command -v "$s" >/dev/null || { echo "SKIP: $s not installed (relocation test)"; continue; }
+  f="$mp/env"; [[ $s == fish ]] && f="$mp/env.fish"
+  check "env $s: relocated tree found" "$(envrun "$s" "$f" | sed -n 1p)" "^$mp$"
+done
+check "gtopt-env: sh line, relocated" "$(env -i PATH=/usr/bin:/bin SHELL=/bin/bash "$mp/bin/gtopt-env")" "^\. '$mp/env'$"
+check "gtopt-env: csh line" "$("$mp/bin/gtopt-env" tcsh)" "^source '$mp/env\.csh'$"
+check "gtopt-env: fish line" "$("$mp/bin/gtopt-env" fish)" "^source '$mp/env\.fish'$"
+check "gtopt-env: eval in bash" \
+  "$(env -i PATH=/usr/bin:/bin SHELL=/bin/bash bash -c "eval \"\$('$mp/bin/gtopt-env')\"; echo \$GTOPT_HOME")" "^$mp$"
+if [[ -r /usr/share/modules/init/bash ]]; then
+  out=$(env -i HOME="$work" PATH=/usr/bin:/bin bash -c ". /usr/share/modules/init/bash
+    module use '$mp/share/modulefiles'; module load gtopt; echo \"\$GTOPT_HOME\"; echo \"\$PATH\"" 2>&1)
+  check "modulefile: GTOPT_HOME (self-located)" "$(sed -n 1p <<<"$out")" "^$mp$"
+  check "modulefile: PATH" "$(sed -n 2p <<<"$out")" "^$mp/bin:"
+else
+  echo "SKIP: environment-modules not installed (modulefile test)"
+fi
+
+# ---- --check looks at the new layout ------------------------------------------
+nh="$work/nhome"
+mkdir -p "$nh/opt/gtopt/bin" "$nh/.local/bin"
+printf '#!/bin/sh\n# gtopt launcher (install.sh)\nexec "/v/bin/python3" "/v/bin/z" "$@"\n' \
+  >"$nh/opt/gtopt/bin/z"
+: >"$nh/.local/bin/gtopt"
+out=$(env -i HOME="$nh" PATH=/usr/bin:/bin GTOPT_INSTALL_ROOT="$croot" bash "$script" --check 2>&1); rc=$?
+check "--check: open launcher in GTOPT_HOME/bin" "$out" "open launcher: $nh/opt/gtopt/bin/z \(--open-launchers\)"
+check "--check: also looks at ~/.local/bin" "$out" "Open Python launchers in $nh/\.local/bin"
+check "--check: reports old-layout files" "$out" "Old-layout gtopt files"
+check "--check: names ~/.local/bin/gtopt" "$out" "$nh/\.local/bin/gtopt"
+check "--check: open launcher -> exit 1" "$rc" '^1$'
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 ((fail == 0))

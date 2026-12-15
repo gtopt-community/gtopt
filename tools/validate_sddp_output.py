@@ -44,6 +44,14 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+# The JSON input readers of the scripts packages of this checkout (a case
+# may be stored as <name>.json.gz / <name>.json.zst).
+_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+# pylint: disable-next=wrong-import-position
+from gtopt_shared.json_input import load_json
+
 # GPU first-order solvers (PDLP/concurrent) that reach an interior / alternate
 # optimum rather than an exact simplex vertex.  Their SDDP dispatch and even
 # objective differ from the committed simplex goldens by a few percent, so the
@@ -100,28 +108,16 @@ OPTIMAL_STATUS = 0  # as emitted by solution.csv / CLP convention
 
 
 def read_table(directory: Path, stem: str) -> pd.DataFrame | None:
-    """Read ``{stem}`` from ``directory`` as a DataFrame.
-
-    Handles both hive-partitioned parquet directories
-    (``{stem}.parquet/scene=*/phase=*/part.parquet``) and CSV shards
-    (``{stem}_s*_p*.csv[.zst|.gz]``), mirroring the layout the gtopt
-    output writer emits in each mode.  Returns ``None`` if no file
-    matching either layout exists.
+    """Read ``{stem}`` from ``directory`` as a DataFrame, in every output
+    layout gtopt writes (``per_phase`` / ``per_scene`` hive Parquet, CSV
+    shards, single files) via :mod:`gtopt_shared.output_reader`.  Returns
+    ``None`` if the stream does not exist.
     """
-    parquet_path = directory / f"{stem}.parquet"
-    if parquet_path.is_dir() or parquet_path.is_file():
-        return _try_read(partial(pd.read_parquet, parquet_path), str(parquet_path))
+    from gtopt_shared import output_reader  # pylint: disable=import-outside-toplevel
 
-    parent = directory / Path(stem).parent
-    name = Path(stem).name
-    for ext in (".csv", ".csv.zst", ".csv.gz"):
-        shards = sorted(parent.glob(f"{name}_s*_p*{ext}"))
-        if shards:
-            return _try_read(partial(_concat_csv, shards), f"{stem} CSV shards")
-        legacy = directory / f"{name}{ext}"
-        if legacy.is_file():
-            return _try_read(partial(pd.read_csv, legacy), str(legacy))
-    return None
+    if output_reader.find_stream(directory, stem) is None:
+        return None
+    return _try_read(partial(output_reader.read_stream_pandas, directory, stem), stem)
 
 
 def _concat_csv(shards: list[Path]) -> pd.DataFrame:
@@ -143,8 +139,7 @@ def _try_read(reader: Callable[[], pd.DataFrame], what: str) -> pd.DataFrame | N
 
 def load_input_json(path: Path) -> dict[str, Any]:
     """Parse the planning input JSON (system + options)."""
-    with path.open() as fh:
-        return json.load(fh)
+    return load_json(path)
 
 
 # ── Individual validators (each returns a list of error messages) ─────────

@@ -22,10 +22,12 @@
 [36m│[0m [2m│[0m[1;36m  [0m[1;36mo                 [0m[1;36m  [0m[2m│[0m  Toggle paths overlay (output dir, gtopt log,     [2m│[0m [36m│[0m
 [36m│[0m [2m│[0m[1;36m                      [0m[2m│[0m  status, error LPs)                               [2m│[0m [36m│[0m
 [36m│[0m [2m│[0m[1;36m  [0m[1;36mh / ?             [0m[1;36m  [0m[2m│[0m  Toggle this help overlay (Esc closes overlays)   [2m│[0m [36m│[0m
-[36m│[0m [2m│[0m[1;36m  [0m[1;36mq                 [0m[1;36m  [0m[2m│[0m  Quit — terminate the solver (asks y/N after the  [2m│[0m [36m│[0m
-[36m│[0m [2m│[0m[1;36m                      [0m[2m│[0m  first minute)                                    [2m│[0m [36m│[0m
-[36m│[0m [2m│[0m[1;36m  [0m[1;36mCtrl+C            [0m[1;36m  [0m[2m│[0m  1st: graceful stop (like s) · 2nd: terminate ·   [2m│[0m [36m│[0m
-[36m│[0m [2m│[0m[1;36m                      [0m[2m│[0m  3rd: kill                                        [2m│[0m [36m│[0m
+[36m│[0m [2m│[0m[1;36m  [0m[1;36mq                 [0m[1;36m  [0m[2m│[0m  Quit — stop gtopt like Ctrl+C (asks y/N after    [2m│[0m [36m│[0m
+[36m│[0m [2m│[0m[1;36m                      [0m[2m│[0m  the first minute)                                [2m│[0m [36m│[0m
+[36m│[0m [2m│[0m[1;36m  [0m[1;36mCtrl+C            [0m[1;36m  [0m[2m│[0m  1st: graceful stop, saves cuts + outputs · 2nd:  [2m│[0m [36m│[0m
+[36m│[0m [2m│[0m[1;36m                      [0m[2m│[0m  fast stop · 3rd: exit now · 4th: kill            [2m│[0m [36m│[0m
+[36m│[0m [2m│[0m[1;36m  [0m[1;36mCtrl+Z            [0m[1;36m  [0m[2m│[0m  Suspend gtopt and the dashboard; fg / bg         [2m│[0m [36m│[0m
+[36m│[0m [2m│[0m[1;36m                      [0m[2m│[0m  resumes both                                     [2m│[0m [36m│[0m
 [36m│[0m [2m│[0m[1;36m  [0m[1;36mj / k  ↓ / ↑      [0m[1;36m  [0m[2m│[0m  Grid mode: scroll scenes down / up by 1          [2m│[0m [36m│[0m
 [36m│[0m [2m│[0m[1;36m  [0m[1;36mJ / K  PgDn / PgUp[0m[1;36m  [0m[2m│[0m  Grid mode: scroll scenes down / up by 5 (page)   [2m│[0m [36m│[0m
 [36m│[0m [2m│[0m[1;36m  [0m[1;36mg / G  Home / End [0m[1;36m  [0m[2m│[0m  Grid mode: jump to first / last scene            [2m│[0m [36m│[0m

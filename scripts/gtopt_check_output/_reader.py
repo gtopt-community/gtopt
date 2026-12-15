@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import Iterator, cast
@@ -12,6 +11,10 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as pads
+
+from gtopt_shared import output_reader
+
+from gtopt_shared.json_input import load_json
 
 from . import _sealed
 
@@ -24,12 +27,13 @@ def read_table(directory: Path, stem: str) -> pd.DataFrame | None:
     Handles three layouts transparently:
 
     * Legacy single file: ``{stem}.{ext}``.
-    * Hive-partitioned parquet directory: ``{stem}.parquet/`` containing
-      ``scene=<N>/phase=<M>/part.parquet`` — ``pd.read_parquet`` reads
-      the whole dataset as one frame and surfaces ``scene`` and
-      ``phase`` as partition columns.
-    * CSV shards: ``{stem}_s*_p*.{csv,csv.zst,csv.gz}`` concatenated in
-      sorted order (CSV has no dataset equivalent).
+    * Hive-partitioned parquet directory ``{stem}.parquet/`` in either
+      ``output_partition`` (``scene=<N>/phase=<M>/part.parquet`` or
+      ``scene=<N>/part.parquet`` with a ``phase`` column); ``scene`` and
+      ``phase`` come back as int32 columns.
+    * CSV shards ``{stem}_s<N>[_p<M>].{csv,csv.zst,csv.gz}``.
+
+    All through :func:`gtopt_shared.output_reader.read_stream_pandas`.
 
     Parquet is preferred.  Returns ``None`` if nothing matches.  A
     sealed stream (``*.gtseal``) is decrypted in memory with the key of
@@ -52,34 +56,11 @@ def read_table(directory: Path, stem: str) -> pd.DataFrame | None:
     if sealed is not None:
         mem = _sealed.open_sealed_stream(directory, stem, sealed)
         return None if mem is None else mem.to_table().to_pandas()
-    pq_path = directory / (stem + ".parquet")
-    if pq_path.is_dir() or pq_path.is_file():
-        try:
-            return pd.read_parquet(pq_path)
-        except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-            log.warning("failed to read %s: %s", pq_path, exc)
-            return None
-
-    parent = directory / Path(stem).parent
-    name = Path(stem).name
-    for ext in (".csv", ".csv.zst", ".csv.gz"):
-        shards = sorted(parent.glob(f"{name}_s*_p*{ext}"))
-        if shards:
-            try:
-                frames = [pd.read_csv(f) for f in shards]
-                return pd.concat(frames, ignore_index=True) if frames else None
-            except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-                log.warning("failed to read CSV shards for %s: %s", stem, exc)
-                return None
-
-        fpath = directory / (stem + ext)
-        if fpath.is_file():
-            try:
-                return pd.read_csv(fpath)
-            except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-                log.warning("failed to read %s: %s", fpath, exc)
-                return None
-    return None
+    try:
+        return output_reader.read_stream_pandas(directory, stem)
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        log.warning("failed to read %s: %s", stem, exc)
+        return None
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -119,44 +100,11 @@ def open_dataset(directory: Path, stem: str) -> pads.Dataset | None:
 
 
 def _open_plain_dataset(directory: Path, stem: str) -> pads.Dataset | None:
-    """:func:`open_dataset` of a plaintext stream (the original reader)."""
-    pq_path = directory / (stem + ".parquet")
-    if pq_path.is_dir() or pq_path.is_file():
-        try:
-            if pq_path.is_dir():
-                return pads.dataset(pq_path, format="parquet", partitioning="hive")
-            return pads.dataset(pq_path, format="parquet")
-        except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-            log.warning("open_dataset: failed to open %s: %s", pq_path, exc)
-            return None
-
-    # CSV fallback — list every per-(scene, phase) shard and let
-    # pyarrow union them into a single dataset.  The schema is
-    # auto-detected; long-form CSVs carry the standard ``scenario,
-    # stage, block, uid, value`` header, wide-form CSVs carry
-    # ``scenario, stage, block, uid:N…`` instead.  Both shapes flow
-    # through ``dataset_layout`` / ``streaming_sol_weighted_sum_per_uid``
-    # unchanged.
-    parent = directory / stem
-    parent_stem = parent.name
-    csv_shards = (
-        sorted((directory / parent.parent.name).glob(f"{parent_stem}_s*_p*.csv"))
-        if parent.parent != directory
-        else sorted(directory.glob(f"{parent_stem}_s*_p*.csv"))
-    )
-    if not csv_shards:
-        # Final fallback for the single-shard case (no scene/phase
-        # split — e.g. monolithic single-stage runs).
-        single_csv = directory / (stem + ".csv")
-        if single_csv.is_file():
-            csv_shards = [single_csv]
-    if not csv_shards:
-        return None
-    try:
-        return pads.dataset(csv_shards, format="csv")
-    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        log.warning("open_dataset: failed to open CSV shards for %s: %s", stem, exc)
-        return None
+    """:func:`open_dataset` of a plaintext stream: every layout
+    (``per_phase`` / ``per_scene`` hive datasets, single files, CSV
+    shards plain / ``.zst`` / ``.gz``) through
+    :func:`gtopt_shared.output_reader.open_stream`."""
+    return output_reader.open_stream(directory, stem)
 
 
 def dataset_uid_cols(dataset: pads.Dataset) -> list[str]:
@@ -404,6 +352,21 @@ def streaming_sol_weighted_sum_per_uid(
     return out
 
 
+def fragment_cell_key(fragment: object) -> str:
+    """Key shared by the fragments of every stream that hold the same
+    cells: the path under ``<stem>.parquet/`` (``scene=S/phase=P/...`` or,
+    ``per_scene``, ``scene=S/part.parquet``), ``s<S>_p<P>`` / ``s<S>`` for
+    CSV shards, ``""`` for an in-memory or single-file fragment."""
+    path = str(getattr(fragment, "path", ""))
+    idx = path.rfind(".parquet/")
+    if idx >= 0:
+        return path[idx + len(".parquet/") :]
+    _, scene, phase = output_reader.split_shard(path)
+    if scene is None:
+        return ""
+    return f"s{scene}" if phase is None else f"s{scene}_p{phase}"
+
+
 def streaming_pairwise_weighted_sum(
     dataset_a: pads.Dataset | None,
     dataset_b: pads.Dataset | None,
@@ -435,16 +398,10 @@ def streaming_pairwise_weighted_sum(
     layout_a = dataset_layout(dataset_a)
     layout_b = dataset_layout(dataset_b)
     if layout_a == "long" and layout_b == "long":
-
-        def _path_key_long(frag) -> str:
-            path = str(frag.path)
-            idx = path.rfind(".parquet/")
-            return path[idx + len(".parquet/") :] if idx >= 0 else path
-
-        map_a = {_path_key_long(f): f for f in dataset_a.get_fragments()}
+        map_a = {fragment_cell_key(f): f for f in dataset_a.get_fragments()}
         total = 0.0
         for frag_b in dataset_b.get_fragments():
-            key = _path_key_long(frag_b)
+            key = fragment_cell_key(frag_b)
             frag_a = map_a.get(key)
             if frag_a is None:
                 continue
@@ -486,17 +443,12 @@ def streaming_pairwise_weighted_sum(
     # the relative path under `<stem>.parquet/` (e.g.
     # `scene=12/phase=49/part.parquet`) so the two datasets line up
     # regardless of fragment enumeration order.
-    def _path_key(frag) -> str:
-        path = str(frag.path)
-        idx = path.rfind(".parquet/")
-        return path[idx + len(".parquet/") :] if idx >= 0 else path
-
-    map_a = {_path_key(f): f for f in dataset_a.get_fragments()}
+    map_a = {fragment_cell_key(f): f for f in dataset_a.get_fragments()}
 
     shared_set = set(shared)
     total = 0.0
     for frag_b in dataset_b.get_fragments():
-        key = _path_key(frag_b)
+        key = fragment_cell_key(frag_b)
         frag_a = map_a.get(key)
         if frag_a is None:
             continue
@@ -722,8 +674,7 @@ def streaming_abs_weighted_sum_per_uid(
 
 def load_planning(json_path: Path) -> dict:
     """Load a planning JSON file."""
-    with open(json_path, encoding="utf-8") as f:
-        return json.load(f)
+    return load_json(json_path)
 
 
 def get_block_durations(planning: dict) -> dict[int, float]:
@@ -735,6 +686,49 @@ def get_block_durations(planning: dict) -> dict[int, float]:
         dur = blk.get("duration", 1.0)
         result[uid] = dur
     return result
+
+
+def get_stage_durations(planning: dict) -> dict[int, float]:
+    """Return {stage_uid: duration_hours}: the sum of the durations of
+    the stage's blocks (``first_block`` / ``count_block`` into
+    ``block_array``), else the stage's own ``duration`` field."""
+    sim = planning.get("simulation", {})
+    durations = [float(b.get("duration", 1.0)) for b in sim.get("block_array", [])]
+    result: dict[int, float] = {}
+    for st in sim.get("stage_array", []):
+        uid = int(st.get("uid", 0))
+        first = st.get("first_block")
+        count = st.get("count_block")
+        if first is not None and count is not None:
+            result[uid] = sum(durations[int(first) : int(first) + int(count)])
+        elif "duration" in st:
+            result[uid] = float(st["duration"])
+    return result
+
+
+def streaming_stage_weighted_sum(
+    dataset: pads.Dataset | None, stage_durations: dict[int, float]
+) -> float:
+    """Σ over (s,t,uid) of  value(s,t,uid) × duration(t) for a STAGE-level
+    stream (one row per stage, e.g. ``<Class>/capacost_sol``, an hourly
+    cost rate that the LP charges over the whole stage).  Streaming;
+    long and wide layouts.  Stages missing from ``stage_durations``
+    weigh 0."""
+    if dataset is None:
+        return 0.0
+    long_form = dataset_layout(dataset) == "long"
+    cols = ["value"] if long_form else dataset_uid_cols(dataset)
+    total = 0.0
+    for batch in _scan_batches(dataset, [*cols, "stage"]):
+        dur = pa.array(
+            [stage_durations.get(t, 0.0) for t in batch["stage"].to_pylist()],
+            type=pa.float64(),
+        )
+        for col in cols:
+            s = pc.sum(pc.multiply(batch[col].cast("float64"), dur)).as_py()
+            if s is not None:
+                total += float(s)
+    return total
 
 
 def get_generator_info(planning: dict) -> pd.DataFrame:

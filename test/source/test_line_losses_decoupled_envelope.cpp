@@ -54,13 +54,11 @@ namespace
 // 10⁰..10⁴ MW range for the chosen flow points → comparison ratios
 // stay numerically clean.
 constexpr double kR = 0.01;  // p.u. on 100 MVA base
-constexpr double kV = 100.0;  // kV → V² = 10,000
+constexpr double kEnvelopeV = 100.0;  // kV → V² = 10,000
 constexpr double kFmax = 1000.0;  // MW; both line cap AND envelope
 constexpr double kGcost = 10.0;
 constexpr double kScale = 1000.0;
-[[maybe_unused]] constexpr double kLambda =
-    kR * kFmax / (kV * kV);  // auto-linear λ
-constexpr double kLossCoeff = kR / (kV * kV);  // 1e-6 MW per MW²
+constexpr double kLossCoeff = kR / (kEnvelopeV * kEnvelopeV);  // 1e-6 MW per MW²
 
 enum class Direction : std::uint8_t
 {
@@ -115,7 +113,7 @@ double solve(Direction dir,
       .name = "l1",
       .bus_a = Uid {1},
       .bus_b = Uid {2},
-      .voltage = kV,
+      .voltage = kEnvelopeV,
       .resistance = kR,
       .line_losses_mode = OptName {std::string(mode)},
       .loss_segments = loss_segments,

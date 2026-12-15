@@ -23,9 +23,10 @@
  * flows split (``flow_in``, ``flow_out``), the Weymouth rows use their
  * average, and the line pack ``LP = c (p_a + p_b)/2`` (pressure
  * linearised at ``linepack_pressure_ref``) follows
- * ``LP_b = LP_{b−1} + (flow_in − flow_out) Δt_b`` within each stage,
- * starting from ``linepack_ini`` and closing with ``LP_end ≥
- * linepack_ini`` (daily cycle).
+ * ``LP_b = LP_{b−1} + (flow_in − flow_out) Δt_b`` — a StorageLP stock
+ * carried across stages and phases (SDDP state), starting from
+ * ``linepack_ini`` and closing the horizon with ``LP_end ≥
+ * linepack_ini`` (``gas_options.linepack_cyclic``).
  *
  * ### JSON example
  * ```json
@@ -109,8 +110,8 @@ struct GasPipe
   /// Linearisation pressure p_r [bar].  Unset = mean of the end nodes'
   /// pmin / pmax.
   OptReal linepack_pressure_ref {};
-  /// Initial (and minimum terminal) line pack [km³].  Unset = from the
-  /// end nodes' ``p_init``.
+  /// Initial (and, when cyclic, minimum terminal) line pack [km³].
+  /// Unset = from the end nodes' ``p_init``.
   OptReal linepack_ini {};
 
   /// Parsed ``weymouth_mode`` (``radial`` when unset, nullopt = unknown).

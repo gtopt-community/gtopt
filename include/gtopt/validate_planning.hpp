@@ -15,26 +15,42 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtopt/planning.hpp>
+#include <gtopt/validation/check_registry.hpp>
+#include <gtopt/validation/check_runner.hpp>
+#include <gtopt/validation/diagnostic.hpp>
 
 namespace gtopt
 {
 
-/**
- * @brief Result of semantic validation
- *
- * Contains separate lists of errors (fatal) and warnings (non-fatal).
- * When `errors` is non-empty the caller should abort LP construction.
- */
-struct ValidationResult
-{
-  std::vector<std::string> errors {};
-  std::vector<std::string> warnings {};
+/// `planning_work_size` below which `validate_planning` stays serial:
+/// its checks take ~2 ms on a CEN 2-year case, less than the pool
+/// start-up; the families only pay off on very large systems.
+inline constexpr std::size_t kValidateMinParallelSize = 20000;
 
-  [[nodiscard]] constexpr bool ok() const noexcept { return errors.empty(); }
-};
+/// A check family over a Planning (see `validation/check_registry.hpp`).
+using PlanningCheckFamily = CheckFamily<Planning>;
+/// The registry of `validate_planning`'s check families.
+using PlanningCheckRegistry = CheckRegistry<Planning>;
+
+/**
+ * @brief The check families of `validate_planning`, in output order
+ *
+ * Family names are the `check_<name>` functions they wrap (e.g.
+ * `referential_integrity`, `ranges`, `scenario_probabilities`); the
+ * name is stamped on every finding (`DiagnosticMeta::family`).
+ * `scenario_probabilities` is exclusive (it may rescale the scenario
+ * probabilities in place), so the families after it see the rescaled
+ * values, exactly as in the serial order.
+ */
+[[nodiscard]] const PlanningCheckRegistry& planning_check_registry();
+
+/// Size of @p planning for the parallel threshold (elements +
+/// blocks + scenario-stages).
+[[nodiscard]] std::size_t planning_work_size(const Planning& planning) noexcept;
 
 /**
  * @brief Validate a Planning object for semantic correctness
@@ -51,6 +67,10 @@ struct ValidationResult
  *   4. Probability checks: scenario probability_factor values per scene
  *      should sum to 1.0; controlled by `probability_check` option.
  *   5. Model-sanity warnings (see `check_model_sanity`).
+ *   6. Line routes (map metadata): every `Line.waypoints` vertex a
+ *      valid WGS84 position, `kind` point|tower, `attachment` and
+ *      `structure_height` >= 0 (errors); attachment above the structure
+ *      and DLR span azimuth vs route-tower bearing > 5 deg (warnings).
  *
  * All issues are collected (not short-circuited) so the user sees every
  * problem in a single run.
@@ -65,6 +85,38 @@ struct ValidationResult
 [[nodiscard]] ValidationResult validate_planning(Planning& planning);
 
 /**
+ * @brief `validate_planning` with an explicit thread count
+ *
+ * @param threads 0 = the pool's physical-core target, 1 = serial (the
+ *                historical path), N = at most N workers.  The result is
+ *                identical for every value.  The one-argument overload
+ *                takes `sanity_options.validation_threads`.
+ * @param report  optional: per-family timings and the threads used
+ * @param min_parallel_size  `planning_work_size` below which the run
+ *                stays serial (tests pass 0 to force the parallel path)
+ */
+/**
+ * @brief Parse @p json_bytes as a planning and validate it
+ *
+ * The fuzz-friendly entry point: no file is read (neither the bound
+ * check nor any input table), no exception escapes for bad input — a
+ * parse failure is returned as one error ("Invalid planning JSON: ...").
+ * @param threads as in `validate_planning`; the result does not depend
+ *                on it
+ * @param min_parallel_size as in `validate_planning`
+ */
+[[nodiscard]] ValidationResult validate_planning_bytes(
+    std::string_view json_bytes,
+    int threads = 1,
+    std::size_t min_parallel_size = kValidateMinParallelSize);
+
+[[nodiscard]] ValidationResult validate_planning(
+    Planning& planning,
+    int threads,
+    CheckRunReport* report = nullptr,
+    std::size_t min_parallel_size = kValidateMinParallelSize);
+
+/**
  * @brief Data-quality (sanity) warnings — never errors
  *
  * Flags data that is legal but almost certainly wrong, one summary
@@ -77,13 +129,29 @@ struct ValidationResult
  *   - line impedance: X/R above a ceiling, reactance above a p.u.
  *     ceiling for its kV, `|X|/V²` far from its kV-class median;
  *   - reservoirs without `emin` whose volume drives an agreement
- *     `bound_rule` with a reserve level.
+ *     `bound_rule` with a reserve level;
+ *   - under `method = sddp | cascade`, FlowRight / VolumeRight
+ *     `bound_rule`s on the `reservoir_volume` axis: `update_lp` sets
+ *     those bounds from the stage-start volume, which the Benders cuts
+ *     never see, so LB > UB may appear (`state_bound_rule_check`).
  *
  * Thresholds come from `planning.options.sanity_options`.  Only inline
  * values are inspected (file-backed schedules are skipped).  Called by
  * `validate_planning()`; exposed for tests.
  */
 void check_model_sanity(ValidationResult& result, const Planning& planning);
+
+/// Number of independent categories of `check_model_sanity`.
+inline constexpr std::size_t kModelSanityParts = 8;
+
+/// One category of `check_model_sanity` (0 .. kModelSanityParts-1, in
+/// output order): reward vs fail cost, reward vs coupled penalty,
+/// profiles, zero-capacity units, negative pmin, line impedance, reserve
+/// levels, state bound rules.  Running the parts in order is
+/// `check_model_sanity`.
+void check_model_sanity_part(ValidationResult& result,
+                             const Planning& planning,
+                             std::size_t part);
 
 /**
  * @brief Load-time bound-consistency check
@@ -115,5 +183,15 @@ void check_model_sanity(ValidationResult& result, const Planning& planning);
  */
 std::size_t check_bound_consistency(ValidationResult& result,
                                     const Planning& planning);
+
+/// `check_bound_consistency` with an explicit thread count (0 = auto,
+/// 1 = serial); the findings and their order do not depend on it.  The
+/// scans run per (element class, element range) on the validation pool
+/// and the input tables are read concurrently, each once.
+std::size_t check_bound_consistency(
+    ValidationResult& result,
+    const Planning& planning,
+    int threads,
+    std::size_t min_parallel_size = kDefaultMinParallelSize);
 
 }  // namespace gtopt

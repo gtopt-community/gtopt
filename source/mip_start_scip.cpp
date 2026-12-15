@@ -40,9 +40,9 @@
 
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/mip_start.hpp>
 #include <gtopt/solver_registry.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -62,14 +62,14 @@ std::optional<std::vector<double>> scip_repair_candidate(
     return std::nullopt;
   }
   if (ctx.flat_lp == nullptr) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "MIP-start[scip]: no flat LP supplied (the monolithic build must "
         "retain "
         "the flat problem); skipping the SCIP repair stage");
     return std::nullopt;
   }
   if (!SolverRegistry::instance().has_solver(kRepairSolver)) {
-    spdlog::warn(
+    SPDLOG_WARN(
         "MIP-start[scip]: solver '{}' is not available (build the SCIP "
         "plugin); "
         "skipping the SCIP repair stage",
@@ -82,7 +82,7 @@ std::optional<std::vector<double>> scip_repair_candidate(
   // completesol/repair heuristic (the plugin's effort=repair).
   LinearInterface scip_li {kRepairSolver, *ctx.flat_lp};
   if (!scip_li.set_mip_start(candidate, MipStartEffort::repair)) {
-    spdlog::warn("MIP-start[scip]: SCIP backend declined the start; skipping");
+    SPDLOG_WARN("MIP-start[scip]: SCIP backend declined the start; skipping");
     return std::nullopt;
   }
   const auto rr = scip_li.resolve(ctx.relax_opts);  // inherits time_limit, …
@@ -90,14 +90,14 @@ std::optional<std::vector<double>> scip_repair_candidate(
   // optimal), so accept any non-infeasible result with a usable primal — do NOT
   // gate on is_optimal().  The exact status mapping is the SCIP plugin's job.
   if (!rr || scip_li.is_prim_infeasible()) {
-    spdlog::warn("MIP-start[scip]: SCIP found no feasible solution; skipping");
+    SPDLOG_WARN("MIP-start[scip]: SCIP found no feasible solution; skipping");
     return std::nullopt;
   }
   const auto repaired = scip_li.get_col_sol_raw();
   if (repaired.size() != candidate.size()) {
-    spdlog::warn("MIP-start[scip]: SCIP column count {} != LP {}; skipping",
-                 repaired.size(),
-                 candidate.size());
+    SPDLOG_WARN("MIP-start[scip]: SCIP column count {} != LP {}; skipping",
+                repaired.size(),
+                candidate.size());
     return std::nullopt;
   }
 
@@ -109,7 +109,7 @@ std::optional<std::vector<double>> scip_repair_candidate(
     candidate[u] = repaired[u];
     ++placed;
   }
-  spdlog::info(
+  SPDLOG_INFO(
       "MIP-start[scip]: SCIP repaired {} integer columns into a feasible start",
       placed);
   return candidate;

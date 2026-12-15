@@ -3,7 +3,8 @@
 
 Maps the gasnet description onto ``gas_node_array``,
 ``gas_supply_array``, ``gas_demand_array``, ``gas_pipe_array``,
-``gas_compressor_array`` and ``gas_turbine_array`` (see
+``gas_compressor_array``, ``gas_turbine_array`` and, for ``lng_regas``
+sources with tank data, ``lng_terminal_array`` (see
 ``docs/input-data.md``, "Gas network").  The physics (Weymouth K, line
 pack, compressor gamma / kappa, tangent points, capability rows) is left
 to gtopt, which derives it from the same fields; the study switches
@@ -12,11 +13,15 @@ to gtopt, which derives it from the same fields; the study switches
 
 from __future__ import annotations
 
+import logging
+import math
 from typing import Any
 
 from gasnet2gtopt.common import (
+    LNG_REGAS_FACTOR,
     BuildOptions,
     check_radial,
+    is_lng_tank,
     operating_point,
     planning_skeleton,
     plant_pressure_settings,
@@ -26,6 +31,29 @@ from gasnet2gtopt.common import (
     station_model,
     system_name,
     user_constraints,
+)
+
+logger = logging.getLogger("gasnet2gtopt")
+
+#: Tank fields of a ``lng_regas`` source copied to its ``LngTerminal``
+#: (volumes in m³ of LNG, rates in m³/h, prices in $/m³).
+_TANK_FIELDS = (
+    "emin",
+    "emax",
+    "eini",
+    "efin",
+    "annual_standing_loss",
+    "sendout_min",
+    "sendout_max",
+    "delivery",
+    "delivery_mode",
+    "delivery_cost",
+    "spot_cargo_volume",
+    "spot_cargo_max",
+    "spot_cost",
+    "spot_integer",
+    "spot_annual_max",
+    "spillway_cost",
 )
 
 #: Pipe fields copied verbatim when present in the gasnet description.
@@ -93,6 +121,14 @@ def _supplies(
 ) -> list[dict[str, Any]]:
     out = []
     for i, s in enumerate(gas.get("gas_source_array", []), start=1):
+        if is_lng_tank(s):
+            continue  # an LngTerminal attached to the node (_lng_terminals)
+        if s.get("type") == "lng_regas":
+            logger.warning(
+                "LNG source %s has no tank data: kept as a GasSupply "
+                "(the tank inventory, ships and boil-off are not modelled)",
+                s["name"],
+            )
         rate, cap = source_rate(s, prof, opts)
         sup: dict[str, Any] = {
             "uid": s.get("uid", i),
@@ -106,6 +142,57 @@ def _supplies(
                 sup[key] = s[key]
         out.append(sup)
     return out
+
+
+def _lng_terminal(
+    s: dict[str, Any], uid: int, prof: dict[str, Any], opts: BuildOptions
+) -> dict[str, Any]:
+    """A ``lng_regas`` source with ``tank`` data as an ``LngTerminal``
+    attached to its node: the send-out [m³ LNG/h] drains the tank and
+    injects ``regas_factor`` km³ of gas per m³ into the node balance.
+
+    The source ``fmax`` [km³/h] becomes ``sendout_max = fmax /
+    regas_factor`` [m³/h] unless the tank sets it, and the source ``cost``
+    [$/km³] the cargo price ``delivery_cost = cost · regas_factor``
+    [$/m³] unless the tank sets it: the gas is paid on the ship, the
+    send-out itself is free.
+    """
+    tank = s["tank"]
+    name = s["name"]
+    if "emax" not in tank:
+        raise ValueError(f"LNG source {name}: tank needs emax (tank volume, m³)")
+    if s.get("volume") is not None:
+        raise ValueError(
+            f"LNG source {name}: a stage volume and tank data are exclusive"
+            " (the tank inventory replaces the allotment)"
+        )
+    factor = float(tank.get("regas_factor", LNG_REGAS_FACTOR))
+    if not math.isfinite(factor) or factor <= 0.0:
+        raise ValueError(f"LNG source {name}: regas_factor must be finite and > 0")
+    term: dict[str, Any] = {
+        "uid": uid,
+        "name": name,
+        "gas_node": s["node"],
+        "regas_factor": factor,
+        "use_state_variable": True,
+    }
+    term.update({k: tank[k] for k in _TANK_FIELDS if k in tank})
+    if "sendout_max" not in term:
+        rate, _ = source_rate(s, prof, opts)
+        term["sendout_max"] = rate / factor
+    if "delivery_cost" not in term and s.get("cost"):
+        term["delivery_cost"] = float(s["cost"]) * factor
+    return term
+
+
+def _lng_terminals(
+    gas: dict[str, Any], prof: dict[str, Any], opts: BuildOptions
+) -> list[dict[str, Any]]:
+    return [
+        _lng_terminal(s, s.get("uid", i), prof, opts)
+        for i, s in enumerate(gas.get("gas_source_array", []), start=1)
+        if is_lng_tank(s)
+    ]
 
 
 def _demands(
@@ -271,6 +358,9 @@ def build_native(
         ],
         "gas_turbine_array": _turbines(gas, opts),
     }
+    terminals = _lng_terminals(gas, prof, opts)
+    if terminals:
+        system["lng_terminal_array"] = terminals
     ucs = user_constraints(desc, len(system.get("user_constraint_array", [])) + 1)
     if ucs:
         system.setdefault("user_constraint_array", []).extend(ucs)
@@ -289,5 +379,6 @@ def build_native(
             c["name"]: c["uid"] for c in system.get("gas_compressor_array", [])
         },
         "demands": {d["name"]: d["uid"] for d in system["gas_demand_array"]},
+        "lng_terminals": {t["name"]: t["uid"] for t in terminals},
     }
     return planning, meta

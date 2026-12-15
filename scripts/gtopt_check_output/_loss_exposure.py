@@ -34,7 +34,6 @@ Missing streams are reported as "not available"; nothing is re-solved.
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -44,7 +43,12 @@ import pandas as pd
 import pyarrow as pa
 
 from ._partition_pool import map_chunks, uses_threads
-from ._reader import dataset_layout, get_block_durations, open_dataset
+from ._reader import (
+    dataset_layout,
+    fragment_cell_key,
+    get_block_durations,
+    open_dataset,
+)
 
 CHECK_ID = "loss_eps_exposure"
 STATUS_PREFIX = "loss eps exposure: "
@@ -227,12 +231,13 @@ def resolve_line_specs(planning: dict) -> dict[int, LineSpec]:
 
 
 def _fragment_key(fragment: Any) -> str:
-    """Partition key shared by every stream of one (scene, phase)."""
+    """Partition key shared by every stream of one cell group: the hive
+    partition expression (``(scene, phase)`` under ``per_phase``, the
+    scene under ``per_scene``) or the CSV shard's ``_s<S>[_p<P>]``."""
     expr = str(getattr(fragment, "partition_expression", "true"))
     if expr and expr != "true":
         return expr
-    match = re.search(r"_s(\d+)_p(\d+)", Path(str(fragment.path)).name)
-    return f"s{match[1]}_p{match[2]}" if match else ""
+    return fragment_cell_key(fragment)
 
 
 def _group_fragments(dataset: Any) -> dict[str, list[Any]]:

@@ -30,8 +30,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <span>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <arrow/api.h>
@@ -44,6 +46,7 @@
 #include <parquet/arrow/writer.h>
 #include <parquet/properties.h>
 
+#include "log_capture.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -284,9 +287,13 @@ TEST_CASE("Compressed input respects max_decompressed_bytes")  // NOLINT
                 *table, arrow::default_memory_pool(), *out, 1'048'576, props)
                 .ok());
     REQUIRE((*out)->Close().ok());
-    std::ifstream in(plain, std::ios::binary);
-    const std::string bytes((std::istreambuf_iterator<char>(in)),
-                            std::istreambuf_iterator<char>());
+    std::string bytes;
+    {
+      // Closed before the remove: Windows cannot delete an open file.
+      std::ifstream in(plain, std::ios::binary);
+      bytes.assign(std::istreambuf_iterator<char>(in),
+                   std::istreambuf_iterator<char>());
+    }
     std::filesystem::remove(plain);
     REQUIRE(bytes.size() > cap);
     write_compressed_file(
@@ -466,6 +473,161 @@ TEST_CASE("parquet_read_table refuses an over-deep nested schema")  // NOLINT
     REQUIRE_FALSE(bad.has_value());
     CHECK(bad.error().find("deep.parquet:") != std::string::npos);
     CHECK(bad.error().find("too deeply nested") != std::string::npos);
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("ApertureDataCache warns on a missing aperture_directory")  // NOLINT
+{
+  // #893: an explicit aperture_directory that names nothing used to fall
+  // back to input_directory silently.
+  const auto dir = gtopt::test::unique_test_dir("no_aperture_dir") / "nope";
+  const gtopt::test::LogCapture logs;
+  const ApertureDataCache cache {dir};
+  CHECK(cache.empty());
+  CHECK(logs.contains("does not exist"));
+  CHECK(logs.contains(dir.string()));
+}
+
+TEST_CASE("Input table warnings name the file")  // NOLINT
+{
+  const auto dir = gtopt::test::unique_test_dir("input_warnings");
+  const auto stem = dir / "t";
+
+  SUBCASE("both formats present: the ignored one is named")
+  {
+    {
+      std::ofstream ofs(stem.string() + ".csv");
+      ofs << "val\n1.0\n";
+    }
+    write_plain_double_column(dir / "t.parquet", "val", {1.0, 2.0});
+    const gtopt::test::LogCapture logs;
+    const auto table = try_read_table(stem, "csv");
+    REQUIRE(table.has_value());
+    CHECK((*table)->num_rows() == 1);
+    CHECK(logs.contains("both Parquet and CSV"));
+  }
+  SUBCASE("missing rows warn once naming the file")
+  {
+    arrow::Int32Builder sb;
+    arrow::Int32Builder ub;
+    arrow::DoubleBuilder vb;
+    REQUIRE(sb.AppendValues(std::vector<int32_t> {1, 2, 1}).ok());
+    REQUIRE(ub.AppendValues(std::vector<int32_t> {1, 1, 2}).ok());
+    REQUIRE(vb.AppendValues(std::vector<double> {1.0, 2.0, 3.0}).ok());
+    std::shared_ptr<arrow::Array> s;
+    std::shared_ptr<arrow::Array> u;
+    std::shared_ptr<arrow::Array> v;
+    REQUIRE(sb.Finish(&s).ok());
+    REQUIRE(ub.Finish(&u).ok());
+    REQUIRE(vb.Finish(&v).ok());
+    const auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("stage", arrow::int32()),
+                       arrow::field("uid", arrow::int32()),
+                       arrow::field("value", arrow::float64())}),
+        {s, u, v});
+    const gtopt::test::LogCapture logs;
+    check_long_table_holes(*table, MissingRowsPolicy::warn, "Demand", "lmax");
+    CHECK(logs.contains("'Demand/lmax'"));
+    CHECK(logs.contains("uid 2"));
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
+namespace
+{
+
+/// True when this process holds an open descriptor on @p path.  Linux
+/// reads /proc/self/fd; elsewhere it returns false (the delete check of
+/// the test below is the portable part).
+[[nodiscard]] bool arrow_close_file_is_open(const std::filesystem::path& path)
+{
+#ifdef __linux__
+  std::error_code ec;
+  const auto want = std::filesystem::canonical(path, ec);
+  if (ec) {
+    return false;
+  }
+  for (const auto& entry :
+       std::filesystem::directory_iterator("/proc/self/fd", ec))
+  {
+    std::error_code lec;
+    const auto target = std::filesystem::read_symlink(entry.path(), lec);
+    if (!lec && target == want) {
+      return true;
+    }
+  }
+#else
+  static_cast<void>(path);
+#endif
+  return false;
+}
+
+}  // namespace
+
+TEST_CASE("Arrow readers close their input once the read is done")  // NOLINT
+{
+  // Windows refuses to delete a file that still has an open handle, so
+  // every read must release its input before returning, even while the
+  // returned table is alive.  Linux: no descriptor on the file is left.
+  const auto dir = gtopt::test::unique_test_dir("arrow_close_input");
+  const auto table = arrow::Table::Make(
+      arrow::schema({
+          arrow::field("block", arrow::int32()),
+          arrow::field("uid:1", arrow::float64()),
+      }),
+      {
+          make_array<arrow::Int32Builder, int32_t>({1, 2}),
+          make_array<arrow::DoubleBuilder, double>({1.5, 2.5}),
+      });
+
+  SUBCASE("plain parquet")
+  {
+    write_table(*table, dir / "p.parquet");
+    const auto t = parquet_read_table(dir / "p");
+    REQUIRE(t.has_value());
+    CHECK_FALSE(arrow_close_file_is_open(dir / "p.parquet"));
+    CHECK(std::filesystem::remove(dir / "p.parquet"));
+    CHECK((*t)->num_rows() == 2);
+  }
+
+  SUBCASE("unreadable parquet (error path)")
+  {
+    {
+      std::ofstream out(dir / "bad.parquet", std::ios::binary);
+      out << "not a parquet file at all";
+    }
+    const auto t = parquet_read_table(dir / "bad");
+    CHECK_FALSE(t.has_value());
+    CHECK_FALSE(arrow_close_file_is_open(dir / "bad.parquet"));
+    CHECK(std::filesystem::remove(dir / "bad.parquet"));
+  }
+
+  SUBCASE("plain csv")
+  {
+    {
+      std::ofstream out(dir / "c.csv");
+      out << "block,uid:1\n1,1.5\n2,2.5\n";
+    }
+    const auto t = csv_read_table(dir / "c");
+    REQUIRE(t.has_value());
+    CHECK_FALSE(arrow_close_file_is_open(dir / "c.csv"));
+    CHECK(std::filesystem::remove(dir / "c.csv"));
+    CHECK((*t)->num_rows() == 2);
+  }
+
+  SUBCASE("zstd csv, streamed and capped")
+  {
+    write_compressed_file(
+        dir / "z.csv.zst", "block,uid:1\n1,1.5\n", arrow::Compression::ZSTD);
+    const auto streamed = csv_read_table(dir / "z");
+    REQUIRE(streamed.has_value());
+    const auto capped = csv_read_table(dir / "z", {}, std::uint64_t {1} << 20U);
+    REQUIRE(capped.has_value());
+    CHECK_FALSE(arrow_close_file_is_open(dir / "z.csv.zst"));
+    CHECK(std::filesystem::remove(dir / "z.csv.zst"));
   }
 
   std::filesystem::remove_all(dir);

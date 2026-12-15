@@ -90,7 +90,6 @@ constexpr std::string_view two_phases = R"(,
 constexpr std::string_view pool_90 = R"(,
     "allowance_pool_array": [{"uid": 1, "name": "pool", "emin": 0,
                               "emax": 1000000, "eini": 90,
-                              "capacity": 1000000,
                               "use_state_variable": true,
                               "daily_cycle": false}])";
 
@@ -307,7 +306,13 @@ TEST_CASE("cap_window: a 2-stage budget binds across the window")  // NOLINT
   CHECK(cum(4) == doctest::Approx(50.0));
   // One cap row per window (at its last stage), no per-stage cap row.
   CHECK(zone.cap_rows().size() == 2);
-  CHECK(zone.cumulative_rows().size() == 4);
+  // The running total is a StorageLP stock: one balance row per block.
+  for (const auto& stage : sys.phase().stages()) {
+    const auto* rows =
+        zone.find_energy_rows(sys.scene().scenarios().front(), stage);
+    REQUIRE(rows != nullptr);
+    CHECK(rows->size() == 1);
+  }
 
   // The binding window cap prices a tonne at the clean-dirty spread:
   // 100 − 10 = 90 $/t.
@@ -402,4 +407,98 @@ TEST_CASE("cap_window typo fails the LP build instead of the horizon")
           "cap_window": "anual"})";
   CHECK_THROWS_WITH(PlanningLP(cap_window_planning(zone_typo)),
                     doctest::Contains("cap_window"));
+}
+
+TEST_CASE("cap_window: StorageLP chain and window reset")  // NOLINT
+{
+  PlanningLP plp(cap_window_planning(zone_window2));
+  REQUIRE(plp.resolve().value_or(0) == 1);
+  auto& sys = plp.systems().front().front();
+  const auto& li = sys.linear_interface();
+  const auto col_low = li.get_col_low();
+  const auto col_upp = li.get_col_upp();
+  const auto& scenario = sys.scene().scenarios().front();
+  const auto& stages = sys.phase().stages();
+  REQUIRE(stages.size() == 4);
+  const auto& zone = sys.elements<EmissionZoneLP>().front();
+
+  // Horizon start and the window start (stage 3): fresh start columns
+  // pinned at 0 t; inside a window the start is the previous stage's
+  // end (the same column).
+  for (const auto i : {0, 2}) {
+    CAPTURE(i);
+    const auto start = zone.eini_col_at(scenario, stages[i]);
+    CHECK(col_low[start] == doctest::Approx(0.0));
+    CHECK(col_upp[start] == doctest::Approx(0.0));
+  }
+  CHECK(zone.eini_col_at(scenario, stages[1])
+        == zone.efin_col_at(scenario, stages[0]));
+  CHECK(zone.eini_col_at(scenario, stages[3])
+        == zone.efin_col_at(scenario, stages[2]));
+  CHECK(zone.eini_col_at(scenario, stages[2])
+        != zone.efin_col_at(scenario, stages[1]));
+  // cumulative_cols() is the stage-end level (StorageLP efin).
+  for (const auto& stage : stages) {
+    CHECK(zone.cumulative_cols().at({scenario.uid(), stage.uid()})
+          == zone.efin_col_at(scenario, stage));
+  }
+  // Signed stock (`free_level`): the level columns have no floor.
+  const auto lvl = zone.efin_col_at(scenario, stages[1]);
+  CHECK(col_low[lvl] <= -1e20);  // HiGHS -inf, CPLEX -1e20
+}
+
+TEST_CASE("cap_window: net-negative sources take the total below 0")
+// NOLINT
+{
+  // Two stages, one window (horizon), cap 30 t.  `neg` (5 $/MWh,
+  // −1 t/MWh, 10 MW) runs flat out: the running total is −10 t after
+  // stage 1; stage 2 serves 10 MWh by `neg` and 40 MWh by `dirty`, so
+  // C = −10 − 10 + 40 = 20 t ≤ 30 t.  Objective 10·5 + 10·5 + 40·10 =
+  // 500 $.  A floor at 0 on the running total would force
+  // dirty ≥ neg in stage 1 (5 + 5 MWh) and cost 525 $.
+  constexpr std::string_view neg_case = R"({
+    "options": {"output_format": "csv",
+                "model_options": {"use_single_bus": true,
+                                  "demand_fail_cost": 1000,
+                                  "scale_objective": 1}},
+    "simulation": {
+      "annual_discount_rate": 0.0,
+      "block_array": [{"uid": 1, "duration": 1}, {"uid": 2, "duration": 1}],
+      "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1},
+                      {"uid": 2, "first_block": 1, "count_block": 1}],
+      "scenario_array": [{"uid": 1, "probability_factor": 1}]},
+    "system": {
+      "name": "cap_window_neg",
+      "bus_array": [{"uid": 1, "name": "b1"}],
+      "demand_array": [{"uid": 1, "name": "d1", "bus": "b1",
+                        "lmax": [[10], [50]]}],
+      "generator_array": [
+        {"uid": 1, "name": "dirty", "bus": "b1", "gcost": 10,
+         "pmax": 100, "capacity": 100},
+        {"uid": 2, "name": "clean", "bus": "b1", "gcost": 100,
+         "pmax": 100, "capacity": 100},
+        {"uid": 3, "name": "neg", "bus": "b1", "gcost": 5,
+         "pmax": 10, "capacity": 10}],
+      "emission_array": [{"uid": 1, "name": "co2"}],
+      "emission_zone_array": [{"uid": 1, "name": "z", "emission": "co2",
+                               "cap": 30, "cap_window": "horizon"}],
+      "emission_source_array": [
+        {"uid": 1, "name": "dirty_co2", "generator": "dirty", "zone": "z",
+         "emission": "co2", "rate": 1.0},
+        {"uid": 2, "name": "neg_co2", "generator": "neg", "zone": "z",
+         "emission": "co2", "rate": -1.0}]}
+  })";
+  Planning planning;
+  planning.merge(parse_planning_json(neg_case));
+  PlanningLP plp(std::move(planning));
+  REQUIRE(plp.resolve().value_or(0) == 1);
+  auto& sys = plp.systems().front().front();
+  const auto& li = sys.linear_interface();
+  CHECK(li.get_obj_value() == doctest::Approx(500.0).epsilon(1e-9));
+  const auto& zone = sys.elements<EmissionZoneLP>().front();
+  const auto& scenario = sys.scene().scenarios().front();
+  const auto& stages = sys.phase().stages();
+  const auto sol = li.get_col_sol();
+  CHECK(sol[zone.efin_col_at(scenario, stages[0])] == doctest::Approx(-10.0));
+  CHECK(sol[zone.efin_col_at(scenario, stages[1])] == doctest::Approx(20.0));
 }

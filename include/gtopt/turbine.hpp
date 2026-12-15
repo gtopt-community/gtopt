@@ -106,10 +106,14 @@
 
 #pragma once
 
+#include <expected>
+#include <string>
+
 #include <gtopt/field_sched.hpp>
 #include <gtopt/generator.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/single_id.hpp>
+#include <gtopt/water_travel_mode.hpp>
 
 namespace gtopt
 {
@@ -212,6 +216,72 @@ struct Turbine
   /// UID in its ``turbine`` field and the reservoir's UID in its
   /// ``reservoir`` field.
   OptSingleId main_reservoir {};
+
+  /// Optional geographic position, WGS84 decimal degrees (EPSG:4326).
+  /// Pure metadata for maps and exports: never read by the LP.
+  OptReal lat {};  ///< Latitude [deg], -90..90 (north positive)
+  OptReal lon {};  ///< Longitude [deg], -180..180 (east positive)
+
+  /// @name Water travel time of the built-in outlet (`junction_b`)
+  /// Same model and fields as `Waterway.travel_time` (see
+  /// water_travel_mode.hpp): the turbined flow released at `junction_a`
+  /// reaches `junction_b` `travel_time` hours later; the generator
+  /// still produces at release.  Only the built-in waterway mode
+  /// (`junction_a` + `junction_b`) is delayed; a turbine on a Waterway
+  /// takes the waterway's travel time.
+  /// @{
+  OptReal travel_time {};  ///< Travel time to `junction_b` [h]
+  OptName travel_mode {};  ///< `none` / `lag` / `buffer`
+  OptInt travel_buffers {};  ///< Buffers of the `buffer` mode (1..8)
+  OptReal initial_transit_flow {};  ///< Steady flow before t = 0 [m³/s]
+  /// @}
+
+  /// @name Regulation pond at the plant intake (data of the plant)
+  /// Always data; used only with `model_options.regulation_ponds =
+  /// cyclic`, which turns a pond whose energy reaches
+  /// `regulation_pond_min_mwh` into a cyclic storage (a Reservoir on the
+  /// intake junction, System::expand_regulation_ponds).
+  /// @{
+  OptReal regulation_volume {};  ///< Usable pond volume [hm³]
+  OptReal regulation_vmin {};  ///< Minimum pond volume [hm³] (default 0)
+  OptName regulation_cycle {};  ///< `daily` (default) / `weekly` / `stage`
+  /// Pond energy [MWh], informative; the threshold uses the own energy
+  /// volume × efficiency × production_factor / 0.0036 when
+  /// production_factor is a scalar (regulation_pond_own_energy)
+  OptReal regulation_energy {};
+  OptName regulation_source {};  ///< Source of the pond data (notes only)
+  /// Pond size as hours of the turbine flow capacity [h], an alternative
+  /// to `regulation_volume`: V = hours × capacity [m³/s] × 0.0036.
+  /// Volume only: hours are derived (info); hours only: the volume is
+  /// derived; both: they must agree (relative 1e-6).
+  OptReal regulation_hours {};
+  /// @}
+
+  /// Travel-time fields of the built-in outlet link.
+  [[nodiscard]] constexpr WaterTravelFields water_travel() const noexcept
+  {
+    return {
+        .travel_time = travel_time,
+        .travel_mode = travel_mode,
+        .travel_buffers = travel_buffers,
+        .initial_transit_flow = initial_transit_flow,
+    };
+  }
 };
+
+/// Regulation pond volume [hm³] of a turbine from `regulation_volume`
+/// and / or `regulation_hours` × scalar `capacity` × 0.0036 (see
+/// Turbine::regulation_hours).  Nullopt: no pond.  Error: hours without
+/// a scalar flow capacity, or volume and hours that disagree.
+[[nodiscard]] std::expected<OptReal, std::string> regulation_pond_volume(
+    const Turbine& tur);
+
+/// Own pond energy [MWh] of a turbine for a pond of @p volume [hm³]:
+/// V · efficiency · production_factor / 0.0036 (the plant's own
+/// conversion rate, never the cascade energy).  `regulation_energy` only
+/// when production_factor is not a scalar; nullopt when neither is known.
+/// This is the energy compared with `regulation_pond_min_mwh`.
+[[nodiscard]] std::optional<Real> regulation_pond_own_energy(
+    const Turbine& tur, Real volume) noexcept;
 
 }  // namespace gtopt

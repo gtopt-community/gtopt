@@ -21,6 +21,7 @@ Rules (documented in docs/scripts/gtopt_daily.md):
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from typing import Any
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -209,3 +210,62 @@ def resample_file(
         compression="zstd",
     )
     return len(out)
+
+
+def _is_num(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def resample_inline(value: Any, rs: Resampler, base: BaseCase) -> Any | None:
+    """Resample an inline per-stage / ``[stage][block]`` list of the base.
+
+    A list with one number per base stage becomes one number per new stage
+    (the value of the stage holding the new stage's last hour); a list of
+    per-stage block lists (``[stage][block]``, the PLP layout) becomes the
+    hour-weighted mean on every new block, ``[new stage][block]``.  Any
+    other value returns None (left as is).
+    """
+    stages = base.simulation["stage_array"]
+    n_st = len(stages)
+    if not isinstance(value, list) or len(value) != n_st:
+        return None
+    if all(_is_num(v) for v in value):
+        return [float(value[int(s)]) for s in rs.stage_source]
+    if not all(
+        isinstance(row, list)
+        and len(row) == int(st["count_block"])
+        and all(_is_num(v) for v in row)
+        for row, st in zip(value, stages, strict=True)
+    ):
+        return None
+    rows = []
+    for row, st in zip(value, stages, strict=True):
+        first = int(st["first_block"])
+        for k, v in enumerate(row):
+            rows.append((int(st["uid"]), int(rs.base_block_uids[first + k]), float(v)))
+    df = pd.DataFrame(rows, columns=["stage", "block", "value"])
+    out = _resample_blocks(df, rs)
+    n_new = int(rs.new_block_stage.max()) + 1 if rs.n_new_blocks else 0
+    res: list[list[float]] = [[] for _ in range(n_new)]
+    for stg, v in zip(out["stage"].to_numpy(), out["value"].to_numpy(), strict=True):
+        res[int(stg) - 1].append(float(v))
+    return res
+
+
+def resample_inline_system(
+    system: dict[str, Any], rs: Resampler, base: BaseCase
+) -> list[str]:
+    """Resample every inline stage / block schedule of *system* in place."""
+    done: list[str] = []
+    for arr_name, arr in system.items():
+        if not isinstance(arr, list):
+            continue
+        for e in arr:
+            if not isinstance(e, dict):
+                continue
+            for k, v in list(e.items()):
+                new = resample_inline(v, rs, base)
+                if new is not None:
+                    e[k] = new
+                    done.append(f"{arr_name}:{e.get('name')}.{k}")
+    return done

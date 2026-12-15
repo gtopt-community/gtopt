@@ -94,6 +94,34 @@ struct DemandAttrs
 };
 
 /**
+ * @struct ZipLoad
+ * @brief ZIP voltage-dependency composition of a load (stability data)
+ *
+ * How the served load varies with the bus voltage magnitude |V|:
+ *
+ *   P(|V|) = (pz·|V|² + pi·|V| + pp) · P₀
+ *   Q(|V|) = (qz·|V|² + qi·|V| + qp) · Q₀
+ *
+ * with P₀/Q₀ the nominal load (`Demand.lmax` / `qload`).  The
+ * coefficients are [p.u.] shares of the Z/I/P terms; a fully specified
+ * ZIP sums to 1 per axis (pz + pi + pp = 1, qz + qi + qp = 1).  All
+ * zeros (the default) is a fixed PQ load — today's behaviour.  The
+ * planning LP keeps treating the demand as fixed P (this is physical
+ * load data, part of the gtopt-stability hand-off contract).
+ */
+struct ZipLoad
+{
+  double pz {0.0};  ///< constant-impedance share of P [p.u.]
+  double pi {0.0};  ///< constant-current share of P [p.u.]
+  double pp {0.0};  ///< constant-power share of P [p.u.]
+  double qz {0.0};  ///< constant-impedance share of Q [p.u.]
+  double qi {0.0};  ///< constant-current share of Q [p.u.]
+  double qp {0.0};  ///< constant-power share of Q [p.u.]
+};
+
+using OptZipLoad = std::optional<ZipLoad>;
+
+/**
  * @struct Demand
  * @brief Represents an electrical demand (load) at a bus
  *
@@ -113,6 +141,11 @@ struct Demand
   /// the constant via `Demand::class_name` directly (or
   /// `DemandLP::Element::class_name` in generic contexts).
   static constexpr LPClassName class_name {"Demand"};
+
+  /// Opt-in to build retirement by `lifetime` (build_lifetime.hpp).
+  /// The trait only enables the field: retirement happens only when
+  /// `lifetime` is set, so a demand without it keeps today's LP.
+  static constexpr bool has_build_lifetime = true;
 
   Uid uid {unknown_uid};  ///< Unique identifier
   Name name {};  ///< Descriptive name
@@ -170,6 +203,15 @@ struct Demand
   /// capacity built from this stage on, next to the annuity and with
   /// the same stage discounting.  Unset → no fixed O&M.
   OptTRealFieldSched fixed_om_cost {};
+  /// Lifetime [years] of the capacity built (opt-in).  A build of the
+  /// stage starting at τ_s leaves `capainst` — and its annuity and
+  /// fixed O&M leave `capacost` — at the first stage starting at
+  /// τ ≥ τ_s + lifetime·8760 h (e.g. a GPU cohort of a data center
+  /// retired after its economic life).  Unset (default) = builds stay
+  /// until the end of the horizon, today's LP.  Not combined with
+  /// `annual_derating`; a build and its retirement must fall in the
+  /// same phase.
+  OptReal lifetime {};
   /// @}
 
   /// Signed power factor of the served load under `network_model =
@@ -183,6 +225,11 @@ struct Demand
   /// in the AC check and under LinDistFlow.  Unset → `power_factor`.
   OptTBRealFieldSched qload {};
 
+  /// ZIP voltage-dependency composition of the load (see `ZipLoad`):
+  /// physical load data of the gtopt-stability hand-off.  Unset (or all
+  /// coefficients 0) = fixed PQ load, the LP's behaviour today.
+  OptZipLoad zip {};
+
   /// Optional sink [$/MWh]: when set, the served load is a free
   /// variable in `[lmin, lmax]` worth `sink_price` per MWh (a negative
   /// price is a cost), with NO failure variable — unused `lmax` is not
@@ -192,19 +239,33 @@ struct Demand
   /// price-taking buyer.  Unset (default) → an ordinary demand.
   OptTBRealFieldSched sink_price {};
 
+  /// Formulation of the `emin` minimum-energy requirement
+  /// (`demand_emin_mode.hpp`): `"served"` (the floor acts on the served
+  /// load, the shortfall priced at `ecost`, hard when `ecost` is unset)
+  /// or `"lman"` (the legacy PLP path: extra per-block load `lman`
+  /// rewarded at `ecost`, independent of `lmax`).  Unset →
+  /// `"served"` when `emin_period` is set, else
+  /// `model_options.demand_emin_mode`, else `"served"`.
+  OptName emin_mode {};
+
   /// Period of the `emin` energy requirement on the SERVED load
-  /// (opt-in; unset keeps the legacy stage-level `lman` extra load):
-  ///  - `"stage"`: `Σ_b Δt_b·load_b = emin` over the stage,
+  /// (`emin_mode = "served"`; unset = the stage):
+  ///  - `"stage"`: `Σ_b Δt_b·load_b ≥ emin` over the stage,
   ///  - `"day"`:   the same per calendar day, `emin` in MWh/day; days
   ///    are the 24 h windows of the stage's real block hours (as
   ///    `Battery.max_cycles_day`; a partial last day gets the pro-rata
   ///    share).
   /// The load stays within `[lmin, lmax]` (a flexible load, e.g. a
-  /// managed EV fleet: lmax = available charging power).  Hard
-  /// (equality) unless `ecost` is set: then a shortfall column priced
+  /// managed EV fleet: lmax = available charging power).  Hard unless
+  /// `ecost` is set: then a shortfall column priced
   /// at `ecost` [$/MWh] relaxes it.  Set `fcost: 0` so unserved
   /// `lmax` headroom carries no curtailment cost.
   OptName emin_period {};
+
+  /// Optional geographic position, WGS84 decimal degrees (EPSG:4326).
+  /// Pure metadata for maps and exports: never read by the LP.
+  OptReal lat {};  ///< Latitude [deg], -90..90 (north positive)
+  OptReal lon {};  ///< Longitude [deg], -180..180 (east positive)
 
   /**
    * @brief Sets the demand attributes from a DemandAttrs object

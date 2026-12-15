@@ -43,6 +43,8 @@
 #include <string_view>
 #include <vector>
 
+#include <gtopt/output_hash_registry.hpp>
+
 namespace arrow::io
 {
 class OutputStream;
@@ -67,39 +69,6 @@ inline constexpr std::uintmax_t small_file_bytes = 1U << 20U;
 /// Whether the certificate is on: explicit `output_cert` (`on` / `off`)
 /// wins; unset = on when the manifest is on or `input_verify = strict`.
 [[nodiscard]] bool resolve_output_cert(const IntegrityOptions& integrity);
-
-/// Streaming SHA-256 of the files the run writes.
-class OutputHashRegistry
-{
-public:
-  static OutputHashRegistry& instance();
-
-  struct Entry
-  {
-    std::string sha256 {};
-    std::uint64_t size {0};
-  };
-
-  void reset(bool active);
-  [[nodiscard]] bool active() const;
-  void record(const std::filesystem::path& path,
-              std::string sha256,
-              std::uint64_t size);
-  /// `absolute normal path -> entry`.
-  [[nodiscard]] std::map<std::string, Entry> entries() const;
-
-private:
-  mutable std::mutex m_mutex_;
-  bool m_active_ {false};
-  std::map<std::string, Entry> m_entries_;
-};
-
-/// Wrap @p inner so every byte written is hashed; the digest is recorded
-/// in the registry when the stream is closed (or destroyed).  Returns
-/// @p inner unchanged when the registry is inactive.
-[[nodiscard]] std::shared_ptr<arrow::io::OutputStream> hashing_stream(
-    std::shared_ptr<arrow::io::OutputStream> inner,
-    const std::filesystem::path& path);
 
 /// What the runner knows about the run.
 struct RunInfo

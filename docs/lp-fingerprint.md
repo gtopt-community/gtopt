@@ -286,8 +286,9 @@ computed from an LP file both work.  The LP must be written with names
 (`--lp-file`); an LP without gtopt labels is an error.
 
 ```bash
-# Compute fingerprint from an LP file
-python -m gtopt_check_fingerprint compute problem.lp -o fingerprint.json
+# Compute fingerprint from an LP file (gtopt writes problem.lp.zst by
+# default; .lp.zst, .lp.gz and plain .lp are all read directly)
+python -m gtopt_check_fingerprint compute problem.lp.zst -o fingerprint.json
 
 # Verify LP file against a golden fingerprint
 python -m gtopt_check_fingerprint verify --lp-file problem.lp --golden golden.json

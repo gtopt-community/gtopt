@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import csv
 import json
 import subprocess
 import sys
@@ -14,6 +13,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_rts_gmlc_reserves as ck  # pylint: disable=wrong-import-position
+from gtopt_shared.testing.output_partitions import (  # pylint: disable=wrong-import-position
+    LAYOUTS,
+    long_table,
+    write_stream,
+)
 
 
 def _case() -> dict:
@@ -42,29 +46,32 @@ def _case() -> dict:
     }  # fmt: skip
 
 
-def _write(path: Path, rows: list[tuple[int, int, float]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["scenario", "stage", "block", "uid", "value"])
-        w.writerows([0, 1, b, u, v] for b, u, v in rows)
+def _write(
+    out: Path, stem: str, rows: list[tuple[int, int, float]], layout: str
+) -> None:
+    """One (scene 0, phase 0) cell of a monolithic solve, as CSV."""
+    table = long_table([(0, 1, b, u, v) for b, u, v in rows])
+    write_stream(out, stem, {(0, 0): table}, layout=layout, fmt="csv")
 
 
-def _outputs(out: Path, status: str = "optimal", up2: float = 10.0) -> None:
+def _outputs(
+    out: Path, status: str = "optimal", up2: float = 10.0, layout: str = "per_scene"
+) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "solution.csv").write_text(f"scene,status_name\n0,{status}\n")
     _write(
-        out / "ReserveProvision" / f"uprovision_sol{ck.SUFFIX}",
+        out,
+        "ReserveProvision/uprovision_sol",
         [(1, 1, 6.0), (1, 2, 4.0), (2, 1, 10.0), (2, 2, up2)],
+        layout,
     )
-    _write(
-        out / "ReserveProvision" / f"dprovision_sol{ck.SUFFIX}",
-        [(1, 3, 5.0), (2, 3, 5.0)],
-    )
+    _write(out, "ReserveProvision/dprovision_sol", [(1, 3, 5.0), (2, 3, 5.0)], layout)
     # pf: unit 1 = 4*100/100 = 4, unit 2 = 2*50/25 = 4
     _write(
-        out / "InertiaProvision" / f"provision_sol{ck.SUFFIX}",
+        out,
+        "InertiaProvision/provision_sol",
         [(1, 1, 80.0), (1, 2, 20.0), (2, 1, 100.0)],
+        layout,
     )
 
 
@@ -72,13 +79,15 @@ def test_inertia_factors() -> None:
     assert ck.inertia_factors(_case()["system"]) == {1: 4.0, 2: 4.0}
 
 
-def test_check_pass(tmp_path: Path) -> None:
-    _outputs(tmp_path)
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_check_pass(tmp_path: Path, layout: str) -> None:
+    _outputs(tmp_path, layout=layout)
     assert not ck.check(_case(), tmp_path)
 
 
-def test_check_reserve_and_inertia_shortfall(tmp_path: Path) -> None:
-    _outputs(tmp_path, up2=9.0)
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_check_reserve_and_inertia_shortfall(tmp_path: Path, layout: str) -> None:
+    _outputs(tmp_path, up2=9.0, layout=layout)
     case = _case()
     case["system"]["inertia_zone_array"][0]["requirement"] = 401.0
     errors = ck.check(case, tmp_path)

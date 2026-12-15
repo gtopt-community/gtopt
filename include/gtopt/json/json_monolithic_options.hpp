@@ -13,6 +13,7 @@
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_enum_option.hpp>
 #include <gtopt/json/json_solver_options.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/monolithic_options.hpp>
 
 namespace daw::json
@@ -56,7 +57,7 @@ struct json_data_contract<MipStartWindow>
 
   static auto to_json_data(MipStartWindow const& opt)
   {
-    return std::make_tuple(opt.start, opt.end);
+    return gtopt::json_tuple(opt.start, opt.end);
   }
 };
 
@@ -89,9 +90,9 @@ struct json_data_contract<MipStartPeakInjection>
 
   static auto to_json_data(MipStartPeakInjection const& opt)
   {
-    return std::make_tuple(opt.enabled,
-                           std::optional<MipStartWindow> {opt.peak_window},
-                           std::optional<MipStartWindow> {opt.solar_window});
+    return gtopt::json_tuple(opt.enabled,
+                             std::optional<MipStartWindow> {opt.peak_window},
+                             std::optional<MipStartWindow> {opt.solar_window});
   }
 };
 
@@ -124,7 +125,7 @@ struct json_data_contract<MipStartDomainRules>
 
   static auto to_json_data(MipStartDomainRules const& opt)
   {
-    return std::make_tuple(
+    return gtopt::json_tuple(
         opt.min_up_down,
         opt.commitment_logic,
         std::optional<MipStartPeakInjection> {opt.peak_injection});
@@ -166,10 +167,10 @@ struct json_data_contract<MipStartRelax>
 
   static auto to_json_data(MipStartRelax const& opt)
   {
-    return std::make_tuple(opt.solver_options,
-                           opt.check,
-                           opt.report_saturated,
-                           detail::enum_to_opt_name(opt.on_infeasible));
+    return gtopt::json_tuple(opt.solver_options,
+                             opt.check,
+                             opt.report_saturated,
+                             detail::enum_to_opt_name(opt.on_infeasible));
   }
 };
 
@@ -192,7 +193,7 @@ struct json_data_contract<MipStartRound>
 
   static auto to_json_data(MipStartRound const& opt)
   {
-    return std::make_tuple(opt.threshold);
+    return gtopt::json_tuple(opt.threshold);
   }
 };
 
@@ -211,13 +212,13 @@ struct json_data_contract<MipStartDive>
 
   static auto to_json_data(MipStartDive const& opt)
   {
-    return std::make_tuple(opt.enabled,
-                           opt.propagate,
-                           opt.verify,
-                           opt.repair_rounds,
-                           opt.sub_mip,
-                           opt.sub_mip_time_limit,
-                           opt.penalty);
+    return gtopt::json_tuple(opt.enabled,
+                             opt.propagate,
+                             opt.verify,
+                             opt.repair_rounds,
+                             opt.sub_mip,
+                             opt.sub_mip_time_limit,
+                             opt.penalty);
   }
 };
 
@@ -240,7 +241,7 @@ struct json_data_contract<MipStartScipRepair>
 
   static auto to_json_data(MipStartScipRepair const& opt)
   {
-    return std::make_tuple(opt.enabled);
+    return gtopt::json_tuple(opt.enabled);
   }
 };
 
@@ -256,7 +257,7 @@ struct json_data_contract<MipStartUnservedGuard>
 
   static auto to_json_data(MipStartUnservedGuard const& opt)
   {
-    return std::make_tuple(
+    return gtopt::json_tuple(
         opt.enabled, opt.drop_on_fail, opt.tolerance, opt.repair_rounds);
   }
 };
@@ -276,13 +277,13 @@ struct json_data_contract<MipUnservedCheck>
 
   static auto to_json_data(MipUnservedCheck const& opt)
   {
-    return std::make_tuple(opt.enabled,
-                           opt.tighten,
-                           opt.max_rounds,
-                           opt.gap_fraction,
-                           opt.min_gap,
-                           opt.min_unserved,
-                           opt.tolerance);
+    return gtopt::json_tuple(opt.enabled,
+                             opt.tighten,
+                             opt.max_rounds,
+                             opt.gap_fraction,
+                             opt.min_gap,
+                             opt.min_unserved,
+                             opt.tolerance);
   }
 };
 
@@ -309,7 +310,7 @@ struct json_data_contract<MipStartInject>
 
   static auto to_json_data(MipStartInject const& opt)
   {
-    return std::make_tuple(detail::enum_to_opt_name(opt.effort));
+    return gtopt::json_tuple(detail::enum_to_opt_name(opt.effort));
   }
 };
 
@@ -381,7 +382,7 @@ struct json_data_contract<MipStartOptions>
 
   static auto to_json_data(MipStartOptions const& opt)
   {
-    return std::make_tuple(
+    return gtopt::json_tuple(
         opt.enabled,
         std::optional<MipStartRelax> {opt.relax},
         std::optional<MipStartRound> {opt.round},
@@ -446,12 +447,12 @@ struct json_data_contract<MonolithicOptions>
                        json_string_null<"boundary_cuts_mode", OptName>,
                        json_string_null<"boundary_cut_sharing_mode", OptName>,
                        json_number_null<"boundary_max_iterations", OptInt>,
-                       json_class_null<"solver_options", SolverOptions>,
+                       json_pass_solver_options_null<"solver_options">,
                        json_class_null<"mip_start", MipStartOptions>>;
 
   static auto to_json_data(MonolithicOptions const& opt)
   {
-    return std::make_tuple(
+    return gtopt::json_tuple(
         detail::enum_to_opt_name(opt.solve_mode),
         opt.boundary_cuts_file,
         detail::enum_to_opt_name(opt.boundary_cuts_mode),

@@ -21,6 +21,7 @@ import sys
 import time
 from pathlib import Path
 
+import gtopt_result_stream
 import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
@@ -173,9 +174,8 @@ def build(name, qlims):
 
 
 def read_sol(out, cls, field):
-    p = Path(out) / cls / f"{field}_s0_p0.csv"
-    with p.open() as f:
-        return {int(r["uid"]): float(r["value"]) for r in csv.DictReader(f)}
+    """``{uid: value}`` of ``<cls>/<field>`` in any output layout."""
+    return gtopt_result_stream.uid_values(out, f"{cls}/{field}")
 
 
 def main():
@@ -225,12 +225,16 @@ def main():
             )
             print(rows[-1], flush=True)
     print(
-        "\n| case | Q lims | buses | lines | gens | max dV [p.u.] | max dtheta [rad] | slack dP gtopt / pp [MW] | NR it | PV->PQ | AC s | gtopt wall s |"
+        "\n| case | Q lims | buses | lines | gens | max dV [p.u.] "
+        "| max dtheta [rad] | slack dP gtopt / pp [MW] | NR it | PV->PQ "
+        "| AC s | gtopt wall s |"
     )
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for n, q, nb, nl, ng, dv, da, sg, sp, it, ql, sec, wall in rows:
         print(
-            f"| {n} | {'on' if q else 'off'} | {nb} | {nl} | {ng} | {dv:.1e} | {da:.1e} | {sg:.6f} / {sp:.6f} | {it} | {ql} | {sec:.4f} | {wall:.2f} |"
+            f"| {n} | {'on' if q else 'off'} | {nb} | {nl} | {ng} | {dv:.1e} "
+            f"| {da:.1e} | {sg:.6f} / {sp:.6f} | {it} | {ql} | {sec:.4f} "
+            f"| {wall:.2f} |"
         )
 
 

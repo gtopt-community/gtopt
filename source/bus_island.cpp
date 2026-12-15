@@ -20,11 +20,12 @@
 
 #include <gtopt/bus.hpp>
 #include <gtopt/bus_island.hpp>
+#include <gtopt/generator.hpp>
 #include <gtopt/line.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/map_reserve.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -222,8 +223,8 @@ auto detect_islands_and_fix_references(Array<Bus>& buses,
 
       if (first != buses.end()) {
         first->reference_theta = 0.0;
-        spdlog::trace("Island 0: setting bus '{}' as reference (theta=0)",
-                      first->name);
+        SPDLOG_TRACE("Island 0: setting bus '{}' as reference (theta=0)",
+                     first->name);
       }
     }
     return num_islands;
@@ -264,7 +265,7 @@ auto detect_islands_and_fix_references(Array<Bus>& buses,
 
   // Indent two spaces to match the surrounding "Building LP model"
   // section hierarchy.
-  spdlog::info(
+  SPDLOG_INFO(
       "  Network has {} islands "
       "(largest={} buses, singletons={}, no-kirchhoff={}, "
       "user-referenced={}/{})",
@@ -317,20 +318,116 @@ auto detect_islands_and_fix_references(Array<Bus>& buses,
     if (!has_reference && first_kirchhoff_idx < num_buses) {
       buses[first_kirchhoff_idx].reference_theta = 0.0;
       ++auto_pinned_islands;
-      spdlog::trace("Island (root {}): setting bus '{}' as reference (theta=0)",
-                    root,
-                    buses[first_kirchhoff_idx].name);
+      SPDLOG_TRACE("Island (root {}): setting bus '{}' as reference (theta=0)",
+                   root,
+                   buses[first_kirchhoff_idx].name);
     }
   }
 
   if (auto_pinned_islands > 0) {
-    spdlog::info(
+    SPDLOG_INFO(
         "  Auto-pinned reference bus on {} island(s) "
         "(no user-set reference_theta found)",
         auto_pinned_islands);
   }
 
   return num_islands;
+}
+
+namespace
+{
+
+/// True when @p active switches the element off in every stage (a scalar
+/// `0` / `false` or an inline schedule of zeros).  A file-backed
+/// schedule cannot be read here: conservatively in service.
+[[nodiscard]] bool statically_inactive(const OptActive& active) noexcept
+{
+  if (!active.has_value()) {
+    return false;
+  }
+  if (const auto* v = std::get_if<IntBool>(&*active)) {
+    return *v == 0;
+  }
+  if (const auto* vv = std::get_if<std::vector<IntBool>>(&*active)) {
+    return !vv->empty()
+        && std::ranges::all_of(*vv, [](IntBool x) { return x == 0; });
+  }
+  return false;
+}
+
+}  // namespace
+
+auto detect_ldf_isolated_buses(const Array<Bus>& buses,
+                               const Array<Line>& lines,
+                               const Array<Generator>& generators,
+                               const PlanningOptionsLP& options)
+    -> std::vector<std::size_t>
+{
+  std::vector<std::size_t> isolated;
+  if (buses.size() <= 1 || !options.use_lindistflow()) {
+    return isolated;
+  }
+  const auto num_buses = buses.size();
+  constexpr auto sentinel = std::numeric_limits<std::size_t>::max();
+
+  std::unordered_map<Uid, std::size_t> uid_to_index;
+  std::unordered_map<std::string_view, std::size_t> name_to_index;
+  map_reserve(uid_to_index, num_buses);
+  map_reserve(name_to_index, num_buses);
+  for (const auto& [i, bus] : enumerate(buses)) {
+    uid_to_index.emplace(bus.uid, i);
+    if (!bus.name.empty()) {
+      name_to_index.emplace(bus.name, i);
+    }
+  }
+  const auto resolve = [&](const SingleId& sid) -> std::size_t
+  {
+    if (const auto* uid = std::get_if<Uid>(&sid)) {
+      const auto it = uid_to_index.find(*uid);
+      return it != uid_to_index.end() ? it->second : sentinel;
+    }
+    const auto it = name_to_index.find(std::get<Name>(sid));
+    return it != name_to_index.end() ? it->second : sentinel;
+  };
+
+  // Any in-service line couples the voltages of its two ends (a DC link
+  // or a tie included): an island is a component of the line graph.
+  DisjointSetUnion dsu(num_buses);
+  for (const auto& line : lines) {
+    if (line.bus_a == line.bus_b || statically_inactive(line.active)) {
+      continue;
+    }
+    const auto a = resolve(line.bus_a);
+    const auto b = resolve(line.bus_b);
+    if (a != sentinel && b != sentinel) {
+      dsu.unite(a, b);
+    }
+  }
+
+  std::vector<bool> sourced(num_buses, false);
+  const auto mark = [&](std::size_t i) { sourced[dsu.find(i)] = true; };
+  for (const auto& [i, bus] : enumerate(buses)) {
+    if (bus.reference_voltage.has_value() || bus.reference_theta.has_value()
+        || !options.ldf_zone(bus))
+    {
+      mark(i);
+    }
+  }
+  for (const auto& gen : generators) {
+    if (statically_inactive(gen.active)) {
+      continue;
+    }
+    if (const auto i = resolve(gen.bus); i != sentinel) {
+      mark(i);
+    }
+  }
+
+  for (const auto i : iota_range(std::size_t {0}, num_buses)) {
+    if (!sourced[dsu.find(i)] && !statically_inactive(buses[i].active)) {
+      isolated.push_back(i);
+    }
+  }
+  return isolated;
 }
 
 }  // namespace gtopt

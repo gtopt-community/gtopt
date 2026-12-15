@@ -10,18 +10,19 @@
 #include <chrono>
 #include <cstdlib>
 #include <format>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
 #include <unordered_map>
 
+#include <gtopt/annual_discount_rate.hpp>
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/build_info.hpp>
 #include <gtopt/case_credential.hpp>
 #include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/label_maker.hpp>
-#include <gtopt/path_sandbox.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sddp_cut_io.hpp>
@@ -29,12 +30,6 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/sparse_col.hpp>
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
-#include <spdlog/spdlog.h>
 
 namespace gtopt::cuts
 {
@@ -51,8 +46,8 @@ namespace
 
 [[nodiscard]] double effective_discount_rate(const PlanningLP& planning_lp)
 {
-  return planning_lp.planning().simulation.annual_discount_rate.value_or(
-      planning_lp.options().annual_discount_rate());
+  return effective_annual_discount_rate(planning_lp.planning().simulation,
+                                        planning_lp.options());
 }
 
 /// (class, uid) → element name for the state-capable classes.
@@ -81,27 +76,68 @@ void add_names(NameMap& m, std::string_view cls, const Array& arr)
 [[nodiscard]] std::expected<void, std::string> write_text(
     const std::filesystem::path& p, std::string_view text)
 {
-  std::error_code ec;
-  if (p.has_parent_path()) {
-    std::filesystem::create_directories(p.parent_path(), ec);
-  }
-  const auto tmp = std::filesystem::path {p.string() + ".tmp"};
-  {
-    auto out = sandbox_ofstream(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      return std::unexpected(std::format("cannot write {}", tmp.string()));
+  return write_file_atomic(p, text);
+}
+
+/// Phase table of a run: (uid, start / end hours, stage count) and the
+/// present-value factor the cost after each phase end carries, as gtopt
+/// applies it (`StageLP::discount_factor` = annual factor × the stage's own
+/// `discount_factor`): the annual factor at the end times the override of
+/// the first stage after the phase (of the phase's last stage at the
+/// horizon end).  The same table feeds the run manifest (source side of a
+/// later splice) and the splice target, so a same-case splice is the
+/// identity.  `discount_factor_last` uses the override of
+/// the phase's own last stage instead: the rule a target applies at its
+/// horizon end, so a case truncated at a phase boundary that loads its
+/// own phase cuts as the boundary is the identity too.
+struct PhaseTable
+{
+  std::vector<CutPhaseInfo> phases {};
+  std::map<int, double> override_end {};
+  bool stage_discount_overrides {false};
+};
+
+[[nodiscard]] PhaseTable phase_table_of(const SimulationLP& sim, double rate)
+{
+  PhaseTable out;
+  // `Stage::discount_factor` defaults to 1 (always present): only a
+  // factor != 1 is an override (same rule as gtopt_cuts.converter).
+  for (const auto& st : sim.stages()) {
+    if (st.stage().discount_factor.value_or(1.0) != 1.0) {
+      out.stage_discount_overrides = true;
     }
-    out << text;
-    if (!out.good()) {
-      return std::unexpected(std::format("cannot write {}", tmp.string()));
+  }
+  const auto& phases = sim.phases();
+  for (std::size_t k = 0; k < phases.size(); ++k) {
+    const auto& phase = phases[k];
+    if (phase.stages().empty()) {
+      continue;
     }
+    const auto& first = phase.stages().front();
+    const auto& last = phase.stages().back();
+    const double end = last.timeinit() + last.duration();
+    double override_end = last.stage().discount_factor.value_or(1.0);
+    for (std::size_t n = k + 1; n < phases.size(); ++n) {
+      if (!phases[n].stages().empty()) {
+        override_end =
+            phases[n].stages().front().stage().discount_factor.value_or(1.0);
+        break;
+      }
+    }
+    const auto uid = static_cast<int>(phase.uid());
+    out.override_end[uid] = override_end;
+    const double annual_end = discount_factor_at(rate, end);
+    out.phases.push_back(CutPhaseInfo {
+        .uid = uid,
+        .start_hours = first.timeinit(),
+        .end_hours = end,
+        .num_stages = static_cast<int>(phase.stages().size()),
+        .discount_factor_end = annual_end * override_end,
+        .discount_factor_last =
+            annual_end * last.stage().discount_factor.value_or(1.0),
+    });
   }
-  std::filesystem::rename(tmp, p, ec);
-  if (ec) {
-    return std::unexpected(
-        std::format("cannot rename {}: {}", tmp.string(), ec.message()));
-  }
-  return {};
+  return out;
 }
 
 }  // namespace
@@ -115,20 +151,13 @@ SpliceTarget splice_target_of(const PlanningLP& planning_lp)
     t.horizon_hours = last.timeinit() + last.duration();
   }
   t.annual_discount_rate = effective_discount_rate(planning_lp);
-  for (const auto& phase : sim.phases()) {
-    if (phase.stages().empty()) {
-      continue;
-    }
-    const auto& first = phase.stages().front();
-    const auto& last = phase.stages().back();
-    const double end = last.timeinit() + last.duration();
-    t.phases.push_back(CutPhaseInfo {
-        .uid = static_cast<int>(phase.uid()),
-        .start_hours = first.timeinit(),
-        .end_hours = end,
-        .num_stages = static_cast<int>(phase.stages().size()),
-        .discount_factor_end = discount_factor_at(t.annual_discount_rate, end),
-    });
+  auto table = phase_table_of(sim, t.annual_discount_rate);
+  t.phases = std::move(table.phases);
+  t.phase_discount_override = std::move(table.override_end);
+  t.stage_discount_overrides = table.stage_discount_overrides;
+  if (!sim.stages().empty()) {
+    t.boundary_discount_override =
+        sim.stages().back().stage().discount_factor.value_or(1.0);
   }
   for (const auto& scene : sim.scenes()) {
     t.scenes.push_back(CutSceneInfo {
@@ -191,40 +220,11 @@ void fill_run_context(const PlanningLP& planning_lp,
     const auto& last = sim.stages().back();
     m.horizon_hours = last.timeinit() + last.duration();
   }
-  for (const auto& st : sim.stages()) {
-    if (st.stage().discount_factor.has_value()) {
-      m.stage_discount_overrides = true;
-    }
+  auto table = phase_table_of(sim, rate);
+  if (table.stage_discount_overrides) {
+    m.stage_discount_overrides = true;
   }
-  m.phases.clear();
-  const auto& phases = sim.phases();
-  for (std::size_t k = 0; k < phases.size(); ++k) {
-    const auto& phase = phases[k];
-    if (phase.stages().empty()) {
-      continue;
-    }
-    const auto& first = phase.stages().front();
-    const auto& last = phase.stages().back();
-    const double end = last.timeinit() + last.duration();
-    // The factor the cost after the phase end carries: the annual factor
-    // at the end times the stage override of the first stage after the
-    // phase (of the phase's last stage at the horizon end).
-    double override_end = last.stage().discount_factor.value_or(1.0);
-    for (std::size_t n = k + 1; n < phases.size(); ++n) {
-      if (!phases[n].stages().empty()) {
-        override_end =
-            phases[n].stages().front().stage().discount_factor.value_or(1.0);
-        break;
-      }
-    }
-    m.phases.push_back(CutPhaseInfo {
-        .uid = static_cast<int>(phase.uid()),
-        .start_hours = first.timeinit(),
-        .end_hours = end,
-        .num_stages = static_cast<int>(phase.stages().size()),
-        .discount_factor_end = discount_factor_at(rate, end) * override_end,
-    });
-  }
+  m.phases = std::move(table.phases);
   m.representative_hours = m.horizon_hours;
   m.scale_objective = planning_lp.options().scale_objective();
   m.scenes.clear();
@@ -615,6 +615,9 @@ struct LoadAudit
   } else {
     tm.phases = target.phases;
     tm.num_phases = static_cast<int>(target.phases.size());
+    // the phase table now holds the target's factors (stage overrides
+    // included)
+    tm.stage_discount_overrides = target.stage_discount_overrides;
   }
   tm.scenes = target.scenes;
   std::map<std::string, std::string> renamed;
@@ -728,12 +731,23 @@ std::expected<std::string, Error> prepare_boundary_cuts_file(
           "FutureCost.cut_missing_state '{}': expected drop or fail", ms));
     }
     ov.fail_on_missing_state = ms == "fail";
+    const auto td = fc->cut_target_discount.value_or("stage");
+    const auto tdm = parse_target_discount_mode(td);
+    if (!tdm) {
+      return fail(std::format(
+          "FutureCost.cut_target_discount '{}': expected stage or annual", td));
+    }
+    ov.target_stage_discount = *tdm;
   }
   const bool explicit_ops = ov.scale || !ov.phase_map.empty()
       || !ov.state_map.empty() || ov.source_discount_rate || ov.pv_offset_hours;
 
   const bool parquet = is_parquet_file(resolved_path);
-  auto contents = read_cut_file(resolved_path);
+  // Feasibility rows (no α) survive the splice only when the loader will
+  // install them (`FutureCost.load_feasibility_cuts`).
+  const bool keep_feas =
+      fc != nullptr && fc->load_feasibility_cuts.value_or(false);
+  auto contents = read_cut_file(resolved_path, keep_feas);
   if (!contents) {
     if (parquet) {
       return fail(std::format("boundary cuts: {}", contents.error()));
@@ -911,22 +925,26 @@ std::expected<std::vector<StoredCut>, std::string> table_to_stored_cuts(
     if (r.iteration.value_or(1) < 1) {
       ++bad_iteration;
     }
+    // A feasibility row (`type = 1`) has no α: `0 >= rhs + coef . x`.
+    const bool feas = r.type.value_or(0) == cut_row_feasibility;
     for (const auto& [si, scene_uid] : dests) {
       const auto alpha_uid =
           sddp_alpha_uid + (multicut ? static_cast<Uid>(to_size(si)) : Uid {0});
-      const auto alpha_col = find_phase_state_col(
-          sim,
-          first_scene_index(),
-          pi,
-          sddp_alpha_class_name,
-          alpha_uid,
-          [](std::string_view c) { return c == sddp_alpha_col_name; });
-      if (!alpha_col) {
+      const auto alpha_col = feas
+          ? std::optional<ColIndex> {}
+          : find_phase_state_col(sim,
+                                 first_scene_index(),
+                                 pi,
+                                 sddp_alpha_class_name,
+                                 alpha_uid,
+                                 [](std::string_view c)
+                                 { return c == sddp_alpha_col_name; });
+      if (!feas && !alpha_col) {
         ++no_alpha;
         continue;
       }
       StoredCut cut;
-      cut.type = CutType::Optimality;
+      cut.type = feas ? CutType::Feasibility : CutType::Optimality;
       cut.phase_uid = make_uid<Phase>(pit->first);
       cut.scene_uid = make_uid<Scene>(scene_uid);
       cut.iteration_index =
@@ -934,7 +952,9 @@ std::expected<std::vector<StoredCut>, std::string> table_to_stored_cuts(
       // unique per row: a certified file may repeat (phase, scene, iter)
       cut.extra = extra++;
       cut.rhs = r.rhs;
-      cut.coefficients.emplace_back(*alpha_col, 1.0);
+      if (alpha_col) {
+        cut.coefficients.emplace_back(*alpha_col, 1.0);
+      }
       for (std::size_t k = 0; k < refs.size(); ++k) {
         const double c = k < r.coeffs.size() ? r.coeffs[k] : 0.0;
         const auto& oref = refs[k];
@@ -1057,6 +1077,17 @@ std::expected<std::string, Error> prepare_hot_start_cuts_file(
   ov.state_map = integrity.hot_start_cut_state_map.value_or("");
   ov.source_discount_rate = integrity.hot_start_cut_source_discount_rate;
   ov.pv_offset_hours = integrity.hot_start_cut_pv_offset_hours;
+  {
+    const auto td = integrity.hot_start_cut_target_discount.value_or("stage");
+    const auto tdm = parse_target_discount_mode(td);
+    if (!tdm) {
+      return fail(std::format(
+          "integrity_options.hot_start_cut_target_discount '{}': expected "
+          "stage or annual",
+          td));
+    }
+    ov.target_stage_discount = *tdm;
+  }
   const auto target = splice_target_of(planning_lp);
 
   CutTable table = std::move(contents->table);

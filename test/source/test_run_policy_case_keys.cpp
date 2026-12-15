@@ -27,6 +27,7 @@
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/run_policy.hpp>
 #include <gtopt/sha256.hpp>
+#include <gtopt/std_compat.hpp>
 #include <sys/stat.h>
 
 #include "config_test_helpers.hpp"
@@ -153,7 +154,7 @@ struct RkCase
   const auto dir = base / "trust";
   fs::create_directories(dir);
   ::chmod(dir.c_str(), 0755);
-  for (const auto& [i, k] : std::views::enumerate(keys)) {
+  for (const auto& [i, k] : gtopt::compat::enumerate(keys)) {
     const auto f = dir / std::format("k{}.pub", i);
     rk_write(f, test::ms_public_key_text(k));
     ::chmod(f.c_str(), 0644);

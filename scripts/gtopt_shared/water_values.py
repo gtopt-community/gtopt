@@ -51,6 +51,10 @@ _HM3_PER_M3 = 1.0e6
 _SECONDS_PER_HOUR = 3600.0
 """Seconds per hour — the time-scale conversion in PLP fail-cost units."""
 
+DEFAULT_VOLL = 1000.0
+"""Fallback value of lost load ($/MWh) when the case has no ``falla``
+rung (the conventional PLP curtailment price, gtopt's C++ default)."""
+
 _CUT_FLOOR = 1.0
 """Absolute floor ($/hm³) for a cut-derived water value, mirroring the
 gtopt C++ ``cut_soft_cost`` fallback when a cut prices water as a
@@ -336,6 +340,71 @@ class WaterValueResolver:
         Reservoir-aware callers should prefer :meth:`efin_cost_for`.
         """
         return round(self.anchor * float(lost_pf) * _HM3_PER_M3 / _SECONDS_PER_HOUR, 2)
+
+    # ------------------------------------------------------------------
+    # Energy-equivalent (VOLL x energy factor) prices
+    # ------------------------------------------------------------------
+    @cached_property
+    def voll(self) -> float:
+        """Value of lost load ($/MWh) for energy-equivalent penalties.
+
+        Mean over the buses of the cheapest ``falla`` rung (the same
+        value plp2gtopt gives real demands without their own falla),
+        else :data:`DEFAULT_VOLL`.
+        """
+        cheapest: Dict[int, float] = {}
+        for c in getattr(self.central_parser, "centrals", []) or []:
+            if c.get("type") != "falla":
+                continue
+            try:
+                gcost = float(c.get("gcost", 0.0) or 0.0)
+                bus = int(c.get("bus", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if gcost > 0.0:
+                cheapest[bus] = min(gcost, cheapest.get(bus, gcost))
+        if not cheapest:
+            return DEFAULT_VOLL
+        return sum(cheapest.values()) / len(cheapest)
+
+    def central_number(self, central_name: str) -> Optional[int]:
+        """PLP number of *central_name*, ``None`` when unknown."""
+        central = self._by_name.get(central_name)
+        if central is None or "number" not in central:
+            return None
+        try:
+            return int(central["number"])
+        except (TypeError, ValueError):
+            return None
+
+    def energy_factor(self, central_name: str) -> float:
+        """Energy of one m³/s for one hour released at *central_name*.
+
+        ``cascade_lost_pf`` in MW/(m³/s) = MWh/(m³/s·h): the generation
+        the water makes down to the next reservoir.  0 for an unknown
+        central.
+        """
+        number = self.central_number(central_name)
+        return 0.0 if number is None else self.cascade_lost_pf(number)
+
+    def cut_water_value(self, reservoir_name: str) -> Optional[float]:
+        """Boundary-cut lower-bound water value ($/hm³), ``None`` if absent."""
+        value = self._cut_water_values.get(reservoir_name)
+        return None if value is None else float(value)
+
+    def voll_flow_cost(self, central_name: str) -> float:
+        """``VOLL x energy_factor``  [$/(m³/s·h)], rounded to 2 d.p."""
+        return round(self.voll * self.energy_factor(central_name), 2)
+
+    def voll_volume_cost(self, central_name: str) -> float:
+        """``VOLL x energy_factor x 1e6 / 3600``  [$/hm³], rounded to 2 d.p."""
+        return round(
+            self.voll
+            * self.energy_factor(central_name)
+            * _HM3_PER_M3
+            / _SECONDS_PER_HOUR,
+            2,
+        )
 
     def efin_cost_for(self, reservoir_name: str, lost_pf: float) -> float:
         """Per-reservoir ``efin_cost`` ($/hm³), boundary-cut aware.

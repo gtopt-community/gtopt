@@ -158,3 +158,115 @@ def allocate_peak(
         at = at_peak_mw * dedicated.get(t, 0.0) / total_ded if total_ded > 0 else 0.0
         out[t] = bt + at
     return out
+
+
+@dataclass
+class CapResult:
+    """Outcome of :func:`cap_peaks` (all MW at the peak)."""
+
+    peak: dict[str, float]
+    #: head -> MW that found no room on the head's feeders (data gap)
+    leftover: dict[str, float]
+    moved_in_feeder_mw: float
+    moved_to_siblings_mw: float
+    capped_transformers: int
+    capped_feeders: list[str]
+
+
+def _fill(amount: float, room: dict[str, float], peak: dict[str, float]) -> float:
+    """Add up to ``amount`` to ``peak`` in proportion to ``room``; return
+    what did not fit.  No entry goes beyond its room."""
+    total = sum(r for r in room.values() if r > 0.0)
+    if amount <= 0.0 or total <= 0.0:
+        return max(amount, 0.0)
+    give = min(amount, total)
+    for t, r in room.items():
+        if r > 0.0:
+            peak[t] = peak.get(t, 0.0) + give * r / total
+    return amount - give
+
+
+def cap_peaks(  # pylint: disable=too-many-arguments,too-many-locals
+    peak: dict[str, float],
+    kva: dict[str, float],
+    feeder_of: dict[str, str],
+    head_of: dict[str, str],
+    *,
+    tx_cap_factor: float | None = None,
+    feeder_cap_mw: float | None = None,
+    redistribute: bool = True,
+) -> CapResult:
+    """Cap the calibrated peaks at transformer and feeder ratings.
+
+    A transformer may carry at most ``tx_cap_factor`` x kVA / 1000 MW and
+    a feeder at most ``feeder_cap_mw``.  With ``redistribute`` the excess
+    of a transformer goes first to the other transformers of its feeder
+    (in proportion to their headroom), then the excess of a feeder to the
+    sibling feeders of the same head; what still has no room is returned
+    per head in ``leftover`` (a data gap: e.g. a free client on its own
+    feeder or transformer that the distributor's layer does not show).
+    Without ``redistribute`` every excess goes to ``leftover``.
+    """
+    inf = math.inf
+    out = {t: float(p) for t, p in peak.items()}
+    cap_t = {
+        t: (tx_cap_factor * kva.get(t, 0.0) / 1000.0 if tx_cap_factor else inf)
+        for t in out
+    }
+    cap_f = feeder_cap_mw if feeder_cap_mw else inf
+    members: dict[str, list[str]] = {}
+    for t in out:
+        members.setdefault(feeder_of[t], []).append(t)
+    pool: dict[str, float] = {}
+    moved_in = moved_sib = 0.0
+    n_capped = 0
+    capped_f: list[str] = []
+    for f, ts in members.items():
+        excess = 0.0
+        for t in ts:
+            if out[t] > cap_t[t]:
+                excess += out[t] - cap_t[t]
+                out[t] = cap_t[t]
+                n_capped += 1
+        if redistribute and excess > 0.0:
+            f_room = cap_f - sum(out[t] for t in ts)
+            room = {t: cap_t[t] - out[t] for t in ts}
+            take = min(excess, max(f_room, 0.0))
+            rest = _fill(take, room, out)
+            moved_in += take - rest
+            excess = excess - take + rest
+        load = sum(out[t] for t in ts)
+        if load > cap_f:
+            capped_f.append(f)
+            s = cap_f / load
+            for t in ts:
+                out[t] *= s
+            excess += load - cap_f
+        if excess > 0.0:
+            h = head_of[f]
+            pool[h] = pool.get(h, 0.0) + excess
+    leftover: dict[str, float] = {}
+    for h, amount in pool.items():
+        if redistribute:
+            sib = [f for f in members if head_of[f] == h]
+            room_f = {}
+            for f in sib:
+                tr = sum(max(cap_t[t] - out[t], 0.0) for t in members[f])
+                room_f[f] = min(cap_f - sum(out[t] for t in members[f]), tr)
+            total = sum(r for r in room_f.values() if r > 0.0)
+            give = min(amount, total)
+            for f, r in room_f.items():
+                if r > 0.0 and give > 0.0:
+                    need = give * r / total
+                    room = {t: cap_t[t] - out[t] for t in members[f]}
+                    if math.isinf(sum(room.values())):
+                        # no transformer caps: keep the feeder's shares
+                        w = {t: max(out[t], 1e-9) for t in members[f]}
+                        sw = sum(w.values())
+                        room = {t: need * v / sw for t, v in w.items()}
+                    _fill(need, room, out)
+            moved_sib += give
+            amount -= give
+        if amount > 1e-9:
+            leftover[h] = amount
+    return CapResult(out, leftover, moved_in, moved_sib, n_capped, capped_f)

@@ -643,3 +643,71 @@ TEST_CASE(  // NOLINT
     MESSAGE("MIP solver license unavailable — skipped");
   }
 }
+
+TEST_CASE(  // NOLINT
+    "find_expansion_candidates — demand candidates, vector fields, "
+    "continuous modules")
+{
+  auto planning = make_pure_expansion_planning("");
+
+  // A demand expansion given as per-stage vectors: the first entry is the
+  // candidate's module size / module count.
+  REQUIRE_FALSE(planning.system.demand_array.empty());
+  auto& dem = planning.system.demand_array.front();
+  dem.expcap = std::vector<Real> {25.0, 30.0};
+  dem.expmod = std::vector<Real> {2.0, 2.0};
+  dem.integer_expmod = false;
+
+  // A generator with an empty vector expcap is not a candidate.
+  auto& gen0 = planning.system.generator_array.front();
+  gen0.expcap = std::vector<Real> {};
+  gen0.expmod = 3.0;
+
+  const auto cands = find_expansion_candidates(planning);
+  REQUIRE(cands.size() == 2);
+  // Generators are listed first, then demands.
+  CHECK(cands[0].class_name == "Generator");
+  CHECK(cands[0].uid == Uid {2});
+  CHECK(cands[0].integer);
+  CHECK(cands[1].class_name == "Demand");
+  CHECK(cands[1].uid == dem.uid);
+  CHECK(cands[1].expcap == doctest::Approx(25.0));
+  CHECK(cands[1].max_expmod == doctest::Approx(2.0));
+  CHECK_FALSE(cands[1].integer);
+}
+
+TEST_CASE(  // NOLINT
+    "solve_investment_master — max_iterations=1 stops with a valid bracket")
+{
+  const auto mip_solver = solver_test::first_mip_solver();
+  if (mip_solver.empty()) {
+    MESSAGE("no exact MIP solver loaded — skipping");
+    return;
+  }
+  const bool ran = solver_test::run_or_skip_license(
+      [&]
+      {
+        const auto planning = make_pure_expansion_planning(mip_solver);
+        const double mono = monolithic_mip_objective(planning);
+
+        InvestmentMasterOptions opts;
+        opts.max_iterations = 1;
+        opts.sddp_options.max_iterations = 4;
+        opts.sddp_options.stationary_tol = 0.0;
+        opts.sddp_options.cut_sharing = CutSharingMode::none;
+        opts.sddp_options.apertures = std::vector<Uid> {};
+        opts.sddp_options.enable_api = false;
+
+        const auto res = solve_investment_master(planning, opts);
+        REQUIRE(res.has_value());
+        CHECK(res->iterations.size() == 1);
+        CHECK(res->best_builds.size() == 1);
+        // UB is an operational cost of a feasible plan: never below the
+        // true optimum; the master LB never above it.
+        CHECK(res->upper_bound >= mono - (1.0e-6 * std::max(1.0, mono)));
+        CHECK(res->lower_bound <= mono + (1.0e-6 * std::max(1.0, mono)));
+      });
+  if (!ran) {
+    MESSAGE("MIP solver license unavailable — skipped");
+  }
+}

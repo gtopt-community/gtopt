@@ -159,12 +159,34 @@ if(CCACHE_PROGRAM)
         set(_cc_base "${_p}")
       endif()
       string(FIND "${_p}/" "${_cc_base}/" _pos)
+      set(_cc_steps 0)
       while(NOT _pos EQUAL 0 AND NOT _cc_base STREQUAL "/"
             AND NOT _cc_base STREQUAL "")
-        cmake_path(GET _cc_base PARENT_PATH _cc_base)
+        # Hard bound as a second guard (no real path is 256 levels deep).
+        math(EXPR _cc_steps "${_cc_steps} + 1")
+        if(_cc_steps GREATER 256)
+          set(_cc_base "")
+          break()
+        endif()
+        # A root ("/" or "D:/") is its own parent: stop there.  On Windows
+        # the paths may sit on different drives (sources on D:, $HOME on
+        # C:), with no common ancestor at all; without this check the
+        # loop never ended (configure hung in the public Windows CI).
+        cmake_path(GET _cc_base PARENT_PATH _cc_parent)
+        string(REGEX REPLACE "/$" "" _cc_parent "${_cc_parent}")
+        if(_cc_parent STREQUAL _cc_base)
+          set(_cc_base "")
+          break()
+        endif()
+        set(_cc_base "${_cc_parent}")
         string(FIND "${_p}/" "${_cc_base}/" _pos)
       endwhile()
+      if(_cc_base STREQUAL "")
+        break()
+      endif()
     endforeach()
+    unset(_cc_parent)
+    unset(_cc_steps)
     set(_cc_args
         "hash_dir=false"
         "sloppiness=gcno_cwd,pch_defines,time_macros,include_file_mtime,include_file_ctime"

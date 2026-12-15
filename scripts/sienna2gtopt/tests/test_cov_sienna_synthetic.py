@@ -346,3 +346,12 @@ def test_cli_explicit_output_and_module_entry(
         runpy.run_module("sienna2gtopt", run_name="__main__")
     assert exc.value.code == 0
     assert out.is_file()
+
+
+@pytest.mark.parametrize("value", [None, 0.0])
+def test_cascading_hydro_spill_om_cost(case_dir: Path, value: float | None) -> None:
+    """``model_options.spill_om_cost``: converter default 0.1, 0 = off."""
+    payload = build_cascading_hydro(load_case(case_dir), spill_om_cost=value)
+    assert payload["system"]["reservoir_array"]
+    mo = payload["options"]["model_options"]
+    assert mo["spill_om_cost"] == pytest.approx(0.1 if value is None else value)

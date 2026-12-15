@@ -228,8 +228,8 @@ def test_with_response_caps_directions() -> None:
     )
     out = _with_response_caps(dn, b, idx, None, 2)
     assert out.drmax == pytest.approx(90.0)
-    assert out.drmax_profile == ()
-    assert out.drmax_response == ()
+    assert isinstance(out.drmax_profile, tuple) and not out.drmax_profile
+    assert isinstance(out.drmax_response, tuple) and not out.drmax_response
     assert out.drmax_charge_response == (12.0, 12.0)
 
     free = replace(up, name="provision_B_gen__FREE")
@@ -317,7 +317,7 @@ def test_dated_capacity_variants() -> None:
     idx = _PairIndex(k.db)
     out = _dated_capacity(idx, b, 24)
     assert out.emax == pytest.approx(150.0)
-    assert out.emax_profile == ()
+    assert isinstance(out.emax_profile, tuple) and not out.emax_profile
     # Two days, de-rated on the first only: an hourly emax schedule.
     out = _dated_capacity(idx, b, 48)
     assert out.emax == pytest.approx(200.0)

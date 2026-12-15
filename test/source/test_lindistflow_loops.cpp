@@ -19,16 +19,15 @@
 #include <string>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -102,8 +101,7 @@ std::string case_json(const Case& c)
 
 Result solve(const Case& c)
 {
-  auto planning =
-      daw::json::from_json<Planning>(case_json(c), StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(case_json(c));
   const PlanningOptionsLP options_lp(planning.options);
   SimulationLP simulation_lp(planning.simulation, options_lp);
   SystemLP system_lp(planning.system, simulation_lp);

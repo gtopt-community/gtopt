@@ -158,7 +158,7 @@ def test_vrebemb_reservoir_ser_ver_has_no_ver_arc_and_spillway_cost():
     """vrebemb embalse with ser_ver > 0: no ``_ver`` arc; spillway on reservoir.
 
     The spill is represented by ``Reservoir.spillway_cost = 0`` (free) with
-    the C++-default finite capacity; ``spillway_capacity`` is omitted from
+    a finite capacity; ``spillway_capacity`` is written explicitly (6000 fallback) in
     the JSON.  Every reservoir except the never-drain sentinels gets the
     drain, so the vrebemb cost is irrelevant; the flag value is too.
     """
@@ -176,7 +176,7 @@ def test_vrebemb_reservoir_ser_ver_has_no_ver_arc_and_spillway_cost():
         assert not [j for j in system["junction_array"] if j["name"] == "Dam_ocean"]
         res = _reservoir(system, "Dam")
         assert res.get("spillway_cost") == 0.0
-        assert "spillway_capacity" not in res
+        assert res["spillway_capacity"] == 6000.0  # explicit fallback
 
 
 def test_vrebemb_reservoir_terminal_has_no_ver_arc():
@@ -199,7 +199,7 @@ def test_vrebemb_reservoir_terminal_has_no_ver_arc():
     _no_ver_arcs(system, "Term")
     res = _reservoir(system, "Term")
     assert res.get("spillway_cost") == 0.0
-    assert "spillway_capacity" not in res
+    assert res["spillway_capacity"] == 6000.0  # explicit fallback
     # No synthetic ocean junction is created for the terminal gen path.
     assert not [j for j in system["junction_array"] if j["name"].endswith("_ocean")]
     # The source junction sheds its terminal gen surplus via its own

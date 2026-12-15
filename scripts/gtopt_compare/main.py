@@ -68,6 +68,9 @@ from gtopt_config import (
     add_version_argument,
     get_version,
 )
+from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
+from gtopt_shared import output_reader
+from gtopt_shared.solution_csv import parse_solution_rows
 
 __version__ = get_version()
 
@@ -138,10 +141,16 @@ def load_pandapower_net(file_path: Path):
 def _find_gtopt_csv(comp_dir: Path, stem: str) -> Path:
     """Return the CSV path for ``stem`` inside ``comp_dir``.
 
-    gtopt now writes per-(scene, phase) shards named ``{stem}_s*_p*.csv``;
-    fall back to the legacy single-file ``{stem}.csv`` layout.
+    gtopt writes CSV shards ``{stem}_s<S>_p<P>.csv`` (``output_partition =
+    per_phase``) or ``{stem}_s<S>.csv`` (``per_scene``); the first one is
+    the single (scene, phase) cell these comparisons use.  Falls back to
+    the legacy single-file ``{stem}.csv`` layout.
     """
-    shards = sorted(comp_dir.glob(f"{stem}_s*_p*.csv"))
+    shards = sorted(
+        p
+        for p in comp_dir.glob(f"{stem}_s*.csv")
+        if output_reader.split_shard(p)[0] == stem
+    )
     if shards:
         return shards[0]
     legacy = comp_dir / f"{stem}.csv"
@@ -196,7 +205,7 @@ def _read_gtopt_per_block_uid_values(
         values are zero across every cell, shifting downstream
         positional indices.  Ignored on the wide-form path.
     """
-    with open(csv_path, newline="", encoding="utf-8") as fh:
+    with open_csv_text(csv_path) as fh:
         reader = csv.reader(fh)
         header = next(reader)
         rows = list(reader)
@@ -301,43 +310,17 @@ def _read_solution_csv(sol_file: Path) -> dict[str, float | int | str]:
     format (header: scene,phase,status,obj_value,kappa).  For the
     columnar format the values from the first data row are returned.
     """
+    with open_csv_text(sol_file) as fh:
+        flat = parse_solution_rows(list(csv.reader(fh)))
     result: dict[str, float | int | str] = {}
-    with open(sol_file, newline="", encoding="utf-8") as fh:
-        lines = [ln.strip() for ln in fh if ln.strip()]
-    if not lines:
-        return result
-    # Detect columnar format: header contains "scene" or "obj_value" as a
-    # column name (not as a key in the legacy key,value sense).
-    header_fields = [f.strip() for f in lines[0].split(",")]
-    if "obj_value" in header_fields and len(header_fields) > 2:
-        # Columnar format: map column names to indices
-        col_idx = {name: i for i, name in enumerate(header_fields)}
-        # Use first data row
-        if len(lines) > 1:
-            vals = [v.strip() for v in lines[1].split(",")]
-            for col_name, idx in col_idx.items():
-                if idx < len(vals):
-                    raw = vals[idx]
-                    try:
-                        result[col_name] = int(raw)
-                    except ValueError:
-                        try:
-                            result[col_name] = float(raw)
-                        except ValueError:
-                            result[col_name] = raw
-    else:
-        # Legacy key,value format
-        for line in lines:
-            key, _, val = line.partition(",")
-            key = key.strip()
-            val = val.strip()
+    for key, raw in flat.items():
+        try:
+            result[key] = int(raw)
+        except ValueError:
             try:
-                result[key] = int(val)
+                result[key] = float(raw)
             except ValueError:
-                try:
-                    result[key] = float(val)
-                except ValueError:
-                    result[key] = val
+                result[key] = raw
     return result
 
 
@@ -419,12 +402,12 @@ def read_plp_central_names(plp_output_dir: Path) -> list:
     ------
     FileNotFoundError if ``plpcen.csv`` is absent.
     """
-    plpcen = plp_output_dir / "plpcen.csv"
+    plpcen = resolve_csv_path(plp_output_dir / "plpcen.csv")
     if not plpcen.exists():
         raise FileNotFoundError(f"Not found: {plpcen}")
 
     cennum_to_info: dict = {}  # CenNum -> (name, tip)
-    with open(plpcen, newline="", encoding="utf-8") as fh:
+    with open_csv_text(plpcen) as fh:
         reader = csv.reader(fh)
         header = [h.strip() for h in next(reader)]
         idx_num = header.index("CenNum")
@@ -459,12 +442,12 @@ def read_plp_bus_names(plp_output_dir: Path) -> list:
     ------
     FileNotFoundError if ``plpbar.csv`` is absent.
     """
-    plpbar = plp_output_dir / "plpbar.csv"
+    plpbar = resolve_csv_path(plp_output_dir / "plpbar.csv")
     if not plpbar.exists():
         raise FileNotFoundError(f"Not found: {plpbar}")
 
     barnum_to_name: dict = {}  # BarNum -> name
-    with open(plpbar, newline="", encoding="utf-8") as fh:
+    with open_csv_text(plpbar) as fh:
         reader = csv.reader(fh)
         header = [h.strip() for h in next(reader)]
         idx_num = header.index("BarNum")
@@ -499,12 +482,12 @@ def read_plp_generation(plp_output_dir: Path) -> dict:
     ------
     FileNotFoundError if ``plpcen.csv`` is absent.
     """
-    plpcen = plp_output_dir / "plpcen.csv"
+    plpcen = resolve_csv_path(plp_output_dir / "plpcen.csv")
     if not plpcen.exists():
         raise FileNotFoundError(f"Not found: {plpcen}")
 
     result: dict = {}
-    with open(plpcen, newline="", encoding="utf-8") as fh:
+    with open_csv_text(plpcen) as fh:
         reader = csv.reader(fh)
         header = [h.strip() for h in next(reader)]
         idx_blk = header.index("Bloque")
@@ -546,12 +529,12 @@ def read_plp_ess(plp_output_dir: Path) -> dict:
     ------
     FileNotFoundError if ``plpess.csv`` is absent.
     """
-    plpess = plp_output_dir / "plpess.csv"
+    plpess = resolve_csv_path(plp_output_dir / "plpess.csv")
     if not plpess.exists():
         raise FileNotFoundError(f"Not found: {plpess}")
 
     result: dict = {}
-    with open(plpess, newline="", encoding="utf-8") as fh:
+    with open_csv_text(plpess) as fh:
         reader = csv.reader(fh)
         header = [h.strip() for h in next(reader)]
         idx_blk = header.index("Bloque")
@@ -609,12 +592,12 @@ def read_plp_cmg(plp_output_dir: Path) -> dict:
     ------
     FileNotFoundError if ``plpbar.csv`` is absent.
     """
-    plpbar = plp_output_dir / "plpbar.csv"
+    plpbar = resolve_csv_path(plp_output_dir / "plpbar.csv")
     if not plpbar.exists():
         raise FileNotFoundError(f"Not found: {plpbar}")
 
     result: dict = {}
-    with open(plpbar, newline="", encoding="utf-8") as fh:
+    with open_csv_text(plpbar) as fh:
         reader = csv.reader(fh)
         header = [h.strip() for h in next(reader)]
         idx_blk = header.index("Bloque")

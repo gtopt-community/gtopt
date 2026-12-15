@@ -28,6 +28,7 @@
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/index_holder.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_scaling.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/scene_merge.hpp>
@@ -37,7 +38,6 @@
 #include <gtopt/state_variable.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -535,6 +535,9 @@ template<typename Holder>
           dual_read[j] = 1U;
         }
       }
+      // `solution_cache_storage = compressed | disk`: the read above
+      // restored a parked cache; park it again (no-op otherwise).
+      lip.park_solution_cache();
     }
 
     const auto& svars = sim.state_variables(si, p0);

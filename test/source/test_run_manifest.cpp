@@ -106,7 +106,7 @@ TEST_CASE("RunManifest records cheaply and hashes once enabled")  // NOLINT
     CHECK(e->size == 5);
     CHECK(e->sha256.empty());
     CHECK(e->variant == "csv");
-    CHECK(m.audit_json_member("  ").empty());
+    CHECK_FALSE(m.audit_ref().has_value());
     CHECK(active_manifest_id().empty());
     CHECK(m.write(dir, "optimal").empty());
     CHECK_FALSE(fs::exists(dir / RunManifest::file_name));
@@ -142,9 +142,11 @@ TEST_CASE("RunManifest records cheaply and hashes once enabled")  // NOLINT
                               }));
     CHECK(active_manifest_id() == id);
 
-    const auto audit = m.audit_json_member("  ");
-    CHECK(audit.find(id) != std::string::npos);
-    CHECK(audit.starts_with("  \"audit\": {"));
+    const auto audit = m.audit_ref();
+    REQUIRE(audit.has_value());
+    CHECK(audit.value_or(RunAuditRef {}).manifest_id == id);
+    CHECK(audit.value_or(RunAuditRef {}).manifest_file
+          == RunManifest::file_name);
 
     const auto path = m.write(dir, "optimal");
     REQUIRE(fs::exists(path));
@@ -254,6 +256,9 @@ TEST_CASE("gtopt_main writes the run manifest when enabled")  // NOLINT
           != std::string::npos);
     CHECK(text.find(R"("options": {)") != std::string::npos);
     CHECK(text.find(R"("name": ")") != std::string::npos);
+    //: the layout the result streams were written in.
+    CHECK(text.contains(R"("output_partition_effective": "per_scene")"));
+    CHECK_FALSE(text.contains(R"("output_failures")"));
 
     // Audit block in solver_status.json.
     const auto status = rm_read_text(out / "solver_status.json");
@@ -339,5 +344,36 @@ TEST_CASE("gtopt_main writes the run manifest when enabled")  // NOLINT
   }
 
   RunManifest::instance().begin_run();
+  fs::remove_all(base);
+}
+
+TEST_CASE("gtopt_main: a result file that cannot be written exits 7")  // NOLINT
+{
+  // Runner level (/ #830): a regular FILE sits where the
+  // Generator stream directories go, so every Generator stream fails to
+  // open.  The solve is optimal, the outputs are not: exit code 7,
+  // manifest status "output_failed" with the failures listed, and no
+  // file left under a Generator name.
+  const auto base = gtopt::test::unique_test_dir("run_manifest_exit7");
+  const auto json = base / "manifest_case.json";
+  rm_write_text(json, k_rm_case_json);
+  const auto out = base / "out";
+  fs::create_directories(out);
+  rm_write_text(out / "Generator", "not a directory");
+  const auto rc = gtopt_main(MainOptions {
+      .planning_files = {json.string()},
+      .set_options =
+          {
+              "output_directory=" + out.string(),
+              "integrity_options.manifest=true",
+          },
+  });
+  REQUIRE(rc.has_value());
+  CHECK(*rc == 7);  // exit_code::output_failure
+  const auto text = rm_read_text(out / RunManifest::file_name);
+  CHECK(text.contains(R"("status": "output_failed")"));
+  CHECK(text.contains(R"("output_failures": [)"));
+  CHECK(text.contains("Generator"));
+  CHECK(fs::is_regular_file(out / "Generator"));
   fs::remove_all(base);
 }

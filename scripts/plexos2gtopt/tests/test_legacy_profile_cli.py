@@ -20,6 +20,7 @@ _CEN = {
     "reserve_load_term": "endogenous",
     "reserve_inertia_term": "endogenous",
     "bess_reserve": "uc",
+    "reserve_provision_cost": "ceiling",
     "el0_lines": "unenforced",
     "cf_comp_equality": True,
     "reserve_surplus_equality": True,
@@ -50,6 +51,7 @@ def test_default_is_the_clean_formulation() -> None:
     assert args.reserve_inertia_term == "commitment"
     assert args.bess_reserve == "native"
     assert args.el0_lines == "enforced"
+    assert args.reserve_provision_cost == "physical"
     assert args.no_plp_embalses is False
     assert args.renewable_floors == "free"
     assert args.plexos_aux_batteries == "drop"

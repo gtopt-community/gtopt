@@ -7,7 +7,7 @@ description: Start, stop, check and autostart the gtopt GUI (guiservice web app)
 
 The GUI is a Flask web app for creating, editing and viewing gtopt cases
 and results. `install.sh --ai` installs it into the Python tools venv
-and writes the launcher `~/.local/bin/gtopt_guisrv`.
+and writes the launcher `~/opt/gtopt/bin/gtopt_guisrv` (`$GTOPT_HOME/bin`).
 
 ## Start and open
 
@@ -51,8 +51,8 @@ All settings are environment variables (`GTOPT_GUI_PORT`,
 
 ## Troubleshooting
 
-- `gtopt_guisrv: command not found`: add `~/.local/bin` to `PATH`, or
-  rerun `install.sh --ai`.
+- `gtopt_guisrv: command not found`: open a new terminal or run
+  `. ~/opt/gtopt/env`, or rerun `install.sh --ai`.
 - Port in use: `ss -ltnp | grep 5001`; start on another port.
 - Missing Python packages: rerun `install.sh --ai` (step python).
 - Logs: `~/.local/state/gtopt/guiservice.log`.

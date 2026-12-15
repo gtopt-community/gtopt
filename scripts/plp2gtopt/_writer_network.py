@@ -9,21 +9,22 @@ host class wiring; this module purely encapsulates the methods.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Callable, Dict
 
 from gtopt_shared.demand_tiers import tier_uid_offset
+from gtopt_shared.line_ties import DEFAULT_COUPLER_MODE, declare_ties
 
 from .battery_writer import BatteryWriter
 from .bus_parser import resolve_bus_voltages
 from .bus_writer import BusWriter
 from .demand_writer import DemandWriter
-from .falla_segments import (
-    DEFAULT_REAL_DEMAND_FAIL_COST_FALLBACK,
-    build_falla_tiers,
-)
+from .falla_segments import FALLA_COST_ATOL, build_falla_tiers
 from .line_repair import apply_line_repairs
 from .line_writer import LineWriter
+
+_logger = logging.getLogger(__name__)
 
 
 class NetworkMixin:
@@ -73,64 +74,12 @@ class NetworkMixin:
         )
         demand_array = demand_writer.to_json_array()
 
-        # Set fcost from falla centrals (bus → min gcost falla).  Real
-        # demands on buses without a matching falla central fall back to
-        # ``default_real_demand_fail_cost`` (computed from PLP's
-        # ``avg_falla_cost`` if available, else 1000 $/MWh) so they
-        # aren't freely shed under the post-3581a80e default
-        # ``model_options.demand_fail_cost = 0`` (kept at 0 so synthetic
-        # battery-charge demands inherit fcost=0; only REAL demands need
-        # the per-row fallback).  Synthetic demands are added in C++ at
-        # ``System::expand_batteries`` and are NOT in this loop.
-        falla_by_bus = self._falla_by_bus()
-        central_parser = self.parser.parsed_data.get("central_parser")
-        # Hard fallback when the case has zero falla centrals at all
-        # (PLP data without any explicit curtailment encoding).  1000
-        # $/MWh is the conventional PLP "very expensive" curtailment
-        # price and matches gtopt's C++ default for ``demand_fail_cost``.
-        default_real_fcost: float = DEFAULT_REAL_DEMAND_FAIL_COST_FALLBACK
-        if central_parser is not None:
-            try:
-                avg = float(central_parser.avg_falla_cost())
-            except (TypeError, ValueError):
-                # Mock parser in unit tests — keep the fallback.
-                avg = 0.0
-            if avg > 0.0:
-                default_real_fcost = avg
-
-        if falla_by_bus:
-            # Write Demand/fcost for fallas with cost schedules
-            filed_uids = demand_writer.write_fcost(
-                demand_array,
-                falla_by_bus,
-                self.parser.parsed_data.get("cost_parser"),
-                self.parser.parsed_data.get("stage_parser"),
-                central_parser,
-            )
-            for dem in demand_array:
-                bus = dem.get("bus")
-                tier_central = demand_writer.tier_centrals.get(dem.get("uid"))
-                if tier_central is not None:
-                    # --falla-segments all: each tier keeps its own cost.
-                    dem["fcost"] = (
-                        "fcost"
-                        if dem.get("uid") in filed_uids
-                        else tier_central.get("gcost", 0.0)
-                    )
-                elif bus in falla_by_bus:
-                    if dem.get("uid") in filed_uids:
-                        dem["fcost"] = "fcost"
-                    else:
-                        dem["fcost"] = falla_by_bus[bus].get("gcost", 0.0)
-                else:
-                    # Real demand without a matching falla → fallback default
-                    dem["fcost"] = default_real_fcost
-        else:
-            # No falla centrals at all — apply the fallback default to
-            # every real demand so they aren't freely shed under global
-            # demand_fail_cost=0.
-            for dem in demand_array:
-                dem["fcost"] = default_real_fcost
+        loaded = {
+            str(d.get("name"))
+            for d in dems
+            if len(d.get("values", ())) and float(max(d["values"])) > 0.0
+        }
+        self._set_demand_fcost(demand_writer, demand_array, loaded)
 
         if native_tiers:
             demand_writer.apply_fail_segments(
@@ -141,6 +90,64 @@ class NetworkMixin:
             )
 
         self.planning["system"]["demand_array"] = demand_array
+
+    def _set_demand_fcost(
+        self,
+        demand_writer: DemandWriter,
+        demand_array: list[Dict[str, Any]],
+        loaded: set[str],
+    ) -> None:
+        """Per-demand ``fcost`` only where it differs from the global VOLL.
+
+        ``model_options.demand_fail_cost`` already carries the cheapest
+        falla cost of the case (:func:`falla_cost_floor`, set by
+        ``process_options``) and reaches every demand without an
+        ``fcost``.  A demand keeps its own ``fcost`` only when its bus
+        prices curtailment differently: a dearer falla, a ``plpcosce``
+        schedule (``Demand/fcost`` file) or, under ``--falla-segments
+        split``, the cost of its tier.  A demand in *loaded* (positive
+        load somewhere) on a bus without any falla central is warned
+        about: PLP has no curtailment there, the global VOLL applies.
+        """
+        model = self.planning.get("options", {}).get("model_options", {})
+        reference = float(model.get("demand_fail_cost") or 0.0)
+        falla_by_bus = self._falla_by_bus()
+        filed_uids: set[Any] = set()
+        if falla_by_bus:
+            filed_uids = demand_writer.write_fcost(
+                demand_array,
+                falla_by_bus,
+                self.parser.parsed_data.get("cost_parser"),
+                self.parser.parsed_data.get("stage_parser"),
+                self.parser.parsed_data.get("central_parser"),
+            )
+        no_falla: list[str] = []
+        for dem in demand_array:
+            uid = dem.get("uid")
+            central = demand_writer.tier_centrals.get(uid)
+            if central is None:
+                central = falla_by_bus.get(dem.get("bus"))  # type: ignore[arg-type]
+            if uid in filed_uids:
+                dem["fcost"] = "fcost"
+            elif central is None:
+                if falla_by_bus and str(dem.get("name")) in loaded:
+                    no_falla.append(str(dem.get("name")))
+            elif abs(float(central.get("gcost", 0.0)) - reference) > FALLA_COST_ATOL:
+                dem["fcost"] = float(central.get("gcost", 0.0))
+        if no_falla:
+            _logger.warning(
+                "%d demand(s) on buses without a FALLA central get the global "
+                "demand_fail_cost %g (PLP has no curtailment there): %s",
+                len(no_falla),
+                reference,
+                ", ".join(no_falla[:10]) + (" ..." if len(no_falla) > 10 else ""),
+            )
+        kept = sum(1 for dem in demand_array if "fcost" in dem)
+        _logger.info(
+            "  demand_fail_cost %g (cheapest FALLA); %d demand(s) keep their own fcost",
+            reference,
+            kept,
+        )
 
     def _falla_segment_tiers(
         self, options: Dict[str, Any], buses: Any
@@ -193,9 +200,19 @@ class NetworkMixin:
                 lines.get_all(), buses.get_all() if buses else [], options
             )
 
-        self.planning["system"]["line_array"] = LineWriter(
-            lines, blocks, manlis, options
-        ).to_json_array()
+        line_array = LineWriter(lines, blocks, manlis, options).to_json_array()
+        # --coupler-mode tie (default): bus couplers / aux-bus ties with a
+        # placeholder reactance become explicit zero-impedance ties
+        # (gtopt_shared.line_ties); raw (--legacy-profile cen) keeps PLP X.
+        declare_ties(
+            line_array,
+            self.planning["system"].get("bus_array", []),
+            mode=str(
+                (options or {}).get("coupler_mode", DEFAULT_COUPLER_MODE)
+                or DEFAULT_COUPLER_MODE
+            ),
+        )
+        self.planning["system"]["line_array"] = line_array
 
     def process_battery(self, options: Dict[str, Any]) -> None:
         """Process battery/ESS data and append to existing arrays."""

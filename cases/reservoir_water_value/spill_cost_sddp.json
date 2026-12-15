@@ -6,7 +6,8 @@
     "model_options": {
       "use_single_bus": true,
       "scale_objective": 1,
-      "demand_fail_cost": 1000
+      "demand_fail_cost": 1000,
+      "spill_om_cost": 0
     },
     "method": "sddp"
   },

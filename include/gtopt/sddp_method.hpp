@@ -59,11 +59,15 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -80,20 +84,44 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_method.hpp>
 #include <gtopt/sddp_aperture.hpp>
+#include <gtopt/sddp_convergence_check.hpp>
+#include <gtopt/sddp_cut_oracle.hpp>
 #include <gtopt/sddp_cut_sharing.hpp>
 #include <gtopt/sddp_cut_store.hpp>
 #include <gtopt/sddp_cut_transfer.hpp>
+#include <gtopt/sddp_failure_dump.hpp>
 #include <gtopt/sddp_pool.hpp>
 #include <gtopt/sddp_scene_tracker.hpp>
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/solver_monitor.hpp>
 #include <gtopt/solver_tier.hpp>
 #include <gtopt/state_variable.hpp>
+#include <gtopt/std_compat.hpp>
 
 namespace gtopt
 {
 
 class CutSealKey;
+
+/// The SDDP pass a method is in (status file `current_pass`, SIGUSR2).
+/// The integer values are the published `current_pass` codes.
+enum class SDDPPass : std::uint8_t
+{
+  idle = 0,  ///< between passes
+  forward = 1,
+  backward = 2,
+};
+
+inline constexpr auto sddp_pass_entries = std::to_array<EnumEntry<SDDPPass>>({
+    {.name = "between passes", .value = SDDPPass::idle},
+    {.name = "forward", .value = SDDPPass::forward},
+    {.name = "backward", .value = SDDPPass::backward},
+});
+
+[[nodiscard]] constexpr auto enum_entries(SDDPPass /*tag*/) noexcept
+{
+  return std::span {sddp_pass_entries};
+}
 
 // Types (SDDPOptions, SDDPIterationResult, PhaseStateInfo,
 // ForwardPassOutcome, BackwardPassOutcome, SDDPIterationCallback,
@@ -133,6 +161,18 @@ class CutSealKey;
 [[nodiscard]] auto nonanticipative_cut_load_error(const SimulationLP& sim,
                                                   std::string_view what)
     -> std::optional<Error>;
+
+/// Phase window of a partial forward pass (`SDDPMethod::forward_pass`):
+/// phases `first`..`last` (inclusive) are re-solved from the trial state
+/// that phase `first - 1` left.  Used by the aperture re-forward of
+/// `aperture_infeasibility = feasibility_cut_reforward` (PLP `fasedual`
+/// steps "Fase dual reducida" / full re-forward).  PLP-style elastic
+/// backtracking may still step below `first`.
+struct ForwardPhaseWindow
+{
+  PhaseIndex first {};
+  PhaseIndex last {};
+};
 
 /**
  * @class SDDPMethod
@@ -180,6 +220,11 @@ class CutSealKey;
  * sddp.request_stop();
  * @endcode
  */
+/// The trial state of @p links (physical value and source bounds), as
+/// written to the aperture-failure and infeasibility-loop sidecars.
+[[nodiscard]] auto aperture_trial_state(std::span<const StateVarLink> links)
+    -> std::vector<LoopStateValue>;
+
 class SDDPMethod
 {
 public:
@@ -237,6 +282,20 @@ public:
   void set_forward_phase_observer(ForwardPhaseObserver cb) noexcept
   {
     m_forward_phase_observer_ = std::move(cb);
+  }
+
+  /// Observer invoked right after a forward-pass cell was solved to
+  /// optimality and its state values were captured (scene, phase), while
+  /// the cell's LP still holds the coefficients and bounds that solve
+  /// used.  A cell re-solved in the same pass (feasibility-cut retries)
+  /// fires again.  Runs on pool worker threads (one scene per thread; in
+  /// the stateless single pass one cell per thread), so it must be
+  /// thread-safe across scenes and phases.  Used by the cut-validity
+  /// oracle to snapshot the LP the forward pass actually solved.
+  using ForwardSolvedObserver = std::function<void(SceneIndex, PhaseIndex)>;
+  void set_forward_solved_observer(ForwardSolvedObserver cb) noexcept
+  {
+    m_forward_solved_observer_ = std::move(cb);
   }
 
   // ── Programmatic stop (thread-safe) ──
@@ -322,6 +381,20 @@ public:
     return m_iteration_offset_;
   }
 
+  /// One past the last training iteration index of the next `solve()`:
+  /// `max_iterations` counted from `iteration_cap_base` when set (a
+  /// resumed cascade level: its earlier iterations count against the
+  /// cap), else from the current offset.  Never below the offset, so
+  /// `[iteration_offset(), training_iteration_end())` is the (possibly
+  /// empty) range of training iterations left.
+  [[nodiscard]] IterationIndex training_iteration_end() const
+  {
+    const auto base =
+        m_options_.iteration_cap_base.value_or(m_iteration_offset_);
+    return std::max(m_iteration_offset_,
+                    next(base, std::max(0, m_options_.max_iterations)));
+  }
+
   /// Ratchet ``m_iteration_offset_`` forward to *value*.  Used by
   /// :class:`CascadePlanningMethod` between the forget-pass and the
   /// re-solve so phase-2 doesn't restart its iter counter at the
@@ -336,11 +409,7 @@ public:
 
   /// A single (UB, LB) pair from one prior cascade iter, used as
   /// an element of the cross-level Δgap seed array.
-  struct PriorIterBounds
-  {
-    double upper_bound {0.0};
-    double lower_bound {0.0};
-  };
+  using PriorIterBounds = SDDPPriorIterBounds;
 
   /// Seed the stationary Δgap lookback with the prior cascade
   /// level's recent iter history.
@@ -369,13 +438,18 @@ public:
   /// at ``sddp_iteration.cpp:1846`` walk a combined index over
   /// ``[seed... | results...]`` to resolve the lookback target.
   ///
-  /// **Convergence safety**: the seed only feeds the reported Δgap.
-  /// A stationary STOP needs ``stationary_window`` iterations of the
-  /// level's own with cuts (and the gap below
-  /// ``stationary_gap_ceiling``), so a seed-vs-iter-1 Δgap can never
-  /// stop a level by itself — previously a cold level seeded with the
-  /// prior level's bounds declared "stationary" at iter 1 with a 40 %
-  /// gap.
+  /// **Window scope** (``SDDPOptions::stationary_window_scope``):
+  /// under ``cumulative`` (default) the seeded pairs count toward the
+  /// ``stationary_window`` minimum and the best-UB signal compares the
+  /// level's own best UB with the best seeded UB up to ``i − w``
+  /// (two-sided, ``ub_best_signal``), so a level that inherits a stable
+  /// policy may stop before ``stationary_window`` iterations of its own.
+  /// Under ``level`` the seed only feeds ΔUB / ΔLB and a stop needs
+  /// ``stationary_window`` iterations of the level's own with cuts.
+  /// Either way the gap must lie below ``stationary_gap_ceiling`` (and
+  /// ``min_iterations`` applies) — previously a cold level seeded with
+  /// the prior level's bounds declared "stationary" at iter 1 with a
+  /// 40 % gap.
   void seed_prior_bounds(std::vector<PriorIterBounds> history) noexcept
   {
     m_seed_prior_history_ = std::move(history);
@@ -398,10 +472,10 @@ public:
   /// memory footprint trivially small.
   static constexpr std::size_t STATIONARY_SEED_DEPTH = 8;
 
-  /// Current pass: 0=idle, 1=forward, 2=backward
+  /// Current pass code: 0=idle, 1=forward, 2=backward (`SDDPPass`).
   [[nodiscard]] int current_pass() const noexcept
   {
-    return m_current_pass_.load();
+    return std::to_underlying(m_current_pass_.load());
   }
 
   /// Number of scenes completed in the current pass
@@ -454,6 +528,14 @@ public:
     return m_boundary_cuts_loaded_;
   }
 
+  /// True when the last `solve()` skipped the training because the
+  /// problem has no state variables (`stateless_mode = auto`): every
+  /// (scene, phase) was solved once in the simulation pass.
+  [[nodiscard]] constexpr bool stateless_single_pass() const noexcept
+  {
+    return m_stateless_pass_;
+  }
+
   /// SDDP options (const)
   [[nodiscard]] constexpr auto& options() const noexcept { return m_options_; }
 
@@ -473,6 +555,15 @@ public:
     return m_aperture_chunk_.chunk_size;
   }
 
+  /// True when the last simulation pass's upper bound departed from the
+  /// last training upper bound by more than `convergence_tol`
+  /// (`simulation_ub_check` != off).  Reset at the start of every
+  /// simulation pass.
+  [[nodiscard]] constexpr bool simulation_ub_mismatch() const noexcept
+  {
+    return m_sim_ub_mismatch_.value_or(false);
+  }
+
   /// Cross-iteration record of backward-pass apertures dropped as
   /// infeasible (issue #551): per-iteration drop counts (copied into
   /// `SDDPIterationResult::apertures_dropped`) and the persistent-drop
@@ -481,6 +572,14 @@ public:
       -> const ApertureDropTracker&
   {
     return m_aperture_drops_;
+  }
+
+  /// Repeated apertures found by `aperture_dedup`: one report per phase
+  /// (N listed, K distinct, largest group, repeated uids).
+  [[nodiscard]] constexpr auto aperture_dedup_stats() const noexcept
+      -> const ApertureDedupStats&
+  {
+    return m_aperture_dedup_;
   }
 
   /// One aperture feasibility cut staged during a backward pass
@@ -496,6 +595,9 @@ public:
     IterationIndex iteration_index {};  ///< Iteration that built it
     ApertureUid aperture_uid {};
     SparseRow cut {};
+    /// `feasibility_cut_reforward`: the cut is already installed on its
+    /// own scene; the commit only shares it with the other scenes.
+    bool origin_installed {false};
   };
 
   /// Number of aperture feasibility cuts staged and not yet committed
@@ -568,8 +670,21 @@ public:
   /// N cuts loaded via hot-start are dropped so the solver continues
   /// with only self-generated cuts.
   ///
-  /// @param count  Number of leading cuts to remove (clamped to size).
+  /// @param count  Number of leading cuts to remove from EACH scene
+  ///               (a per-scene cap, clamped to the scene's size).  To
+  ///               remove a known set of cuts use `forget_cuts`.
   void forget_first_cuts(std::ptrdiff_t count);
+
+  /// Remove exactly the stored cuts whose key is in @p keys (and their
+  /// LP rows).  The cascade forgets its inherited cuts this way: their
+  /// keys are taken right after the inherited load
+  /// (`m_cut_store_.stored_cut_keys_since`), so cuts loaded earlier
+  /// (hot start), later (the level's own file) or generated by the level
+  /// survive, in every scene.  Returns the number of cuts removed.
+  auto forget_cuts(const std::set<CutKey>& keys) -> std::ptrdiff_t
+  {
+    return m_cut_store_.forget_cuts(keys, planning_lp());
+  }
 
   /// Union view over every stored cut across scenes, rebuilt on call.
   /// Equivalent to the former flat-vector accessor — kept for places
@@ -587,6 +702,52 @@ public:
 
   /// Access the cut manager (for cascade orchestration, tests, etc.).
   [[nodiscard]] SDDPCutManager& cut_manager() noexcept { return m_cut_store_; }
+
+  /// Aperture-failure / infeasibility-loop dump writer (configured at
+  /// the start of solve(); its counters are per solve).
+  [[nodiscard]] const SddpDumpWriter& dump_writer() const noexcept
+  {
+    return *m_dump_writer_;
+  }
+
+  /// Rescued / dropped apertures of the current iteration, by kind.
+  [[nodiscard]] const ApertureFailureStats& aperture_failure_stats()
+      const noexcept
+  {
+    return *m_aperture_failure_stats_;
+  }
+
+  /// Count one infeasibility of (pass, scene, phase[, aperture]) and,
+  /// at every multiple of the threshold T (`infeasibility_dump_after`,
+  /// auto = ceil(k·M) with M = `links.size()`), dump @p li, the trial
+  /// state of @p links and the feasibility cuts installed on the source
+  /// phase of the scene (`sddp_failure_dump.hpp`).  @p aperture_uid < 0
+  /// for the forward pass.  Returns the dump directory when one was
+  /// written (the forward pass then adds the source elastic LP and its
+  /// cut rows, `add_source_elastic_to_loop_dump`).  Thread-safe, never
+  /// throws.
+  std::optional<std::filesystem::path> count_infeasibility(
+      std::string_view pass,
+      SceneIndex scene_index,
+      PhaseIndex phase_index,
+      IterationIndex iteration_index,
+      int aperture_uid,
+      LinearInterface& li,
+      std::span<const StateVarLink> links) noexcept;
+
+  /// Add the source elastic clone @p elastic and the feasibility-cut
+  /// rows it produced (@p cut_rows, physical, on the source phase
+  /// columns of @p links) to the loop dump @p dir.  Never throws.
+  void add_source_elastic_to_loop_dump(
+      const std::filesystem::path& dir,
+      IterationIndex iteration_index,
+      SceneIndex scene_index,
+      LinearInterface& elastic,
+      std::span<const SparseRow> cut_rows,
+      std::span<const StateVarLink> links) noexcept;
+
+  /// Configure the dump writer from the options (start of solve()).
+  void configure_failure_dumps();
 
   /// Per-scene rollback state for `SDDPOptions::forward_infeas_rollback`.
   /// `global_cuts_at_last_failure` is set on the iteration where scene S
@@ -819,6 +980,45 @@ public:
   void initialize_alpha_variables(SceneIndex scene_index);
   void collect_state_variable_links(SceneIndex scene_index);
 
+  /// `alpha_floor_mode = auto` (#947): per phase of @p scene_index, 1 when
+  /// every objective term of its LP (and of its aperture LP, if any) is
+  /// >= 0 over the column box, α columns excluded.  Phase 0 is not
+  /// scanned (no α depends on it).  Empty when the setup was cancelled.
+  /// @p first_negative receives a description of the first term that
+  /// breaks the proof (left as is when every term passes).
+  [[nodiscard]] std::vector<uint8_t> scan_phase_objective_signs(
+      SceneIndex scene_index, std::string& first_negative);
+
+  /// `alpha_floor_mode = auto` (#947): from the per-scene scans, record
+  /// in `PlanningLP` which phases have a provably non-negative cost-to-go
+  /// (every later phase non-negative in every scene, no terminal FCF, no
+  /// user α) and log once what the floor is.
+  void prove_future_cost_nonnegative(
+      std::span<const std::vector<uint8_t>> scene_phase_signs,
+      std::span<const std::string> scene_first_negative);
+  /// `simulation_state_mode = training`: set `m_sim_pin_scenes_[s] = 1`
+  /// for every scene whose phases all carry training states from the last
+  /// training iteration (`results.back()`), and log the scenes that keep
+  /// free states.  Returns the number of scenes marked (0, logged, when no
+  /// training iteration ran).
+  [[nodiscard]] auto mark_simulation_training_scenes(
+      const std::vector<SDDPIterationResult>& results,
+      IterationIndex sim_iteration_index) -> std::size_t;
+
+  /// `simulation_ub_check`: compare the simulation upper bound of @p ir
+  /// with the last training upper bound in @p results; on a departure
+  /// beyond `convergence_tol` warn (and, under `warn_and_unconverge`,
+  /// clear `ir.converged`).  Records the outcome in `m_sim_ub_mismatch_`.
+  void check_simulation_upper_bound(
+      SDDPIterationResult& ir, const std::vector<SDDPIterationResult>& results);
+
+  /// After a simulation re-run on the training trajectory, put back the
+  /// free simulation pass's per-scene lower bounds (@p free_scene_lbs; a
+  /// state-fixed phase-0 objective is not a lower bound) and re-sum
+  /// `ir.lower_bound` over the feasible scenes.
+  static void restore_free_lower_bounds(SDDPIterationResult& ir,
+                                        std::span<const double> free_scene_lbs);
+
   /// Mirror per-state-variable runtime values onto the persistent
   /// `StateVariable` objects after a forward (or elastic-clone) solve.
   ///
@@ -867,9 +1067,15 @@ private:
   /// helps hide the clone-mutex / solver blocking there.
   [[nodiscard]] double effective_pool_cpu_factor() const noexcept;
 
-  [[nodiscard]] auto forward_pass(SceneIndex scene_index,
-                                  const SolverOptions& opts,
-                                  IterationIndex iteration_index)
+  /// Forward pass of one scene.  @p window (optional) re-solves only
+  /// phases `window->first..window->last` from the current trial state
+  /// of phase `first - 1` (aperture re-forward); the returned total is
+  /// then the sum over every phase state, partly from the earlier pass.
+  [[nodiscard]] auto forward_pass(
+      SceneIndex scene_index,
+      const SolverOptions& opts,
+      IterationIndex iteration_index,
+      std::optional<ForwardPhaseWindow> window = std::nullopt)
       -> std::expected<double, Error>;
 
   [[nodiscard]] auto backward_pass(SceneIndex scene_index,
@@ -1023,12 +1229,55 @@ private:
   /// Returns an ElasticResult (with solution data and per-link slack info)
   /// if feasible, nullopt otherwise.
   /// The original LP is never modified (PLP clone pattern).
+  /// `mode` overrides `elastic_filter_mode` for this call (the
+  /// forward pass escalates an ineffective multi_cut / single_cut
+  /// feasibility cut to a `elastic_recursive` certificate).
   [[nodiscard]] std::optional<ElasticResult> elastic_solve(
       SceneIndex scene_index,
       PhaseIndex phase_index,
+      const SolverOptions& opts,
+      std::optional<ElasticFilterMode> mode = {});
+
+  /// Error of a forward backtrack that makes no progress
+  /// (`SDDPOptions::forward_no_progress_stop`): logs one WARN naming the
+  /// infeasible phase, the reason (`repeated`: cycle; else no installed
+  /// row cuts off the trial state) and the state links the elastic
+  /// repair moved (trial, required value, source box).  Writes the
+  /// phase LP and its elastic clone under `lp_error` / `lp_debug`, and
+  /// an fcut-log record.  The message carries "backtrack made no
+  /// progress", a structural failure for the terminal-skip logic.
+  [[nodiscard]] Error forward_no_progress_error(
+      SceneIndex scene_index,
+      PhaseIndex phase_index,
+      IterationIndex iteration_index,
+      SystemLP& system,
+      ElasticResult& elastic,
+      std::span<const StateVarLink> links,
+      bool repeated,
+      double max_cut_violation);
+
+  /// First-phase guard: when the first phase is infeasible and carries
+  /// installed feasibility cuts, re-solve a clone with those cut rows
+  /// freed.  If the clone is optimal, the scene's fixed initial state is
+  /// cut off by the cuts alone: log one ERROR naming them (with valid
+  /// cuts this proves the scene infeasible from its initial state;
+  /// otherwise a cut is invalid) and return true.
+  [[nodiscard]] bool report_first_phase_fcut_cutoff(
+      SceneIndex scene_index,
+      PhaseIndex phase_index,
+      IterationIndex iteration_index,
+      SystemLP& system,
       const SolverOptions& opts);
 
   // ── Refactored helper methods ──
+
+  /// True when @p cut equals (`same_stored_cut`) an optimality cut this
+  /// scene already installed on @p dest_phase_index: installing it again
+  /// would only add a parallel copy of an existing row.  Reads the
+  /// scene's own cut store (single writer per scene during a pass).
+  [[nodiscard]] bool is_duplicate_optimality_cut(SceneIndex scene_index,
+                                                 PhaseIndex dest_phase_index,
+                                                 const SparseRow& cut) const;
 
   /// Store a cut for sharing and persistence (thread-safe).
   /// Writes to both per-scene storage and shared storage.
@@ -1066,6 +1315,22 @@ private:
   ///                         ordering)
   /// @param pool             Work pool that receives the tasks; `nullptr`
   ///                         runs them synchronously in the caller
+  /// Rescue mode, partial-cut rule, per-iteration counters and the
+  /// failure callback (dumps, infeasibility-loop counts) of the
+  /// apertures of (scene, phase) — `solve_apertures_for_phase`.
+  [[nodiscard]] auto make_aperture_failure_hooks(SceneIndex scene_index,
+                                                 PhaseIndex phase_index,
+                                                 IterationIndex iteration_index)
+      -> ApertureFailureHooks;
+
+  /// Floor L of the failed apertures' mass in the expected cut of a cell
+  /// with source phase @p src_phase_index (`aperture_drop_weighting =
+  /// lower_bound`, `aperture_fcut_cell_cut`): see `aperture_cut_floor`
+  /// (0 under the `alpha_floor_mode = auto` proof; `alpha_min` only with
+  /// `aperture_drop_floor_alpha_min`).  nullopt when neither holds.
+  [[nodiscard]] auto aperture_drop_floor(PhaseIndex src_phase_index) const
+      -> std::optional<double>;
+
   [[nodiscard]] auto make_aperture_submit_fn(PhaseIndex phase_index,
                                              IterationIndex iteration_index,
                                              SDDPWorkPool* pool)
@@ -1090,6 +1355,23 @@ private:
   // is unchanged.
 
 public:
+  /// Sweep ONE over-threshold (scene, phase) cell with the exact
+  /// box-dominance filter ("fase A") and delete its
+  /// dominated optimality cuts through `SDDPCutManager::forget_cuts`.
+  /// The cell is chosen round-robin (cursor below) among the cells
+  /// holding more than `cut_filter_min_cell_cuts` stored optimality
+  /// cuts; cuts of the last `cut_filter_keep_recent_iters` iterations
+  /// are never candidates.  Exact: Q̂ and the lower bound do not move.
+  /// Called from the post-iteration hook every `cut_filter_interval`
+  /// iterations when `cut_filter_mode = dominance`.
+  ///
+  /// Public for testability (same pattern as the stop-condition
+  /// helpers below): the behaviour tests in
+  /// ``test_cut_filter_behavior.cpp`` drive it directly with injected
+  /// stored cuts.  Production callers are still inside the
+  /// post-iteration hook only.
+  void sweep_dominance_filter(IterationIndex current_iteration);
+
   /// Check whether the sentinel file exists (user-requested stop)
   [[nodiscard]] bool check_sentinel_stop() const;
 
@@ -1099,6 +1381,45 @@ public:
   /// Check all stop conditions: sentinel file, API stop request, programmatic
   /// stop, callback
   [[nodiscard]] bool should_stop() const;
+
+  /// A stop from outside the solver: sentinel file, API stop request or
+  /// ProcessControl (SIGTERM / SIGINT / SIGHUP).  Unlike `should_stop`
+  /// it ignores `m_stop_requested_`, which convergence also sets.
+  [[nodiscard]] bool external_stop_requested() const;
+
+  /// Checked by the forward pass before every backtrack attempt.  In
+  /// training it is `should_stop()`; in the simulation pass it also
+  /// honours a graceful stop under `stop_simulation_mode != full`, so a
+  /// first stop never waits for a long backtrack (2026-12-06 CL-BO: the
+  /// first SIGTERM left a simulation pass backtracking for minutes).
+  [[nodiscard]] bool backtrack_stop_requested() const;
+
+  /// Whether @p scene_index is in its simulation pass.  The synchronous
+  /// solve simulates every scene together: `m_in_simulation_`.  The
+  /// asynchronous solve (`solve_async`) simulates per scene while other
+  /// scenes may still train: only the scenes marked in
+  /// `m_async_sim_scenes_` simulate, so a training forward pass that
+  /// overlaps another scene's simulation keeps its training behaviour
+  /// (basis capture, training states, resampling).
+  [[nodiscard]] bool scene_in_simulation(SceneIndex scene_index) const noexcept
+  {
+    if (!m_in_simulation_.load()) {
+      return false;
+    }
+    if (m_async_sim_scenes_.empty()) {
+      return true;
+    }
+    const auto i = static_cast<std::size_t>(scene_index);
+    return i < m_async_sim_scenes_.size() && m_async_sim_scenes_[i] != 0U;
+  }
+
+  /// `sddp_options.setup_honours_stop` and a stop request (`should_stop`):
+  /// the α / state-link setup is cancelled.  Polled per cell by the setup
+  /// tasks, then once after they join.
+  [[nodiscard]] bool setup_stop_requested() const
+  {
+    return m_options_.setup_honours_stop && should_stop();
+  }
 
 private:
   /// Apply cut sharing across scenes for a given phase
@@ -1123,6 +1444,13 @@ private:
   /// works under ALL low_memory modes.
   void populate_future_cost_output();
 
+  /// Create the cut-validity oracle for this solve (`cut_audit_oracle`).
+  void init_cut_oracle();
+  /// Snapshot a cell for the oracle right after its forward solve.
+  void cut_oracle_capture(SceneIndex scene_index, PhaseIndex phase_index);
+  /// Audit the cuts of one iteration and record the outcome in @p ir.
+  void run_cut_oracle(SDDPIterationResult& ir, IterationIndex iteration_index);
+
   /// Reset live-query atomics to their start-of-solve values.
   void reset_live_state() noexcept;
 
@@ -1132,6 +1460,44 @@ private:
                                                  const SolverOptions& opts,
                                                  IterationIndex iteration_index)
       -> std::expected<ForwardPassOutcome, Error>;
+
+  /// Stateless single pass (`stateless_mode = auto`, see
+  /// `StatelessMode`): every (scene, phase) cell solved once, the cells in
+  /// parallel (a bounded set of driver threads; the solves go through the
+  /// solver pool and its CPU / memory throttles).  Same outcome shape as
+  /// `run_forward_pass_all_scenes`: per-scene UB = sum of the phase
+  /// costs, a scene with a non-optimal phase is infeasible.
+  [[nodiscard]] auto run_stateless_pass(const SolverOptions& opts,
+                                        IterationIndex iteration_index)
+      -> std::expected<ForwardPassOutcome, Error>;
+
+  /// Stem (no `.lp`) of the error LP of a forward cell that ended
+  /// non-optimal, the log directory created; `nullopt` unless `lp_error`
+  /// or `lp_debug` is set and a log directory is configured.
+  [[nodiscard]] auto forward_error_lp_stem(SceneIndex scene_index,
+                                           PhaseIndex phase_index,
+                                           IterationIndex iteration_index) const
+      -> std::optional<std::string>;
+
+  /// True when no (scene, phase) has a state link, no cut is loaded
+  /// (store: hot start, inherited cascade cuts, checkpoint; boundary
+  /// cuts) and no iteration is resumed.  Evaluated after
+  /// `initialize_solver`.
+  [[nodiscard]] bool no_state_links_and_no_cuts() const;
+
+  /// True when no (scene, phase) has a state link (no storage, no
+  /// expansion, nothing carried between phases).  Evaluated after
+  /// `initialize_solver`.
+  [[nodiscard]] bool no_state_links() const;
+
+  /// The exact-zero-gap stop applies to this solve: not
+  /// `stateless_mode = stationary`, and `no_state_links_and_no_cuts`.
+  [[nodiscard]] bool stateless_gap_stop_applies() const;
+
+  /// True when this solve may skip the training (`stateless_mode = auto`,
+  /// training requested, no state link in any (scene, phase), no cut
+  /// loaded).  Evaluated after `initialize_solver`.
+  [[nodiscard]] bool stateless_single_pass_applies() const;
 
   /// Run the backward pass for all feasible scenes in parallel.
   /// When cut_sharing is None, scenes run their full backward pass
@@ -1199,6 +1565,86 @@ private:
       IterationIndex iteration_index,
       SDDPWorkPool* exec_pool = nullptr) -> std::expected<int, Error>;
 
+  /// Per-call routing of one aperture solve of a (scene, phase) cell.
+  struct ApertureStepCall
+  {
+    /// Pool for the aperture chunks (null → inline on the caller).
+    SDDPWorkPool* exec_pool {nullptr};
+    /// Pool whose worker slot the caller holds and releases while it
+    /// blocks on the chunk futures (async path), else null.
+    SDDPWorkPool* slot_release_pool {nullptr};
+    /// Per-aperture solve time limit [s] (0 = none).
+    double aperture_timeout {0.0};
+    /// false → this solve drops and renormalises infeasible apertures
+    /// even when `aperture_infeasibility` builds feasibility cuts.
+    bool allow_fcuts {true};
+    /// `feasibility_cut_reforward`: receives the cell's feasibility cuts
+    /// (neither staged nor installed); null → stage them.
+    ApertureFeasibilityCuts* reforward_cuts {nullptr};
+  };
+
+  /// One solve of the apertures of (scene, phase s) plus its cut: the
+  /// optimality cut on s-1, or the feasibility cuts (staged, or handed
+  /// to `call.reforward_cuts`).
+  [[nodiscard]] auto backward_pass_aperture_phase_step(
+      SceneIndex scene_index,
+      PhaseIndex phase_index,
+      int cut_offset,
+      const ScenarioLP& base_scenario,
+      std::span<const ScenarioLP> all_scenarios,
+      std::span<const Aperture> aperture_defs,
+      const SolverOptions& opts,
+      IterationIndex iteration_index,
+      const ApertureStepCall& call) -> std::expected<int, Error>;
+
+  /// `aperture_infeasibility = feasibility_cut_reforward` (PLP
+  /// `plp-fasedual.f`): solve the apertures of (scene, phase s); when
+  /// some are infeasible, install their feasibility cuts on s-1 at once,
+  /// re-run the scene's forward pass over s-1..s (s-1..T after
+  /// `aperture_fcut_reduced_iterations`, then also redo the scene's
+  /// backward from T down to s+1) and solve the apertures of s again,
+  /// until they are all feasible, the cell reaches `fact_max_cycles`
+  /// aperture solves in this iteration, a cut cannot be built or a
+  /// re-forward fails (then drop + renormalise).  @return Cuts added,
+  /// the restarted later phases included.
+  [[nodiscard]] auto backward_pass_aperture_phase_reforward(
+      SceneIndex scene_index,
+      PhaseIndex phase_index,
+      int cut_offset,
+      const ScenarioLP& base_scenario,
+      std::span<const ScenarioLP> all_scenarios,
+      std::span<const Aperture> aperture_defs,
+      const SolverOptions& opts,
+      IterationIndex iteration_index,
+      const ApertureStepCall& call) -> std::expected<int, Error>;
+
+  /// Install the aperture feasibility cuts of (scene, phase s) on phase
+  /// s-1 of the scene now (staging copies for the other scenes under
+  /// `aperture_fcut_sharing`), then re-run the scene's forward pass over
+  /// s-1..s, or s-1..T when @p full_window.  @return true when the
+  /// re-forward reached the end of its window.
+  [[nodiscard]] bool install_aperture_fcuts_and_reforward(
+      SceneIndex scene_index,
+      PhaseIndex phase_index,
+      IterationIndex iteration_index,
+      ApertureFeasibilityCuts fcuts,
+      bool full_window);
+
+  /// `feasibility_cut_reforward`: copy the re-forward count of
+  /// @p iteration_index into @p ir and log the iteration's PLP-comparable
+  /// counters (infeasible aperture solves, feasibility cuts, re-forward
+  /// loops, skipped); no-op in the other modes.  @p pass tags the line
+  /// ("Backward" / "Async").
+  void log_aperture_reforward_counts(SDDPIterationResult& ir,
+                                     IterationIndex iteration_index,
+                                     std::string_view pass);
+
+  /// Aperture solves of (scene, phase) already done in @p iteration_index
+  /// (PLP's per-iteration `ArchContD` cycle counter); counts this one.
+  [[nodiscard]] int next_aperture_fcut_cycle(SceneIndex scene_index,
+                                             PhaseIndex phase_index,
+                                             IterationIndex iteration_index);
+
   /// Install a Benders cut on the source-phase LP during the aperture
   /// backward pass.  Shared by both aperture entry points.
   ///
@@ -1261,11 +1707,29 @@ public:
                                 std::span<const uint8_t> scene_feasible,
                                 std::span<const double> weights) const;
 
+  /// `lower_bound_mode` (#947): move the master value into
+  /// `ir.lower_bound_raw`, report the running maximum of this solve in
+  /// `ir.lower_bound` under `best` (unchanged under `last`), and refresh
+  /// the boundary-cut accounting when the reported LB changed.
+  void apply_lower_bound_mode(SDDPIterationResult& ir,
+                              std::span<const uint8_t> scene_feasible);
+
   /// Fill `ir.boundary` (boundary-cut gap diagnostics) from the aggregated
   /// bounds and the forward pass's last-phase future-cost values.  No-op
   /// (inactive diagnostics) when no boundary cuts were loaded.
   void compute_boundary_gap(SDDPIterationResult& ir,
                             std::span<const uint8_t> scene_feasible) const;
+
+  /// Fill `ir.scene_probability_lost`: original probability mass of the
+  /// scenes marked infeasible this iteration (0 when all are feasible).
+  /// Shared by the synchronous and asynchronous bound aggregation.
+  void compute_scene_probability_lost(
+      SDDPIterationResult& ir, std::span<const uint8_t> scene_feasible) const;
+
+  /// Log "ub_best: no eligible iteration (...)" when the filtered best-UB
+  /// signal (`ub_best_signal`) found no eligible iteration.
+  static void log_ub_best_no_eligible(const UbBestSignal& signal,
+                                      IterationIndex iteration_index);
 
   /// Compute gap + gap_change, update convergence flag, update live-query
   /// atomics, log.  @p results carries the previous iterations so that
@@ -1298,6 +1762,16 @@ public:
   /// scene renaming.
   void save_cuts_for_iteration(IterationIndex iteration_index,
                                std::span<const uint8_t> scene_feasible);
+
+  /// SIGUSR1 checkpoint (signal manager): when a checkpoint request is
+  /// pending, save the cuts now (per-iteration files and the combined
+  /// cuts file, as at the end of a run) and continue.  Returns true when
+  /// it saved.  Called at the end of an iteration (a safe point).
+  bool maybe_signal_checkpoint(IterationIndex iteration_index,
+                               std::span<const uint8_t> scene_feasible);
+
+  /// One-line progress summary for SIGUSR2 (iteration, bounds, gap).
+  [[nodiscard]] std::string signal_status_line() const;
 
 private:
   // Accessor for the wrapped PlanningLP reference (avoids raw reference member)
@@ -1332,6 +1806,9 @@ private:
   ApertureDataCache m_aperture_cache_;
   /// Dropped-aperture bookkeeping (see `aperture_drop_tracker()`).
   ApertureDropTracker m_aperture_drops_ {};
+  /// Repeated apertures found by `aperture_dedup` (per phase) and the
+  /// solves the merge saved.
+  ApertureDedupStats m_aperture_dedup_ {};
   /// Staged aperture feasibility cuts, one vector per scene (each scene's
   /// backward pass writes only its own slot — no lock needed).  Sized in
   /// `initialize_solver`; drained by `commit_pending_aperture_fcuts`.
@@ -1340,6 +1817,17 @@ private:
   std::atomic<int> m_afcuts_built_ {0};
   std::atomic<int> m_afcuts_committed_ {0};
   BackwardPhaseObserver m_backward_phase_observer_ {};
+  /// `feasibility_cut_reforward`: aperture solve cycles per (scene,
+  /// phase) as (iteration, count) — PLP's `ArchContD`.  Each scene's
+  /// backward thread writes only its own row.  Sized in
+  /// `initialize_solver`.
+  StrongIndexVector<SceneIndex, std::vector<std::pair<IterationIndex, int>>>
+      m_afcut_cycles_ {};
+  /// `feasibility_cut_reforward`: per-scene sequence of the cuts installed
+  /// at once (unique `IterationContext::extra` of their rows).
+  StrongIndexVector<SceneIndex, int> m_afcut_reforward_seq_ {};
+  /// Forward solver options of the running solve, for the re-forward.
+  SolverOptions m_reforward_opts_ {};
 
   /// Stage the cuts of one aperture cell (helper shared by the sync
   /// per-phase and the full-scene aperture backward loops).
@@ -1350,6 +1838,11 @@ private:
   LabelMaker m_label_maker_;
   scene_phase_states_t m_scene_phase_states_;
   SDDPCutManager m_cut_store_;
+
+  /// Round-robin cursor into the eligible-cell list of
+  /// `sweep_dominance_filter` (persisted across iterations so each
+  /// trigger visits the next over-threshold cell).
+  std::size_t m_cut_filter_cursor_ {0};
 
   /// Per-scene α-rebase offsets accumulated during boundary-cut load.
   ///
@@ -1467,19 +1960,64 @@ private:
   /// min_iterations >= 2).
   std::vector<PriorIterBounds> m_seed_prior_history_ {};
 
+  /// Best (largest) finite master value of this solve — the running
+  /// maximum behind `lower_bound_mode = best` (#947).  Reset by solve().
+  std::optional<double> m_best_lower_bound_ {};
+
   // ── Stop / callback machinery ──
   SDDPIterationCallback m_iteration_callback_ {};
   ForwardPhaseObserver m_forward_phase_observer_ {};
+  ForwardSolvedObserver m_forward_solved_observer_ {};
+
+  // ── Cut-validity oracle (`cut_audit_oracle`, diagnostic) ──
+  /// Built by `init_cut_oracle` when the option is not `off`.
+  std::unique_ptr<SddpCutOracle> m_cut_oracle_ {};
+  /// The first audit of a solve covers every installed row (hot-start,
+  /// inherited and shared cuts included); later ones the iteration's own.
+  bool m_cut_oracle_first_audit_ {true};
+  /// Set when the oracle failed (e.g. the case exceeds its size guards):
+  /// it is switched off for the rest of the solve.
+  std::atomic<bool> m_cut_oracle_failed_ {false};
   std::atomic<bool> m_stop_requested_ {false};
+  /// Warn-once flags of the stop files ignored under
+  /// `api_stop_auth = owner` (`stop_file_requested`).
+  mutable std::atomic<bool> m_sentinel_warned_ {false};
+  mutable std::atomic<bool> m_api_stop_warned_ {false};
   /// When true, should_stop() returns false (simulation pass ignores stops).
   /// Atomic: the orchestrator toggles it (solve_async) while forward-pass
   /// worker threads read it (sddp_forward_pass.cpp) — TSan-confirmed race.
   std::atomic<bool> m_in_simulation_ {false};
+  /// This solve skips the training: no state variables
+  /// (`stateless_single_pass_applies`).  Set at the start of `solve()`,
+  /// read-only while the passes run.
+  bool m_stateless_pass_ {false};
+  /// No state link and no loaded cut at the start of this solve, not
+  /// `stationary` (`stateless_gap_stop_applies`): an exact 0 gap stops
+  /// the training
+  /// (`ConvergenceCheck::stateless_gap_ok`).  Set at the start of
+  /// `solve()`.
+  bool m_stateless_problem_ {false};
+  /// No state link in any (scene, phase) (`no_state_links`): the cuts
+  /// are constants, `cut_dedup = stateless` applies.  Set at the start
+  /// of `solve()`.
+  bool m_no_state_links_ {false};
+  /// `solve_async` only (empty otherwise): 1 for the scenes whose
+  /// simulation pass was submitted (`scene_in_simulation`).  Sized before
+  /// any task runs; the orchestrator sets a scene's element before it
+  /// submits that scene's simulation task (the submit orders the write
+  /// before the task's reads) and no task reads another scene's element.
+  std::vector<uint8_t> m_async_sim_scenes_ {};
+  /// The simulation pass runs after a stop ended training (see
+  /// `backtrack_stop_requested`).  Atomic: read by forward-pass workers.
+  std::atomic<bool> m_sim_after_stop_ {false};
   /// One-shot latch for the `integer_cuts=none` × integer-bearing-cell
   /// WARN (uncertified flat MIP cut — sddip doc §1).  Atomic: the
   /// backward pass runs one task per scene (`backward_pass_single_phase`
   /// on pool threads).
   std::atomic<bool> m_mip_flat_cut_warned_ {false};
+  /// The elastic price blend (`elastic_energy_alpha` < 1) logged its
+  /// base_cost once at INFO (first elastic solve of the run).
+  std::atomic<bool> m_elastic_base_logged_ {false};
   /// Two-phase simulation flag: false during Pass 1 (fcut collection, no
   /// crossover, no write_out), true during Pass 2 (crossover on, inline
   /// write_out fused into each cell's solve task).  Always false outside
@@ -1487,6 +2025,29 @@ private:
   /// decide whether to emit parquet shards and to gate the per-cell elastic-
   /// recovery logic.
   bool m_sim_write_enabled_ {false};
+
+  /// Per scene, set by the sync simulation block before its re-run on the
+  /// training trajectory and cleared after (`simulation_state_mode =
+  /// training`): 1 = the scene follows its last training forward
+  /// trajectory, 0 = free.  Read-only while the forward tasks run.
+  std::vector<uint8_t> m_sim_pin_scenes_ {};
+  /// Simulation cells whose state-fixed solve was not optimal and fell
+  /// back to the free solve (counted for the end-of-pass summary).
+  std::atomic<int> m_sim_pin_fallbacks_ {0};
+  /// Forward elastic repairs accepted (`forward_accept_elastic`) since
+  /// the last iteration summary.
+  std::atomic<int> m_forward_accepts_ {0};
+  /// Forward tolerance accepts (`forward_tolerance_factor` /
+  /// `forward_roundoff_factor`) since the last iteration summary.
+  std::atomic<int> m_forward_tolerance_accepts_ {0};
+  /// Simulation phase solves whose free states departed from the training
+  /// trajectory and were re-solved with them fixed.
+  std::atomic<int> m_sim_pinned_solves_ {0};
+  /// Outcome of the simulation-vs-training upper bound check
+  /// (`simulation_ub_check`): true = the simulation upper bound departed
+  /// from the last training one by more than `convergence_tol`; nullopt =
+  /// the check did not run (off, no simulation or no training iteration).
+  std::optional<bool> m_sim_ub_mismatch_ {};
 
   // ── Atomic live-query state ──
   //
@@ -1499,9 +2060,9 @@ private:
   // `m_current_pass_` and `m_scenes_done_` stay as separate atomics:
   // they change at a different rate (per-pass / per-scene-finish) and
   // don't belong in the per-iteration snapshot cadence.
-  std::atomic<std::shared_ptr<LiveMetrics>> m_live_metrics_ {
+  compat::atomic_shared_ptr<LiveMetrics> m_live_metrics_ {
       std::make_shared<LiveMetrics>()};
-  std::atomic<int> m_current_pass_ {0};  ///< 0=idle, 1=forward, 2=backward
+  std::atomic<SDDPPass> m_current_pass_ {SDDPPass::idle};
   std::atomic<int> m_scenes_done_ {0};  ///< Scenes completed in current pass
 
   /// Publish a fresh live-metrics snapshot.  Writer is always the
@@ -1568,6 +2129,15 @@ private:
   /// Mutex-serialised: the forward passes run scene-parallel and each
   /// event record must land atomically.
   FcutLogWriter m_fcut_log_ {};
+
+  /// Aperture-failure and infeasibility-loop dumps (behind a pointer:
+  /// atomics and a mutex, SDDPMethod stays movable).
+  std::unique_ptr<SddpDumpWriter> m_dump_writer_ {
+      std::make_unique<SddpDumpWriter>(),
+  };
+  std::unique_ptr<ApertureFailureStats> m_aperture_failure_stats_ {
+      std::make_unique<ApertureFailureStats>(),
+  };
 };
 
 // ─── SDDPPlanningMethod ─────────────────────────────────────────────────────
@@ -1588,6 +2158,13 @@ public:
   [[nodiscard]] const auto& last_results() const noexcept
   {
     return m_last_results_;
+  }
+
+  /// The SDDP options this method runs with (as `make_planning_method`
+  /// built them from the planning options).
+  [[nodiscard]] constexpr const SDDPOptions& sddp_options() const noexcept
+  {
+    return m_sddp_opts_;
   }
 
 private:

@@ -26,6 +26,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <expected>
 #include <memory>
 
@@ -68,6 +70,29 @@ public:
                                    const SolverOptions& opts)
       -> std::expected<int, Error> = 0;
 };
+
+// ─── Phase-count rule of the multi-phase methods ────────────────────────────
+
+/// Phases a planning runs for a `simulation.phase_array` of
+/// `phase_array_size` entries: an empty array is one default phase
+/// (`SimulationLP`'s `create_phase_array`).
+[[nodiscard]] constexpr std::size_t effective_num_phases(
+    std::size_t phase_array_size) noexcept
+{
+  return std::max<std::size_t>(phase_array_size, 1);
+}
+
+/// True when a multi-phase method (`sddp`, `cascade`) runs as the
+/// monolithic solver instead: it needs at least 2 phases.  `num_phases`
+/// counts the phases as `effective_num_phases()` does; `0` means
+/// "unknown" (`make_planning_method`'s default) and keeps the requested
+/// method.  The one rule shared by `make_planning_method()` and
+/// `cascade_deferred_base_reason()`, so the two never drift apart.
+[[nodiscard]] constexpr bool multi_phase_method_runs_monolithic(
+    std::size_t num_phases) noexcept
+{
+  return num_phases == 1;
+}
 
 // ─── Factory ────────────────────────────────────────────────────────────────
 

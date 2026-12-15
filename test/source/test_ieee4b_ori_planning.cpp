@@ -33,6 +33,7 @@
 #include <gtopt/planning_lp.hpp>
 
 #include "test_csv_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 using gtopt::test_helpers::read_uid_values_long;
@@ -228,7 +229,7 @@ TEST_CASE("IEEE 4-bus original - solution correctness")
   //   Objective = 250 × 20 / scale_objective(1000) = 5.0.
   //   All bus LMPs = 20 $/MWh (no congestion, uniform marginal cost).
   const auto out_dir =
-      std::filesystem::temp_directory_path() / "gtopt_ieee4b_correctness";
+      gtopt::test::unique_test_path("gtopt_ieee4b_correctness");
   std::filesystem::create_directories(out_dir);
 
   Planning base;

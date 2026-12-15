@@ -217,8 +217,9 @@ struct CutSealSidecar
                                        std::uint64_t count);
 
 /// Write @p final_path atomically and privately: @p writer fills a fresh
-/// mode-0600 temporary (`mkstemp`) in the same directory, which is then
-/// fsync'ed and renamed over @p final_path (and the directory fsync'ed).
+/// mode-0600 temporary (`with_atomic_file`, atomic_file.hpp) in the same
+/// directory, which is then fsync'ed and renamed over @p final_path (and
+/// the directory fsync'ed).
 /// A symlink at @p final_path is refused.  On any failure the temporary
 /// is removed and @p final_path is left untouched.
 [[nodiscard]] std::expected<void, std::string> atomic_private_write(

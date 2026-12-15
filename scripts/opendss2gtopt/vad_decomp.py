@@ -46,6 +46,7 @@ from .vad_time import DEFAULT_DAYS, TIME_MODES, TypicalDay, expand_time, year_le
 
 BIG = 1.0e4
 HEAD_SRC = "head_src"
+HEAD_EXPORT = "head_export"
 HEAD_LINK = "head_link"
 SOURCE = "source"
 
@@ -170,6 +171,13 @@ class DecompOptions:
     subtx_r_ohm_km: float = 0.17
     subtx_x_ohm_km: float = 0.40
     subtx_mva: float = 80.0
+    # Signed head (off by default): the head may export (P < 0) through
+    # a sink at ``head_src``; the master's head adjustment may go below 0.
+    signed_head: bool = False
+    # Cut rows of the Benders master: "accumulator" (one running-sum row
+    # per block, any stage layout) or "compact" (one stage-scope row per
+    # cut with per-block coefficient profiles; single-stage cases).
+    cut_form: str = "accumulator"
 
     def vad_params(self) -> dict[str, Any]:
         """The VAD parameter set (``data/vad_params.json`` by default)."""
@@ -204,6 +212,8 @@ class FeederCase:
     src_gen_uid: int
     link_uid: int
     head_kv: float
+    #: uid of the ``head_export`` sink (signed head), else None
+    export_uid: int | None = None
 
     @property
     def nblocks(self) -> int:
@@ -430,6 +440,20 @@ def attach_head(
     if rebase_kv is not None:
         rebase(pl, rebase_kv / head_kv)
         kv = rebase_kv
+    export_uid = None
+    if opt.signed_head:
+        dems = system.setdefault("demand_array", [])
+        export_uid = _next_uid(dems)
+        dems.append(
+            {
+                "uid": export_uid,
+                "name": HEAD_EXPORT,
+                "bus": HEAD_SRC,
+                "lmin": 0.0,
+                "lmax": BIG,
+                "sink_price": opt.price(),
+            }
+        )
     return FeederCase(
         tag=tag,
         planning=pl,
@@ -438,6 +462,7 @@ def attach_head(
         src_gen_uid=int(src["uid"]),
         link_uid=link_uid,
         head_kv=kv,
+        export_uid=export_uid,
     )
 
 
@@ -463,6 +488,9 @@ def set_priced(case: FeederCase, price: float | list[float]) -> dict[str, Any]:
         src["gcost"] = stage_rows(pl, price)
     else:
         src["gcost"] = float(price)
+    if case.export_uid is not None:  # exports sold at the same price
+        ex = _by_name(pl["system"]["demand_array"], HEAD_EXPORT)
+        ex["sink_price"] = src["gcost"]
     return pl
 
 
@@ -487,7 +515,17 @@ def set_capped(
     src = _by_name(pl["system"]["generator_array"], SOURCE)
     src["gcost"] = 0.0
     src["pmin"] = 0.0
-    src["pmax"] = stage_rows(pl, cap)
+    if case.export_uid is not None:
+        # signed cap: import <= cap; a negative cap is an export of at
+        # least -cap (the sink takes any export, free)
+        src["pmax"] = stage_rows(pl, [max(float(c), 0.0) for c in cap])
+        ex = _by_name(pl["system"]["demand_array"], HEAD_EXPORT)
+        ex["lmin"] = stage_rows(pl, [max(-float(c), 0.0) for c in cap])
+        ex["sink_price"] = 0.0
+    elif any(float(c) < 0.0 for c in cap):
+        raise ValueError(f"feeder '{case.tag}': negative cap needs signed_head")
+    else:
+        src["pmax"] = stage_rows(pl, cap)
     gens = pl["system"]["generator_array"]
     mo = pl["options"]["model_options"]
     gens.append(
@@ -712,11 +750,25 @@ def build_upstream(
     for h in heads:
         if len(h.p) != nb or len(h.q) != nb:
             raise ValueError(f"head profile '{h.tag}' has the wrong length")
+        exports = [max(-float(v), 0.0) for v in h.p]
+        if any(v > 1e-9 for v in exports):
+            if not opt.signed_head:
+                t = next(i for i, v in enumerate(exports) if v > 1e-9)
+                raise ValueError(f"head '{h.tag}' block {t + 1}: P {h.p[t]} < 0")
+            gens = system.setdefault("generator_array", [])
+            gens.append(  # the feeder's export: a fixed injection
+                {
+                    "uid": _next_uid(gens),
+                    "name": f"{h.tag}_export",
+                    "bus": net.bus_of(h.tag),
+                    "pmin": stage_rows(template, exports),
+                    "pmax": stage_rows(template, exports),
+                    "gcost": 0.0,
+                }
+            )
         groups: dict[float | None, list[float]] = {}
         for t in range(nb):
             pt, qt = float(h.p[t]), float(h.q[t])
-            if pt < -1e-9:
-                raise ValueError(f"head '{h.tag}' block {t + 1}: P {pt} < 0")
             if pt <= 1e-9:
                 continue
             pf = _pf_signed(pt, qt)
@@ -736,7 +788,16 @@ def build_upstream(
                 d["power_factor"] = pf
             dems.append(d)
     if cuts is not None:
-        _add_master(system, template, heads, cuts, trust, net)
+        _add_master(
+            system,
+            template,
+            heads,
+            cuts,
+            trust,
+            net,
+            signed=opt.signed_head,
+            cut_form=opt.cut_form,
+        )
     options = copy.deepcopy(template["options"])
     options["model_options"] = upstream_model_options(net, template)
     options["output_format"] = "csv"
@@ -776,8 +837,16 @@ def _add_master(
     cuts: dict[str, list[Cut]],
     trust: dict[str, list[float]] | None,
     net: UpstreamNet,
+    *,
+    signed: bool = False,
+    cut_form: str = "accumulator",
 ) -> None:
     """Benders master pieces: head adjustments, alpha variables, cuts.
+
+    *signed* lets ``g`` exceed ``p`` (the head may export, ``P < 0``);
+    *cut_form* ``"compact"`` writes each cut as one stage-scope row with
+    per-block coefficient profiles instead of the running sum below
+    (single-stage cases only).
 
     The head import is ``P_t = p_t + u_t - g_t``: ``p`` the fixed
     profile, ``u`` the load of the ``<tag>_up`` demand (``fcost = 0``, a
@@ -805,7 +874,7 @@ def _add_master(
         nb = len(h.p)
         dn, up = dn_name(h.tag), up_name(h.tag)
         box = trust.get(h.tag) if trust else None
-        dn_max = [max(float(pt), 0.0) for pt in h.p]
+        dn_max = [max(float(pt), 0.0) + (BIG if signed else 0.0) for pt in h.p]
         up_max: Any = BIG
         if box is not None:
             dn_max = [min(a, float(b)) for a, b in zip(dn_max, box)]
@@ -847,6 +916,11 @@ def _add_master(
                 for sl, pt, pk in zip(cut.slope, h.p, cut.p)
             )
             expr = f"decision_variable('{alpha}').value"
+            if cut_form == "compact":
+                row = _compact_row(template, h.tag, k, cut, alpha, rhs)
+                row["uid"] = len(ucs) + 1
+                ucs.append(row)
+                continue
             if any(abs(sl) > 1e-9 for sl in cut.slope):
                 acc = f"acc_{h.tag}_{k}"
                 dvs.append(
@@ -888,6 +962,28 @@ def _add_master(
             )
 
 
+def _compact_row(
+    template: dict[str, Any], tag: str, k: int, cut: Cut, alpha: str, rhs: float
+) -> dict[str, Any]:
+    """Cut ``k`` of feeder *tag* as one stage-scope row."""
+    if len(template["simulation"]["stage_array"]) != 1:
+        raise ValueError("cut_form 'compact' needs a single-stage case")
+    neg = "[" + ", ".join(f"{-sl:.10f}" for sl in cut.slope) + "]"
+    pos = "[" + ", ".join(f"{sl:.10f}" for sl in cut.slope) + "]"
+    expr = (
+        f"decision_variable('{alpha}').value"
+        f" + sum{{b in stage}} {neg} * demand('{up_name(tag)}').load"
+        f" + sum{{b in stage}} {pos} * generator('{dn_name(tag)}').generation"
+    )
+    return {
+        "uid": 0,
+        "name": f"cut_{tag}_{k}",
+        "constraint_type": "raw",
+        "scope": "stage",
+        "expression": f"{expr} >= {rhs:.9f}",
+    }
+
+
 def build_lagrangian(
     opt: DecompOptions,
     template: dict[str, Any],
@@ -912,7 +1008,10 @@ def build_lagrangian(
     for h in heads:
         g = _by_name(system["generator_array"], dn_name(h.tag))
         g["gcost"] = stage_rows(template, [float(v) for v in lam[h.tag]])
-        g["pmax"] = stage_rows(template, [max(float(v), 0.0) for v in h.p])
+        g["pmax"] = stage_rows(
+            template,
+            [max(float(v), 0.0) + (BIG if opt.signed_head else 0.0) for v in h.p],
+        )
         u = _by_name(system["demand_array"], up_name(h.tag))
         u["lmax"] = stage_rows(template, [float(v) for v in room[h.tag]])
         u["fcost"] = stage_rows(template, [float(v) for v in lam[h.tag]])

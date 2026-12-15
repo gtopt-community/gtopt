@@ -48,6 +48,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -56,6 +57,8 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -74,13 +77,14 @@
 #include <gtopt/battery_charge_source.hpp>
 #include <gtopt/cycle_close.hpp>
 #include <gtopt/field_sched.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/storage_state_defaults.hpp>
 #include <gtopt/turbine.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/validate_planning.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/validation/check_runner.hpp>
 
 namespace gtopt
 {
@@ -288,6 +292,7 @@ public:
     const PlanningOptionsLP opts(planning.options);
     m_input_dir_ = std::string(opts.input_directory());
     m_parquet_first_ = opts.input_format() == "parquet";
+    m_input_options_ = opts.input_options();
     m_max_bytes_ = opts.resource_limits().effective_max_input_file_size();
     const auto& sim = planning.simulation;
     const auto nblocks = sim.block_array.size();
@@ -329,8 +334,9 @@ public:
     return m_stages_;
   }
 
-  [[nodiscard]] std::size_t tables_read() const noexcept
+  [[nodiscard]] std::size_t tables_read() const
   {
+    const std::scoped_lock lock(m_tables_mutex_);
     return m_tables_.size();
   }
 
@@ -396,14 +402,23 @@ private:
     out.source = std::format("file {}/{}", ref.class_name, ref.field_name);
     out.kind = Sched::Kind::unknown;
 
-    auto it = m_tables_.find(path);
-    if (it == m_tables_.end()) {
-      it = m_tables_.emplace(path, load(path)).first;
+    // Each table is read once, by the first worker that needs it; the
+    // others wait on its once_flag.  Entries are never erased, so the
+    // `cells` pointers handed out stay valid for the checker's life.
+    TableEntry* entry = nullptr;
+    {
+      const std::scoped_lock lock(m_tables_mutex_);
+      auto& slot = m_tables_[path];
+      if (!slot) {
+        slot = std::make_unique<TableEntry>();
+      }
+      entry = slot.get();
     }
-    if (!it->second) {
+    std::call_once(entry->once, [&] { entry->table = load(path); });
+    if (!entry->table) {
       return;
     }
-    const auto& table = *it->second;
+    const auto& table = *entry->table;
     const auto cit = table.cells.find(ref.uid.value_or(uid));
     if (cit == table.cells.end()) {
       return;
@@ -419,14 +434,15 @@ private:
     const auto max_bytes = m_max_bytes_;
     const std::filesystem::path fpath {path};
     const bool parquet_first = m_parquet_first_;
+    const auto& input = m_input_options_;
     auto table = parquet_first ? parquet_read_table(fpath, {}, max_bytes)
-                               : csv_read_table(fpath, {}, max_bytes);
+                               : csv_read_table(fpath, {}, max_bytes, input);
     if (!table) {
-      table = parquet_first ? csv_read_table(fpath, {}, max_bytes)
+      table = parquet_first ? csv_read_table(fpath, {}, max_bytes, input)
                             : parquet_read_table(fpath, {}, max_bytes);
     }
     if (!table) {
-      spdlog::debug(
+      SPDLOG_DEBUG(
           "Bound check: cannot read '{}': {} (skipped)", path, table.error());
       return std::nullopt;
     }
@@ -436,12 +452,12 @@ private:
     try {
       normalized = normalize_integer_columns_to_int32(*table, path);
     } catch (const std::runtime_error& e) {
-      spdlog::debug("Bound check: '{}': {} (skipped)", path, e.what());
+      SPDLOG_DEBUG("Bound check: '{}': {} (skipped)", path, e.what());
       return std::nullopt;
     }
     auto indexed = index_table(normalized);
     if (!indexed) {
-      spdlog::debug(
+      SPDLOG_DEBUG(
           "Bound check: '{}' is not a (stage, block) long table (skipped)",
           path);
     }
@@ -450,9 +466,18 @@ private:
 
   std::string m_input_dir_ {};
   bool m_parquet_first_ {true};
+  InputOptions m_input_options_ {};
   std::optional<std::uint64_t> m_max_bytes_ {};
+  /// One input table, loaded once (thread-safe, see `resolve_file`).
+  struct TableEntry
+  {
+    std::once_flag once;
+    std::optional<BoundTable> table {};
+  };
+
   std::vector<StageInfo> m_stages_ {};
-  std::map<std::string, std::optional<BoundTable>> m_tables_ {};
+  mutable std::mutex m_tables_mutex_ {};
+  std::map<std::string, std::unique_ptr<TableEntry>> m_tables_ {};
 };
 
 /// One (element, check) finding, aggregated over its offending blocks.
@@ -499,6 +524,25 @@ public:
     return m_items_;
   }
 
+  /// Append the findings of a later scan: a new (element, check) key
+  /// keeps its first text, a repeated one adds its block count and
+  /// widens the gap — the same as if one scan had seen both.
+  void merge(const Findings& other)
+  {
+    for (const auto& f : other.m_items_) {
+      auto key = std::format("{}|{}", f.element, f.check);
+      const auto it = m_index_.find(key);
+      if (it == m_index_.end()) {
+        m_index_.emplace(std::move(key), m_items_.size());
+        m_items_.push_back(f);
+        continue;
+      }
+      auto& mine = m_items_[it->second];
+      mine.blocks += f.blocks;
+      mine.gap = std::max(mine.gap, f.gap);
+    }
+  }
+
 private:
   std::vector<BoundFinding> m_items_ {};
   std::unordered_map<std::string, std::size_t> m_index_ {};
@@ -518,9 +562,9 @@ template<typename E>
 }
 
 /// True unless the `active` schedule resolves to 0 at stage @p t.
-[[nodiscard]] bool active_at(const Sched& active,
-                             const StageInfo& st,
-                             std::size_t t)
+[[nodiscard]] bool bounds_active_at(const Sched& active,
+                                    const StageInfo& st,
+                                    std::size_t t)
 {
   const auto v = active.at(st, t, 0);
   return !v || *v != 0.0;
@@ -572,12 +616,60 @@ struct GenScheds
   Sched pmin_fcost;
 };
 
+/// The element classes the bound check scans, in output order.
+enum class BoundClass : std::uint8_t
+{
+  generator,
+  commitment,
+  demand,
+  line,
+  reservoir,
+  battery,
+  waterway,
+  reserve_provision,
+};
+
+inline constexpr std::array kBoundClasses {
+    BoundClass::generator,
+    BoundClass::commitment,
+    BoundClass::demand,
+    BoundClass::line,
+    BoundClass::reservoir,
+    BoundClass::battery,
+    BoundClass::waterway,
+    BoundClass::reserve_provision,
+};
+
+/// Resolved Generator schedules (read by the generator and commitment
+/// scans), indexed like `generator_array`.
+[[nodiscard]] GenScheds resolve_gen_scheds(Resolver& res, const Generator& g)
+{
+  constexpr std::string_view cls = Generator::class_name.full_name();
+  return GenScheds {
+      .active = res.resolve(cls, g.uid, g.active),
+      .pmin = res.resolve(cls, g.uid, g.pmin),
+      .pmax = res.resolve(cls, g.uid, g.pmax),
+      .capacity =
+          fixed_capacity(g) ? res.resolve(cls, g.uid, g.capacity) : Sched {},
+      .pmin_fcost = res.resolve(cls, g.uid, g.pmin_fcost),
+  };
+}
+
+/**
+ * One scan of the bound check: the elements [begin, end) of one class,
+ * with its own findings.  Several scans share the (thread-safe)
+ * `Resolver` and the generator schedules; their findings are merged in
+ * (class, range) order, which reproduces the serial scan exactly.
+ */
 class BoundChecker
 {
 public:
-  explicit BoundChecker(const Planning& planning)
+  BoundChecker(const Planning& planning,
+               Resolver& res,
+               const std::vector<GenScheds>& gens)
       : m_system_(&planning.system)
-      , m_res_(planning)
+      , m_res_(&res)
+      , m_gens_(&gens)
   {
     const PlanningOptionsLP opts(planning.options);
     m_auto_relax_close_ = opts.auto_relax_unchargeable_close();
@@ -585,33 +677,84 @@ public:
     m_battery_loss_ = opts.battery_annual_standing_loss();
   }
 
-  void run()
+  /// Number of elements of @p cls.
+  [[nodiscard]] std::size_t class_size(BoundClass cls) const noexcept
   {
-    check_generators();
-    check_commitments();
-    check_demands();
-    check_lines();
-    check_reservoirs();
-    check_batteries();
-    check_waterways();
-    check_reserve_provisions();
+    const auto& sys = *m_system_;
+    switch (cls) {
+      case BoundClass::generator:
+        return sys.generator_array.size();
+      case BoundClass::commitment:
+        return sys.commitment_array.size();
+      case BoundClass::demand:
+        return sys.demand_array.size();
+      case BoundClass::line:
+        return sys.line_array.size();
+      case BoundClass::reservoir:
+        return sys.reservoir_array.size();
+      case BoundClass::battery:
+        return sys.battery_array.size();
+      case BoundClass::waterway:
+        return sys.waterway_array.size();
+      case BoundClass::reserve_provision:
+        return sys.reserve_provision_array.size();
+    }
+    return 0;
+  }
+
+  /// Scan the elements [begin, end) of @p cls.
+  void run(BoundClass cls, std::size_t begin, std::size_t end)
+  {
+    m_begin_ = begin;
+    m_end_ = end;
+    switch (cls) {
+      case BoundClass::generator:
+        check_generators();
+        break;
+      case BoundClass::commitment:
+        check_commitments();
+        break;
+      case BoundClass::demand:
+        check_demands();
+        break;
+      case BoundClass::line:
+        check_lines();
+        break;
+      case BoundClass::reservoir:
+        check_reservoirs();
+        break;
+      case BoundClass::battery:
+        check_batteries();
+        break;
+      case BoundClass::waterway:
+        check_waterways();
+        break;
+      case BoundClass::reserve_provision:
+        check_reserve_provisions();
+        break;
+    }
   }
 
   [[nodiscard]] const Findings& findings() const noexcept { return m_out_; }
-  [[nodiscard]] std::size_t tables_read() const noexcept
-  {
-    return m_res_.tables_read();
-  }
 
 private:
+  /// The elements [m_begin_, m_end_) of @p arr.
+  template<typename E>
+  [[nodiscard]] std::span<const E> slice(const Array<E>& arr) const noexcept
+  {
+    const auto first = std::min(m_begin_, arr.size());
+    const auto last = std::min(m_end_, arr.size());
+    return std::span<const E>(arr).subspan(first, last - first);
+  }
+
   /// Visit every (active stage, block) of an element active there.
   template<typename Fn>
   void for_blocks(const Sched& active, const Fn& fn) const
   {
-    const auto& stages = m_res_.stages();
+    const auto& stages = m_res_->stages();
     for (std::size_t t = 0; t < stages.size(); ++t) {
       const auto& st = stages[t];
-      if (!active_at(active, st, t)) {
+      if (!bounds_active_at(active, st, t)) {
         continue;
       }
       for (std::size_t b = 0; b < st.block_uids.size(); ++b) {
@@ -656,17 +799,11 @@ private:
   void check_generators()
   {
     const auto& gens = m_system_->generator_array;
-    m_gens_.reserve(gens.size());
-    for (const auto& g : gens) {
+    const auto last = std::min(m_end_, gens.size());
+    for (std::size_t gi = std::min(m_begin_, last); gi < last; ++gi) {
+      const auto& g = gens[gi];
       constexpr std::string_view cls = Generator::class_name.full_name();
-      auto& gs = m_gens_.emplace_back(GenScheds {
-          .active = m_res_.resolve(cls, g.uid, g.active),
-          .pmin = m_res_.resolve(cls, g.uid, g.pmin),
-          .pmax = m_res_.resolve(cls, g.uid, g.pmax),
-          .capacity = fixed_capacity(g) ? m_res_.resolve(cls, g.uid, g.capacity)
-                                        : Sched {},
-          .pmin_fcost = m_res_.resolve(cls, g.uid, g.pmin_fcost),
-      });
+      const auto& gs = (*m_gens_)[gi];
       if (!gs.pmin.given() && !gs.pmax.given()) {
         continue;
       }
@@ -734,17 +871,17 @@ private:
 
   void check_commitments()
   {
-    const auto& stages = m_res_.stages();
-    for (const auto& c : m_system_->commitment_array) {
+    const auto& stages = m_res_->stages();
+    for (const auto& c : slice(m_system_->commitment_array)) {
       if (!c.targets_generator()) {
         continue;
       }
       const auto gi = find_generator(c.generator);
-      if (!gi || *gi >= m_gens_.size()) {
+      if (!gi || *gi >= m_gens_->size()) {
         continue;
       }
       constexpr std::string_view cls = Commitment::class_name.full_name();
-      const auto& gs = m_gens_[*gi];
+      const auto& gs = (*m_gens_)[*gi];
       // Hydro units legitimately carry Generator.pmin (e.g. a minimum
       // downstream flow); only thermal units get the hidden must-run
       // warning.
@@ -752,11 +889,11 @@ private:
           std::ranges::any_of(m_system_->turbine_array,
                               [&](const Turbine& tb)
                               { return find_generator(tb.generator) == gi; });
-      const auto active = m_res_.resolve(cls, c.uid, c.active);
-      const auto cpmin = m_res_.resolve(cls, c.uid, c.pmin);
-      const auto fixed = m_res_.resolve(cls, c.uid, c.fixed_status);
-      const auto ramp_up = m_res_.resolve(cls, c.uid, c.ramp_up);
-      const auto ramp_down = m_res_.resolve(cls, c.uid, c.ramp_down);
+      const auto active = m_res_->resolve(cls, c.uid, c.active);
+      const auto cpmin = m_res_->resolve(cls, c.uid, c.pmin);
+      const auto fixed = m_res_->resolve(cls, c.uid, c.fixed_status);
+      const auto ramp_up = m_res_->resolve(cls, c.uid, c.ramp_up);
+      const auto ramp_down = m_res_->resolve(cls, c.uid, c.ramp_down);
       const bool must_run = c.must_run.value_or(false);
       const auto elem = label(cls, c);
       const auto& gname = m_system_->generator_array[*gi].name;
@@ -785,7 +922,7 @@ private:
           active,
           [&](const StageInfo& st, std::size_t t, std::size_t b)
           {
-            if (!active_at(gs.active, st, t)) {
+            if (!bounds_active_at(gs.active, st, t)) {
               return;
             }
             // Generator.pmin is the unconditional column bound: with
@@ -870,7 +1007,7 @@ private:
           });
 
       if (stages.empty() || stages.front().block_uids.empty()
-          || !active_at(active, stages.front(), 0))
+          || !bounds_active_at(active, stages.front(), 0))
       {
         continue;
       }
@@ -887,7 +1024,7 @@ private:
                            const Sched& ramp_down,
                            const ForcedOn& forced_on)
   {
-    const auto& st = m_res_.stages().front();
+    const auto& st = m_res_->stages().front();
     constexpr std::size_t t = 0;
     constexpr std::size_t b = 0;
     const bool on0 = forced_on(st, t, b);
@@ -988,16 +1125,17 @@ private:
 
   void check_demands()
   {
-    for (const auto& d : m_system_->demand_array) {
+    for (const auto& d : slice(m_system_->demand_array)) {
       constexpr std::string_view cls = Demand::class_name.full_name();
-      const auto lmin = m_res_.resolve(cls, d.uid, d.lmin);
+      const auto lmin = m_res_->resolve(cls, d.uid, d.lmin);
       if (!lmin.given()) {
         continue;
       }
-      const auto active = m_res_.resolve(cls, d.uid, d.active);
-      const auto lmax = m_res_.resolve(cls, d.uid, d.lmax);
-      const auto cap =
-          fixed_capacity(d) ? m_res_.resolve(cls, d.uid, d.capacity) : Sched {};
+      const auto active = m_res_->resolve(cls, d.uid, d.active);
+      const auto lmax = m_res_->resolve(cls, d.uid, d.lmax);
+      const auto cap = fixed_capacity(d)
+          ? m_res_->resolve(cls, d.uid, d.capacity)
+          : Sched {};
       const auto elem = label(cls, d);
       for_blocks(active,
                  [&](const StageInfo& st, std::size_t t, std::size_t b)
@@ -1023,22 +1161,22 @@ private:
 
   void check_lines()
   {
-    for (const auto& l : m_system_->line_array) {
+    for (const auto& l : slice(m_system_->line_array)) {
       constexpr std::string_view cls = Line::class_name.full_name();
-      const auto active = m_res_.resolve(cls, l.uid, l.active);
-      const auto in_service = m_res_.resolve(cls, l.uid, l.in_service);
-      const auto tab = m_res_.resolve(cls, l.uid, l.tmax_ab);
-      const auto tba = m_res_.resolve(cls, l.uid, l.tmax_ba);
+      const auto active = m_res_->resolve(cls, l.uid, l.active);
+      const auto in_service = m_res_->resolve(cls, l.uid, l.in_service);
+      const auto tab = m_res_->resolve(cls, l.uid, l.tmax_ab);
+      const auto tba = m_res_->resolve(cls, l.uid, l.tmax_ba);
       // signed (min, max) pairs: B→A side as a signed lower bound
       const std::array pairs {
-          std::pair {m_res_.resolve(cls, l.uid, l.min_flow),
-                     m_res_.resolve(cls, l.uid, l.max_flow)},
-          std::pair {m_res_.resolve(cls, l.uid, l.min_rating),
-                     m_res_.resolve(cls, l.uid, l.max_rating)},
-          std::pair {m_res_.resolve(cls, l.uid, l.overload_min_rating),
-                     m_res_.resolve(cls, l.uid, l.overload_max_rating)},
-          std::pair {m_res_.resolve(cls, l.uid, l.outage_min_rating),
-                     m_res_.resolve(cls, l.uid, l.outage_max_rating)},
+          std::pair {m_res_->resolve(cls, l.uid, l.min_flow),
+                     m_res_->resolve(cls, l.uid, l.max_flow)},
+          std::pair {m_res_->resolve(cls, l.uid, l.min_rating),
+                     m_res_->resolve(cls, l.uid, l.max_rating)},
+          std::pair {m_res_->resolve(cls, l.uid, l.overload_min_rating),
+                     m_res_->resolve(cls, l.uid, l.overload_max_rating)},
+          std::pair {m_res_->resolve(cls, l.uid, l.outage_min_rating),
+                     m_res_->resolve(cls, l.uid, l.outage_max_rating)},
       };
       constexpr std::array<std::string_view, 4> names {
           "flow", "rating", "overload_rating", "outage_rating"};
@@ -1098,16 +1236,16 @@ private:
   template<typename S>
   void check_storage(std::string_view cls, const S& s)
   {
-    const auto active = m_res_.resolve(cls, s.uid, s.active);
-    const auto emin = m_res_.resolve(cls, s.uid, s.emin);
-    const auto emax = m_res_.resolve(cls, s.uid, s.emax);
+    const auto active = m_res_->resolve(cls, s.uid, s.active);
+    const auto emin = m_res_->resolve(cls, s.uid, s.emin);
+    const auto emax = m_res_->resolve(cls, s.uid, s.emax);
     Sched cap;
     if constexpr (requires { s.expcap; }) {
       if (fixed_capacity(s)) {
-        cap = m_res_.resolve(cls, s.uid, s.capacity);
+        cap = m_res_->resolve(cls, s.uid, s.capacity);
       }
     } else {
-      cap = m_res_.resolve(cls, s.uid, s.capacity);
+      cap = m_res_->resolve(cls, s.uid, s.capacity);
     }
     const auto elem = label(cls, s);
     if (emin.given()) {
@@ -1130,7 +1268,7 @@ private:
                    }
                  });
     }
-    const auto& stages = m_res_.stages();
+    const auto& stages = m_res_->stages();
     if (stages.empty()) {
       return;
     }
@@ -1193,11 +1331,11 @@ private:
 
   void check_reservoirs()
   {
-    for (const auto& r : m_system_->reservoir_array) {
+    for (const auto& r : slice(m_system_->reservoir_array)) {
       constexpr std::string_view cls = Reservoir::class_name.full_name();
       check_storage(cls, r);
       if (r.fmin && r.fmax && exceeds(*r.fmin, *r.fmax)) {
-        const auto& stages = m_res_.stages();
+        const auto& stages = m_res_->stages();
         if (!stages.empty()) {
           pair_check(label(cls, r),
                      "Reservoir.fmin > Reservoir.fmax",
@@ -1240,7 +1378,7 @@ private:
     {
       return;
     }
-    const auto pmax_charge = m_res_.resolve(cls, bat.uid, bat.pmax_charge);
+    const auto pmax_charge = m_res_->resolve(cls, bat.uid, bat.pmax_charge);
     struct Source
     {
       ChargeSource src;
@@ -1258,8 +1396,8 @@ private:
       sources.push_back(Source {
           .src = std::move(cs),
           .gen_name = g.name,
-          .active = m_res_.resolve(gen_cls, g.uid, g.active),
-          .pmax = m_res_.resolve(gen_cls, g.uid, g.pmax),
+          .active = m_res_->resolve(gen_cls, g.uid, g.active),
+          .pmax = m_res_->resolve(gen_cls, g.uid, g.pmax),
       });
     }
     if (!pmax_charge.given() && sources.empty()) {
@@ -1267,14 +1405,14 @@ private:
     }
     const bool daily =
         bat.daily_cycle.value_or(storage_state_defaults::battery.daily_cycle);
-    const auto active = m_res_.resolve(cls, bat.uid, bat.active);
-    const auto loss = m_res_.resolve(cls, bat.uid, bat.annual_standing_loss);
-    const auto emax = m_res_.resolve(cls, bat.uid, bat.emax);
+    const auto active = m_res_->resolve(cls, bat.uid, bat.active);
+    const auto loss = m_res_->resolve(cls, bat.uid, bat.annual_standing_loss);
+    const auto emax = m_res_->resolve(cls, bat.uid, bat.emax);
     const auto cap = fixed_capacity(bat)
-        ? m_res_.resolve(cls, bat.uid, bat.capacity)
+        ? m_res_->resolve(cls, bat.uid, bat.capacity)
         : Sched {};
     const auto elem = label(cls, bat);
-    const auto& stages = m_res_.stages();
+    const auto& stages = m_res_->stages();
 
     // Charge capability of block b and the binding term's description.
     const auto capability = [&](const StageInfo& st,
@@ -1292,7 +1430,7 @@ private:
         if (!s.src.covers(make_uid<Block>(buid))) {
           continue;
         }
-        const double v = active_at(s.active, st, t)
+        const double v = bounds_active_at(s.active, st, t)
             ? s.pmax.at(st, t, b).value_or(
                   std::numeric_limits<double>::infinity())
             : 0.0;
@@ -1313,7 +1451,7 @@ private:
       if (!st.first_phase) {
         break;
       }
-      if (!active_at(active, st, t)) {
+      if (!bounds_active_at(active, st, t)) {
         prev_active = false;
         continue;
       }
@@ -1431,16 +1569,16 @@ private:
 
   void check_batteries()
   {
-    for (const auto& bat : m_system_->battery_array) {
+    for (const auto& bat : slice(m_system_->battery_array)) {
       constexpr std::string_view cls = Battery::class_name.full_name();
       check_storage(cls, bat);
       check_battery_close(bat);
-      const auto active = m_res_.resolve(cls, bat.uid, bat.active);
+      const auto active = m_res_->resolve(cls, bat.uid, bat.active);
       const std::array pairs {
-          std::pair {m_res_.resolve(cls, bat.uid, bat.pmin_charge),
-                     m_res_.resolve(cls, bat.uid, bat.pmax_charge)},
-          std::pair {m_res_.resolve(cls, bat.uid, bat.pmin_discharge),
-                     m_res_.resolve(cls, bat.uid, bat.pmax_discharge)},
+          std::pair {m_res_->resolve(cls, bat.uid, bat.pmin_charge),
+                     m_res_->resolve(cls, bat.uid, bat.pmax_charge)},
+          std::pair {m_res_->resolve(cls, bat.uid, bat.pmin_discharge),
+                     m_res_->resolve(cls, bat.uid, bat.pmax_discharge)},
       };
       constexpr std::array<std::string_view, 2> names {"charge", "discharge"};
       if (std::ranges::none_of(pairs,
@@ -1476,16 +1614,16 @@ private:
 
   void check_waterways()
   {
-    for (const auto& w : m_system_->waterway_array) {
+    for (const auto& w : slice(m_system_->waterway_array)) {
       constexpr std::string_view cls = Waterway::class_name.full_name();
-      const auto fmin = m_res_.resolve(cls, w.uid, w.fmin);
+      const auto fmin = m_res_->resolve(cls, w.uid, w.fmin);
       if (!fmin.given()) {
         continue;
       }
-      const auto active = m_res_.resolve(cls, w.uid, w.active);
-      const auto fmax = m_res_.resolve(cls, w.uid, w.fmax);
-      const auto cap = m_res_.resolve(cls, w.uid, w.capacity);
-      const auto fcost = m_res_.resolve(cls, w.uid, w.fmin_fcost);
+      const auto active = m_res_->resolve(cls, w.uid, w.active);
+      const auto fmax = m_res_->resolve(cls, w.uid, w.fmax);
+      const auto cap = m_res_->resolve(cls, w.uid, w.capacity);
+      const auto fcost = m_res_->resolve(cls, w.uid, w.fmin_fcost);
       const auto elem = label(cls, w);
       for_blocks(
           active,
@@ -1514,13 +1652,13 @@ private:
 
   void check_reserve_provisions()
   {
-    for (const auto& rp : m_system_->reserve_provision_array) {
+    for (const auto& rp : slice(m_system_->reserve_provision_array)) {
       constexpr std::string_view cls = ReserveProvision::class_name.full_name();
       const std::array pairs {
-          std::pair {m_res_.resolve(cls, rp.uid, rp.urmin),
-                     m_res_.resolve(cls, rp.uid, rp.urmax)},
-          std::pair {m_res_.resolve(cls, rp.uid, rp.drmin),
-                     m_res_.resolve(cls, rp.uid, rp.drmax)},
+          std::pair {m_res_->resolve(cls, rp.uid, rp.urmin),
+                     m_res_->resolve(cls, rp.uid, rp.urmax)},
+          std::pair {m_res_->resolve(cls, rp.uid, rp.drmin),
+                     m_res_->resolve(cls, rp.uid, rp.drmax)},
       };
       constexpr std::array<std::string_view, 2> names {"ur", "dr"};
       if (std::ranges::none_of(pairs,
@@ -1528,7 +1666,7 @@ private:
       {
         continue;
       }
-      const auto active = m_res_.resolve(cls, rp.uid, rp.active);
+      const auto active = m_res_->resolve(cls, rp.uid, rp.active);
       const auto elem = label(cls, rp);
       for_blocks(
           active,
@@ -1558,12 +1696,14 @@ private:
   }
 
   const System* m_system_;
-  Resolver m_res_;
+  Resolver* m_res_;
+  const std::vector<GenScheds>* m_gens_;
+  std::size_t m_begin_ {0};
+  std::size_t m_end_ {0};
   bool m_auto_relax_close_ {false};
   bool m_periodic_storage_ {false};
   double m_battery_loss_ {0.0};
   Findings m_out_ {};
-  std::vector<GenScheds> m_gens_ {};
 };
 
 [[nodiscard]] std::string describe(const BoundFinding& f)
@@ -1584,15 +1724,90 @@ private:
 std::size_t check_bound_consistency(ValidationResult& result,
                                     const Planning& planning)
 {
+  return check_bound_consistency(
+      result,
+      planning,
+      planning.options.sanity_options.effective_validation_threads());
+}
+
+std::size_t check_bound_consistency(ValidationResult& result,
+                                    const Planning& planning,
+                                    int threads,
+                                    std::size_t min_parallel_size)
+{
   const auto& sopts = planning.options.sanity_options;
   const auto mode = sopts.effective_bound_check();
   if (mode == BoundCheckMode::off) {
     return 0;
   }
   const auto start = std::chrono::steady_clock::now();
-  BoundChecker checker(planning);
-  checker.run();
-  const auto& items = checker.findings().items();
+  const auto& sys = planning.system;
+  Resolver res(planning);
+  ValidationExecutor exec(threads,
+                          planning_work_size(planning) >= min_parallel_size,
+                          "Bound check pool");
+
+  // Generator schedules first (the commitment scan reads them).
+  std::vector<GenScheds> gens(sys.generator_array.size());
+  const auto chunk_of = [&](std::size_t n)
+  {
+    // serial: one scan per class, exactly the historical loop
+    if (!exec.parallel()) {
+      return std::max<std::size_t>(n, 1);
+    }
+    const auto parts = static_cast<std::size_t>(exec.threads()) * 4;
+    return std::max<std::size_t>((n + parts - 1) / parts, 8);
+  };
+  {
+    const auto chunk = chunk_of(gens.size());
+    const auto nchunks = (gens.size() + chunk - 1) / chunk;
+    exec.for_each_index(
+        nchunks,
+        [&](std::size_t c)
+        {
+          const auto last = std::min(gens.size(), (c + 1) * chunk);
+          for (auto i = c * chunk; i < last; ++i) {
+            gens[i] = resolve_gen_scheds(res, sys.generator_array[i]);
+          }
+        });
+  }
+
+  // One scan per (class, element range), merged in that order.
+  struct Scan
+  {
+    BoundClass cls {};
+    std::size_t begin {0};
+    std::size_t end {0};
+    Findings out {};
+  };
+  std::vector<Scan> scans;
+  {
+    const BoundChecker sizer(planning, res, gens);
+    for (const auto cls : kBoundClasses) {
+      const auto n = sizer.class_size(cls);
+      const auto chunk = chunk_of(n);
+      for (std::size_t b = 0; b < n; b += chunk) {
+        scans.push_back(Scan {
+            .cls = cls,
+            .begin = b,
+            .end = std::min(n, b + chunk),
+        });
+      }
+    }
+  }
+  exec.for_each_index(scans.size(),
+                      [&](std::size_t k)
+                      {
+                        auto& scan = scans[k];
+                        BoundChecker checker(planning, res, gens);
+                        checker.run(scan.cls, scan.begin, scan.end);
+                        scan.out = checker.findings();
+                      });
+  Findings merged;
+  for (const auto& scan : scans) {
+    merged.merge(scan.out);
+  }
+  const auto& items = merged.items();
 
   const auto max_lines = static_cast<std::size_t>(
       std::max<Int>(sopts.effective_bound_check_max_lines(), 0));
@@ -1606,7 +1821,7 @@ std::size_t check_bound_consistency(ValidationResult& result,
   std::map<std::string, std::pair<std::size_t, std::vector<std::string>>>
       suspects;
   for (const auto& f : items) {
-    spdlog::debug("Bound check: {}", describe(f));
+    SPDLOG_DEBUG("Bound check: {}", describe(f));
     if (f.inversion) {
       if (inversions < max_lines) {
         inv_out.push_back(std::format("Bound check: {}", describe(f)));
@@ -1652,14 +1867,15 @@ std::size_t check_bound_consistency(ValidationResult& result,
 
   const std::chrono::duration<double> secs =
       std::chrono::steady_clock::now() - start;
-  spdlog::info(
+  SPDLOG_INFO(
       "Bound check ({}): {} inversion(s), {} warning category(ies), {} "
-      "input table(s) read, {:.2f} s",
+      "input table(s) read, {:.2f} s ({} thread(s))",
       enum_name(mode),
       inversions,
       suspects.size(),
-      checker.tables_read(),
-      secs.count());
+      res.tables_read(),
+      secs.count(),
+      exec.threads());
   return inversions;
 }
 

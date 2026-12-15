@@ -22,12 +22,17 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+import numpy as np
+
+from gtopt_shared.cli_flags import apply_spill_om_cost
+
 # JSON post-processing helpers live in ``gtopt_shared.json_utils`` so
 # every converter shares a single implementation (issue #507 Phase 1).
 # The aliases preserve the legacy private names plp2gtopt's existing
 # tests + helpers already import.
 from gtopt_shared.json_utils import sanitize_inf as _sanitize_inf
 from gtopt_shared.json_utils import strip_internal_keys as _strip_internal_keys
+from gtopt_shared.scene_exchange import apply_exchange_groups
 
 from ._fast_path import FAST_PATH_METHODS, apply_iterative_fast_path
 from ._writer_boundary import BoundaryMixin
@@ -35,9 +40,17 @@ from ._writer_generation import GenerationMixin
 from ._writer_hydro import HydroMixin
 from ._writer_network import NetworkMixin
 from ._writer_time import TimeMixin
-from .falla_segments import DEFAULT_GLOBAL_DEMAND_FAIL_COST
+from .eco_flow_writer import EcoReachData, apply_eco_flows
+from .falla_segments import falla_cost_floor
+from .central_relocation import apply_central_relocation
+from .hydro_tables import apply_hydro_tables
 from .line_parser import LineParser
+from .rules_policy import DEFAULT_RULES_MODE, apply_cost_eps, apply_rules_policy
 from .plp_parser import PLPParser
+from .pmin_flowright_writer import resolve_flow_right_fail_cost
+from .seepage_fix import DEFAULT_SEEPAGE_ANCHOR, seepage_anchor_volume
+from .seepage_scope import scope_seepage_mode
+from .snowmelt import keeps_plp_snowmelt
 
 _logger = logging.getLogger(__name__)
 
@@ -203,7 +216,16 @@ def _find_lineless_bus_elements(planning: Dict[str, Any]) -> list[str]:
     return warnings
 
 
-def _validate_piecewise_segments(planning: Dict[str, Any]) -> list[str]:
+def _anchor_label(anchor: float, emin: float) -> str:
+    """``emin=<v>`` when the anchor is emin, else ``<v> (emin=<v>)``."""
+    if anchor == emin:
+        return f"emin={emin:.4g}"
+    return f"{anchor:.4g}, emin={emin:.4g}"
+
+
+def _validate_piecewise_segments(
+    planning: Dict[str, Any], seepage_anchor: str = DEFAULT_SEEPAGE_ANCHOR
+) -> list[str]:
     """Per-segment range feasibility for seepage + discharge_limit.
 
     Mirrors the C++ ``check_piecewise_feasibility`` in
@@ -244,6 +266,9 @@ def _validate_piecewise_segments(planning: Dict[str, Any]) -> list[str]:
     waterways = system.get("waterway_array", [])
     seepages = system.get("reservoir_seepage_array", [])
     discharge_limits = system.get("reservoir_discharge_limit_array", [])
+    model_options = planning.get("options", {}).get("model_options", {}) or {}
+    # gtopt's default is strict (efin >= emin hard)
+    strict_emin = bool(model_options.get("strict_storage_emin", True))
 
     # ── Seepage ────────────────────────────────────────────────
     for seep in seepages:
@@ -276,7 +301,13 @@ def _validate_piecewise_segments(planning: Dict[str, Any]) -> list[str]:
         first = segments[0]
         first_slope = float(first.get("slope", 0.0))
         first_constant = float(first.get("constant", 0.0))
-        q_at_emin = first_constant + first_slope * emin
+        # Anchor volume of --seepage-anchor: the LP's end-of-stage floor
+        # (emin when strict_storage_emin, gtopt's default; 0 when the case
+        # writes strict_storage_emin = false, as plp2gtopt does).
+        anchor = seepage_anchor_volume(
+            emin, mode=seepage_anchor, strict_storage_emin=strict_emin
+        )
+        q_at_emin = first_constant + first_slope * anchor
         if abs(q_at_emin) > 1e-3:
             seep_name = seep.get("name")
             rsv_name = rsv.get("name")
@@ -285,12 +316,12 @@ def _validate_piecewise_segments(planning: Dict[str, Any]) -> list[str]:
                 seg2_vol = float(segments[1].get("volume", 0.0))
             else:
                 seg2_vol = float("nan")
-            if len(segments) >= 2 and seg2_vol > emin:
+            if len(segments) >= 2 and seg2_vol > anchor:
                 # Anchor: q(emin)=0 and q(seg2_vol) preserved
                 # (continuity with the rest of the curve).
                 q_at_seg2 = first_constant + first_slope * seg2_vol
-                new_slope = q_at_seg2 / (seg2_vol - emin)
-                new_constant = -new_slope * emin
+                new_slope = q_at_seg2 / (seg2_vol - anchor)
+                new_constant = 0.0 - new_slope * anchor  # no -0.0
                 # In-place mutation of the planning dict — caller's
                 # reference sees the corrected coefficients.
                 segments[0]["slope"] = new_slope
@@ -298,7 +329,7 @@ def _validate_piecewise_segments(planning: Dict[str, Any]) -> list[str]:
                 warnings.append(
                     f"ReservoirSeepage '{seep_name}' (reservoir "
                     f"'{rsv_name}', waterway '{ww_name}'): first "
-                    f"segment qfilt(efin=emin={emin:.4g}) = "
+                    f"segment qfilt(efin={_anchor_label(anchor, emin)}) = "
                     f"{q_at_emin:.4g} → 0 (auto-anchored: slope "
                     f"{first_slope:.6g}→{new_slope:.6g}, constant "
                     f"{first_constant:.6g}→{new_constant:.6g}, "
@@ -312,16 +343,16 @@ def _validate_piecewise_segments(planning: Dict[str, Any]) -> list[str]:
                 reason = (
                     "single segment"
                     if len(segments) < 2
-                    else f"second segment vol={seg2_vol:.4g} ≤ emin={emin:.4g}"
+                    else f"second segment vol={seg2_vol:.4g} ≤ anchor={anchor:.4g}"
                 )
                 warnings.append(
                     f"ReservoirSeepage '{seep_name}' (reservoir "
                     f"'{rsv_name}', waterway '{ww_name}'): first "
-                    f"segment qfilt(efin=emin={emin:.4g}) = "
+                    f"segment qfilt(efin={_anchor_label(anchor, emin)}) = "
                     f"{q_at_emin:.4g} (slope={first_slope:.6g}, "
                     f"constant={first_constant:.6g}); cannot "
                     f"auto-anchor ({reason}) — fix the segment "
-                    f"data manually so that constant + slope * emin "
+                    f"data manually so that constant + slope * anchor "
                     f"= 0."
                 )
 
@@ -430,6 +461,39 @@ def _with_losses(
     return level_opts
 
 
+# Mixed LP algorithm schedule of the emitted cascades
+# (``sddp_options.algorithm_switch_iteration``): barrier while the cuts
+# still move the solution a lot, then dual simplex warm-started from the
+# saved per-cell bases.  The warm-up level gets 10 barrier iterations,
+# the following levels (which start from inherited cuts) 2.
+CASCADE_L0_ALGORITHM_SWITCH = 10
+CASCADE_LATER_ALGORITHM_SWITCH = 2
+CASCADE_ALGORITHM_AFTER_SWITCH = "dual"
+
+
+def _cascade_algorithm_switch(
+    sddp_opts: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Per-level algorithm-switch entries ``(level 0, later levels)``.
+
+    An ``algorithm_switch_iteration`` the user already set in the SDDP
+    options applies cascade-wide; no per-level value then overrides it.
+    """
+    if "algorithm_switch_iteration" in sddp_opts:
+        return {}, {}
+    after = sddp_opts.get("algorithm_after_switch", CASCADE_ALGORITHM_AFTER_SWITCH)
+    return (
+        {
+            "algorithm_switch_iteration": CASCADE_L0_ALGORITHM_SWITCH,
+            "algorithm_after_switch": after,
+        },
+        {
+            "algorithm_switch_iteration": CASCADE_LATER_ALGORITHM_SWITCH,
+            "algorithm_after_switch": after,
+        },
+    )
+
+
 class GTOptWriter(
     TimeMixin,
     GenerationMixin,
@@ -486,8 +550,8 @@ class GTOptWriter(
             return "cascade-reduced"
         return "sddp"
 
+    @staticmethod
     def _build_default_cascade_options(
-        self,
         model_opts: dict[str, Any],
         sddp_opts: dict[str, Any],
     ) -> dict[str, Any]:
@@ -547,6 +611,7 @@ class GTOptWriter(
         """
         total_iter = sddp_opts.get("max_iterations", 100)
         convergence_tol = sddp_opts.get("convergence_tol", 0.01)
+        l0_switch, later_switch = _cascade_algorithm_switch(sddp_opts)
 
         # ── Iteration budgets (floored at 1; see docstring §1) ──
         # L0 gets 2 × total_iter (cheapest 1-aperture iter — doubling
@@ -667,6 +732,7 @@ class GTOptWriter(
             "stationary_tol": 0.01,
             "num_apertures": 1,
             "aperture_selection_mode": "head",
+            **l0_switch,
         }
         l1_sddp_options: dict[str, Any] = {
             "max_iterations": l1_iter,
@@ -685,6 +751,7 @@ class GTOptWriter(
             "stationary_tol": 0.01,
             "num_apertures": 4,
             "aperture_selection_mode": "stride",
+            **later_switch,
         }
         l2_sddp_options: dict[str, Any] = {
             "max_iterations": l2_iter,
@@ -697,6 +764,7 @@ class GTOptWriter(
             "stationary_tol": 0.01,
             "num_apertures": 8,
             "aperture_selection_mode": "stride",
+            **later_switch,
             # Transport inherits the base warm aperture config
             # (aperture_solve_mode=warm, aperture_chunk_mode=per_scene, dual +
             # advanced_basis) — SAME as the warmup/uninodal levels, no
@@ -731,6 +799,7 @@ class GTOptWriter(
             # chasing sub-noise Δgap.  The gap guard is the gtopt
             # default ``stationary_gap_ceiling`` (2 %).
             "stationary_tol": 0.01,
+            **later_switch,
             # Full_network inherits the base warm aperture config
             # (aperture_solve_mode=warm, aperture_chunk_mode=per_scene, dual +
             # advanced_basis) — same as every other level, no reduced_cost
@@ -786,14 +855,9 @@ class GTOptWriter(
                             "use_line_losses",
                             "kirchhoff_threshold",
                             "loss_segments",
-                            # PLP-faithful per-stage emin (PLP's `ve<u>` is Free
-                            # mid-stage; only future-volume `vf<u>` carries the
-                            # `vmin` lower bound).  Without this in the cascade
-                            # filter, the C++ default (true since 3581a80e —
-                            # strict-floor on `reservoir_sini` and last-block
-                            # `efin`) kicks in and breaks SDDP convergence on
-                            # cases with hard `efin >= eini` rows like
-                            # full PLP cases (uninodal).
+                            # The level keeps the case's vmin mode
+                            # (`strict_storage_emin`, true since
+                            #).
                             "strict_storage_emin",
                         )
                     },
@@ -853,6 +917,7 @@ class GTOptWriter(
         l1_iter = max(total_iter // 2, 1)
         l2_iter = max(total_iter // 2, 1)
         l3_iter = max(total_iter // 4, 1)
+        l0_switch, later_switch = _cascade_algorithm_switch(sddp_opts)
 
         disable_l1 = bool(cascade_opts.get("disable_l1", False))
         disable_l2 = bool(cascade_opts.get("disable_l2", False))
@@ -903,6 +968,7 @@ class GTOptWriter(
             "stationary_tol": 0.05,
             "num_apertures": 1,
             "aperture_selection_mode": "head",
+            **l0_switch,
         }
         l1_sddp_options = {
             "max_iterations": l1_iter,
@@ -910,6 +976,7 @@ class GTOptWriter(
             "stationary_tol": 0.04,
             "num_apertures": l1_num_apertures,
             "aperture_selection_mode": "stride",
+            **later_switch,
         }
         l2_sddp_options = {
             "max_iterations": l2_iter,
@@ -917,11 +984,13 @@ class GTOptWriter(
             "stationary_tol": 0.03,
             "num_apertures": l2_num_apertures,
             "aperture_selection_mode": "stride",
+            **later_switch,
         }
         l3_sddp_options = {
             "max_iterations": l3_iter,
             "convergence_tol": convergence_tol,
             "stationary_tol": 0.02,
+            **later_switch,
         }
 
         level_array: list[dict[str, Any]] = [
@@ -1000,6 +1069,38 @@ class GTOptWriter(
             if isinstance(aps, list):
                 max_aps = max(max_aps, len(aps))
         return max(max_aps, 1)
+
+    def _plp_voll(self) -> float:
+        """The case VOLL: cheapest PLP falla cost (``falla_cost_floor``).
+
+        Raises ``ValueError`` when the case has no FALLA central: PLP then
+        has no curtailment price, and ``demand_fail_cost`` must be given
+        explicitly (``--demand-fail-cost``).
+        """
+        parsed = getattr(self.parser, "parsed_data", None)
+        parsed = parsed if isinstance(parsed, dict) else {}
+        central_parser = parsed.get("central_parser")
+        stage_parser = parsed.get("stage_parser")
+        stages = (
+            [int(st["number"]) for st in stage_parser.items] if stage_parser else []
+        )
+        floor = (
+            falla_cost_floor(central_parser.centrals, parsed.get("cost_parser"), stages)
+            if central_parser is not None
+            else None
+        )
+        if floor is None:
+            raise ValueError(
+                "plpcnfce.dat has no FALLA central, so the PLP case has no "
+                "curtailment cost (VOLL): pass --demand-fail-cost <USD/MWh>"
+            )
+        if floor <= 0.0:
+            raise ValueError(
+                f"cheapest FALLA cost is {floor:g} USD/MWh: a VOLL must be "
+                "positive; pass --demand-fail-cost <USD/MWh>"
+            )
+        _logger.info("demand_fail_cost = %g USD/MWh (cheapest FALLA cost)", floor)
+        return floor
 
     def process_options(self, options: Dict[str, Any]) -> None:
         """Process options data to include input and output paths.
@@ -1151,30 +1252,18 @@ class GTOptWriter(
 
         src_model = options.get("model_options", {})
 
-        # PLP parity: the curtailment cost is applied PER-DEMAND via each
-        # real demand's ``fcost`` field (set from falla_by_bus in
-        # ``process_demands``, with an ``avg_falla_cost`` fallback for
-        # real demands on buses without a falla).  The global
-        # ``model_options.demand_fail_cost`` therefore only reaches
-        # demands WITHOUT an explicit fcost, and the default is 0.
-        #
-        # It is written EXPLICITLY as 0 (gtopt's compiled default for an
-        # unset value is 1000 $/MWh): PLP has no global curtailment cost,
-        # and any plp2gtopt demand without an explicit fcost must stay
-        # freely dispatchable in [0, lmax].  The ESS/battery charge
-        # demands (``System::expand_batteries`` → ``<name>_dem``) get
-        # their own fcost regime from ``Battery.charge_cost`` so a
-        # user-supplied positive global cannot force them to charge at
-        # lmax.  (Commit 77a90e91
-        # tried to default the global to ``max(falla.gcost)`` via
-        # ``self.central_parser``, an attribute GTOptWriter never had;
-        # the AttributeError was swallowed, so the global silently stayed
-        # 0 — the behaviour kept here.)
+        # VOLL: ``demand_fail_cost`` is the cheapest PLP falla cost
+        # (``falla_cost_floor``: every FALLA central, every stage).  It
+        # prices every demand without its own ``fcost`` and the SDDP
+        # elastic slacks; ``process_demands`` keeps a per-demand
+        # ``fcost`` only where the bus prices curtailment differently.
+        # Battery charge demands (``System::expand_batteries``) pin their
+        # own fcost in C++, so a positive global never forces charging.
+        # An explicit ``--demand-fail-cost`` wins; a case without any
+        # FALLA central needs one (0 = free curtailment is not a VOLL).
         user_demand_fail = src_model.get("demand_fail_cost")
         effective_demand_fail = (
-            user_demand_fail
-            if user_demand_fail is not None
-            else DEFAULT_GLOBAL_DEMAND_FAIL_COST
+            user_demand_fail if user_demand_fail is not None else self._plp_voll()
         )
 
         # Auto-promote to single-bus when the parsed PLP case has 0
@@ -1208,29 +1297,22 @@ class GTOptWriter(
         else:
             effective_single_bus = user_single_bus
 
-        # PLP-faithful per-stage emin enforcement: emit strict_storage_emin=false
-        # explicitly so the gtopt C++ default (true since 2026-04-26) does not
-        # turn the per-stage emin floor into a HARD constraint on
-        # reservoir_sini and the last-block efin column.  PLP's per-stage LP
-        # treats `ve<u>` as Free mid-stage and only `vf<u>` (future volume)
-        # carries the `vmin` lower bound; the strict-default would force the
-        # SDDP iter-0 forward pass infeasible whenever a previous Benders cut
-        # has clamped sini near 0 but the schedule still demands efin >= emin.
-        # User can opt back into strict mode by setting strict_storage_emin in
-        # the conf or via --set model_options.strict_storage_emin=true.
+        # PLP's vmin (plpcnfce, overwritten per stage by plpmanem) is a
+        # HARD bound of the stage-end volume `vf<u>` in every stage
+        # (genpdcot.f:146).  gtopt has per-block volumes, so the faithful
+        # translation is `strict_storage_emin = true`: `emin` bounds sini,
+        # every block and the stage end (until 2026-12-10
+        # plp2gtopt wrote `false`, which dropped vmin in every stage but
+        # the last).  A reservoir that starts below vmin gets
+        # `emin_ramp = from_eini` (junction_writer).  The dry SDDP states
+        # are carried by the feasibility cuts and the elastic filter.
+        # `--set model_options.strict_storage_emin=false` restores the
+        # old relaxation.
         model_opts = {
             "use_single_bus": effective_single_bus,
             "use_kirchhoff": src_model.get("use_kirchhoff", True),
             "demand_fail_cost": effective_demand_fail,
-            # §11.10 rename: gtopt canonical is `state_violation_cost`;
-            # `state_fail_cost` JSON key still accepted via the
-            # naming-dialects registry for back-compat (so existing
-            # callers passing the legacy key in `src_model` keep working).
-            "state_violation_cost": src_model.get(
-                "state_violation_cost",
-                src_model.get("state_fail_cost", 1000),
-            ),
-            "strict_storage_emin": src_model.get("strict_storage_emin", False),
+            "strict_storage_emin": src_model.get("strict_storage_emin", True),
             "auto_scale": src_model.get("auto_scale", True),
         }
         # scale_objective is written as given for every method (default
@@ -1262,6 +1344,11 @@ class GTOptWriter(
         # default and any explicit --loss-cost-eps depend on these).
         if "loss_cost_eps" in src_model:
             model_opts["loss_cost_eps"] = src_model["loss_cost_eps"]
+        if "battery_cost_eps" in src_model:
+            model_opts["battery_cost_eps"] = src_model["battery_cost_eps"]
+        # Hard-first build: small real costs on battery throughput and
+        # losses (0.1 USD/MWh) unless given; legacy leaves them unset.
+        apply_cost_eps(model_opts, str(options.get("rules_mode") or DEFAULT_RULES_MODE))
         if "loss_secant_segments" in src_model:
             model_opts["loss_secant_segments"] = src_model["loss_secant_segments"]
         if "line_losses_pwl" in src_model:
@@ -1270,6 +1357,10 @@ class GTOptWriter(
             model_opts["kirchhoff_mode"] = src_model["kirchhoff_mode"]
         if "seepage_mode" in src_model:
             model_opts["seepage_mode"] = src_model["seepage_mode"]
+        # Reservoir-gate spill O&M tie-break [USD/hm3]: the --spill-om-cost
+        # value threaded through main.build_options when given, else the converter
+        # default 0.1 (gtopt's own default of 1 applies to cases without it).
+        apply_spill_om_cost(model_opts, src_model.get("spill_om_cost"))
 
         # ── Iterative fast-path defaults (sddp + cascade) ──────────────────
         # Benchmarked plp2gtopt -> gtopt pipeline (~PLP parity on CEN65 2-year):
@@ -1277,14 +1368,15 @@ class GTOptWriter(
         #   * aperture_solve_mode   = warm   (dual aperture warm-start)
         #   * aperture_chunk_mode   = per_scene (all apertures of a scene
         #                                     warm-chained on one clone)
-        #   * forward/backward_solver_options.algorithm = dual + advanced_basis
+        # * NO per-pass forward/backward algorithm (gtopt's
+        #     pass defaults — barrier, crossover from basis_cross_mode)
         # These are applied here (not only in main.process_options, whose nested
         # opts the writer otherwise rebuilds from an allowlist) so they actually
         # reach the emitted JSON.  They are written onto the TOP-LEVEL
         # model_options / sddp_options, which for cascade become the base options
         # (`m_base_opts_` in cascade_method.cpp) that every level copies via
         # `build_level_sddp_opts` — so the same config flows through L0..L3.
-        # The bundled cplex.prm is retuned to dual / no-presolve to match (see
+        # The bundled cplex.prm is made method-neutral for these methods (see
         # plp2gtopt.install_solver_param_files).  Every field is overridable from
         # the source conf's model_options / sddp_options.
         if method in FAST_PATH_METHODS:
@@ -1305,6 +1397,12 @@ class GTOptWriter(
             # also emit it.  An explicit options["cut_sharing_mode"] set at
             # line ~978 above wins (setdefault is a no-op then).
             sddp_opts.setdefault("cut_sharing_mode", "multicut")
+            # ``--legacy-profile cen`` (snowmelt_apertures = keep): the
+            # stage / flow flags are written by StageWriter / the Flow
+            # writers; PLP prices them ``persistent`` (FijaVar, see
+            # docs/methods/sddp.md and plp2gtopt.snowmelt).
+            if keeps_plp_snowmelt(options):
+                sddp_opts.setdefault("dependent_hydrology_mode", "persistent")
 
         planning_opts: dict[str, Any] = {
             "method": method,
@@ -1408,6 +1506,12 @@ class GTOptWriter(
                 progress.step(key)
 
         _step("options")
+        # --relocate-centrals / --fix-battery-bus / --fix-battery-charge
+        #: correct the PLP bars on the parsed data before
+        # any element is emitted.  Idempotent; a no-op when all are off.
+        parsed = getattr(self.parser, "parsed_data", None)
+        if isinstance(parsed, dict):
+            apply_central_relocation(parsed, options)
         self.process_options(options)
         _step("stages")
         self.process_stage_blocks(options)
@@ -1415,6 +1519,7 @@ class GTOptWriter(
         _step("scenarios")
         self.process_scenarios(options)
         self.process_apertures(options)
+        self.process_deshielo(options)
         _step("buses")
         self.process_buses()
         self.process_lines(options)
@@ -1445,6 +1550,16 @@ class GTOptWriter(
         _step("boundary")
         self.process_boundary_cuts(options)
         self.process_variable_scales(options)
+        # Every seepage curve is final (seepage_fix, q(vmin) anchoring):
+        # scope segment_at_start to the non-convex ones unless the user
+        # (or the legacy profile) chose a seepage mode, or
+        # --seepage-auto-scope off (then only warn).
+        auto_scope = str(options.get("seepage_auto_scope", "on") or "on")
+        scope_seepage_mode(
+            self.planning,
+            enabled=auto_scope != "off",
+            mode="convex_hull" if auto_scope == "convex_hull" else "segment_at_start",
+        )
 
         # Organize into planning structure
         name = options.get("name", "plp2gtopt") if options else "plp2gtopt"
@@ -1463,6 +1578,13 @@ class GTOptWriter(
             parts.append(version)
         self.planning["system"]["version"] = ", ".join(parts)
 
+        # plpmanqeco.dat ecological minimum flows: the
+        # gen flow + same-river spill of each central pass through a
+        # ``<central>_eco`` junction whose ``_eco_min`` arc carries the
+        # floor (``--eco-flow-mode``, default ``cap``).  Runs after every
+        # topology writer and before the orphan-drain collapse.
+        self.process_eco_flows(options)
+
         # Final topology pass: convert waterways / turbines whose
         # ``junction_b`` is an orphan ``*_sink`` / ``*_ocean`` drain junction
         # into outflow mode (drop ``junction_b``), and remove the now-
@@ -1471,6 +1593,15 @@ class GTOptWriter(
         # ``<central>_ocean``) and per 1-ended diversion (``_sink``) while
         # keeping the flow VISIBLE on its waterway/turbine.
         _collapse_orphan_drain_outflows(self.planning["system"])
+
+        # Packaged hydro tables (travel times, regulation ponds; data
+        # fields only, inert under the default model options) and the
+        # opt-in --topology-override re-routing.  See hydro_tables.py.
+        apply_hydro_tables(
+            self.planning,
+            options if options is not None else {},
+            (getattr(self.parser, "parsed_data", None) or {}).get("central_parser"),
+        )
 
         # Optional PLEXOS overlay: merge heat-rate / Fuel data from a
         # plexos2gtopt-emitted gtopt JSON onto the PLP-derived planning.
@@ -1656,9 +1787,7 @@ class GTOptWriter(
                     if series is None:
                         continue
                     try:
-                        import numpy as _np  # noqa: PLC0415
-
-                        peak = float(_np.max(_np.asarray(series, dtype=float)))
+                        peak = float(np.max(np.asarray(series, dtype=float)))
                     except (ValueError, TypeError):
                         continue
                     if math.isfinite(peak) and peak > 0.0:
@@ -1679,7 +1808,63 @@ class GTOptWriter(
             # operation.
             widen_extraction_bounds_symmetric(self.planning, factor=2.0)
 
+        # Hard-first hydro rules (``--rules-mode``, default hard_first):
+        # screen every floor over the case's hydrologies and write it as a
+        # hard row (clipped to the deliverable level).  Runs last so every
+        # schedule it reads is on disk.  ``legacy`` = no-op.
+        apply_rules_policy(self.planning, options)
+
+        # Scene exchangeability (cut sharing one_phi / exchangeable):
+        # Scene.exchange_group + one reason per split.
+        # Legacy deshielo phases (--legacy-profile cen) split the scenes.
+        apply_exchange_groups(self.planning, logger=_logger)
+
         return self.planning
+
+    def process_eco_flows(self, options: Dict[str, Any]) -> None:
+        """Map ``plpmanqeco.dat`` onto the planning (see eco_flow_writer)."""
+        data = self.parser.parsed_data
+        apply_eco_flows(
+            self.planning,
+            data.get("manqeco_parser"),
+            options,
+            lambda: resolve_flow_right_fail_cost(
+                options, data.get("plpmat_parser"), data.get("vrebemb_parser")
+            ),
+            self._plp_volume_bounds,
+            EcoReachData(gen_pmax=self._plp_gen_pmax, inflow_min=self._plp_inflow_min),
+        )
+
+    def _plp_gen_pmax(self, name: str) -> Optional[dict[int, float]]:
+        """``{block: Pmax}`` of central *name* from ``plpmance.dat``."""
+        mance_parser = self.parser.parsed_data.get("mance_parser")
+        mance = mance_parser.get_mance_by_name(name) if mance_parser else None
+        if not mance:
+            return None
+        return {
+            int(b): float(v)
+            for b, v in zip(mance.get("block", []), mance.get("pmax", []))
+        }
+
+    def _plp_inflow_min(self, name: str) -> Optional[dict[int, float]]:
+        """``{block: smallest inflow over the hydrologies}`` (plpaflce.dat)."""
+        aflce = self.parser.parsed_data.get("aflce_parser")
+        entry = aflce.get_flow_by_name(name) if aflce else None
+        if not entry or entry.get("flow") is None:
+            return None
+        flows = np.asarray(entry["flow"], dtype=float)
+        lows = flows.min(axis=1) if flows.ndim == 2 else flows
+        return {int(b): float(v) for b, v in zip(entry.get("block", []), lows)}
+
+    def _plp_volume_bounds(self, reservoir: str) -> Optional[tuple[float, float]]:
+        """PLP base (Vmin, Vmax) of *reservoir* from plpcnfce.dat."""
+        central_parser = self.parser.parsed_data.get("central_parser")
+        central = (
+            central_parser.get_central_by_name(reservoir) if central_parser else None
+        )
+        if not central or "emin" not in central or "emax" not in central:
+            return None
+        return float(central["emin"]), float(central["emax"])
 
     def write(self, options: Optional[Dict[str, Any]] = None) -> None:
         """Write JSON output to file."""
@@ -1701,7 +1886,10 @@ class GTOptWriter(
         # warning may be a known acceptable approximation in the source
         # PLP data and the gtopt run will surface real infeasibilities
         # downstream anyway.
-        for warn_msg in _validate_piecewise_segments(planning):
+        for warn_msg in _validate_piecewise_segments(
+            planning,
+            str(options.get("seepage_anchor") or DEFAULT_SEEPAGE_ANCHOR),
+        ):
             _logger.warning("%s", warn_msg)
         # Elements on buses with no in-service line form isolated
         # islands (stale bus of an older network vintage).  Warn-only.
@@ -1867,3 +2055,15 @@ class GTOptWriter(
                 len(result.case.array("line_array")),
                 stem,
             )
+
+
+def default_cascade_options(
+    model_opts: dict[str, Any], sddp_opts: dict[str, Any]
+) -> dict[str, Any]:
+    """plp2gtopt's default 4-level cascade (``warmup`` 1 aperture ->
+    ``uninodal`` 4 -> ``transport`` 8 -> ``full_network`` all), as
+    ``-M cascade`` writes it; see ``GTOptWriter._build_default_cascade_options``.
+    Public so other case builders (``gtopt-daily``) emit the same levels.
+    """
+    # pylint: disable-next=protected-access
+    return GTOptWriter._build_default_cascade_options(model_opts, sddp_opts)

@@ -371,6 +371,34 @@ def case_roundtrip_ieee14(ctx: CliRun) -> None:
     assert_solved(ctx.run_gtopt(_psse2gtopt_ieee14(ctx)))
 
 
+def _pf2gtopt_synthetic(ctx: CliRun) -> Path:
+    out_dir = ctx.tmp_path / "pf"
+    ctx.run(
+        [
+            "-i",
+            SCRIPTS_DIR / "pf2gtopt" / "tests" / "data" / "synthetic.dgs",
+            "-o",
+            out_dir,
+        ]
+    )
+    data = assert_planning_json(out_dir / "synthetic.json")
+    assert len(data["system"]["bus_array"]) == 8
+    assert (out_dir / "synthetic.dyn.json").is_file()
+    return out_dir / "synthetic.json"
+
+
+@e2e("pf2gtopt")
+def case_convert_synthetic_dgs(ctx: CliRun) -> None:
+    """PowerFactory DGS (synthetic) -> gtopt JSON + dyn side-car."""
+    _pf2gtopt_synthetic(ctx)
+
+
+@e2e("pf2gtopt", needs_gtopt=True)
+def case_roundtrip_synthetic_dgs(ctx: CliRun) -> None:
+    """PowerFactory DGS -> gtopt JSON -> optimal gtopt solve."""
+    assert_solved(ctx.run_gtopt(_pf2gtopt_synthetic(ctx)))
+
+
 # ---------------------------------------------------------------------------
 # opendss2gtopt / gtopt2opendss (hand-made feeder, no OpenDSS engine)
 # ---------------------------------------------------------------------------
@@ -512,6 +540,62 @@ def case_export_ieee_4b(ctx: CliRun) -> None:
     net = pp.from_json(str(out))
     assert len(net.bus) == 4
     assert len(net.gen) + len(net.sgen) + len(net.ext_grid) > 0
+
+
+# ---------------------------------------------------------------------------
+# gtopt2pf
+# ---------------------------------------------------------------------------
+
+
+@e2e("gtopt2pf")
+def case_export_ieee_4b_dgs(ctx: CliRun) -> None:
+    """gtopt JSON (ieee_4b_ori) -> PowerFactory DGS file."""
+    out = ctx.tmp_path / "ieee_4b.dgs"
+    ctx.run([CASES_DIR / "ieee_4b_ori" / "ieee_4b_ori.json", "-o", out])
+    text = out.read_text(encoding="utf-8-sig")
+    assert out.stat().st_size > 0
+    assert "ElmTerm" in text  # the buses
+    assert "ElmLne" in text  # the lines
+
+
+@e2e("gtopt2pf")
+def case_export_ieee_14b_dgs(ctx: CliRun) -> None:
+    """gtopt case + solved block (ieee_14b) -> PowerFactory DGS 7 + report."""
+    case_dir = CASES_DIR / "ieee_14b"
+    out = ctx.tmp_path / "ieee14.dgs"
+    report = ctx.tmp_path / "ieee14_pf.json"
+    res = ctx.run(
+        [
+            case_dir / "ieee_14b.json",
+            "-o",
+            out,
+            "--output-dir",
+            case_dir / "output",
+            "--block",
+            "1,1,1",
+            "--default-kv",
+            "138",
+            "--report",
+            report,
+        ]
+    )
+    assert "14 buses, 20 lines" in res.stdout
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt2pf.tests.dgs_parse import parse
+
+    dgs = parse(out.read_text(encoding="utf-8-sig"))
+    assert dgs.version == "7.0"
+    terms = dgs.objects["ElmTerm"]
+    assert len(terms) == 14
+    assert dgs.objects.get("ElmSym") and dgs.objects.get("ElmLod")
+    ends = dgs.ends()
+    for oid in dgs.objects.get("ElmLne", {}):
+        assert set(ends[oid]) == {0, 1}, oid
+        assert all(t in terms for t in ends[oid].values()), oid
+    data = load_json(report)
+    assert data["dgs_version"] == "7.0"
+    assert data["classes"]["ElmTerm"] == 14
+    assert data["operating_point"].endswith("block 1")
 
 
 # ---------------------------------------------------------------------------
@@ -974,3 +1058,130 @@ def case_infotec2gtopt_help(ctx: CliRun) -> None:
     """``--help`` lists the options and exits 0 (no network, no data)."""
     res = ctx.run(["--help"])
     assert "usage" in res.stdout.lower()
+
+
+@e2e("cen_controles")
+def case_cen_controles_help(ctx: CliRun) -> None:
+    """``--help`` lists the sub-commands and exits 0 (no network, no data)."""
+    res = ctx.run(["--help"])
+    assert "census" in res.stdout
+
+
+# ---------------------------------------------------------------------------
+# osemosys2gtopt -- the OSeMOSYS UTOPIA test model (cases/osemosys_utopia).
+# ---------------------------------------------------------------------------
+
+_UTOPIA_DIR = CASES_DIR / "osemosys_utopia"
+
+
+def _osemosys2gtopt_utopia(ctx: CliRun) -> Path:
+    out_dir = ctx.tmp_path / "osemosys_utopia"
+    ctx.run(["convert", _UTOPIA_DIR / "source" / "utopia.txt", "-o", out_dir])
+    case_json = out_dir / "osemosys_utopia.json"
+    data = assert_planning_json(case_json)
+    names = {p["name"] for p in data["system"]["carrier_process_array"]}
+    assert {"E01", "E51", "SRE", "TXD"} <= names
+    return case_json
+
+
+@e2e("osemosys2gtopt")
+def case_osemosys_utopia_convert(ctx: CliRun) -> None:
+    """utopia.txt (GNU MathProg data) -> gtopt JSON."""
+    _osemosys2gtopt_utopia(ctx)
+
+
+@e2e("osemosys2gtopt", needs_gtopt=True)
+def case_osemosys_utopia_roundtrip(ctx: CliRun) -> None:
+    """UTOPIA -> gtopt solve -> OSeMOSYS tables match upstream."""
+    case_json = _osemosys2gtopt_utopia(ctx)
+    output = ctx.run_gtopt(case_json)
+    assert_solved(output)
+    ctx.run(["compare", output, "--data", _UTOPIA_DIR / "source" / "utopia.txt"])
+
+
+# ---------------------------------------------------------------------------
+# leap2gtopt -- the synthetic LEAP-like area of leap2gtopt/tests/synthetic.py
+# (real LEAP areas are SEI / ministry data and stay out of the repo).
+# ---------------------------------------------------------------------------
+
+
+def _leap2gtopt_synthetic(ctx: CliRun) -> Path:
+    from leap2gtopt.tests import synthetic  # pylint: disable=import-outside-toplevel
+
+    area = synthetic.write_leap_export(ctx.tmp_path / "area.xlsx")
+    shape = ctx.tmp_path / "shape.json"
+    shape.write_text(json.dumps(synthetic.LOAD_SHARE), encoding="utf-8")
+    case_dir = ctx.tmp_path / "syn"
+    ctx.run(
+        [
+            "convert",
+            area,
+            "-o",
+            case_dir,
+            "--scenario",
+            "Reference",
+            "--load-shape",
+            shape,
+            "--no-expansion",
+        ]
+    )
+    case_json = case_dir / "syn.json"
+    data = assert_planning_json(case_json)
+    assert data["system"].get("bus_array"), "no electricity bus written"
+    return case_json
+
+
+@e2e("leap2gtopt")
+def case_leap2gtopt_synthetic_convert(ctx: CliRun) -> None:
+    """Synthetic LEAP export (xlsx) -> multi-carrier gtopt JSON."""
+    _leap2gtopt_synthetic(ctx)
+
+
+@e2e("leap2gtopt", needs_gtopt=True)
+def case_leap2gtopt_synthetic_balance(ctx: CliRun) -> None:
+    """Synthetic LEAP area -> gtopt solve -> national balance CSV."""
+    case_json = _leap2gtopt_synthetic(ctx)
+    output = ctx.run_gtopt(case_json, output_dir=case_json.parent / "output")
+    assert_solved(output)
+    balance_csv = ctx.tmp_path / "balance.csv"
+    ctx.run(["balance", case_json.parent, "--out", balance_csv])
+    with balance_csv.open(encoding="utf-8", newline="") as fh:
+        flows = {row["flow"] for row in csv.DictReader(fh)}
+    assert "TFC" in flows, flows
+
+
+# ---------------------------------------------------------------------------
+# ose2gtopt -- the synthetic OSE2000 database of ose2gtopt/tests/data
+# (the CNE node-price bases are public but large; they stay out of the repo).
+# ---------------------------------------------------------------------------
+
+_MINI_OSE = SCRIPTS_DIR / "ose2gtopt" / "tests" / "data" / "mini_ose"
+
+
+def _ose2gtopt_mini(ctx: CliRun) -> Path:
+    info = ctx.run(["info", _MINI_OSE])
+    assert json.loads(info.stdout)["layout"] == "flat"
+    case_dir = ctx.tmp_path / "mini"
+    ctx.run(["convert", _MINI_OSE, "-o", case_dir, "--max-iterations", "10"])
+    case_json = case_dir / "mini.json"
+    data = assert_planning_json(case_json)
+    assert len(data["system"]["bus_array"]) == 3, data["system"]["bus_array"]
+    assert len(data["simulation"]["scene_array"]) == 2
+    return case_json
+
+
+@e2e("ose2gtopt")
+def case_ose2gtopt_mini_convert(ctx: CliRun) -> None:
+    """Synthetic OSE2000 database -> SDDP case; published CMg -> Parquet."""
+    _ose2gtopt_mini(ctx)
+    reference = ctx.tmp_path / "reference.parquet"
+    ctx.run(["reference", _MINI_OSE / "Sal" / "BarSisCMgEta.csv", "-o", reference])
+    assert reference.is_file()
+
+
+@e2e("ose2gtopt", needs_gtopt=True)
+def case_ose2gtopt_mini_solve(ctx: CliRun) -> None:
+    """Synthetic OSE2000 database -> gtopt SDDP solve with HiGHS."""
+    case_json = _ose2gtopt_mini(ctx)
+    output = ctx.run_gtopt(case_json, "--solver", "highs")
+    assert_solved(output)

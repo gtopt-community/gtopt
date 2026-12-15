@@ -290,3 +290,30 @@ def test_patch_bundle_with_lifts(tmp_path: Path) -> None:
 
 def test_default_threshold() -> None:
     assert al.DEFAULT_THRESHOLD == 1.0
+
+
+def test_gtopt_engine_output_in_home_tmp_and_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The LP output dir is under ~/tmp and gone afterwards."""
+    import tempfile  # pylint: disable=import-outside-toplevel
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    guard = tmp_path / "system_tmp"
+    guard.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(guard))
+    seen: list[Path] = []
+
+    def _writer(out_dir: Path) -> None:
+        seen.append(out_dir)
+        _write_flows(out_dir, "flow_sol.parquet", [(1, 1, -150.0)])
+
+    _fake_run(monkeypatch, _writer)
+    out = detect_overloaded_lines_via_gtopt(
+        _bundle(tmp_path), gtopt_binary=_fake_binary(tmp_path)
+    )
+    assert [o.name for o in out] == ["A"]
+    scratch = tmp_path / "home" / "tmp" / "gtopt" / "plexos2gtopt"
+    assert seen and seen[0].parent == scratch
+    assert not seen[0].exists() and not list(scratch.iterdir())
+    assert not list(guard.iterdir())

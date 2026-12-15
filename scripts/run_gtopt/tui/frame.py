@@ -23,6 +23,7 @@ from .overlays import build_help_overlay, build_paths_overlay, build_stats_overl
 from .panels import (
     build_async_panel,
     build_command_bar,
+    build_generic_progress,
     build_header,
     build_history,
     build_log,
@@ -61,8 +62,11 @@ def _mode_panels(state: RunState, layout: Layout) -> list[Any]:
         # Full dashboard: stats, progress, history, system, log.  The
         # compact layout drops the panels the header already summarises
         # (LB/UB/gap) and the resource panel.
+        generic = build_generic_progress(data)
         if state.has_sddp:
             panels.append(progress_panel(state))
+            if generic is not None:
+                panels.append(generic)
             if not compact:
                 panels.append(build_stats(data))
             async_panel = build_async_panel(data)
@@ -74,6 +78,13 @@ def _mode_panels(state: RunState, layout: Layout) -> list[Any]:
                 panels.append(build_system(data))
         elif state.has_monolithic:
             panels.append(progress_panel(state))
+            if generic is not None:
+                panels.append(generic)
+            if not compact and has_resource_telemetry(data):
+                panels.append(build_system(data))
+        elif generic is not None:
+            # A computation that only publishes the generic block.
+            panels.append(generic)
             if not compact and has_resource_telemetry(data):
                 panels.append(build_system(data))
         panels.append(_log_panel(state, layout))

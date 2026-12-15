@@ -12,18 +12,23 @@
 // unit test we ship today.
 
 #include <filesystem>
+#include <format>
+#include <fstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
 #include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_json_io.hpp>
+#include <gtopt/gtopt_main.hpp>
 #include <gtopt/json/json_demand.hpp>
 #include <gtopt/json/json_generator.hpp>
 #include <gtopt/json/json_line.hpp>
 #include <gtopt/names_registry.hpp>
 
 #include "test_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -370,5 +375,151 @@ TEST_CASE("NamesRegistry — load from shipped on-disk file")  // NOLINT
     CHECK(r.canonical_for("value_of_lost_load").value_or("")
           == "demand_fail_cost");
     CHECK(r.canonical_for("copper_plate").value_or("") == "use_single_bus");
+  }
+}
+
+TEST_CASE("NamesRegistry — passthrough declarations")  // NOLINT
+{
+  // clang-format off
+  const NamesRegistry r {std::string_view {R"json({
+    "version": 1,
+    "aliases": [
+      {"class": "generator", "canonical": "pmax", "alt": "PotMax",
+       "dialect": "plp"}
+    ],
+    "class_aliases": [
+      {"class": "flow_right", "canonical": "target", "alt": "Caudal",
+       "dialect": "plp"}
+    ],
+    "passthrough": [
+      {"dialect": "plp", "class": "generator", "fields": ["uid", "name"]},
+      {"dialect": "pandapower", "class": "gas_pipe", "fields": ["*"]}
+    ]
+  })json"}};
+  // clang-format on
+
+  SUBCASE("listed fields and wildcard classes pass through")
+  {
+    CHECK(r.is_passthrough("plp", "generator", "uid"));
+    CHECK(r.is_passthrough("plp", "generator", "name"));
+    CHECK_FALSE(r.is_passthrough("plp", "generator", "pmin"));
+    CHECK(r.is_passthrough("pandapower", "gas_pipe", "fmax"));
+    CHECK_FALSE(r.is_passthrough("pandapower", "gas_node", "pmax"));
+    CHECK_FALSE(r.is_passthrough("plexos", "generator", "uid"));
+  }
+
+  SUBCASE("a pass-through rewrites nothing")
+  {
+    CHECK_FALSE(r.canonical_for("uid").has_value());
+    CHECK_FALSE(r.alias_for("uid", "plp").has_value());
+    CHECK(r.alias_for("pmax", "plp").value_or("") == "PotMax");
+  }
+
+  SUBCASE("dialects come from aliases and declarations")
+  {
+    CHECK(r.has_dialect("plp"));
+    CHECK(r.has_dialect("pandapower"));
+    CHECK_FALSE(r.has_dialect("plexos"));
+    CHECK(r.dialects().size() == 2);
+  }
+
+  SUBCASE("class-scoped aliases are tracked per dialect")
+  {
+    CHECK(r.has_class_alias("plp", "flow_right", "target"));
+    CHECK_FALSE(r.has_class_alias("plp", "flow", "target"));
+    CHECK_FALSE(r.has_class_alias("sddp", "flow_right", "target"));
+  }
+}
+
+TEST_CASE("NamesRegistry — malformed passthrough declarations")  // NOLINT
+{
+  const auto load = [](std::string_view rows)
+  {
+    const auto text = std::format(
+        R"({{"version": 1, "aliases": [], "passthrough": [{}]}})", rows);
+    return NamesRegistry {std::string_view {text}};
+  };
+  CHECK_NOTHROW(
+      (void)load(R"({"dialect": "plp", "class": "bus", "fields": ["uid"]})"));
+  // Declared twice.
+  CHECK_THROWS_AS(
+      (void)load(R"({"dialect": "plp", "class": "bus", "fields": ["uid"]},)"
+                 R"({"dialect": "plp", "class": "bus", "fields": ["name"]})"),
+      std::runtime_error);
+  // Repeated field.
+  CHECK_THROWS_AS((void)load(R"({"dialect": "plp", "class": "bus", )"
+                             R"("fields": ["uid", "uid"]})"),
+                  std::runtime_error);
+  // Empty field list.
+  CHECK_THROWS_AS(
+      (void)load(R"({"dialect": "plp", "class": "bus", "fields": []})"),
+      std::runtime_error);
+  // Wildcard mixed with names.
+  CHECK_THROWS_AS((void)load(R"({"dialect": "plp", "class": "bus", )"
+                             R"("fields": ["*", "uid"]})"),
+                  std::runtime_error);
+  // Missing dialect.
+  CHECK_THROWS_AS(
+      (void)load(R"({"dialect": "", "class": "bus", "fields": ["uid"]})"),
+      std::runtime_error);
+}
+
+TEST_CASE("naming dialect selection — unknown dialects are rejected")  // NOLINT
+{
+  SUBCASE("validator")
+  {
+    CHECK_FALSE(unknown_naming_dialect_error("").has_value());
+    for (const auto dialect : NamesRegistry::instance().dialects()) {
+      CAPTURE(dialect);
+      CHECK_FALSE(unknown_naming_dialect_error(dialect).has_value());
+    }
+    const auto err = unknown_naming_dialect_error("plexo");
+    REQUIRE(err.has_value());
+    CHECK(err.value_or("").contains("unknown naming dialect 'plexo'"));
+    CHECK(err.value_or("").contains("plexos"));
+  }
+
+  const auto dir = test::unique_test_dir("naming_dialect_select");
+  const auto write_case = [&dir](std::string_view dialect)
+  {
+    std::string json {kCanonicalPlanning};
+    const std::string_view anchor {R"("demand_fail_cost": 1000)"};
+    const auto pos = json.find(anchor);
+    REQUIRE(pos != std::string::npos);
+    json.insert(pos, std::format(R"("naming_dialect": "{}", )", dialect));
+    std::string out_dir = (dir / "out").string();
+    const std::string_view fmt_anchor {R"("output_format": "csv",)"};
+    const auto fpos = json.find(fmt_anchor);
+    REQUIRE(fpos != std::string::npos);
+    json.insert(fpos + fmt_anchor.size(),
+                std::format(R"( "output_directory": "{}",)", out_dir));
+    const auto stem = dir / std::format("case_{}", dialect);
+    std::ofstream(stem.string() + ".json") << json;
+    return stem.string();
+  };
+
+  SUBCASE("--naming-dialect typo fails before the parse")
+  {
+    const auto r = gtopt_main(MainOptions {
+        .planning_files = {write_case("plp")},
+        .naming_dialect = std::string {"plexo"},
+    });
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("unknown naming dialect 'plexo'"));
+  }
+
+  SUBCASE("model_options.naming_dialect typo in the JSON fails")
+  {
+    const auto r =
+        gtopt_main(MainOptions {.planning_files = {write_case("nope")}});
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().contains("unknown naming dialect 'nope'"));
+  }
+
+  SUBCASE("a known dialect in the JSON still runs")
+  {
+    const auto r =
+        gtopt_main(MainOptions {.planning_files = {write_case("plexos")}});
+    CHECK(r.has_value());
   }
 }

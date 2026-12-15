@@ -18,9 +18,12 @@ where the user has deliberately not declared any inter-area links.
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 from typing import Any
 
+from gtopt_shared.cli_flags import apply_spill_om_cost
 from gtopt_shared.json_planning import (  # noqa: F401  pylint: disable=unused-import
     build_json_item,
     write_planning as write_planning,  # explicit re-export (back-compat)
@@ -55,6 +58,7 @@ def build_options(
     use_single_bus: bool = True,
     use_kirchhoff: bool = False,
     hydro_topology: bool = False,
+    spill_om_cost: float | None = None,
 ) -> dict[str, Any]:
     """Map :class:`StudySpec` onto gtopt's top-level ``options`` block.
 
@@ -95,6 +99,8 @@ def build_options(
     }
     if hydro_topology:
         model_options["auto_scale"] = True
+    # Reservoir-gate spill O&M tie-break [USD/hm3] (--spill-om-cost).
+    apply_spill_om_cost(model_options, spill_om_cost)
     return {
         "annual_discount_rate": study.discount_rate,
         "output_format": "csv",
@@ -379,9 +385,8 @@ def build_demands(
 # Minimum |reactance| (p.u.) for a circuit, so the DC flow equation
 # f = (θ_a − θ_b) / X stays well-posed on bus-tie / zero-impedance links.
 _MIN_REACTANCE = 1.0e-5
-# Large finite tmax for circuits with no declared rating.
-_UNLIMITED_RATING = 99999.0
-
+# A circuit with no declared rating gets NO tmax (absent = unlimited in
+# gtopt), never a finite placeholder.
 
 def _net_bus_ref(number: int) -> str:
     """gtopt bus reference name for a PSR network bus number."""
@@ -474,9 +479,11 @@ def _build_boundary_cut_csv(cuts: list[tuple[str, float, float]]) -> str:
     names = [c[0] for c in cuts]
     rhs = sum(wv * eini for _, wv, eini in cuts)
     coeffs = [-wv for _, wv, _ in cuts]
-    header = "iteration,scene,rhs," + ",".join(names)
-    row = "1,1," + repr(rhs) + "," + ",".join(repr(c) for c in coeffs)
-    return header + "\n" + row + "\n"
+    buf = io.StringIO()
+    out = csv.writer(buf, lineterminator="\n")
+    out.writerow(["iteration", "scene", "rhs", *names])
+    out.writerow([1, 1, repr(rhs), *(repr(c) for c in coeffs)])
+    return buf.getvalue()
 
 
 def _inflow_sched(daily: list[float], study: StudySpec) -> Any:
@@ -503,10 +510,123 @@ def _inflow_sched(daily: list[float], study: StudySpec) -> Any:
     return [stage_block]
 
 
+# PSR SDDP default price of a violated minimum turbined flow / priority
+# irrigation (SDDP Manual de Metodologia secs. 3.3.3, 4.7): 1.1 x deficit
+# cost x the production factors of the plant and of the plants downstream.
+_QMIN_PRIORITY_FACTOR = 1.1
+
+
+def _qmin_soft_costs(
+    hydros: list[HydroSpec], study: StudySpec, codes: set[int]
+) -> dict[int, float]:
+    """PSR soft price [$/(m³/s·h)] of the ``QMin`` floor of each plant in *codes*.
+
+    ``1.1 x deficit cost x Σ fp_med`` along the turbined path (``TAA``
+    chain) of the plant; a path without generation takes the largest sum of
+    the system (a zero price would leave the floor unpriced).
+    """
+    by_code = {h.code: h for h in hydros}
+
+    def acc(code: int) -> float:
+        total, seen = 0.0, set()
+        cur: int | None = code
+        while cur is not None and cur in by_code and cur not in seen:
+            seen.add(cur)
+            total += max(by_code[cur].fp_med, 0.0)
+            cur = by_code[cur].downstream_code
+        return total
+
+    fp = {h.code: acc(h.code) for h in hydros}
+    fallback = max(fp.values(), default=0.0) or 1.0
+    return {
+        c: _QMIN_PRIORITY_FACTOR * study.deficit_cost * (fp[c] or fallback)
+        for c in codes
+    }
+
+
+def _qmin_floors(
+    hydros: list[HydroSpec], study: StudySpec, *, screen: bool = True
+) -> dict[int, float]:
+    """Minimum turbined flow [m³/s] (``chidro`` ``QMin``) per plant code.
+
+    Capped at the turbine capacity (``QMax``) and at the lowest available
+    power of the horizon over the production factor (``power = fp·flow``
+    cannot exceed the generator's ``pmax``).  With ``screen`` (``--qmin
+    hard``) also at a deliverability screen: the lowest natural inflow of
+    the plant and of every plant whose turbined or spilled water reaches
+    it, plus the storage of those reservoirs above their minimum spread
+    over the horizon, less the floor already assigned to upstream plants
+    (processed first) out of the same water.  A soft floor (``screen``
+    False) is priced, so it needs no deliverability screen.  A unit
+    committed off does not turbine (floor 0).  Each reduction is logged.
+    """
+    block_hours = study.block_hours or (
+        _stage_hours(study.stage_type) / max(study.num_blocks, 1)
+    )
+    hours = max(study.num_stages * study.num_blocks * block_hours, 1.0)
+    by_code = {h.code: h for h in hydros}
+    feeds: dict[int, list[int]] = {}
+    for h in hydros:
+        for d in (h.downstream_code, h.spill_downstream_code):
+            if d is not None and d != h.code:
+                feeds.setdefault(d, []).append(h.code)
+
+    def closure(code: int) -> set[int]:
+        seen, todo = {code}, [code]
+        while todo:
+            for up in feeds.get(todo.pop(), []):
+                if up not in seen:
+                    seen.add(up)
+                    todo.append(up)
+        return seen
+
+    floors: dict[int, float] = {}
+    assigned: dict[int, float] = {}
+    candidates = sorted(
+        (h for h in hydros if h.qmin > 0.0), key=lambda h: len(closure(h.code))
+    )
+    for h in candidates:
+        cap = h.qmin if h.committed else 0.0
+        if h.qmax > 0.0:
+            cap = min(cap, h.qmax)
+        if h.fp_med > 0.0:
+            pmax = min(h.max_gen) if h.max_gen else h.p_inst
+            cap = min(cap, max(pmax, 0.0) / h.fp_med)
+        up = closure(h.code)
+        water = sum(
+            min(by_code[c].inflow_profile)
+            if by_code[c].inflow_profile
+            else by_code[c].inflow
+            for c in up
+        ) + sum(
+            max(0.0, by_code[c].eini - by_code[c].vmin)
+            for c in up
+            if by_code[c].vmax > 0.0
+        ) / (hours * _FLOW_CONVERSION_RATE)
+        water -= sum(assigned.get(c, 0.0) for c in up if c != h.code)
+        if screen:
+            cap = min(cap, max(water, 0.0))
+        if cap < h.qmin - 1e-9:
+            logger.info(
+                "hydro %s: minimum turbined flow QMin %.6g -> %.6g m3/s "
+                "(turbine / available power / deliverable water)",
+                h.name,
+                h.qmin,
+                cap,
+            )
+        if cap > 0.0:
+            floors[h.code] = cap
+            assigned[h.code] = cap
+        else:
+            assigned[h.code] = 0.0
+    return floors
+
+
 def _build_water_network(
     hydros: list[Any],
     junctions_by_code: dict[int, str],
     study: StudySpec,
+    qmin: str = "soft",
 ) -> tuple[
     list[dict[str, Any]],
     list[dict[str, Any]],
@@ -530,7 +650,13 @@ def _build_water_network(
     * a **Turbine** debiting the plant's junction and crediting the
       junction of the plant receiving the turbined water (``TAA``); a blank
       ``TAA`` sends the turbined water to sea;
-    * a **Flow** injecting the natural inflow [m³/s] into the junction.
+    * a **Flow** injecting the natural inflow [m³/s] into the junction;
+    * with a ``QMin`` > 0 (minimum TURBINED flow) and ``qmin`` ``"soft"``
+      (default) or ``"hard"``, the turbine takes its water from its own
+      junction, fed only by a waterway whose ``fmin`` is the floor of
+      :func:`_qmin_floors`; ``"soft"`` prices its violation
+      (``fmin_fcost``, :func:`_qmin_soft_costs`), ``"hard"`` makes it a
+      binding rule after the deliverability screen; ``"off"`` ignores it.
 
     Returns ``(junction_array, reservoir_array, turbine_array, flow_array,
     waterway_array, boundary_cut_csv)`` — the last is ``None`` when no reservoir carries a
@@ -565,9 +691,27 @@ def _build_water_network(
             )
         junction_array.append(jitem)
 
+    if qmin not in ("soft", "hard", "off"):
+        raise ValueError(f"qmin must be soft/hard/off, not {qmin!r}")
+    floors = _qmin_floors(hydros, study, screen=qmin == "hard") if qmin != "off" else {}
+    floor_costs = _qmin_soft_costs(hydros, study, set(floors)) if qmin == "soft" else {}
     ruid = tuid = fuid = 1
     for h in hydros:
         jname = junctions_by_code[h.code]
+        t_src = jname
+        if h.code in floors:
+            t_src = f"jt_{_hy_ref(h.name)}"
+            junction_array.append({"uid": len(junction_array) + 1, "name": t_src})
+            arc: dict[str, Any] = {
+                "uid": len(waterway_array) + 1,
+                "name": f"qmin_{_hy_ref(h.name)}",
+                "junction_a": jname,
+                "junction_b": t_src,
+                "fmin": floors[h.code],
+            }
+            if h.code in floor_costs:
+                arc["fmin_fcost"] = floor_costs[h.code]
+            waterway_array.append(arc)
         if h.vmax > 0.0:
             res_name = f"rs_{_hy_ref(h.name)}"
             reservoir = {
@@ -615,7 +759,7 @@ def _build_water_network(
             build_json_item(
                 uid=tuid,
                 name=f"tb_{_hy_ref(h.name)}",
-                junction_a=jname,
+                junction_a=t_src,
                 junction_b=junctions_by_code.get(h.downstream_code),
                 generator=h.name,
                 production_factor=h.fp_med if h.fp_med > 0.0 else None,
@@ -667,6 +811,8 @@ def _build_multibus_planning(
     name: str,
     hydro_cost: float = 0.0,
     hydro_topology: bool = False,
+    qmin: str = "soft",
+    spill_om_cost: float | None = None,
 ) -> dict[str, Any]:
     """Assemble a multi-bus DC OPF planning from the PSR network entities."""
     live = {b.number for b in buses}
@@ -689,21 +835,24 @@ def _build_multibus_planning(
         x = c.reactance_pu
         if abs(x) < _MIN_REACTANCE:
             x = _MIN_REACTANCE if x >= 0 else -_MIN_REACTANCE
-        tmax = c.rating if c.rating > 0 else _UNLIMITED_RATING
         # PSR circuit names repeat (96 dups in the GUA case); the uid
         # suffix guarantees the unique Line name gtopt requires.
         label = (c.name or f"l{c.from_bus}_{c.to_bus}").replace(" ", "_")
-        line_array.append(
-            {
-                "uid": uid,
-                "name": f"{label}_{uid}",
-                "bus_a": _net_bus_ref(c.from_bus),
-                "bus_b": _net_bus_ref(c.to_bus),
-                "reactance": x,
-                "tmax_ab": tmax,
-                "tmax_ba": tmax,
-            }
-        )
+        line_entry: dict[str, Any] = {
+            "uid": uid,
+            "name": f"{label}_{uid}",
+            "bus_a": _net_bus_ref(c.from_bus),
+            "bus_b": _net_bus_ref(c.to_bus),
+            "reactance": x,
+        }
+        # Per-unit R (no ``voltage`` → per-unit impedances, like X); kept
+        # so the losses can be turned on, see ``use_line_losses`` below.
+        if c.resistance > 0.0:
+            line_entry["resistance"] = c.resistance
+        if c.rating > 0:
+            line_entry["tmax_ab"] = c.rating
+            line_entry["tmax_ba"] = c.rating
+        line_array.append(line_entry)
         uid += 1
 
     gen_array: list[dict[str, Any]] = []
@@ -794,13 +943,19 @@ def _build_multibus_planning(
         use_single_bus=False,
         use_kirchhoff=True,
         hydro_topology=hydro_topology,
+        spill_om_cost=spill_om_cost,
     )
+    if any("resistance" in ln for ln in line_array):
+        # The .dat path never modelled losses: the lines carry their R, the
+        # losses stay off unless a run sets ``use_line_losses`` (gtopt's
+        # default would turn them on).
+        options["model_options"]["use_line_losses"] = False
 
     cut_csv: str | None = None
     if hydro_topology and dispatched_hydros:
         junctions_by_code = {h.code: f"jn_{_hy_ref(h.name)}" for h in dispatched_hydros}
         jn, rs, tb, fl, ww, cut_csv = _build_water_network(
-            dispatched_hydros, junctions_by_code, study
+            dispatched_hydros, junctions_by_code, study, qmin=qmin
         )
         system["junction_array"] = jn
         if ww:
@@ -868,6 +1023,8 @@ def build_planning(
     circuits: list[Any] | None = None,
     hydro_cost: float = 0.0,
     hydro_topology: bool = False,
+    qmin: str = "soft",
+    spill_om_cost: float | None = None,
 ) -> dict[str, Any]:
     """Assemble the full gtopt planning JSON.
 
@@ -885,7 +1042,10 @@ def build_planning(
 
     ``hydro_cost`` is the uniform hydro opportunity cost [$/MWh] applied
     to every (zero-fuel) hydro generator — a stand-in for the PSR water
-    value used only when ``hydro_topology`` is off.
+    value used only when ``hydro_topology`` is off.  ``qmin`` emits the
+    ``QMin`` minimum turbined flow on the hydraulic network (see
+    :func:`_build_water_network`): ``"soft"`` (default, priced),
+    ``"hard"`` (screened binding floor) or ``"off"`` (ignored).
     """
     if buses and circuits:
         return _build_multibus_planning(
@@ -898,6 +1058,8 @@ def build_planning(
             name=name,
             hydro_cost=hydro_cost,
             hydro_topology=hydro_topology,
+            qmin=qmin,
+            spill_om_cost=spill_om_cost,
         )
 
     if not systems:
@@ -933,7 +1095,9 @@ def build_planning(
     )
 
     return {
-        "options": build_options(study, use_single_bus=use_single_bus),
+        "options": build_options(
+            study, use_single_bus=use_single_bus, spill_om_cost=spill_om_cost
+        ),
         "simulation": build_simulation(study),
         "system": {
             "name": name,

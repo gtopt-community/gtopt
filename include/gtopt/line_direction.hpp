@@ -119,6 +119,10 @@ struct LineClass
 struct LineDecision
 {
   Verdict verdict {Verdict::both};  ///< flow direction applied
+  /// LinDistFlow reactive-flow direction (`Line.qflow`), certified on
+  /// the reactive-sign classes of the buses (independent of `verdict`):
+  /// `ab` → Q ≥ 0, `ba` → Q ≤ 0, `both` → free.  Never `dead_end`.
+  Verdict q_verdict {Verdict::both};
 };
 
 /// Aggregate counts for logging / tests.

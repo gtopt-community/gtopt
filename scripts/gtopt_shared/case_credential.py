@@ -34,6 +34,9 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Iterable
 
+from gtopt_shared.atomic_write import write_bytes_atomic
+from gtopt_shared.json_input import is_json_name, load_json, resolve_json_path
+
 logger = logging.getLogger(__name__)
 
 CREDENTIAL_FORMAT = "gtopt-case-credential"
@@ -65,7 +68,15 @@ _TABLE_SUFFIXES = (
     ".feather",
     ".arrow",
 )
-_REF_SUFFIXES = (".pampl", ".json", ".csv", ".parquet", ".prm")
+_REF_SUFFIXES = (
+    ".pampl",
+    ".json",
+    ".json.gz",
+    ".json.zst",
+    ".csv",
+    ".parquet",
+    ".prm",
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -252,7 +263,7 @@ def _role_for(path: Path) -> str:
         return "pampl"
     if name.endswith(".prm"):
         return "solver_param_file"
-    if name.endswith(".json"):
+    if is_json_name(name):
         return "system_file"
     if name.endswith(_TABLE_SUFFIXES):
         return "input_table"
@@ -293,7 +304,7 @@ def collect_case_files(
     planning_json = planning_json.resolve()
     base = planning_json.parent
     if planning is None:
-        planning = json.loads(planning_json.read_text(encoding="utf-8"))
+        planning = load_json(planning_json)
     options = planning.get("options", {}) if isinstance(planning, dict) else {}
     input_dir = base / str(options.get("input_directory", "input"))
     out_dir = base / str(options.get("output_directory", "output"))
@@ -318,6 +329,9 @@ def collect_case_files(
             continue
         for root in (base, input_dir):
             cand = Path(value) if Path(value).is_absolute() else root / value
+            # A named x.json stored as x.json.zst: certify the file gtopt
+            # reads (its bytes on disk, compressed).
+            cand = resolve_json_path(cand)
             if cand.is_file() and not _skip(cand):
                 role = "boundary_cuts" if key == "cuts_file" else _role_for(cand)
                 found[cand.resolve()] = role
@@ -410,7 +424,7 @@ def build_credential(
     planning_json = Path(planning_json).resolve()
     base = planning_json.parent
     if planning is None:
-        planning = json.loads(planning_json.read_text(encoding="utf-8"))
+        planning = load_json(planning_json)
     files = collect_case_files(planning_json, planning)
     seen = {p for _, p in files}
     for role, p in extra_files:
@@ -537,9 +551,7 @@ def write_credential(
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(path)
+    write_bytes_atomic(path, data)
 
 
 def emit_case_credential(

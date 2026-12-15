@@ -138,3 +138,18 @@ def test_build_excel_requires_openpyxl(
     monkeypatch.setitem(sys.modules, "openpyxl", None)
     with pytest.raises(ImportError, match="openpyxl is required"):
         ew.build_plp_excel({}, tmp_path, tmp_path / "o.xlsx", {})
+
+
+def test_sheet_descriptions_without_igtopt(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name.startswith("igtopt"):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, "igtopt.template_builder", raising=False)
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    assert not ew._sheet_descriptions()  # pylint: disable=protected-access
+    rows = ew._intro_lines([("bus_array", "System")])  # pylint: disable=protected-access
+    assert ("bus_array", "System", "", "TABLE") in rows

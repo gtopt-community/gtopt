@@ -79,8 +79,8 @@ UC.jl problems map onto gtopt's native unit-commitment formulation:
   ``System::expand_batteries()`` auto-instantiates the discharge
   Generator / charge Demand / linking Converter at LP-build time;
   ``charge_cost`` rides on the synthetic Demand as a negative
-  ``fcost`` so the demand-LP substitution stamps it onto the
-  charging column with the correct positive sign.
+  ``sink_price``, so the charging column pays ``+charge_cost`` per MWh
+  with no objective constant.
 * **relax: true** by default so the LP relaxation solves with any LP
   backend (HiGHS / CLP / CPLEX).  Drop ``--relax`` from the CLI to emit
   MIP commitment (requires a MIP solver loaded at run time).
@@ -1506,7 +1506,7 @@ def convert(  # pylint: disable=too-many-locals,too-many-statements,too-many-bra
         # ``System::expand_batteries()`` forwards ``discharge_cost``
         # onto the synthetic discharge ``Generator.gcost`` and
         # ``charge_cost`` (negated) onto the synthetic charge
-        # ``Demand.fcost`` — both pipelines are TB-compatible.
+        # ``Demand.sink_price`` — both pipelines are TB-compatible.
         def _cost_value(raw: Any) -> Any:
             if isinstance(raw, list):
                 return [list(_time_series(raw, T))]

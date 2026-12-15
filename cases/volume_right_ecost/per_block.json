@@ -1,0 +1,80 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1,
+      "demand_fail_cost": 1000
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1.0
+      },
+      {
+        "uid": 2,
+        "duration": 2.0
+      },
+      {
+        "uid": 3,
+        "duration": 3.0
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 3
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "vr_ecost_per_block",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1"
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": 1,
+        "capacity": 10.0
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g1",
+        "bus": 1,
+        "gcost": 10.0,
+        "capacity": 20.0
+      }
+    ],
+    "volume_right_array": [
+      {
+        "uid": 1,
+        "name": "vr_econ",
+        "purpose": "economy",
+        "emin": 0.0,
+        "emax": 4.0,
+        "eini": 4.0,
+        "fmax": 0.0,
+        "ecost": 100.0,
+        "ecost_mode": "per_block"
+      }
+    ]
+  }
+}

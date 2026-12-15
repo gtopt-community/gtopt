@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthorizedJob, softStopJob, stopJob } from "@/lib/jobs";
+import { getAuthorizedJob, killJob, softStopJob, stopJob } from "@/lib/jobs";
 import { createLogger } from "@/lib/logger";
 import { JOB_KEY_HEADER } from "@/lib/jobaccess";
 
@@ -16,7 +16,10 @@ export const dynamic = "force-dynamic";
 //              start of each iteration; when found it finishes the iteration,
 //              saves all accumulated Benders cuts, and exits normally.
 //              For the monolithic solver use mode=force instead.
-//   mode=force — Send SIGTERM to the process immediately (hard stop).
+//   mode=force — Send one SIGTERM: gtopt's graceful "save and stop" (cuts,
+//              outputs, status "stopped", exit 4).  A second request makes it
+//              a fast stop (exit 5), a third an immediate exit (exit 6).
+//   mode=kill  — Send SIGKILL (last resort: nothing more is saved).
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ token: string }> }
@@ -42,21 +45,35 @@ export async function POST(
   }
 
   if (mode === "force") {
-    // Hard stop: send SIGTERM immediately
+    // Graceful stop request: one SIGTERM (gtopt counts them)
     const signaled = await stopJob(token);
     log.info(`POST /api/jobs/${token}/stop(force): signaled=${signaled}`);
     return NextResponse.json({
       mode: "force",
       message: signaled
-        ? "SIGTERM sent to job process"
+        ? "SIGTERM sent: gtopt saves cuts and outputs, then stops"
         : "Job process not found (may have already exited)",
       stopped: signaled,
     });
   }
 
+  if (mode === "kill") {
+    const killed = await killJob(token);
+    log.info(`POST /api/jobs/${token}/stop(kill): signaled=${killed}`);
+    return NextResponse.json({
+      mode: "kill",
+      message: killed
+        ? "SIGKILL sent to job process"
+        : "Job process not found (may have already exited)",
+      stopped: killed,
+    });
+  }
+
   if (mode !== "soft") {
     return NextResponse.json(
-      { error: `Invalid mode "${mode}". Accepted values: "soft", "force"` },
+      {
+        error: `Invalid mode "${mode}". Accepted values: "soft", "force", "kill"`,
+      },
       { status: 400 }
     );
   }

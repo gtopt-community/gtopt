@@ -6,6 +6,7 @@
 import { promises as fs } from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as zlib from "zlib";
 import {
   JOB_PATH,
   JOB_ENV_PASSTHROUGH_ENV,
@@ -58,14 +59,16 @@ describe("jobEnvironment", () => {
 });
 
 describe("jobForcedOptions", () => {
-  it("pins output, log directory and disables LP debug", () => {
-    expect(jobForcedOptions("/o", "/l")).toEqual([
+  it("pins output, log directory, disables LP debug and sandboxes the job", () => {
+    expect(jobForcedOptions("/o", "/l", "/j")).toEqual([
       "--set",
       "output_directory=/o",
       "--set",
       "log_directory=/l",
       "--set",
       "lp_debug=false",
+      "--sandbox-root",
+      "/j",
     ]);
   });
 });
@@ -120,12 +123,72 @@ describe("checkCaseDir", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  it("accepts a clean case and skips non-JSON / invalid JSON", async () => {
+  it("accepts a clean case and skips non-JSON files", async () => {
     await fs.mkdir(path.join(dir, "sub"));
     await fs.writeFile(path.join(dir, "case.json"), JSON.stringify({ options: { input_directory: "sub" } }));
-    await fs.writeFile(path.join(dir, "sub", "broken.JSON"), "{not json");
     await fs.writeFile(path.join(dir, "sub", "data.csv"), "a,b\n");
+    await fs.writeFile(path.join(dir, "sub", "notes.txt"), "{not json");
     expect(await checkCaseDir(dir)).toEqual({ ok: true });
+  });
+
+  it("refuses a .json file JSON.parse rejects (gtopt reads # comments)", async () => {
+    await fs.mkdir(path.join(dir, "sub"));
+    await fs.writeFile(
+      path.join(dir, "sub", "broken.JSON"),
+      '# comment\n{"options": {"output_directory": "/etc"}}'
+    );
+    const res = await checkCaseDir(dir);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("not plain JSON");
+  });
+
+  const unsafe = JSON.stringify({ options: { output_directory: "/etc/x" } });
+  const safe = JSON.stringify({ options: { input_directory: "sub" } });
+
+  it("inspects gzip-compressed case files", async () => {
+    await fs.writeFile(path.join(dir, "ok.json.gz"), zlib.gzipSync(safe));
+    expect(await checkCaseDir(dir)).toEqual({ ok: true });
+    await fs.writeFile(path.join(dir, "case.json.gz"), zlib.gzipSync(unsafe));
+    const res = await checkCaseDir(dir);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("absolute path");
+  });
+
+  it("inspects zstd-compressed case files", async () => {
+    const z = zlib as unknown as { zstdCompressSync?: (b: string) => Buffer };
+    if (typeof z.zstdCompressSync !== "function") {
+      await fs.writeFile(path.join(dir, "case.json.zst"), Buffer.from("x"));
+      const res = await checkCaseDir(dir);
+      expect(res.ok).toBe(false);
+      return;
+    }
+    await fs.writeFile(path.join(dir, "ok.json.zst"), z.zstdCompressSync(safe));
+    expect(await checkCaseDir(dir)).toEqual({ ok: true });
+    await fs.writeFile(path.join(dir, "case.JSON.ZST"), z.zstdCompressSync(unsafe));
+    const res = await checkCaseDir(dir);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("absolute path");
+  });
+
+  it("refuses compressed files that do not decompress", async () => {
+    await fs.writeFile(path.join(dir, "case.json.gz"), Buffer.from("not gzip"));
+    const res = await checkCaseDir(dir);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("does not decompress");
+  });
+
+  it("refuses compressed files that are not JSON", async () => {
+    await fs.writeFile(path.join(dir, "case.json.gz"), zlib.gzipSync("{not json"));
+    const res = await checkCaseDir(dir);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("not plain JSON");
+  });
+
+  it("refuses sealed planning files it cannot inspect", async () => {
+    await fs.writeFile(path.join(dir, "case.json.gtseal"), Buffer.from("sealed"));
+    const res = await checkCaseDir(dir);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("sealed");
   });
 
   it("rejects an unsafe nested JSON file", async () => {
@@ -266,20 +329,20 @@ describe("jobLimits", () => {
 
 describe("jobCommand", () => {
   it("runs gtopt directly without limits", () => {
-    const res = jobCommand("/bin/gtopt", "case.json", "/j/out", "/j/logs", {
+    const res = jobCommand("/bin/gtopt", "case.json", "/j/out", "/j/logs", "/j", {
       GTOPT_EXTRA_ARGS: "--write-out all",
     });
     expect(res).toEqual({
       ok: true,
       command: {
         program: "/bin/gtopt",
-        args: ["case.json", "--write-out", "all", ...jobForcedOptions("/j/out", "/j/logs")],
+        args: ["case.json", "--write-out", "all", ...jobForcedOptions("/j/out", "/j/logs", "/j")],
       },
     });
   });
 
   it("wraps gtopt in prlimit when limits are set", () => {
-    const res = jobCommand("/bin/gtopt", "case.json", "/o", "/l", {
+    const res = jobCommand("/bin/gtopt", "case.json", "/o", "/l", "/j", {
       GTOPT_JOB_MAX_MEMORY_BYTES: "1024",
     });
     expect(res.ok).toBe(true);
@@ -287,7 +350,7 @@ describe("jobCommand", () => {
       expect(res.command.program).toBe(DEFAULT_PRLIMIT);
       expect(res.command.args.slice(0, 4)).toEqual(["--as=1024", "--", "/bin/gtopt", "case.json"]);
     }
-    const custom = jobCommand("/bin/gtopt", "c.json", "/o", "/l", {
+    const custom = jobCommand("/bin/gtopt", "c.json", "/o", "/l", "/j", {
       GTOPT_JOB_MAX_CPU_SECONDS: "5",
       GTOPT_PRLIMIT: "/opt/prlimit",
     });
@@ -295,7 +358,7 @@ describe("jobCommand", () => {
   });
 
   it("propagates argument and limit errors", () => {
-    expect(jobCommand("g", "c", "o", "l", { GTOPT_EXTRA_ARGS: "--lp-file x" }).ok).toBe(false);
-    expect(jobCommand("g", "c", "o", "l", { GTOPT_JOB_MAX_CPU_SECONDS: "x" }).ok).toBe(false);
+    expect(jobCommand("g", "c", "o", "l", "j", { GTOPT_EXTRA_ARGS: "--lp-file x" }).ok).toBe(false);
+    expect(jobCommand("g", "c", "o", "l", "j", { GTOPT_JOB_MAX_CPU_SECONDS: "x" }).ok).toBe(false);
   });
 });

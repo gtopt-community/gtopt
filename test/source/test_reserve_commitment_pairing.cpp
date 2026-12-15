@@ -14,14 +14,14 @@
 #include <string>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/waterway_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -65,7 +65,7 @@ struct LpResult
 
 LpResult build_and_solve(const std::string& system_json, bool solve = true)
 {
-  const auto sys = daw::json::from_json<System>(system_json);
+  const auto sys = gtopt::test_json::system_from_json(system_json);
   PlanningOptions popts;
   popts.model_options.demand_fail_cost = 1000.0;
   popts.model_options.scale_objective = 1.0;
@@ -220,7 +220,7 @@ TEST_CASE("Waterway self-loop is detected across uid / name")  // NOLINT
   // junction_a = 1 and junction_b = "j1" are the same junction: the
   // waterway is a self-loop and emits no flow column (the raw SingleId
   // compare missed it).
-  const auto sys = daw::json::from_json<System>(R"({
+  const auto sys = gtopt::test_json::system_from_json(R"({
    "name":"loop","bus_array":[{"uid":1,"name":"b1"}],
    "junction_array":[{"uid":1,"name":"j1","drain":true}],
    "waterway_array":[{"uid":1,"name":"w","junction_a":1,

@@ -89,14 +89,14 @@ jobs:
           uv pip install --system "$(grep -o 'pyarrow[<>=,0-9]*' guiservice/pyproject.toml | head -1)" networkx
 
       - name: ruff (lint)
-        run: ruff check guiservice/app.py guiservice/gtopt_gui.py guiservice/gtopt_guisrv.py
+        run: ruff check guiservice/app.py guiservice/gtopt_gui.py guiservice/gtopt_guisrv.py guiservice/_geo.py guiservice/_map_routes.py guiservice/catalog_gen.py
 
       - name: pylint
-        run: pylint --jobs=0 --rcfile=.pylintrc guiservice/app.py guiservice/gtopt_gui.py guiservice/gtopt_guisrv.py
+        run: pylint --jobs=0 --rcfile=.pylintrc guiservice/app.py guiservice/gtopt_gui.py guiservice/gtopt_guisrv.py guiservice/_geo.py guiservice/_map_routes.py guiservice/catalog_gen.py
 
       - name: mypy
         run: |
-          mypy guiservice/app.py guiservice/gtopt_gui.py guiservice/gtopt_guisrv.py \
+          mypy guiservice/app.py guiservice/gtopt_gui.py guiservice/gtopt_guisrv.py guiservice/_geo.py guiservice/_map_routes.py guiservice/catalog_gen.py \
             --ignore-missing-imports
 
       - name: ty (advisory, non-blocking)

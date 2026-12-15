@@ -31,6 +31,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import gtopt_result_stream
+
 #: (label, source, buses 1-based, MW, pf, published loss kW, published Vmin)
 DG_ROWS: list[tuple[str, str, list[int], list[float], float, float, float]] = [
     (
@@ -269,14 +271,8 @@ def gtopt_case(
 
 
 def _col(out: Path, cls: str, fld: str) -> dict[int, float]:
-    path = out / cls / f"{fld}_sol_s0_p0.csv"
-    vals: dict[int, float] = {}
-    if not path.exists():
-        path = out / cls / f"{fld}_sol.csv"
-    for row in path.read_text().splitlines()[1:]:
-        parts = row.split(",")
-        vals[int(float(parts[-2]))] = float(parts[-1])
-    return vals
+    """``{uid: value}`` of ``<cls>/<fld>_sol`` in any output layout."""
+    return gtopt_result_stream.uid_values(out, f"{cls}/{fld}_sol")
 
 
 def gtopt_run(gtopt: str, case: dict[str, Any], d: Path) -> dict[str, Any]:
@@ -309,9 +305,7 @@ def gtopt_run(gtopt: str, case: dict[str, Any], d: Path) -> dict[str, Any]:
         "vmax": max(v.values()),
         "gen": gen,
     }
-    if (out / "Generator" / "capainst_sol_s0_p0.csv").exists() or (
-        out / "Generator" / "capainst_sol.csv"
-    ).exists():
+    if gtopt_result_stream.has_stream(out, "Generator/capainst_sol"):
         res["capainst"] = _col(out, "Generator", "capainst")
     return res
 

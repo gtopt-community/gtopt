@@ -21,7 +21,12 @@ Modes (``--falla-segments`` / ``--deficit-segments``):
 * ``all`` emits the native stepwise curve ``Demand.fail_segments``
   (``[{fraction, cost}, …, {cost}]``, last segment open — see
   :func:`fail_segments`) on a single demand per bus;
-* ``split`` keeps the legacy sibling-demand split described above.
+* ``split`` keeps the legacy sibling-demand split described above
+  (PLP / SDDP only).
+
+``ose2gtopt --falla-segments`` offers ``first`` / ``all``
+(:data:`FIRST_ALL_SEGMENT_CHOICES`): ``first`` writes the one-segment
+curve of :func:`first_fail_segment`.
 
 Everything here is I/O-free so each converter keeps its own source
 parsing.
@@ -33,8 +38,10 @@ from typing import Any, Dict, Final, List, Sequence, Tuple
 
 __all__ = [
     "DEFAULT_TIER_SEGMENTS",
+    "FIRST_ALL_SEGMENT_CHOICES",
     "TIER_SEGMENT_CHOICES",
     "fail_segments",
+    "first_fail_segment",
     "pct_fractions",
     "split_fractions",
     "tier_name",
@@ -44,7 +51,11 @@ __all__ = [
 
 #: CLI choices shared by ``--falla-segments`` / ``--deficit-segments``.
 TIER_SEGMENT_CHOICES: Final[Tuple[str, ...]] = ("first", "all", "split")
-#: Default mode — a single demand priced at the first tier.
+#: Choices of converters whose source has a native curve but no
+#: sibling-demand split (``ose2gtopt --falla-segments``).
+FIRST_ALL_SEGMENT_CHOICES: Final[Tuple[str, ...]] = ("first", "all")
+#: Default mode of every converter (owner decision 2026-12-10) — a single
+#: demand priced at the first tier; ``all`` (the full curve) is opt-in.
 DEFAULT_TIER_SEGMENTS: Final[str] = "first"
 
 
@@ -124,3 +135,13 @@ def fail_segments(
     ]
     segs.append({"cost": costs[-1]})
     return segs
+
+
+def first_fail_segment(cost: Any) -> List[Dict[str, Any]]:
+    """The ``first`` curve: one segment, 100 % of ``lmax`` at *cost*.
+
+    ``[{"fraction": 1.0, "cost": cost}]`` — every MW of the demand is
+    curtailable at the first tier's cost, the usual OSE2000 / PLP practice
+    of pricing all unserved energy at the first failure tier.
+    """
+    return [{"fraction": 1.0, "cost": cost}]

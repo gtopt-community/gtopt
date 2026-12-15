@@ -59,6 +59,11 @@ public:
   /// its spill-check output stream [MWh] (battery_flow_mode.hpp).
   static constexpr std::string_view FlowName {"flow"};
   static constexpr std::string_view SpillName {"spill"};
+  /// `single` flow with `cost_eps > 0` only: the throughput column
+  /// u = |p| and its two rows u ≥ p, u ≥ −p (battery_flow_mode.hpp).
+  static constexpr std::string_view ThroughputName {"throughput"};
+  static constexpr std::string_view ThroughputPosName {"throughput_pos"};
+  static constexpr std::string_view ThroughputNegName {"throughput_neg"};
 
   using CapacityBase = CapacityObjectLP<Battery>;
   using StorageBase = StorageLP<CapacityObjectLP<Battery>>;
@@ -134,6 +139,14 @@ public:
                                          const StageLP& stage) const
   {
     return find_or_empty_inner(flow_cols, scenario, stage);
+  }
+
+  /// Throughput columns u = |p| of a `single`-flow battery; empty unless
+  /// its effective `cost_eps` > 0.
+  [[nodiscard]] const auto& throughput_cols_at(const ScenarioLP& scenario,
+                                               const StageLP& stage) const
+  {
+    return find_or_empty_inner(throughput_cols, scenario, stage);
   }
 
   /// True when this battery was built with `flow_mode = single`.
@@ -280,6 +293,8 @@ private:
   /// they enter (LMP of the spill report) and its inverse cost factor
   /// `scale_objective / (probability·discount·duration)`.
   STBIndexHolder<ColIndex> flow_cols;
+  /// `single` flow with `cost_eps > 0`: throughput columns u ≥ |p|.
+  STBIndexHolder<ColIndex> throughput_cols;
   STBIndexHolder<RowIndex> m_bus_rows_;
   STBIndexHolder<double> m_bus_icost_;
   double m_spill_tol_ {0.0};

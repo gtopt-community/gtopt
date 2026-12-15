@@ -42,6 +42,7 @@
 
 #include "cascade_helpers.hpp"
 #include "config_test_helpers.hpp"
+#include "output_stream_paths.hpp"
 
 namespace cfg = gtopt::test::config;
 
@@ -210,12 +211,13 @@ TEST_CASE(  // NOLINT
 {
   const cfg::RunTree t {"prec-output"};
   const cfg::ScopedEnv no_conf {"GTOPT_CONFIG", std::nullopt};
-  // Layout: parquet = <field>.parquet/scene=S/phase=P/part.parquet,
-  //         csv     = <field>_sS_pP.csv.
+  // Scene 0 / phase 0 file of either `output_partition` layout, resolved
+  // after the run (output_stream_paths.hpp).
   const auto gen_dir = t.out / "Generator";
-  const auto gen_parquet = gen_dir / "generation_sol.parquet" / "scene=0"
-      / "phase=0" / "part.parquet";
-  const auto gen_csv = gen_dir / "generation_sol_s0_p0.csv";
+  const auto gen_parquet = [&gen_dir]
+  { return gtopt::test::osp_parquet_leaf(gen_dir / "generation_sol.parquet"); };
+  const auto gen_csv = [&gen_dir]
+  { return gtopt::test::osp_csv_shard_file(gen_dir / "generation_sol"); };
   const auto body = [&](std::string_view fmt, std::string_view codec)
   {
     return std::format(R"("output_directory": "{}",
@@ -228,8 +230,8 @@ TEST_CASE(  // NOLINT
   SUBCASE("JSON output_compression=zstd is the codec on disk")
   {
     REQUIRE(prec_run(t, body("parquet", "zstd")) == 0);
-    REQUIRE(fs::exists(gen_parquet));
-    CHECK(prec_parquet_codec(gen_parquet) == parquet::Compression::ZSTD);
+    REQUIRE(fs::exists(gen_parquet()));
+    CHECK(prec_parquet_codec(gen_parquet()) == parquet::Compression::ZSTD);
   }
 
   SUBCASE("--set output_compression beats the JSON")
@@ -238,7 +240,7 @@ TEST_CASE(  // NOLINT
                      body("parquet", "zstd"),
                      MainOptions {.set_options = {"output_compression=snappy"}})
             == 0);
-    CHECK(prec_parquet_codec(gen_parquet) == parquet::Compression::SNAPPY);
+    CHECK(prec_parquet_codec(gen_parquet()) == parquet::Compression::SNAPPY);
   }
 
   SUBCASE("--output-format (CLI flag) beats --set output_format")
@@ -250,7 +252,7 @@ TEST_CASE(  // NOLINT
                          .set_options = {"output_format=parquet"},
                      })
             == 0);
-    CHECK(fs::exists(gen_csv));
+    CHECK(fs::exists(gen_csv()));
     CHECK_FALSE(fs::exists(gen_dir / "generation_sol.parquet"));
   }
 }

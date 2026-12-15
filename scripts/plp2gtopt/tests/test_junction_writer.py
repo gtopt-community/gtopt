@@ -990,15 +990,13 @@ def _rapel_parser() -> MockCentralParser:
     return MockCentralParser([_RAPEL_CENTRAL])
 
 
-# ELTORO is the never-drain sentinel (``_DRAIN_KILLED_RESERVOIRS``): it gets
-# NO reservoir storage-drain column, so its surplus must leave through the
-# modelled topology.  With ``ser_ver = 0`` that exit is now collapsed onto
-# ELTORO's OWN source-junction drain column (``drain = True`` +
-# ``drain_capacity = VertMax``) instead of a ``_ver`` arc to a synthetic
-# ``ELTORO_ocean`` node.  Every OTHER embalse drains via the reservoir
-# storage column and likewise emits no ``_ver`` arc — see the
-# ``_spillway_fields`` tests above.  We reuse the RAPEL geometry under the
-# ELTORO name to exercise that spill-topology path.
+# ELTORO (Laguna del Laja) is the never-drain sentinel
+# (``_DRAIN_KILLED_RESERVOIRS``).  Owner rule: NO spill and NO rebalse --
+# no reservoir storage drain, no ``_ver`` arc, no source self-drain, no
+# spill_junction (hence no spill travel link).  Its water leaves only
+# through the turbine and the seepage arcs.  We reuse the RAPEL geometry
+# (VertMax > 0, so the spill paths would otherwise be emitted) under the
+# ELTORO name.
 _ELTORO_CENTRAL = {**_RAPEL_CENTRAL, "name": "ELTORO", "number": 37}
 
 
@@ -1007,46 +1005,48 @@ def _eltoro_parser() -> MockCentralParser:
     return MockCentralParser([_ELTORO_CENTRAL])
 
 
-def test_embalse_ocean_junction_created():
-    """ELTORO (never-drain, bus>0, ser_hid/ser_ver=0): spill-exit self-drain.
+def _assert_eltoro_has_no_spill(result: Dict[str, Any]) -> None:
+    eltoro = next(r for r in result["reservoir_array"] if r["name"] == "ELTORO")
+    for key in ("spillway_cost", "spillway_capacity", "spill_junction"):
+        assert key not in eltoro, key
+    assert not any(k.startswith("spill_travel") for k in eltoro)
+    junction = next(j for j in result["junction_array"] if j["name"] == "ELTORO")
+    assert not junction.get("drain")
+    assert "drain_capacity" not in junction and "drain_cost" not in junction
+    names = [w["name"] for w in result["waterway_array"]]
+    assert not [n for n in names if n.startswith("ELTORO_ver")]
+    assert not [j for j in result["junction_array"] if j["name"].endswith("_ocean")]
 
-    ELTORO has NO reservoir storage-drain column (never-drain sentinel),
-    so the spillway (``ser_ver = 0``, ``VertMax > 0``) must dispose of
-    surplus water at a genuine basin exit.  Rather than synthesise an
-    ``ELTORO_ocean`` drain junction + an ``ELTORO_ver`` arc, the spill is
-    collapsed onto ELTORO's OWN junction drain column (``drain = True`` +
-    ``drain_capacity = VertMax``).  ZERO synthetic ocean junctions remain.
-    """
-    writer = JunctionWriter(central_parser=_eltoro_parser())
+
+@pytest.mark.parametrize("opts", [None, "legacy"])
+def test_eltoro_has_no_spill_and_no_rebalse(opts: Optional[str]) -> None:
+    """ELTORO with ser_ver = 0 and VertMax > 0: still no drain at all."""
+    writer = JunctionWriter(
+        central_parser=_eltoro_parser(),
+        options=_LEGACY_OPTS if opts else None,
+    )
+    _assert_eltoro_has_no_spill(writer.to_json_array()[0])
+
+
+def test_eltoro_with_ser_ver_has_no_spill_junction_nor_travel_link() -> None:
+    """ELTORO spilling (in PLP) to ABANICO: no spill_junction, no ``_ver``
+    arc, and a spill travel-time row finds no link to delay."""
+    from gtopt_shared.water_travel import (  # noqa: PLC0415
+        TravelTimeEntry,
+        apply_travel_time_table,
+    )
+
+    abanico = {**_RAPEL_CENTRAL, "name": "ABANICO", "number": 38, "type": "serie"}
+    eltoro = {**_ELTORO_CENTRAL, "ser_ver": 38, "ser_hid": 38}
+    writer = JunctionWriter(central_parser=MockCentralParser([eltoro, abanico]))
     result = writer.to_json_array()[0]
-
-    ocean_junctions = [j for j in result["junction_array"] if "ocean" in j["name"]]
-    assert ocean_junctions == []
-    eltoro_junction = next(j for j in result["junction_array"] if j["name"] == "ELTORO")
-    assert eltoro_junction["drain"] is True
-
-
-def test_embalse_ocean_junction_waterways_created():
-    """ELTORO gen path is on the Turbine; spill rides the source self-drain.
-
-    * gen via ``Turbine.junction_a`` (built-in waterway, no gen ocean arc)
-    * spill collapsed onto ELTORO's own junction drain column
-      (``drain_capacity = VertMax``) — no ``_ver → ocean`` arc, no ocean node.
-    """
-    writer = JunctionWriter(central_parser=_eltoro_parser(), options=_LEGACY_OPTS)
-    result = writer.to_json_array()[0]
-
-    # No spillway waterway terminates at a synthetic ocean drain.
-    to_ocean = [
-        w for w in result["waterway_array"] if w["junction_b"].endswith("_ocean")
-    ]
-    assert to_ocean == []
-
-    # The ELTORO source junction IS the spill-exit drain, carrying VertMax.
-    eltoro_junction = next(j for j in result["junction_array"] if j["name"] == "ELTORO")
-    assert eltoro_junction["drain"] is True
-    assert eltoro_junction["drain_capacity"] == pytest.approx(6000.0)
-    assert "drain_cost" not in eltoro_junction
+    _assert_eltoro_has_no_spill(result)
+    unmatched = apply_travel_time_table(
+        {"system": result}, {("spill", "ELTORO"): TravelTimeEntry(1.0)}
+    )
+    assert unmatched == ["spill:ELTORO"]
+    eltoro_rsv = next(r for r in result["reservoir_array"] if r["name"] == "ELTORO")
+    assert not any(k.startswith("spill_") for k in eltoro_rsv)
 
 
 def test_embalse_ocean_junction_turbine_created():
@@ -1150,39 +1150,6 @@ def test_embalse_with_bus_zero_self_drains_but_no_turbine():
     assert dam1_turbines == []
 
 
-def test_embalse_no_ver_waterway_junction_is_drain():
-    """ELTORO (never-drain, ser_ver==0) spills via its own source drain.
-
-    Pre-86616b80 the spillway (ser_ver=0) was modelled by ``drain=True``
-    on the central's own junction with no bound or cost — that free-drain
-    shortcut caused LMAULE / RALCO cascade infeasibilities.  The fix that
-    followed routed the spill via an explicit ``_ver`` arc to a synthetic
-    ``<central>_ocean`` drain.  That synthetic node is now collapsed back
-    onto the source junction: ELTORO is marked ``drain = True`` with the
-    spill cap ported onto ``drain_capacity = VertMax`` (mass-conserving —
-    only the surplus drains; productive water still leaves via the Turbine
-    built-in waterway).  No ``_ver`` arc and no ``ELTORO_ocean`` node are
-    emitted.  ELTORO is the never-drain SENTINEL only w.r.t. the reservoir
-    STORAGE-drain column (it has none); its junction-level spill drain is
-    the intended exit.
-    """
-    writer = JunctionWriter(central_parser=_eltoro_parser(), options=_LEGACY_OPTS)
-    result = writer.to_json_array()[0]
-
-    # ELTORO sheds its spill through its own source-junction drain.
-    eltoro_junction = next(j for j in result["junction_array"] if j["name"] == "ELTORO")
-    assert eltoro_junction["drain"] is True
-    assert eltoro_junction["drain_capacity"] == pytest.approx(6000.0)
-    # drain_cost is omitted when the test parser has no plpmat (no CVert).
-    assert "drain_cost" not in eltoro_junction
-
-    # No ``_ver`` arc and no synthetic ocean junction are emitted.
-    ver_ww = [w for w in result["waterway_array"] if w["name"].startswith("ELTORO_ver")]
-    assert ver_ww == []
-    ocean = [j for j in result["junction_array"] if j["name"].endswith("_ocean")]
-    assert ocean == []
-
-
 def test_embalse_vertmax_zero_is_drained_with_no_ver_arc():
     """A reservoir with ``VertMax == 0`` (no physical spillway) carries its
     spill on the reservoir storage-drain column and emits NO ``_ver`` arc /
@@ -1194,10 +1161,10 @@ def test_embalse_vertmax_zero_is_drained_with_no_ver_arc():
     result = writer.to_json_array()[0]
 
     # The drain is on the reservoir element (spillway_cost == 0, capacity
-    # omitted → C++ +6000 default).
+    # written explicitly: no table entry for RAPEL → 6000 m3/s fallback).
     rapel = next(r for r in result["reservoir_array"] if r["name"] == "RAPEL")
     assert rapel.get("spillway_cost") == 0.0
-    assert "spillway_capacity" not in rapel
+    assert rapel["spillway_capacity"] == 6000.0
 
     # No ``_ver`` arc and no synthetic ocean junction for RAPEL.
     rapel_ver = [
@@ -1215,8 +1182,12 @@ def test_embalse_vertmax_positive_disables_reservoir_drain():
     ``_RAPEL_CENTRAL`` (VertMax = 6000, terminal ser_ver = 0) sheds its spill
     via the junction self-drain capped at VertMax — never via the reservoir
     storage-drain column.  Keeping both would be a double escape path.
+    Legacy routing (``--spill-destination downstream``).
     """
-    writer = JunctionWriter(central_parser=_rapel_parser(), options=_LEGACY_OPTS)
+    writer = JunctionWriter(
+        central_parser=_rapel_parser(),
+        options={**_LEGACY_OPTS, "spill_destination": "downstream"},
+    )
     result = writer.to_json_array()[0]
 
     # Reservoir storage-drain is DISABLED: no spillway_cost / spillway_capacity.
@@ -1249,7 +1220,11 @@ def test_embalse_vertmax_positive_emits_ver_waterway_with_cvert():
     writer = JunctionWriter(
         central_parser=MockCentralParser([central]),
         plpmat_parser=_Plpmat(),
-        options={"drop_spillway_waterway": False, "auto_water_fail_cost": False},
+        options={
+            "drop_spillway_waterway": False,
+            "auto_water_fail_cost": False,
+            "spill_destination": "downstream",
+        },
     )
     result = writer.to_json_array()[0]
 
@@ -1257,11 +1232,12 @@ def test_embalse_vertmax_positive_emits_ver_waterway_with_cvert():
     cipreses = next(r for r in result["reservoir_array"] if r["name"] == "CIPRESES")
     assert "spillway_cost" not in cipreses
 
-    # A physical ``_ver`` waterway carries the spill, costed at CVert = 0.01.
+    # A physical ``_ver`` waterway carries the spill, costed at CVert:
+    # 0.01 $/dam³ × 3.6 = 0.036 $/(m³/s·h) (leemat.f:119, genpdver.f:159).
     ver = [w for w in result["waterway_array"] if w["name"].startswith("CIPRESES_ver")]
     assert len(ver) == 1
     assert ver[0].get("fmax") == 1000.0
-    assert ver[0].get("fcost") == 0.01
+    assert ver[0].get("fcost") == pytest.approx(0.036)
 
 
 def test_embalse_with_ver_waterway_junction_not_drain():
@@ -1660,8 +1636,14 @@ def _make_ralco_parser() -> MockCentralParser:
     )
 
 
-def test_cenpmax_emits_production_factor():
-    """Cenpmax curve emits a scaled PF entry and pins waterway fmax."""
+def test_cenpmax_discharge_limit_mode_emits_rdl():
+    """discharge_limit mode: the Pmax(V) curve is PLP's flow cap, a turbine RDL.
+
+    PLP ``FPmaxvol`` evaluates ``c_i + s_i * V`` (intercept form) on the
+    range segment and the flow is capped at ``Pmax(V) / Rendi``; below the
+    first breakpoint there is no curve cap.  The production factor is not
+    touched.
+    """
     central_parser = _make_ralco_parser()
     cenpmax = _MockCenpmaxParser(
         [
@@ -1678,6 +1660,124 @@ def test_cenpmax_emits_production_factor():
     writer = JunctionWriter(
         central_parser=central_parser,
         cenpmax_parser=cenpmax,
+        options={"cenpmax_mode": "discharge_limit"},
+    )
+    result = writer.to_json_array()[0]
+
+    assert result["reservoir_production_factor_array"] == []
+    rdls = result["reservoir_discharge_limit_array"]
+    assert len(rdls) == 1
+    rdl = rdls[0]
+    assert rdl["turbine"] == "RALCO"
+    assert rdl["reservoir"] == "RALCO_dam"
+    assert rdl["name"] == "RALCO_dam_pmax_dlim_1"
+    eff = 1.518
+    flow_ref = 690.0 / eff
+    segs = rdl["segments"]
+    assert segs[0] == {"volume": 0.0, "slope": 0.0, "intercept": flow_ref}
+    assert segs[1]["volume"] == pytest.approx(409.4)
+    assert segs[1]["slope"] == pytest.approx(0.4616 / eff)
+    assert segs[1]["intercept"] == pytest.approx(339.83 / eff)
+    assert segs[2]["intercept"] == pytest.approx(382.17 / eff)
+    # Flow cap at V = 450 (segment 1): Pmax(450) / Rendi, the PLP bound.
+    v = 450.0
+    assert segs[1]["intercept"] + segs[1]["slope"] * v == pytest.approx(
+        (339.83 + 0.4616 * v) / eff
+    )
+    turbine = next(t for t in result["turbine_array"] if t["name"] == "RALCO")
+    assert turbine["capacity"] == pytest.approx(flow_ref)
+
+
+def test_cenpmax_discharge_limit_keeps_cenre_and_unique_uid():
+    """The RDL keeps the plpcenre factor and never reuses an RDL uid."""
+    central_parser = _make_ralco_parser()
+    cenre = MockCenreParser(
+        [
+            {
+                "name": "RALCO",
+                "reservoir": "RALCO_dam",
+                "mean_production_factor": 1.518,
+                "segments": [{"volume": 0.0, "slope": 0.0003, "constant": 1.2}],
+            }
+        ]
+    )
+    cenpmax = _MockCenpmaxParser(
+        [
+            {
+                "name": "RALCO",
+                "reservoir": "RALCO_dam",
+                "segments": [{"volume": 0.0, "slope": 0.4616, "constant": 339.83}],
+            },
+            {
+                "name": "RALCO",
+                "reservoir": "RALCO_dam",
+                "segments": [{"volume": 0.0, "slope": 0.1, "constant": 300.0}],
+            },
+        ]
+    )
+    writer = JunctionWriter(
+        central_parser=central_parser,
+        cenre_parser=cenre,
+        cenpmax_parser=cenpmax,
+        options={"cenpmax_mode": "discharge_limit"},
+    )
+    result = writer.to_json_array()[0]
+    pfs = result["reservoir_production_factor_array"]
+    assert len(pfs) == 1
+    assert pfs[0]["segments"] == [{"volume": 0.0, "slope": 0.0003, "constant": 1.2}]
+    rdls = result["reservoir_discharge_limit_array"]
+    assert len(rdls) == 2
+    assert len({r["uid"] for r in rdls}) == 2
+    # breakpoint 0: no leading uncapped segment
+    assert len(rdls[0]["segments"]) == 1
+
+
+def test_cenpmax_canutillar_pf_positive_point_slope():
+    """Legacy PF mode: the intercept-form curve becomes point-slope.
+
+    plp_2y CANUTILLAR ``89.94 0.81529 -23.333`` / ``224.90 0 160``:
+    PLP gives Pmax(89.94) = 50 MW, Pmax(224.9) = 160 MW.  The old writer
+    stored the intercept -23.333 as the value AT 89.94 hm³, i.e. a
+    production factor of -0.274 at the breakpoint (clamped to 0).
+    """
+    # pylint: disable=import-outside-toplevel
+    from ..junction_writer import _intercept_to_point_slope
+
+    segs = _intercept_to_point_slope(
+        [
+            {"volume": 89.94, "slope": 0.81529, "constant": -23.3333333},
+            {"volume": 224.90, "slope": 0.0, "constant": 160.0},
+        ]
+    )
+
+    def pf_min(v: float) -> float:
+        return min(s["constant"] + s["slope"] * (v - s["volume"]) for s in segs)
+
+    assert segs[0]["constant"] == pytest.approx(50.0, abs=0.01)
+    assert pf_min(89.94) == pytest.approx(50.0, abs=0.01)
+    assert pf_min(224.9) == pytest.approx(160.0, abs=1e-2)
+    assert pf_min(300.0) == pytest.approx(160.0, abs=1e-2)
+
+
+def test_cenpmax_emits_production_factor():
+    """Legacy mode: the curve becomes a scaled PF entry (point-slope)."""
+    central_parser = _make_ralco_parser()
+    cenpmax = _MockCenpmaxParser(
+        [
+            {
+                "name": "RALCO",
+                "reservoir": "RALCO_dam",
+                "segments": [
+                    {"volume": 409.4, "slope": 0.4616, "constant": 339.83},
+                    {"volume": 480.0, "slope": 0.3734, "constant": 382.17},
+                ],
+            }
+        ]
+    )
+    writer = JunctionWriter(
+        central_parser=central_parser,
+        cenpmax_parser=cenpmax,
+        options={"cenpmax_mode": "production_factor"},
     )
     result = writer.to_json_array()[0]
 
@@ -1694,16 +1794,129 @@ def test_cenpmax_emits_production_factor():
     flow_ref = 690.0 / 1.518
     assert pf["segments"][0]["volume"] == pytest.approx(409.4)
     assert pf["segments"][0]["slope"] == pytest.approx(0.4616 / flow_ref)
-    assert pf["segments"][0]["constant"] == pytest.approx(339.83 / flow_ref)
+    # plpcenpmax constants are intercepts (PLP FPmaxvol: Const + Pend * V);
+    # gtopt segments carry the value at their own breakpoint.
+    assert pf["segments"][0]["constant"] == pytest.approx(
+        (339.83 + 0.4616 * 409.4) / flow_ref
+    )
     assert pf["segments"][1]["volume"] == pytest.approx(480.0)
     assert pf["segments"][1]["slope"] == pytest.approx(0.3734 / flow_ref)
-    assert pf["segments"][1]["constant"] == pytest.approx(382.17 / flow_ref)
+    assert pf["segments"][1]["constant"] == pytest.approx(
+        (382.17 + 0.3734 * 480.0) / flow_ref
+    )
 
     # Built-in Turbine waterway: the physical flow cap is pinned onto the
     # Turbine's ``capacity`` (no separate gen Waterway exists).
     turbine = next(t for t in result["turbine_array"] if t["name"] == "RALCO")
     assert "waterway" not in turbine
     assert turbine["capacity"] == pytest.approx(flow_ref)
+
+
+# CANUTILLAR curve of the CEN plpcenpmax.dat: Pmax = -23.33 + 0.81529 V on
+# [89.94, 224.9), 160 MW above.  PLP gives 50 MW at 89.94 hm3.
+_CANUTILLAR_SEGS = [
+    {"volume": 89.94, "slope": 0.81529, "constant": -23.33},
+    {"volume": 224.9, "slope": 0.0, "constant": 160.0},
+]
+
+
+def _plp_fpmaxvol(segs, vol):
+    """PLP's FPmaxvol (plp-fpmaxvol.f): range-based intercept form."""
+    for cur, nxt in zip(segs, segs[1:]):
+        if cur["volume"] <= vol < nxt["volume"]:
+            return cur["constant"] + cur["slope"] * vol
+    return 1000.0
+
+
+def test_cenpmax_range_form_matches_plp_fpmaxvol():
+    """The converted envelope reproduces PLP's Pmax(V) on a concave curve."""
+    from ..junction_writer import _cenpmax_range_to_point_slope, _eval_pf_envelope
+
+    segs = _cenpmax_range_to_point_slope(_CANUTILLAR_SEGS, 1.0, "CANUTILLAR")
+    assert segs[0]["constant"] == pytest.approx(-23.33 + 0.81529 * 89.94)
+    assert segs[1]["constant"] == pytest.approx(160.0)
+    for vol in (89.94, 100.0, 118.6, 150.0, 224.0):
+        assert _eval_pf_envelope(segs, vol) == pytest.approx(
+            _plp_fpmaxvol(_CANUTILLAR_SEGS, vol), abs=0.05
+        )
+    # Above the last breakpoint PLP caps at the last segment (160 MW).
+    assert _eval_pf_envelope(segs, 300.0) == pytest.approx(160.0, abs=0.05)
+    # Scaling by flow_ref divides values and slopes alike.
+    scaled = _cenpmax_range_to_point_slope(_CANUTILLAR_SEGS, 2.0, "CANUTILLAR")
+    assert _eval_pf_envelope(scaled, 150.0) == pytest.approx(
+        _eval_pf_envelope(segs, 150.0) / 2.0
+    )
+
+
+def test_cenpmax_range_form_warns_non_concave(caplog):
+    """An upward jump (CIPRESES 30 -> 89 MW) cannot be a MIN envelope."""
+    from ..junction_writer import _cenpmax_range_to_point_slope, _eval_pf_envelope
+
+    jump = [
+        {"volume": 0.0, "slope": 0.0, "constant": 30.0},
+        {"volume": 4.7, "slope": 0.3135, "constant": 87.672},
+    ]
+    with caplog.at_level("WARNING"):
+        segs = _cenpmax_range_to_point_slope(jump, 1.0, "CIPRESES")
+    assert any("not concave" in r.getMessage() for r in caplog.records)
+    assert _eval_pf_envelope(segs, 10.0) == pytest.approx(30.0)
+
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        _cenpmax_range_to_point_slope(_CANUTILLAR_SEGS, 1.0, "CANUTILLAR")
+    assert not any("not concave" in r.getMessage() for r in caplog.records)
+
+
+def test_merge_pf_envelopes_is_exact_min():
+    """The union of two MIN-envelope segment lists is their pointwise MIN."""
+    from ..junction_writer import _eval_pf_envelope, _merge_pf_envelopes
+
+    first = [
+        {"volume": 0.0, "slope": 0.01, "constant": 1.0},
+        {"volume": 100.0, "slope": 0.0, "constant": 2.0},
+    ]
+    second = [{"volume": 50.0, "slope": 0.002, "constant": 1.6}]
+    merged = _merge_pf_envelopes(first, second)
+    assert [s["volume"] for s in merged] == [0.0, 50.0, 100.0]
+    for vol in (0.0, 20.0, 50.0, 80.0, 100.0, 300.0):
+        assert _eval_pf_envelope(merged, vol) == pytest.approx(
+            min(_eval_pf_envelope(first, vol), _eval_pf_envelope(second, vol))
+        )
+    assert _eval_pf_envelope([], 5.0) == 0.0
+    # Clamped at 0 like the C++ evaluator.
+    assert _eval_pf_envelope(
+        [{"volume": 10.0, "slope": 1.0, "constant": -1.0}], 0.0
+    ) == pytest.approx(0.0)
+
+
+def test_cenpmax_point_slope_form_keeps_legacy_copy():
+    """--cenpmax-form point-slope copies the raw constants (pre-fix)."""
+    central_parser = _make_ralco_parser()
+    curve = [
+        {
+            "name": "RALCO",
+            "reservoir": "RALCO_dam",
+            "segments": [
+                {"volume": 409.4, "slope": 0.4616, "constant": 339.83},
+            ],
+        }
+    ]
+    flow_ref = 690.0 / 1.518
+    legacy = JunctionWriter(
+        central_parser=central_parser,
+        cenpmax_parser=_MockCenpmaxParser(curve),
+        options={"cenpmax_form": "point-slope", "cenpmax_mode": "production_factor"},
+    ).to_json_array()[0]
+    seg = legacy["reservoir_production_factor_array"][0]["segments"][0]
+    assert seg["constant"] == pytest.approx(339.83 / flow_ref)
+
+    fixed = JunctionWriter(
+        central_parser=_make_ralco_parser(),
+        cenpmax_parser=_MockCenpmaxParser(curve),
+        options={"cenpmax_form": "range", "cenpmax_mode": "production_factor"},
+    ).to_json_array()[0]
+    seg = fixed["reservoir_production_factor_array"][0]["segments"][0]
+    assert seg["constant"] == pytest.approx((339.83 + 0.4616 * 409.4) / flow_ref)
 
 
 def test_cenpmax_missing_central_skips(caplog):
@@ -1723,6 +1936,7 @@ def test_cenpmax_missing_central_skips(caplog):
     writer = JunctionWriter(
         central_parser=central_parser,
         cenpmax_parser=cenpmax,
+        options={"cenpmax_mode": "discharge_limit"},
     )
     with caplog.at_level(logging.WARNING):
         result = writer.to_json_array()[0]
@@ -1780,6 +1994,7 @@ def test_cenpmax_zero_pot_max_skips(caplog):
     writer = JunctionWriter(
         central_parser=centrals,
         cenpmax_parser=cenpmax,
+        options={"cenpmax_mode": "discharge_limit"},
     )
     with caplog.at_level(logging.WARNING):
         result = writer.to_json_array()[0]
@@ -1823,13 +2038,14 @@ def test_cenpmax_no_turbine_skips():
     writer = JunctionWriter(
         central_parser=centrals,
         cenpmax_parser=cenpmax,
+        options={"cenpmax_mode": "discharge_limit"},
     )
     result = writer.to_json_array()[0]
     assert result["reservoir_production_factor_array"] == []
 
 
 def test_cenpmax_coexists_with_cenre():
-    """When plpcenre + plpcenpmax both define a PF curve, they are merged
+    """Legacy PF mode: when plpcenre + plpcenpmax both define a curve, merged
     into a single MIN-envelope curve (not emitted as two separate entries).
     """
     central_parser = _make_ralco_parser()
@@ -1860,12 +2076,49 @@ def test_cenpmax_coexists_with_cenre():
         central_parser=central_parser,
         cenre_parser=cenre,
         cenpmax_parser=cenpmax,
+        options={"cenpmax_mode": "production_factor"},
     )
     result = writer.to_json_array()[0]
     pfac_arr = result["reservoir_production_factor_array"]
     # MIN envelope merge: exactly one entry replacing both sources
     assert len(pfac_arr) == 1
     assert pfac_arr[0]["reservoir"] == "RALCO_dam"
+    # Exact MIN: the union of both curves' segments.
+    assert len(pfac_arr[0]["segments"]) == 2
+
+
+def test_cenpmax_coexists_with_cenre_legacy_merge():
+    """--cenpmax-form point-slope keeps the old breakpoint-wise merge."""
+    cenre = MockCenreParser(
+        [
+            {
+                "name": "RALCO",
+                "reservoir": "RALCO_dam",
+                "mean_production_factor": 1.518,
+                "segments": [{"volume": 0.0, "slope": 0.0003, "constant": 1.2}],
+            }
+        ]
+    )
+    cenpmax = _MockCenpmaxParser(
+        [
+            {
+                "name": "RALCO",
+                "reservoir": "RALCO_dam",
+                "segments": [
+                    {"volume": 409.4, "slope": 0.4616, "constant": 339.83},
+                ],
+            }
+        ]
+    )
+    writer = JunctionWriter(
+        central_parser=_make_ralco_parser(),
+        cenre_parser=cenre,
+        cenpmax_parser=cenpmax,
+        options={"cenpmax_form": "point-slope", "cenpmax_mode": "production_factor"},
+    )
+    pfac_arr = writer.to_json_array()[0]["reservoir_production_factor_array"]
+    assert len(pfac_arr) == 1
+    assert len(pfac_arr[0]["segments"]) == 1
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -2024,3 +2277,33 @@ def test_plp_no_limit_log_emitted(caplog):
     assert ">= 9000" in matching[0].message
     # Counter at end of run is the sum of normalisations across both centrals
     assert writer._plp_no_limit_count >= 2
+
+
+def test_cenpmax_convex_kink_warns(caplog):
+    """A continuous curve whose slope rises cannot be a MIN envelope: warn."""
+    from ..junction_writer import _cenpmax_range_to_point_slope, _eval_pf_envelope
+
+    # [0, 100): P = 10 + 0.1 V ; [100, inf): P = 0 + 0.2 V (20 MW at V = 100)
+    kink = [
+        {"volume": 0.0, "slope": 0.1, "constant": 10.0},
+        {"volume": 100.0, "slope": 0.2, "constant": 0.0},
+    ]
+    with caplog.at_level("WARNING"):
+        segs = _cenpmax_range_to_point_slope(kink, 1.0, "KINK")
+    assert any("slope rises" in r.getMessage() for r in caplog.records)
+    # The envelope keeps the lower line on each side (documented loss).
+    assert _eval_pf_envelope(segs, 200.0) == pytest.approx(30.0)
+    assert _eval_pf_envelope(segs, 50.0) == pytest.approx(10.0)
+
+
+def test_cenpmax_concave_curve_does_not_warn(caplog):
+    """A concave continuous curve (falling slope) is exact: no warning."""
+    from ..junction_writer import _cenpmax_range_to_point_slope
+
+    concave = [
+        {"volume": 0.0, "slope": 0.2, "constant": 0.0},
+        {"volume": 100.0, "slope": 0.1, "constant": 10.0},
+    ]
+    with caplog.at_level("WARNING"):
+        _cenpmax_range_to_point_slope(concave, 1.0, "OK")
+    assert not caplog.records

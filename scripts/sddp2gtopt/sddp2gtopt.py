@@ -13,12 +13,13 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.line_ties import DEFAULT_COUPLER_MODE
 from gtopt_shared.sanity_report import run_sanity_report
 from gtopt_shared.source_versions import apply_source_version
 
 from .dat_loader import is_dat_case, load_dat_case
-from .sddp_case import is_sddp_block_case, load_sddp_block_case
-from .sddp_case_writer import write_sddp_case
+from .sddp_case import SddpBlockCase, is_sddp_block_case, load_sddp_block_case
+from .sddp_case_writer import DEFAULT_APERTURE_ORDER, write_sddp_case
 from .gtopt_writer import build_planning, write_planning
 from .parsers import (
     parse_demands,
@@ -29,6 +30,12 @@ from .parsers import (
 )
 from .psrclasses_loader import load_psrclasses
 from .source_version import SOURCE_FORMAT, detect_version
+from .xm_water_values import (
+    XmWaterValues,
+    horizon_end_month,
+    parse_month,
+    read_xm_water_values,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -127,6 +134,34 @@ def _resolve_output_paths(
     return output_dir, output_file, planning_name
 
 
+def _load_water_values(
+    case: SddpBlockCase, options: dict[str, Any]
+) -> XmWaterValues | None:
+    """``--water-values-from``: XM water values at the end of the horizon.
+
+    The month is ``--water-values-month`` when given, else the month of the
+    last instant of the converted horizon (buffer years included: the cut
+    values the water left after the last modelled stage).
+    """
+    src = options.get("water_values_from")
+    if not src:
+        return None
+    month_opt = options.get("water_values_month")
+    if month_opt:
+        year, month = parse_month(str(month_opt))
+    else:
+        last = case.stages[-1]
+        year, month = horizon_end_month(
+            last.start, last.year, last.month, sum(last.durations)
+        )
+    return read_xm_water_values(
+        Path(src),
+        year,
+        month,
+        units=str(options.get("water_values_units") or "usd_mwh"),
+    )
+
+
 def _convert_sddp_block_case(input_dir: Path, options: dict[str, Any]) -> int:
     """Convert a PSR SDDP block study (see :mod:`sddp2gtopt.sddp_case`)."""
     num_scn = options.get("num_scenarios")
@@ -135,6 +170,25 @@ def _convert_sddp_block_case(input_dir: Path, options: dict[str, Any]) -> int:
         input_dir,
         num_scenarios=int(num_scn) if num_scn else None,
         deficit_segments=deficit_segments,
+        legacy_auto_penalty=bool(options.get("legacy_auto_penalty", False)),
+        max_outflow=bool(options.get("max_outflow", True)),
+        network=str(options.get("network") or "auto"),
+        inflow_mode=str(options.get("inflow_mode") or "auto"),
+        hydro_first_year=options.get("hydro_first_year"),
+        bus_load_factors=str(options.get("bus_load_factors") or "cumulative"),
+        sum_circuits=str(options.get("sum_circuits") or "on") != "off",
+        unbused_plants=str(options.get("unbused_plants") or "nearest"),
+        bus_map_case=options.get("bus_map_case"),
+        bus_map_file=options.get("bus_map_file"),
+        open_circuits=str(options.get("open_circuits") or "on") != "off",
+        irrigation_mode=str(options.get("irrigation_mode") or "hard"),
+        additional_years=(
+            "auto"
+            if options.get("additional_years") is None
+            else options["additional_years"]
+        ),
+        inflow_history_from=options.get("inflow_history_from"),
+        qmin=str(options.get("qmin") or "soft"),
     )
     output_dir, output_file, planning_name = _resolve_output_paths(
         input_dir,
@@ -149,6 +203,16 @@ def _convert_sddp_block_case(input_dir: Path, options: dict[str, Any]) -> int:
         name=planning_name,
         method=str(options.get("method") or "sddp"),
         deficit_segments=deficit_segments,
+        coupler_mode=str(options.get("coupler_mode") or DEFAULT_COUPLER_MODE),
+        spillway=bool(options.get("spillway", True)),
+        spill_destination=str(options.get("spill_destination") or "sink"),
+        spill_cost=str(options.get("spill_cost") or "none"),
+        pond_hm3=float(options.get("spill_pond_below", 5.0)),
+        spillway_capacity=str(options.get("spillway_capacity") or "source"),
+        spillway_default=float(options.get("spillway_default_capacity", 6000.0)),
+        water_values=_load_water_values(case, options),
+        spill_om_cost=options.get("spill_om_cost"),
+        aperture_order=str(options.get("aperture_order") or DEFAULT_APERTURE_ORDER),
     )
     for note in case.skipped:
         logger.info("simplified: %s", note)
@@ -259,6 +323,8 @@ def convert_sddp_case(options: dict[str, Any]) -> int:
         circuits=circuits,
         hydro_cost=float(options.get("hydro_cost", 0.0)),
         hydro_topology=hydro_topology,
+        qmin=str(options.get("qmin") or "soft"),
+        spill_om_cost=options.get("spill_om_cost"),
     )
 
     # A boundary cut (full hydro topology) ships as a sibling CSV; rewrite the

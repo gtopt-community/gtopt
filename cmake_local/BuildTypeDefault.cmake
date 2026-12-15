@@ -13,7 +13,8 @@ the only needed signal is "does it compile + do the tests pass?".
 
   * ``CIFast``  — ``-O0 -g1`` (+ ``-fno-standalone-debug`` on Clang),
                   ``-ffunction-sections -fdata-sections`` +
-                  ``-Wl,--gc-sections``.  No optimisation, minimal line-only
+                  ``-Wl,--gc-sections`` (``-Wl,-dead_strip`` on macOS).
+                  No optimisation, minimal line-only
                   debug info (backtraces still point at a source line), small
                   binaries.  Use this for every-commit CI and for the default
                   sandbox build.  When deeper debugging is needed, reconfigure
@@ -49,6 +50,17 @@ include_guard(GLOBAL)
 # line if needed.
 
 set(_gtopt_cifast_cxx_extra "")
+# --gc-sections on ELF, -dead_strip on Mach-O (LinkerPlatform.cmake)
+include("${CMAKE_CURRENT_LIST_DIR}/LinkerPlatform.cmake")
+gtopt_dead_code_link_flag(_gtopt_cifast_ld)
+# Debug level of CIFast: -g1 (line tables for backtraces), except MinGW
+# GCC + GNU ld (native MSYS2 build): there ld ran out of memory linking
+# gtoptTests.exe against the -g1 libgtopt.a on the GitHub windows-2025
+# runner ("could not read symbols: memory exhausted"), so it is -g0.
+set(_gtopt_cifast_g "-g1")
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  set(_gtopt_cifast_g "-g0")
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   # Clang-only: skip emitting type info for inline functions.  Meaningful
   # size/time savings for heavy C++26 template instantiations.
@@ -60,27 +72,27 @@ endif()
 # _INIT variables) for whatever CMAKE_BUILD_TYPE is active.  Without FORCE,
 # our set(... CACHE ...) is then a no-op and the CIFast flags disappear.
 set(CMAKE_C_FLAGS_CIFAST
-    "-O0 -g1 -ffunction-sections -fdata-sections"
+    "-O0 ${_gtopt_cifast_g} -ffunction-sections -fdata-sections"
     CACHE STRING "C flags for the CIFast build (fast compile, backtrace-only debug info)"
     FORCE
 )
 set(CMAKE_CXX_FLAGS_CIFAST
-    "-O0 -g1 -ffunction-sections -fdata-sections${_gtopt_cifast_cxx_extra}"
+    "-O0 ${_gtopt_cifast_g} -ffunction-sections -fdata-sections${_gtopt_cifast_cxx_extra}"
     CACHE STRING "C++ flags for the CIFast build (fast compile, backtrace-only debug info)"
     FORCE
 )
 set(CMAKE_EXE_LINKER_FLAGS_CIFAST
-    "-Wl,--gc-sections"
+    "${_gtopt_cifast_ld}"
     CACHE STRING "Exe linker flags for the CIFast build"
     FORCE
 )
 set(CMAKE_SHARED_LINKER_FLAGS_CIFAST
-    "-Wl,--gc-sections"
+    "${_gtopt_cifast_ld}"
     CACHE STRING "Shared linker flags for the CIFast build"
     FORCE
 )
 set(CMAKE_MODULE_LINKER_FLAGS_CIFAST
-    "-Wl,--gc-sections"
+    "${_gtopt_cifast_ld}"
     CACHE STRING "Module linker flags for the CIFast build"
     FORCE
 )
@@ -92,6 +104,8 @@ mark_as_advanced(
   CMAKE_MODULE_LINKER_FLAGS_CIFAST
 )
 unset(_gtopt_cifast_cxx_extra)
+unset(_gtopt_cifast_ld)
+unset(_gtopt_cifast_g)
 
 # ---- Default build type -----------------------------------------------------
 

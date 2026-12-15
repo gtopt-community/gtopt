@@ -15,10 +15,10 @@
 #include <gtopt/allowance_pool_lp.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/storage_state_defaults.hpp>
 #include <gtopt/system_context.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -81,6 +81,9 @@ bool AllowancePoolLP::add_to_lp(SystemContext& sc,
 
   if (stage_delivery > 0.0 && stage_duration > 0.0) {
     const auto rate = stage_delivery / stage_duration;
+    if (fold_allocation) {
+      map_reserve(fa_fixed, blocks.size());
+    }
     for (auto&& block : blocks) {
       const auto buid = block.uid();
       if (fold_allocation) {
@@ -169,6 +172,9 @@ bool AllowancePoolLP::add_to_lp(SystemContext& sc,
   // the column is an absolute tonnage (contrast the ``delivery`` rate,
   // which carries duration via the StorageLP ``finp`` path).
   BIndexHolder<ColIndex> au_cols;
+  if (auction_price_.has_value()) {
+    map_reserve(au_cols, blocks.size());
+  }
   const auto& energy_rows = energy_rows_at(scenario, stage);
   // one-cycle balance on periodic stages (see balance_time_scale_at)
   const double pool_ts = balance_time_scale_at(scenario, stage);

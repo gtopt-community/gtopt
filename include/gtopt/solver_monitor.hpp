@@ -46,19 +46,15 @@
 #include <thread>
 #include <vector>
 
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/hardware_info.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/process.hpp>
+#include <gtopt/run_control.hpp>
 #include <gtopt/sddp_pool.hpp>
+#include <gtopt/solver_status_document.hpp>
 #include <gtopt/work_pool.hpp>
-
-#ifdef __linux__
-#  include <pthread.h>
-#endif
-
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -154,8 +150,9 @@ struct MonitorPoint
  * automatically requests a stop and joins).
  *
  * The history is collected in `m_history_` under `m_mutex_`.  Call
- * `append_history_json(json)` to emit the `"realtime"` JSON block, and
- * `write_status(content, path)` for atomic file writes.
+ * `realtime_status()` / `fill_realtime(doc)` for the `"realtime"` block
+ * of a `SolverStatusDocument`, and `write_status(content, path)` for
+ * atomic file writes.
  */
 class SolverMonitor
 {
@@ -194,7 +191,7 @@ public:
   /// Start the background sampling thread.
   /// @param pool         The work pool to sample statistics from.
   /// @param start_time   Reference time-point for timestamp computation.
-  /// @param thread_name  Name to assign the background thread (Linux only).
+  /// @param thread_name  Name to assign the background thread (Linux, Windows).
   template<typename Pool>
   void start(Pool& pool,
              std::chrono::steady_clock::time_point start_time,
@@ -207,9 +204,7 @@ public:
     m_thread_ = std::jthread {
         [this, &pool, start_time, thread_name](const std::stop_token& stoken)
         {
-#ifdef __linux__
-          pthread_setname_np(pthread_self(), thread_name);
-#endif
+          platform::set_current_thread_name(thread_name);
           while (!stoken.stop_requested()) {
             const auto now = std::chrono::steady_clock::now();
             const double elapsed =
@@ -241,11 +236,11 @@ public:
             // per (multi-second) iteration.  Sole periodic writer.
             do_periodic_write();
             // Interruptible wait: a stop request (destructor) wakes the
-            // sampler at once instead of after a full interval.
-            std::mutex wait_mutex;
-            std::unique_lock wait_lock(wait_mutex);
-            std::condition_variable_any wait_cv;
-            wait_cv.wait_for(
+            // sampler at once instead of after a full interval.  Members,
+            // not locals: only this thread waits, nobody notifies, the
+            // stop_token does the wake-up.
+            std::unique_lock wait_lock(m_wait_mutex_);
+            m_wait_cv_.wait_for(
                 wait_lock, stoken, m_update_interval_, [] { return false; });
           }
         },
@@ -262,21 +257,22 @@ public:
     return m_history_;
   }
 
-  /// Append the fresh pool/realtime block (and the document-closing `}`)
-  /// to a partial iteration JSON document.
-  ///
-  /// Emits the top-level `pool_memory_percent` / `pool_process_rss_mb` /
-  /// `pool_available_memory_mb` scalars from the most recent sampled
-  /// ring point (so they stay live between iterations), then the
-  /// `"realtime"` history block, then closes the JSON object.
-  ///
-  /// `json` is expected to be the partial document produced by
-  /// `build_iteration_status_json()` (begins with `{`, no trailing `}`).
-  void build_realtime_status_json(std::string& json) const
+  /// The sampled history as the `"realtime"` block of the status
+  /// document.
+  [[nodiscard]] StatusRealtime realtime_status() const
   {
     const std::scoped_lock lock(m_mutex_);
+    return realtime_status_locked();
+  }
 
-    // ── Fresh pool scalars (latest sampled ring point) ──
+  /// Fill the monitor-owned members of a status document: the top-level
+  /// `pool_memory_percent` / `pool_process_rss_mb` /
+  /// `pool_available_memory_mb` scalars from the most recent sampled
+  /// ring point (so they stay live between iterations) and the
+  /// `"realtime"` history block.
+  void fill_realtime(SolverStatusDocument& doc) const
+  {
+    const std::scoped_lock lock(m_mutex_);
     double mem_pct = 0.0;
     double rss_mb = 0.0;
     double avail_mb = 0.0;
@@ -286,138 +282,120 @@ public:
       rss_mb = last.process_rss_mb;
       avail_mb = last.available_memory_mb;
     }
-    json += std::format("  \"pool_memory_percent\": {:.1f},\n", mem_pct);
-    json += std::format("  \"pool_process_rss_mb\": {:.0f},\n", rss_mb);
-    json += std::format("  \"pool_available_memory_mb\": {:.0f},\n", avail_mb);
-
-    append_history_json_locked(json);
-
-    json += "}\n";
+    doc.pool_memory_percent = status_rounded(mem_pct, 1);
+    doc.pool_process_rss_mb = status_rounded(rss_mb, 0);
+    doc.pool_available_memory_mb = status_rounded(avail_mb, 0);
+    doc.realtime = realtime_status_locked();
   }
 
-  /// Append the `"realtime"` JSON block to `json` using collected history.
-  void append_history_json(std::string& json) const
-  {
-    const std::scoped_lock lock(m_mutex_);
-    append_history_json_locked(json);
-  }
-
-  /// Register the cached iteration-portion JSON and target path so the
-  /// background sampling thread rewrites the status file every tick with
-  /// FRESH realtime/pool numbers (and the last iteration's unchanged
-  /// iteration data).  Called on the solver thread once per iteration —
-  /// cheap (a guarded string move).
-  void update_status(std::string iteration_json, std::string path)
+  /// Register the iteration document and target path so the background
+  /// sampling thread rewrites the status file every tick with FRESH
+  /// realtime/pool numbers (and the last iteration's unchanged
+  /// iteration data).  Called on the solver thread once per iteration.
+  void update_status(SolverStatusDocument iteration_doc, std::string path)
   {
     const std::scoped_lock lock(m_status_mutex_);
-    m_iteration_json_ = std::move(iteration_json);
+    m_iteration_doc_ = std::move(iteration_doc);
     m_status_path_ = std::move(path);
     m_have_status_.store(true, std::memory_order_release);
   }
 
+  /// Write one non-terminal status document now (the iteration-boundary
+  /// write of `write_solver_status()`).
+  ///
+  /// Serialised with `do_periodic_write()` and `write_final_status()` on
+  /// `m_write_mutex_`. Each write has its own unique
+  /// temporary (`write_file_atomic`), so writers can no longer corrupt
+  /// each other's file; the lock keeps the ORDER: a refresh that copied a
+  /// stale ("running") document never lands after the terminal one.
+  /// Skipped once the terminal status is on disk.
+  void write_iteration_status(SolverStatusDocument iteration_doc,
+                              const std::string& path)
+  {
+    const std::scoped_lock wlock(m_write_mutex_);
+    if (m_final_written_) {
+      return;
+    }
+    fill_realtime(iteration_doc);
+    write_status(solver_status_to_json(iteration_doc), path, /*durable=*/false);
+  }
+
   /// Write the terminal status document and stop periodic refreshes.
   ///
-  /// Appends the realtime block to @p iteration_json (a partial document
-  /// from `build_iteration_status_json()`), writes it, and marks the
-  /// monitor final so `do_periodic_write()` never overwrites it — both
-  /// writers hold `m_write_mutex_`, so a refresh that already copied the
-  /// previous ("running") document cannot land after this one.
-  void write_final_status(std::string iteration_json, const std::string& path)
+  /// Fills the realtime block of @p iteration_doc (from
+  /// `build_iteration_status()`), writes it, and marks the monitor final
+  /// so `do_periodic_write()` never overwrites it — both writers hold
+  /// `m_write_mutex_`, so a refresh that already copied the previous
+  /// ("running") document cannot land after this one.
+  void write_final_status(SolverStatusDocument iteration_doc,
+                          const std::string& path)
   {
     const std::scoped_lock wlock(m_write_mutex_);
     m_final_written_ = true;
-    build_realtime_status_json(iteration_json);
-    write_status(iteration_json, path);
+    fill_realtime(iteration_doc);
+    write_status(solver_status_to_json(iteration_doc), path);
   }
 
-  /// Write content atomically to path (write tmp, rename).
+  /// Write content atomically to path (`write_file_atomic`: unique
+  /// temporary, rename).  Best effort: a failure (unwritable directory,
+  /// full disk, sandbox refusal) is logged as a warning and never stops
+  /// the solve.  @p durable = false skips the fsync, for the periodic
+  /// refreshes rewritten every tick (an fsync there could stall the
+  /// sampler and, through `m_write_mutex_`, the solver thread).
   static void write_status(const std::string& content,
-                           const std::string& path) noexcept
+                           const std::string& path,
+                           bool durable = true) noexcept
   {
-    if (path.empty()) {
-      return;
+    if (path.empty() || content.empty()) {
+      return;  // no target, or the document could not be serialised
     }
-    const auto tmp = path + ".tmp";
-    try {
-      namespace fs = std::filesystem;
-      sandbox_create_directories_or_throw(fs::path(path).parent_path());
-      {
-        auto out = sandbox_ofstream(tmp);
-        out << content;
+    if (auto written =
+            write_file_atomic(path,
+                              content,
+                              AtomicFileOptions {
+                                  .mode = current_api_status_file_mode(),
+                                  .sync_data = durable,
+                              });
+        !written)
+    {
+      try {
+        SPDLOG_WARN(
+            "SolverMonitor: could not write {}: {}", path, written.error());
+      } catch (...) {  // NOLINT(bugprone-empty-catch)
+        // logging itself failed: nothing more to do, keep solving
       }
-      fs::rename(tmp, path);
-    } catch (const std::exception& e) {
-      SPDLOG_WARN("SolverMonitor: could not write {}: {}", path, e.what());
     }
   }
 
 private:
-  /// Append the `"realtime"` JSON block to `json` (caller holds m_mutex_).
-  void append_history_json_locked(std::string& json) const
+  /// The `"realtime"` block from the history (caller holds m_mutex_).
+  [[nodiscard]] StatusRealtime realtime_status_locked() const
   {
-    json += "  \"realtime\": {\n";
-
-    json += "    \"timestamps\": [";
-    for (std::size_t i = 0; i < m_history_.size(); ++i) {
-      if (i > 0) {
-        json += ", ";
-      }
-      json += std::format("{:.3f}", m_history_[i].timestamp);
+    StatusRealtime rt;
+    const auto n = m_history_.size();
+    rt.timestamps.reserve(n);
+    rt.cpu_loads.reserve(n);
+    rt.active_workers.reserve(n);
+    rt.memory_percent.reserve(n);
+    rt.process_rss_mb.reserve(n);
+    rt.available_memory_mb.reserve(n);
+    for (const auto& p : m_history_) {
+      rt.timestamps.push_back(status_rounded(p.timestamp, 3));
+      rt.cpu_loads.push_back(status_rounded(p.cpu_load, 1));
+      rt.active_workers.push_back(p.active_workers);
+      rt.memory_percent.push_back(status_rounded(p.memory_percent, 1));
+      rt.process_rss_mb.push_back(status_rounded(p.process_rss_mb, 0));
+      rt.available_memory_mb.push_back(
+          status_rounded(p.available_memory_mb, 0));
     }
-    json += "],\n";
-
-    json += "    \"cpu_loads\": [";
-    for (std::size_t i = 0; i < m_history_.size(); ++i) {
-      if (i > 0) {
-        json += ", ";
-      }
-      json += std::format("{:.1f}", m_history_[i].cpu_load);
-    }
-    json += "],\n";
-
-    json += "    \"active_workers\": [";
-    for (std::size_t i = 0; i < m_history_.size(); ++i) {
-      if (i > 0) {
-        json += ", ";
-      }
-      json += std::format("{}", m_history_[i].active_workers);
-    }
-    json += "],\n";
-
-    json += "    \"memory_percent\": [";
-    for (std::size_t i = 0; i < m_history_.size(); ++i) {
-      if (i > 0) {
-        json += ", ";
-      }
-      json += std::format("{:.1f}", m_history_[i].memory_percent);
-    }
-    json += "],\n";
-
-    json += "    \"process_rss_mb\": [";
-    for (std::size_t i = 0; i < m_history_.size(); ++i) {
-      if (i > 0) {
-        json += ", ";
-      }
-      json += std::format("{:.0f}", m_history_[i].process_rss_mb);
-    }
-    json += "],\n";
-
-    json += "    \"available_memory_mb\": [";
-    for (std::size_t i = 0; i < m_history_.size(); ++i) {
-      if (i > 0) {
-        json += ", ";
-      }
-      json += std::format("{:.0f}", m_history_[i].available_memory_mb);
-    }
-    json += "]\n";
-    json += "  }\n";
+    return rt;
   }
 
-  /// Rewrite the status file with the cached iteration JSON plus a freshly
-  /// built pool/realtime block.  No-op until the solver thread has called
-  /// `update_status()` at least once.  Runs on the monitor sampling thread
-  /// (the sole periodic writer) — it NEVER touches live solver state, only
-  /// the cached prebuilt iteration string.
+  /// Rewrite the status file with the cached iteration document plus a
+  /// freshly sampled pool/realtime block.  No-op until the solver thread
+  /// has called `update_status()` at least once.  Runs on the monitor
+  /// sampling thread (the sole periodic writer) — it NEVER touches live
+  /// solver state, only the cached iteration document.
   void do_periodic_write()
   {
     if (!m_have_status_.load(std::memory_order_acquire)) {
@@ -427,19 +405,19 @@ private:
     if (m_final_written_) {
       return;  // the terminal status is already on disk; never overwrite
     }
-    std::string doc;
+    SolverStatusDocument doc;
     std::string path;
     {
       const std::scoped_lock lock(m_status_mutex_);
       if (m_status_path_.empty()) {
         return;
       }
-      doc = m_iteration_json_;  // copy cached iteration portion
+      doc = m_iteration_doc_;  // copy cached iteration portion
       path = m_status_path_;
     }
-    // Append the fresh pool/realtime block + closing brace (locks m_mutex_).
-    build_realtime_status_json(doc);
-    write_status(doc, path);
+    // Fill the fresh pool/realtime block (locks m_mutex_).
+    fill_realtime(doc);
+    write_status(solver_status_to_json(doc), path, /*durable=*/false);
   }
 
   Interval m_update_interval_;
@@ -447,11 +425,11 @@ private:
   mutable std::mutex m_mutex_;
   std::vector<MonitorPoint> m_history_;
 
-  // ── Cached iteration JSON + target path for periodic refresh ──
+  // ── Cached iteration document + target path for periodic refresh ──
   // Guarded by m_status_mutex_ (separate from m_mutex_ so the cheap
   // per-iteration setter does not contend with ring sampling).
   mutable std::mutex m_status_mutex_;
-  std::string m_iteration_json_;
+  SolverStatusDocument m_iteration_doc_;
   std::string m_status_path_;
   std::atomic<bool> m_have_status_ {false};
 
@@ -459,6 +437,10 @@ private:
   // Lock order: m_write_mutex_ → m_status_mutex_ / m_mutex_.
   std::mutex m_write_mutex_;
   bool m_final_written_ {false};  ///< Guarded by m_write_mutex_
+
+  // The sampler's interruptible sleep (`wait_for` with its stop_token).
+  std::mutex m_wait_mutex_;
+  std::condition_variable_any m_wait_cv_;
 };
 
 }  // namespace gtopt

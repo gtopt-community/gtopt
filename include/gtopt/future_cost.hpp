@@ -212,6 +212,25 @@ struct FutureCost
   /// `drop` (default: warn and let `missing_cut_var_mode` drop the
   /// coefficient) or `fail` for cut states without a match in this run.
   OptName cut_missing_state {};
+
+  /// Target present-value factor of the automatic splice: `stage`
+  /// (default) = the factor this run's LP applies after the horizon, i.e.
+  /// the annual factor times the last stage's `discount_factor` override
+  /// (a same-case splice is then the identity); `annual` = the annual
+  /// factor only, ignoring the stage overrides (the behaviour before
+  ///).
+  OptName cut_target_discount {};
+
+  /// Install the FEASIBILITY rows of `cuts_file` (default false: skipped
+  /// with a warning, the LP as before).  A feasibility row has no α: the
+  /// CSV `type` column says `feasibility` (or `1`), or the internal SDDP
+  /// Parquet row has `type = 1` (a backward-pass fcut of a hard rule —
+  /// irrigation agreement, minimum flow).  Each is installed on the last
+  /// phase as the constraint `Σ −coeffᵣ·xᵣ ≥ rhs` on the state variables
+  /// (the boundary row with the α term dropped), on the cut's own scene
+  /// under `mode = separated`, on every scene otherwise (a feasibility
+  /// condition holds for every future the expectation averages).
+  OptBool load_feasibility_cuts {};
 };
 
 }  // namespace gtopt

@@ -14,18 +14,25 @@
 #include <map>
 #include <mutex>
 #include <span>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
-#include <dlfcn.h>
-#include <fcntl.h>
+#include <gtopt/closed_runtime.hpp>
 #include <gtopt/install_manifest.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/platform/posix_io.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sha256.hpp>
-#include <spdlog/spdlog.h>
-#include <sys/stat.h>
-#include <unistd.h>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <dlfcn.h>
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 namespace gtopt::sealed
 {
@@ -35,14 +42,26 @@ namespace fs = std::filesystem;
 namespace
 {
 
+#if GTOPT_PLATFORM_WINDOWS
+/// Sealed mode is milestone M6 of the Windows port: every verified load
+/// is refused, never done without the checks.
+constexpr std::string_view k_sealed_windows =
+    "sealed mode (verified plugin loading) is not available on Windows yet "
+    "(docs/design/windows-port.md, milestone M6)";
+#endif
+
+#if GTOPT_PLATFORM_POSIX
 constexpr std::size_t k_hash_chunk = std::size_t {1} << 20U;
 /// Bound on manifest-listed dependency chains (a cycle is cut anyway).
 constexpr int k_max_dependency_depth = 8;
+#endif
 
+#if GTOPT_PLATFORM_POSIX
 [[nodiscard]] std::string errno_text()
 {
   return std::strerror(errno);  // NOLINT(concurrency-mt-unsafe)
 }
+#endif
 
 [[nodiscard]] fs::path absolute_normal(const fs::path& p)
 {
@@ -51,6 +70,7 @@ constexpr int k_max_dependency_depth = 8;
   return (ec ? p : abs).lexically_normal();
 }
 
+#if GTOPT_PLATFORM_POSIX
 /// Ownership / mode rule shared by lstat (path walk) and fstat (open fd).
 [[nodiscard]] std::string mode_problem(const fs::path& p,
                                        const struct stat& st,
@@ -74,6 +94,7 @@ constexpr int k_max_dependency_depth = 8;
   }
   return {};
 }
+#endif
 
 std::mutex& trusted_mutex()
 {
@@ -101,6 +122,7 @@ std::optional<std::expected<TrustedFiles, std::string>>& testing_trusted()
     int depth,
     std::map<fs::path, void*>& loaded);
 
+#if GTOPT_PLATFORM_POSIX
 /// Verify and load the manifest-listed `DT_NEEDED` libraries of @p file.
 [[nodiscard]] std::expected<void, std::string> load_dependencies(
     const VerifiedFile& file,
@@ -148,6 +170,28 @@ std::optional<std::expected<TrustedFiles, std::string>>& testing_trusted()
         file.path().string(),
         needed);
   }
+  // Run-time dlopen()s by name through $ORIGIN (HiPO's libhighs_extras):
+  // $ORIGIN of a library mapped from /proc/<pid>/fd no longer names its
+  // directory, so the listed companion is verified and loaded here.
+  for (const auto companion :
+       dlopen_companions(file.path().filename().string()))
+  {
+    const auto dep = trusted.find_by_name(companion);
+    if (dep.empty()) {
+      SPDLOG_DEBUG("sealed: {} may load {} (not in the manifest)",
+                   file.path().string(),
+                   companion);
+      continue;
+    }
+    auto h = dlopen_verified_impl(
+        dep, trusted, RTLD_NOW | RTLD_GLOBAL, depth + 1, loaded);
+    if (!h) {
+      return std::unexpected(std::format("companion {} of {}: {}",
+                                         companion,
+                                         file.path().string(),
+                                         h.error()));
+    }
+  }
   return {};
 }
 
@@ -183,8 +227,28 @@ std::expected<void*, std::string> dlopen_verified_impl(
   }
   return handle;
 }
+#else
+std::expected<void*, std::string> dlopen_verified_impl(
+    const fs::path& path,
+    [[maybe_unused]] const TrustedFiles& trusted,
+    [[maybe_unused]] int flags,
+    [[maybe_unused]] int depth,
+    [[maybe_unused]] std::map<fs::path, void*>& loaded)
+{
+  return std::unexpected(
+      std::format("{}: {}", path.string(), k_sealed_windows));
+}
+#endif
 
 }  // namespace
+
+std::vector<std::string_view> dlopen_companions(std::string_view file_name)
+{
+  if (file_name.starts_with("libhighs.so")) {
+    return {"libhighs_extras.so"};
+  }
+  return {};
+}
 
 // ── TrustedFiles ───────────────────────────────────────────────────────────
 
@@ -258,13 +322,17 @@ const std::expected<TrustedFiles, std::string>& running_trusted_files()
                                 install_manifest::release_trust_dir(),
                                 env_flag(require_signature_env));
     if (t && !t->signature.starts_with("verified")) {
-      spdlog::warn(
+      SPDLOG_WARN(
           "sealed: install manifest {} signature: {} (set {}=1 to require a "
           "trusted one)",
           manifest.string(),
           t->signature,
           require_signature_env);
     }
+    // Returned BY VALUE: the lambda's return type is the expected itself,
+    // not the reference running_trusted_files() returns (cppcheck mixes the
+    // two up).
+    // cppcheck-suppress returnReference
     return t;
   }();
   return files;
@@ -288,6 +356,11 @@ std::string path_security_problem(const fs::path& abs_path, unsigned euid)
   if (!p.is_absolute()) {
     return std::format("{} is not an absolute path", p.string());
   }
+#if GTOPT_PLATFORM_WINDOWS
+  // Owner / ACL checks are M6: refuse instead of passing unchecked.
+  std::ignore = euid;
+  return std::format("{}: {}", p.string(), k_sealed_windows);
+#else
   struct stat st {};
   if (::lstat(p.c_str(), &st) != 0) {
     return std::format("cannot stat {}: {}", p.string(), errno_text());
@@ -326,6 +399,7 @@ std::string path_security_problem(const fs::path& abs_path, unsigned euid)
     }
   }
   return {};
+#endif
 }
 
 // ── VerifiedFile ───────────────────────────────────────────────────────────
@@ -348,7 +422,7 @@ VerifiedFile& VerifiedFile::operator=(VerifiedFile&& other) noexcept
 {
   if (this != &other) {
     if (m_fd_ >= 0) {
-      ::close(m_fd_);
+      platform::close_fd(m_fd_);
     }
     m_fd_ = std::exchange(other.m_fd_, -1);
     m_path_ = std::move(other.m_path_);
@@ -360,13 +434,13 @@ VerifiedFile& VerifiedFile::operator=(VerifiedFile&& other) noexcept
 VerifiedFile::~VerifiedFile()
 {
   if (m_fd_ >= 0) {
-    ::close(m_fd_);
+    platform::close_fd(m_fd_);
   }
 }
 
 std::string VerifiedFile::proc_path() const
 {
-  return std::format("/proc/self/fd/{}", m_fd_);
+  return platform::proc_fd_path(m_fd_);
 }
 
 std::string listing_problem(const fs::path& path,
@@ -391,7 +465,11 @@ std::string running_listing_problem(const fs::path& path)
   if (!trusted) {
     return trusted.error();
   }
+#if GTOPT_PLATFORM_POSIX
   return listing_problem(path, *trusted, ::geteuid());
+#else
+  return listing_problem(path, *trusted, 0);
+#endif
 }
 
 std::expected<VerifiedFile, std::string> open_verified(
@@ -401,6 +479,10 @@ std::expected<VerifiedFile, std::string> open_verified(
   if (const auto why = listing_problem(abs, trusted, euid); !why.empty()) {
     return std::unexpected(why);
   }
+#if GTOPT_PLATFORM_WINDOWS
+  // Unreachable (listing_problem refuses on Windows); kept explicit.
+  return std::unexpected(std::format("{}: {}", abs.string(), k_sealed_windows));
+#else
   const auto* want = trusted.digest_of(abs);
   struct stat before {};
   if (::lstat(abs.c_str(), &before) != 0) {
@@ -452,10 +534,16 @@ std::expected<VerifiedFile, std::string> open_verified(
                     want->substr(0, 16)));
   }
   return VerifiedFile {file.release(), abs, std::move(got)};
+#endif
 }
 
-std::expected<void*, std::string> dlopen_fd(const VerifiedFile& file, int flags)
+std::expected<void*, std::string> dlopen_fd(VerifiedFile& file, int flags)
 {
+#if GTOPT_PLATFORM_WINDOWS
+  std::ignore = flags;
+  return std::unexpected(
+      std::format("{}: {}", file.path().string(), k_sealed_windows));
+#else
   const auto proc = file.proc_path();
   void* handle = ::dlopen(proc.c_str(), flags);
   if (handle == nullptr) {
@@ -465,7 +553,14 @@ std::expected<void*, std::string> dlopen_fd(const VerifiedFile& file, int flags)
                                        file.path().string(),
                                        err != nullptr ? err : "unknown"));
   }
+  // Same contract as the standard loader's race-free open
+  // (plugin_loader.cpp): the mapping's link-map name is
+  // "/proc/<pid>/fd/<n>", which the identity checks resolve through the
+  // descriptor — the descriptor must stay open for the process
+  // lifetime (deliberately leaked, like plugin handles).
+  platform::keep_fd_open(file.release());
   return handle;
+#endif
 }
 
 std::expected<void*, std::string> dlopen_verified(const fs::path& path,
@@ -487,7 +582,7 @@ std::vector<fs::path> plugin_search_dirs(std::string_view env_dir,
     if (trusted != nullptr && !ec && trusted->inside_prefix(dir)) {
       dirs.push_back(dir);
     } else {
-      spdlog::warn(
+      SPDLOG_WARN(
           "sealed: ignoring $GTOPT_PLUGIN_DIR={}: not inside the install "
           "described by the signed install manifest",
           env_dir);

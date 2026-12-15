@@ -62,6 +62,8 @@ def test_detect_cenfi_layouts_and_plaem(tmp_path: Path) -> None:
     ]
     (tmp_path / "plpcenfi.dat").write_text(" 3\n'A'\n")  # broken: no tag
     assert detect_version(tmp_path) == ["cuts-plpplaem"]
+    (tmp_path / "plpplaem2.dat").unlink()  # orphan plpplaem1 (#883)
+    assert detect_version(tmp_path) == ["cuts-incomplete"]
 
 
 def test_help_lists_variants(capsys: pytest.CaptureFixture[str]) -> None:

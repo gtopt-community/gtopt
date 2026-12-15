@@ -81,3 +81,41 @@ def test_discount_factor_calculation(
     # Verify discount factors are valid
     for stage in stages:
         assert 0 < stage["discount_factor"] <= 1.0  # Should be between 0 and 1
+
+
+def test_fdesh_flag_parsed(tmp_path):
+    """FDesh (snowmelt stage flag) becomes ``hydro_dependent``."""
+    f = tmp_path / "plpeta.dat"
+    f.write_text(
+        "# Archivo con la duracion de las etapas\n"
+        "# Etapas\n"
+        "     3   'H'\n"
+        "# Ano  Mes  Etapa FDesh   NHoras    FactTasa    TipoEtapa\n"
+        "  001  006    001     F      720    1.000000    '5 Bloques'\n"
+        "  001  007    002     T      744    1.000000    '5 Bloques'\n"
+        "  001  008    003  .TRUE.    720    1.000000    '5 Bloques'\n",
+        encoding="utf-8",
+    )
+    parser = StageParser(str(f))
+    parser.parse()
+    assert [s["hydro_dependent"] for s in parser.stages] == [False, True, True]
+    # hydrological month 7 = October
+    assert parser.stages[1]["month"] == 10
+
+
+def test_fdesh_flag_invalid(tmp_path):
+    """A non-logical FDesh token is an error, never silently False."""
+    f = tmp_path / "plpeta.dat"
+    f.write_text(
+        "# c\n# c\n     1   'H'\n# h\n  001  006    001     X      720    1.0  'b'\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="FDesh"):
+        StageParser(str(f)).parse()
+
+
+def test_sample_file_fdesh_present(sample_stage_file):  # pylint: disable=redefined-outer-name
+    """Every parsed stage carries the boolean flag."""
+    parser = StageParser(str(sample_stage_file))
+    parser.parse()
+    assert all(isinstance(s["hydro_dependent"], bool) for s in parser.stages)

@@ -386,16 +386,51 @@ def _copy_legacy_case(dst: Path) -> Path:
     return src
 
 
-def test_plpmanqeco_reported_as_unsupported(
+def test_plpmanqeco_is_parsed_by_default(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """: plpmanqeco.dat is read, no 'not supported' warning."""
+    src = _copy_legacy_case(tmp_path)
+    (src / "plpmanqeco.dat").write_text(_MANQECO, encoding="ascii")
+    caplog.set_level(logging.WARNING, logger="plp2gtopt.plp_parser")
+    parser = PLPParser({"input_dir": src})
+    parser.parse_all()
+    assert not [r for r in caplog.records if r.name == "plp2gtopt.plp_parser"]
+    (entry,) = parser.parsed_data["manqeco_parser"].eco_flows
+    assert entry["name"] == "B_LaMina"
+    assert entry["upstream"] == ["B_LaMina"]
+
+
+def test_plpmanqeco_drop_mode_warns_and_ignores(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     src = _copy_legacy_case(tmp_path)
     (src / "plpmanqeco.dat").write_text(_MANQECO, encoding="ascii")
     caplog.set_level(logging.WARNING, logger="plp2gtopt.plp_parser")
-    PLPParser({"input_dir": src}).parse_all()
+    parser = PLPParser({"input_dir": src, "eco_flow_mode": "drop"})
+    parser.parse_all()
     msgs = [r.getMessage() for r in caplog.records if r.name == "plp2gtopt.plp_parser"]
     assert len(msgs) == 1
     assert "plpmanqeco.dat" in msgs[0]
+    assert "--eco-flow-mode drop" in msgs[0]
+    assert "manqeco_parser" not in parser.parsed_data
+
+
+def test_unsupported_file_is_reported(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file listed in UNSUPPORTED_PLP_FILES is warned about, never silent."""
+    src = _copy_legacy_case(tmp_path)
+    (src / "plpfuture.dat").write_text("1\n", encoding="ascii")
+    monkeypatch.setattr(
+        "plp2gtopt.plp_parser.UNSUPPORTED_PLP_FILES",
+        (("plpfuture.dat", "something new", "not modelled yet"),),
+    )
+    caplog.set_level(logging.WARNING, logger="plp2gtopt.plp_parser")
+    PLPParser({"input_dir": src}).parse_all()
+    msgs = [r.getMessage() for r in caplog.records if r.name == "plp2gtopt.plp_parser"]
+    assert len(msgs) == 1
+    assert "plpfuture.dat" in msgs[0]
     assert "not supported" in msgs[0]
     assert "not modelled yet" in msgs[0]
 
@@ -455,7 +490,7 @@ class TestEndToEnd2026:
         log = res.stdout + res.stderr
         assert "savings agreement" in log
         assert "v_der_elect_anu_min" in log
-        assert "plpmanqeco.dat" in log
+        assert "ecological flow of 'B_LaMina'" in log
         assert "unknown trailing block" not in log
 
     def test_maule_entities_use_2026_values(self, converted_2026) -> None:

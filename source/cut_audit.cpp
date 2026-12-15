@@ -16,10 +16,8 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
-#include <fstream>
 #include <ranges>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -28,12 +26,14 @@
 #include <daw/json/daw_json_link.h>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/cut_audit.hpp>
+#include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/run_policy.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/units.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 #ifndef _WIN32
 #  include <unistd.h>
 #endif
@@ -119,8 +119,6 @@ constexpr double k_time_match_tol_hours = 1.0;
   return canonical_number(v);
 }
 
-using JsonValue = daw::json::json_value;
-
 [[nodiscard]] std::string j_str(const JsonValue& v)
 {
   return v.is_string() ? v.as<std::string>() : std::string {};
@@ -205,6 +203,25 @@ void items(const JsonValue& arr, const F& f)
 
 }  // namespace
 
+std::expected<std::optional<int>, std::string> parse_cut_row_type(
+    std::string_view text)
+{
+  const auto s = trim(text);
+  if (s.empty()) {
+    return std::optional<int> {};
+  }
+  if (s == "optimality" || s == "0") {
+    return std::optional<int> {0};
+  }
+  if (s == "feasibility" || s == std::to_string(cut_row_feasibility)) {
+    return std::optional<int> {cut_row_feasibility};
+  }
+  return std::unexpected(
+      std::format("'{}' is neither optimality / 0 nor feasibility / {}",
+                  s,
+                  cut_row_feasibility));
+}
+
 // ─── Payload ──────────────────────────────────────────────────────────────
 
 std::expected<CutTable, std::string> parse_cut_csv(std::string_view text)
@@ -232,6 +249,7 @@ std::expected<CutTable, std::string> parse_cut_csv(std::string_view text)
   int meta_phase = -1;
   int meta_iter = -1;
   int meta_scene = -1;
+  int meta_type = -1;
   int meta_rhs = -1;
   std::size_t nmeta = 0;
   for (std::size_t i = 0; i < header.size(); ++i) {
@@ -243,6 +261,8 @@ std::expected<CutTable, std::string> parse_cut_csv(std::string_view text)
       meta_iter = idx;
     } else if (h == "scene" && meta_scene < 0) {
       meta_scene = idx;
+    } else if (h == "type" && meta_type < 0) {
+      meta_type = idx;
     } else if (h == "rhs" && meta_rhs < 0) {
       meta_rhs = idx;
     } else {
@@ -253,11 +273,12 @@ std::expected<CutTable, std::string> parse_cut_csv(std::string_view text)
   if (meta_rhs < 0) {
     return std::unexpected(
         "cut CSV: the header must start with the metadata columns "
-        "[phase,][iteration,][scene,]rhs");
+        "[phase,][iteration,][scene,][type,]rhs");
   }
   t.has_phase = meta_phase >= 0;
   t.has_iteration = meta_iter >= 0;
   t.has_scene = meta_scene >= 0;
+  t.has_type = meta_type >= 0;
   std::set<std::string> seen;
   for (std::size_t i = nmeta; i < header.size(); ++i) {
     const auto& h = header[i];
@@ -304,6 +325,14 @@ std::expected<CutTable, std::string> parse_cut_csv(std::string_view text)
     row.phase = *ph;
     row.iteration = *it;
     row.scene = *sc;
+    if (meta_type >= 0) {
+      auto ty = parse_cut_row_type(cell(meta_type));
+      if (!ty) {
+        return std::unexpected(
+            std::format("cut CSV row {}: type {}", row_no, ty.error()));
+      }
+      row.type = *ty;
+    }
     row.rhs = *rhs;
     row.coeffs.reserve(t.states.size());
     for (std::size_t i = nmeta; i < header.size(); ++i) {
@@ -322,13 +351,13 @@ std::expected<CutTable, std::string> parse_cut_csv(std::string_view text)
 std::expected<CutTable, std::string> read_cut_csv(
     const std::filesystem::path& path)
 {
-  const std::ifstream in(path, std::ios::binary);
-  if (!in) {
-    return std::unexpected(std::format("cannot open {}", path.string()));
+  // `.csv.gz` / `.csv.zst` are decompressed; `x.csv` named but only
+  // `x.csv.zst` present reads the latter (resolve_csv_file).
+  const auto text = read_csv_file_text(path);
+  if (!text) {
+    return std::unexpected(std::format("cannot open {}", text.error()));
   }
-  std::stringstream ss;
-  ss << in.rdbuf();
-  auto t = parse_cut_csv(ss.str());
+  auto t = parse_cut_csv(*text);
   if (!t) {
     return std::unexpected(std::format("{}: {}", path.string(), t.error()));
   }
@@ -355,6 +384,9 @@ CsvTable cut_csv_table(const CutTable& t)
   if (t.has_scene) {
     cols.push_back({.name = "scene", .kind = CsvKind::number});
   }
+  if (t.has_type) {
+    cols.push_back({.name = "type", .kind = CsvKind::number});
+  }
   cols.push_back({.name = "rhs", .kind = CsvKind::number});
   for (const auto& s : t.states) {
     cols.push_back({.name = s, .kind = CsvKind::number});
@@ -373,6 +405,9 @@ CsvTable cut_csv_table(const CutTable& t)
     }
     if (t.has_scene) {
       cells.push_back(int_cell(r.scene));
+    }
+    if (t.has_type) {
+      cells.push_back(std::to_string(r.type.value_or(0)));
     }
     cells.push_back(canonical_number(r.rhs));
     for (const double c : r.coeffs) {
@@ -422,6 +457,11 @@ std::string canonical_payload(const CutTable& t)
     for (const auto i : order) {
       line += '\t';
       line += canonical_number(i < r.coeffs.size() ? r.coeffs[i] : 0.0);
+    }
+    // A feasibility row (no α) is marked; optimality rows keep the
+    // payload of files without a `type` column (same hash as before).
+    if (r.type.value_or(0) == cut_row_feasibility) {
+      line += "\tfeasibility";
     }
     line += '\n';
     lines.push_back(std::move(line));
@@ -590,13 +630,15 @@ std::string manifest_to_json(const CutManifest& m)
     const auto& p = m.phases[i];
     o += std::format(
         "{}\n      {{\"uid\": {}, \"start_hours\": {}, \"end_hours\": {}, "
-        "\"num_stages\": {}, \"discount_factor_end\": {}}}",
+        "\"num_stages\": {}, \"discount_factor_end\": {}, "
+        "\"discount_factor_last\": {}}}",
         i == 0 ? "" : ",",
         p.uid,
         num(p.start_hours),
         num(p.end_hours),
         p.num_stages,
-        num(p.discount_factor_end));
+        num(p.discount_factor_end),
+        num(p.discount_factor_last.value_or(p.discount_factor_end)));
   }
   o += m.phases.empty() ? "]\n" : "\n    ]\n";
   o += "  },\n";
@@ -710,6 +752,9 @@ std::expected<CutManifest, std::string> parse_manifest(std::string_view json)
       return std::unexpected("empty manifest");
     }
     json.remove_prefix(first);
+    if (auto err = validate_json_syntax(json)) {
+      return std::unexpected(std::format("manifest: invalid JSON {}", *err));
+    }
     const JsonValue doc {daw::string_view {json.data(), json.size()}};
     if (!doc.is_class()) {
       return std::unexpected("manifest is not a JSON object");
@@ -805,6 +850,8 @@ std::expected<CutManifest, std::string> parse_manifest(std::string_view json)
                                         pi.num_stages = j_int(y);
                                       } else if (k == "discount_factor_end") {
                                         pi.discount_factor_end = j_num(y, 1.0);
+                                      } else if (k == "discount_factor_last") {
+                                        pi.discount_factor_last = j_num(y, 1.0);
                                       }
                                     });
                                 m.phases.push_back(pi);
@@ -1042,64 +1089,6 @@ std::string_view cut_verify_mode_name(CutVerifyMode m)
   return "warn";
 }
 
-std::expected<std::vector<MinisignPublicKey>, std::string>
-load_trusted_cut_keys(const std::filesystem::path& trust_dir)
-{
-  // One trusted key file, read with `read_protected_key_file` (symlinks
-  // and reparse points refused).  POSIX: owned by the current user or root
-  // and not group/world-writable.  Windows has no POSIX uid: the owner
-  // check is skipped there (logged once); protect the trust directory with
-  // ACLs.
-  const auto read_key_file = [](const std::filesystem::path& f)
-      -> std::expected<std::optional<std::string>, std::string>
-  {
-#ifdef _WIN32
-    return read_protected_key_file(f, 0);
-#else
-    auto text = read_protected_key_file(f, ::getuid());
-    if (!text && ::getuid() != 0) {
-      // a root-owned key is fine too; when that fails as well, report why
-      // the user-owned reading failed (the usual layout), not "must be
-      // owned by uid 0"
-      if (auto as_root = read_protected_key_file(f, 0); as_root) {
-        return as_root;
-      }
-    }
-    return text;
-#endif
-  };
-
-  std::vector<MinisignPublicKey> keys;
-  std::error_code ec;
-  if (!std::filesystem::is_directory(trust_dir, ec)) {
-    return keys;
-  }
-  std::vector<std::filesystem::path> files;
-  for (const auto& e : std::filesystem::directory_iterator(trust_dir, ec)) {
-    if (e.path().extension() == ".pub") {
-      files.push_back(e.path());
-    }
-  }
-  std::ranges::sort(files);
-  for (const auto& f : files) {
-    auto text = read_key_file(f);
-    if (!text) {
-      return std::unexpected(
-          std::format("trusted cut key {}: {}", f.string(), text.error()));
-    }
-    if (!*text) {
-      continue;
-    }
-    auto parsed = parse_minisign_public_keys(**text);
-    if (!parsed) {
-      return std::unexpected(
-          std::format("trusted cut key {}: {}", f.string(), parsed.error()));
-    }
-    keys.insert(keys.end(), parsed->begin(), parsed->end());
-  }
-  return keys;
-}
-
 std::string_view CutVerifyReport::signature_state() const
 {
   if (!has_manifest) {
@@ -1266,6 +1255,17 @@ std::optional<SpliceMode> parse_splice_mode(std::string_view s)
   }
   if (s == "auto") {
     return SpliceMode::automatic;
+  }
+  return std::nullopt;
+}
+
+std::optional<bool> parse_target_discount_mode(std::string_view s)
+{
+  if (s == "stage") {
+    return true;
+  }
+  if (s == "annual") {
+    return false;
   }
   return std::nullopt;
 }
@@ -1484,11 +1484,23 @@ namespace
 /// phase table: that recorded factor is used when a phase ends at
 /// @p hours (by uid when @p phase_uid is set).  Without one the annual
 /// rate is used with a warning.
+///
+/// The recorded factor must follow the same stage-override rule as the
+/// target factor it is compared with.  @p own_last selects
+/// `discount_factor_last` (override of the phase's own last stage: the
+/// rule of a target horizon end, i.e. a boundary or the target's last
+/// phase); otherwise `discount_factor_end` (override of the first stage
+/// after the phase: the rule of a non-last target phase).  A manifest
+/// written before 1.4.0 has no `discount_factor_last`: for the source's
+/// last phase `discount_factor_end` is the same factor by definition; for
+/// an earlier phase `discount_factor_end` is used with a warning (it may
+/// differ by the ratio of the two stage overrides; set `cut_scale` then).
 [[nodiscard]] double source_discount_factor(const CutManifest* manifest,
                                             const SpliceOverrides& ov,
                                             double r_src,
                                             std::optional<int> phase_uid,
                                             double hours,
+                                            bool own_last,
                                             SplicePlan& plan)
 {
   if (ov.source_discount_rate || manifest == nullptr
@@ -1496,19 +1508,42 @@ namespace
   {
     return discount_factor_at(r_src, hours);
   }
+  const auto usable = [](double df) { return df > 0.0 && std::isfinite(df); };
+  double last_end = -std::numeric_limits<double>::infinity();
+  for (const auto& p : manifest->phases) {
+    last_end = std::max(last_end, p.end_hours);
+  }
   for (const auto& p : manifest->phases) {
     const bool hit = phase_uid
         ? p.uid == *phase_uid
         : std::abs(p.end_hours - hours) <= k_time_match_tol_hours;
-    if (hit && p.discount_factor_end > 0.0
-        && std::isfinite(p.discount_factor_end))
-    {
+    if (!hit) {
+      continue;
+    }
+    double df = p.discount_factor_end;
+    std::string_view field = "discount_factor_end";
+    if (own_last) {
+      if (p.discount_factor_last && usable(*p.discount_factor_last)) {
+        df = *p.discount_factor_last;
+        field = "discount_factor_last";
+      } else if (p.end_hours < last_end && usable(df)) {
+        plan.warnings.push_back(std::format(
+            "the manifest records no discount_factor_last for source phase "
+            "{} (written before 1.4.0); its discount_factor_end {:.9g} is "
+            "used, which carries the override of the next phase's first "
+            "stage: check the present-value shift or set cut_scale",
+            p.uid,
+            df));
+      }
+    }
+    if (usable(df)) {
       plan.log.push_back(std::format(
           "source discount factor {:.9g} at {:.1f} h from the manifest "
-          "phase table (the source overrides stage discount factors)",
-          p.discount_factor_end,
-          p.end_hours));
-      return p.discount_factor_end;
+          "phase table ({}; the source overrides stage discount factors)",
+          df,
+          p.end_hours,
+          field));
+      return df;
     }
   }
   plan.warnings.emplace_back(
@@ -1516,6 +1551,79 @@ namespace
       "records no factor at the cut time; the present-value shift uses the "
       "annual rate only");
   return discount_factor_at(r_src, hours);
+}
+
+/// Whether the target is the source run truncated at a phase boundary:
+/// every target phase is a source phase with the same uid, end time and
+/// own-last-stage factor (`discount_factor_last`: same rate and the same
+/// stage overrides up to there), on the same clock (no PV offset).  Then
+/// the cuts already are in the target's money, and the source factor must
+/// follow the target's horizon-end rule (override of the phase's own last
+/// stage), so the splice is the identity.  Otherwise the source factor is
+/// the next-stage one (`discount_factor_end`), the factor the source
+/// applied to the first cost after the phase end (e.g. a PLP-style source,
+/// whose overrides are the discount at each stage start, into a
+/// rate-based target).  A source manifest written before 1.4.0 (no
+/// `discount_factor_last`) matches on the times alone.
+[[nodiscard]] bool target_truncates_source(const CutManifest* manifest,
+                                           const SpliceTarget& target,
+                                           const SpliceOverrides& ov,
+                                           double offset,
+                                           SplicePlan& plan)
+{
+  if (manifest == nullptr || !manifest->stage_discount_overrides
+      || ov.source_discount_rate || offset != 0.0 || target.phases.empty())
+  {
+    return false;
+  }
+  constexpr double rel_tol = 1e-9;
+  for (const auto& tp : target.phases) {
+    const auto sit = std::ranges::find_if(
+        manifest->phases, [&](const auto& sp) { return sp.uid == tp.uid; });
+    if (sit == manifest->phases.end()
+        || std::abs(sit->end_hours - tp.end_hours) > k_time_match_tol_hours)
+    {
+      return false;
+    }
+    if (sit->discount_factor_last && tp.discount_factor_last
+        && std::abs(*sit->discount_factor_last - *tp.discount_factor_last)
+            > rel_tol * std::abs(*tp.discount_factor_last))
+    {
+      return false;
+    }
+  }
+  plan.log.emplace_back(
+      "the target is the source run truncated at a phase boundary (same "
+      "phase times and discount factors): the source factor uses the "
+      "override of the phase's own last stage (discount_factor_last)");
+  return true;
+}
+
+/// Target present-value factor at @p hours: the annual factor at the
+/// target rate times the target's stage `discount_factor` override
+/// @p override_end — the factor the target LP applies to the cost after
+/// that time (`StageLP::discount_factor`).  `cut_target_discount = annual`
+/// (`ov.target_stage_discount == false`) drops the override (the behaviour
+/// before). For a same-case splice this equals the source
+/// factor of the manifest phase table, so the shift is exactly 1.
+[[nodiscard]] double target_discount_factor(const SpliceOverrides& ov,
+                                            double r_tgt,
+                                            double hours,
+                                            double override_end,
+                                            SplicePlan& plan)
+{
+  const double annual = discount_factor_at(r_tgt, hours);
+  if (!ov.target_stage_discount || override_end == 1.0
+      || !std::isfinite(override_end) || override_end <= 0.0)
+  {
+    return annual;
+  }
+  plan.log.push_back(std::format(
+      "target discount factor at {:.1f} h includes the stage discount_factor "
+      "override {:.9g} (cut_target_discount = stage)",
+      hours,
+      override_end));
+  return annual * override_end;
 }
 
 /// Hot start: per-source-phase present-value factor
@@ -1532,9 +1640,17 @@ void plan_hot_start_discount(const CutManifest* manifest,
   const double r_tgt =
       ov.target_discount_rate.value_or(target.annual_discount_rate);
   std::map<int, double> tgt_end;
+  std::optional<int> tgt_last_uid;
+  double tgt_last_end = -std::numeric_limits<double>::infinity();
   for (const auto& p : target.phases) {
     tgt_end[p.uid] = p.end_hours;
+    if (p.end_hours >= tgt_last_end) {
+      tgt_last_end = p.end_hours;
+      tgt_last_uid = p.uid;
+    }
   }
+  const bool truncation =
+      target_truncates_source(manifest, target, ov, offset, plan);
   std::map<int, double> src_end;
   if (manifest != nullptr) {
     for (const auto& p : manifest->phases) {
@@ -1569,10 +1685,26 @@ void plan_hot_start_discount(const CutManifest* manifest,
           dst,
           e_t + offset));
     }
+    // The target's last phase carries the override of its own last stage
+    // (horizon-end rule); compare it with the source factor of the same
+    // rule, else with the next-stage rule of `discount_factor_end`.
     const double df_s = sit == src_end.end()
         ? discount_factor_at(r_src, e_s)
-        : source_discount_factor(manifest, ov, r_src, p, e_s, plan);
-    const double f = discount_factor_at(r_tgt, e_t) / df_s;
+        : source_discount_factor(manifest,
+                                 ov,
+                                 r_src,
+                                 p,
+                                 e_s,
+                                 truncation && dst == tgt_last_uid,
+                                 plan);
+    const auto oit = target.phase_discount_override.find(dst);
+    const double df_t = target_discount_factor(
+        ov,
+        r_tgt,
+        e_t,
+        oit == target.phase_discount_override.end() ? 1.0 : oit->second,
+        plan);
+    const double f = df_t / df_s;
     plan.phase_time_factor[p] = f;
     if (f != 1.0) {
       plan.log.push_back(
@@ -1742,9 +1874,15 @@ std::expected<SplicePlan, std::string> plan_splice(const CutTable& table,
     if (r_src) {
       const double r_tgt =
           ov.target_discount_rate.value_or(target.annual_discount_rate);
-      const double df_src =
-          source_discount_factor(manifest, ov, *r_src, src_phase, t_cuts, plan);
-      const double df_tgt = discount_factor_at(r_tgt, t_target);
+      // A truncation of the source run: the boundary future cost carries
+      // the target's last-stage override (horizon-end rule), compare with
+      // the source factor of the same rule (`discount_factor_last`).
+      const bool own_last =
+          target_truncates_source(manifest, target, ov, offset, plan);
+      const double df_src = source_discount_factor(
+          manifest, ov, *r_src, src_phase, t_cuts, own_last, plan);
+      const double df_tgt = target_discount_factor(
+          ov, r_tgt, t_target, target.boundary_discount_override, plan);
       plan.time_factor = df_tgt / df_src;
       if (plan.time_factor != 1.0) {
         plan.log.push_back(std::format(
@@ -1986,6 +2124,7 @@ std::expected<CutTable, std::string> apply_splice(const CutTable& table,
   out.has_phase = table.has_phase && !plan.select_phase;
   out.has_iteration = table.has_iteration;
   out.has_scene = table.has_scene;
+  out.has_type = table.has_type;
   std::vector<std::size_t> keep;
   std::vector<double> ufac;
   for (std::size_t i = 0; i < table.states.size(); ++i) {
@@ -2048,7 +2187,13 @@ std::expected<CutTable, std::string> apply_splice(const CutTable& table,
     nr.phase = out.has_phase ? phase : std::nullopt;
     nr.iteration = r.iteration;
     nr.scene = r.scene;
-    nr.rhs = (r.rhs * f) * plan.rhs_factor;
+    nr.type = r.type;
+    // A feasibility row (no α) is a constraint on the state: scaled by the
+    // positive time / probability factor like an optimality row, but its
+    // rhs is in state units, not money (no `rhs_factor`).
+    nr.rhs = r.type.value_or(0) == cut_row_feasibility
+        ? r.rhs * f
+        : (r.rhs * f) * plan.rhs_factor;
     nr.coeffs.reserve(keep.size());
     for (std::size_t k = 0; k < keep.size(); ++k) {
       const double c = keep[k] < r.coeffs.size() ? r.coeffs[keep[k]] : 0.0;

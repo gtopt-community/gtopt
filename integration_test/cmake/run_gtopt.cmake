@@ -105,23 +105,32 @@ endif()
 message(STATUS "gtopt completed successfully (exit code: ${exit_code})")
 
 # --- Reassemble hive-sharded CSVs into flat files for e2e comparison ---
-# Since commit fc005441 gtopt writes per-(scene, phase) CSV shards named
-# `<field>_s<N>_p<M>.csv`.  The e2e golden fixtures and the compare_csv
-# validator expect a single flat `<field>.csv`.  Walk the output tree and
-# synthesise the flat file by concatenating all shards of the same stem
-# (one header, then the data rows of every shard in sorted order).
+# gtopt writes CSV shards per scene, `<field>_s<N>.csv` with a `phase`
+# column (output_partition = per_scene, the default), or per (scene,
+# phase), `<field>_s<N>_p<M>.csv` (per_phase).  The e2e golden fixtures
+# and the compare_csv validator expect a single flat `<field>.csv`; the
+# validator keys the rows on (scenario, stage, block, uid) by column name,
+# so the extra `phase` column of the per_scene shards is ignored and the
+# goldens serve both layouts.  Walk the output tree and synthesise the
+# flat file by concatenating all shards of the same stem (one header, then
+# the data rows of every shard in sorted order).
 file(GLOB_RECURSE _shards RELATIVE "${OUTPUT_DIR}"
-  "${OUTPUT_DIR}/*_s[0-9]*_p[0-9]*.csv"
-  "${OUTPUT_DIR}/*_s[0-9]*_p[0-9]*.csv.gz"
-  "${OUTPUT_DIR}/*_s[0-9]*_p[0-9]*.csv.zst"
+  "${OUTPUT_DIR}/*_s[0-9]*.csv"
+  "${OUTPUT_DIR}/*_s[0-9]*.csv.gz"
+  "${OUTPUT_DIR}/*_s[0-9]*.csv.zst"
 )
 
 set(_stems_seen "")
 foreach(_rel ${_shards})
-  # Strip `_s<N>_p<M>` suffix and compression extension to recover the
-  # canonical field stem.  "Bus/balance_dual_s0_p0.csv" → "Bus/balance_dual.csv".
+  # Only shard names: `_s<N>` or `_s<N>_p<M>` right before the extension.
+  if(NOT _rel MATCHES "_s[0-9]+(_p[0-9]+)?\\.csv(\\.(gz|zst))?$")
+    continue()
+  endif()
+  # Strip the shard suffix and compression extension to recover the
+  # canonical field stem: "Bus/balance_dual_s0_p0.csv" and
+  # "Bus/balance_dual_s0.csv" → "Bus/balance_dual.csv".
   string(REGEX REPLACE
-    "_s[0-9]+_p[0-9]+(\\.csv(\\.(gz|zst))?)$" "\\1"
+    "_s[0-9]+(_p[0-9]+)?(\\.csv(\\.(gz|zst))?)$" "\\2"
     _flat "${_rel}")
   if(_flat IN_LIST _stems_seen)
     continue()
@@ -138,7 +147,9 @@ foreach(_rel ${_shards})
   get_filename_component(_dir "${_rel}" DIRECTORY)
   get_filename_component(_stem "${_flat}" NAME_WE)
   file(GLOB _stem_shards
-    "${OUTPUT_DIR}/${_dir}/${_stem}_s[0-9]*_p[0-9]*.csv")
+    "${OUTPUT_DIR}/${_dir}/${_stem}_s[0-9]*.csv")
+  list(FILTER _stem_shards INCLUDE
+    REGEX "/${_stem}_s[0-9]+(_p[0-9]+)?\\.csv$")
   list(SORT _stem_shards)
 
   set(_out "${OUTPUT_DIR}/${_flat}")

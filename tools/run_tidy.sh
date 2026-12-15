@@ -28,6 +28,10 @@
 # library files, but its test suite is a unity build: test files have
 # no entry there and are reported as "not in the compile DB".
 # Extra cmake arguments for --configure: $GTOPT_TIDY_CMAKE_ARGS.
+# Optional solver plugins enter the DB only when their SDK is found at
+# configure time: export GUROBI_HOME=$HOME/opt/gurobi1203/linux64 (headers
+# + lib, shared NFS home) before --configure so plugins/gurobi/*.cpp are
+# covered; otherwise they are reported as "not in the compile DB".
 # Creating ./build-tidy also adds a ./compile_commands.json symlink to it
 # (for clangd / IDEs) when the checkout has none; both are git-ignored.
 #
@@ -49,10 +53,13 @@
 #           Missing: a warning, and the run goes on uncached;
 #           GTOPT_TIDY_REQUIRE_CACHE=1 (CI) makes it an error (rc 2).
 #           GTOPT_TIDY_NO_CACHE=1 disables the cache.
-#   cache dir: $CTCACHE_DIR, default ${TMPDIR:-/tmp}/ctcache-$USER.
-#           Keep it on local disk (not an NFS home).
-#           Point TMPDIR (or CTCACHE_DIR) at a large, persistent local
-#           disk: the cache is meant to live across runs.
+#   cache dir: $CTCACHE_DIR, default ${XDG_CACHE_HOME:-$HOME/.cache}/ctcache.
+#           One cache for every host, worktree and run: on hosts that
+#           share an NFS home it is a single central cache.  The entries
+#           are a few hundred bytes each, so NFS costs nothing next to a
+#           clang-tidy run, and a TU checked clean on any host is skipped
+#           everywhere.  The default no longer follows $TMPDIR: a per-run
+#           TMPDIR used to give each run an empty cache.
 #   sharing: the checkout and DB paths are stripped from the hashed
 #           inputs (CTCACHE_STRIP + CTCACHE_STRIP_SRC=1), so one cache
 #           serves every worktree / clone / build-tidy dir of the repo.
@@ -303,7 +310,7 @@ if [[ "${GTOPT_TIDY_NO_CACHE:-0}" != 1 ]]; then
     fi
   else
     export CTCACHE_CLANG_TIDY="$tidy_bin"
-    export CTCACHE_DIR="${CTCACHE_DIR:-${TMPDIR:-/tmp}/ctcache-${USER:-user}}"
+    export CTCACHE_DIR="${CTCACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/ctcache}"
     export CTCACHE_KEEP_COMMENTS=1
     export CTCACHE_STRIP="${CTCACHE_STRIP:-$(realpath "$db"):${repo_root}}"
     export CTCACHE_STRIP_SRC="${CTCACHE_STRIP_SRC:-1}"

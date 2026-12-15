@@ -44,6 +44,7 @@ from typing import Any
 import numpy as np
 
 from gtopt_shared.case_reader import GtoptCase
+from gtopt_shared.json_input import load_json, logical_json_path
 
 logger = logging.getLogger(__name__)
 
@@ -126,8 +127,7 @@ class DerivedCase:
 
 
 def _load(path: Path) -> dict[str, Any]:
-    with path.open(encoding="utf-8") as fh:
-        data = json.load(fh)
+    data = load_json(path)
     if not isinstance(data, dict):
         raise DeriveCaseError(f"{path}: not a planning JSON object")
     return data
@@ -356,7 +356,8 @@ def derive_case(
     planning = _load(base_json)
     derived, info = add_unit(planning, base_dir, spec)
     out.mkdir(parents=True, exist_ok=True)
-    name = json_name or base_json.name
+    # The derived JSON is written plain (a .json.zst base gives x.json).
+    name = json_name or logical_json_path(base_json).name
     _mirror(base_dir, out, {base_json.name, name, SPEC_FILE})
     system = derived.setdefault("system", {})
     system["name"] = f"{system.get('name', base_json.stem)}+{info.spec.name}"

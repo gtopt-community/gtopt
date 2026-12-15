@@ -22,11 +22,15 @@
 #include <string_view>
 #include <vector>
 
+#include <arrow/api.h>
 #include <doctest/doctest.h>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/planning_lp.hpp>
+
+#include "output_stream_paths.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -317,12 +321,14 @@ auto solve_ieee9b_eq(gtopt::LpEquilibrationMethod method,
                             int count) -> std::vector<double>
   {
     std::vector<double> out(static_cast<std::size_t>(count), 0.0);
-    auto tbl = read_csv_output_table(path);
+    auto tbl =
+        read_csv_output_table(gtopt::test::osp_csv_shard_stem(path, 0, 0));
     if (!tbl.has_value()) {
       return out;
     }
-    auto uid_col = (*tbl)->GetColumnByName("uid");
-    auto val_col = (*tbl)->GetColumnByName("value");
+    const auto table = gtopt::test::osp_phase_rows(*tbl, 0);
+    auto uid_col = table->GetColumnByName("uid");
+    auto val_col = table->GetColumnByName("value");
     if (!uid_col || !val_col || uid_col->num_chunks() == 0
         || val_col->num_chunks() == 0)
     {
@@ -362,19 +368,16 @@ auto solve_ieee9b_eq(gtopt::LpEquilibrationMethod method,
     return out;
   };
 
-  // Read back all output CSV files.
-  // CSV output is now sharded per (scene, phase); with no explicit
-  // scene/phase arrays both uids default to 0, so files are suffixed
-  // "_s0_p0".
-  res.generation =
-      read_uid_values(out_dir / "Generator" / "generation_sol_s0_p0", 3);
+  // Read back all output CSV files: the scene 0 / phase 0 shard of
+  // either `output_partition` layout (`_s0_p0` or `_s0`, phase 0 rows).
+  res.generation = read_uid_values(out_dir / "Generator" / "generation_sol", 3);
   // `Line/flowp_sol` was retired by the signed-flow consolidation
   // (`Line/flow_sol` is the unified positive-A→B / negative-B→A
   // stream).  Read the consolidated stream — magnitude comparison
   // across equilibration modes is invariant to the sign change.
-  res.flowp = read_uid_values(out_dir / "Line" / "flow_sol_s0_p0", 9);
-  res.load = read_uid_values(out_dir / "Demand" / "load_sol_s0_p0", 3);
-  res.balance_dual = read_uid_values(out_dir / "Bus" / "balance_dual_s0_p0", 9);
+  res.flowp = read_uid_values(out_dir / "Line" / "flow_sol", 9);
+  res.load = read_uid_values(out_dir / "Demand" / "load_sol", 3);
+  res.balance_dual = read_uid_values(out_dir / "Bus" / "balance_dual", 9);
 
   return res;
 }
@@ -388,8 +391,7 @@ TEST_CASE(  // NOLINT
 {
   using namespace gtopt;
 
-  const auto tmp_base =
-      std::filesystem::temp_directory_path() / "gtopt_eq_test_solve";
+  const auto tmp_base = gtopt::test::unique_test_path("gtopt_eq_test_solve");
 
   for (const auto* mode_name : {"none", "row_max", "ruiz"}) {
     CAPTURE(mode_name);
@@ -413,8 +415,7 @@ TEST_CASE(  // NOLINT
 {
   using namespace gtopt;
 
-  const auto tmp_base =
-      std::filesystem::temp_directory_path() / "gtopt_eq_test_all";
+  const auto tmp_base = gtopt::test::unique_test_path("gtopt_eq_test_all");
 
   // Solve once per equilibration mode.
   const auto res_none =
@@ -511,10 +512,10 @@ TEST_CASE(  // NOLINT
     for (const auto* mode : {"none", "row_max", "ruiz"}) {
       CAPTURE(mode);
       const auto d = tmp_base / mode;
-      CHECK(std::filesystem::exists(d / "Generator"
-                                    / "generation_sol_s0_p0.csv"));
-      CHECK(std::filesystem::exists(d / "Line" / "flow_sol_s0_p0.csv"));
-      CHECK(std::filesystem::exists(d / "Demand" / "load_sol_s0_p0.csv"));
+      CHECK(gtopt::test::osp_csv_shard_exists(d / "Generator"
+                                              / "generation_sol"));
+      CHECK(gtopt::test::osp_csv_shard_exists(d / "Line" / "flow_sol"));
+      CHECK(gtopt::test::osp_csv_shard_exists(d / "Demand" / "load_sol"));
       CHECK(std::filesystem::exists(d / "solution.csv"));
     }
   }

@@ -11,20 +11,28 @@
  * enabling parallel compilation.
  */
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <exception>
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <gtopt/ac_check.hpp>
+#include <gtopt/ac_network.hpp>
 #include <gtopt/as_label.hpp>
 #include <gtopt/battery.hpp>
 #include <gtopt/build_info.hpp>
+#include <gtopt/bus_lp.hpp>
+#include <gtopt/cascade_method.hpp>
+#include <gtopt/cascade_model_options.hpp>
 #include <gtopt/case_credential.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/demand.hpp>
@@ -36,21 +44,27 @@
 #include <gtopt/gtopt_lp_runner.hpp>
 #include <gtopt/line.hpp>
 #include <gtopt/log_flush.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_file_format.hpp>
 #include <gtopt/lp_fingerprint.hpp>
 #include <gtopt/lp_stats.hpp>
+#include <gtopt/lp_validation.hpp>
 #include <gtopt/main_options.hpp>
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/memory_monitor.hpp>
 #include <gtopt/output_cert.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/output_write_status.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/planning_method.hpp>
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/reservoir.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/run_policy.hpp>
 #include <gtopt/sddp_common.hpp>  // format_si()
+#include <gtopt/signal_manager.hpp>
 #include <gtopt/solve_outcome.hpp>
 #include <gtopt/solver_param_file.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -58,7 +72,6 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/waterway.hpp>
-#include <spdlog/spdlog.h>
 #include <spdlog/stopwatch.h>
 
 namespace gtopt
@@ -108,7 +121,10 @@ namespace
       + field_sched_dynamic_bytes(l.resistance)
       + field_sched_dynamic_bytes(l.voltage)
       + field_sched_dynamic_bytes(l.tap_ratio)
-      + field_sched_dynamic_bytes(l.phase_shift_deg);
+      + field_sched_dynamic_bytes(l.phase_shift_deg)
+      + field_sched_dynamic_bytes(l.phase_shift_min_deg)
+      + field_sched_dynamic_bytes(l.phase_shift_max_deg)
+      + field_sched_dynamic_bytes(l.phase_shift_cost);
 }
 
 [[nodiscard]] inline std::size_t sum_field_sched_bytes(const Reservoir& r)
@@ -174,12 +190,12 @@ void log_pre_solve_stats(
   //  - zero-count rows are suppressed when the element type is optional
   //    (rights, user constraints/params, pumps); core element types are
   //    always shown so the absence (e.g. lines=0) is still visible.
-  spdlog::info("=== System statistics ===");
-  spdlog::info("  system             : {}", sys.name);
-  spdlog::info("  version            : {}", sys.version);
-  spdlog::info("=== System elements ===");
+  SPDLOG_INFO("=== System statistics ===");
+  SPDLOG_INFO("  system             : {}", sys.name);
+  SPDLOG_INFO("  version            : {}", sys.version);
+  SPDLOG_INFO("=== System elements ===");
   const auto log_count = [](std::string_view label, std::size_t n)
-  { spdlog::info("  {:<18} : {}", label, n); };
+  { SPDLOG_INFO("  {:<18} : {}", label, n); };
   const auto log_count_if = [&](std::string_view label, std::size_t n)
   {
     if (n != 0) {
@@ -208,17 +224,18 @@ void log_pre_solve_stats(
   log_count_if("user_constraints", sys.user_constraint_array.size());
   log_count_if("user_models", sys.user_model_array.size());
   log_count_if("user_params", sys.user_param_array.size());
-  spdlog::info("=== Simulation ===");
+  SPDLOG_INFO("=== Simulation ===");
   log_count("blocks", sim.block_array.size());
   log_count("stages", sim.stage_array.size());
   log_count("scenarios", sim.scenario_array.size());
-  spdlog::info("=== Key options ===");
+  SPDLOG_INFO("=== Key options ===");
   const auto& mo = plan_opts.model_options;
   // Effective values (with defaults) come from the same accessors the LP
   // build uses, so the log never reports a default the build does not apply.
-  const PlanningOptionsLP eff_opts {plan_opts};
+  const PlanningOptionsLP eff_opts {plan_opts,
+                                    planning.system.max_demand_fail_price()};
   const auto log_kv = [](std::string_view label, std::string_view value)
-  { spdlog::info("  {:<18} : {}", label, value); };
+  { SPDLOG_INFO("  {:<18} : {}", label, value); };
   log_kv("use_kirchhoff", eff_opts.use_kirchhoff() ? "true" : "false");
   log_kv("kirchhoff_mode",
          mo.kirchhoff_mode.has_value() ? std::string(*mo.kirchhoff_mode)
@@ -241,6 +258,11 @@ void log_pre_solve_stats(
              ? std::format("{:.6g}", *mo.loss_cost_eps)
              : std::format("{:.6g} (default)",
                            PlanningOptionsLP::default_loss_cost_eps));
+  log_kv("spill_om_cost",
+         mo.spill_om_cost.has_value()
+             ? std::format("{:.6g} $/hm3", *mo.spill_om_cost)
+             : std::format("{:.6g} $/hm3 (default)",
+                           PlanningOptionsLP::default_spill_om_cost));
   log_kv("loss_flow_abs_cost",
          mo.loss_flow_abs_cost.has_value()
              ? std::format("{:.6g}", *mo.loss_flow_abs_cost)
@@ -252,12 +274,16 @@ void log_pre_solve_stats(
              : std::format("{:.6g} (default: {})",
                            eff_opts.loss_overflow_cost(),
                            eff_opts.loss_overflow_cost_is_fallback()
-                               ? "fallback, demand_fail_cost is 0"
-                               : "demand_fail_cost"));
+                               ? "fallback, no VOLL"
+                               : "system VOLL"));
   log_kv("line_thermal_limit",
          mo.line_thermal_limit_mode.has_value()
              ? std::string(enum_name(eff_opts.line_thermal_limit_mode()))
              : "flow (default)");
+  log_kv("unlimited_line_losses",
+         mo.unlimited_line_losses.has_value()
+             ? std::string(enum_name(eff_opts.unlimited_line_losses()))
+             : "none (default)");
   log_kv("line_losses_pwl",
          mo.line_losses_pwl.has_value()
              ? std::string(enum_name(eff_opts.line_losses_pwl()))
@@ -287,6 +313,10 @@ void log_pre_solve_stats(
           ? std::format("{}", *mo.demand_fail_cost)
           : std::format("{} (default)",
                         PlanningOptionsLP::default_demand_fail_cost.value()));
+  log_kv("system_voll",
+         std::format("{:.6g} USD/MWh (elastic / accept price {:.6g})",
+                     eff_opts.system_voll(),
+                     eff_opts.elastic_voll()));
   log_kv("input_directory", plan_opts.input_directory.value_or("(default)"));
   log_kv("output_directory", plan_opts.output_directory.value_or("(default)"));
   log_kv("output_format",
@@ -380,11 +410,15 @@ void log_per_cell_solver_stats(const PlanningLP& planning_lp)
 ///     backend was reconstructed unexpectedly.
 ///
 ///   * `low_memory != off`      → the backend is released between
-///     solves, so every backend solve requires a matching
-///     reconstruction.  Expect
-///     `load_problem_calls ≈ total_backend_solves ≥ num_cells`.  If
+///     passes, so `load_problem_calls > num_cells`.  If
 ///     `load_problem_calls ≤ num_cells`, the low-memory option was
-///     configured but never exercised (no release / rebuild happened).
+///     configured but never exercised (no release / rebuild happened):
+///     WARN.  `load_problem_calls < total_backend_solves` is NOT a
+///     fault — a cell may be solved more than once per load (the
+///     synchronized backward pass keeps cell (s, k) live from its use as
+///     cut source at phase k+1 to its use as target at phase k; solver
+///     fallbacks and MIP fix-and-resolve re-solve the loaded backend) —
+///     so the reuse count is reported at INFO only.
 void validate_low_memory_usage(const PlanningLP& planning_lp,
                                const SolverStats& agg)
 {
@@ -403,30 +437,34 @@ void validate_low_memory_usage(const PlanningLP& planning_lp,
   }
   const auto load_calls = agg.load_problem_calls;
   const auto backend_solves = agg.total_backend_solves();
+  const auto check =
+      classify_low_memory_usage(mode, num_cells, load_calls, backend_solves);
+  if (backend_solves == 0) {
+    SPDLOG_INFO(
+        "  low_memory      : {} (no backend solve counted on the {} cells of "
+        "the output LP; usage check skipped)",
+        enum_name(mode),
+        num_cells);
+    return;
+  }
 
-  if (mode == LowMemoryMode::off) {
-    spdlog::info(
-        "  low_memory      : off ({} load_problem for {} cells, {} solves)",
-        load_calls,
-        num_cells,
-        backend_solves);
-    if (load_calls > num_cells) {
-      spdlog::warn(
+  SPDLOG_INFO(
+      "  low_memory      : {} ({} load_problem for {} cells, {} solves)",
+      enum_name(mode),
+      load_calls,
+      num_cells,
+      backend_solves);
+  switch (check.verdict) {
+    case LowMemoryUsageVerdict::unexpected_rebuild:
+      SPDLOG_WARN(
           "low_memory=off but load_problem={} exceeds num_cells={}: "
           "backend was reconstructed {} extra time(s) — unexpected rebuild",
           load_calls,
           num_cells,
           load_calls - num_cells);
-    }
-  } else {
-    spdlog::info(
-        "  low_memory      : {} ({} load_problem for {} cells, {} solves)",
-        enum_name(mode),
-        load_calls,
-        num_cells,
-        backend_solves);
-    if (load_calls <= num_cells) {
-      spdlog::warn(
+      break;
+    case LowMemoryUsageVerdict::not_effective:
+      SPDLOG_WARN(
           "low_memory={} was requested but not effective: "
           "load_problem={} ≤ num_cells={} — the backend was never "
           "reconstructed between solves (expected load_problem ≈ "
@@ -435,22 +473,28 @@ void validate_low_memory_usage(const PlanningLP& planning_lp,
           load_calls,
           num_cells,
           backend_solves);
-    } else if (backend_solves > load_calls + num_cells) {
-      spdlog::warn(
-          "low_memory={} ratio unexpected: {} load_problem for {} "
-          "backend solves — some solves reused a live backend",
-          enum_name(mode),
-          load_calls,
-          backend_solves);
-    }
+      break;
+    case LowMemoryUsageVerdict::ok:
+      // Under `low_memory != off` a solve on a still-live backend saves
+      // one reconstruct; it used to WARN "ratio unexpected" when the
+      // reuses exceeded the cell count, which the synchronized backward
+      // pass (cut_sharing_mode != none) always does on long horizons.
+      if (mode != LowMemoryMode::off && check.reused_solves > 0) {
+        SPDLOG_INFO(
+            "  low_memory      : {} of {} backend solves reused a live "
+            "backend (synchronized backward pass, solver fallbacks)",
+            check.reused_solves,
+            backend_solves);
+      }
+      break;
   }
 }
 
 /// Log post-solve solution statistics.
 void log_post_solve_stats(const PlanningLP& planning_lp, bool optimal)
 {
-  spdlog::info("=== Solution statistics ===");
-  spdlog::info("  Status          : {}", optimal ? "optimal" : "non-optimal");
+  SPDLOG_INFO("=== Solution statistics ===");
+  SPDLOG_INFO("  Status          : {}", optimal ? "optimal" : "non-optimal");
 
   // Resolve once: in cascade mode `planning_lp.systems()` is empty
   // (caller cells released at the level-0→1 transition); the
@@ -462,8 +506,8 @@ void log_post_solve_stats(const PlanningLP& planning_lp, bool optimal)
     const auto& lp_if = owner.systems().front().front().linear_interface();
     const double obj_scaled = lp_if.get_obj_value_raw();
     const double obj_unscaled = lp_if.get_obj_value();
-    spdlog::info("  LP variables    : {}", lp_if.get_numcols());
-    spdlog::info("  LP constraints  : {}", lp_if.get_numrows());
+    SPDLOG_INFO("  LP variables    : {}", lp_if.get_numcols());
+    SPDLOG_INFO("  LP constraints  : {}", lp_if.get_numrows());
     // Render with SI suffix (`format_si` from sddp_common.hpp) so the
     // operator can compare the scaled and unscaled magnitudes at a
     // glance — `{:.6g}` produced unhelpful `1.41448e+06` on the large case
@@ -473,11 +517,11 @@ void log_post_solve_stats(const PlanningLP& planning_lp, bool optimal)
     // (solution.csv leaves obj_value empty for the same reason), so the
     // log withholds it too.
     if (confidential_mode_active()) {
-      spdlog::info("  Obj (scaled)    : {}", kRedacted);
-      spdlog::info("  Obj (unscaled)  : {}", kRedacted);
+      SPDLOG_INFO("  Obj (scaled)    : {}", kRedacted);
+      SPDLOG_INFO("  Obj (unscaled)  : {}", kRedacted);
     } else {
-      spdlog::info("  Obj (scaled)    : {}", format_si(obj_scaled));
-      spdlog::info("  Obj (unscaled)  : {}", format_si(obj_unscaled));
+      SPDLOG_INFO("  Obj (scaled)    : {}", format_si(obj_scaled));
+      SPDLOG_INFO("  Obj (unscaled)  : {}", format_si(obj_unscaled));
     }
   }
 
@@ -486,60 +530,54 @@ void log_post_solve_stats(const PlanningLP& planning_lp, bool optimal)
   // its time — infeasible counts, load_problem rebuilds under
   // low-memory mode, fallback retries, etc.
   const auto agg = aggregate_solver_stats(planning_lp);
-  spdlog::info("  load_problem    : {}", agg.load_problem_calls);
+  SPDLOG_INFO("  load_problem    : {}", agg.load_problem_calls);
   // Suppress the (initial=, resolve=) breakdown when one of them is
   // zero — typical SDDP runs always have initial=0 (the first solve
   // is recorded as a resolve under the resolve-on-cell pattern).  The
   // bare ``solves: N`` line is then unambiguous.
   if (agg.initial_solve_calls != 0 && agg.resolve_calls != 0) {
-    spdlog::info("  solves          : {} (initial={}, resolve={})",
-                 agg.total_solve_calls(),
-                 agg.initial_solve_calls,
-                 agg.resolve_calls);
+    SPDLOG_INFO("  solves          : {} (initial={}, resolve={})",
+                agg.total_solve_calls(),
+                agg.initial_solve_calls,
+                agg.resolve_calls);
   } else {
-    spdlog::info("  solves          : {}", agg.total_solve_calls());
+    SPDLOG_INFO("  solves          : {}", agg.total_solve_calls());
   }
   if (agg.fallback_solves != 0 || agg.crossover_solves != 0) {
     // Same compaction: only show the breakdown if both sub-counters
     // are non-zero, otherwise the headline value plus its single
     // contributor is enough.
     if (agg.fallback_solves != 0 && agg.crossover_solves != 0) {
-      spdlog::info("  solve retries   : fallback={} crossover={}",
-                   agg.fallback_solves,
-                   agg.crossover_solves);
+      SPDLOG_INFO("  solve retries   : fallback={} crossover={}",
+                  agg.fallback_solves,
+                  agg.crossover_solves);
     } else if (agg.fallback_solves != 0) {
-      spdlog::info("  solve retries   : fallback={}", agg.fallback_solves);
+      SPDLOG_INFO("  solve retries   : fallback={}", agg.fallback_solves);
     } else {
-      spdlog::info("  solve retries   : crossover={}", agg.crossover_solves);
+      SPDLOG_INFO("  solve retries   : crossover={}", agg.crossover_solves);
     }
   }
   if (agg.infeasible_count != 0) {
-    if (agg.primal_infeasible != 0 && agg.dual_infeasible != 0) {
-      spdlog::info("  infeasible      : {} (primal={}, dual={})",
-                   agg.infeasible_count,
-                   agg.primal_infeasible,
-                   agg.dual_infeasible);
-    } else if (agg.primal_infeasible != 0) {
-      spdlog::info("  infeasible      : {} (primal)", agg.infeasible_count);
-    } else {
-      spdlog::info("  infeasible      : {} (dual)", agg.infeasible_count);
-    }
+    // Every non-optimal solve, split by cause: a MIP time-limit stop
+    // with a polished incumbent is NOT an infeasibility (the old
+    // "infeasible : 2 (primal)" line counted it as one).
+    SPDLOG_INFO("  non-optimal     : {}", format_non_optimal_breakdown(agg));
   }
   if (agg.total_solve_calls() != 0) {
-    spdlog::info("  avg LP size     : {:.0f} vars, {:.0f} rows",
-                 agg.avg_ncols(),
-                 agg.avg_nrows());
+    SPDLOG_INFO("  avg LP size     : {:.0f} vars, {:.0f} rows",
+                agg.avg_ncols(),
+                agg.avg_nrows());
   }
   if (const auto n = agg.total_solve_calls(); n != 0) {
-    spdlog::info("  solve wall time : {:.3f}s (avg {:.3f}s / {} solves)",
-                 agg.total_solve_time_s,
-                 agg.total_solve_time_s / static_cast<double>(n),
-                 n);
+    SPDLOG_INFO("  solve wall time : {:.3f}s (avg {:.3f}s / {} solves)",
+                agg.total_solve_time_s,
+                agg.total_solve_time_s / static_cast<double>(n),
+                n);
   } else {
-    spdlog::info("  solve wall time : {:.3f}s", agg.total_solve_time_s);
+    SPDLOG_INFO("  solve wall time : {:.3f}s", agg.total_solve_time_s);
   }
   if (agg.max_kappa > 0.0) {
-    spdlog::info("  Solver kappa    : {:.6g} (max across grid)", agg.max_kappa);
+    SPDLOG_INFO("  Solver kappa    : {:.6g} (max across grid)", agg.max_kappa);
   }
 
   validate_low_memory_usage(planning_lp, agg);
@@ -640,7 +678,7 @@ void warn_param_file_ignored(const Planning& planning)
   if (solver == "cplex" || solver == "cuopt") {
     return;
   }
-  spdlog::warn(
+  SPDLOG_WARN(
       "solver_options.param_file '{}' is ignored by the '{}' solver: only "
       "cplex and cuopt read the main parameter file",
       *so.param_file,
@@ -748,9 +786,9 @@ void resolve_solver_setup(Planning& planning, const MainOptions& opts)
       // it (a relative input_directory is relative to the working dir).
       const auto abs = std::filesystem::absolute(candidate, ec);
       so.param_file = (ec ? candidate : abs.lexically_normal()).string();
-      spdlog::info("Auto-loaded {} parameter file: {}",
-                   solver_key,
-                   so.param_file.value());
+      SPDLOG_INFO("Auto-loaded {} parameter file: {}",
+                  solver_key,
+                  so.param_file.value());
     }
   }
 
@@ -767,6 +805,27 @@ void resolve_solver_setup(Planning& planning, const MainOptions& opts)
 namespace
 {
 
+/// False when the method is monolithic and some (scene, phase) cell has
+/// no usable solution (`LinearInterface::has_usable_solution`).  SDDP and
+/// cascade always count as complete here: their stop writes the cuts and
+/// the last forward pass, and they report incomplete outputs themselves.
+[[nodiscard]] bool is_monolithic_solution_complete(
+    const PlanningLP& planning_lp)
+{
+  if (planning_lp.options().method_type_enum() != MethodType::monolithic) {
+    return true;
+  }
+  return std::ranges::all_of(
+      planning_lp.systems(),
+      [](const auto& phase_systems)
+      {
+        return std::ranges::all_of(
+            phase_systems,
+            [](const auto& system)
+            { return system.linear_interface().has_usable_solution(); });
+      });
+}
+
 /// Run the solver and return whether an optimal solution was found.
 [[nodiscard]] SolveOutcome run_solver(PlanningLP& planning_lp)
 {
@@ -781,7 +840,7 @@ namespace
   const auto result = planning_lp.resolve(solver_opts);
   const auto solve_elapsed =
       std::chrono::duration<double>(solve_sw.elapsed()).count();
-  spdlog::info("  Optimization time {:.3f}s", solve_elapsed);
+  SPDLOG_INFO("  Optimization time {:.3f}s", solve_elapsed);
 
   // NOTE: per-codec `log_compression_stats()` used to fire here but
   // that printed an un-indented `compression[lz4]: …` line right
@@ -803,20 +862,30 @@ namespace
   const auto& err = result.error();
   const bool is_partial = (outcome == SolveOutcome::Partial);
 
+  // Cancelled by a stop request (e.g. SDDP `setup_honours_stop`: SIGTERM
+  // during the α / state-link setup): a clean stop, not a solver failure
+  // — the caller reports it and exits as stopped before the solve.
+  if (err.code == ErrorCode::Cancelled
+      && ProcessControl::instance().stop_requested())
+  {
+    SPDLOG_WARN("Solve cancelled on request: {}", err.message);
+    return SolveOutcome::Failed;
+  }
+
   const auto msg = std::format(
       "Solver did not find an optimal solution: "
       "{} (code={})",
       err.message,
       static_cast<int>(err.code));
   if (is_partial) {
-    spdlog::warn(msg);
+    SPDLOG_WARN(msg);
   } else {
-    spdlog::error(msg);
+    SPDLOG_ERROR(msg);
   }
   // Format optional tolerances: show "(default)" when not set.
   const auto eps_str = [](std::optional<double> v) -> std::string
   { return v ? std::format("{}", *v) : "(default)"; };
-  spdlog::error(
+  SPDLOG_ERROR(
       "  Solver options used:"
       " algorithm={}, threads={}, presolve={},"
       " optimal_eps={}, feasible_eps={}, barrier_eps={},"
@@ -831,11 +900,38 @@ namespace
   return is_partial ? SolveOutcome::Partial : SolveOutcome::Failed;
 }
 
+/// Write `<output_directory>/planning.json` (atomic; never truncated).
+[[nodiscard]] std::expected<void, std::string> write_planning_sidecar(
+    const PlanningLP& planning_lp)
+{
+  const auto out_dir = planning_lp.options().output_directory();
+  const auto planning_json =
+      (std::filesystem::path(out_dir) / "planning.json").string();
+  // With the run manifest on, stamp the sidecar with this run's
+  // provenance so a later run that reloads it records its parent.
+  std::optional<Provenance> provenance;
+  if (const auto& manifest = RunManifest::instance(); manifest.enabled()) {
+    provenance = Provenance {
+        .manifest_id = manifest.manifest_id(),
+        .model_input_hash = manifest.model_input_hash(),
+        .gtopt_version = build_info().version_string(),
+        .created_at = {},
+    };
+  }
+  auto written = write_json_output(planning_lp.planning(),
+                                   planning_json,
+                                   provenance ? &*provenance : nullptr);
+  if (written) {
+    SPDLOG_INFO("  planning JSON saved to {}", planning_json);
+  }
+  return written;
+}
+
 /// Write solution output and save planning JSON to the output directory.
 [[nodiscard]] std::expected<void, std::string> write_solution_output(
     PlanningLP& planning_lp)
 {
-  spdlog::info("=== Output writing ===");
+  SPDLOG_INFO("=== Output writing ===");
   flush_log_phase_boundary();  // write-out start
   const spdlog::stopwatch out_sw;
   try {
@@ -845,30 +941,11 @@ namespace
   }
 
   // Save the merged planning JSON into the output directory so that
-  // post-processing tools have a self-contained reference.
-  {
-    const auto out_dir = planning_lp.options().output_directory();
-    const auto planning_json =
-        (std::filesystem::path(out_dir) / "planning.json").string();
-    // With the run manifest on, stamp the sidecar with this run's
-    // provenance so a later run that reloads it records its parent.
-    std::optional<Provenance> provenance;
-    if (const auto& manifest = RunManifest::instance(); manifest.enabled()) {
-      provenance = Provenance {
-          .manifest_id = manifest.manifest_id(),
-          .model_input_hash = manifest.model_input_hash(),
-          .gtopt_version = build_info().version_string(),
-          .created_at = {},
-      };
-    }
-    auto pj_result = write_json_output(planning_lp.planning(),
-                                       planning_json,
-                                       provenance ? &*provenance : nullptr);
-    if (pj_result) {
-      spdlog::info("  planning JSON saved to {}", planning_json);
-    } else {
-      spdlog::warn("  failed to save planning JSON: {}", pj_result.error());
-    }
+  // post-processing tools have a self-contained reference.  A failure is
+  // returned as a value and recorded: it does not stop
+  // the run, but the run result sees it (output_write_failure_count).
+  if (auto pj = write_planning_sidecar(planning_lp); !pj) {
+    record_output_write_failure("planning.json", pj.error());
   }
 
   // The `out_sw` stopwatch measures the final `PlanningLP::write_out()`
@@ -881,16 +958,47 @@ namespace
   const auto cells = SystemLP::total_write_cells();
   const auto cum_ms = SystemLP::total_write_ms();
   if (cells > 0) {
-    spdlog::info(
+    SPDLOG_INFO(
         "  Write output time {:.3f}s "
         "(final flush; cumulative per-cell write_out wall {:.3f}s "
-        "across {} cells, avg {:.1f} ms/cell)",
+        "across {} cells, avg {:.1f} ms/cell; rebuild {:.1f}s, visit "
+        "{:.1f}s, write {:.1f}s, layout {})",
         out_sw.elapsed().count(),
         cum_ms / 1000.0,
         cells,
-        cum_ms / static_cast<double>(cells));
+        cum_ms / static_cast<double>(cells),
+        SystemLP::write_stage_ms()[0] / 1000.0,
+        SystemLP::write_stage_ms()[1] / 1000.0,
+        SystemLP::write_stage_ms()[2] / 1000.0,
+        enum_name(planning_lp.output_partition_effective()));
   } else {
-    spdlog::info("  Write output time {:.3f}s", out_sw.elapsed().count());
+    SPDLOG_INFO("  Write output time {:.3f}s", out_sw.elapsed().count());
+  }
+  if (const auto plan = SystemLP::output_plan_stats(); plan.captured > 0) {
+    SPDLOG_INFO(
+        "  Output plan: {} cells captured ({:.1f} MiB, {:.1f} KiB/cell in "
+        "RAM, {:.1f} MiB spilled), {} written by replay, {} by rebuild",
+        plan.captured,
+        static_cast<double>(plan.bytes) / (1024.0 * 1024.0),
+        static_cast<double>(plan.bytes)
+            / (1024.0 * static_cast<double>(plan.captured)),
+        static_cast<double>(plan.spilled_bytes) / (1024.0 * 1024.0),
+        plan.replayed,
+        plan.fallback);
+  }
+  if (const auto colls = SystemLP::collection_stats();
+      colls.aperture_resident_cells > 0 || colls.rebuilds > 0)
+  {
+    SPDLOG_INFO(
+        "  Collections: {} rebuilds; aperture-resident types kept on {} "
+        "cells ({:.1f} MiB, {:.1f} KiB/cell)",
+        colls.rebuilds,
+        colls.aperture_resident_cells,
+        static_cast<double>(colls.aperture_resident_bytes) / (1024.0 * 1024.0),
+        colls.aperture_resident_cells > 0
+            ? static_cast<double>(colls.aperture_resident_bytes)
+                / (1024.0 * static_cast<double>(colls.aperture_resident_cells))
+            : 0.0);
   }
   flush_log_phase_boundary();  // write-out end
   return {};
@@ -991,11 +1099,11 @@ void write_output_cert(const PlanningLP& planning_lp,
       case_cred::security_checks_full(),
       integrity.output_sign_key.value_or(""));
   if (r) {
-    spdlog::info("  output certificate: {} ({:.3f}s)",
-                 r->string(),
-                 sw.elapsed().count());
+    SPDLOG_INFO("  output certificate: {} ({:.3f}s)",
+                r->string(),
+                sw.elapsed().count());
   } else {
-    spdlog::error("  output certificate not written: {}", r.error());
+    SPDLOG_ERROR("  output certificate not written: {}", r.error());
   }
 }
 
@@ -1012,6 +1120,71 @@ void write_output_cert(const PlanningLP& planning_lp,
   state.solver = std::move(solver);
   state.model_input_hash = RunManifest::instance().model_input_hash();
   return guard.check(stage, state);
+}
+
+/// Raise the soft open-file limit once per process, before the first
+/// output file opens: the `per_scene` layout keeps one
+/// file per (stream, scene) open while a scene is written, and a soft
+/// limit of 1024 (the default of many Linux hosts) is too low for a few
+/// scenes of a real case.  Capped at `platform::open_file_limit_ceiling`.
+void raise_open_file_limit_once()
+{
+  static std::once_flag once;
+  std::call_once(
+      once,
+      []
+      {
+        const auto raised = platform::raise_open_file_limit();
+        if (!raised) {
+          SPDLOG_DEBUG("open-file limit: cannot be read");
+          return;
+        }
+        SPDLOG_DEBUG("open-file limit: soft {} -> {} (hard {})",
+                     raised->before,
+                     raised->after,
+                     raised->hard);
+        constexpr std::uint64_t low_open_file_limit = 4096;
+        if (raised->after < low_open_file_limit) {
+          SPDLOG_WARN(
+              "open-file limit is {} (hard {}): output_partition = "
+              "per_scene may fall back to per_phase on cases with many "
+              "scenes or streams; raise `ulimit -n` (hard limit) to at "
+              "least {}",
+              raised->after,
+              raised->hard,
+              low_open_file_limit);
+        }
+      });
+}
+
+/// The network fingerprint of every stage: the hash
+/// gtopt-stability checks before it simulates a block of this run.
+/// One scene suffices (the network does not depend on the scenario).
+void record_network_fingerprints(const PlanningLP& planning_lp,
+                                 RunManifest& manifest)
+{
+  const auto cfg = AcCheckConfig::from(planning_lp.options().model_options());
+  const double pu_base = cfg.base_mva;
+  const std::string zmode {acpf::zero_impedance_mode_name(cfg.tie_mode)};
+  for (const auto& sys : planning_lp.systems().front()) {
+    if (sys.elements<BusLP>().empty()) {
+      continue;  // collections released (low-memory compress)
+    }
+    for (const auto& stage : sys.phase().stages()) {
+      const auto fp = acpf::network_fingerprint(sys, stage, pu_base);
+      manifest.set_network_fingerprint({
+          .scene_uid = static_cast<int>(sys.scene().uid()),
+          .phase_uid = static_cast<int>(sys.phase().uid()),
+          .stage_uid = static_cast<int>(stage.uid()),
+          .network = std::format("sha256:{}", fp.sha256),
+          .buses = fp.buses,
+          .ac_lines = fp.ac_lines,
+          .dc_lines = fp.dc_lines,
+          .zero_impedance_branches = fp.zero_impedance_branches,
+          .zero_impedance_mode = zmode,
+      });
+    }
+  }
 }
 
 /// Write `<output_directory>/gtopt_manifest.json` with run status
@@ -1032,7 +1205,7 @@ void write_run_manifest(const PlanningLP& planning_lp, std::string_view status)
   const auto path = manifest.write(
       std::filesystem::path(planning_lp.options().output_directory()), status);
   if (!path.empty()) {
-    spdlog::info("  run manifest ({}): {}", status, path.string());
+    SPDLOG_INFO("  run manifest ({}): {}", status, path.string());
   }
 }
 
@@ -1043,6 +1216,7 @@ void write_run_manifest(const PlanningLP& planning_lp, std::string_view status)
 std::expected<int, std::string> build_solve_and_output(Planning&& planning,
                                                        const MainOptions& opts)
 {
+  raise_open_file_limit_once();
   try {
     const bool do_stats = opts.print_stats.value_or(true)
         || planning.options.lp_matrix_options.compute_stats.value_or(false);
@@ -1051,15 +1225,28 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     // When running cascade, pre-apply the effective level-0 model overrides
     // to planning.options.model_options so the initial PlanningLP matches
     // what level 0 will solve — avoids a wasted first build that cascade
-    // would throw away and rebuild.
+    // would throw away and rebuild.  The options BEFORE level 0's
+    // overrides are kept apart (`set_cascade_base_model_options` below):
+    // they, not level 0's, are what every later level builds on.
+    std::optional<ModelOptions> cascade_base_model;
     if (planning.options.method.value_or(MethodType::monolithic)
         == MethodType::cascade)
     {
       const auto& co = planning.options.cascade_options;
       planning.options.model_options.merge(co.model_options);
+      cascade_base_model = planning.options.model_options;
       if (!co.level_array.empty() && co.level_array.front().model_options) {
         planning.options.model_options.merge(
             *co.level_array.front().model_options);
+        // Same inherited-losses repair the cascade applies per level:
+        // when level 0 declares `use_line_losses = true`
+        // without a mode, an inherited `line_losses_mode = "none"` must
+        // not reach the pre-built caller LP — the level would otherwise
+        // reuse a lossless LP while its own effective options carry the
+        // default loss mode.
+        planning.options.model_options = resolve_inherited_line_loss_mode(
+            co.level_array.front().model_options,
+            std::move(planning.options.model_options));
       }
     }
 
@@ -1071,7 +1258,7 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     // time` reports the delta.  Diagnostic only — no behaviour change.
     const auto rss_pre_build = MemoryMonitor::get_system_memory_snapshot();
     const auto sched_bytes = total_input_schedule_bytes(planning.system);
-    spdlog::info(
+    SPDLOG_INFO(
         "  Memory before LP build: rss={:.0f} MiB, available={:.1f} GiB, "
         "input schedules ≈ {:.1f} MiB ({} generators / {} demands / "
         "{} lines / {} reservoirs / {} waterways / {} batteries)",
@@ -1091,9 +1278,61 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
         output_cert::resolve_output_cert(planning.options.integrity_options);
     output_cert::OutputHashRegistry::instance().reset(want_cert);
 
-    spdlog::info("=== Building LP model ===");
+    // Lazy base build (`cascade_options.lazy_base_build`, default on):
+    // when the cascade's level 0 never reuses this LP (it swaps in its
+    // own system_file, or it is inactive), the full system would be
+    // validated, auto-scaled and built here only to be discarded unsolved
+    // — seconds, GiBs and the full system's build warnings for nothing.
+    // Keep a cell-less shell instead; each level builds its own LP and
+    // the full system is built at the first level that solves it.  The
+    // paths that read the base cells before the solve keep the eager
+    // build: --lp-only / --lp-file (they dump it), LP fingerprints, the
+    // output certificate and the run manifest (they record it).
+    const auto defer_reason = [&] -> std::optional<std::string>
+    {
+      auto reason = cascade_deferred_base_reason(
+          planning.options,
+          effective_num_phases(planning.simulation.phase_array.size()));
+      if (!reason) {
+        return std::nullopt;
+      }
+      const PlanningOptionsLP probe {planning.options};
+      if (opts.lp_only.value_or(false) || probe.lp_only()
+          || opts.lp_file.has_value() || probe.lp_fingerprint() || want_cert
+          || RunManifest::instance().enabled()
+          || case_cred::CaseCredentialGuard::instance().pins_fingerprint())
+      {
+        SPDLOG_INFO(
+            "  cascade: {}, but the base LP is built (lp-only / lp-file / "
+            "fingerprint / certificate / manifest read it)",
+            *reason);
+        return std::nullopt;
+      }
+      return reason;
+    }();
+
+    SPDLOG_INFO("=== Building LP model ===");
     const spdlog::stopwatch build_sw;
-    PlanningLP planning_lp {std::move(planning), flat_opts};
+    PlanningLP planning_lp = [&]
+    {
+      if (defer_reason) {
+        SPDLOG_INFO(
+            "  cascade: {} — base LP build deferred, every level builds "
+            "its own (cascade_options.lazy_base_build = false restores the "
+            "eager build)",
+            *defer_reason);
+        return PlanningLP {
+            PlanningLP::DeferCells {}, std::move(planning), flat_opts};
+      }
+      return PlanningLP {std::move(planning), flat_opts};
+    }();
+    if (cascade_base_model) {
+      planning_lp.set_cascade_base_model_options(
+          std::move(*cascade_base_model));
+    }
+    // One summary WARN per LP_QUALITY / LP_VALIDATION kind found while
+    // building the cells (`validation.aggregate_warnings`, default on).
+    LpDiagTally::instance().flush("build");
     const auto cert_info = collect_cert_info(planning_lp, want_cert);
 
     // Log the active solver backend (with version) once.  The
@@ -1114,11 +1353,11 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     {
       const auto& li = planning_lp.systems().front().front().linear_interface();
       build_low_memory = li.low_memory_mode();
-      spdlog::info("  Build lp time {:.3f}s — solver={}",
-                   build_sw.elapsed().count(),
-                   li.solver_id());
+      SPDLOG_INFO("  Build lp time {:.3f}s — solver={}",
+                  build_sw.elapsed().count(),
+                  li.solver_id());
     } else {
-      spdlog::info("  Build lp time {:.3f}s", build_sw.elapsed().count());
+      SPDLOG_INFO("  Build lp time {:.3f}s", build_sw.elapsed().count());
     }
     const auto rss_post_build = MemoryMonitor::get_system_memory_snapshot();
     const auto build_delta_mib =
@@ -1126,7 +1365,7 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     const char* snapshot_desc = build_low_memory == LowMemoryMode::compress
         ? "flat-LP arrays + lz4-compressed snapshots"
         : "flat-LP arrays + uncompressed snapshots (low_memory=off)";
-    spdlog::info(
+    SPDLOG_INFO(
         "  Memory after LP build:  rss={:.2f} GiB ({:+.0f} MiB build delta — "
         "{}; original parquet input "
         "is dropped after each cell's flatten so System retains only "
@@ -1134,6 +1373,22 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
         rss_post_build.process_rss_mb / 1024.0,
         build_delta_mib,
         snapshot_desc);
+    {
+      const auto plan = SystemLP::output_plan_stats();
+      const auto colls = SystemLP::collection_stats();
+      constexpr double mib = 1024.0 * 1024.0;
+      SPDLOG_INFO(
+          "  Resident after LP build: output plans {} cells ({:.1f} MiB RAM, "
+          "{:.1f} MiB disk); aperture-resident types on {} cells ({:.1f} MiB "
+          "live, packed {:.1f} MiB RAM / {:.1f} MiB disk)",
+          plan.captured,
+          static_cast<double>(plan.bytes) / mib,
+          static_cast<double>(plan.spilled_bytes) / mib,
+          colls.aperture_resident_cells,
+          static_cast<double>(colls.aperture_resident_bytes) / mib,
+          static_cast<double>(colls.aperture_state_ram_bytes) / mib,
+          static_cast<double>(colls.aperture_state_disk_bytes) / mib);
+    }
     // Phase boundary: the build summary reaches disk before
     // a possibly hours-long solve.
     flush_log_phase_boundary();
@@ -1148,6 +1403,7 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
             planning_lp.systems().front().front().linear_interface();
         manifest.set_solver(std::string {li.solver_name()},
                             li.solver_version());
+        record_network_fingerprints(planning_lp, manifest);
       }
       // Case credential: the data tables against the hashes the
       // manifest took while reading them.
@@ -1226,9 +1482,9 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
       if (opts.lp_format) {
         const auto parsed = parse_lp_file_format(*opts.lp_format);
         if (!parsed) {
-          spdlog::error("invalid --lp-format '{}': expected 'lp' or 'mps'",
-                        *opts.lp_format);
-          return 1;
+          SPDLOG_ERROR("invalid --lp-format '{}': expected 'lp' or 'mps'",
+                       *opts.lp_format);
+          return exit_code::non_optimal;
         }
         lp_format = *parsed;
       }
@@ -1241,13 +1497,19 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
           || lp_file.ends_with(".lp") || lp_file.ends_with(".mps");
       const auto fallback = explicit_format ? LpFormatFallback::strict
                                             : LpFormatFallback::other_format;
+      const auto failures_before = output_write_failure_count();
       if (!planning_lp.write_lp(lp_file, lp_format, fallback)) {
         // The error is already logged.  With --lp-only the file is the
-        // only product, so fail; otherwise keep going and solve.
+        // only product, so fail: a file-system failure is an output
+        // write failure (exit 7, like every result file), a backend that
+        // cannot write the format a solver failure.  Otherwise keep going
+        // and solve (a file failure still ends the run with exit 7).
         if (want_lp_only) {
-          return 1;
+          return output_write_failure_count() > failures_before
+              ? exit_code::output_failure
+              : exit_code::non_optimal;
         }
-        spdlog::warn("continuing with the solve without the --lp-file dump");
+        SPDLOG_WARN("continuing with the solve without the --lp-file dump");
       }
     } else if (monolithic_lp_only_debug) {
       const auto log_dir = planning_lp.options().log_directory();
@@ -1255,16 +1517,18 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
       sandbox_create_directories(log_dir, ec);
       const auto lp_path =
           (std::filesystem::path(log_dir) / "monolithic.lp").string();
-      spdlog::info("lp_debug (monolithic --lp-only): writing LP to {}",
-                   lp_path);
-      if (!planning_lp.write_lp(
-              lp_path, LpFileFormat::lp, LpFormatFallback::other_format))
+      SPDLOG_INFO("lp_debug (monolithic --lp-only): writing LP to {}", lp_path);
+      if (!planning_lp.write_lp(lp_path,
+                                LpFileFormat::lp,
+                                LpFormatFallback::other_format,
+                                /*requested_output=*/false))
       {
-        spdlog::warn("lp_debug: the monolithic LP could not be written");
+        SPDLOG_WARN("lp_debug: the monolithic LP could not be written");
       }
     }
 
-    if (do_stats) {
+    // A deferred cascade shell has no cells to describe.
+    if (do_stats && !planning_lp.cells_deferred()) {
       log_lp_coefficient_stats(planning_lp);
     }
 
@@ -1272,16 +1536,44 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     // disk and the coefficient histogram has been printed.  Stats
     // remain enabled — only the downstream solver setup is skipped.
     if (want_lp_only) {
-      spdlog::info("lp_only: LP written, skipping solve");
+      SPDLOG_INFO("lp_only: LP written, skipping solve");
       write_run_manifest(planning_lp, "lp_only");
       return PolicyGuard::instance().violated() ? 1 : 0;
     }
 
+    // A stop requested (SIGTERM / SIGINT / SIGHUP) while the input was
+    // read or the LP built: nothing was solved, so there is nothing to
+    // save — exit at once instead of starting a solve.
+    const auto& process_control = ProcessControl::instance();
+    if (process_control.stop_requested()) {
+      SPDLOG_WARN(
+          "stop requested ({}) before the solve: exiting without solving "
+          "(exit code {})",
+          process_control.stop_source(),
+          exit_code::stopped_incomplete);
+      write_run_manifest(planning_lp, "stopped");
+      return exit_code::stopped_incomplete;
+    }
+
+    // Output health (exit code 7): failures recorded from here on — the
+    // per-level cascade outputs, the result streams, planning.json.
+    const auto output_failures_before = output_write_failure_count();
+
     // Solve the LP
-    spdlog::info("=== System optimization ===");
+    SPDLOG_INFO("=== System optimization ===");
     flush_log_phase_boundary();  // solve start
     const auto outcome = run_solver(planning_lp);
     const bool optimal = (outcome == SolveOutcome::Optimal);
+    // Findings recorded during the solve (SDDP cut rows, rebuilt cells).
+    LpDiagTally::instance().flush("solve");
+    // Stop request seen by the solve (signal manager / ProcessControl).
+    const bool stopped = process_control.stop_requested();
+    // Read before the output writer may release the solver backends.
+    const bool stopped_complete =
+        stopped && is_monolithic_solution_complete(planning_lp);
+    if (stopped) {
+      stop_hold_for_testing();
+    }
 
     if (do_stats) {
       log_post_solve_stats(planning_lp, optimal);
@@ -1289,8 +1581,32 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     flush_log_phase_boundary();  // solve end
 
     if (outcome == SolveOutcome::Failed) {
+      if (stopped) {
+        // Interrupted before the solver found any feasible point: a clean
+        // stop, not a failure.
+        SPDLOG_WARN(
+            "stopped on request ({}): the solver had no solution to write "
+            "(exit code {})",
+            process_control.stop_source(),
+            exit_code::stopped_incomplete);
+        write_run_manifest(planning_lp, "stopped");
+        return exit_code::stopped_incomplete;
+      }
       write_run_manifest(planning_lp, "failed");
-      return 1;  // hard failure — nothing useful to persist
+      return exit_code::non_optimal;  // hard failure — nothing useful to
+                                      // persist
+    }
+
+    if (stopped && process_control.fast_stop_requested()) {
+      // Second SIGTERM: the solution files are an optional output; the
+      // SDDP / cascade cuts and status file were saved by the method.
+      SPDLOG_WARN(
+          "fast stop ({}): solution files not written; cuts and status "
+          "already saved (exit code {})",
+          process_control.stop_source(),
+          exit_code::stopped_incomplete);
+      write_run_manifest(planning_lp, "stopped");
+      return exit_code::stopped_incomplete;
     }
 
     if (outcome == SolveOutcome::Partial) {
@@ -1302,7 +1618,7 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
       // via `save_per_iteration` / `cascade_progress.json`; those
       // already on-disk artifacts complement the per-element parquets
       // written below.
-      spdlog::warn(
+      SPDLOG_WARN(
           "=== Writing PARTIAL output ===  the solver returned a "
           "non-optimal solution (time-limit / gap / sentinel-stop); "
           "what follows is the last-known feasible state.");
@@ -1310,10 +1626,19 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
 
     // Write solution output (runs for both Optimal and Partial).
     auto wr = write_solution_output(planning_lp);
+    RunManifest::instance().set_output_partition(
+        std::string {enum_name(planning_lp.output_partition_effective())});
+    const auto output_failures =
+        output_write_failure_count() - output_failures_before;
+    // A fast stop (second SIGTERM) DURING the write-out: the cells not
+    // written yet were skipped, every file written so far is closed.
+    const bool write_interrupted = planning_lp.output_interrupted();
     {
       std::string_view manifest_status = "partial";
-      if (!wr) {
+      if (!wr || output_failures > 0) {
         manifest_status = "output_failed";
+      } else if (stopped || write_interrupted) {
+        manifest_status = "stopped";
       } else if (optimal) {
         manifest_status = "optimal";
       }
@@ -1327,11 +1652,11 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
       // partial cell is not fatal — the user already has the SDDP cuts
       // and cascade progress file from earlier in the run.
       if (outcome == SolveOutcome::Partial) {
-        spdlog::warn(
+        SPDLOG_WARN(
             "Partial write_out failed: {} — earlier-iteration "
             "artifacts (cuts, progress file) are unaffected.",
             wr.error());
-        return 1;
+        return stopped ? exit_code::stopped_incomplete : exit_code::non_optimal;
       }
       return std::unexpected(std::move(wr.error()));
     }
@@ -1341,12 +1666,78 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
           "the run read data its signed policy does not allow (see "
           "gtopt_manifest.json, member policy.violations)");
     }
-    return optimal ? 0 : 1;
+    if (write_interrupted) {
+      SPDLOG_WARN(
+          "fast stop ({}) during the write-out: the remaining cells were not "
+          "written; the files written so far are complete (exit code {})",
+          process_control.stop_source(),
+          exit_code::stopped_incomplete);
+      return exit_code::stopped_incomplete;
+    }
+    // A result file that could not be written (each failure is logged at
+    // error level where it happened): the outputs are incomplete.  Exit 7
+    // replaces 0 and 4 (both promise complete outputs); 1 and 5 already
+    // say the outputs are partial and stay.
+    if (output_failures > 0 && (stopped ? stopped_complete : optimal)) {
+      SPDLOG_ERROR(
+          "{} output write failure(s): the outputs are incomplete (exit "
+          "code {})",
+          output_failures,
+          exit_code::output_failure);
+      return exit_code::output_failure;
+    }
+    if (stopped) {
+      // Exit 4 promises complete outputs: a monolithic solve interrupted
+      // before a cell had any feasible point wrote only placeholders for
+      // it (no dispatch, no prices).
+      if (!stopped_complete) {
+        SPDLOG_WARN(
+            "stopped on request ({}): the interrupted solve had no feasible "
+            "solution in every scene / phase; status written, outputs "
+            "incomplete (exit code {})",
+            process_control.stop_source(),
+            exit_code::stopped_incomplete);
+        return exit_code::stopped_incomplete;
+      }
+      SPDLOG_INFO(
+          "stopped on request ({}): cuts, outputs and status written (exit "
+          "code {})",
+          process_control.stop_source(),
+          exit_code::stopped);
+      return exit_code::stopped;
+    }
+    return optimal ? exit_code::success : exit_code::non_optimal;
 
   } catch (const std::exception& ex) {
     return std::unexpected(
         std::format("Error during LP creation or solving: {}", ex.what()));
   }
+}
+
+LowMemoryUsageCheck classify_low_memory_usage(
+    LowMemoryMode mode,
+    std::size_t num_cells,
+    std::size_t load_calls,
+    std::size_t backend_solves) noexcept
+{
+  LowMemoryUsageCheck check {
+      .reused_solves =
+          backend_solves > load_calls ? backend_solves - load_calls : 0,
+  };
+  // Nothing solved in the counted window (e.g. a cascade whose stats
+  // come from the final level's write-out LP, rcmo2n_S2 L_full: 192
+  // cells, 0 loads, 0 solves): there is no usage to judge.
+  if (backend_solves == 0) {
+    return check;
+  }
+  if (mode == LowMemoryMode::off) {
+    if (load_calls > num_cells) {
+      check.verdict = LowMemoryUsageVerdict::unexpected_rebuild;
+    }
+  } else if (load_calls <= num_cells) {
+    check.verdict = LowMemoryUsageVerdict::not_effective;
+  }
+  return check;
 }
 
 }  // namespace gtopt

@@ -11,7 +11,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gtopt_shared.status import PASS_NAMES, STATUS_AGE_KEY
+from gtopt_shared.status import PASS_NAMES, STATUS_AGE_KEY, format_eta
+from gtopt_shared.status import progress_counters, progress_fraction
+from gtopt_shared.status import progress_position, status_progress
 
 from .fmt import PROGRESS_BAR_WIDTH, format_elapsed, format_mb, format_number
 from .fmt import progress_bar, spark_range, sparkline
@@ -266,6 +268,55 @@ def build_progress(
         text = Text.from_markup(f"  [bold]Solving...[/bold]{state}")
 
     return Panel(text, border_style="dim cyan", padding=(0, 1))
+
+
+def build_generic_progress(data: dict) -> Panel | None:
+    """Panel of the generic ``"progress"`` block, ``None`` without one.
+
+    Any long computation (a DAE integration, a sweep, ...) may publish
+    the block (``StatusProgress``, include/gtopt/solver_status_document.hpp):
+    kind and label, the position (``t / t_end`` in ``unit``, or
+    ``done / total``) with a bar, the counters and the ETA.
+    """
+    from rich.panel import Panel  # noqa: PLC0415
+    from rich.text import Text  # noqa: PLC0415
+
+    progress = status_progress(data)
+    if progress is None:
+        return None
+    final = FINAL_STATES.get(str(data.get("status", "")))
+    title = f"[bold]{progress['kind']}[/bold]"
+    label = progress.get("label")
+    if isinstance(label, str) and label:
+        title += f" [dim]{label}[/dim]"
+    parts = [f"  {title}"]
+    position = progress_position(progress)
+    if position:
+        parts.append(f"  {position}")
+    frac = progress_fraction(progress)
+    if final is not None and final[0] in ("done", "converged"):
+        frac = 1.0
+    if frac is not None:
+        parts.append("  " + progress_bar(frac, PROGRESS_BAR_WIDTH // 2))
+        parts.append(f"  {100.0 * frac:.1f}%")
+    if final is not None:
+        label_, style = final
+        parts.append(f"  [{style}]\\[{label_}][/{style}]")
+    line2 = [
+        f"{name} [cyan]{value}[/cyan]" for name, value in progress_counters(progress)
+    ]
+    eta = progress.get("eta_s")
+    if final is None and isinstance(eta, (int, float)) and not isinstance(eta, bool):
+        line2.append(f"[dim]ETA {format_eta(float(eta))}[/dim]")
+    markup = "".join(parts)
+    if line2:
+        markup += "\n  " + "  ".join(line2)
+    return Panel(
+        Text.from_markup(markup),
+        title="[bold]Progress[/bold]",
+        border_style="dim cyan",
+        padding=(0, 1),
+    )
 
 
 def build_async_panel(data: dict) -> Panel | None:

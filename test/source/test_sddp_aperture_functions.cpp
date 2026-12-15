@@ -6,7 +6,9 @@
  * @date      2026-03-22
  */
 
+#include <algorithm>
 #include <limits>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -1531,4 +1533,215 @@ TEST_CASE(  // NOLINT
   // ABOVE the exact dry optimum (2): an invalid cut had the gate not
   // forced exact solves.
   CHECK((corr && z_rep + *corr > z_dry + 1.0));
+}
+
+// ─── order_apertures / ordered_phase_apertures ─────────────────────────────
+
+TEST_CASE("order_apertures — given keeps the list")  // NOLINT
+{
+  const std::vector<Uid> aps {
+      Uid {64},
+      Uid {56},
+      Uid {59},
+      Uid {53},
+  };
+  CHECK(order_apertures(aps, ApertureSolveOrder::given) == aps);
+}
+
+TEST_CASE("order_apertures — reverse walks the list backwards")  // NOLINT
+{
+  const std::vector<Uid> aps {
+      Uid {64},
+      Uid {56},
+      Uid {59},
+      Uid {53},
+  };
+  const std::vector<Uid> expected {
+      Uid {53},
+      Uid {59},
+      Uid {56},
+      Uid {64},
+  };
+  CHECK(order_apertures(aps, ApertureSolveOrder::reverse) == expected);
+}
+
+TEST_CASE(
+    "order_apertures — uid sorts ascending and keeps duplicates")  // NOLINT
+{
+  const std::vector<Uid> aps {
+      Uid {64},
+      Uid {56},
+      Uid {64},
+      Uid {53},
+  };
+  const std::vector<Uid> expected {
+      Uid {53},
+      Uid {56},
+      Uid {64},
+      Uid {64},
+  };
+  CHECK(order_apertures(aps, ApertureSolveOrder::uid) == expected);
+}
+
+TEST_CASE("order_apertures — empty and single lists pass through")  // NOLINT
+{
+  for (const auto order : {ApertureSolveOrder::given,
+                           ApertureSolveOrder::reverse,
+                           ApertureSolveOrder::uid})
+  {
+    CAPTURE(enum_name(order));
+    CHECK(order_apertures({}, order).empty());
+    const std::vector<Uid> one {
+        Uid {7},
+    };
+    CHECK(order_apertures(one, order) == one);
+  }
+}
+
+TEST_CASE("order_apertures — every order keeps the multiset of uids")  // NOLINT
+{
+  const std::vector<Uid> aps {
+      Uid {5},
+      Uid {1},
+      Uid {5},
+      Uid {9},
+      Uid {2},
+  };
+  auto sorted_in = aps;
+  std::ranges::sort(sorted_in);
+  for (const auto order : {ApertureSolveOrder::given,
+                           ApertureSolveOrder::reverse,
+                           ApertureSolveOrder::uid})
+  {
+    CAPTURE(enum_name(order));
+    auto out = order_apertures(aps, order);
+    std::ranges::sort(out);
+    CHECK(out == sorted_in);
+  }
+}
+
+TEST_CASE("ApertureSolveOrder — enum names round trip")  // NOLINT
+{
+  CHECK(enum_name(ApertureSolveOrder::given) == "given");
+  CHECK(enum_name(ApertureSolveOrder::reverse) == "reverse");
+  CHECK(enum_name(ApertureSolveOrder::uid) == "uid");
+  CHECK((enum_from_name<ApertureSolveOrder>("given")
+         == ApertureSolveOrder::given));
+  CHECK((enum_from_name<ApertureSolveOrder>("reverse")
+         == ApertureSolveOrder::reverse));
+  CHECK((enum_from_name<ApertureSolveOrder>("uid") == ApertureSolveOrder::uid));
+  CHECK_FALSE(enum_from_name<ApertureSolveOrder>("driest").has_value());
+}
+
+TEST_CASE(  // NOLINT
+    "ordered_phase_apertures — given equals select_apertures (old behaviour)")
+{
+  const std::vector<Uid> phase_aps {
+      Uid {64},
+      Uid {56},
+      Uid {59},
+      Uid {53},
+  };
+  const std::vector<Aperture> defs {
+      {.uid = Uid {53}},
+      {.uid = Uid {56}},
+      {.uid = Uid {59}},
+      {.uid = Uid {64}},
+  };
+  for (const auto mode : {ApertureSelectionMode::head,
+                          ApertureSelectionMode::stride,
+                          ApertureSelectionMode::tail})
+  {
+    for (const auto n :
+         {
+             std::optional<int> {},
+             std::optional<int> {2},
+             std::optional<int> {9},
+         })
+    {
+      CHECK(ordered_phase_apertures(
+                phase_aps, n, mode, ApertureSolveOrder::given, defs)
+            == select_apertures(phase_aps, n, mode));
+    }
+  }
+  // No per-phase list: `given` keeps it empty ("every definition", in
+  // definition order, resolved by build_effective_apertures).
+  CHECK(ordered_phase_apertures({},
+                                std::nullopt,
+                                ApertureSelectionMode::head,
+                                ApertureSolveOrder::given,
+                                defs)
+            .empty());
+}
+
+TEST_CASE(  // NOLINT
+    "ordered_phase_apertures — the order applies after num_apertures")
+{
+  // wettest-first list; head 3 = {64, 56, 59} whatever the order.
+  const std::vector<Uid> phase_aps {
+      Uid {64},
+      Uid {56},
+      Uid {59},
+      Uid {53},
+  };
+  const std::vector<Aperture> defs {
+      {.uid = Uid {53}},
+      {.uid = Uid {56}},
+      {.uid = Uid {59}},
+      {.uid = Uid {64}},
+  };
+  const std::optional<int> three {3};
+  const std::vector<Uid> rev {
+      Uid {59},
+      Uid {56},
+      Uid {64},
+  };
+  const std::vector<Uid> by_uid {
+      Uid {56},
+      Uid {59},
+      Uid {64},
+  };
+  CHECK(ordered_phase_apertures(phase_aps,
+                                three,
+                                ApertureSelectionMode::head,
+                                ApertureSolveOrder::reverse,
+                                defs)
+        == rev);
+  CHECK(ordered_phase_apertures(phase_aps,
+                                three,
+                                ApertureSelectionMode::head,
+                                ApertureSolveOrder::uid,
+                                defs)
+        == by_uid);
+}
+
+TEST_CASE(  // NOLINT
+    "ordered_phase_apertures — a phase without a list orders the active "
+    "definitions")
+{
+  const std::vector<Aperture> defs {
+      {.uid = Uid {3}},
+      {.uid = Uid {1}, .active = false},
+      {.uid = Uid {2}},
+  };
+  const std::vector<Uid> rev {
+      Uid {2},
+      Uid {3},
+  };
+  const std::vector<Uid> by_uid {
+      Uid {2},
+      Uid {3},
+  };
+  CHECK(ordered_phase_apertures({},
+                                std::nullopt,
+                                ApertureSelectionMode::head,
+                                ApertureSolveOrder::reverse,
+                                defs)
+        == rev);
+  CHECK(ordered_phase_apertures({},
+                                std::nullopt,
+                                ApertureSelectionMode::head,
+                                ApertureSolveOrder::uid,
+                                defs)
+        == by_uid);
 }

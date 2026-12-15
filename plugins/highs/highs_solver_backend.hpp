@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -117,6 +118,9 @@ public:
 
   // ---- coefficients ----
   [[nodiscard]] double get_coeff(int row, int col) const override;
+  void get_row_coeffs(int row,
+                      std::vector<int>& cols,
+                      std::vector<double>& vals) const override;
   void set_coeff(int row, int col, double value) override;
   [[nodiscard]] bool supports_set_coeff() const noexcept override;
 
@@ -169,11 +173,17 @@ public:
   [[nodiscard]] bool is_proven_dual_infeasible() const override;
   // ---- options ----
   void apply_options(const SolverOptions& opts) override;
+  [[nodiscard]] ParamStats param_stats() const noexcept override
+  {
+    return m_param_stats_;
+  }
   [[nodiscard]] SolverOptions optimal_options() const override;
   [[nodiscard]] LPAlgo get_algorithm() const override;
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
+  [[nodiscard]] std::optional<NativeOptionValue> get_native_option(
+      std::string_view name) const override;
   [[nodiscard]] std::optional<double> get_mip_gap_abs() const override;
 
   // ---- diagnostics ----
@@ -203,16 +213,26 @@ private:
 
   std::unique_ptr<Highs> m_highs_;
   HighsPrep m_prep_;
+  /// `apply_options` bookkeeping (`param_stats`; HiGHS options are plain
+  /// in-memory setters, applied on every call — no skip, no reset).
+  ParamStats m_param_stats_ {};
 
   // Cached option values (updated by apply_options)
   LPAlgo m_algorithm_ {LPAlgo::default_algo};
   int m_threads_ {0};
   bool m_presolve_ {true};
   int m_log_level_ {0};
+  /// `open_log` level in force (0 = closed); `Highs::clear()` resets
+  /// output_flag, so load_problem re-applies it.
+  int m_open_log_level_ {0};
   bool m_load_failed_ {};
   /// The last `run()` returned `HighsStatus::kError`: the solve was
   /// abandoned (reported through `is_abandoned()`), not proven anything.
   bool m_run_error_ {};
+  /// HiGHS interrupt callbacks installed (signal manager, armed solve).
+  bool m_interrupt_cb_ {};
+  /// Install / remove the interrupt callbacks before a run().
+  void sync_interrupt_callback();
   /// Native objective offset (raw/scaled units).  Absolute value set via
   /// `set_obj_offset`; applied onto `HighsLp::offset_` before `passModel`
   /// (load_problem + clone) and pushed live via `changeObjectiveOffset`.
@@ -229,9 +249,16 @@ private:
     double dual_feasibility_tolerance {};
     double ipm_optimality_tolerance {};
     std::string presolve {"on"};
-    int simplex_scale_strategy {4};
+    int simplex_scale_strategy {2};  // HiGHS default: equilibration
     int engage_count {0};
+    /// Loosened values currently in force (re-applied after the
+    /// `Highs::clear()` of load_problem).
+    double active_primal_feasibility_tolerance {};
+    double active_dual_feasibility_tolerance {};
+    double active_ipm_optimality_tolerance {};
   };
+  /// Re-apply the engaged robust-solve overrides (after `Highs::clear()`).
+  void reapply_robust_state();
   std::optional<RobustState> m_saved_robust_state_;
 };
 

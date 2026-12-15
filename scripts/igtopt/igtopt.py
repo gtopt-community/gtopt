@@ -29,6 +29,7 @@ from gtopt_shared.options_meta import (
     INTEGRITY_OPTION_KEYS,
     LP_MATRIX_OPTION_KEYS,
     RESERVE_MARKET_OPTION_KEYS,
+    INPUT_OPTION_KEYS,
     RESOURCE_LIMIT_OPTION_KEYS,
     SANITY_OPTION_KEYS,
 )
@@ -304,6 +305,19 @@ def _wide_to_long(df):
     if not uid_cols:
         return df  # nothing element-indexed to melt
     index_cols = [c for c in _INDEX_COLS if c in df.columns]
+    # Any other column would be dropped by the melt: typically an element
+    # name that matched no ``name`` of the ``*_array`` sheet (a typo, or a
+    # type whose name resolution was disabled).  Its series must not
+    # vanish silently.
+    stray = [c for c in df.columns if c not in uid_cols and c not in index_cols]
+    if stray:
+        raise ValueError(
+            f"column(s) {', '.join(repr(str(c)) for c in stray)} are neither "
+            f"{'/'.join(_INDEX_COLS)} nor uid:N, and match no element name of "
+            "the type's array sheet; their values would be dropped.  Fix: "
+            "rename them to an existing element name or to 'uid:<N>', or "
+            "move helper columns to a sheet whose name starts with '.'"
+        )
     long_df = df.melt(
         id_vars=index_cols,
         value_vars=uid_cols,
@@ -640,6 +654,7 @@ def _nest_sub_options(
         "reserve_market_": ("reserve_market_options", RESERVE_MARKET_OPTION_KEYS),
         "cascade_": ("cascade_options", CASCADE_OPTION_KEYS),
         "resource_limits_": ("resource_limits", RESOURCE_LIMIT_OPTION_KEYS),
+        "input_options_": ("input_options", INPUT_OPTION_KEYS),
     }
     nested_names = {sec for sec, _keys in by_prefix.values()} | {
         sec for _keys, sec in by_name

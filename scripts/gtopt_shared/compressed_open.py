@@ -17,6 +17,13 @@ Supported compression formats:
 - ``.xz``  -- lzma  (stdlib, parallel decompression via threads)
 - ``.zst`` -- zstandard (optional, requires ``zstandard`` package)
 - ``.lz4`` -- lz4   (optional, requires ``lz4`` package)
+
+Every decompressed stream is capped by
+:func:`gtopt_shared.input_limits.limit_stream`
+(``$GTOPT_MAX_INPUT_FILE_SIZE``, default 16 GiB): a decompression bomb
+raises :class:`~gtopt_shared.input_limits.DecompressedSizeError` while it
+is read, before it exhausts memory.  The parts of a split file share one
+budget, so the limit applies to the concatenated content.
 """
 
 import bz2
@@ -28,6 +35,8 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import IO, cast
+
+from gtopt_shared.input_limits import SizeBudget, limit_stream, max_input_file_size
 
 # Probe order: most common first.
 _EXTENSIONS = (".xz", ".gz", ".zst", ".lz4", ".bz2")
@@ -116,23 +125,40 @@ def _find_split_parts(path: Path) -> list[Path] | None:
     return [best[n][1] for n in sorted(best)]
 
 
-def _decompress_part(path: Path) -> bytes:
-    """Decompress a single file part, returning raw bytes."""
-    suffix = path.suffix.lower()
-    opener = _OPENER.get(suffix)
-    if opener is not None:
-        with opener(path) as fh:
+def _open_limited(path: Path, budget: SizeBudget | None = None) -> IO[bytes] | None:
+    """Decompressing, size-capped binary stream of *path*; ``None`` if plain."""
+    opener = _OPENER.get(path.suffix.lower())
+    if opener is None:
+        return None
+    return limit_stream(opener(path), str(path), budget=budget)
+
+
+def _decompress_part(path: Path, budget: SizeBudget | None = None) -> bytes:
+    """Decompress a single file part, returning raw bytes.
+
+    A compressed part charges its decompressed bytes to *budget* (default:
+    its own budget of :func:`max_input_file_size`).
+    """
+    stream = _open_limited(path, budget)
+    if stream is not None:
+        with stream as fh:
             return fh.read()
     return path.read_bytes()
 
 
 def _open_split_parts(parts: list[Path]) -> IO[bytes]:
-    """Decompress split parts in parallel and return a concatenated stream."""
+    """Decompress split parts in parallel and return a concatenated stream.
+
+    All parts charge one shared budget: the cap applies to the whole file.
+    """
+    budget = SizeBudget(
+        max_input_file_size(), f"{parts[0]} (split file, {len(parts)} parts)"
+    )
     if len(parts) == 1:
-        data = _decompress_part(parts[0])
+        data = _decompress_part(parts[0], budget)
     else:
         with ThreadPoolExecutor(max_workers=_DECOMPRESS_THREADS) as pool:
-            chunks = list(pool.map(_decompress_part, parts))
+            chunks = list(pool.map(lambda p: _decompress_part(p, budget), parts))
         data = b"".join(chunks)
     return io.BytesIO(data)
 
@@ -212,11 +238,9 @@ def compressed_open(
             return io.TextIOWrapper(binary_stream, encoding=encoding, errors=errors)
 
     # Single file — check suffix for compression
-    suffix = path.suffix.lower()
-    opener = _OPENER.get(suffix)
-    if opener is not None:
-        binary_stream = opener(path)
-        return io.TextIOWrapper(binary_stream, encoding=encoding, errors=errors)
+    limited = _open_limited(path)
+    if limited is not None:
+        return io.TextIOWrapper(limited, encoding=encoding, errors=errors)
     return open(path, "r", encoding=encoding, errors=errors)  # noqa: SIM115
 
 
@@ -251,12 +275,13 @@ def open_binary(path: Path) -> IO[bytes]:
 
     For Excel ``.xls``/``.xlsx`` stored as ``.xls.xz``: resolves the
     compressed variant and returns a decompressed binary stream the
-    caller hands to pandas/openpyxl.
+    caller hands to pandas/openpyxl.  The decompressed stream is capped
+    (:func:`gtopt_shared.input_limits.limit_stream`).
     """
     resolved = resolve_compressed_path(Path(path))
-    opener = _OPENER.get(resolved.suffix.lower())
-    if opener is not None:
-        return opener(resolved)
+    limited = _open_limited(resolved)
+    if limited is not None:
+        return limited
     return open(resolved, "rb")  # noqa: SIM115  # pylint: disable=consider-using-with
 
 

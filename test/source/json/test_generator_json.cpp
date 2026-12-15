@@ -93,3 +93,40 @@ TEST_CASE("Generator JSON type field absent is nullopt")
   const auto gen = daw::json::from_json<gtopt::Generator>(json_data);
   CHECK_FALSE(gen.type.has_value());
 }
+
+TEST_CASE("Generator stability fields parse and round-trip")
+{
+  std::string_view json_data = R"({
+    "uid": 3,
+    "name": "HYDRO_1",
+    "bus": 1,
+    "capacity": 200,
+    "inertia_constant": 4.5,
+    "rated_power": 235.0
+  })";
+
+  const auto gen = daw::json::from_json<gtopt::Generator>(json_data);
+  REQUIRE(gen.inertia_constant.has_value());
+  CHECK(gen.inertia_constant.value_or(-1.0) == doctest::Approx(4.5));
+  REQUIRE(gen.rated_power.has_value());
+  CHECK(gen.rated_power.value_or(-1.0) == doctest::Approx(235.0));
+
+  const auto json = daw::json::to_json(gen);
+  const auto gen2 = daw::json::from_json<gtopt::Generator>(json);
+  REQUIRE(gen2.inertia_constant.has_value());
+  CHECK(gen2.inertia_constant.value_or(-1.0) == doctest::Approx(4.5));
+  REQUIRE(gen2.rated_power.has_value());
+  CHECK(gen2.rated_power.value_or(-1.0) == doctest::Approx(235.0));
+}
+
+TEST_CASE("Generator stability fields absent are nullopt")
+{
+  const auto gen = daw::json::from_json<gtopt::Generator>(R"({
+    "uid": 1,
+    "name": "G1",
+    "bus": 1,
+    "capacity": 200
+  })");
+  CHECK_FALSE(gen.inertia_constant.has_value());
+  CHECK_FALSE(gen.rated_power.has_value());
+}

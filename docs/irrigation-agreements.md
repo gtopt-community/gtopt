@@ -17,6 +17,7 @@ the LP formulation, the entity mapping, and the PLP-to-gtopt comparison.
 5. [UserConstraint and PAMPL Files](#5-userconstraint-and-pampl-files)
 6. [Laja Agreement (Convenio del Laja)](#6-laja-agreement-convenio-del-laja)
 7. [Maule Agreement (Convenio del Maule)](#7-maule-agreement-convenio-del-maule)
+   - [Hard-first rules (--rules-mode)](#76-hard-first-rules---rules-mode)
 8. [PLP-to-gtopt Name Mapping](#8-plp-to-gtopt-name-mapping)
 9. [PLP vs GTOpt LP Comparison](#9-plp-vs-gtopt-lp-comparison)
    - [LP Variable Naming Conventions](#90-lp-variable-naming-conventions)
@@ -25,6 +26,7 @@ the LP formulation, the entity mapping, and the PLP-to-gtopt comparison.
    - [Objective Coefficient Comparison](#98-objective-coefficient-comparison-laja-march)
    - [Volume Right Bounds Comparison](#99-volume-right-bounds-comparison-march)
 10. [Known Simplifications and Gaps](#10-known-simplifications-and-gaps)
+    - [Agreement text vs PLP: difference table and options](#106-agreement-text-vs-plp-difference-table-and-options)
 11. [Configuration and Usage](#11-configuration-and-usage)
 12. [See Also](#12-see-also)
 
@@ -262,6 +264,12 @@ the propagated `eini` bound) — the volume PLP's zone tests read
 `genpdlajam.f:575`).  An unsolved predecessor state is never read as an
 empty reservoir: `StateVariable` carries an explicit "solved" flag.
 
+Because the bound is a (possibly step) function of the state that the
+Benders cuts never see, SDDP / cascade runs with these rules can show a
+negative gap (LB > UB).  gtopt warns once at validation; see
+[SDDP §8.1](methods/sddp.md#81-hydrothermal-coordination-with-non-convex-irrigation-rules)
+for the option that silences it and the linear-envelope remedy.
+
 ---
 
 ## 4. VolumeRight — Volume-Based Water Rights
@@ -312,8 +320,8 @@ is a degenerate vertex: the cap and the zero-extraction bound both bind
 and the solver may return any balance dual in `[-c, 0]`; a cap below the
 incoming volume (`emax < eini`) even forces costly use, with a unique
 negative dual.  An SDDP cut then carries the negative slope upstream
-(plp_2y: 100 % of the cut coefficients on `maule_vol_gasto_riego_temp`
-were negative).  With disposal the state value is provably `>= 0`; it
+(2-year national case: 100 % of the cut coefficients on
+`maule_vol_gasto_riego_temp` were negative).  With disposal the state value is provably `>= 0`; it
 is primal-neutral because dropping a permission never helps.  The Laja
 and Maule templates set it on every depletion ledger, never on
 up-counters (`reset_value`, the anticipado) or economies (`saving_rate`),
@@ -615,6 +623,52 @@ mapping, options and PLP discrepancies:
 Everything is VolumeRight / FlowRight / bound_rule / UserConstraint
 (PAMPL).  The one C++ change: a `stage_uniform` FlowRight is visible to
 PAMPL as `flow` (the constant-rate physical return).
+
+### 7.6 Hard-first rules (--rules-mode)
+
+Owner decision 2026-12-06.  An agreement obligation is a **hard** LP row
+(`fmin`, a constraint without `penalty`) when the agreement text makes
+it binding **and** a screen proves it deliverable in every state the
+LP can reach; the rest stays accounting (a priced target whose deficit
+column is still reported).  PLP's steering costs, which are not terms of
+any agreement, are dropped.
+
+| Option | Values | Effect |
+|--------|--------|--------|
+| `rules_mode` | `hard_first` (default), `legacy` | `legacy` = the output before 2026-12-06, byte for byte |
+| `infeasible_rules` | `adjust` (default), `split` | a binding rule not provable in full: `adjust` hardens the deliverable part and keeps the agreement's deficit cost on the remainder; `split` prices the remainder at `rule_split_cost` |
+| `rule_split_cost` | `0.1` | tie-breaker [$/(m³/s·h)] of `split` and of non-provable Maule trajectories |
+
+CLI: `gtopt_expand laja|maule --rules-mode / --infeasible-rules /
+--rule-split-cost`; `plp2gtopt` forwards its own options of the same
+name to both expansions.  Every decision is logged, one record per rule
+(kind, element, action, clause / numbers), in
+`<laja|maule>_rules_screen.json` next to the PAMPL file (not written
+under `legacy`).
+
+| # | Item | Clause / evidence | `hard_first` | `legacy` |
+|---|------|-------------------|--------------|----------|
+| 1 | Laja district deficits (2o_reg, emergencia, saltos) | 2017 Acuerdo: the riego rights at the lowest lake state are 570 + 30 hm³ (irrigation + mixed cushion); PLP attribution cap `qdrh + qdmh + qgah <= qdefm` | per season (seasons start at the rights re-provision, `mes_inicio_riego`; the running first season has `ini_irr + ini_mixed`): if the most the season can charge (the LP's own attribution cap, netted by the tributaries + filtration with hoya-intermedia data, else GROSS with the primary included) fits under that right, `fmin = target` in the riego usage months; otherwise the categories share the right in priority order emergencia → 2o_reg → saltos and `fmin = target × share` (`adjust`: CRiegoNS deficit cost kept on the remainder; `split`: remainder at `rule_split_cost`) | deficit accounting only |
+| 1 | Laja 1o_reg | served by the natural flow (tributaries + filtration), not a lake right | deficit accounting (not hardened) | same |
+| 2 | Laja CQVar(IQDE) 1150 (`cost_elec_uso`) | `plplajam.dat` steering cost; no cost in the agreement text | dropped (no `uvalue` on `laja_der_electrico`) | kept |
+| 2 | Laja CQVar(IQDM) 0.1 / CQVar(IQGA) 1.0 | PLP steering between the mixed / anticipado rights | kept (tie-breakers, they only order the rights) | kept |
+| 3 | Maule deficits: QDRAH 1000, Res. 105 1000, ValorRiego | the deficit compensation of the 1947 Convenio / DGA Res. 105 | unchanged | unchanged |
+| 4 | Savings plan row (`maule_ahorro_plan`) | A25 §4.a: the planned saving is a ceiling (the account's `emax`), not an obligation | row dropped | penalty row |
+| 4 | Exogenous deposit / return schedules | A25 §4.a, §5: the return plan notified to the generators binds them; the deposits are the agreed saving | `fmin = fmax = schedule` when the deposits fit the §4.b deficit caps of the saving stages (so the balance the return draws is fixed); otherwise target + `rule_split_cost`.  The 1e7 $/hm³ time-ordered shortfall step is dropped in both cases | target + 1e7 shortfall step |
+| 4 | Colbún ≥ 422.3 m by 1 Oct, net of the savings | A25 §6; the clause adds "siempre que la condición hidrológica así lo permita", but the owner made the rule hard (2026-12-10): the SDDP feasibility cuts and the elastic filter carry the dry states | hard row (no penalty; logged as `maule_colbun_422_3` / `hard`); relaxed to the hydrological upper bound only in the (scenario, end-of-September) pairs no decision can reach (logged `relaxed`; design §3.6) | priced target (`colbun_level.penalty`, default `costo_riego_ns_maule / 0.0036` $/hm³) |
+| 4 | DOH–Enel mixed-use volumes from La Invernada | DOS b–d: Enel supplies the volume | hard row; a stage volume above what the release capacity (`mixed_use_fmax` or `qmax_invernada` × hours) can pass is clipped (logged) | penalty row |
+| 4 | Spill deduction / seepage slacks, ordinary-generation ledger | accounting of the account balance | unchanged | unchanged |
+| 5 | La Invernada CostoEmbalsar 1500 / CostoNoEmbalsar 1000 | `plpmaulen.dat` steering costs, not 1947 terms | dropped; under `invernada_rule = always` the art. 8 rule they priced is hard instead: `invernada_embalsar` closed (`fmax = max(0, inflow − filtration − qmax)` over the deficit stages: what the release capacity cannot pass stays storable) | kept, `fmax = qmax` |
+
+Scope of the screens: they work on the agreement's own data (rights,
+demands, stage calendar, release capacities).  Physical water at the
+district junctions and reservoir storage are not screened here: that is
+`plp2gtopt`'s rules policy (`rules_screen.json`).  A hard row that
+reaches SDDP must be feasible from every incoming state; the Laja
+screen therefore charges the season's maximum, not the expected
+delivery, so no spending order of the ledger can starve a hard row.
+Without hoya-intermedia data (the LP's gross fallback cap) the primary
+alone usually exceeds the right and nothing is hardened.
 
 ---
 
@@ -1059,10 +1113,14 @@ penalized only at the district withdrawals.
 
 ### 10.1 Economy Reset/Cap Rules (Laja)
 
-| Economy | PLP Behavior | GTOpt Behavior | Impact |
+The economies exist only in the historical 1958 mode
+(`convenio_mode: "1958"`); the 2017 Acuerdo in force drops them
+(cl. 8), as PLP's `genpdlajam.f` does.
+
+| Economy | PLP Behavior | gtopt Behavior | Impact |
 |---------|-------------|----------------|--------|
 | ENDESA (IVESF) | Caps new provisions on reservoir overflow | Simple accumulator (no cap) | Minor — overflow is rare |
-| Reserve (IVERF) | Resets to zero when exiting lower cushion | Simple accumulator (no reset) | Low — reserve economies are emergency-only |
+| Reserve (IVERF) | Resets to zero when exiting lower cushion | Cancelled above the lower cushion (`laja_reserve_economy = cancel`, default; `carry` = plain accumulator) | Equivalent to PLP and 1958 cl. 6 |
 | Alto Polcura (IVAPF) | No reset | No reset | None — equivalent |
 
 ### 10.2 PLP-fidelity revision (2026-11)
@@ -1078,15 +1136,21 @@ instead of soft equalities, spillage stays free.
   `RelaxInvern = F` (`invernada_nivel`: deficit + embalsar + seepage =
   inflow + no_embalsar + holgura).  IQNINV is substituted into IQRNIN
   (PLP gives `qninv` a `−inf` lower bound, which a FlowRight cannot carry
-  since `fmin ≥ 0`).  The phantom `econ_invernada` economy was removed
-  (PLP has no such ledger for the Invernada surplus).  CIPRESES is no
-  longer taxed by the agreement.
+  since `fmin ≥ 0`).  The dead `econ_invernada` ledger (no saving or
+  extraction link) was removed; since 2026-12 the art. 8 economias are
+  modelled for real (`invernada_economy`, §10.6), and the level rule is
+  emitted whatever `RelaxInvern` says unless `invernada_rule =
+  plp_flags`.  CIPRESES is no longer taxed by the agreement.
 - **Ordinary reserve** — `maule_reserva_ordinaria_{elec,riego}` are
   VolumeRights provisioned with `20 % / 80 % · (V_util − 129)` (January
   reset via `bound_rule`, initial value from `FijaMaule`) and accrued with
-  `saving ≤ p · inflow(LMAULE)`.  Approximation: the ledgers also accrue
-  in the normal regime (capped by `emax = p · 452`); PLP zeroes them
-  there.  Harmless, as the ordinary rights are only usable below 581 hm³.
+  `saving ≤ p · inflow(LMAULE)`.  The 2026-11 form let the ledgers also
+  accrue in the normal regime (capped by `emax = p · 452`) and
+  provisioned 0 every January in that regime; since 2026-12 the default
+  (`maule_reserve_ledger = reserve_start`, §10.6) holds the full-reserve
+  provision `p · 452` in the normal regime and accrues the inflow share
+  only in the ordinary regime (1947 art. 3b/5b); `accrue` keeps the
+  2026-11 form.
 - **Remaining-rights ledgers** — the electric/irrigation annual and
   seasonal counters are emitted as *remaining* ledgers
   (`remaining = cap − used`, depleted by the extraction) instead of PLP's
@@ -1099,7 +1163,7 @@ instead of soft equalities, spillage stays free.
   `CostoRiegoNS105 + ValorRiego105`, not a `≤`.  PLP prices qa105 at
   `−ValorRiego105` (`genpdmaule.f:526`) and the shortfall at
   `+CostoRiegoNS105` (`:536`); with 1100 > 1000 every unit booked as
-  shortfall was a net profit of 100 (plp_2y: ≈ −2.1 G\$ of phantom
+  shortfall was a net profit of 100 (2-year national case: ≈ −2.1 G\$ of phantom
   reward in the objective).  Adding the reward to the shortfall price
   leaves `ValorRiego105 · delivered − CostoRiegoNS105 · shortfall`.
   `validate_planning` now rejects any
@@ -1123,8 +1187,8 @@ instead of soft equalities, spillage stays free.
   `genpdmaule.f:324-326 / 930-931`).  PLP's regime test is binary
   (normal at `V_util ≥ 581`, ordinary otherwise) and does not close the
   ordinary rights below 129 hm³; without the floor the lake was drained
-  to 0 through them (plp_2y: 14 % of the cells).  The zone thresholds of
-  the `bound_rule`s are shifted by `VEmbalseUtilMin`, since PLP compares
+  to 0 through them (2-year national case: 14 % of the cells).  The
+  zone thresholds of the `bound_rule`s are shifted by `VEmbalseUtilMin`, since PLP compares
   the useful volume `vol − VEmbalseUtilMin` (`genpdmaule.f:1172`).
 - **ENDESA compensation** — `maule_compensacion_elec` carries the same
   581 hm³ regime gate as `maule_gasto_normal_elec`: PLP opens `IQMCEH`
@@ -1209,19 +1273,19 @@ instead of soft equalities, spillage stays free.
 | Maule `deficit_riego` (qdrah) | −`CostoRiegoNS` uvalue | PLP `genpdmaule.f` (+1000) |
 | Maule district deficits (qrhh) | −(`CostoRiegoNS105` + `ValorRiego105`) uvalue | PLP +1000, plus the qa105 reward so a shortfall never earns it |
 | Maule `resolucion_105` (qa105) reward | `valor_riego_res105` | PLP (−1100) |
-| Invernada `embalsar` / `no_embalsar` | 1500 / 1000 | PLP qhinv / qhnein; only when `RelaxInvern = F` (not on plp_2y) |
+| Invernada `embalsar` / `no_embalsar` | 1500 / 1000 | PLP qhinv / qhnein; only when `RelaxInvern = F` (not on the 2-year national case) |
 | Maule Canelon | `costo_canelon` | PLP; only with an anchored Canelon central |
 | Laja deficits (`fail_cost`) | 1100 × district factor (RIEGZACO 1.5, Tucapel 1.0, Saltos 0.2) × monthly NS factor, pinned | PLP `plplajam.dat` |
 | Laja usage costs (uvalue) | electric 1150 × FactMen, mixed 0.1, anticipado 1.0 (riego 0) | PLP `CQVar` |
 | Reservoir `soft_emin` COLBUN, RAPEL | 10 $/dam³ | PLP `plpminembh.dat` |
-| Hydro `pmin_fcost` | water-value anchor (≈215 $/MWh on plp_2y) | gtopt `--soft-min-flows`, NOT PLP (PLP pmin is hard); `--no-soft-min-flows` restores the hard floor |
+| Hydro `pmin_fcost` | water-value anchor (≈215 $/MWh on a 2-year national case) | gtopt `--soft-min-flows`, NOT PLP (PLP pmin is hard); `--no-soft-min-flows` restores the hard floor |
 
 Spillage carries no cost.
 
 The Res. 105 (`qa105`) and Maule riego rewards are kept as PLP prices
 them: `qa105` is bounded by the physical Armerillo flow, so it is a
-valuation of real water, not a phantom flow.  On plp_2y it is about
-−2.3 G\$, which dominates the raw SDDP upper bound.  SDDP therefore also
+valuation of real water, not a phantom flow.  On a 2-year national
+case it is about −2.3 G\$, which dominates the raw SDDP upper bound.  SDDP therefore also
 reports the UB net of all water-right rewards (`agreement_rewards`,
 `upper_bound_net` in `solver_status.json` and the per-iteration log; see
 [SDDP](methods/sddp.md)).
@@ -1252,6 +1316,158 @@ routine it encodes.
 
 Global invariant checked by the e2e suite: no negative reservoir water
 value and no negative ledger dual.
+
+### 10.6 Agreement text vs PLP: difference table and options
+
+The agreement TEXTS are the source of truth; PLP (CEN65
+`genpdlajam.f`, `genpdlaja.f`, `genpdmaule.f` / `FijaMaule`) is a
+reference that may err or be incomplete.  Every mechanism whose PLP form
+differs from the text is selectable:
+
+* `irrigation_model`: `agreement` (default, the form closest to the
+  texts) or `plp` (alias `legacy`, the PLP form).  Set it with
+  `plp2gtopt --irrigation-model`, `[plp2gtopt] irrigation_model`,
+  `gtopt_expand laja|maule --irrigation-model`, or the key in
+  `laja.json` / `maule.json`.  `plp2gtopt --legacy-profile cen`
+  selects `plp`.
+* `irrigation_options`: per-item overrides `{item: value}`
+  (`--irrigation-option ITEM=VALUE`, repeatable; `[plp2gtopt]
+  irrigation_options = ITEM=VALUE[,ITEM=VALUE]`).  They win over the
+  model.
+
+The resolver is `scripts/gtopt_expand/irrigation_model.py`.  Tests:
+`gtopt_expand/tests/test_irrigation_model.py` (every item, both
+values), `plp2gtopt/tests/test_irrigation_model_cli.py` (flags, config,
+legacy profile) and `plp2gtopt/tests/test_irrigation_model_e2e.py`
+(both models converted and solved on `scripts/cases/plp_min_irrigation`).
+
+**Laja**
+
+| # | Mechanism | Agreement text | PLP | gtopt before 2026-12 | Closer to the text | Option: values (`agreement` / `plp`) |
+|---|---|---|---|---|---|---|
+| L1 | Reserve economies (IVERF), 1958 mode | Cl. 6: cancelled when the lake rises above the lower cushion | `FijaLaja`: RHS 0 outside the cushion (`genpdlaja.f:912-917`) | Plain accumulator | PLP (= text) | `laja_reserve_economy`: `cancel` / `cancel`; `carry` = before |
+| L2 | ENDESA economies vs spill (IVESF), 1958 mode | Cl. 7: the spill is charged to the economies pro rata | Lagged numeric debit through IVRBES (`genpdlaja.f:893-908`) | None | PLP | Known difference of the `plp` model, not planned (see below): the 1958 economías are not in force |
+| L3 | Economy generation and use gates, 1958 mode | Cl. 6-7 | IVESN / IVERN rules, use gated per cushion | Unlinked accumulators | PLP | None: the 1958 regime is historical (2017 cl. 8 drops the economies) |
+| L4 | Economies under the 2017 Acuerdo | None (cl. 8) | None (`genpdlajam.f`) | None | Equal | — |
+| L5 | Forced El Toro flows (`NumCaudalToro`) | Not agreement terms (operational data) | First N stages: El Toro capped at `CaudalToro`, riego cap row dropped (`genpdlajam.f:290`, `:761`) | Dropped with a warning | gtopt | `laja_forced_flows`: `ignore` / `apply` (block cap; it implies PLP's stage-average cap) |
+| L6 | Filtration in `qdefm` | 1958 cl. 3: complete 47 m³/s including seepage | Seepage at the stage-start volume | Same (`laja_qfilt`) | Equal | — |
+| L7 | Saltos del Laja 7 m³/s (scarcity decree) | 2017 Acuerdo | Absent | Absent | Both deviate | Gap (needs decree data) |
+
+**Maule**
+
+| # | Mechanism | Agreement text | PLP | gtopt before 2026-12 | Closer to the text | Option: values (`agreement` / `plp`) |
+|---|---|---|---|---|---|---|
+| M1 | Ordinary-reserve rights | Art. 3b / 5b: 20 / 80 % of the reserve when it starts plus 20 / 80 % of the inflows since; the reserve share once per calendar year | `FijaMaule`: 0 in the normal regime; on entering the reserve `p·(V_util − 129)` at the first ordinary stage; accrual `p·QAflMaule` only in the ordinary regime; January re-provision | Accrual `≤ p·inflow` in every regime, capped at `p·452`; January provision 0 in the normal regime | PLP | `maule_reserve_ledger`: `reserve_start` / `reserve_start`; `accrue` = before.  `reserve_start` holds `p·452` in the normal regime (free refill, no inflow accrual) and accrues `p·inflow` in the ordinary regime.  PLP's entry provision differs only by the drawdown of the crossing stage (`p·(V_util − 129)` instead of `p·452`); a known difference of the `plp` model, not planned (see below) |
+| M2 | La Invernada release rule | Art. 8: in a deficit season ENDESA releases at least the weekly inflow | `IQRNIN` only when `RelaxInvern = F` (T on the 2-year national case); `NoDesembInv` closes releases above the inflow in the ordinary regime | Followed `RelaxInvern`; `NoDesembInv` only warned | Agreement form (new) | `invernada_rule`: `always` / `plp_flags` |
+| M3 | La Invernada economias | Art. 8: releases above the inflow that save deficit water are ENDESA's economias, outside the 250 / 350 hm³ counts; Supreme Court 2021: usable only in the upper portion | IVMDEIF / IQMEI in the partition; flags `EconInvernUsoEnReserva`, `AcumAnual`, `Costo`, `Activas` | None (2026-11 removed a dead ledger) | PLP (with the flags the ruling demands) | `invernada_economy`: `upper_portion` / `plp_flags`; `none` = before |
+| M4 | Spill castigo (art. 9) | Economias reduced by the Laguna del Maule spill "por falta de espacio", cancelled when the spill reaches them | Spill subtracted from the COMPENSATION, lagged (`FijaMaule`, "restamos el rebalse") | None | gtopt (for the compensation) | None in either model: PLP's form is a known difference of the `plp` model, not planned; the text's form is not an LP row (see below) |
+| M5 | Res. 105 shortfall price | Delivery obligation | `+CostoRiegoNS105` (`genpdmaule.f:536`): with `ValorRiego105` = 1100 > 1000 every unit booked as shortfall earns 100 | `CostoRiegoNS105 + ValorRiego105` | gtopt | `res105_shortfall`: `net` / `plp` |
+| M6 | Rights flow caps | Art. 2: irrigation ≤ monthly curve × seasonal maximum; art. 4: ENDESA ≤ 30 m³/s daily | `IQMNRH` / `IQMORH` DINFTY in season, `IQMCEH` DINFTY in the normal regime | Curve × `GastoRiegoMax`; compensation ≤ `GastoElecDiaMax` | gtopt | `maule_flow_caps`: `agreement` / `plp` (1e4 m³/s, capped by the anchored turbine) |
+| M7 | Partition anchor | The rights are extractions; spilled water serves no entitlement | `qg + qv` (`genpdmaule.f:75-103`) | Generation only | gtopt | `anchor_spill`: `generation` / `generation_spill` |
+| M8 | 2025 savings / return (Colbún–Pehuenche–JVRM) and DOH–Enel seasonal agreement | Acuerdo 2025-2035; Acuerdo DOH–Enel 2024-2025 | No ledger; only the Colbún minimum trajectory of `plpminembh.dat` (soft `emin`) stands in for the savings | Full model (`--maule-agreements`) | gtopt | `maule_savings`: `model` / `none` |
+| M9 | CIPRESES generation | Not taxed | Costs only on storing in deficit stages | Fixed 2026-11 | Equal | — |
+| M10 | Rights counters | — | Up-counters (`used ≤ cap`) | Remaining-rights ledgers | Equal primal | — (the up-counter dual is ≤ 0: negative water values) |
+| M11 | Extraordinary reserve | Art. 6 | `IVMUTIL` lower bound | Hard floor | Equal | — |
+| M12 | Winter supplementary quota | Art. 5d | Absent | Absent | Both deviate | Gap |
+| M13 | Zone thresholds (extraordinary top, upper / intermediate boundary) | Art. 1: fixed volumes 170 / 500 / 900 hm³ of the original design; art. 2: the ordinary reserve shrinks 4 hm³ per m³/s of undeveloped irrigation | `VReservaExtraord` / `VReservaOrdinaria` from `plpmaulen.dat` (170 / 460 → 630 hm³ in 2026-10; 129 / 452 → 581 before) | Same data | Equal (data) | `maule_zone_thresholds`: `plp` / `plp`; `design1947` (170 / 500 → 670), `curve2025` (upper boundary 670 hm³, opt-in); numeric overrides `maule_extraordinary_hm3`, `maule_ordinary_hm3`, `maule_upper_min_hm3` (table below) |
+
+What PLP lacks of the 2025 savings model (M8): the savings account
+itself (Sep–Nov saving × 0.98, rainy days, Colbún spill deduction,
+250 hm³ cap, 50 hm³ room), the return window and its yearly share of the
+Res. 105 curve, the expiry on 30 April, the Volumen Pehuenche account
+(§4.c), the deficit caps under 800 hm³ on 1 September (§4.b), the
+422.3 m Colbún level net of the savings (§6), and the DOH–Enel ordinary
+and mixed-use volumes.  The `plp` value drops the whole block; the
+converted `plpminembh.dat` Colbún minimum stays.
+
+The new rows keep the 2026-11 rules: no new penalty (the economia and
+the reserve refill are hard identities, the regime gates are fixed
+carriers read at the stage-start volume, so no row holds a reservoir
+volume column), and spillage stays free.  The `plp` model reintroduces
+only what PLP prices.
+
+**Laguna del Maule zone thresholds (M13).**  The 1947 Convenio
+defines the three portions as fixed volumes of the original design;
+the 1998 ENDESA operating manual (MOL-4.8, published by the JVRM as
+its 2013 manual) ties them to elevations on the 1998 capacity curve;
+PLP reads them as hm³ from `plpmaulen.dat`.  No text says which form
+prevails when the capacity curve changes, so both models keep the
+data by default (`plp`).
+
+| Threshold | Text definition | PLP value (`plpmaulen.dat` 2026-10) | New-curve value (source) | Confidence |
+|---|---|---|---|---|
+| Top of the extraordinary reserve (lower portion) | 1947 art. 1: 170 hm³ (art. 6: used only by agreement).  1998 manual: 2 152.14–2 156.17 m a.s.l. | `VReservaExtraord` 170 (129 before 2026-10) | not published: the volume at 2 156.17 m on the 2026 DGA curve is unknown | high for 170 hm³ as a volume; none for the elevation |
+| Ordinary reserve (intermediate portion), size | 1947 art. 1: 500 hm³; art. 2: −4 hm³ per m³/s of irrigation not developed below 200 m³/s, at least 340.  1998 manual: 460 hm³, 2 156.17–2 165.77 m | `VReservaOrdinaria` 460 (452 before) | 500, derived: 670 − 170 if the lower portion stays 170 | medium: 460 means 190 m³/s developed, while PLP's `GastoRiegoMax` is 200 (which would give 500) |
+| Upper / intermediate boundary | 1947 art. 1: 170 + 500 = 670 hm³ at full development.  1998 manual: 630 hm³ (170 + 460) at 2 165.77 m | 630 (581 before) | 670 hm³: JVRM Memoria Anual 2025-2026 (the lake at 670 hm³ on 31 Mar 2026 "coincides with" the boundary; the DGA adopted a new capacity curve in January 2026, total about 1 500 hm³ against 1 420 in 1998) | low: one statement in a private users' association report.  The DOH–Enel 2024-25 agreement and the DOH 2026 projection give no number |
+| Upper portion, size | 1947 art. 1: 900 hm³ (1 570 hm³ design).  1998 manual: 790 hm³ | implied (total − boundary) | about 830 hm³ (≈ 1 500 − 670) | low |
+
+Two readings give 670 hm³.  One is the 1947 volumes at full
+irrigation development (170 + 500, `design1947`): sourced from the
+public 1947 text, but it assumes that the art. 2 reduction no longer
+applies, which no source confirms.  The other is the 1998 elevation
+2 165.77 m on the 2026 curve (`curve2025`): its only source is the JVRM
+Memoria, which is cited and never redistributed.  Since the only
+source for 670 under the new curve is that report, 670 is an explicit
+opt-in and the default stays on the PLP data.
+
+* `maule_zone_thresholds = plp` (both models): `VReservaExtraord` /
+  `VReservaOrdinaria` as read.
+* `design1947`: 170 / 500 hm³ (upper boundary 670), whatever the data.
+* `curve2025`: extraordinary top from the data, upper boundary
+  670 hm³ (ordinary = 670 − extraordinary).
+* Numeric overrides, which win over the mode:
+  `maule_extraordinary_hm3 = X` replaces the extraordinary top (the
+  ordinary size of the base is kept, except under `curve2025`, whose
+  upper boundary is fixed); `maule_upper_min_hm3 = X` replaces the
+  upper boundary; `maule_ordinary_hm3 = X` sets the upper boundary to
+  extraordinary + X.  Upper and ordinary together must agree.
+
+The values are on PLP's useful-volume axis (above `VEmbalseUtilMin`,
+which is 0 in every CEN case, so they equal the lake volume the JVRM
+reports).  They move every zone element: the extraordinary floor
+(`maule_reserva_extraordinaria`), the regime gate, the ordinary-reserve
+ledgers (the `p · ordinary` provisions and their bound rules) and the
+Invernada economía gate.  Examples:
+`plp2gtopt --irrigation-option maule_zone_thresholds=curve2025`,
+`[plp2gtopt] irrigation_options = maule_upper_min_hm3=670`, or
+`"irrigation_options": {"maule_upper_min_hm3": 670}` in `maule.json`.
+
+**Known differences of the `plp` model (not planned).**  Three PLP
+mechanisms are numeric per-stage updates computed outside the LP from
+the previous stage's solution (as `reset_credit_right` does for the
+compensation).  SDDP cuts do not see such updates.  gtopt does not
+implement them and has no plan to:
+
+* **Laja cl. 7 spill debit (L2)**: not in force.  The 2017 Acuerdo
+  cl. 8 dropped the 1958 economías, and CEN's PLP runs the 2017 model
+  (`genpdlajam.f`).
+* **Maule art. 9 spill debit (M4)**: it needs a spill "por falta de
+  espacio" from a lake at about 670–830 hm³ of about 1 500 hm³, with
+  the DOH 2026-35 projections flat or falling.  PLP also applies it to
+  the compensation, not to the economías the text names.
+* **Exact ordinary-reserve entry provision (M1)**: it differs from
+  `reserve_start` only by the drawdown within the crossing stage
+  (`p · (V_util − VReservaExtraord)` instead of `p · VReservaOrdinaria`).
+
+**Why the art. 9 castigo is not an LP row in the `agreement` model.**
+The text gives `e⁺ = max(e + saving − use − spill, 0)`: the spill
+reduces the economías and cancels them when it reaches them.  That
+`max` is not convex.  As a hard identity (`extraction = use + spill`
+on the economía ledger, whose balance is ≥ 0) the row forbids any
+spill larger than the balance.  The balance is 0 most of the time, so
+a forced spill from a full lake would make the stage infeasible.  With
+a free slack (`extraction + c = use + spill`, `0 ≤ c ≤ spill`) the LP
+sets `c = spill` and the castigo never binds: the convex hull of the
+two branches is the ledger without castigo.  The exact form needs a
+binary per stage (a MIP in every SDDP stage, which breaks cut
+validity) or the lagged update above.  No option item was added.
+
+Also found: `maule_gasto_normal_riego` / `maule_gasto_ordinario_riego`
+earn `ValorRiegoMaule` (1100) while `maule_deficit_riego` costs
+`CostoRiegoNSMaule` (1000) through `maule_riego_cargado`; the
+converter's sanity check reports it as a phantom reward.  Neither
+model changes it (it is not a text-vs-PLP difference); it is listed
+for review.
 
 ---
 
@@ -1294,6 +1510,13 @@ The converter automatically detects `plplajam.dat` and `plpmaulen.dat`
 in the input directory, writes canonical `laja.json` / `maule.json`
 artifacts, and (for backward compatibility) also emits the Stage-2
 entity and PAMPL files directly.
+
+`--irrigation-model {agreement,plp}` (default `agreement`; `legacy` =
+`plp`; `--legacy-profile cen` selects `plp`) and the repeatable
+`--irrigation-option ITEM=VALUE` choose the form of every mechanism
+where PLP and the agreement texts differ (§10.6).  They are stamped
+into `laja.json` / `maule.json` as `irrigation_model` /
+`irrigation_options`; `gtopt_expand laja|maule` takes the same flags.
 
 ### 11.2 Stage 2 — `gtopt_expand` CLI
 

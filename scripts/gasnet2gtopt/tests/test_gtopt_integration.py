@@ -27,6 +27,7 @@ does).  Three groups:
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import lzma
@@ -37,6 +38,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from gtopt_shared import output_reader
 
 from gasnet2gtopt.common import BuildOptions
 from gasnet2gtopt.legacy import build_legacy
@@ -84,34 +87,70 @@ class Run:
         assert proc.returncode == 0, proc.stderr[-2000:]
         self.out = workdir / "output"
         self.system = planning["system"]
+        self.simulation = planning["simulation"]
         with (self.out / "solution.csv").open(encoding="utf-8") as fh:
             row = next(csv.DictReader(fh))
         assert row["status_name"] == "optimal", row
         self.obj = float(row["obj_value"])
 
+    def _grid(self, stage_level: bool) -> list[tuple[int, int, int]]:
+        """Every ``(scenario, stage, block)`` slot of the planning, in
+        output order; ``block`` is 0 for a stage-level stream."""
+        sim = self.simulation
+        blocks = [int(b["uid"]) for b in sim.get("block_array", [])]
+        scenarios = [int(sc["uid"]) for sc in sim.get("scenario_array", [{"uid": 1}])]
+        grid: list[tuple[int, int, int]] = []
+        for sc_uid in scenarios:
+            for st in sim.get("stage_array", []):
+                first = int(st.get("first_block", 0))
+                count = int(st.get("count_block", len(blocks) - first))
+                st_blocks = [0] if stage_level else blocks[first : first + count]
+                grid.extend((sc_uid, int(st["uid"]), b) for b in st_blocks)
+        return grid
+
+    def values(
+        self, cls: str, attr: str, array: str
+    ) -> dict[tuple[int, int, int, int], float]:
+        """``{(scenario, stage, block, uid): value}`` of stream
+        ``<cls>/<attr>`` over the full planning grid × the elements of
+        ``system[array]``.  The long form omits zero rows, so a slot
+        without a row is 0."""
+        df = output_reader.read_stream_pandas(self.out, f"{cls}/{attr}")
+        assert df is not None, f"no {cls}/{attr} in {self.out}"
+        found: dict[tuple[int, int, int, int], float] = {}
+        if "value" in df.columns:  # long layout: scenario,stage,block,uid,value
+            cols = (df["scenario"], df["stage"], df["block"], df["uid"], df["value"])
+            for sc, st, b, uid, val in zip(*cols, strict=True):
+                found[(int(sc), int(st), int(b), int(uid))] = float(val)
+        else:  # wide layout: one uid:<n> column per element
+            for col in df.columns:
+                if str(col).startswith("uid:"):
+                    uid = int(str(col).split(":", 1)[1])
+                    keys = zip(df["scenario"], df["stage"], df["block"], strict=True)
+                    for (sc, st, b), val in zip(keys, df[col], strict=True):
+                        found[(int(sc), int(st), int(b), uid)] = float(val)
+        stage_level = bool(found) and all(k[2] == 0 for k in found)
+        uids = [int(e["uid"]) for e in self.system.get(array, [])]
+        uids += sorted({k[3] for k in found} - set(uids))
+        dense = {
+            (sc, st, b, uid): 0.0
+            for (sc, st, b) in self._grid(stage_level)
+            for uid in uids
+        }
+        assert set(found) <= set(dense), sorted(set(found) - set(dense))
+        dense.update(found)
+        return dense
+
     def table(self, cls: str, attr: str, array: str) -> dict[str, list[float]]:
-        """``{element name: per-block values}`` of ``<cls>/<attr>.csv``."""
-        names = {e["uid"]: e["name"] for e in self.system.get(array, [])}
-        paths = sorted((self.out / cls).glob(f"{attr}_s*_p*.csv")) or [
-            self.out / cls / f"{attr}.csv"
-        ]
-        rows: list[dict[str, str]] = []
-        for path in paths:
-            with path.open(encoding="utf-8") as fh:
-                rows += list(csv.DictReader(fh))
+        """``{element name: dense per-slot values}`` of stream
+        ``<cls>/<attr>`` in ``(scenario, stage, block)`` order, zero rows
+        filled in (see :meth:`values`), so positional reads are safe."""
+        names = {int(e["uid"]): e["name"] for e in self.system.get(array, [])}
         out: dict[str, list[float]] = {}
-        if "value" in rows[0]:  # long layout: scenario,stage,block,uid,value
-            rows.sort(
-                key=lambda r: (int(r["scenario"]), int(r["stage"]), int(r["block"]))
-            )
-            for r in rows:
-                uid = int(r["uid"])
-                out.setdefault(names.get(uid, str(uid)), []).append(float(r["value"]))
-            return out
-        for key in rows[0]:  # wide layout: one uid:<n> column per element
-            if key.startswith("uid:"):
-                uid = int(key.split(":", 1)[1])
-                out[names.get(uid, str(uid))] = [float(r[key]) for r in rows]
+        for (_, _, _, uid), val in sorted(
+            self.values(cls, attr, array).items(), key=lambda kv: kv[0]
+        ):
+            out.setdefault(names.get(uid, str(uid)), []).append(val)
         return out
 
     # native readers --------------------------------------------------------
@@ -323,3 +362,37 @@ def test_peru_camisea(name: str, lp: str, tmp_path: Path) -> None:
 def test_peru_kp43(lp: str, tmp_path: Path) -> None:
     """13-day KP-43 rupture (312 blocks), line pack drawn down."""
     _study_objective("peru_camisea", "kp43", lp, tmp_path)
+
+
+@needs_gtopt
+def test_lng_tank_attached_terminal(tmp_path: Path) -> None:
+    """A ``lng_regas`` source with tank data is an LngTerminal attached to
+    its node (synthetic ``cases/lng_tank.gasnet.json``): the 2 000 m³ tank
+    = 1 200 km³ of gas is used up, the pipeline import covers the other
+    20 km³/h at 400 $/km³ (hand solution 192 000 $).  The same run with
+    the tank written as a free GasSupply capped at the tank's gas
+    (``volume`` 1 200 km³) has the same optimum."""
+    desc = load_case("lng_tank")
+    opts = BuildOptions(nblocks=24)
+    planning, _ = build_native(desc, opts)
+    assert planning["system"]["lng_terminal_array"][0]["gas_node"] == "TERM"
+    run = Run(planning, tmp_path / "tank")
+    assert run.obj == pytest.approx(192_000.0, rel=1e-6)
+    regas = run.table("LngTerminal", "regas_sol", "lng_terminal_array")["GNL"]
+    assert sum(regas) == pytest.approx(2000.0, rel=1e-6)  # m³ over 24 × 1 h
+    # Volume balance: end level = eini - sum(regas) = 0 m³.  The block-24
+    # level has no output row (zero rows omitted): values() fills it.
+    tank = planning["system"]["lng_terminal_array"][0]
+    assert sum(regas) == pytest.approx(tank["eini"], rel=1e-6)
+    level = run.values("LngTerminal", "energy_sol", "lng_terminal_array")
+    assert len(level) == 24
+    assert level[(1, 1, 24, tank["uid"])] == pytest.approx(0.0, abs=1e-6)
+    gas = run.table("LngTerminal", "gas_injection_sol", "lng_terminal_array")
+    assert sum(gas["GNL"]) == pytest.approx(1200.0, rel=1e-6)
+
+    supply = copy.deepcopy(desc)
+    src = supply["gas_network"]["gas_source_array"][0]
+    src.pop("tank")
+    src["volume"] = 1200.0
+    alt = Run(build_native(supply, opts)[0], tmp_path / "supply")
+    assert alt.obj == pytest.approx(run.obj, rel=1e-6)

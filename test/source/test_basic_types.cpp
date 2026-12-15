@@ -5,6 +5,7 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/basic_types.hpp>
 #include <gtopt/error.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/utils.hpp>
 
 using namespace gtopt;
@@ -54,7 +55,7 @@ TEST_CASE("gtopt types 1")  // NOLINT
 template<typename IndexType = size_t, typename Range>
 inline auto my_enumerate(const Range& range)  // NOLINT
 {
-  return std::views::enumerate(range)
+  return gtopt::compat::enumerate(range)
       | std::views::transform(
              [](auto&& pair)
              {
@@ -78,7 +79,7 @@ TEST_CASE("gtopt types 2")  // NOLINT
     ++i;
   }
 
-  for (auto&& [i, v1] : std::views::enumerate(vec1)) {
+  for (auto&& [i, v1] : gtopt::compat::enumerate(vec1)) {
     REQUIRE(v1 == vec1[i]);
   }
 

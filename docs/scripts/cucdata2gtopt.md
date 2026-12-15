@@ -1,5 +1,9 @@
 # cucdata2gtopt — clustered-UC benchmark (Morales-España & Tejada-Arango) → gtopt
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 Converts the case studies of
 
 > G. Morales-España and D. A. Tejada-Arango, "Modeling the hidden
@@ -33,6 +37,8 @@ cucdata2gtopt --system 118 --reserve 2.5 -o cuc/
 
 cd cuc && gtopt cuc39_r10_s10.json --mip-gap 1e-4
 ```
+
+`-o, --output-dir DIR` is the output directory (default `.`).
 
 `python -m cucdata2gtopt …` works too (run from `scripts/`).  The
 objective (`output/solution.csv`, `obj_value`) is in EUR; the paper's

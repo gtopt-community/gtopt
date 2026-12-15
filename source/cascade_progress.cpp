@@ -2,19 +2,24 @@
  * @file      cascade_progress.cpp
  * @brief     Read/write the cascade resume checkpoint files.
  *
- * Hand-rolled JSON I/O (no `daw_json_link`) keeps this translation unit
- * self-contained.  The on-disk format is small and stable; a manual
- * parser is cheaper to maintain than custom `json_data_contract`
- * specializations.
+ * JSON I/O through daw_json_link (never by hand): the file is read
+ * into plain structs whose members are all optional (a missing member
+ * keeps its default, an unknown one is ignored,
+ * `json/json_cascade_progress.hpp`), after the strict check of the
+ * syntax, the member types and the integer ranges
+ * (`validate_json_strict`, `JsonStrictRoot::cascade_progress`).
  */
 
 #include <cctype>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -22,7 +27,13 @@
 #include <utility>
 #include <vector>
 
+#include <daw/json/daw_json_link.h>
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/cascade_progress.hpp>
+#include <gtopt/json/json_cascade_progress.hpp>
+#include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/path_sandbox.hpp>
 
 namespace gtopt
@@ -57,371 +68,19 @@ namespace
   return CascadeLevelStatus::pending;
 }
 
-// ─── JSON escape ───────────────────────────────────────────────────────────
-
-[[nodiscard]] auto json_escape(std::string_view s) -> std::string
-{
-  std::string out;
-  out.reserve(s.size() + 2);
-  for (const char c : s) {
-    switch (c) {
-      case '"':
-        out += "\\\"";
-        break;
-      case '\\':
-        out += "\\\\";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        if (static_cast<unsigned char>(c) < 0x20U) {
-          out += std::format("\\u{:04x}", static_cast<unsigned>(c));
-        } else {
-          out += c;
-        }
-        break;
-    }
-  }
-  return out;
-}
-
-// ─── Minimal JSON parser ────────────────────────────────────────────────────
-//
-// Supports objects, arrays, strings (with \"  \\  \n  \r  \t  \uXXXX escapes
-// for the chars we actually emit), numbers (integers + IEEE floats), bools,
-// null.  No Unicode normalisation beyond what `json_escape` produces.
-
-class JsonParser
-{
-public:
-  explicit JsonParser(std::string_view text) noexcept
-      : m_text_(text)
-  {
-  }
-
-  [[nodiscard]] auto error() const noexcept -> const std::string&
-  {
-    return m_error_;
-  }
-
-  [[nodiscard]] auto failed() const noexcept -> bool
-  {
-    return !m_error_.empty();
-  }
-
-  void skip_ws() noexcept
-  {
-    while (m_pos_ < m_text_.size()
-           && (std::isspace(static_cast<unsigned char>(m_text_[m_pos_])) != 0))
-    {
-      ++m_pos_;
-    }
-  }
-
-  [[nodiscard]] auto peek() noexcept -> char
-  {
-    skip_ws();
-    return m_pos_ < m_text_.size() ? m_text_[m_pos_] : '\0';
-  }
-
-  auto consume(char expected) -> bool
-  {
-    skip_ws();
-    if (m_pos_ < m_text_.size() && m_text_[m_pos_] == expected) {
-      ++m_pos_;
-      return true;
-    }
-    set_error(std::format("expected '{}' at pos {}", expected, m_pos_));
-    return false;
-  }
-
-  auto parse_string() -> std::string
-  {
-    skip_ws();
-    if (m_pos_ >= m_text_.size() || m_text_[m_pos_] != '"') {
-      set_error(std::format("expected string at pos {}", m_pos_));
-      return {};
-    }
-    ++m_pos_;
-    std::string out;
-    while (m_pos_ < m_text_.size() && m_text_[m_pos_] != '"') {
-      const char c = m_text_[m_pos_];
-      if (c == '\\') {
-        ++m_pos_;
-        if (m_pos_ >= m_text_.size()) {
-          set_error("unterminated escape");
-          return {};
-        }
-        const char esc = m_text_[m_pos_];
-        switch (esc) {
-          case '"':
-            out += '"';
-            break;
-          case '\\':
-            out += '\\';
-            break;
-          case '/':
-            out += '/';
-            break;
-          case 'n':
-            out += '\n';
-            break;
-          case 'r':
-            out += '\r';
-            break;
-          case 't':
-            out += '\t';
-            break;
-          case 'u':
-            // Skip 4-digit hex; we only emit control chars this way.
-            if (m_pos_ + 4 >= m_text_.size()) {
-              set_error("truncated \\u escape");
-              return {};
-            }
-            {
-              unsigned code = 0;
-              const auto hex = m_text_.substr(m_pos_ + 1, 4);
-              auto [p, ec] = std::from_chars(
-                  hex.data(), hex.data() + hex.size(), code, 16);
-              if (ec != std::errc {} || p != hex.data() + hex.size()) {
-                set_error("invalid \\u escape");
-                return {};
-              }
-              if (code < 0x80U) {
-                out += static_cast<char>(code);
-              } else {
-                // Lossless storage isn't required for our payloads.
-                out += '?';
-              }
-              m_pos_ += 4;
-            }
-            break;
-          default:
-            set_error(std::format("unknown escape \\{}", esc));
-            return {};
-        }
-        ++m_pos_;
-      } else {
-        out += c;
-        ++m_pos_;
-      }
-    }
-    if (m_pos_ >= m_text_.size()) {
-      set_error("unterminated string");
-      return {};
-    }
-    ++m_pos_;  // closing quote
-    return out;
-  }
-
-  auto parse_int64() -> std::int64_t
-  {
-    skip_ws();
-    const auto start = m_pos_;
-    if (m_pos_ < m_text_.size()
-        && (m_text_[m_pos_] == '-' || m_text_[m_pos_] == '+'))
-    {
-      ++m_pos_;
-    }
-    while (m_pos_ < m_text_.size()
-           && (std::isdigit(static_cast<unsigned char>(m_text_[m_pos_])) != 0))
-    {
-      ++m_pos_;
-    }
-    if (m_pos_ == start) {
-      set_error(std::format("expected integer at pos {}", m_pos_));
-      return 0;
-    }
-    std::int64_t value = 0;
-    const auto span = m_text_.substr(start, m_pos_ - start);
-    auto [ptr, ec] =
-        std::from_chars(span.data(), span.data() + span.size(), value);
-    (void)ptr;
-    if (ec != std::errc {}) {
-      set_error("integer parse failed");
-      return 0;
-    }
-    return value;
-  }
-
-  auto parse_double() -> double
-  {
-    skip_ws();
-    const auto start = m_pos_;
-    if (m_pos_ < m_text_.size()
-        && (m_text_[m_pos_] == '-' || m_text_[m_pos_] == '+'))
-    {
-      ++m_pos_;
-    }
-    while (m_pos_ < m_text_.size()) {
-      const char c = m_text_[m_pos_];
-      if ((std::isdigit(static_cast<unsigned char>(c)) != 0) || c == '.'
-          || c == 'e' || c == 'E' || c == '+' || c == '-')
-      {
-        ++m_pos_;
-        continue;
-      }
-      break;
-    }
-    if (m_pos_ == start) {
-      set_error(std::format("expected number at pos {}", m_pos_));
-      return 0.0;
-    }
-    double value = 0.0;
-    const auto span = m_text_.substr(start, m_pos_ - start);
-    auto [ptr, ec] =
-        std::from_chars(span.data(), span.data() + span.size(), value);
-    (void)ptr;
-    if (ec != std::errc {}) {
-      set_error("number parse failed");
-      return 0.0;
-    }
-    return value;
-  }
-
-  auto parse_bool() -> bool
-  {
-    skip_ws();
-    if (m_pos_ + 4 <= m_text_.size() && m_text_.substr(m_pos_, 4) == "true") {
-      m_pos_ += 4;
-      return true;
-    }
-    if (m_pos_ + 5 <= m_text_.size() && m_text_.substr(m_pos_, 5) == "false") {
-      m_pos_ += 5;
-      return false;
-    }
-    set_error("expected bool");
-    return false;
-  }
-
-  /// Skip an arbitrary JSON value (objects, arrays, primitives) so the
-  /// caller can ignore unknown keys.  Recursion is bounded by the input
-  /// nesting depth (a few levels for our payloads); not protected against
-  /// pathological inputs because the file is only ever written by us.
-  void skip_value()
-  {
-    const char c = peek();
-    if (c == '{') {
-      ++m_pos_;
-      while (true) {
-        if (peek() == '}') {
-          ++m_pos_;
-          return;
-        }
-        (void)parse_string();
-        if (!consume(':')) {
-          return;
-        }
-        skip_value();
-        if (peek() == ',') {
-          ++m_pos_;
-        }
-      }
-    } else if (c == '[') {
-      ++m_pos_;
-      while (true) {
-        if (peek() == ']') {
-          ++m_pos_;
-          return;
-        }
-        skip_value();
-        if (peek() == ',') {
-          ++m_pos_;
-        }
-      }
-    } else if (c == '"') {
-      (void)parse_string();
-    } else if (c == 't' || c == 'f') {
-      (void)parse_bool();
-    } else if (c == 'n') {
-      if (m_pos_ + 4 <= m_text_.size() && m_text_.substr(m_pos_, 4) == "null") {
-        m_pos_ += 4;
-      } else {
-        set_error("expected null");
-      }
-    } else {
-      (void)parse_double();
-    }
-  }
-
-  void set_error(std::string msg)
-  {
-    if (m_error_.empty()) {
-      m_error_ = std::move(msg);
-    }
-  }
-
-private:
-  std::string_view m_text_;
-  std::size_t m_pos_ {0};
-  std::string m_error_;
-};
-
 // ─── Atomic write helper ───────────────────────────────────────────────────
 
 [[nodiscard]] auto write_atomic(const std::filesystem::path& path,
                                 const std::string& payload)
     -> std::expected<void, Error>
 {
-  namespace fs = std::filesystem;
-  std::error_code ec;
-  if (path.has_parent_path()) {
-    sandbox_create_directories(path.parent_path(), ec);
-    // create_directories returns false if the dir already exists; only
-    // an `ec` set to a real error indicates failure.
-    if (ec) {
-      return std::unexpected(Error {
-          .code = ErrorCode::FileIOError,
-          .message = std::format("create_directories('{}') failed: {}",
-                                 path.parent_path().string(),
-                                 ec.message()),
-      });
-    }
-  }
-  const auto tmp = path.string() + ".tmp";
-  {
-    auto out = sandbox_ofstream(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      return std::unexpected(Error {
-          .code = ErrorCode::FileIOError,
-          .message = std::format("open '{}' for write failed", tmp),
-      });
-    }
-    out << payload;
-    if (!out) {
-      return std::unexpected(Error {
-          .code = ErrorCode::FileIOError,
-          .message = std::format("write to '{}' failed", tmp),
-      });
-    }
-  }
-  fs::rename(tmp, path, ec);
-  if (ec) {
-    // Fall back to copy+remove (e.g. cross-device rename on tmpfs).
-    // Separate error codes: a successful remove() of the temp file must
-    // not clear a copy_file() failure.
-    std::error_code copy_ec;
-    fs::copy_file(tmp, path, fs::copy_options::overwrite_existing, copy_ec);
-    std::error_code remove_ec;
-    fs::remove(tmp, remove_ec);
-    if (copy_ec) {
-      return std::unexpected(Error {
-          .code = ErrorCode::FileIOError,
-          .message = std::format("rename('{}' -> '{}') failed: {}; copy "
-                                 "fallback failed: {}",
-                                 tmp,
-                                 path.string(),
-                                 ec.message(),
-                                 copy_ec.message()),
-      });
-    }
+  // Shared helper: unique temporary next to the file (same file system,
+  // so no cross-device fallback is needed), fsync, rename.
+  if (auto written = write_file_atomic(path, payload); !written) {
+    return std::unexpected(Error {
+        .code = ErrorCode::FileIOError,
+        .message = std::move(written.error()),
+    });
   }
   return {};
 }
@@ -449,79 +108,122 @@ private:
 
 }  // namespace
 
-// ─── CascadeProgress: serialize ────────────────────────────────────────────
+// ─── CascadeLevelFingerprint ────────────────────────────────────────────────
+
+auto describe_fingerprint_change(const CascadeLevelFingerprint& before,
+                                 const CascadeLevelFingerprint& now)
+    -> std::string
+{
+  std::string out;
+  const auto add = [&out](std::string_view name, const auto& b, const auto& n)
+  {
+    if (b == n) {
+      return;
+    }
+    if (!out.empty()) {
+      out += ", ";
+    }
+    out += std::format("{} {} -> {}", name, b, n);
+  };
+  add("max_iterations", before.max_iterations, now.max_iterations);
+  add("min_iterations", before.min_iterations, now.min_iterations);
+  add("convergence_tol", before.convergence_tol, now.convergence_tol);
+  add("stationary_tol", before.stationary_tol, now.stationary_tol);
+  add("stationary_window", before.stationary_window, now.stationary_window);
+  add("stationary_gap_ceiling",
+      before.stationary_gap_ceiling,
+      now.stationary_gap_ceiling);
+  add("simulation_mode", before.simulation_mode, now.simulation_mode);
+  return out;
+}
+
+// ─── CascadeProgress: JSON (daw_json_link) ─────────────────────────────────
 
 namespace
 {
 
-[[nodiscard]] auto progress_to_json(const CascadeProgress& p) -> std::string
+using cascade_progress_detail::ProgressFile;
+using cascade_progress_detail::ProgressLevelFile;
+
+[[nodiscard]] auto to_file(const CascadeProgress& p) -> ProgressFile
 {
-  std::string out;
-  out.reserve(256 + (p.levels.size() * 256U));
-  out += std::format("{{\n  \"schema_version\": {},\n", p.schema_version);
-  out += std::format("  \"run_id\": \"{}\",\n", json_escape(p.run_id));
-  out += "  \"levels\": [\n";
-  for (std::size_t i = 0; i < p.levels.size(); ++i) {
-    const auto& l = p.levels[i];
-    out += "    {";
-    out += std::format("\"index\": {}, ", l.index);
-    out += std::format(R"("name": "{}", )", json_escape(l.name));
-    out += std::format(R"("status": "{}", )", status_to_string(l.status));
-    out += std::format("\"converged\": {}, ", l.converged ? "true" : "false");
-    out += std::format("\"iters\": {}, ", l.iters);
-    out += std::format("\"global_iter_after\": {}, ", l.global_iter_after);
-    out += std::format(R"("cuts_file": "{}")", json_escape(l.cuts_file));
-    out += '}';
-    if (i + 1 < p.levels.size()) {
-      out += ',';
-    }
-    out += '\n';
+  std::vector<ProgressLevelFile> levels;
+  levels.reserve(p.levels.size());
+  for (const auto& l : p.levels) {
+    levels.push_back(ProgressLevelFile {
+        .index = l.index,
+        .name = l.name,
+        .status = std::string {status_to_string(l.status)},
+        .converged = l.converged,
+        .iters = l.iters,
+        .global_iter_after = l.global_iter_after,
+        .cuts_file = l.cuts_file,
+        .options = l.options.transform(
+            [](const CascadeLevelFingerprint& f)
+            {
+              return cascade_progress_detail::ProgressLevelOptionsFile {
+                  .max_iterations = f.max_iterations,
+                  .min_iterations = f.min_iterations,
+                  .convergence_tol = f.convergence_tol,
+                  .stationary_tol = f.stationary_tol,
+                  .stationary_window = f.stationary_window,
+                  .stationary_gap_ceiling = f.stationary_gap_ceiling,
+                  .simulation_mode = f.simulation_mode,
+              };
+            }),
+    });
   }
-  out += "  ]\n}\n";
-  return out;
+  return ProgressFile {
+      .schema_version = p.schema_version,
+      .run_id = p.run_id,
+      .levels = std::move(levels),
+  };
 }
 
-[[nodiscard]] auto parse_progress_level(JsonParser& parser)
-    -> CascadeProgressLevel
+[[nodiscard]] auto from_file(const ProgressFile& f) -> CascadeProgress
 {
-  CascadeProgressLevel level;
-  if (!parser.consume('{')) {
-    return level;
+  CascadeProgress p;
+  p.schema_version = f.schema_version.value_or(p.schema_version);
+  p.run_id = f.run_id.value_or(std::string {});
+  const auto levels = f.levels.value_or(std::vector<ProgressLevelFile> {});
+  p.levels.reserve(levels.size());
+  for (const auto& l : levels) {
+    CascadeProgressLevel level;
+    level.index = l.index.value_or(0);
+    level.name = l.name.value_or(std::string {});
+    // An unrecognised status string falls back to pending.
+    level.status = string_to_status(l.status.value_or(std::string {}));
+    level.converged = l.converged.value_or(false);
+    level.iters = l.iters.value_or(0);
+    level.global_iter_after = l.global_iter_after.value_or(Index {-1});
+    level.cuts_file = l.cuts_file.value_or(std::string {});
+    // A partial `options` object still fingerprints: a missing member
+    // keeps the default, so it compares as changed, never as equal.
+    level.options = l.options.transform(
+        [](const cascade_progress_detail::ProgressLevelOptionsFile& o)
+        {
+          return CascadeLevelFingerprint {
+              .max_iterations = o.max_iterations.value_or(-1),
+              .min_iterations = o.min_iterations.value_or(-1),
+              .convergence_tol = o.convergence_tol.value_or(-1.0),
+              .stationary_tol = o.stationary_tol.value_or(-1.0),
+              .stationary_window = o.stationary_window.value_or(-1),
+              .stationary_gap_ceiling = o.stationary_gap_ceiling.value_or(-1.0),
+              .simulation_mode = o.simulation_mode.value_or(false),
+          };
+        });
+    p.levels.push_back(std::move(level));
   }
-  while (!parser.failed()) {
-    if (parser.peek() == '}') {
-      (void)parser.consume('}');
-      break;
-    }
-    const auto key = parser.parse_string();
-    if (parser.failed()) {
-      return level;
-    }
-    if (!parser.consume(':')) {
-      return level;
-    }
-    if (key == "index") {
-      level.index = static_cast<std::size_t>(parser.parse_int64());
-    } else if (key == "name") {
-      level.name = parser.parse_string();
-    } else if (key == "status") {
-      level.status = string_to_status(parser.parse_string());
-    } else if (key == "converged") {
-      level.converged = parser.parse_bool();
-    } else if (key == "iters") {
-      level.iters = static_cast<int>(parser.parse_int64());
-    } else if (key == "global_iter_after") {
-      level.global_iter_after = static_cast<Index>(parser.parse_int64());
-    } else if (key == "cuts_file") {
-      level.cuts_file = parser.parse_string();
-    } else {
-      parser.skip_value();
-    }
-    if (parser.peek() == ',') {
-      (void)parser.consume(',');
-    }
-  }
-  return level;
+  return p;
+}
+
+[[nodiscard]] auto invalid_progress(const std::filesystem::path& path,
+                                    std::string_view what) -> Error
+{
+  return Error {
+      .code = ErrorCode::InvalidInput,
+      .message = std::format("CascadeProgress: {}: {}", path.string(), what),
+  };
 }
 
 }  // namespace
@@ -530,7 +232,22 @@ auto save_cascade_progress(const CascadeProgress& progress,
                            const std::filesystem::path& path)
     -> std::expected<void, Error>
 {
-  return write_atomic(path, progress_to_json(progress));
+  std::string json;
+  try {
+    namespace opts = daw::json::options;
+    json = gtopt::to_json_text(
+        to_file(progress),
+        "cascade progress",
+        opts::output_flags<opts::SerializationFormat::Pretty,
+                           opts::IndentationType::Space2>);
+  } catch (const std::exception& e) {
+    return std::unexpected(Error {
+        .code = ErrorCode::InternalError,
+        .message = std::format("CascadeProgress: serialise: {}", e.what()),
+    });
+  }
+  json += '\n';
+  return write_atomic(path, json);
 }
 
 auto load_cascade_progress(const std::filesystem::path& path)
@@ -540,60 +257,22 @@ auto load_cascade_progress(const std::filesystem::path& path)
   if (!text) {
     return std::unexpected(text.error());
   }
-  JsonParser parser(*text);
-  CascadeProgress result;
-  if (!parser.consume('{')) {
-    return std::unexpected(Error {
-        .code = ErrorCode::InvalidInput,
-        .message = std::format(
-            "CascadeProgress: {}: {}", path.string(), parser.error()),
-    });
+  // RFC 8259 syntax, member types and integer ranges first (daw wraps
+  // out-of-range integers and does not check the members it skips), then
+  // the typed parse.
+  if (auto err = validate_json_strict(*text, JsonStrictRoot::cascade_progress))
+  {
+    return std::unexpected(invalid_progress(path, *err));
   }
-  while (!parser.failed()) {
-    if (parser.peek() == '}') {
-      (void)parser.consume('}');
-      break;
-    }
-    const auto key = parser.parse_string();
-    if (parser.failed()) {
-      break;
-    }
-    if (!parser.consume(':')) {
-      break;
-    }
-    if (key == "schema_version") {
-      result.schema_version = static_cast<int>(parser.parse_int64());
-    } else if (key == "run_id") {
-      result.run_id = parser.parse_string();
-    } else if (key == "levels") {
-      if (!parser.consume('[')) {
-        break;
-      }
-      while (!parser.failed()) {
-        if (parser.peek() == ']') {
-          (void)parser.consume(']');
-          break;
-        }
-        result.levels.push_back(parse_progress_level(parser));
-        if (parser.peek() == ',') {
-          (void)parser.consume(',');
-        }
-      }
-    } else {
-      parser.skip_value();
-    }
-    if (parser.peek() == ',') {
-      (void)parser.consume(',');
-    }
+  try {
+    const auto file = daw::json::from_json<ProgressFile>(json_document(*text),
+                                                         BoundedParsePolicy);
+    return from_file(file);
+  } catch (const daw::json::json_exception& e) {
+    return std::unexpected(invalid_progress(path, std::string {e.reason()}));
+  } catch (const std::exception& e) {
+    return std::unexpected(invalid_progress(path, e.what()));
   }
-  if (parser.failed()) {
-    return std::unexpected(Error {
-        .code = ErrorCode::InvalidInput,
-        .message = std::format(
-            "CascadeProgress: {}: {}", path.string(), parser.error()),
-    });
-  }
-  return result;
 }
 
 }  // namespace gtopt

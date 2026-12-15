@@ -11,6 +11,8 @@
 #include <array>
 #include <cmath>
 #include <format>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
@@ -27,10 +29,12 @@
 #include <gtopt/input_context.hpp>
 #include <gtopt/label_maker.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/phase_lp.hpp>
 #include <gtopt/planning_enums.hpp>
+#include <gtopt/reserve_zone_lp.hpp>
 #include <gtopt/scene_lp.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/system_context.hpp>
@@ -38,7 +42,6 @@
 #include <gtopt/user_constraint.hpp>
 #include <gtopt/user_constraint_lp.hpp>
 #include <gtopt/user_param.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -59,28 +62,52 @@ template<typename T>
   return std::ranges::contains(range.values, value_of(value));
 }
 
-// ── Build UserParamMap ───────────────────────────────────────────────────────
+// ── User-parameter index ─────────────────────────────────────────────────────
 
-[[nodiscard]] UserParamMap build_param_map(const System& system)
+/// Name → parameter index over `System::user_param_array` (pointers, no
+/// copies).  Built lazily, on the first named-parameter term of a
+/// constraint build: most constraints reference no `param`, and the
+/// previous eager copy of every `UserParam` per (constraint, scenario,
+/// stage) made the build O(#constraints × #params).
+using ParamIndex = std::unordered_map<std::string_view, const UserParam*>;
+
+class LazyParamIndex
 {
-  UserParamMap map;
-  for (const auto& p : system.user_param_array) {
-    map[p.name] = p;
+public:
+  explicit LazyParamIndex(const System& system) noexcept
+      : m_system_(&system)
+  {
   }
-  return map;
-}
+
+  [[nodiscard]] const ParamIndex& get() const
+  {
+    if (!m_index_.has_value()) {
+      auto& idx = m_index_.emplace();
+      idx.reserve(m_system_->user_param_array.size());
+      for (const auto& p : m_system_->user_param_array) {
+        // Last definition wins, as the previous `map[name] = p` did.
+        idx.insert_or_assign(std::string_view {p.name}, &p);
+      }
+    }
+    return *m_index_;
+  }
+
+private:
+  const System* m_system_;
+  mutable std::optional<ParamIndex> m_index_ {};
+};
 
 /// Resolve a named parameter to its value for the given stage.
 /// Returns nullopt if the name is not found in the map.
-[[nodiscard]] std::optional<double> resolve_param(const UserParamMap& params,
-                                                  const std::string& name,
+[[nodiscard]] std::optional<double> resolve_param(const ParamIndex& params,
+                                                  std::string_view name,
                                                   const StageLP& stage)
 {
   const auto it = params.find(name);
   if (it == params.end()) {
     return std::nullopt;
   }
-  const auto& param = it->second;
+  const auto& param = *it->second;
 
   // Monthly-indexed parameter: use stage's calendar month
   if (param.monthly.has_value()) {
@@ -165,21 +192,65 @@ template<typename T>
 
 // ── SparseRow bounds from ConstraintExpr ─────────────────────────────────────
 
-void apply_constraint_bounds(SparseRow& row, const ConstraintExpr& expr)
+/// Bounds of one emitted row: the expression's comparison operator and
+/// RHS (or range bounds), after the optional per-(stage, block) RHS
+/// override and the folded parameter / offset shift.  A few scalars,
+/// built per row instead of copying the whole `ConstraintExpr` (terms,
+/// names, domain) for every emitted row.
+struct RowBounds
 {
-  switch (expr.constraint_type) {
+  ConstraintType constraint_type {ConstraintType::LESS_EQUAL};
+  double rhs {0.0};
+  std::optional<double> lower_bound {};
+  std::optional<double> upper_bound {};
+};
+
+/// `expr`'s bounds with `rhs_override` (when set) replacing the RHS and
+/// every set range bound, then `shift` subtracted from all of them.
+[[nodiscard]] RowBounds shifted_bounds(const ConstraintExpr& expr,
+                                       std::optional<double> rhs_override,
+                                       double shift) noexcept
+{
+  RowBounds b {
+      .constraint_type = expr.constraint_type,
+      .rhs = expr.rhs,
+      .lower_bound = expr.lower_bound,
+      .upper_bound = expr.upper_bound,
+  };
+  if (rhs_override.has_value()) {
+    b.rhs = *rhs_override;
+    if (b.lower_bound) {
+      *b.lower_bound = *rhs_override;
+    }
+    if (b.upper_bound) {
+      *b.upper_bound = *rhs_override;
+    }
+  }
+  b.rhs -= shift;
+  if (b.lower_bound) {
+    *b.lower_bound -= shift;
+  }
+  if (b.upper_bound) {
+    *b.upper_bound -= shift;
+  }
+  return b;
+}
+
+void apply_constraint_bounds(SparseRow& row, const RowBounds& b)
+{
+  switch (b.constraint_type) {
     case ConstraintType::LESS_EQUAL:
-      row.less_equal(expr.rhs);
+      row.less_equal(b.rhs);
       break;
     case ConstraintType::GREATER_EQUAL:
-      row.greater_equal(expr.rhs);
+      row.greater_equal(b.rhs);
       break;
     case ConstraintType::EQUAL:
-      row.equal(expr.rhs);
+      row.equal(b.rhs);
       break;
     case ConstraintType::RANGE:
-      row.bound(expr.lower_bound.value_or(-LinearProblem::DblMax),
-                expr.upper_bound.value_or(LinearProblem::DblMax));
+      row.bound(b.lower_bound.value_or(-LinearProblem::DblMax),
+                b.upper_bound.value_or(LinearProblem::DblMax));
       break;
   }
 }
@@ -200,7 +271,7 @@ struct LowerCtx
   const ScenarioLP& scenario;
   const StageLP& stage;
   const BlockLP& block;
-  const UserParamMap& param_map;
+  const LazyParamIndex& param_map;
   const UserConstraint& uc;
   ConstraintType ctype {ConstraintType::LESS_EQUAL};
   bool is_debug {false};
@@ -239,12 +310,13 @@ struct LowerCtx
 // (lax) mode warns once per term reference and the term contributes 0.
 /// True when ``ref`` is a ``<attr>_prev`` term evaluated at the FIRST
 /// block of a stage whose predecessor stage belongs to an EARLIER phase
-/// (another LP): the term then reads 0, not the previous phase's value.
-/// Silent-flatten passes are skipped (they rebuild the same rows).
+/// (another LP): there is no previous-block value, so the row is not
+/// emitted at that block.  Independent of the
+/// silent-flatten pass, which must rebuild exactly the same rows.
 [[nodiscard]] bool is_later_phase_start_prev(const LowerCtx& ctx,
                                              const ElementRef& ref)
 {
-  if (!ref.attribute.ends_with("_prev") || ctx.sc.silent_flatten_pass()) {
+  if (!ref.attribute.ends_with("_prev")) {
     return false;
   }
   const auto& blocks = ctx.stage.blocks();
@@ -303,7 +375,7 @@ void report_unreachable_column(const LowerCtx& ctx,
       return;  // already warned for this term reference
     }
   }
-  spdlog::warn("{} — term contributes 0 (constraint_mode=normal)", msg);
+  SPDLOG_WARN("{} — term contributes 0 (constraint_mode=normal)", msg);
 }
 
 // A KNOWN element reference resolved to no column at this block.  Classify
@@ -367,7 +439,7 @@ void handle_dropped_term(const LowerCtx& ctx,
       return;
     }
   }
-  spdlog::warn("{} — term contributes 0 (constraint_mode=normal)", msg);
+  SPDLOG_WARN("{} — term contributes 0 (constraint_mode=normal)", msg);
 }
 
 // An explicit id inside `sum(...)` that names no known element / attribute.
@@ -392,7 +464,7 @@ void warn_unknown_sum_id(const LowerCtx& ctx,
       return;
     }
   }
-  spdlog::warn(
+  SPDLOG_WARN(
       "user_constraint '{}': sum({}(...).{}) names '{}', which is not a "
       "known {} with an LP attribute '{}' — the id contributes 0 (typo or "
       "deleted element?)",
@@ -415,6 +487,13 @@ struct BuildResult
 {
   bool has_vars {false};
   double param_shift {0.0};
+  /// A `<attr>_prev` term was read at the first block of a LATER phase,
+  /// where no previous-block value exists (its predecessor lives in
+  /// another LP and the attribute carries no cross-phase state).  The
+  /// row is then not emitted at this block: a constant
+  /// 0 there turned `gen − gen_prev ≤ R` into `gen ≤ R`, infeasible for
+  /// a must-run unit whose floor exceeds R.
+  bool missing_prev {false};
 };
 
 // Evaluate an if-condition atom against the current (scenario, stage, block).
@@ -586,14 +665,22 @@ void reject_nested_wrappers(const LowerCtx& ctx,
   // name; suggest the nearest registered names.  If it does → the name is
   // fine but the attribute is not a registered LP variable / parameter →
   // suggest the valid attribute list.
-  const auto uid_opt =
-      ctx.sc.lookup_ampl_element_uid(ref.element_type, ref.element_id);
+  // A bare-uid reference (`battery(7)` → "uid:7") is checked against the
+  // element collection, not the name registry, so an existing uid gets
+  // the attribute diagnostics below instead of "unknown name 'uid:7'".
+  const auto uid_opt = existing_element_uid(ctx.sc, ctx.stage, ref);
 
   std::string what;
   std::string hint;
   if (!uid_opt.has_value()) {
-    what =
-        std::format("unknown {} name '{}'", ref.element_type, ref.element_id);
+    if (ref.element_id.starts_with("uid:")) {
+      what = std::format("unknown {} uid {}",
+                         ref.element_type,
+                         std::string_view {ref.element_id}.substr(4));
+    } else {
+      what =
+          std::format("unknown {} name '{}'", ref.element_type, ref.element_id);
+    }
     const auto cands =
         ctx.sc.ampl_element_name_candidates(ref.element_type, ref.element_id);
     if (!cands.empty()) {
@@ -615,8 +702,21 @@ void reject_nested_wrappers(const LowerCtx& ctx,
                        ref.attribute,
                        ref.element_type,
                        ref.element_id);
-    const auto attrs =
-        ctx.sc.ampl_attribute_candidates(ref.element_type, *uid_opt);
+    // `drain` / `spill` is a column only where StorageLP builds a drain
+    // (a spillway); on every other storage it would always be 0.
+    if (ref.attribute == "drain" || ref.attribute == "spill") {
+      what += std::format(
+          " ({} has no drain column; only reservoir, lng_terminal and "
+          "junction build one)",
+          ref.element_type);
+    }
+    // The class's catalogued LP variables and parameters, falling back to
+    // what this element registered (a class missing from the catalogue).
+    auto attrs =
+        ctx.sc.simulation().ampl_class_attribute_names(ref.element_type);
+    if (attrs.empty()) {
+      attrs = ctx.sc.ampl_attribute_candidates(ref.element_type, *uid_opt);
+    }
     if (!attrs.empty()) {
       hint = std::format(" — valid attributes are: {}", join_candidates(attrs));
     }
@@ -711,6 +811,124 @@ void reject_nested_wrappers(const LowerCtx& ctx,
   return std::nullopt;
 }
 
+// `commitment("uc_<bat>_gen")` of a split battery that has no discharge
+// Commitment: since battery commitment became opt-in, a plain battery
+// gets no synthetic `uc_<bat>_gen` (no u column).  Without this check the
+// reference would read as a bare "unknown commitment" typo.  Returns the
+// error message naming how to get the commitment back, else nullopt.
+[[nodiscard]] std::optional<std::string> uncommitted_battery_ref_error(
+    const LowerCtx& ctx, std::string_view type, std::string_view id)
+{
+  if (type != "commitment" || !id.starts_with("uc_") || !id.ends_with("_gen")
+      || ctx.sc.lookup_ampl_element_uid(type, id).has_value())
+  {
+    return std::nullopt;  // not that name, or a real (explicit) commitment
+  }
+  for (const auto& bat : ctx.sc.elements<BatteryLP>()) {
+    const auto& name = bat.battery().name;
+    if (bat.single_flow() || id != "uc_" + name + "_gen") {
+      continue;
+    }
+    const bool decomposition =
+        ctx.sc.options().method_type_enum() != MethodType::monolithic;
+    return std::format(
+        "user_constraint '{}': reference 'commitment(\"{}\")' targets the "
+        "discharge commitment of Battery '{}', which does not exist: "
+        "battery unit commitment is opt-in.  Set Battery.commitment = "
+        "true (MIP), add an explicit Commitment with battery = \"{}\" "
+        "(mode \"discharge\", relax = true for the old cost-free relaxed "
+        "u){}",
+        ctx.uc.name,
+        id,
+        name,
+        name,
+        decomposition
+            ? std::format("; model_options.battery_commitment_synthetic is "
+                          "ignored under method = {}",
+                          enum_name(ctx.sc.options().method_type_enum()))
+            : std::string {", or model_options.battery_commitment_synthetic "
+                           "= true (legacy relaxed uc_<bat>_gen for every "
+                           "battery)"});
+  }
+  return std::nullopt;
+}
+
+// `reserve_zone(X).up` / `.dn` on a HARD requirement (no shortage cost):
+// the requirement is built as `Σ pf · prov ≥ req` with no "requirement
+// met" column, so the attribute has nothing to read.  The catalogued-
+// attribute fallback would make it an implicit 0 (the documented
+// trade-off of issue #529 is an error instead).  Returns the message for
+// such a reference, else nullopt.
+[[nodiscard]] std::optional<std::string> hard_reserve_zone_ref_error(
+    const LowerCtx& ctx, const ElementRef& ref)
+{
+  if (ref.element_type != "reserve_zone"
+      || (ref.attribute != "up" && ref.attribute != "dn"))
+  {
+    return std::nullopt;
+  }
+  const auto uid = existing_element_uid(ctx.sc, ctx.stage, ref);
+  if (!uid.has_value()) {
+    return std::nullopt;  // unknown zone: the generic error reports it
+  }
+  const bool up = ref.attribute == "up";
+  for (const auto& zone : ctx.sc.elements<ReserveZoneLP>()) {
+    if (zone.uid() != *uid
+        || !zone.hard_requirement_at(
+            up, ctx.scenario, ctx.stage, ctx.block.uid()))
+    {
+      continue;
+    }
+    return std::format(
+        "user_constraint '{}': 'reserve_zone(\"{}\").{}' (block {}) is "
+        "unavailable: ReserveZone '{}' has a HARD {} requirement (no "
+        "{} shortage cost), built as a row without a \"requirement met\" "
+        "column.  Set {} on the zone (or "
+        "model_options.reserve_shortage_cost) to make it a column",
+        ctx.uc.name,
+        ref.element_id,
+        ref.attribute,
+        ctx.block.uid(),
+        zone.reserve_zone().name,
+        up ? "up" : "down",
+        up ? "urcost" : "drcost",
+        up ? "urcost" : "drcost");
+  }
+  return std::nullopt;
+}
+
+// `sum(reserve_zone(...).up|dn)`: the same check per summed zone (every
+// zone for an unfiltered `all`), so a hard zone is never a silent 0 term.
+[[nodiscard]] std::optional<std::string> hard_reserve_zone_sum_error(
+    const LowerCtx& ctx, const SumElementRef& sum_ref)
+{
+  if (sum_ref.element_type != "reserve_zone") {
+    return std::nullopt;
+  }
+  ElementRef ref;
+  ref.element_type = sum_ref.element_type;
+  ref.attribute = sum_ref.attribute;
+  if (sum_ref.all_elements) {
+    if (!sum_ref.filters.empty()) {
+      return std::nullopt;
+    }
+    for (const auto& zone : ctx.sc.elements<ReserveZoneLP>()) {
+      ref.element_id = zone.reserve_zone().name;
+      if (auto err = hard_reserve_zone_ref_error(ctx, ref)) {
+        return err;
+      }
+    }
+    return std::nullopt;
+  }
+  for (const auto& id : sum_ref.element_ids) {
+    ref.element_id = id;
+    if (auto err = hard_reserve_zone_ref_error(ctx, ref)) {
+      return err;
+    }
+  }
+  return std::nullopt;
+}
+
 // A `sum(...)` over single-flow battery leftovers: explicit ids are
 // checked one by one; `sum(battery(all).charge|discharge)` is rejected
 // when any single-flow battery exists (its term would be a silent 0).
@@ -739,6 +957,76 @@ void reject_nested_wrappers(const LowerCtx& ctx,
   return std::nullopt;
 }
 
+/// Resolve the named user param @p name for the context's stage, or
+/// throw: an undefined param is a genuine undefined reference, thrown
+/// UNCONDITIONALLY regardless of `constraint_mode` (silent skipping
+/// would make the term vanish and quietly distort the constraint).  The
+/// message lists the params that ARE defined in `user_param_array`.
+[[nodiscard]] double resolve_param_or_throw(const LowerCtx& ctx,
+                                            std::string_view name)
+{
+  if (auto pval = resolve_param(ctx.param_map.get(), name, ctx.stage)) {
+    return *pval;
+  }
+  std::vector<std::string_view> defined;
+  const auto& params = ctx.param_map.get();
+  defined.reserve(params.size());
+  for (const auto& [pname, _] : params) {
+    defined.push_back(pname);
+  }
+  std::ranges::sort(defined);  // deterministic hint (hash order)
+  std::string hint;
+  if (!defined.empty()) {
+    hint =
+        std::format(" — defined parameters are: {}", join_candidates(defined));
+  } else {
+    hint =
+        " — no user parameters are defined (add one to the system's "
+        "user_param_array, or reference an element attribute instead)";
+  }
+  throw std::runtime_error(
+      std::format("user_constraint '{}': unknown parameter '{}'{}",
+                  ctx.uc.name,
+                  name,
+                  hint));
+}
+
+/// Product of the term's `param_factors` for the context's stage (1 when
+/// it has none), after checking that every param written `p[month]` is a
+/// monthly param.
+[[nodiscard]] double param_factor_product(const LowerCtx& ctx,
+                                          const ConstraintTerm& term)
+{
+  for (const auto& name : term.month_indexed_params) {
+    const auto& params = ctx.param_map.get();
+    const auto it = params.find(std::string_view {name});
+    if (it != params.end() && !it->second->monthly.has_value()) {
+      throw std::runtime_error(std::format(
+          "user_constraint '{}': parameter '{}' is written '{}[month]' but "
+          "it is not a monthly param (no `monthly` values). Fix: drop "
+          "'[month]' and reference it by its bare name, or declare it "
+          "`param {}[month] = [...];`.",
+          ctx.uc.name,
+          name,
+          name,
+          name));
+    }
+  }
+  double product = 1.0;
+  for (const auto& name : term.param_factors) {
+    const double value = resolve_param_or_throw(ctx, name);
+    if (ctx.is_debug) {
+      SPDLOG_INFO("  user_constraint '{}' block {}: param factor '{}' = {}",
+                  ctx.uc.name,
+                  ctx.block.uid(),
+                  name,
+                  value);
+    }
+    product *= value;
+  }
+  return product;
+}
+
 // Recursive row-builder.  Handles element / sum / param terms directly
 // and lowers `abs`, `min`/`max`, `if` wrappers into auxiliary columns
 // and helper rows on the fly.
@@ -759,8 +1047,12 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
     // into the energy/volume it contributes — matching the native StorageLP
     // energy balance.  Applies uniformly to the element and the param-shift
     // (RHS) branches below.
+    // Named-param coefficient factors (`a * b * x`, `a * b`) multiply the
+    // coefficient with their per-stage values (monthly / stage-indexed
+    // params resolve to this stage's entry).
     const double coef = outer_coef * term.coeff_at(ctx.block_ordinal)
-        * (term.duration_weighted ? ctx.block.duration() : 1.0);
+        * (term.duration_weighted ? ctx.block.duration() : 1.0)
+        * param_factor_product(ctx, term);
 
     if (term.element) {
       const std::size_t before_col = row.size();
@@ -781,7 +1073,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
         // the RHS, which is exactly what offset_shift needs too.
         out.param_shift += res.offset_shift;
         if (ctx.is_debug) {
-          spdlog::info(
+          SPDLOG_INFO(
               "  user_constraint '{}' block {}: "
               "element '{}.{}' added {} col(s), coeff={}, offset_shift={}",
               ctx.uc.name,
@@ -799,20 +1091,42 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
                                                    term.element->attribute))
       {
         throw std::runtime_error(*sf_err);
-      } else if (auto pval = resolve_single_param(
-                     ctx.sc, ctx.scenario, ctx.stage, ctx.block, *term.element))
+      } else if (auto uc_err = uncommitted_battery_ref_error(
+                     ctx, term.element->element_type, term.element->element_id))
+      {
+        throw std::runtime_error(*uc_err);
+      } else if (auto rz_err = hard_reserve_zone_ref_error(ctx, *term.element))
+      {
+        throw std::runtime_error(*rz_err);
+      } else if (auto pval =
+                     ctx.sc.simulation().is_ampl_variable_attribute(
+                         term.element->element_type, term.element->attribute)
+                     // An LP-variable attribute without a cell here
+                     // (inactive, dropped) is an implicit 0, never the
+                     // same-named input parameter: `lng_terminal.delivery`
+                     // is a rate [m³/h] as a variable but a volume per
+                     // stage [m³] as a parameter.
+                     ? std::optional<double> {}
+                     : resolve_single_param(ctx.sc,
+                                            ctx.scenario,
+                                            ctx.stage,
+                                            ctx.block,
+                                            *term.element))
       {
         out.param_shift += coef * *pval;
         if (is_later_phase_start_prev(ctx, *term.element)) {
-          ctx.sc.simulation().record_prev_at_phase_start(
-              ctx.uc.name,
-              std::format("{}({}).{}",
-                          term.element->element_type,
-                          term.element->element_id,
-                          term.element->attribute));
+          out.missing_prev = true;
+          if (!ctx.sc.silent_flatten_pass()) {
+            ctx.sc.simulation().record_prev_at_phase_start(
+                ctx.uc.name,
+                std::format("{}({}).{}",
+                            term.element->element_type,
+                            term.element->element_id,
+                            term.element->attribute));
+          }
         }
         if (ctx.is_debug) {
-          spdlog::info(
+          SPDLOG_INFO(
               "  user_constraint '{}' block {}: "
               "data param value={} coeff={}",
               ctx.uc.name,
@@ -879,6 +1193,16 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       if (auto sf_err = single_flow_battery_sum_error(ctx, sum_ref)) {
         throw std::runtime_error(*sf_err);
       }
+      if (auto rz_err = hard_reserve_zone_sum_error(ctx, sum_ref)) {
+        throw std::runtime_error(*rz_err);
+      }
+      for (const auto& id : sum_ref.element_ids) {
+        if (auto uc_err =
+                uncommitted_battery_ref_error(ctx, sum_ref.element_type, id))
+        {
+          throw std::runtime_error(*uc_err);
+        }
+      }
       const std::size_t before = row.size();
       std::vector<UnreachableSumElement> unreachable;
       const double sum_offset_shift = collect_sum_cols(ctx.sc,
@@ -889,7 +1213,8 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
                                                        coef,
                                                        row,
                                                        ctx.lp,
-                                                       &unreachable);
+                                                       &unreachable,
+                                                       ctx.resolve_cache);
       for (const auto& miss : unreachable) {
         if (miss.scope != nullptr && sum_ref.all_elements) {
           // `sum(class(all).attr)` over a mix of scopes (e.g. block-scoped
@@ -930,7 +1255,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
         // onto the RHS via the existing param_shift mechanism.
         out.param_shift += sum_offset_shift;
         if (ctx.is_debug) {
-          spdlog::info(
+          SPDLOG_INFO(
               "  user_constraint '{}' block {}: "
               "sum resolved {} columns (offset_shift={})",
               ctx.uc.name,
@@ -1017,12 +1342,13 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
         if (inner_res.has_vars) {
           out.has_vars = true;
         }
+        out.missing_prev = out.missing_prev || inner_res.missing_prev;
         // Per-block param/offset shifts inside the inner expression fold onto
         // the RHS with the same per-block weight as the LHS terms.
         out.param_shift += weight * inner_res.param_shift;
       }
       if (ctx.is_debug) {
-        spdlog::info(
+        SPDLOG_INFO(
             "  user_constraint '{}': time-agg sum{{{} in {}}} resolved {} "
             "columns over {} block(s) (weight={})",
             ctx.uc.name,
@@ -1041,43 +1367,17 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       // checker happy without a NOLINT, which is forbidden for this
       // diagnostic).
       const std::string& param_name = *term.param_name;
-      if (auto pval = resolve_param(ctx.param_map, param_name, ctx.stage)) {
-        out.param_shift += coef * *pval;
-        if (ctx.is_debug) {
-          spdlog::info(
-              "  user_constraint '{}' block {}: "
-              "param '{}' = {} coeff={}",
-              ctx.uc.name,
-              ctx.block.uid(),
-              param_name,
-              *pval,
-              coef);
-        }
-      } else {
-        // An undefined named parameter is a genuine *undefined* reference
-        // — throw UNCONDITIONALLY regardless of `constraint_mode` (silent
-        // skipping would make the term vanish and quietly distort the
-        // constraint).  Append the list of parameters that ARE defined in
-        // the system's `user_param_array` as a hint.
-        std::vector<std::string_view> defined;
-        defined.reserve(ctx.param_map.size());
-        for (const auto& [pname, _] : ctx.param_map) {
-          defined.push_back(pname);
-        }
-        std::string hint;
-        if (!defined.empty()) {
-          hint = std::format(" — defined parameters are: {}",
-                             join_candidates(defined));
-        } else {
-          hint =
-              " — no user parameters are defined (add one to the system's "
-              "user_param_array, or reference an element attribute instead)";
-        }
-        throw std::runtime_error(
-            std::format("user_constraint '{}': unknown parameter '{}'{}",
-                        ctx.uc.name,
-                        param_name,
-                        hint));
+      const double pval = resolve_param_or_throw(ctx, param_name);
+      out.param_shift += coef * pval;
+      if (ctx.is_debug) {
+        SPDLOG_INFO(
+            "  user_constraint '{}' block {}: "
+            "param '{}' = {} coeff={}",
+            ctx.uc.name,
+            ctx.block.uid(),
+            param_name,
+            pval,
+            coef);
       }
       continue;
     }
@@ -1107,6 +1407,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       inner_row.context = row.context;
       auto inner_res =
           build_row_from_terms(ctx, term.abs_expr->inner, 1.0, inner_row);
+      out.missing_prev = out.missing_prev || inner_res.missing_prev;
 
       if (inner_row.cmap.empty()) {
         // Inner reduced to a pure constant — contribute |c| directly.
@@ -1134,7 +1435,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       row.cmap[t_idx] += coef;
       out.has_vars = true;
       if (ctx.is_debug) {
-        spdlog::info(
+        SPDLOG_INFO(
             "  user_constraint '{}' block {}: abs(...) lowered "
             "(aux col={}, inner_shift={}, coef={})",
             ctx.uc.name,
@@ -1175,6 +1476,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
 
         SparseRow ar = make_aux_row(ctx, row);
         const auto arg_res = build_row_from_terms(ctx, arg, 1.0, ar);
+        out.missing_prev = out.missing_prev || arg_res.missing_prev;
 
         if (is_max) {
           // arg_vars + arg_shift ≤ t  ⟹  arg_vars − t ≤ −arg_shift
@@ -1192,7 +1494,7 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       row.cmap[t_idx] += coef;
       out.has_vars = true;
       if (ctx.is_debug) {
-        spdlog::info(
+        SPDLOG_INFO(
             "  user_constraint '{}' block {}: {}(...) lowered "
             "(aux col={}, {} arg(s), coef={})",
             ctx.uc.name,
@@ -1215,17 +1517,18 @@ BuildResult build_row_from_terms(LowerCtx& ctx,
       if (sub.has_vars) {
         out.has_vars = true;
       }
+      out.missing_prev = out.missing_prev || sub.missing_prev;
       out.param_shift += sub.param_shift;
       if (ctx.is_debug) {
         std::string_view branch_label = "then";
         if (!cond) {
           branch_label = term.if_expr->else_branch.empty() ? "empty" : "else";
         }
-        spdlog::info("  user_constraint '{}' block {}: if-cond {} → {} branch",
-                     ctx.uc.name,
-                     ctx.block.uid(),
-                     cond ? "true" : "false",
-                     branch_label);
+        SPDLOG_INFO("  user_constraint '{}' block {}: if-cond {} → {} branch",
+                    ctx.uc.name,
+                    ctx.block.uid(),
+                    cond ? "true" : "false",
+                    branch_label);
       }
       continue;
     }
@@ -1313,6 +1616,93 @@ namespace
 
 }  // namespace
 
+namespace
+{
+
+/// `UserConstraint.rhs` at (stage, block), or nullopt when unset.  A
+/// schedule whose inline matrix lacks the (stage, block) entry used to
+/// escape as a bare `vector::_M_range_check`; name the constraint, the
+/// key and the expected shape instead (a multi-value PAMPL
+/// `rhs [v0, ...]` header gives ONE row: it fits a single-stage case
+/// only; a single value is a scalar broadcast).
+[[nodiscard]] std::optional<Real> uc_checked_rhs(const OptTBRealSched& rhs,
+                                                 const UserConstraint& uc,
+                                                 StageUid stage,
+                                                 BlockUid block)
+{
+  if (!rhs.has_value()) {
+    return std::nullopt;
+  }
+  try {
+    return rhs.optval(stage, block);
+  } catch (const std::out_of_range&) {
+    throw std::runtime_error(std::format(
+        "user_constraint '{}': the rhs schedule has no value for stage "
+        "uid={} block uid={}. An inline rhs matrix needs one row per stage "
+        "and one value per block of that stage; a PAMPL `rhs [v0, ...]` "
+        "header with several values gives a single row, valid for a "
+        "single-stage case only (a single value `rhs [v]` applies to every "
+        "stage; otherwise write one row per stage: PAMPL `rhs [[stage 1 "
+        "blocks], [stage 2 blocks], ...]` or the same matrix in JSON, or "
+        "use a param in the expression).",
+        uc.name,
+        stage,
+        block));
+  }
+}
+
+}  // namespace
+std::shared_ptr<const ConstraintExpr> UcExpressionCache::get_or_parse(
+    std::string_view name,
+    std::string_view expression,
+    const PamplLimits& limits)
+{
+  std::string key;
+  key.reserve(name.size() + 1 + expression.size());
+  key.append(name);
+  key.push_back('\0');
+  key.append(expression);
+  {
+    const std::scoped_lock lock(m_mutex_);
+    if (const auto it = m_map_.find(key); it != m_map_.end()) {
+      return it->second;
+    }
+  }
+  // Parse outside the lock: a slow parse must not stall the other cells.
+  const auto parsed = std::make_shared<const ConstraintExpr>(
+      ConstraintParser::parse(name, expression, limits));
+  m_parses_.fetch_add(1, std::memory_order_relaxed);
+  const std::scoped_lock lock(m_mutex_);
+  return m_map_.try_emplace(std::move(key), parsed).first->second;
+}
+
+std::size_t UcExpressionCache::size() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return m_map_.size();
+}
+
+std::shared_ptr<const ConstraintExpr> parse_shared_uc_expression(
+    UcExpressionCache* cache,
+    std::string_view name,
+    std::string_view expression,
+    const PamplLimits& limits)
+{
+  if (cache == nullptr) {
+    return std::make_shared<const ConstraintExpr>(
+        ConstraintParser::parse(name, expression, limits));
+  }
+  return cache->get_or_parse(name, expression, limits);
+}
+
+UcExpressionCache& SimulationLP::uc_expression_cache() const
+{
+  std::call_once(m_uc_expr_cache_flag_,
+                 [this]
+                 { m_uc_expr_cache_ = std::make_shared<UcExpressionCache>(); });
+  return *m_uc_expr_cache_;
+}
+
 UserConstraintLP::UserConstraintLP(const UserConstraint& uc, InputContext& ic)
     : ObjectLP<UserConstraint>(uc, ic, Element::class_name)
     , m_scale_type_(enum_from_name<ConstraintScaleType>(
@@ -1355,10 +1745,26 @@ UserConstraintLP::UserConstraintLP(const UserConstraint& uc, InputContext& ic)
     m_scope_ = *parsed;
   }
 
-  if (!uc.expression.empty()) {
+  // A statically inactive constraint (`active: false`, PAMPL `inactive
+  // constraint ...`) is never built: `add_to_lp` and the planning passes
+  // skip it in every stage (`is_stage_active`), `add_to_output` sees no
+  // rows, and the AMPL `rhs` param reads `m_rhs_`, not the expression.  So
+  // its expression is neither parsed nor validated, matching the PAMPL
+  // loader (which skips the validation of inactive constraints).  Parsing
+  // it here applied `pampl_limits` (`reject_trivial_constraints`) to a
+  // constraint that is never built and failed inactive stubs such as
+  // `inactive constraint s: 0 <= 0;`.
+  const bool statically_inactive = !uc.active.value_or(true);
+  if (!uc.expression.empty() && !statically_inactive) {
     try {
-      m_expr_ = ConstraintParser::parse(
-          uc.name, uc.expression, ic.system_context().options().pampl_limits());
+      const auto& sc = ic.system_context();
+      m_expr_ = parse_shared_uc_expression(
+          sc.options().input_options().effective_uc_expression_cache()
+              ? &sc.simulation().uc_expression_cache()
+              : nullptr,
+          uc.name,
+          uc.expression,
+          sc.options().pampl_limits());
     } catch (const std::exception& ex) {
       // A malformed expression is a genuine *undefined* situation: the
       // constraint the user wrote cannot be turned into LP rows.  Silently
@@ -1391,7 +1797,7 @@ UserConstraintLP::UserConstraintLP(const UserConstraint& uc, InputContext& ic)
   // because the parsed AST is available and the throw surfaces before any LP
   // row is built.  `block`-scope never triggers this — it builds one row per
   // block, so no window is finer (see `scope_granularity`).
-  if (m_expr_.has_value() && m_scope_ != ConstraintScope::Block) {
+  if (m_expr_ != nullptr && m_scope_ != ConstraintScope::Block) {
     if (const auto finest = expr_finest_time_window(*m_expr_);
         finest.has_value() && time_window_finer_than_scope(*finest, m_scope_))
     {
@@ -1435,7 +1841,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
                                  const StageLP& stage,
                                  LinearProblem& lp)
 {
-  if (!m_expr_.has_value()) {
+  if (m_expr_ == nullptr) {
     return true;
   }
 
@@ -1491,7 +1897,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
   }
 
   // Build param map for named parameter resolution
-  const auto param_map = build_param_map(sc.system().system());
+  const LazyParamIndex param_map {sc.system().system()};
   const auto mode = sc.options().constraint_mode();
   const bool is_debug = (mode == ConstraintMode::debug);
   const bool is_strict = (mode == ConstraintMode::strict || is_debug);
@@ -1599,6 +2005,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     SparseRow day_row = fresh_day_row();
     bool day_has_vars = false;
     double day_param_shift = 0.0;
+    bool day_missing_prev = false;
     double day_hours = 0.0;
     BlockUid day_end_block {};  // day-ending block for this window
     bool day_open = false;
@@ -1660,24 +2067,27 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
       // param_shift is folded into the day's RHS accumulation with the
       // same per-block weight as the LHS terms.
       day_param_shift += weight * build_res.param_shift;
+      day_missing_prev = day_missing_prev || build_res.missing_prev;
       day_hours += dt;
 
       // Day-ending block: cumulative duration reaches a 24 h window, or
       // this is the stage's last in-domain block.
       const bool boundary = day_hours >= kDayHours - 1e-9;
-      const bool is_last = (block.uid() == *last_in_domain);
+      const bool is_last = block.uid() == *last_in_domain;
       if (!boundary && !is_last) {
         continue;
       }
 
-      if (!day_has_vars) {
+      if (!day_has_vars || day_missing_prev) {
         SPDLOG_DEBUG(
-            "user_constraint '{}': no LP columns resolved for day ending "
-            "at block {} — skipping",
+            "user_constraint '{}': no LP columns resolved (or a _prev term "
+            "without a previous-block value) for day ending at block {} — "
+            "skipping",
             uc.name,
             day_end_block);
         day_row = fresh_day_row();
         day_has_vars = false;
+        day_missing_prev = false;
         day_param_shift = 0.0;
         day_hours = 0.0;
         day_open = false;
@@ -1687,26 +2097,10 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
       // RHS for the day-row: the per-(stage, block) override at the
       // day-ending block when present, else the expression scalar —
       // same precedence as the per-block path.
-      auto adjusted_expr = expr;
-      if (m_rhs_.has_value()) {
-        if (const auto rhs_override = m_rhs_.optval(stage.uid(), day_end_block))
-        {
-          adjusted_expr.rhs = *rhs_override;
-          if (adjusted_expr.lower_bound) {
-            *adjusted_expr.lower_bound = *rhs_override;
-          }
-          if (adjusted_expr.upper_bound) {
-            *adjusted_expr.upper_bound = *rhs_override;
-          }
-        }
-      }
-      adjusted_expr.rhs -= day_param_shift;
-      if (adjusted_expr.lower_bound) {
-        *adjusted_expr.lower_bound -= day_param_shift;
-      }
-      if (adjusted_expr.upper_bound) {
-        *adjusted_expr.upper_bound -= day_param_shift;
-      }
+      const auto adjusted_bounds =
+          shifted_bounds(expr,
+                         uc_checked_rhs(m_rhs_, uc, stage.uid(), day_end_block),
+                         day_param_shift);
 
       // Soft-slack folding: ONE slack column per day-row (not per block),
       // keyed at the day-ending block.  The conversion mirrors the
@@ -1754,7 +2148,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
         }
       }
 
-      apply_constraint_bounds(day_row, adjusted_expr);
+      apply_constraint_bounds(day_row, adjusted_bounds);
       const auto row_nterms = day_row.size();
       auto debug_row_name = is_debug
           ? LabelMaker {LpNamesLevel::all}.make_row_label(day_row)
@@ -1762,7 +2156,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
       const auto row_idx = lp.add_row(std::move(day_row));
       block_rows[day_end_block] = row_idx;
       if (is_debug) {
-        spdlog::info(
+        SPDLOG_INFO(
             "  user_constraint '{}': daily row '{}' added (idx={}, "
             "{} terms, day_hours={}, param_shift={})",
             uc.name,
@@ -1778,6 +2172,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
       // into the next iteration.
       day_row = fresh_day_row();
       day_has_vars = false;
+      day_missing_prev = false;
       day_param_shift = 0.0;
       day_hours = 0.0;
       day_open = false;
@@ -1854,6 +2249,15 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     const bool has_vars = build_res.has_vars;
     const double param_shift = build_res.param_shift;
 
+    if (build_res.missing_prev) {
+      SPDLOG_DEBUG(
+          "user_constraint '{}': a _prev term has no previous-block value "
+          "at block {} (first block of a later phase) — row not emitted",
+          uc.name,
+          block.uid());
+      continue;
+    }
+
     if (!has_vars) {
       SPDLOG_DEBUG(
           "user_constraint '{}': no LP columns resolved "
@@ -1864,34 +2268,13 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     }
 
     // Move parameter terms to the RHS: vars + params [op] rhs
-    // becomes vars [op] rhs - params
-    auto adjusted_expr = expr;
-    // ``UserConstraint.rhs`` (TB-schedule field on the source object,
-    // stored in ``m_rhs_``) overrides the scalar parsed from the inline
-    // ``<op> NUMBER`` at the tail of ``expression``.  When the schedule
-    // returns ``std::nullopt`` for the current (stage, block) — or when
-    // the source ``UserConstraint`` left ``rhs`` unset entirely — we
-    // keep the expression's scalar.  Scalar JSON RHS therefore stays
-    // backward-compatible (a ``double`` constant on the schedule is
-    // simply a per-cell value matching the expression's scalar).
-    if (m_rhs_.has_value()) {
-      if (const auto rhs_override = m_rhs_.optval(stage.uid(), block.uid())) {
-        adjusted_expr.rhs = *rhs_override;
-        if (adjusted_expr.lower_bound) {
-          *adjusted_expr.lower_bound = *rhs_override;
-        }
-        if (adjusted_expr.upper_bound) {
-          *adjusted_expr.upper_bound = *rhs_override;
-        }
-      }
-    }
-    adjusted_expr.rhs -= param_shift;
-    if (adjusted_expr.lower_bound) {
-      *adjusted_expr.lower_bound -= param_shift;
-    }
-    if (adjusted_expr.upper_bound) {
-      *adjusted_expr.upper_bound -= param_shift;
-    }
+    // becomes vars [op] rhs - params.  ``UserConstraint.rhs`` (the TB
+    // schedule in ``m_rhs_``) overrides the expression's scalar RHS
+    // where it has a value for this (stage, block).
+    const auto adjusted_bounds =
+        shifted_bounds(expr,
+                       uc_checked_rhs(m_rhs_, uc, stage.uid(), block.uid()),
+                       param_shift);
 
     // Soft-constraint relaxation — fold one or two slack columns into
     // the row before sealing it.  Each slack carries `cost = block_penalty`,
@@ -1946,7 +2329,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
       }
     }
 
-    apply_constraint_bounds(row, adjusted_expr);
+    apply_constraint_bounds(row, adjusted_bounds);
     const auto row_nterms = row.size();
     // Compute row_name lazily only when debug logging is enabled — otherwise
     // we pay the label formatting cost for a string that is immediately
@@ -1958,7 +2341,7 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     const auto row_idx = lp.add_row(std::move(row));
     block_rows[block.uid()] = row_idx;
     if (is_debug) {
-      spdlog::info(
+      SPDLOG_INFO(
           "  user_constraint '{}': row '{}' added (idx={}, "
           "{} terms, param_shift={})",
           uc.name,
@@ -1973,11 +2356,11 @@ bool UserConstraintLP::add_to_lp(const SystemContext& sc,
     const auto n_rows = block_rows.size();
     m_rows_[{scenario.uid(), stage.uid()}] = std::move(block_rows);
     if (is_debug) {
-      spdlog::info("user_constraint '{}': {} rows for s{}_t{}",
-                   uc.name,
-                   n_rows,
-                   scenario.uid(),
-                   stage.uid());
+      SPDLOG_INFO("user_constraint '{}': {} rows for s{}_t{}",
+                  uc.name,
+                  n_rows,
+                  scenario.uid(),
+                  stage.uid());
     }
   }
 
@@ -2028,13 +2411,13 @@ bool UserConstraintLP::build_coarse_row(const SystemContext& sc,
   // the expression resolve at the representative block; per-block variables
   // that must be time-aggregated are wrapped in a `sum{...}` time-aggregator
   // (piece-4 step 2).
-  if (!m_expr_.has_value()) {
+  if (m_expr_ == nullptr) {
     return true;
   }
   const auto& expr = *m_expr_;
   const auto& uc = user_constraint();
 
-  const auto param_map = build_param_map(sc.system().system());
+  const LazyParamIndex param_map {sc.system().system()};
   const auto mode = sc.options().constraint_mode();
   const bool is_debug = (mode == ConstraintMode::debug);
   const bool is_strict = (mode == ConstraintMode::strict || is_debug);
@@ -2084,7 +2467,7 @@ bool UserConstraintLP::build_coarse_row(const SystemContext& sc,
   };
 
   const auto build_res = build_row_from_terms(lctx, expr.terms, 1.0, row);
-  if (!build_res.has_vars) {
+  if (!build_res.has_vars || build_res.missing_prev) {
     SPDLOG_DEBUG(
         "user_constraint '{}': no LP columns resolved for coarse-scope row "
         "(rep block {}) — skipping",
@@ -2095,25 +2478,10 @@ bool UserConstraintLP::build_coarse_row(const SystemContext& sc,
 
   // Move parameter terms to the RHS, honouring the per-(stage, block)
   // override at the representative block when present.
-  auto adjusted_expr = expr;
-  if (m_rhs_.has_value()) {
-    if (const auto rhs_override = m_rhs_.optval(stage.uid(), block.uid())) {
-      adjusted_expr.rhs = *rhs_override;
-      if (adjusted_expr.lower_bound) {
-        *adjusted_expr.lower_bound = *rhs_override;
-      }
-      if (adjusted_expr.upper_bound) {
-        *adjusted_expr.upper_bound = *rhs_override;
-      }
-    }
-  }
-  adjusted_expr.rhs -= build_res.param_shift;
-  if (adjusted_expr.lower_bound) {
-    *adjusted_expr.lower_bound -= build_res.param_shift;
-  }
-  if (adjusted_expr.upper_bound) {
-    *adjusted_expr.upper_bound -= build_res.param_shift;
-  }
+  const auto adjusted_bounds =
+      shifted_bounds(expr,
+                     uc_checked_rhs(m_rhs_, uc, stage.uid(), block.uid()),
+                     build_res.param_shift);
 
   BIndexHolder<ColIndex> block_slack_cols;
   BIndexHolder<ColIndex> block_slack_neg_cols;
@@ -2160,7 +2528,7 @@ bool UserConstraintLP::build_coarse_row(const SystemContext& sc,
     }
   }
 
-  apply_constraint_bounds(row, adjusted_expr);
+  apply_constraint_bounds(row, adjusted_bounds);
   const auto row_idx = lp.add_row(std::move(row));
 
   BIndexHolder<RowIndex> block_rows;
@@ -2235,7 +2603,7 @@ bool UserConstraintLP::build_phase_cell_row(const SystemContext& sc,
   // shape (a single row anchored at the end of the horizon on a scalar
   // quantity).  Per-block references resolve at that terminal block; coarse
   // rows over per-block variables wrap them in `sum{...}` (piece-4 step 2).
-  if (!m_expr_.has_value()) {
+  if (m_expr_ == nullptr) {
     return true;
   }
   const auto& expr = *m_expr_;

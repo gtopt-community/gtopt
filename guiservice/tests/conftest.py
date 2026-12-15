@@ -193,3 +193,18 @@ def _isolated_server_env(monkeypatch):
     app.config.pop(AUTH_TOKEN_CONFIG, None)
     yield
     app.config.pop(AUTH_TOKEN_CONFIG, None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_stop_escalation():
+    """Every test starts with no stop request recorded for any job."""
+    try:
+        from guiservice.app import (  # pylint: disable=import-outside-toplevel
+            _stop_escalation,
+        )
+    except ImportError:
+        yield
+        return
+    _stop_escalation.reset()
+    yield
+    _stop_escalation.reset()

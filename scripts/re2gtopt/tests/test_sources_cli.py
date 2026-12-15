@@ -4,7 +4,9 @@ CLI pipeline end to end."""
 
 from __future__ import annotations
 
+import argparse
 import json
+import re
 import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -14,11 +16,12 @@ import pandas as pd
 import pytest
 
 from dlr2gtopt import _typical as dty
+from dlr2gtopt.__main__ import make_parser as dlr_make_parser
 from dlr2gtopt._towers import PoliteCache
 from dlr2gtopt.tests._typical_synth import PARAMS, history
 from re2gtopt import _plants as pl
 from re2gtopt import _sources as src
-from re2gtopt.__main__ import main
+from re2gtopt.__main__ import main, make_parser
 
 YEAR = 2001
 
@@ -984,3 +987,27 @@ def test_cli_history_explorador_solar_aggregate(
     hourly[hourly.index(str(YEAR))] = "2004"
     with pytest.raises(SystemExit, match="--explorador-solar-profile"):
         main(hourly)
+
+
+def _option_strings(parser: argparse.ArgumentParser) -> set[str]:
+    out: set[str] = set()
+    for action in parser._actions:  # pylint: disable=protected-access
+        out.update(action.option_strings)
+        if isinstance(action, argparse._SubParsersAction):  # pylint: disable=protected-access
+            for sub in action.choices.values():
+                out |= _option_strings(sub)
+    return out
+
+
+def test_readme_names_only_real_flags() -> None:
+    """Every `--flag` the README names exists (`--density`, never the
+    stale `--wind-density`; `--api-key`, never `--era5-api-key`)."""
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(
+        encoding="utf-8"
+    )
+    named = set(re.findall(r"`(--[a-z][a-z0-9-]*)", readme))
+    assert "--density" in named
+    # The README also documents the dlr2gtopt flags of the shared
+    # typical-day tables (`--source-columns`).
+    flags = _option_strings(make_parser()) | _option_strings(dlr_make_parser())
+    assert named <= flags, sorted(named - flags)

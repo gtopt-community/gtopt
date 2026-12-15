@@ -52,9 +52,12 @@ except ImportError:
 # scripts/ in the source tree, share/gtopt/scripts/ when installed.
 _SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 sys.path[:0] = [d for d in (_SCRIPTS_DIR,) if d not in sys.path]
-# pylint: disable-next=wrong-import-position
-from gtopt_shared import safe_archive  # noqa: E402
+# These imports must follow the sys.path set-up above.
+# pylint: disable=wrong-import-position
+from gtopt_shared import output_reader, safe_archive  # noqa: E402
 from gtopt_shared.dataframe import write_parquet  # noqa: E402
+
+# pylint: enable=wrong-import-position
 
 logger = logging.getLogger(__name__)
 
@@ -214,11 +217,14 @@ def _build_zip(case_data):
     was loaded via upload, ``submit_solve`` forwards the original ZIP
     instead of calling this function.
     """
-    case_name = case_data.get("case_name", "case")
+    case_name = safe_archive.require_plain_name(
+        case_data.get("case_name", "case"), what="case name"
+    )
     case_json = _build_case_json(case_data)
 
     input_dir = case_data.get("options", {}).get("input_directory", case_name)
     input_format = case_data.get("options", {}).get("input_format", "csv")
+    _require_safe_rel_path(str(input_dir), what="input directory")
 
     # Ensure the JSON has input_directory matching the data file prefix
     # so that gtopt can find the data files after zip extraction.
@@ -237,6 +243,7 @@ def _build_zip(case_data):
         # External data files
         data_files = case_data.get("data_files", {})
         for file_path, file_content in data_files.items():
+            _require_safe_rel_path(str(file_path), what="data file name")
             if input_format == "parquet":
                 raw_b64 = file_content.get("_raw_parquet_b64")
                 if raw_b64:
@@ -280,6 +287,82 @@ def _data_file_key(name: str, input_dir: str, ext: str) -> str:
     return rel[: -len(ext)]
 
 
+def _require_safe_rel_path(value: str, *, what: str) -> str:
+    """Exige que *value* sea una ruta relativa confinada: sin raíz absoluta
+    ni componentes ``.``/``..``, separadores invertidos ni caracteres de
+    control (cada componente pasa :func:`safe_archive.require_plain_name`).
+    """
+    if value.startswith(("/", "\\")):
+        raise ValueError(f"unsafe {what} {value!r}: absolute paths are not allowed")
+    try:
+        for part in value.split("/"):
+            safe_archive.require_plain_name(part, what=what)
+    except safe_archive.ArchiveLimitError as exc:
+        raise ValueError(f"unsafe {what} {value!r}: {exc}") from exc
+    return value
+
+
+def _safe_data_file_key(name: str, input_dir: str, ext: str) -> str | None:
+    """``_data_file_key`` cuando la clave queda confinada; si no ``None``.
+
+    Un miembro ZIP con nombre traversal (``../../x``, ``/abs/x``) no debe
+    convertirse en clave de ``data_files``: reaparecería como nombre de
+    miembro al reconstruir el ZIP en ``_build_zip``.
+    """
+    try:
+        return _require_safe_rel_path(_data_file_key(name, input_dir, ext), what="data file name")
+    except ValueError:
+        return None
+
+
+class NoCaseJsonError(ValueError):
+    """An uploaded case ZIP without a planning JSON."""
+
+
+#: Top-level keys of a gtopt planning JSON.
+_PLANNING_KEYS = frozenset({"system", "simulation", "options"})
+
+
+def _pick_case_json(zf: zipfile.ZipFile) -> tuple[str, dict[str, Any]] | None:
+    """The planning JSON of a case ZIP: ``(member name, parsed object)``.
+
+    Case folders often carry other JSON files (``expected.json``,
+    ``calibration.json``, dialect tables): only objects with a planning
+    key qualify.  Among those, a file named after its folder wins, then
+    the shallowest path, then the name order.
+    """
+    # One member per logical x.json: x.json wins over x.json.gz, which
+    # wins over x.json.zst (gtopt's precedence for compressed input).
+    by_logical: dict[str, str] = {}
+    for n in sorted(zf.namelist(), key=_json_variant_rank):
+        logical = _logical_json_name(n)
+        if logical is not None and not n.endswith("/"):
+            by_logical.setdefault(logical, n)
+
+    def rank(name: str) -> tuple[int, int, str]:
+        parts = name.split("/")
+        stem = os.path.splitext(parts[-1])[0]
+        folder = parts[-2] if len(parts) > 1 else ""
+        return (0 if stem == folder else 1, len(parts), name)
+
+    budget = _Budget()
+    for logical in sorted(by_logical, key=rank):
+        name = by_logical[logical]
+        try:
+            data = _decompress_member(name, zf.read(name), budget)
+            if data is None:
+                continue
+            raw = json.loads(data)
+        except UploadLimitError:
+            raise
+        except Exception as exc:  # pylint: disable=broad-exception-caught  # bad JSON / codec
+            logger.debug("skipping %s: not a readable JSON (%s)", name, exc)
+            continue
+        if isinstance(raw, dict) and _PLANNING_KEYS & set(raw):
+            return name, raw
+    return None
+
+
 def _parse_uploaded_zip(zip_bytes):
     """Parse an uploaded ZIP file into case data structure.
 
@@ -295,15 +378,18 @@ def _parse_uploaded_zip(zip_bytes):
     }
 
     with _open_checked_zip(zip_bytes) as zf:
-        json_files = [n for n in zf.namelist() if n.endswith(".json")]
-        if not json_files:
-            return case_data
+        picked = _pick_case_json(zf)
+        if picked is None:
+            raise NoCaseJsonError(
+                "The ZIP holds no gtopt case JSON (a .json file with a "
+                "'system', 'simulation' or 'options' object)"
+            )
 
         # Parse the main JSON
-        main_json_name = json_files[0]
-        case_data["case_name"] = os.path.splitext(os.path.basename(main_json_name))[0]
+        main_json_name, raw = picked
+        logical_name = _logical_json_name(main_json_name) or main_json_name
+        case_data["case_name"] = os.path.splitext(os.path.basename(logical_name))[0]
 
-        raw = json.loads(zf.read(main_json_name))
         case_data["options"] = raw.get("options", {})
         case_data["simulation"] = raw.get("simulation", {})
 
@@ -318,12 +404,18 @@ def _parse_uploaded_zip(zip_bytes):
         # original ZIP bytes are preserved separately for submission.
         for name in zf.namelist():
             input_dir = case_data["options"].get("input_directory", "")
-            if name.endswith(".csv"):
-                rel = _data_file_key(name, input_dir, ".csv")
+            csv_ext = next(
+                (e for e in (".csv", ".csv.zst", ".csv.gz") if name.endswith(e)),
+                None,
+            )
+            if csv_ext is not None:
+                # Committed inputs >= 4 KiB are .csv.zst (docs/input-data.md).
+                rel = _safe_data_file_key(name, input_dir, csv_ext)
+                if rel is None:
+                    logger.warning("Skipping data file with unsafe name %s", name)
+                    continue
                 try:
-                    content = zf.read(name).decode("utf-8")
-                    reader = csv.reader(io.StringIO(content))
-                    rows = list(reader)
+                    rows = _decode_csv_member(name, zf.read(name)) or []
                     if rows:
                         case_data["data_files"][rel] = {
                             "columns": rows[0],
@@ -333,7 +425,10 @@ def _parse_uploaded_zip(zip_bytes):
                     logger.warning("Failed to parse CSV file %s: %s", name, e)
 
             elif name.endswith(".parquet"):
-                rel = _data_file_key(name, input_dir, ".parquet")
+                rel = _safe_data_file_key(name, input_dir, ".parquet")
+                if rel is None:
+                    logger.warning("Skipping data file with unsafe name %s", name)
+                    continue
                 try:
                     raw_bytes = zf.read(name)
                     df = pd.read_parquet(io.BytesIO(raw_bytes))
@@ -377,9 +472,6 @@ def _parse_solution_rows(rows: list[list[str]]) -> dict[str, str]:
 # Results parsing
 # ---------------------------------------------------------------------------
 
-# gtopt writes one CSV shard per (scene, phase): ``<stem>_s<N>_p<M>.csv``.
-_SHARD_SUFFIX_RE = re.compile(r"_s\d+_p\d+$")
-_CSV_EXTS = (".csv.gz", ".csv.zst", ".csv")
 _LOG_FILES = ("gtopt_terminal.log", "stdout.log", "stderr.log")
 # Hive partition columns pandas/pyarrow may materialise when a whole
 # ``<stem>.parquet/`` dataset is read; they duplicate scenario/stage.
@@ -393,51 +485,61 @@ def _natural_key(text: str) -> list[Any]:
 
 
 def _output_key(name: str) -> str | None:
-    """Map a ZIP member path to its ``<Class>/<stem>`` output key.
-
-    Handles the three layouts gtopt has produced:
-
-    * legacy single file:  ``<Class>/<stem>.{csv,csv.gz,parquet}``
-    * CSV shards:          ``<Class>/<stem>_s<N>_p<M>.{csv,csv.gz,csv.zst}``
-    * hive Parquet:        ``<Class>/<stem>.parquet/scene=N/phase=M/part.parquet``
-
-    Returns ``None`` for members that are not output tables.
+    """Map a ZIP member path to its ``<Class>/<stem>`` output key, for every
+    layout gtopt writes (single files, CSV shards ``_s<N>[_p<M>]``, hive
+    Parquet ``per_phase`` / ``per_scene``); ``None`` for members that are
+    not output tables.  See :func:`gtopt_shared.output_reader.stream_key`.
     """
-    parts = [p for p in name.split("/") if p]
-    if not parts:
-        return None
-    # Hive-partitioned dataset: a *directory* component ends in .parquet.
-    for i, part in enumerate(parts[:-1]):
-        if part.endswith(".parquet"):
-            stem = part[: -len(".parquet")]
-            parent = parts[i - 1] if i > 0 else ""
-            return f"{parent}/{stem}" if parent else stem
-    base = parts[-1]
-    for ext in (*_CSV_EXTS, ".parquet"):
-        if base.endswith(ext):
-            stem = _SHARD_SUFFIX_RE.sub("", base[: -len(ext)])
-            parent = parts[-2] if len(parts) > 1 else ""
-            return f"{parent}/{stem}" if parent else stem
-    return None
+    return output_reader.stream_key(name)
 
 
 def _decode_csv_member(
     name: str, raw: bytes, budget: _Budget | None = None
 ) -> list[list[str]] | None:
     """Decompress (if needed, within *budget*) and parse a CSV member into rows."""
+    data = _decompress_member(name, raw, budget)
+    if data is None:
+        return None
+    return list(csv.reader(io.StringIO(data.decode("utf-8"))))
+
+
+#: JSON member suffixes in reader precedence (plain, gzip, zstd).
+_JSON_SUFFIXES = (".json", ".json.gz", ".json.zst")
+
+
+def _logical_json_name(name: str) -> str | None:
+    """``d/x.json`` for ``d/x.json`` / ``d/x.json.gz`` / ``d/x.json.zst``."""
+    for suffix in _JSON_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)] + ".json"
+    return None
+
+
+def _json_variant_rank(name: str) -> tuple[int, str]:
+    """Sort key putting x.json before x.json.gz before x.json.zst."""
+    for i, suffix in enumerate(_JSON_SUFFIXES):
+        if name.endswith(suffix):
+            return (i, name)
+    return (len(_JSON_SUFFIXES), name)
+
+
+def _decompress_member(name: str, raw: bytes, budget: _Budget | None = None) -> bytes | None:
+    """*raw* decompressed by the ``.gz`` / ``.zst`` suffix of *name*
+    (within *budget*), else unchanged; ``None`` when ``zstandard`` is
+    missing for a ``.zst`` member."""
     budget = budget if budget is not None else _Budget()
-    if name.endswith(".csv.gz"):
+    if name.endswith(".gz"):
         with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
-            raw = _read_limited(gz, budget, name)
-    elif name.endswith(".csv.zst"):
+            return _read_limited(gz, budget, name)
+    if name.endswith(".zst"):
         try:
             import zstandard  # pylint: disable=import-outside-toplevel
         except ImportError:
             logger.warning("Skipping %s: the 'zstandard' module is not installed", name)
             return None
         with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)) as zst:
-            raw = _read_limited(zst, budget, name)
-    return list(csv.reader(io.StringIO(raw.decode("utf-8"))))
+            return _read_limited(zst, budget, name)
+    return raw
 
 
 def _is_long_columns(columns: list[Any]) -> bool:
@@ -492,6 +594,10 @@ def _merge_output_entries(entries: list[tuple[list[Any], list[list[Any]]]]) -> d
     frames = [pd.DataFrame(data, columns=cols) for cols, data in entries]
     df = pd.concat(frames, ignore_index=True, sort=False)
     if all(_is_long_columns(cols) for cols, _ in entries):
+        # ``output_partition = per_scene`` files carry a ``phase`` column (the
+        # per_phase leaves keep it in the path): it duplicates ``stage``,
+        # so drop it and both layouts pivot to the same wide table.
+        df = df.drop(columns=[c for c in _PARTITION_COLS if c in df.columns])
         wide = _pivot_long(df)
         if wide is not None:
             return {"columns": list(wide.columns), "data": _df_to_rows(wide)}

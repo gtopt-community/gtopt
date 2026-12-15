@@ -1,0 +1,1 @@
+generator('COLBÚN').generation - generator('Colbún').generation = 0, for(stage in {1,2}, block in 1..24)

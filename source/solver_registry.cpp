@@ -27,24 +27,39 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
 #include <thread>
+#include <type_traits>
 
-#include <dlfcn.h>
-#include <fcntl.h>
 #include <gtopt/build_info.hpp>
+#include <gtopt/closed_runtime.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/platform/dynlib.hpp>
+#include <gtopt/platform/file_security.hpp>
+#include <gtopt/platform/platform.hpp>
+#include <gtopt/platform/posix_io.hpp>
+#include <gtopt/platform/process.hpp>
+#include <gtopt/plugin_loader.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/run_policy.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sealed_mode.hpp>
 #include <gtopt/security_checks.hpp>
+#include <gtopt/signal_manager.hpp>
 #include <gtopt/solver_registry.hpp>
+#include <gtopt/solver_unavailable_error.hpp>
 #include <spdlog/details/null_mutex.h>
 #include <spdlog/sinks/base_sink.h>
-#include <spdlog/spdlog.h>
-#include <sys/prctl.h>
-#include <sys/wait.h>
-#include <unistd.h>
+
+#if GTOPT_PLATFORM_POSIX
+#  include <fcntl.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#  ifdef __linux__
+#    include <sys/prctl.h>
+#  endif
+#endif
 
 namespace gtopt
 {
@@ -55,14 +70,16 @@ namespace
 /// Resolve the directory containing the current executable.
 std::filesystem::path exe_directory()
 {
-  // Linux: /proc/self/exe
-  std::array<char, 4096> buf {};
-  const auto len = ::readlink("/proc/self/exe", buf.data(), buf.size() - 1);
-  if (len <= 0) {
-    return {};
-  }
-  buf[static_cast<size_t>(len)] = '\0';
-  return std::filesystem::path(buf.data()).parent_path();
+  // Linux: /proc/self/exe; macOS: _NSGetExecutablePath; Windows:
+  // GetModuleFileNameW.
+  return platform::executable_path().parent_path();
+}
+
+/// The plugin symbol @p name of @p handle (plugin_loader.hpp).
+template<typename Fn>
+[[nodiscard]] Fn plugin_symbol(void* handle, const char* name) noexcept
+{
+  return plugin_load::symbol<Fn>(handle, name);
 }
 
 /// Join a vector of strings with a separator.
@@ -114,50 +131,23 @@ void keep_unregistered_plugin_loaded(void* handle) noexcept
 }
 }  // namespace
 
-namespace
-{
-/// CLI override of the plugin check mode (`--plugin-check`); 0 = unset,
-/// otherwise `PluginCheckMode` + 1.
-std::atomic<int>& plugin_check_override() noexcept
-{
-  static std::atomic<int> value {0};
-  return value;
-}
-}  // namespace
-
+// The integrity policy is process-wide and shared by every plugin kind
+// (plugin_loader.hpp); the SolverRegistry statics keep their API.
 void SolverRegistry::set_plugin_check_mode(
     std::optional<PluginCheckMode> mode) noexcept
 {
-  plugin_check_override().store(mode.has_value() ? static_cast<int>(*mode) + 1
-                                                 : 0);
+  gtopt::set_plugin_check_mode(mode);
 }
 
 PluginIntegrityPolicy SolverRegistry::plugin_check_policy()
 {
-  const auto [mode, source] = effective_plugin_check();
-  return {
-      .mode = mode,
-      .strict = source == PluginCheckSource::plugin_trust_strict,
-  };
+  return gtopt::plugin_check_policy();
 }
 
 std::pair<PluginCheckMode, PluginCheckSource>
 SolverRegistry::effective_plugin_check()
 {
-  // Precedence: --plugin-trust strict (forces error) > --plugin-check >
-  // $GTOPT_PLUGIN_CHECK > compiled default.
-  if (plugin_trust_mode_from_env() == PluginTrustMode::strict) {
-    return {PluginCheckMode::error, PluginCheckSource::plugin_trust_strict};
-  }
-  const int v = plugin_check_override().load();
-  if (v != 0) {
-    return {static_cast<PluginCheckMode>(v - 1),
-            PluginCheckSource::command_line};
-  }
-  if (const auto env = plugin_check_mode_from_env()) {
-    return {*env, PluginCheckSource::environment};
-  }
-  return {k_default_plugin_check_mode, PluginCheckSource::compiled_default};
+  return gtopt::effective_plugin_check();
 }
 
 SolverRegistry& SolverRegistry::instance()
@@ -203,82 +193,25 @@ void SolverRegistry::discover_default_paths()
     return;
   }
 
-  // 1. $GTOPT_PLUGIN_DIR environment variable
-  if (has_env) {
-    SPDLOG_INFO("plugin search: $GTOPT_PLUGIN_DIR={}", env);
-    discover_plugins(env);
+  // Closed by default (closed_runtime.hpp): $GTOPT_PLUGIN_DIR first, then
+  // <prefix>/lib/gtopt/plugins for an install or the exe-relative
+  // build-tree directories; a directory outside this gtopt's own tree only
+  // with --allow-external-plugins.
+  for (const auto& dir : closed_plugin_search_dirs(exe_dir)) {
+    discover_plugins(dir);
   }
-
-  // 2. <exe_dir>/../lib/gtopt/plugins/  (installed layout)
-  if (!exe_dir.empty()) {
-    discover_plugins(exe_dir / ".." / "lib" / "gtopt" / "plugins");
-
-    // 3. <exe_dir>/plugins/  (build tree — plugins/ next to standalone binary)
-    discover_plugins(exe_dir / "plugins");
-
-    // 4. <exe_dir>/../plugins/  (build tree — plugins/ sibling to standalone/)
-    discover_plugins(exe_dir / ".." / "plugins");
-
-    // 5. <exe_dir>/  (build tree — plugins alongside binary)
-    discover_plugins(exe_dir);
-  }
-
-  // 6. /usr/local/lib/gtopt/plugins/
-  discover_plugins("/usr/local/lib/gtopt/plugins");
 }
 
 void SolverRegistry::discover_plugins(const std::filesystem::path& dir)
 {
-  std::error_code ec;
-  const auto canonical_dir = std::filesystem::weakly_canonical(dir, ec);
-  const auto& search_dir = ec ? dir : canonical_dir;
-
-  m_searched_dirs_.push_back(search_dir.string());
-
-  if (!std::filesystem::is_directory(search_dir, ec)) {
-    return;
-  }
-
-  for (const auto& entry : std::filesystem::directory_iterator(search_dir, ec))
-  {
-    if (!entry.is_regular_file()) {
-      continue;
-    }
-
-    const auto& path = entry.path();
-    const auto filename = path.filename().string();
-
-    // Match libgtopt_solver_*.so — record path for lazy loading
-    if (filename.starts_with("libgtopt_solver_") && filename.ends_with(".so")) {
-      // Avoid recording duplicates (same canonical path)
-      const auto canon = std::filesystem::weakly_canonical(path, ec);
-      const auto& to_store = ec ? path : canon;
-      if (std::ranges::none_of(m_pending_paths_,
-                               [&to_store](const auto& p)
-                               { return p == to_store; }))
-      {
-        m_pending_paths_.push_back(to_store);
-      }
-    }
-  }
-}
-
-std::string_view insecure_plugin_location(const std::filesystem::path& path)
-{
-  std::error_code ec;
-  const auto st = std::filesystem::status(path, ec);
-  if (ec) {
-    return {};  // dlopen reports the real error
-  }
-  if ((st.permissions() & std::filesystem::perms::others_write)
-      != std::filesystem::perms::none)
-  {
-    return "the file is world-writable";
-  }
-  if (is_world_writable_directory(path.parent_path())) {
-    return "its directory is world-writable";
-  }
-  return {};
+  // Match libgtopt_solver_*<plugin_suffix> — record paths for lazy loading
+  // (duplicates by canonical path are skipped).
+  auto found = plugin_load::discover(dir,
+                                     "libgtopt_solver_",
+                                     platform::plugin_suffix,
+                                     m_pending_paths_,
+                                     &m_searched_dirs_);
+  std::ranges::move(found, std::back_inserter(m_pending_paths_));
 }
 
 namespace
@@ -323,21 +256,14 @@ bool SolverRegistry::verify_plugin_file(const std::filesystem::path& path,
                                         PluginReport& report)
 {
   report.path = path;
-  const auto elf = read_elf_identity(path);
-  if (!elf) {
+  auto id = plugin_load::check_build_id(path, policy);
+  if (!id.elf_read) {
     // Not a readable ELF: dlopen will fail with its own, clearer error.
-    SPDLOG_DEBUG("Plugin identity not checked: {}", elf.error());
+    SPDLOG_DEBUG("Plugin identity not checked: {}", id.elf_error);
     return true;
   }
-  report.build_id = elf->build_id;
-  const auto manifest = read_build_id_manifest(path);
-  report.build_id_check = check_plugin_build_id(
-      path.string(),
-      manifest ? std::optional<std::string_view> {*manifest} : std::nullopt,
-      report.build_id.empty()
-          ? std::nullopt
-          : std::optional<std::string_view> {report.build_id},
-      policy);
+  report.build_id = std::move(id.build_id);
+  report.build_id_check = std::move(id.decision);
   log_decision(report.build_id_check);
   if (report.build_id_check.verdict == IntegrityVerdict::refuse) {
     m_load_errors_.push_back(report.build_id_check.message);
@@ -353,18 +279,8 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
                                           PluginReport& report)
 {
   // ── Build tag: same gtopt build as this binary? ──
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* tag_fn = reinterpret_cast<solver_plugin_build_tag_fn>(
-      ::dlsym(handle, "gtopt_plugin_build_tag"));
-  const char* tag = (tag_fn != nullptr) ? tag_fn() : nullptr;
-  if (tag != nullptr) {
-    report.build_tag = tag;
-  }
-  report.build_tag_check = check_plugin_build_tag(
-      path.string(),
-      build_info().build_tag,
-      tag != nullptr ? std::optional<std::string_view> {tag} : std::nullopt,
-      policy);
+  report.build_tag_check =
+      plugin_load::check_build_tag(handle, path, policy, &report.build_tag);
   log_decision(report.build_tag_check);
   if (report.build_tag_check.verdict == IntegrityVerdict::refuse) {
     m_load_errors_.push_back(report.build_tag_check.message);
@@ -373,18 +289,15 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
   }
 
   // ── Solver library: compiled vs runtime version, real path ──
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* info_fn = reinterpret_cast<solver_plugin_build_info_fn>(
-      ::dlsym(handle, "gtopt_solver_build_info"));
+  auto* info_fn = plugin_symbol<solver_plugin_build_info_fn>(
+      handle, "gtopt_solver_build_info");
   // Optional: the solver release this gtopt pins (e.g. HiGHS 1.16.0).
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* pin_fn = reinterpret_cast<solver_plugin_version_pin_fn>(
-      ::dlsym(handle, "gtopt_solver_version_pin"));
+  auto* pin_fn = plugin_symbol<solver_plugin_version_pin_fn>(
+      handle, "gtopt_solver_version_pin");
   // Optional: identity of the shared libraries the plugin was linked
   // against (build-time record), for the solver-library identity check.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* linked_fn = reinterpret_cast<solver_plugin_linked_libraries_fn>(
-      ::dlsym(handle, "gtopt_plugin_linked_libraries"));
+  auto* linked_fn = plugin_symbol<solver_plugin_linked_libraries_fn>(
+      handle, "gtopt_plugin_linked_libraries");
   std::optional<std::vector<LinkedLibraryRecord>> linked;
   if (linked_fn != nullptr) {
     int version = 0;
@@ -417,7 +330,48 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
       {
         SolverLibraryReport lib {.solver = solver};
         SolverBuildInfo info {};
-        if (info_fn != nullptr && info_fn(solver.c_str(), &info) > 0) {
+        // Mach-O install name of the mapped image ("" on ELF: DT_SONAME
+        // is read from the file below).
+        std::string library_soname;
+        // The host's own POD size: the plugin writes at most this many
+        // bytes, so its (possibly newer, larger) struct can never
+        // overflow our buffer (audit 2026-12, P1 — the write is bounded
+        // on the plugin side by `versioned_pod_write`).
+        int info_version = 0;
+        if (info_fn != nullptr) {
+          info_version =
+              info_fn(solver.c_str(), &info, static_cast<int>(sizeof info));
+        }
+        if (info_version == 0) {
+          // Not reported for this solver (the plugin predates the entry
+          // point or does not know the name): the loaded solver library
+          // cannot be verified.
+          lib.version_check = integrity_finding(
+              "unknown",
+              std::format("Plugin {} does not report solver-library "
+                          "versions for '{}' (built by an older gtopt); "
+                          "the loaded solver library cannot be verified.",
+                          path.string(),
+                          solver),
+              policy);
+        } else if (!versioned_layout_known(info_version,
+                                           k_solver_build_info_version))
+        {
+          // A struct_version outside 1..k_solver_build_info_version means
+          // the plugin was built against gtopt headers this host does not
+          // have: refuse instead of reading fields of an unknown layout.
+          lib.version_check = integrity_finding(
+              "unknown-build-info-version",
+              std::format("Plugin {} reports solver '{}' with an unknown "
+                          "SolverBuildInfo struct_version {} (this gtopt "
+                          "knows 1..{}): it was built against newer gtopt "
+                          "headers and must be rebuilt against this gtopt.",
+                          path.string(),
+                          solver,
+                          info_version,
+                          k_solver_build_info_version),
+              policy);
+        } else {
           lib.reported = true;
           lib.compiled = {
               .major = info.compiled_major,
@@ -432,8 +386,16 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
           if (const auto obj = find_loaded_object(info.library_anchor)) {
             lib.library_path = obj->path;
             lib.library_build_id = obj->build_id;
+            library_soname = obj->soname;
             lib.statically_linked = (obj->path == plugin_canon);
           }
+
+          lib.version_check = check_solver_version(solver,
+                                                   lib.compiled,
+                                                   lib.runtime,
+                                                   lib.statically_linked,
+                                                   lib.library_path.string(),
+                                                   policy);
         }
 
         // Shadowing: would the plugin's own RUNPATH have picked another
@@ -457,24 +419,36 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
                                                    llp != nullptr ? llp : "",
                                                    policy);
 
-        lib.version_check = lib.reported
-            ? check_solver_version(solver,
-                                   lib.compiled,
-                                   lib.runtime,
-                                   lib.statically_linked,
-                                   lib.library_path.string(),
-                                   policy)
-            : integrity_finding(
-                  "unknown",
-                  std::format("Plugin {} does not report solver-library "
-                              "versions for '{}' (built by an older gtopt); "
-                              "the loaded solver library cannot be verified.",
-                              path.string(),
-                              solver),
-                  policy);
-        // Pin: is the runtime library the release this gtopt pins?
+        // Pin: is the runtime library the release this gtopt pins?  Same
+        // bounded-write contract as gtopt_solver_build_info: the plugin
+        // writes at most sizeof(our POD) bytes and reports its own
+        // struct_version; anything outside 1..k_solver_version_pin_version
+        // is refused instead of read.
         SolverVersionPin pin {};
-        if (pin_fn != nullptr && pin_fn(solver.c_str(), &pin) > 0) {
+        int pin_version = 0;
+        if (pin_fn != nullptr) {
+          pin_version =
+              pin_fn(solver.c_str(), &pin, static_cast<int>(sizeof pin));
+        }
+        // 0 = no pin for this solver (not pinned, or unknown name) — the
+        // normal case; outside 1..k_solver_version_pin_version = a plugin
+        // built against newer headers, refused instead of read.
+        if (pin_version != 0
+            && !versioned_layout_known(pin_version,
+                                       k_solver_version_pin_version))
+        {
+          lib.pin_check = integrity_finding(
+              "unknown-pin-version",
+              std::format("Plugin {} reports solver '{}' with an unknown "
+                          "SolverVersionPin struct_version {} (this gtopt "
+                          "knows 1..{}): it was built against newer gtopt "
+                          "headers and must be rebuilt against this gtopt.",
+                          path.string(),
+                          solver,
+                          pin_version,
+                          k_solver_version_pin_version),
+              policy);
+        } else if (pin_version > 0) {
           lib.pinned = {
               .major = pin.pinned_major,
               .minor = pin.pinned_minor,
@@ -499,6 +473,8 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
         if (!lib.statically_linked && !loaded.path.empty() && linked) {
           if (const auto elf = read_elf_identity(loaded.path)) {
             loaded.soname = elf->soname;
+          } else {
+            loaded.soname = library_soname;
           }
           if (const auto* rec = match_linked_library(*linked, loaded)) {
             lib.expected_library_path = rec->path;
@@ -585,6 +561,19 @@ plugin_allowlist()
     if (f == nullptr || *f == '\0') {
       return std::nullopt;
     }
+    // An allow-list is a small text file; the cap stops a pathological
+    // ${GTOPT_PLUGIN_ALLOWLIST} target before the slurp.
+    constexpr std::uintmax_t max_allowlist_bytes = std::uintmax_t {1024} * 1024;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(f, ec);
+    if (!ec && size > max_allowlist_bytes) {
+      return std::unexpected(std::format(
+          "plugin allow-list ${}={} is {} bytes, over the {}-byte limit",
+          k_plugin_allowlist_env,
+          f,
+          size,
+          max_allowlist_bytes));
+    }
     const std::ifstream in {f};
     if (!in) {
       return std::unexpected(
@@ -647,6 +636,7 @@ bool SolverRegistry::register_builtin_plugin(const BuiltinSolverPlugin& plugin)
       .create_fn = plugin.create,
       .infinity_fn = plugin.infinity,
       .resource_desc_fn = plugin.resource_descriptor,
+      .shutdown_fn = nullptr,
       .plugin_name = std::move(plugin_name),
       .solver_names = std::move(solver_names),
       .report = std::move(report),
@@ -668,6 +658,11 @@ bool SolverRegistry::unregister_builtin_plugin(std::string_view plugin_name)
 
 bool SolverRegistry::load_plugin(const std::filesystem::path& path)
 {
+  // Identity of the plugin file BEFORE any check below reads it
+  // (sha256, build-id, policy, manifest): `plugin_load::open` refuses a
+  // file swapped between these checks and its dlopen (audit 2026-12, P1
+  // — the verify→dlopen TOCTOU the sealed loader never had).
+  const auto before = plugin_load::snapshot_plugin_file(path);
   // A sealed gtopt loads only files of its signed install manifest: an
   // unlisted file (or one on an insecure path) is refused here, before
   // any check below opens or parses it.  The content hash is verified at
@@ -691,9 +686,12 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
   // Production mode: only files root or this user owns, not writable by
   // group or others (the same for their directory).
   if (plugin_trust_mode_from_env() == PluginTrustMode::strict) {
-    if (const auto why = plugin_ownership_problem(path, ::geteuid());
-        !why.empty())
-    {
+#if GTOPT_PLATFORM_POSIX
+    const unsigned euid = ::geteuid();
+#else
+    const unsigned euid = 0;  // Windows: owner / DACL rule instead
+#endif
+    if (const auto why = plugin_ownership_problem(path, euid); !why.empty()) {
       const auto msg =
           std::format("Refusing to load plugin {} (plugin trust 'strict'): {}",
                       path.string(),
@@ -764,46 +762,38 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
   // dlopen with RTLD_LOCAL so symbols don't leak between plugins.
   // Sealed: verified against the install manifest and loaded from the
   // verified descriptor (include/gtopt/sealed_loader.hpp).
-  void* handle = nullptr;
-  if (sealed::active()) {
-    auto verified = sealed::dlopen_running(path, RTLD_NOW | RTLD_LOCAL);
-    if (!verified) {
+  auto opened = plugin_load::open(path, before);
+  if (!opened) {
+    if (opened.error().sealed) {
       const auto msg =
-          sealed::load_refusal("solver plugin", path, verified.error());
+          sealed::load_refusal("solver plugin", path, opened.error().detail);
       SPDLOG_ERROR("{}", msg);
       m_load_errors_.push_back(msg);
       return false;
     }
-    handle = *verified;
-    SPDLOG_INFO(
-        "sealed: solver plugin {} verified against the install "
-        "manifest",
-        path.string());
-  } else {
-    handle = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  }
-  if (handle == nullptr) {
-    const auto* err = ::dlerror();
+    const auto& err = opened.error().detail;
     const auto msg = std::format("Failed to load plugin {}: {}",
                                  path.string(),
-                                 (err != nullptr) ? err : "unknown");
+                                 err.empty() ? std::string {"unknown"} : err);
     SPDLOG_WARN("{}", msg);
     m_load_errors_.push_back(msg);
     return false;
   }
+  void* handle = *opened;
+  if (sealed::active()) {
+    SPDLOG_INFO(
+        "sealed: solver plugin {} verified against the install "
+        "manifest",
+        path.string());
+  }
 
-  // Resolve required symbols.  reinterpret_cast is unavoidable here:
-  // POSIX dlsym returns void* and the C++ standard provides no other
-  // way to convert that to a function pointer.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* name_fn = reinterpret_cast<solver_plugin_name_fn>(
-      ::dlsym(handle, "gtopt_plugin_name"));
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* names_fn = reinterpret_cast<solver_plugin_names_fn>(
-      ::dlsym(handle, "gtopt_solver_names"));
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* factory_fn = reinterpret_cast<solver_backend_factory_fn>(
-      ::dlsym(handle, "gtopt_create_backend"));
+  // Resolve required symbols (see `plugin_symbol`).
+  auto* name_fn =
+      plugin_symbol<solver_plugin_name_fn>(handle, "gtopt_plugin_name");
+  auto* names_fn =
+      plugin_symbol<solver_plugin_names_fn>(handle, "gtopt_solver_names");
+  auto* factory_fn =
+      plugin_symbol<solver_backend_factory_fn>(handle, "gtopt_create_backend");
 
   if (name_fn == nullptr || names_fn == nullptr || factory_fn == nullptr) {
     const auto msg =
@@ -818,25 +808,27 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
   // the solver's +infinity value without instantiating a backend.
   // Plugins built before this entry existed report nullptr; callers
   // fall back to instance-level query.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* infinity_fn = reinterpret_cast<solver_plugin_infinity_fn>(
-      ::dlsym(handle, "gtopt_solver_infinity"));
+  auto* infinity_fn =
+      plugin_symbol<solver_plugin_infinity_fn>(handle, "gtopt_solver_infinity");
 
   // Optional symbol: `gtopt_solver_resource_descriptor` declares the
   // solver's resource class (CPU vs GPU) + estimated per-solve VRAM so the
   // work-pool admission layer can classify tasks before dispatch.  Plugins
   // that don't export it (all CPU solvers) report nullptr — treated as
   // CPU-class, today's behaviour.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* resource_desc_fn = reinterpret_cast<solver_plugin_resource_desc_fn>(
-      ::dlsym(handle, "gtopt_solver_resource_descriptor"));
+  auto* resource_desc_fn = plugin_symbol<solver_plugin_resource_desc_fn>(
+      handle, "gtopt_solver_resource_descriptor");
+
+  // Optional symbol: `gtopt_plugin_shutdown` releases solver-global worker
+  // threads before process exit (see `solver_plugin_shutdown_fn`).
+  auto* shutdown_fn = platform::dynlib_function<solver_plugin_shutdown_fn>(
+      handle, "gtopt_plugin_shutdown");
 
   // Check ABI version compatibility.  Plugins built against a different
   // SolverBackend vtable layout would crash at runtime; reject them
   // early with a clear diagnostic instead.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* abi_fn = reinterpret_cast<solver_plugin_abi_version_fn>(
-      ::dlsym(handle, "gtopt_plugin_abi_version"));
+  auto* abi_fn = plugin_symbol<solver_plugin_abi_version_fn>(
+      handle, "gtopt_plugin_abi_version");
   const int plugin_abi = (abi_fn != nullptr) ? abi_fn() : 0;
   if (plugin_abi != k_solver_abi_version) {
     const auto msg = std::format(
@@ -849,6 +841,17 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
     m_load_errors_.push_back(msg);
     keep_unregistered_plugin_loaded(handle);
     return false;
+  }
+
+  // Optional symbol: `gtopt_solver_set_interrupt_flag` receives the
+  // process-wide solve-interrupt word (signal manager: a stop request
+  // during a monolithic solve).  Plugins without it simply finish the
+  // running solve before the stop takes effect.
+  if (auto* interrupt_fn = plugin_symbol<solver_plugin_set_interrupt_fn>(
+          handle, "gtopt_solver_set_interrupt_flag");
+      interrupt_fn != nullptr)
+  {
+    interrupt_fn(solver_interrupt_word());
   }
 
   // Check for duplicate plugin name
@@ -888,6 +891,7 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
       .create_fn = factory_fn,
       .infinity_fn = infinity_fn,  // may be nullptr (older plugins)
       .resource_desc_fn = resource_desc_fn,  // may be nullptr (CPU solvers)
+      .shutdown_fn = shutdown_fn,  // may be nullptr (no global threads)
       .plugin_name = plugin_name,
       .solver_names = std::move(solver_names),
       .report = std::move(report),
@@ -998,7 +1002,7 @@ protected:
     const char* data = buf.data();
     auto left = buf.size();
     while (left > 0) {
-      const auto n = ::write(STDERR_FILENO, data, left);
+      const auto n = platform::write_fd(2, data, left);
       if (n < 0) {
         if (errno == EINTR) {
           continue;
@@ -1027,12 +1031,17 @@ constexpr bool k_tsan_build = false;
 constexpr bool k_tsan_build = false;
 #endif
 
-/// Exit codes of the solver-validation probe (`run_solver_probe`).
-constexpr int probe_ok = 0;
-constexpr int probe_failed = 1;
-constexpr int probe_not_optimal = 2;
-constexpr int probe_license = 3;
-constexpr int probe_orphan = 4;
+/// Exit codes of the solver-validation probe (`run_solver_probe`); see
+/// `gtopt::solver_probe` in solver_registry.hpp.
+constexpr int probe_ok = solver_probe::ok;
+constexpr int probe_failed = solver_probe::failed;
+constexpr int probe_not_optimal = solver_probe::not_optimal;
+constexpr int probe_license = solver_probe::license;
+#if GTOPT_PLATFORM_POSIX
+// only the fork child exits with it (the parent died first)
+constexpr int probe_orphan = solver_probe::orphan;
+#endif
+constexpr int probe_unavailable = solver_probe::unavailable;
 
 /// Longest probe failure message passed from the fork child to the parent.
 constexpr std::size_t probe_what_max = 480;
@@ -1105,17 +1114,55 @@ void set_probe_what(std::string& what, std::string_view msg) noexcept
     return backend->is_proven_optimal() ? probe_ok : probe_not_optimal;
   } catch (const std::exception& e) {
     // Licensed backends (gurobi, mindopt) throw from their constructor
-    // when no license is reachable (message contains "license") — report
-    // that with a distinct code so the caller logs an honest
-    // "license unavailable" skip instead of the ABI-mismatch diagnostic.
-    const std::string_view msg {e.what()};
-    set_probe_what(what, msg);
-    return msg.contains("icense") ? probe_license : probe_failed;
+    // when no license is reachable, and hardware-bound backends (cuOpt
+    // with no GPU) throw `SolverUnavailableError` — report those with
+    // distinct, definitive codes so the caller logs an honest skip
+    // instead of the ABI-mismatch diagnostic.
+    set_probe_what(what, e.what());
+    return solver_probe::classify_exception(e);
   } catch (...) {
     set_probe_what(what, "unknown exception");
     return probe_failed;
   }
 }
+
+#if GTOPT_PLATFORM_POSIX
+/// Run `run_solver_probe` on a NEW thread of the fork child and wait for
+/// it.
+///
+/// `fork()` copies the forking thread's thread-local storage but none of
+/// the other threads.  A solver that keeps per-thread state pointing at
+/// helper threads (HiGHS 1.16 keeps one task scheduler per OS thread, its
+/// workers being threads of the parent) would find that state on the
+/// forking thread with every worker gone: resetting it joins threads that
+/// do not exist in the child (SIGSEGV in `pthread_clockjoin_ex`), and
+/// using it hands tasks to nobody.  A fresh thread starts with empty
+/// thread-local storage, so the solver builds its state from scratch, as
+/// in a new process.  Falls back to the calling thread when no thread can
+/// be created (the probe then behaves as before).
+[[nodiscard]] int run_probe_on_fresh_thread(solver_backend_factory_fn create_fn,
+                                            const std::string& solver_name,
+                                            std::string& what) noexcept
+{
+  int code = solver_probe::failed;
+  std::thread worker;
+  try {
+    worker = std::thread {
+        [&] { code = run_solver_probe(create_fn, solver_name, what); },
+    };
+  } catch (const std::system_error&) {
+    return run_solver_probe(create_fn, solver_name, what);
+  }
+  try {
+    worker.join();
+  } catch (const std::system_error&) {
+    // Cannot happen for a joinable thread of this process; never let the
+    // destructor of a joinable std::thread terminate the probe child.
+    ::_exit(solver_probe::failed);
+  }
+  return code;
+}
+#endif
 
 /// Raw outcome of one probe attempt.
 struct ProbeAttempt
@@ -1130,40 +1177,17 @@ struct ProbeAttempt
 /// Describe probe exit code @p code with the child's message @p what.
 [[nodiscard]] std::string describe_probe_code(int code, std::string_view what)
 {
-  std::string text;
-  switch (code) {
-    case probe_ok:
-      text = "ok";
-      break;
-    case probe_not_optimal:
-      text = "test LP not proven optimal (exit code 2)";
-      break;
-    case probe_license:
-      text = "license unavailable (exit code 3)";
-      break;
-    case probe_orphan:
-      text = "probe parent vanished (exit code 4)";
-      break;
-    default:
-      text = std::format("probe failed (exit code {})", code);
-      break;
-  }
-  if (!what.empty()) {
-    text += std::format(": {}", what);
-  }
-  return text;
+  return solver_probe::describe_code(code, what);
 }
 
-/// Whether a failed attempt is worth one more try.  License and orphan
-/// outcomes are definitive; everything else (a crash, a thread or memory
-/// allocation that failed on a loaded host, a lock inherited across
-/// `fork()`, a timeout) may be transient.
+/// Whether a failed attempt is worth one more try (see
+/// `solver_probe::code_retryable`).
 [[nodiscard]] bool probe_retryable(const ProbeAttempt& a) noexcept
 {
-  return a.code != probe_ok && a.code != probe_license
-      && a.code != probe_orphan;
+  return solver_probe::code_retryable(a.code);
 }
 
+#if GTOPT_PLATFORM_POSIX
 /// Read what the probe child wrote to @p fd (non-blocking, bounded).
 [[nodiscard]] std::string read_probe_message(int fd)
 {
@@ -1189,6 +1213,7 @@ struct ProbeAttempt
   }
   return text;
 }
+#endif
 
 /// Turn a probe outcome into the validation verdict and log why a solver
 /// is dropped.  @p code is the probe exit code (`std::nullopt` when the
@@ -1218,6 +1243,18 @@ struct ProbeAttempt
     return std::unexpected(std::string {detail});
   }
 
+  // Solver that cannot run on this host (e.g. cuOpt with no NVIDIA GPU):
+  // the plugin is healthy, the hardware / driver is missing.  Definitive,
+  // like a missing license.
+  if (code == probe_unavailable) {
+    SPDLOG_WARN(
+        "Solver '{}' from plugin '{}' is unavailable — skipping it ({}).",
+        solver_name,
+        plugin_name,
+        detail);
+    return std::unexpected(std::string {detail});
+  }
+
   SPDLOG_WARN(
       "Solver '{}' from plugin '{}' failed validation ({}). "
       "Typical causes: an ABI mismatch between the solver library and "
@@ -1231,16 +1268,67 @@ struct ProbeAttempt
 
 }  // namespace
 
+int solver_probe::classify_exception(const std::exception& e) noexcept
+{
+  // Matched by TYPE: a plugin throws `SolverUnavailableError` on purpose,
+  // no message wording is involved.
+  if (dynamic_cast<const SolverUnavailableError*>(&e) != nullptr) {
+    return unavailable;
+  }
+  const std::string_view msg {e.what()};
+  return msg.contains("icense") ? license : failed;
+}
+
+std::string solver_probe::describe_code(int code, std::string_view what)
+{
+  std::string text;
+  switch (code) {
+    case ok:
+      text = "ok";
+      break;
+    case not_optimal:
+      text = "test LP not proven optimal (exit code 2)";
+      break;
+    case license:
+      text = std::format("{} (exit code {})", k_solver_license_marker, license);
+      break;
+    case orphan:
+      text = "probe parent vanished (exit code 4)";
+      break;
+    case unavailable:
+      text = std::format(
+          "{} (exit code {})", k_solver_unavailable_marker, unavailable);
+      break;
+    default:
+      text = std::format("probe failed (exit code {})", code);
+      break;
+  }
+  if (!what.empty()) {
+    text += std::format(": {}", what);
+  }
+  return text;
+}
+
+bool solver_probe::code_retryable(std::optional<int> code) noexcept
+{
+  return code != ok && code != license && code != orphan && code != unavailable;
+}
+
+#if GTOPT_PLATFORM_POSIX
 bool SolverRegistry::arm_child_parent_death_signal(pid_t parent_pid) noexcept
 {
   // Die with the parent: if `gtopt --solvers` is killed (e.g. by a caller's
   // subprocess timeout) a hung validation child must not linger as an
   // orphan.  PDEATHSIG fires when the parent *thread* exits; the probe runs
   // on the main thread of a CLI process, which is what we want.
+#  ifdef __linux__
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
   (void)::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
-  // The parent may already be gone before the prctl took effect: then we
-  // were reparented (to init or a subreaper) and must exit ourselves.
+#  endif
+  // (macOS has no PDEATHSIG: the child relies on this check and on the
+  // parent's timeout kill.)  The parent may already be gone before the
+  // prctl took effect: then we were reparented (to init or a subreaper)
+  // and must exit ourselves.
   return ::getppid() == parent_pid;
 }
 
@@ -1280,6 +1368,7 @@ std::optional<int> SolverRegistry::wait_child_with_timeout(
   while (::waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
   return std::nullopt;
 }
+#endif
 
 void SolverRegistry::reset_default_logger_after_fork() noexcept
 {
@@ -1308,6 +1397,7 @@ void SolverRegistry::reset_default_logger_after_fork() noexcept
 namespace
 {
 
+#if GTOPT_PLATFORM_POSIX
 /// " (SIGSEGV)"-style label of the signals a probe child typically dies of.
 [[nodiscard]] std::string_view signal_label(int sig) noexcept
 {
@@ -1328,6 +1418,7 @@ namespace
       return "";
   }
 }
+#endif
 
 /// One probe attempt in a fork child (see `validate_solver_subprocess`).
 [[nodiscard]] ProbeAttempt probe_solver_once(
@@ -1342,7 +1433,11 @@ namespace
   // GTOPT_SOLVER would fall back to another backend.  A TSan build is a
   // development build against known-good solver libraries: run the same
   // probe in-process instead.
-  if constexpr (k_tsan_build) {
+  // Windows has no fork(): the probe runs in-process there too (a solver
+  // that crashes in the probe takes gtopt down with it, as in TSan
+  // builds; docs/design/windows-port.md, section 3.1).
+  if constexpr (k_tsan_build || platform::is_windows) {
+    std::ignore = timeout;
     std::string what;
     const int code = run_solver_probe(create_fn, solver_name, what);
     return {
@@ -1352,6 +1447,7 @@ namespace
     };
   }
 
+#if GTOPT_PLATFORM_POSIX
   // The child reports its exception message through this pipe (the exit
   // code alone cannot say *why* the probe failed).  Best effort: without
   // a pipe the probe still runs and only the message is lost.
@@ -1359,7 +1455,7 @@ namespace
       -1,
       -1,
   };
-  if (::pipe2(fds.data(), O_CLOEXEC) != 0) {
+  if (platform::pipe_cloexec(fds) != 0) {
     fds = {
         -1,
         -1,
@@ -1416,6 +1512,14 @@ namespace
     // logger (including ours), which would just hang.
     SolverRegistry::reset_default_logger_after_fork();
 
+    // Signal manager: the parent blocks SIGTERM / SIGINT / ... in every
+    // thread and ignores SIGPIPE; the child must not inherit that (a
+    // stuck probe must stay killable, a broken pipe must not be ignored).
+    // Restore the default dispositions and unblock the mask before the
+    // probe runs (also done by the pthread_atfork child handler; a no-op
+    // without a manager).
+    SignalManager::reset_in_child();
+
     // Reset signal handlers so doctest's crash-recovery logic (inherited
     // from the parent via fork) does not fire inside the child — without
     // this, an uncaught exception → abort → doctest's SIGABRT handler
@@ -1430,7 +1534,7 @@ namespace
     ::signal(SIGFPE, SIG_DFL);
 
     std::string what;
-    const int code = run_solver_probe(create_fn, solver_name, what);
+    const int code = run_probe_on_fresh_thread(create_fn, solver_name, what);
     if (!what.empty() && fds[1] >= 0) {
       // Best effort; the result is kept only to satisfy warn_unused_result.
       [[maybe_unused]] const auto written =
@@ -1475,6 +1579,7 @@ namespace
   }
   const int code = WEXITSTATUS(status);
   return {.code = code, .detail = describe_probe_code(code, what)};
+#endif
 }
 
 }  // namespace
@@ -1514,9 +1619,55 @@ std::expected<void, std::string> SolverRegistry::validate_solver_subprocess(
       attempt.code, attempt.detail, solver_name, plugin.plugin_name);
 }
 
+std::expected<void, std::string> SolverRegistry::validate_solver(
+    std::string_view solver_name)
+{
+  solver_backend_factory_fn create_fn {};
+  std::string plugin_name;
+  {
+    const std::scoped_lock lock(m_mutex_);
+    for (const auto& plugin : m_plugins_) {
+      if (std::ranges::contains(plugin.solver_names, solver_name)) {
+        create_fn = plugin.create_fn;
+        plugin_name = plugin.plugin_name;
+        break;
+      }
+    }
+  }
+  if (create_fn == nullptr) {
+    return std::unexpected(
+        std::format("solver '{}' is not loaded", solver_name));
+  }
+  PluginHandle probe;
+  probe.create_fn = create_fn;
+  probe.plugin_name = std::move(plugin_name);
+  return validate_solver_subprocess(probe, std::string {solver_name});
+}
+
+std::size_t SolverRegistry::validation_probe_count(
+    std::string_view solver_name) const
+{
+  const std::scoped_lock lock(m_mutex_);
+  const auto it = std::ranges::find(m_probe_counts_,
+                                    solver_name,
+                                    [](const auto& e) -> std::string_view
+                                    { return e.first; });
+  return it == m_probe_counts_.end() ? 0 : it->second;
+}
+
 bool SolverRegistry::drop_unvalidated_solver(const PluginHandle& plugin,
                                              const std::string& name)
 {
+  if (const auto it = std::ranges::find(m_probe_counts_,
+                                        name,
+                                        [](const auto& e) -> const std::string&
+                                        { return e.first; });
+      it != m_probe_counts_.end())
+  {
+    ++it->second;
+  } else {
+    m_probe_counts_.emplace_back(name, 1);
+  }
   const auto verdict = validate_solver_subprocess(plugin, name);
   if (verdict.has_value()) {
     return false;
@@ -1531,9 +1682,15 @@ bool SolverRegistry::drop_unvalidated_solver(const PluginHandle& plugin,
 void SolverRegistry::validate_loaded_solvers()
 {
   for (auto& plugin : m_plugins_) {
+    // Probed already (e.g. by `ensure_solver_loaded` before this
+    // `load_all_plugins`): never re-probe; see PluginHandle::validated.
+    if (plugin.validated) {
+      continue;
+    }
     std::erase_if(plugin.solver_names,
                   [this, &plugin](const std::string& name)
                   { return drop_unvalidated_solver(plugin, name); });
+    plugin.validated = true;
   }
 
   // Remove plugins with no remaining solver names.
@@ -1604,7 +1761,8 @@ bool SolverRegistry::ensure_solver_loaded_impl(std::string_view solver_name,
   // Try loading pending plugins one by one until we find the solver.
   // We infer the solver name from the plugin filename to try the most
   // likely candidate first (e.g., "highs" → libgtopt_solver_highs.so).
-  const auto target = std::format("libgtopt_solver_{}.so", solver_name);
+  const auto target =
+      std::format("libgtopt_solver_{}{}", solver_name, platform::plugin_suffix);
 
   // First pass: try the best-match filename.
   for (auto it = m_pending_paths_.begin(); it != m_pending_paths_.end();) {
@@ -1621,6 +1779,7 @@ bool SolverRegistry::ensure_solver_loaded_impl(std::string_view solver_name,
       std::erase_if(last.solver_names,
                     [this, &last](const std::string& name)
                     { return drop_unvalidated_solver(last, name); });
+      last.validated = true;
       if (last.solver_names.empty()) {
         m_plugins_.pop_back();
       }
@@ -1650,6 +1809,7 @@ bool SolverRegistry::ensure_solver_loaded_impl(std::string_view solver_name,
       std::erase_if(last.solver_names,
                     [this, &last](const std::string& name)
                     { return drop_unvalidated_solver(last, name); });
+      last.validated = true;
       if (last.solver_names.empty()) {
         m_plugins_.pop_back();
       }
@@ -1752,23 +1912,18 @@ bool env_solver_must_fail(std::string_view solver_name,
   }
   return std::ranges::any_of(solver_load_errors(solver_name, load_errors),
                              [](const std::string& e)
-                             { return e.contains(k_plugin_refused_marker); });
+                             {
+                               return e.contains(k_plugin_refused_marker)
+                                   || e.contains(k_solver_unavailable_marker)
+                                   || e.contains(k_solver_license_marker);
+                             });
 }
 
 bool solver_fallback_on_refused_from_env()
 {
-  const char* v =
-      std::getenv(std::string(k_solver_fallback_on_refused_env).c_str());
-  if (v == nullptr) {
-    return false;
-  }
-  const auto flag = parse_env_flag(v);
-  if (!flag) {
-    SPDLOG_WARN("Ignoring {}='{}': expected 1/true/yes/on or 0/false/no/off",
-                k_solver_fallback_on_refused_env,
-                v);
-  }
-  return flag.value_or(false);
+  return env_flag_on(
+      std::getenv(std::string(k_solver_fallback_on_refused_env).c_str()),
+      k_solver_fallback_on_refused_env);
 }
 
 std::string solver_unavailable_message(
@@ -1798,7 +1953,8 @@ std::string no_solver_message(const std::vector<std::string>& load_errors)
     return "No solver plugins found.\n"
            "Hints:\n"
            "  - Set GTOPT_PLUGIN_DIR to the directory containing solver "
-           "plugin libraries\n"
+           "plugin libraries (outside this gtopt's install or build tree "
+           "it also needs --allow-external-plugins)\n"
            "  - Ensure libgtopt_solver_osi.so and/or libgtopt_solver_highs.so "
            "are installed\n"
            "  - Install COIN-OR (coinor-libcbc-dev) for CLP/CBC support\n"
@@ -1840,8 +1996,12 @@ std::string_view SolverRegistry::default_solver()
 {
   const std::scoped_lock lock(m_mutex_);
 
-  // GTOPT_SOLVER env var overrides the default priority.
-  if (const auto* env = std::getenv("GTOPT_SOLVER")) {
+  // GTOPT_SOLVER env var overrides the default priority.  An exported but
+  // EMPTY value means unset: ensure_solver_loaded("") would otherwise scan
+  // and probe every plugin (~2.6 s per process instead of ~0.16 s).
+  if (const auto* env = std::getenv("GTOPT_SOLVER");
+      env != nullptr && *env != '\0')
+  {
     const bool loaded = ensure_solver_loaded(env);
     // --plugin-trust strict: a failed plugin check stops the run (no
     // fallback, $GTOPT_SOLVER_FALLBACK_ON_REFUSED ignored).
@@ -1849,7 +2009,8 @@ std::string_view SolverRegistry::default_solver()
     if (loaded) {
       return env;
     }
-    // A REFUSED plugin (integrity / version / pin check) is an error, like
+    // A REFUSED plugin (integrity / version / pin check), a solver that
+    // cannot run on this host (no GPU) or has no license is an error, like
     // an explicit --solver; only a solver with no plugin falls back.
     // $GTOPT_SOLVER_FALLBACK_ON_REFUSED=1 restores "always fall back".
     if (env_solver_must_fail(
@@ -1960,6 +2121,19 @@ bool SolverRegistry::has_mip_solver()
   const auto solvers = available_solvers();
   return std::ranges::any_of(
       solvers, [this](const std::string& s) { return supports_mip(s); });
+}
+
+void SolverRegistry::shutdown_plugins() noexcept
+{
+  try {
+    const std::scoped_lock lock(m_mutex_);
+    for (const auto& plugin : m_plugins_) {
+      if (plugin.shutdown_fn != nullptr) {
+        plugin.shutdown_fn();
+      }
+    }
+  } catch (...) {  // NOLINT(bugprone-empty-catch): best effort at exit
+  }
 }
 
 std::vector<PluginReport> SolverRegistry::plugin_reports() const

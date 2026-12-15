@@ -1,7 +1,7 @@
 """``sddp2gtopt --deficit-segments {first,all}`` (sddp.dat deficit curve).
 
 ``first`` (default) keeps one demand per bus priced by
-``demand_fail_cost`` = first segment cost; ``all`` splits each demand
+``demand_fail_cost`` = cheapest segment cost; ``all`` splits each demand
 into ``d_<bus>_deficit<k>`` siblings (``lmax`` = segment depth x demand,
 the last segment taking the rest; ``fcost`` = segment cost).
 """
@@ -178,13 +178,14 @@ def test_split_splits_each_demand(tmp_path: Path) -> None:
     base = _convert(case, tmp_path / "first", "first")
     planning = _convert(case, tmp_path / "all", "split")
     demands = planning["system"]["demand_array"]
-    assert [(d["uid"], d["name"], d["bus"], d["fcost"]) for d in demands] == [
-        (1, "d_CENTRO220_deficit1", "CENTRO220", 314.95),
+    # The cheapest segment is the global VOLL: its siblings carry no fcost.
+    assert [(d["uid"], d["name"], d["bus"], d.get("fcost")) for d in demands] == [
+        (1, "d_CENTRO220_deficit1", "CENTRO220", None),
         (11, "d_CENTRO220_deficit2", "CENTRO220", 1968.44),
-        (2, "d_SUR_220_deficit1", "SUR_220", 314.95),
+        (2, "d_SUR_220_deficit1", "SUR_220", None),
         (12, "d_SUR_220_deficit2", "SUR_220", 1968.44),
     ]
-    # Global fallback (and thermal soft-floor penalty) stay at segment 1.
+    # Global VOLL (and thermal soft-floor penalty) = the cheapest segment.
     assert planning["options"]["model_options"]["demand_fail_cost"] == pytest.approx(
         314.95
     )
@@ -323,4 +324,13 @@ def test_all_e2e_native_curve_curtails_cheaper_first(
     both = both.merge(total, on=skeys)
     assert (both["value_s1"] + both["value_s2"]).to_numpy() == pytest.approx(
         both["value"].to_numpy(), rel=1e-6, abs=1e-6
+    )
+
+
+def test_voll_is_the_cheapest_segment_in_any_order(tmp_path: Path) -> None:
+    """A curve listed dearest-first still yields the minimum as the VOLL."""
+    case = _case_with_curve(tmp_path, "     98  1968.44      2   314.95")
+    planning = _convert(case, tmp_path / "first", "first")
+    assert planning["options"]["model_options"]["demand_fail_cost"] == pytest.approx(
+        314.95
     )

@@ -30,6 +30,7 @@
 #include <variant>
 #include <vector>
 
+#include <gtopt/hash_map.hpp>
 #include <gtopt/label_maker.hpp>
 #include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/lp_matrix_options.hpp>
@@ -116,6 +117,8 @@ struct FlatLinearProblem
   /// `LinearInterface::add_row` keeps post-build `SparseRow::pin_scale`
   /// rows unnormalised like the bulk pass did.
   bool pin_logic_rows {LpMatrixOptions::default_pin_logic_rows};
+  /// `LpMatrixOptions::drop_tiny_cut_coeffs` resolved at flatten() time.
+  bool drop_tiny_cut_coeffs {LpMatrixOptions::default_drop_tiny_cut_coeffs};
   double scale_objective {1.0};  ///< Global objective divisor applied during
                                  ///< flatten().  obj_physical = obj_LP ×
                                  ///< scale_objective.
@@ -314,6 +317,9 @@ struct BoundEnvelopeReport
   std::size_t first_big_col {npos};
   std::size_t big_rows {0};  ///< Rows with a large-but-finite bound
   std::size_t first_big_row {npos};
+  /// FREE columns flagged as expected (`expected_free`); not in
+  /// `free_cols`.
+  std::size_t structural_free_cols {0};
 
   [[nodiscard]] constexpr bool any() const noexcept
   {
@@ -327,14 +333,18 @@ struct BoundEnvelopeReport
 /// (|b| >= `large_bound`) column/row bounds, keeping the first offender
 /// of each kind.  Extracted from `LinearProblem::flatten()` so the
 /// classification is unit-testable without building an LP; the caller
-/// owns the logging.
+/// owns the logging.  `expected_free` (optional, indexed by column, may
+/// be shorter than `collb`) marks the structurally free columns
+/// (`SparseCol::structural_free`): a free column with a non-zero mark is
+/// counted in `structural_free_cols` instead of `free_cols`.
 [[nodiscard]] BoundEnvelopeReport scan_bound_envelope(
     std::span<const double> collb,
     std::span<const double> colub,
     std::span<const double> rowlb,
     std::span<const double> rowub,
     double infinity,
-    double large_bound) noexcept;
+    double large_bound,
+    std::span<const std::uint8_t> expected_free = {}) noexcept;
 
 /// Largest nonzero / index count the solver C APIs accept: every backend
 /// (CPLEX `CPXcopylp`, HiGHS `HighsInt`, CLP/CBC `CoinBigIndex`, MindOpt,
@@ -464,7 +474,11 @@ public:
   }
 
   /// Set the VariableScaleMap used for automatic scale resolution in add_col.
-  void set_variable_scale_map(VariableScaleMap map) { m_vsm_ = std::move(map); }
+  void set_variable_scale_map(VariableScaleMap map)
+  {
+    m_vsm_ = std::move(map);
+    m_vsm_cache_.clear();
+  }
 
   /// Get the VariableScaleMap (empty if not set).
   [[nodiscard]] const VariableScaleMap& variable_scale_map() const noexcept
@@ -476,6 +490,49 @@ public:
   /// The LabelMaker is copied into FlatLinearProblem so LinearInterface can
   /// continue generating labels for dynamically added columns/rows.
   void set_label_maker(LabelMaker lm) noexcept { m_label_maker_ = lm; }
+
+  /// Enable (default) / disable the eager duplicate-label detection of
+  /// `add_col` / `add_row`.  Disabled only by the throw-away re-flatten
+  /// of a cell that was already built once with the check on
+  /// (`skip_matrix_build`: `SystemLP::rebuild_collections_if_needed`,
+  /// the eviction rebuild of `update_lp`): the same elements and inputs
+  /// produce the same labels, so the per-column / per-row label-map
+  /// insert (~12 % of the CEN 2y write-out CPU) cannot find anything
+  /// new.  Has no effect on the produced columns, rows or indices.
+  void set_check_duplicate_labels(bool check) noexcept
+  {
+    m_check_duplicate_labels_ = check;
+  }
+  [[nodiscard]] bool check_duplicate_labels() const noexcept
+  {
+    return m_check_duplicate_labels_;
+  }
+
+  /// Where the duplicate-label check (when on) runs.  false (the default
+  /// of a bare `LinearProblem`): eagerly, one hash-map insert per
+  /// `add_col` / `add_row`, throwing at the offending call.  true: once,
+  /// at the start of `flatten()` (`throw_on_duplicate_labels`), from one
+  /// 64-bit hash per column / row radix-sorted with its index — no
+  /// per-insert maps (2 x 31 M slots x 64 B on a 22 M-column LP, almost
+  /// every insert a cache / TLB miss).  Same detected set and the same
+  /// message and index pair; the only difference is when it is raised.
+  /// `SystemLP` selects it through `lp_matrix_options.deferred_label_check`
+  /// (default true).
+  void set_defer_label_check(bool defer) noexcept
+  {
+    m_defer_label_check_ = defer;
+  }
+  [[nodiscard]] bool defer_label_check() const noexcept
+  {
+    return m_defer_label_check_;
+  }
+
+  /// Run the duplicate-label check over every column and row added so
+  /// far and throw `std::runtime_error` on the first repeated label,
+  /// with the message of the eager check (columns are checked before
+  /// rows).  Called by `flatten()` when the check is on and deferred;
+  /// callable directly at any point.
+  void throw_on_duplicate_labels() const;
 
   /// Get the LabelMaker (default-constructed = names off if not set).
   [[nodiscard]] const LabelMaker& label_maker() const noexcept
@@ -539,8 +596,10 @@ public:
       // avoid setting class_name metadata are immune.  When the map has
       // no entry for this (class, variable, uid), the pre-set scale (or
       // default 1.0) is kept.
-      const auto resolved =
-          m_vsm_.lookup(col.class_name, col.variable_name, col.variable_uid);
+      // Memoised per (class, variable): same value as
+      // `m_vsm_.lookup(...)` without hashing the strings per column.
+      const auto resolved = m_vsm_cache_.lookup(
+          m_vsm_, col.class_name, col.variable_name, col.variable_uid);
       if (resolved != 1.0) {
         col.scale = resolved;
       }
@@ -575,9 +634,10 @@ public:
     //
     // The check piggybacks on the map's `try_emplace` so there is
     // no extra lookup pass.
-    if (!(col.class_name.empty() && col.variable_name.empty()
-          && col.variable_uid == unknown_uid
-          && std::holds_alternative<std::monostate>(col.context)))
+    if (m_check_duplicate_labels_ && !m_defer_label_check_
+        && !(col.class_name.empty() && col.variable_name.empty()
+             && col.variable_uid == unknown_uid
+             && std::holds_alternative<std::monostate>(col.context)))
     {
       auto [it, inserted] = m_col_meta_index_.try_emplace(
           SparseColLabel {
@@ -619,9 +679,10 @@ public:
     normalize_bound(row.uppb);
 
     // Eager duplicate detection — see `add_col` for rationale.
-    if (!(row.class_name.empty() && row.constraint_name.empty()
-          && row.variable_uid == unknown_uid
-          && std::holds_alternative<std::monostate>(row.context)))
+    if (m_check_duplicate_labels_ && !m_defer_label_check_
+        && !(row.class_name.empty() && row.constraint_name.empty()
+             && row.variable_uid == unknown_uid
+             && std::holds_alternative<std::monostate>(row.context)))
     {
       auto [it, inserted] = m_row_meta_index_.try_emplace(
           SparseRowLabel {
@@ -873,6 +934,7 @@ private:
   /// `flatten()`; never touched by the solver.
   double m_obj_constant_ {0.0};
   VariableScaleMap m_vsm_ {};  ///< Auto-scale map (owned copy)
+  VariableScaleCache m_vsm_cache_ {};  ///< `add_col` memo of `m_vsm_`
   LabelMaker m_label_maker_ {};  ///< Label generator (default = names off)
 
   /// Eager duplicate-detection maps for columns and rows, keyed on the
@@ -883,10 +945,15 @@ private:
   /// `check_unique_col_label` / `check_unique_row_label` for the hook
   /// logic and `LinearInterface::m_post_flatten_col_meta_index_` for
   /// the post-flatten counterpart that guards dynamic insertions.
-  std::unordered_map<SparseColLabel, ColIndex, SparseColLabelHash>
-      m_col_meta_index_ {};
-  std::unordered_map<SparseRowLabel, RowIndex, SparseRowLabelHash>
-      m_row_meta_index_ {};
+  ///
+  /// Open-addressing (`gtopt::hash_map`): one insert per LP
+  /// column / row, so a node-based map paid one heap allocation per entry
+  /// plus a pointer chase per probe, and a node-by-node teardown — ~20 %
+  /// of the CPU of a CEN plp_2y `--lp-only` build.
+  hash_map<SparseColLabel, ColIndex, SparseColLabelHash> m_col_meta_index_ {};
+  hash_map<SparseRowLabel, RowIndex, SparseRowLabelHash> m_row_meta_index_ {};
+  bool m_check_duplicate_labels_ {true};
+  bool m_defer_label_check_ {false};
 };
 
 }  // namespace gtopt

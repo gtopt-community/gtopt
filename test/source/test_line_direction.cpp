@@ -24,11 +24,8 @@
 #include <string_view>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_json_io.hpp>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/line_direction.hpp>
 #include <gtopt/line_enums.hpp>
 #include <gtopt/line_lp.hpp>
@@ -40,6 +37,7 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "test_paths.hpp"
 
 using namespace gtopt;
@@ -432,7 +430,7 @@ struct LpRun
 
 LpRun build_and_solve(const std::string& json, bool solve = true)
 {
-  auto planning = daw::json::from_json<Planning>(json, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(json);
   const PlanningOptionsLP options_lp(planning.options);
   SimulationLP simulation_lp(planning.simulation, options_lp);
   SystemLP system_lp(planning.system, simulation_lp);
@@ -604,6 +602,46 @@ TEST_CASE("line_direction LP — user-constraint protection")  // NOLINT
   for (std::size_t u = 1; u <= 3; ++u) {
     CHECK(st_all.fwd[u]);
     CHECK(st_all.rev[u]);
+  }
+}
+
+TEST_CASE("line_direction LP — protection by uid reference")  // NOLINT
+{
+  // `line("uid:1")` and `line("1")` reference l12 (uid 1) and protect it
+  // like the name does; `line("uid:3")` protects l24.  An unquoted
+  // `line(1)` is not decoded (collect_element_refs reads quoted ids
+  // only) and conservatively protects every line.
+  const auto protected_with = [](std::string_view ref)
+  {
+    const auto uc = std::format(R"(,
+    "user_constraint_array": [
+      {{"uid": 1, "name": "cap", "expression": "line({}).flow <= 200"}}
+    ])",
+                                ref);
+    return build_and_solve(chain_json(
+        R"(, "line_direction_mode": "structural")", kPiecewise, "", uc));
+  };
+  for (const std::string_view ref : {R"(\"uid:1\")", R"(\"1\")"}) {
+    CAPTURE(ref);
+    const auto st = protected_with(ref);
+    CHECK(st.fwd[1]);
+    CHECK(st.rev[1]);  // protected: both directions kept
+    CHECK_FALSE(st.fwd[2]);  // l32 still one-way
+    CHECK_FALSE(st.rev[3]);  // l24 still dropped
+  }
+  {
+    const auto st = protected_with("1");
+    for (std::size_t u = 1; u <= 3; ++u) {
+      CAPTURE(u);
+      CHECK(st.fwd[u]);
+      CHECK(st.rev[u]);
+    }
+  }
+  {
+    const auto st = protected_with(R"(\"uid:3\")");
+    CHECK_FALSE(st.rev[1]);  // l12 one-way again
+    CHECK(st.fwd[3]);  // l24 (uid 3) protected: kept
+    CHECK(st.rev[3]);
   }
 }
 

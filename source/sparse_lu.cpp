@@ -26,17 +26,21 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
-#include <dlfcn.h>
 #include <gtopt/as_label.hpp>
 #include <gtopt/build_info.hpp>
+#include <gtopt/closed_runtime.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/platform/dynlib.hpp>
+#include <gtopt/platform/platform.hpp>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_integrity.hpp>
+#include <gtopt/plugin_loader.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sealed_mode.hpp>
-#include <gtopt/solver_registry.hpp>
 #include <gtopt/sparse_lu.hpp>
 #include <gtopt/sparse_lu_backend.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::sparse_lu
 {
@@ -182,6 +186,10 @@ namespace
 struct BuiltinSymbolic : detail::BuiltinRows
 {
   Index n {0};
+  /// Options::block_pivot_starts (empty: none declared): 1 at each k of
+  /// a declared pair (k, k+1); u01[k] = 1 when U(k, :) starts with k+1
+  /// (the block's B01 slot), l10[k] = 1 when L(k+1, :) ends with k (B10)
+  IndexVector<char> block_start {}, u01 {}, l10 {};
 };
 
 struct BuiltinNumeric
@@ -190,22 +198,108 @@ struct BuiltinNumeric
   double tol {1e-12};
   PivotMode mode {PivotMode::relative};
   double growth_limit {0.0};  ///< 0 = off
+  /// Options::pivot_perturbation / perturbation_limit
+  bool perturb {false};
+  std::int32_t perturb_limit {0};
+  std::int32_t perturbations {0};  ///< of the last factor
+  /// 2x2 block pivots of the last factor (sized n only when pairs are
+  /// declared): blk[k] = 1 when (k, k+1) is a block pivot, its
+  /// off-diagonals B01 / B10 (d[k], d[k+1] hold B00 / B11; the U slot of
+  /// B01 and the L slot of B10 hold 0)
+  IndexVector<char> blk {};
+  IndexVector<double> b01 {}, b10 {};
+  std::int32_t nblocks {0};
+  /// Element growth of the last factor (NumericStats::last_growth, ...):
+  /// max|U| / max|A| (U with its diagonal), and the largest per-row
+  /// ratio max(|d_k|, max_j |u_kj|) / max_j |a_kj| with its row; -1 when
+  /// not computed (`absolute` mode without growth_limit: no row maxima)
+  /// or the factor failed before its end
+  double growth {-1.0};
+  double row_growth {-1.0};
+  Index row_growth_row {-1};
 };
 
+/// The growth record of a factor: the totals and the worst row.
+struct GrowthTrack
+{
+  double a_max {0.0};  ///< max |A|
+  double u_max {0.0};  ///< max |U|, diagonal included
+  Index u_arg {0};  ///< row of u_max
+  double row_max {-1.0};  ///< worst per-row ratio
+  Index row_arg {-1};
+
+  /// rows [i, i + 1 or i] with their largest |A| and |U| entries
+  void add(Index i, double a_row, double u_row) noexcept
+  {
+    a_max = std::max(a_max, a_row);
+    if (u_row > u_max) {
+      u_max = u_row;
+      u_arg = i;
+    }
+    if (a_row > 0.0) {
+      if (const double r = u_row / a_row; r > row_max) {
+        row_max = r;
+        row_arg = i;
+      }
+    }
+  }
+  /// into `f` (the stats of the facade)
+  void store(BuiltinNumeric& f) const noexcept
+  {
+    f.growth = a_max > 0.0 ? u_max / a_max : -1.0;
+    f.row_growth = row_max;
+    f.row_growth_row = row_arg;
+  }
+};
+
+/// [[a, b], [c, d]] [x; y] = [r; s] by Gaussian elimination with
+/// partial pivoting inside the 2x2 block; r, s become x, y.  The caller
+/// made sure the block is nonsingular (its determinant test).
+void solve2(
+    double a, double b, double c, double d, double& r, double& s) noexcept
+{
+  if (std::abs(c) > std::abs(a)) {
+    std::swap(a, c);
+    std::swap(b, d);
+    std::swap(r, s);
+  }
+  const double m = c / a;
+  const double y = (s - (m * r)) / (d - (m * b));
+  const double x = (r - (b * y)) / a;
+  r = x;
+  s = y;
+}
+
+/// sqrt(eps) = 2^-26 exactly: the static-pivot perturbation (Li & Demmel)
+constexpr double k_sqrt_eps = 0x1p-26;
+
 Status builtin_analyze(const Pattern& p,
-                       // the static pivot order needs no option at
-                       // analyze; the pivot options act at factor time
-                       const Options& /*opts*/,
+                       // the static pivot order needs no pivot option at
+                       // analyze; only the declared block pairs shape it
+                       const Options& opts,
                        void** out,
                        Index* index) noexcept
 {
   try {
     auto s = std::make_unique<BuiltinSymbolic>();
     s->n = p.n;
-    const auto st =
-        detail::builtin_rows(p, std::numeric_limits<Index>::max(), *s, *index);
+    const std::span<const Index> starts {opts.block_pivot_starts};
+    const auto st = detail::builtin_rows(
+        p, std::numeric_limits<Index>::max(), *s, *index, starts);
     if (st != Status::ok) {
       return st;
+    }
+    if (!starts.empty()) {
+      s->block_start.assign(p.n, 0);
+      s->u01.assign(p.n, 0);
+      s->l10.assign(p.n, 0);
+      for (const Index k : starts) {
+        s->block_start[k] = 1;
+        s->u01[k] = static_cast<char>(s->u_ptr[k] < s->u_ptr[k + 1]
+                                      && s->u_col[s->u_ptr[k]] == k + 1);
+        s->l10[k] = static_cast<char>(s->l_ptr[k + 1] < s->l_ptr[k + 2]
+                                      && s->l_col[s->l_ptr[k + 2] - 1] == k);
+      }
     }
     *out = s.release();
     return Status::ok;
@@ -228,7 +322,8 @@ std::size_t builtin_symbolic_bytes(const void* sp) noexcept
       + (sizeof(Index)
          * (s.a_ptr.capacity() + s.a_col.capacity() + s.a_pos.capacity()
             + s.l_ptr.capacity() + s.l_col.capacity() + s.u_ptr.capacity()
-            + s.u_col.capacity()));
+            + s.u_col.capacity()))
+      + s.block_start.capacity() + s.u01.capacity() + s.l10.capacity();
 }
 
 Status builtin_create(  // the sizes come from the symbolic object
@@ -247,6 +342,13 @@ Status builtin_create(  // the sizes come from the symbolic object
     num->tol = opts.pivot_tolerance;
     num->mode = opts.pivot_mode;
     num->growth_limit = opts.growth_limit;
+    num->perturb = opts.pivot_perturbation;
+    num->perturb_limit = opts.perturbation_limit;
+    if (!s.block_start.empty()) {
+      num->blk.assign(s.n, 0);
+      num->b01.assign(s.n, 0.0);
+      num->b10.assign(s.n, 0.0);
+    }
     *out = num.release();
     return Status::ok;
   } catch (const std::bad_alloc&) {
@@ -272,6 +374,272 @@ static_assert(std::numeric_limits<double>::is_iec559,
 #  error "sparse_lu.cpp must not be built with -ffast-math / -ffinite-math-only"
 #endif
 
+/// One row of the up-looking LU with declared 2x2 block pairs
+/// (`builtin_factor_blocks`): what the pivot tests read.
+struct BlockRow
+{
+  double di {0.0};
+  double a_row {0.0};
+  double u_row {0.0};
+  double poison {0.0};
+  /// w[skip] when the row skipped the elimination by row `skip` (the
+  /// B10 entry of a block's second row), else 0
+  double skipped {0.0};
+};
+
+/// Row i of L, D, U: as `builtin_factor` (scalar pivots: the same
+/// operations in the same order), except that (a) a block pivot (k, k+1)
+/// used earlier eliminates columns k and k+1 together, [l_ik, l_ik+1] =
+/// [w_k, w_k+1] B_k^-1, and (b) with `skip` >= 0 (the second row of a
+/// block being tried) column `skip` is not eliminated: its value is
+/// returned in `skipped` and its L slot holds 0.  Leaves w clean.
+BlockRow builtin_block_row(const BuiltinSymbolic& s,
+                           BuiltinNumeric& f,
+                           const double* values,
+                           Index i,
+                           Index skip) noexcept
+{
+  double* w = f.w.data();
+  const Index* l_col = s.l_col.data();
+  const Index* u_col = s.u_col.data();
+  double* l = f.l.data();
+  double* u = f.u.data();
+  const double* d = f.d.data();
+  BlockRow r;
+  for (Index q = s.a_ptr[i]; q < s.a_ptr[i + 1]; ++q) {
+    const double v = values[s.a_pos[q]];
+    w[s.a_col[q]] = v;
+    r.a_row = std::max(r.a_row, std::abs(v));
+    r.poison += v * 0.0;
+  }
+  const auto eliminate = [&](Index k, double lik)
+  {
+    // a block row's B01 slot holds 0: skip it (k + 1 is eliminated
+    // with the block, not by this update)
+    const Index q0 = s.u_ptr[k] + ((f.blk[k] != 0 && s.u01[k] != 0) ? 1 : 0);
+    if (lik != 0.0) {
+      for (Index q = q0; q < s.u_ptr[k + 1]; ++q) {
+        w[u_col[q]] -= lik * u[q];
+      }
+    }
+  };
+  for (Index p = s.l_ptr[i]; p < s.l_ptr[i + 1]; ++p) {
+    const Index k = l_col[p];
+    if (k == skip) {
+      r.skipped = w[k];
+      r.poison += r.skipped * 0.0;
+      l[p] = 0.0;
+      w[k] = 0.0;
+      continue;
+    }
+    if (f.blk[k] != 0) {
+      // block (k, k+1): the symbolic union puts k + 1 at p + 1
+      double lk = w[k];
+      double lk1 = w[k + 1];
+      solve2(d[k], f.b10[k], f.b01[k], d[k + 1], lk, lk1);  // B^T y = w
+      l[p] = lk;
+      l[p + 1] = lk1;
+      w[k] = 0.0;
+      w[k + 1] = 0.0;
+      eliminate(k, lk);
+      eliminate(k + 1, lk1);
+      r.poison += (lk + lk1) * 0.0;
+      ++p;
+      continue;
+    }
+    const double lik = w[k] / d[k];
+    l[p] = lik;
+    w[k] = 0.0;
+    eliminate(k, lik);
+    r.poison += lik * 0.0;
+  }
+  r.di = w[i];
+  f.d[i] = r.di;
+  w[i] = 0.0;
+  for (Index q = s.u_ptr[i]; q < s.u_ptr[i + 1]; ++q) {
+    const double v = w[u_col[q]];
+    u[q] = v;
+    w[u_col[q]] = 0.0;
+    r.u_row = std::max(r.u_row, std::abs(v));
+    r.poison += v * 0.0;
+  }
+  return r;
+}
+
+/// `builtin_factor` with declared 2x2 block pairs (`Options::
+/// block_pivot_starts`, relative mode).  Row k of a pair whose scalar
+/// pivot fails: row k+1 is computed without the elimination by row k,
+/// and the block B = [[d_k, u_k,k+1], [w_k+1,k, d_k+1]] is the pivot when
+/// |det B| > tol · s_k · s_k+1.  Otherwise the scalar remedies of
+/// `builtin_factor` (perturbation, else failure at k); row k+1 is then
+/// recomputed as a scalar row by the next iteration (every row is
+/// computed from A afresh).
+Status builtin_factor_blocks(const BuiltinSymbolic& s,
+                             BuiltinNumeric& f,
+                             const double* values,
+                             Index* index) noexcept
+{
+  const Index n = s.n;
+  double* u = f.u.data();
+  double* d = f.d.data();
+  const bool growth = f.growth_limit > 0.0;
+  GrowthTrack g;
+  f.growth = -1.0;
+  f.row_growth = -1.0;
+  f.row_growth_row = -1;
+  f.perturbations = 0;
+  f.nblocks = 0;
+  std::ranges::fill(f.blk, char {0});
+  for (Index i = 0; i < n; ++i) {
+    const auto r = builtin_block_row(s, f, values, i, -1);
+    double di = r.di;
+    const double s_i = std::max(r.a_row, r.u_row);
+    const double scale = s_i + r.poison;
+    if (!std::isfinite(di) || !(std::abs(di) > f.tol * scale)) {
+      if (s.block_start[i] != 0 && std::isfinite(di) && std::isfinite(scale)) {
+        const auto r2 = builtin_block_row(s, f, values, i + 1, i);
+        const double b01 = s.u01[i] != 0 ? u[s.u_ptr[i]] : 0.0;
+        const double b10 = r2.skipped;
+        const double d1 = r2.di;
+        const double s_1 =
+            std::max({r2.a_row, r2.u_row, std::abs(b10)}) + r2.poison;
+        const double det = (di * d1) - (b01 * b10);
+        if (std::isfinite(det) && std::isfinite(s_1)
+            && std::abs(det) > f.tol * s_i * s_1)
+        {
+          f.blk[i] = 1;
+          f.b01[i] = b01;
+          f.b10[i] = b10;
+          if (s.u01[i] != 0) {
+            u[s.u_ptr[i]] = 0.0;  // B01 lives in b01 now
+          }
+          ++f.nblocks;
+          // the block's rows count together (relative mode: the row
+          // maxima are always there)
+          g.add(i,
+                std::max(r.a_row, r2.a_row),
+                std::max({std::abs(di),
+                          std::abs(d1),
+                          std::abs(b01),
+                          std::abs(b10),
+                          r.u_row,
+                          r2.u_row}));
+          ++i;  // row i + 1 is done
+          continue;
+        }
+      }
+      if (f.perturb && std::isfinite(di) && std::isfinite(scale) && s_i > 0.0
+          && f.perturbations < f.perturb_limit)
+      {
+        di = std::copysign(k_sqrt_eps * s_i, di);
+        d[i] = di;
+        ++f.perturbations;
+      } else {
+        *index = i;
+        return di == 0.0 ? Status::singular : Status::tiny_pivot;
+      }
+    }
+    g.add(i, r.a_row, std::max(std::abs(di), r.u_row));
+  }
+  g.store(f);
+  if (growth && g.u_max > f.growth_limit * g.a_max) {
+    *index = g.u_arg;
+    return Status::growth;
+  }
+  return Status::ok;
+}
+
+/// `builtin_solve` with 2x2 block pivots: the forward sweep is the same
+/// (a block's L slot holds 0); the backward sweep keeps the second row of
+/// a block undivided and solves the block at its first row.
+void builtin_solve_blocks(const BuiltinSymbolic& s,
+                          const BuiltinNumeric& f,
+                          double* b) noexcept
+{
+  const Index n = s.n;
+  const Index* l_ptr = s.l_ptr.data();
+  const Index* l_col = s.l_col.data();
+  const Index* u_ptr = s.u_ptr.data();
+  const Index* u_col = s.u_col.data();
+  const double* l = f.l.data();
+  const double* u = f.u.data();
+  const double* d = f.d.data();
+  for (Index i = 0; i < n; ++i) {
+    double acc = b[i];
+    for (Index p = l_ptr[i]; p < l_ptr[i + 1]; ++p) {
+      acc -= l[p] * b[l_col[p]];
+    }
+    b[i] = acc;
+  }
+  for (Index i = n; i-- > 0;) {
+    const bool first = f.blk[i] != 0;
+    const Index q0 = u_ptr[i] + ((first && s.u01[i] != 0) ? 1 : 0);
+    double acc = b[i];
+    for (Index q = q0; q < u_ptr[i + 1]; ++q) {
+      acc -= u[q] * b[u_col[q]];
+    }
+    if (i > 0 && f.blk[i - 1] != 0) {
+      b[i] = acc;  // second row of a block: solved with the first
+    } else if (first) {
+      double x1 = b[i + 1];
+      solve2(d[i], f.b01[i], f.b10[i], d[i + 1], acc, x1);
+      b[i] = acc;
+      b[i + 1] = x1;
+    } else {
+      b[i] = acc / d[i];
+    }
+  }
+}
+
+/// `builtin_solve_transpose` with 2x2 block pivots: (D + U)^T y = b by
+/// rows, a block solved with B^T at its first row before both rows of U
+/// scatter; L^T unchanged (a block's L slot holds 0).
+void builtin_solve_transpose_blocks(const BuiltinSymbolic& s,
+                                    const BuiltinNumeric& f,
+                                    double* b) noexcept
+{
+  const Index n = s.n;
+  const Index* l_ptr = s.l_ptr.data();
+  const Index* l_col = s.l_col.data();
+  const Index* u_ptr = s.u_ptr.data();
+  const Index* u_col = s.u_col.data();
+  const double* l = f.l.data();
+  const double* u = f.u.data();
+  const double* d = f.d.data();
+  const auto scatter = [&](Index i, Index q0, double yi)
+  {
+    if (yi != 0.0) {
+      for (Index q = q0; q < u_ptr[i + 1]; ++q) {
+        b[u_col[q]] -= u[q] * yi;
+      }
+    }
+  };
+  for (Index i = 0; i < n; ++i) {
+    if (f.blk[i] != 0) {
+      double y0 = b[i];
+      double y1 = b[i + 1];
+      solve2(d[i], f.b10[i], f.b01[i], d[i + 1], y0, y1);  // B^T y = b
+      b[i] = y0;
+      b[i + 1] = y1;
+      scatter(i, u_ptr[i] + (s.u01[i] != 0 ? 1 : 0), y0);
+      scatter(i + 1, u_ptr[i + 1], y1);
+      ++i;
+      continue;
+    }
+    const double yi = b[i] / d[i];
+    b[i] = yi;
+    scatter(i, u_ptr[i], yi);
+  }
+  for (Index i = n; i-- > 0;) {
+    const double xi = b[i];
+    if (xi != 0.0) {
+      for (Index p = l_ptr[i]; p < l_ptr[i + 1]; ++p) {
+        b[l_col[p]] -= l[p] * xi;
+      }
+    }
+  }
+}
+
 /// The pivot tests (Options::pivot_mode, growth_limit) need, per row
 /// k, the largest |a_kj| and |u_kj|; they are taken while the row is
 /// scattered and copied out, so they cost one |·| and max per entry of
@@ -284,6 +652,9 @@ Status builtin_factor(const void* sp,
 {
   const auto& s = *static_cast<const BuiltinSymbolic*>(sp);
   auto& f = *static_cast<BuiltinNumeric*>(np);
+  if (!s.block_start.empty()) {
+    return builtin_factor_blocks(s, f, values, index);
+  }
   const Index n = s.n;
   double* w = f.w.data();
   const Index* l_col = s.l_col.data();
@@ -294,9 +665,11 @@ Status builtin_factor(const void* sp,
   const bool relative = f.mode == PivotMode::relative;
   const bool growth = f.growth_limit > 0.0;
   const bool scan = relative || growth;
-  double a_max = 0.0;  // max |A| (growth)
-  double u_max = 0.0;  // max |U|, diagonal included (growth)
-  Index u_arg = 0;
+  GrowthTrack g;  // growth and the stats, whenever the row maxima exist
+  f.growth = -1.0;
+  f.row_growth = -1.0;
+  f.row_growth_row = -1;
+  f.perturbations = 0;
   for (Index i = 0; i < n; ++i) {
     double a_row = 0.0;
     double u_row = 0.0;
@@ -330,7 +703,7 @@ Status builtin_factor(const void* sp,
         poison += lik * 0.0;
       }
     }
-    const double di = w[i];
+    double di = w[i];
     d[i] = di;
     w[i] = 0.0;
     for (Index q = s.u_ptr[i]; q < s.u_ptr[i + 1]; ++q) {
@@ -345,19 +718,30 @@ Status builtin_factor(const void* sp,
     // rows below i were not started: w is clean on every return
     const double scale = relative ? std::max(a_row, u_row) + poison : 1.0;
     if (!std::isfinite(di) || !(std::abs(di) > f.tol * scale)) {
-      *index = i;
-      return di == 0.0 ? Status::singular : Status::tiny_pivot;
-    }
-    if (growth) {
-      a_max = std::max(a_max, a_row);
-      if (const double r = std::max(std::abs(di), u_row); r > u_max) {
-        u_max = r;
-        u_arg = i;
+      // static-pivot perturbation (relative mode only, `analyze` checks):
+      // a finite tiny pivot of a finite, nonzero row becomes
+      // sign(d_i)·sqrt(eps)·s_i, within the cap
+      const double s_i = std::max(a_row, u_row);
+      if (f.perturb && std::isfinite(di) && std::isfinite(scale) && s_i > 0.0
+          && f.perturbations < f.perturb_limit)
+      {
+        di = std::copysign(k_sqrt_eps * s_i, di);
+        d[i] = di;
+        ++f.perturbations;
+      } else {
+        *index = i;
+        return di == 0.0 ? Status::singular : Status::tiny_pivot;
       }
     }
+    if (scan) {
+      g.add(i, a_row, std::max(std::abs(di), u_row));
+    }
   }
-  if (growth && u_max > f.growth_limit * a_max) {
-    *index = u_arg;
+  if (scan) {
+    g.store(f);
+  }
+  if (growth && g.u_max > f.growth_limit * g.a_max) {
+    *index = g.u_arg;
     return Status::growth;
   }
   return Status::ok;
@@ -367,6 +751,10 @@ Status builtin_solve(const void* sp, void* np, double* b) noexcept
 {
   const auto& s = *static_cast<const BuiltinSymbolic*>(sp);
   const auto& f = *static_cast<const BuiltinNumeric*>(np);
+  if (f.nblocks > 0) {
+    builtin_solve_blocks(s, f, b);
+    return Status::ok;
+  }
   // the hottest call of the Newton loop: hoist every array out of the
   // loops, as builtin_factor does (same operations, same order)
   const Index n = s.n;
@@ -394,6 +782,46 @@ Status builtin_solve(const void* sp, void* np, double* b) noexcept
   return Status::ok;
 }
 
+/// A = L (D + U), L unit lower, U strictly upper, both stored by rows
+/// (static order: no permutation).  A^T x = b: (D + U)^T y = b, a
+/// forward sweep by the rows of U (= the columns of U^T), then L^T x =
+/// y, a backward sweep by the rows of L; each entry read once.
+Status builtin_solve_transpose(const void* sp, void* np, double* b) noexcept
+{
+  const auto& s = *static_cast<const BuiltinSymbolic*>(sp);
+  const auto& f = *static_cast<const BuiltinNumeric*>(np);
+  if (f.nblocks > 0) {
+    builtin_solve_transpose_blocks(s, f, b);
+    return Status::ok;
+  }
+  const Index n = s.n;
+  const Index* l_ptr = s.l_ptr.data();
+  const Index* l_col = s.l_col.data();
+  const Index* u_ptr = s.u_ptr.data();
+  const Index* u_col = s.u_col.data();
+  const double* l = f.l.data();
+  const double* u = f.u.data();
+  const double* d = f.d.data();
+  for (Index i = 0; i < n; ++i) {
+    const double yi = b[i] / d[i];
+    b[i] = yi;
+    if (yi != 0.0) {
+      for (Index q = u_ptr[i]; q < u_ptr[i + 1]; ++q) {
+        b[u_col[q]] -= u[q] * yi;
+      }
+    }
+  }
+  for (Index i = n; i-- > 0;) {
+    const double xi = b[i];
+    if (xi != 0.0) {
+      for (Index p = l_ptr[i]; p < l_ptr[i + 1]; ++p) {
+        b[l_col[p]] -= l[p] * xi;
+      }
+    }
+  }
+  return Status::ok;
+}
+
 void builtin_free_numeric(void* np) noexcept
 {
   const std::unique_ptr<BuiltinNumeric> own {static_cast<BuiltinNumeric*>(np)};
@@ -404,7 +832,9 @@ std::size_t builtin_numeric_bytes(const void* np) noexcept
   const auto& f = *static_cast<const BuiltinNumeric*>(np);
   return sizeof(BuiltinNumeric)
       + (sizeof(double)
-         * (f.l.capacity() + f.u.capacity() + f.d.capacity() + f.w.capacity()));
+         * (f.l.capacity() + f.u.capacity() + f.d.capacity() + f.w.capacity()
+            + f.b01.capacity() + f.b10.capacity()))
+      + f.blk.capacity();
 }
 
 std::size_t builtin_fill(const void* np) noexcept
@@ -435,6 +865,7 @@ constexpr Symbolic::Ops k_builtin_ops {
     .free_numeric = builtin_free_numeric,
     .numeric_bytes = builtin_numeric_bytes,
     .fill_nnz = builtin_fill,
+    .solve_transpose = builtin_solve_transpose,
 };
 
 }  // namespace
@@ -445,7 +876,8 @@ namespace detail
 Status builtin_rows(const Pattern& p,
                     Index fill_limit,
                     BuiltinRows& s,
-                    Index& index) noexcept
+                    Index& index,
+                    std::span<const Index> block_starts) noexcept
 {
   try {
     const Index n = p.n;
@@ -478,6 +910,15 @@ Status builtin_rows(const Pattern& p,
     IndexVector<char> mark(n, 0);
     IndexVector<Index> stack;
     IndexVector<Index> row;
+    // declared 2x2 pairs: partner[k] = k + 1, partner[k + 1] = k
+    IndexVector<Index> partner;
+    if (!block_starts.empty()) {
+      partner.assign(n, -1);
+      for (const Index k : block_starts) {
+        partner[k] = k + 1;
+        partner[k + 1] = k;
+      }
+    }
     s.l_ptr.assign(n + 1, 0);
     s.u_ptr.assign(n + 1, 0);
     s.l_col.clear();
@@ -485,13 +926,24 @@ Status builtin_rows(const Pattern& p,
     for (Index i = 0; i < n; ++i) {
       row.clear();
       stack.clear();
-      const auto visit = [&](Index j)
+      const auto add = [&](Index j)
       {
         if (mark[j] == 0) {
           mark[j] = 1;
           row.push_back(j);
           if (j < i) {
             stack.push_back(j);
+          }
+        }
+      };
+      // a pair (k, k+1) before row i enters it whole: a block pivot
+      // eliminates both columns together (and scatters both U rows)
+      const auto visit = [&](Index j)
+      {
+        add(j);
+        if (!partner.empty() && j < i) {
+          if (const Index pj = partner[j]; pj >= 0 && pj < i) {
+            add(pj);
           }
         }
       };
@@ -609,20 +1061,6 @@ struct Registry
   }
 };
 
-/// The LP solver plugins' search path (see SolverRegistry).
-std::vector<std::filesystem::path> plugin_dirs()
-{
-  const auto* env = std::getenv("GTOPT_PLUGIN_DIR");
-  const auto exe = detail::exe_dir();
-  if (sealed::active()) {
-    // The install's plugin directory only; files verified at load.
-    const auto& trusted = sealed::running_trusted_files();
-    return sealed::plugin_search_dirs(
-        env != nullptr ? env : "", exe, trusted ? &*trusted : nullptr);
-  }
-  return detail::plugin_dirs(env != nullptr ? env : "", exe);
-}
-
 }  // namespace
 
 namespace detail
@@ -630,6 +1068,9 @@ namespace detail
 
 std::filesystem::path exe_dir(const std::filesystem::path& self)
 {
+  if (self.empty()) {
+    return platform::executable_path().parent_path();
+  }
   // read_symlink returns the whole target (the old fixed readlink buffer
   // truncated a long path silently)
   std::error_code ec;
@@ -640,21 +1081,18 @@ std::filesystem::path exe_dir(const std::filesystem::path& self)
   return target.parent_path();
 }
 
-std::vector<std::filesystem::path> plugin_dirs(std::string_view env,
-                                               const std::filesystem::path& exe)
+std::vector<std::filesystem::path> plugin_search_dirs()
 {
-  std::vector<std::filesystem::path> dirs;
-  if (!env.empty()) {
-    dirs.emplace_back(env);
+  const auto* env = std::getenv("GTOPT_PLUGIN_DIR");
+  const auto exe = detail::exe_dir();
+  if (sealed::active()) {
+    // The install's plugin directory only; files verified at load.
+    const auto& trusted = sealed::running_trusted_files();
+    return sealed::plugin_search_dirs(
+        env != nullptr ? env : "", exe, trusted ? &*trusted : nullptr);
   }
-  if (!exe.empty()) {
-    dirs.push_back(exe / ".." / "lib" / "gtopt" / "plugins");
-    dirs.push_back(exe / "plugins");
-    dirs.push_back(exe / ".." / "plugins");
-    dirs.push_back(exe);
-  }
-  dirs.emplace_back("/usr/local/lib/gtopt/plugins");
-  return dirs;
+  // Closed by default (closed_runtime.hpp), like the LP solver plugins.
+  return closed_plugin_search_dirs(exe);
 }
 
 }  // namespace detail
@@ -679,27 +1117,62 @@ std::string_view license_of(Backend b)
 
 }  // namespace
 
+namespace
+{
+
+/// The sparse LU plugin kind (plugin_loader.hpp): a versioned table
+/// `gtopt_sparse_lu_backend_v1()`; messages as before the shared loader.
+struct SparseLuPluginKind
+{
+  static constexpr std::string_view label = "sparse LU plugin";
+  static constexpr std::string_view prefix = "libgtopt_sparse_lu_";
+  using Entry = PluginEntry;
+  static constexpr const char* entry_symbol = k_plugin_entry;
+
+  [[nodiscard]] static bool accepts(const Symbolic::Ops& ops) noexcept
+  {
+    return ops.abi == k_backend_abi;
+  }
+
+  [[nodiscard]] static std::string refusal_message(
+      PluginLoadStage stage,
+      const std::filesystem::path& path,
+      std::string_view detail)
+  {
+    switch (stage) {
+      case PluginLoadStage::insecure_location:
+        return std::format(
+            "{} {}: {}", path.string(), k_plugin_refused_marker, detail);
+      case PluginLoadStage::open:
+        return std::format(
+            "{}: {}",
+            path.string(),
+            detail.empty() ? std::string_view {"dlopen"} : detail);
+      case PluginLoadStage::missing_symbol:
+        return std::format("{}: no {}", path.string(), detail);
+      case PluginLoadStage::abi_mismatch:
+        return std::format("{}: ABI mismatch", path.string());
+      default:
+        return std::format("{}: {}", path.string(), detail);
+    }
+  }
+};
+
+using SparseLuLoader = PluginLoader<SparseLuPluginKind>;
+
+}  // namespace
+
 std::string plugin_preload_refusal(const std::filesystem::path& path)
 {
-  if (auto why = insecure_plugin_location(path); !why.empty()) {
-    return std::format(
-        "{} {}: {}", path.string(), k_plugin_refused_marker, why);
+  if (const auto why = insecure_plugin_location(path); !why.empty()) {
+    return SparseLuPluginKind::refusal_message(
+        PluginLoadStage::insecure_location, path, why);
   }
-  if (const auto elf = read_elf_identity(path)) {
-    const auto manifest = read_build_id_manifest(path);
-    const auto d = check_plugin_build_id(
-        path.string(),
-        manifest ? std::optional<std::string_view> {*manifest} : std::nullopt,
-        elf->build_id.empty() ? std::nullopt
-                              : std::optional<std::string_view> {elf->build_id},
-        SolverRegistry::plugin_check_policy());
-    if (d.verdict == IntegrityVerdict::refuse) {
-      return d.message;
-    }
-    if (d.verdict == IntegrityVerdict::warn) {
-      spdlog::warn("{}", d.message);
-    }
+  const auto id = plugin_load::check_build_id(path, plugin_check_policy());
+  if (id.decision.verdict == IntegrityVerdict::refuse) {
+    return id.decision.message;
   }
+  plugin_load::log_warning(id.decision);
   return {};
 }
 
@@ -714,72 +1187,20 @@ namespace
 // A handle is opened at most once per backend and search directory at
 // the first registry use; the OS reclaims it at exit.
 
-/// Pre-load integrity checks, then dlopen (sealed: from the verified
-/// descriptor).  The handle, or why the file is refused.
-[[nodiscard]] std::expected<void*, std::string> open_plugin(
-    const std::filesystem::path& path)
+/// Pre-load checks, open, build tag, entry point and table ABI
+/// (plugin_loader.hpp), then the backend id of the table.
+[[nodiscard]] std::expected<const Symbolic::Ops*, std::string> load_plugin(
+    const std::filesystem::path& path, Backend b)
 {
-  // Same integrity checks as the LP / NLP plugins before and after the
-  // dlopen (location, build-id manifest, build tag).
-  if (auto why = plugin_preload_refusal(path); !why.empty()) {
-    return std::unexpected(std::move(why));
+  auto ops = SparseLuLoader::load(path, plugin_check_policy());
+  if (!ops) {
+    return std::unexpected(std::move(ops.error().message));
   }
-  if (sealed::active()) {
-    // Verified against the signed install manifest, loaded from the
-    // verified descriptor (include/gtopt/sealed_loader.hpp).
-    auto verified = sealed::dlopen_running(path, RTLD_NOW | RTLD_LOCAL);
-    if (!verified) {
-      return std::unexpected(
-          sealed::load_refusal("sparse LU plugin", path, verified.error()));
-    }
-    return *verified;
+  if ((*ops)->backend != b) {
+    return std::unexpected(SparseLuPluginKind::refusal_message(
+        PluginLoadStage::abi_mismatch, path, {}));
   }
-  void* h = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (h == nullptr) {
-    const char* err = ::dlerror();
-    return std::unexpected(
-        std::format("{}: {}", path.string(), err != nullptr ? err : "dlopen"));
-  }
-  return h;
-}
-
-/// Post-load checks of an open plugin `h` for backend `b`: the build
-/// tag, the entry point and the table's ABI / backend.  The table, or
-/// why it is refused (the handle stays open, see above).
-[[nodiscard]] std::expected<const Symbolic::Ops*, std::string> check_plugin(
-    void* h, const std::filesystem::path& path, Backend b)
-{
-  using tag_fn = const char* (*)();
-  // dlsym returns void*; POSIX guarantees the conversion.
-  void* tag_sym = ::dlsym(h, "gtopt_plugin_build_tag");
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* tag = reinterpret_cast<tag_fn>(tag_sym);
-  const char* t = tag != nullptr ? tag() : nullptr;
-  const auto d = check_plugin_build_tag(
-      path.string(),
-      build_info().build_tag,
-      t != nullptr ? std::optional<std::string_view> {t} : std::nullopt,
-      SolverRegistry::plugin_check_policy());
-  if (d.verdict == IntegrityVerdict::refuse) {
-    return std::unexpected(d.message);
-  }
-  if (d.verdict == IntegrityVerdict::warn) {
-    spdlog::warn("{}", d.message);
-  }
-  auto* sym = ::dlsym(h, k_plugin_entry);
-  if (sym == nullptr) {
-    return std::unexpected(
-        std::format("{}: no {}", path.string(), k_plugin_entry));
-  }
-  // dlsym returns void*; POSIX guarantees the object-to-function
-  // pointer conversion, which C++ only spells as reinterpret_cast.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  const auto entry_point = reinterpret_cast<PluginEntry>(sym);
-  const auto* ops = entry_point();
-  if (ops == nullptr || ops->abi != k_backend_abi || ops->backend != b) {
-    return std::unexpected(std::format("{}: ABI mismatch", path.string()));
-  }
-  return ops;
+  return *ops;
 }
 
 /// Find, open and check the plugin of `b` along the search path.
@@ -787,19 +1208,15 @@ void probe_plugin(Registry& r, Backend b)
 {
   auto& slot_entry = r.at(b);
   auto& info = slot_entry.info;
-  const auto file = std::format("libgtopt_sparse_lu_{}.so", backend_name(b));
-  for (const auto& dir : plugin_dirs()) {
+  const auto file = std::format(
+      "libgtopt_sparse_lu_{}{}", backend_name(b), platform::plugin_suffix);
+  for (const auto& dir : detail::plugin_search_dirs()) {
     std::error_code ec;
     const auto path = std::filesystem::weakly_canonical(dir / file, ec);
     if (ec || !std::filesystem::is_regular_file(path, ec)) {
       continue;
     }
-    const auto h = open_plugin(path);
-    if (!h) {
-      info.note = h.error();
-      continue;
-    }
-    const auto ops = check_plugin(*h, path, b);
+    const auto ops = load_plugin(path, b);
     if (!ops) {
       info.note = ops.error();
       continue;
@@ -914,6 +1331,73 @@ std::string invalid_options(const Options& opts)
         "growth_limit must be 0 (off) or a finite value >= 1 (got {})",
         opts.growth_limit);
   }
+  if (opts.refine_max_iter < 0) {
+    return std::format("refine_max_iter must be >= 0 (got {})",
+                       opts.refine_max_iter);
+  }
+  if (!std::isfinite(opts.refine_tol) || opts.refine_tol < 0.0) {
+    return std::format("refine_tol must be finite and >= 0 (got {})",
+                       opts.refine_tol);
+  }
+  if (opts.pivot_perturbation) {
+    if (opts.refine_max_iter < 1 && !opts.caller_refines) {
+      return "pivot_perturbation needs refinement: refine_max_iter >= 1, "
+             "or caller_refines when the caller corrects the solves itself "
+             "(FGMRES); the perturbed factors alone solve A + E, not A";
+    }
+    if (opts.pivot_mode != PivotMode::relative) {
+      return "pivot_perturbation needs pivot_mode relative (the perturbation "
+             "is sqrt(eps) times the row scale of the relative test)";
+    }
+    if (opts.perturbation_limit < 1) {
+      return std::format(
+          "perturbation_limit must be >= 1 with pivot_perturbation (got {})",
+          opts.perturbation_limit);
+    }
+    if (!(opts.pivot_tolerance < k_sqrt_eps)) {
+      return std::format(
+          "pivot_perturbation needs pivot_tolerance < sqrt(eps) = {} (got "
+          "{}): the perturbed pivot must pass the test",
+          k_sqrt_eps,
+          opts.pivot_tolerance);
+    }
+  }
+  return {};
+}
+
+/// Why `opts.block_pivot_starts` is unusable for an n x n pattern, or
+/// empty: k in [0, n − 2], strictly increasing by >= 2 (disjoint pairs),
+/// relative pivot mode.
+std::string block_pivot_defect(const Options& opts, Index n)
+{
+  const auto& starts = opts.block_pivot_starts;
+  if (starts.empty()) {
+    return {};
+  }
+  if (opts.pivot_mode != PivotMode::relative) {
+    return "block_pivot_starts needs pivot_mode relative (the 2x2 test "
+           "uses the row scales of the relative test)";
+  }
+  Index prev = -2;
+  for (std::size_t j = 0; j < starts.size(); ++j) {
+    const Index k = starts[j];
+    if (k < 0 || k > n - 2) {
+      return std::format(
+          "block_pivot_starts[{}] = {} is outside [0, n - 2 = {}]",
+          j,
+          k,
+          n - 2);
+    }
+    if (k < prev + 2) {
+      return std::format(
+          "block_pivot_starts[{}] = {}: pairs must be increasing and "
+          "disjoint (after {})",
+          j,
+          k,
+          prev);
+    }
+    prev = k;
+  }
   return {};
 }
 
@@ -1013,8 +1497,9 @@ Backend choose_auto(Index /*n*/, int /*threads*/)
   // size and thread count.  Through the Newton loop it matched or beat
   // KLU on IEEE 118 and ACTIVSg2000 at 1-16 threads with less memory per
   // thread and no allocation after the first factor; SuperLU and Eigen
-  // were 2-4x slower.  Its tiny-pivot failures fall back to a re-pivot or
-  // the dense LU in the caller, so no backend is needed for robustness.
+  // were 2-4x slower.  There is no automatic fallback to another backend:
+  // a builtin failure (singular / tiny_pivot / growth) is returned to the
+  // caller, and a pivoting backend runs only when it is named.
   return Backend::builtin;
 }
 
@@ -1027,7 +1512,7 @@ Symbolic::Symbolic(Backend backend,
     , m_pattern_(std::move(pattern))
     , m_ops_(ops)
     , m_handle_(handle, SymbolicDeleter {.ops = ops})
-    , m_opts_(opts)
+    , m_opts_(std::move(opts))
 {
 }
 
@@ -1066,6 +1551,9 @@ Expected<SymbolicPtr> analyze(Backend backend,
   if (const auto why = invalid_options(opts); !why.empty()) {
     return std::unexpected(make_error(backend, Status::invalid, -1, why));
   }
+  if (const auto why = block_pivot_defect(opts, pattern.n); !why.empty()) {
+    return std::unexpected(make_error(backend, Status::invalid, -1, why));
+  }
   // written through `void**` by the backend, then owned by Symbolic
   void* handle = nullptr;  // NOLINT(misc-const-correctness)
   Index index = -1;
@@ -1100,6 +1588,15 @@ namespace
   mix(o.profile ? 1U : 0U);
   mix(std::to_underlying(o.pivot_mode));
   mix_real(o.growth_limit);
+  mix(std::bit_cast<std::uint32_t>(o.refine_max_iter));
+  mix_real(o.refine_tol);
+  mix(o.pivot_perturbation ? 1U : 0U);
+  mix(std::bit_cast<std::uint32_t>(o.perturbation_limit));
+  mix(o.caller_refines ? 1U : 0U);
+  mix(o.block_pivot_starts.size());
+  for (const Index k : o.block_pivot_starts) {
+    mix(std::bit_cast<std::uint32_t>(k));
+  }
   mix(std::bit_cast<std::uint32_t>(p.n));
   mix(std::bit_cast<std::uint32_t>(p.col_ptr.size()));
   for (const Index v : p.col_ptr) {
@@ -1175,6 +1672,17 @@ Numeric::Numeric(SymbolicPtr symbolic) noexcept
 
 namespace
 {
+/// The builtin numeric object behind `handle` when `sym` is the builtin
+/// backend (same TU: its per-factor counters reach `NumericStats`
+/// without a backend-table entry), else nullptr.
+[[nodiscard]] const BuiltinNumeric* builtin_numeric(const Symbolic& sym,
+                                                    const void* handle) noexcept
+{
+  return sym.ops() == &k_builtin_ops && handle != nullptr
+      ? static_cast<const BuiltinNumeric*>(handle)
+      : nullptr;
+}
+
 using Clock = std::chrono::steady_clock;
 double since(Clock::time_point t0)
 {
@@ -1215,6 +1723,7 @@ Expected<> Numeric::factor(std::span<const double> values)
     m_stats_.factor_seconds += since(t0);
   }
   m_factored_ = st == Status::ok;
+  note_builtin_factor();
   if (st != Status::ok) {
     return std::unexpected(
         make_error(sym.backend(), st, index, status_text(st)));
@@ -1244,11 +1753,44 @@ Expected<> Numeric::refactor(std::span<const double> values)
     m_stats_.factor_seconds += since(t0);
   }
   m_factored_ = st == Status::ok;
+  note_builtin_factor();
   if (st != Status::ok) {
     return std::unexpected(
         make_error(sym.backend(), st, index, status_text(st)));
   }
   return {};
+}
+
+void Numeric::note_builtin_factor() noexcept
+{
+  const auto* f = builtin_numeric(*m_symbolic_, m_handle_.get());
+  if (f == nullptr) {
+    return;
+  }
+  m_stats_.last_perturbations = f->perturbations;
+  m_stats_.perturbations += f->perturbations;
+  m_stats_.last_block_pivots = f->nblocks;
+  m_stats_.block_pivots += f->nblocks;
+  m_stats_.last_growth = f->growth;
+  m_stats_.last_row_growth = f->row_growth;
+  m_stats_.last_row_growth_row = f->row_growth_row;
+  m_stats_.max_growth = std::max(m_stats_.max_growth, f->growth);
+}
+
+Status Numeric::raw_solve(std::span<double> rhs, bool transpose)
+{
+  const auto& sym = *m_symbolic_;
+  const bool prof = sym.options().profile;
+  const auto t0 = prof ? Clock::now() : Clock::time_point {};
+  const auto* ops = sym.ops();
+  const auto st = transpose
+      ? ops->solve_transpose(sym.handle(), m_handle_.get(), rhs.data())
+      : ops->solve(sym.handle(), m_handle_.get(), rhs.data());
+  ++m_stats_.solves;
+  if (prof) {
+    m_stats_.solve_seconds += since(t0);
+  }
+  return st;
 }
 
 Expected<> Numeric::solve(std::span<double> rhs)
@@ -1261,26 +1803,245 @@ Expected<> Numeric::solve(std::span<double> rhs)
         .message = "sparse LU: solve before a factor / wrong rhs size",
     });
   }
-  const auto& sym = *m_symbolic_;
-  const bool prof = sym.options().profile;
-  const auto t0 = prof ? Clock::now() : Clock::time_point {};
-  const auto st = sym.ops()->solve(sym.handle(), m_handle_.get(), rhs.data());
-  ++m_stats_.solves;
-  if (prof) {
-    m_stats_.solve_seconds += since(t0);
+  const auto st = raw_solve(rhs, /*transpose=*/false);
+  if (st != Status::ok) {
+    return std::unexpected(
+        make_error(m_symbolic_->backend(), st, -1, status_text(st)));
   }
+  return {};
+}
+
+Expected<> Numeric::solve_transpose(std::span<double> rhs)
+{
+  if (!factored() || std::cmp_not_equal(rhs.size(), m_symbolic_->pattern().n)) {
+    return std::unexpected(Error {
+        .status = Status::invalid,
+        .message =
+            "sparse LU: transpose solve before a factor / wrong rhs size",
+    });
+  }
+  const auto& sym = *m_symbolic_;
+  if (sym.ops()->solve_transpose == nullptr) {
+    return std::unexpected(Error {
+        .status = Status::unavailable,
+        .message = std::format("sparse LU {}: no transpose solve",
+                               backend_name(sym.backend())),
+    });
+  }
+  const auto st = raw_solve(rhs, /*transpose=*/true);
   if (st != Status::ok) {
     return std::unexpected(make_error(sym.backend(), st, -1, status_text(st)));
   }
   return {};
 }
 
+Expected<> Numeric::solve(std::span<const double> values, std::span<double> rhs)
+{
+  return refined_solve(values, rhs, /*transpose=*/false);
+}
+
+Expected<> Numeric::solve_transpose(std::span<const double> values,
+                                    std::span<double> rhs)
+{
+  return refined_solve(values, rhs, /*transpose=*/true);
+}
+
+namespace
+{
+/// r = b − op(A) x and den = |op(A)||x| + |b| (op(A) = A or A^T, A in
+/// the CSC order of `p`); returns berr = max_i |r_i| / den_i, 0/0 read
+/// as 0, anything else non-finite as +Inf.  No allocation.
+double residual_berr(const Pattern& p,
+                     const double* v,
+                     const double* x,
+                     const double* b,
+                     double* r,
+                     double* den,
+                     bool transpose) noexcept
+{
+  const Index n = p.n;
+  const Index* col_ptr = p.col_ptr.data();
+  const Index* row_idx = p.row_idx.data();
+  if (transpose) {
+    // (A^T x)_j = column j of A dotted with x
+    for (Index j = 0; j < n; ++j) {
+      double acc = b[j];
+      double mag = std::abs(b[j]);
+      for (Index q = col_ptr[j]; q < col_ptr[j + 1]; ++q) {
+        const double xi = x[row_idx[q]];
+        acc -= v[q] * xi;
+        mag += std::abs(v[q]) * std::abs(xi);
+      }
+      r[j] = acc;
+      den[j] = mag;
+    }
+  } else {
+    for (Index i = 0; i < n; ++i) {
+      r[i] = b[i];
+      den[i] = std::abs(b[i]);
+    }
+    for (Index j = 0; j < n; ++j) {
+      const double xj = x[j];
+      const double axj = std::abs(xj);
+      for (Index q = col_ptr[j]; q < col_ptr[j + 1]; ++q) {
+        r[row_idx[q]] -= v[q] * xj;
+        den[row_idx[q]] += std::abs(v[q]) * axj;
+      }
+    }
+  }
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  double berr = 0.0;
+  for (Index i = 0; i < n; ++i) {
+    const double ri = std::abs(r[i]);
+    if (ri == 0.0 && den[i] == 0.0) {
+      continue;  // 0 / 0: an empty row solved exactly
+    }
+    const double q = ri / den[i];
+    if (!std::isfinite(q)) {
+      return inf;  // NaN / Inf, or a residual over a zero denominator
+    }
+    berr = std::max(berr, q);
+  }
+  return berr;
+}
+}  // namespace
+
+Expected<> Numeric::refined_solve(std::span<const double> values,
+                                  std::span<double> rhs,
+                                  bool transpose)
+{
+  if (!m_symbolic_
+      || std::cmp_not_equal(values.size(), m_symbolic_->pattern().nnz()))
+  {
+    return std::unexpected(Error {
+        .status = Status::invalid,
+        .message = "sparse LU: refined solve with a wrong value count",
+    });
+  }
+  const auto& sym = *m_symbolic_;
+  const auto max_iter = sym.options().refine_max_iter;
+  if (max_iter <= 0) {
+    return transpose ? solve_transpose(rhs) : solve(rhs);  // off: plain
+  }
+  const auto n = static_cast<std::size_t>(sym.pattern().n);
+  if (!factored() || rhs.size() != n) {
+    return transpose ? solve_transpose(rhs) : solve(rhs);  // their error
+  }
+  if (m_ref_b_.size() != n) {
+    m_ref_b_.assign(n, 0.0);
+    m_ref_r_.assign(n, 0.0);
+    m_ref_den_.assign(n, 0.0);
+    m_ref_x_.assign(n, 0.0);
+  }
+  std::ranges::copy(rhs, m_ref_b_.begin());
+  if (auto r = transpose ? solve_transpose(rhs) : solve(rhs); !r) {
+    return r;
+  }
+  const auto& p = sym.pattern();
+  const double* v = values.data();
+  const double* x = rhs.data();
+  const auto berr_of = [&]
+  {
+    return residual_berr(p,
+                         v,
+                         x,
+                         m_ref_b_.data(),
+                         m_ref_r_.data(),
+                         m_ref_den_.data(),
+                         transpose);
+  };
+  double best = berr_of();
+  ++m_stats_.refined_solves;
+  m_stats_.last_berr_initial = best;
+  std::int32_t steps = 0;
+  const double tol = sym.options().refine_tol;
+  while (steps < max_iter && best > tol) {
+    std::ranges::copy(rhs, m_ref_x_.begin());
+    // the correction d = op(A)^-1 r, in place in r
+    if (const auto st = raw_solve(m_ref_r_, transpose); st != Status::ok) {
+      std::ranges::copy(m_ref_x_, rhs.begin());
+      break;  // keep the best x; the solve itself worked once
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+      rhs[i] += m_ref_r_[i];
+    }
+    ++steps;
+    const double berr = berr_of();
+    if (!(berr < best)) {
+      // no progress: undo, so berr never grows (Arioli–Demmel–Duff)
+      std::ranges::copy(m_ref_x_, rhs.begin());
+      break;
+    }
+    const bool stagnating = berr > 0.5 * best;
+    best = berr;
+    if (stagnating) {
+      break;  // not halved: further steps would not pay
+    }
+  }
+  m_stats_.refine_steps += steps;
+  m_stats_.last_refine_steps = steps;
+  m_stats_.last_berr = best;
+  return {};
+}
+
 std::size_t Numeric::memory_bytes() const noexcept
 {
   return sizeof(*this)
+      + (sizeof(double)
+         * (m_ref_b_.capacity() + m_ref_r_.capacity() + m_ref_den_.capacity()
+            + m_ref_x_.capacity()))
       + (m_handle_ != nullptr
              ? m_symbolic_->ops()->numeric_bytes(m_handle_.get())
              : 0);
+}
+
+void multiply(const Pattern& p,
+              std::span<const double> values,
+              std::span<const double> x,
+              std::span<double> y,
+              bool transpose) noexcept
+{
+  const Index n = p.n;
+  const Index* col_ptr = p.col_ptr.data();
+  const Index* row_idx = p.row_idx.data();
+  const double* v = values.data();
+  const double* xp = x.data();
+  double* yp = y.data();
+  if (transpose) {
+    for (Index j = 0; j < n; ++j) {
+      double acc = 0.0;
+      for (Index q = col_ptr[j]; q < col_ptr[j + 1]; ++q) {
+        acc += v[q] * xp[row_idx[q]];
+      }
+      yp[j] = acc;
+    }
+    return;
+  }
+  std::fill_n(yp, n, 0.0);
+  for (Index j = 0; j < n; ++j) {
+    const double xj = xp[j];
+    for (Index q = col_ptr[j]; q < col_ptr[j + 1]; ++q) {
+      yp[row_idx[q]] += v[q] * xj;
+    }
+  }
+}
+
+std::optional<double> backward_error(const Pattern& p,
+                                     std::span<const double> values,
+                                     std::span<const double> x,
+                                     std::span<const double> b,
+                                     bool transpose)
+{
+  const auto n = static_cast<std::size_t>(std::max<Index>(p.n, 0));
+  if (p.col_ptr.size() != p.n + 1 || std::cmp_not_equal(values.size(), p.nnz())
+      || x.size() != n || b.size() != n)
+  {
+    return std::nullopt;
+  }
+  std::vector<double> r(n, 0.0);
+  std::vector<double> den(n, 0.0);
+  return residual_berr(
+      p, values.data(), x.data(), b.data(), r.data(), den.data(), transpose);
 }
 
 std::size_t Numeric::fill_nnz() const noexcept

@@ -45,6 +45,7 @@
 #include <gtopt/field_sched.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object.hpp>
+#include <gtopt/reservoir_enums.hpp>
 #include <gtopt/right_bound_rule.hpp>
 #include <gtopt/stage_enums.hpp>
 
@@ -124,6 +125,11 @@ struct VolumeRight
                                  ///< [$/hm³] — per-(stage, block); accepts
                                  ///< a scalar (broadcasts), a 2-D nested
                                  ///< array, or a file-backed schedule.
+  /// How `ecost` enters the objective: `per_stage` (default when unset)
+  /// charges it once per stage on the stage-end volume (PLP
+  /// `FVol · EconInvernCosto`, genpdmaule.f:529); `per_block` (legacy,
+  /// before 2026-12) on every block's volume, N times per N-block stage.
+  std::optional<StorageEcostMode> ecost_mode {};
   OptReal eini {};  ///< Initial accumulated volume at start of horizon [hm³]
   OptReal efin {};  ///< Minimum required accumulated volume at end [hm³]
   OptReal efin_cost {};  ///< Penalty cost per unit of `efin` shortfall

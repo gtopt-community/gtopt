@@ -36,16 +36,20 @@
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "solver_test_helpers.hpp"
+
 using namespace gtopt;
 
-TEST_CASE(
-    "fix_mip_and_resolve_duals - committed duals per solver plugin")  // NOLINT
+TEST_CASE("fix_mip_and_resolve_duals - committed duals per solver plugin"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
 
   bool tested_any = false;
-  for (const auto& name : reg.available_solvers()) {
+  // One MIP solver by default; GTOPT_TEST_SOLVERS=all sweeps every one.
+  for (const auto& name : gtopt::solver_test::select_sweep_solvers(
+           [&](const std::string& n) { return reg.supports_mip(n); }))
+  {
     if (!reg.supports_mip(name)) {
       continue;  // LP-only backend (e.g. clp) — fix-integers is a no-op there
     }

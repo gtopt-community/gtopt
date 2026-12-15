@@ -507,6 +507,7 @@ def build_recipes_for_cell(
     clamp_negative_lmp: bool = False,
     neg_lmp_emissions: str = NEG_LMP_EMISSIONS_DEFAULT,
     lme: Optional[LmeCellInputs] = None,
+    emission_rate_by_uid: Optional[dict[int, float]] = None,
 ) -> tuple[list[RecipeRow], list[RecipeRow]]:
     """Build (price_recipe_rows, emission_recipe_rows) for one cell.
 
@@ -527,6 +528,12 @@ def build_recipes_for_cell(
     signed ``Line/flow_cost`` and ideally the generator rc; when it
     cannot be trusted the row keeps the zone / walk-up value and sets
     ``lme_status = "fallback"`` with ``lme_fallback_reason``.
+
+    ``emission_rate_by_uid`` overrides the emission rate ``e*`` of the
+    given units in this cell (zone and sensitivity attribution alike):
+    the consequential rate of a plant fed from an LNG tank, whose own
+    combustion rate is not its marginal emission
+    (:func:`gtopt_marginal_units.lng.tank_fed_rates`).
 
     The two lists have identical ``marginal_gen_uids`` and
     ``marginal_weights`` per the He, Tsang & Chen theorem — only
@@ -607,7 +614,9 @@ def build_recipes_for_cell(
         # Resolve formula data per FormulaKind.
         kind_str = zres.formula_kind
         marginal_uids = list(zres.marginal_gen_uids)
-        weights, mcs, ems = _formula_data(kind_str, marginal_uids, gen_by_uid)
+        weights, mcs, ems = _formula_data(
+            kind_str, marginal_uids, gen_by_uid, emission_rate_by_uid
+        )
 
         # Negative-LMP labelling.  A negative zone lambda_z cannot come
         # from a thermal marginal (thermal SRMC > 0 always), but it IS
@@ -954,7 +963,13 @@ def build_recipes_for_cell(
             (gen_by_uid.get(int(u)) is not None and gen_by_uid[int(u)].is_cogen)
             for u in marginal_uids
         )
-        if direct_em > tol.eps and not marginal_all_cogen:
+        # A tank-fed LNG marginal carries its consequential rate already
+        # (``emission_rate_by_uid``; 0 or negative is a real value, not
+        # a missing one): no walk-up.
+        marginal_overridden = any(
+            int(u) in (emission_rate_by_uid or {}) for u in marginal_uids
+        )
+        if marginal_overridden or (direct_em > tol.eps and not marginal_all_cogen):
             # Direct marginal already emits — consequential = direct.
             cons_rate = direct_em
             cons_uid = marginal_uids[0] if marginal_uids else None
@@ -996,8 +1011,8 @@ def build_recipes_for_cell(
         # That walked-up thermal is NOT generating — comparing its
         # SRMC to the bus dual is meaningless.  The only physically-
         # defensible per-MWh correction is the gen's own static
-        # ``lossfactor`` (typically aux-use / station-service fraction;
-        # plexos2gtopt populates it from ``Generator.aux_use``).  When
+        # ``lossfactor`` (its loss / penalty factor; plexos2gtopt sets it
+        # only as an approximation of applied PLEXOS auxiliary use).  When
         # ``cons_uid == marginal_uids[0]`` (direct == consequential
         # shortcut for a thermal marginal that already emits), keep
         # the LP-derived ``scale`` since the LP signal IS available
@@ -1110,6 +1125,7 @@ def build_recipes_for_cell(
                         else dict.fromkeys(zone_of, float(demand_fail_cost))
                     ),
                     tol=tol,
+                    rate_by_uid=emission_rate_by_uid,
                 )
             res = lme_results[bus_uid]
             lme_row_method = "sensitivity"
@@ -1188,6 +1204,7 @@ def _sensitivity_lme_for_cell(
     srmc_by_uid: Optional[dict[int, float]],
     rationing_cost_by_bus: dict[int, float],
     tol: Tolerances,
+    rate_by_uid: Optional[dict[int, float]] = None,
 ) -> dict[int, LmeResult]:
     """Sensitivity LME of every bus of one cell (``_lme``).
 
@@ -1208,6 +1225,7 @@ def _sensitivity_lme_for_cell(
         line_flow_by_uid=lme.line_flow_by_uid,
         rationing_cost_by_bus=rationing_cost_by_bus,
         storage_rate=_storage_rate,
+        rate_by_uid=rate_by_uid,
         tol=tol,
     )
 
@@ -1216,8 +1234,14 @@ def _formula_data(
     kind: str,
     marginal_uids: list[int],
     gen_by_uid: dict,
+    emission_rate_by_uid: Optional[dict[int, float]] = None,
 ) -> tuple[list[float], list[float], list[float]]:
-    """Resolve (weights, mcs, ems) for the given FormulaKind."""
+    """Resolve (weights, mcs, ems) for the given FormulaKind.
+
+    ``emission_rate_by_uid`` overrides a unit's own emission rate (the
+    consequential rate of an LNG tank-fed plant).
+    """
+    overrides = emission_rate_by_uid or {}
     if not marginal_uids:
         return [], [], []
     weights = [1.0 / len(marginal_uids)] * len(marginal_uids)
@@ -1230,6 +1254,9 @@ def _formula_data(
             ems.append(float("nan"))
             continue
         mcs.append(float(g.declared_MC) if g.declared_MC is not None else float("nan"))
+        if uid in overrides:
+            ems.append(float(overrides[uid]))
+            continue
         ems.append(
             float(g.emission_rate) if g.emission_rate is not None else float("nan")
         )

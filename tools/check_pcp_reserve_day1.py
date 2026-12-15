@@ -18,11 +18,13 @@ case: see ``integration_test/README_pcp_reserve_day1.md``.
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+import gtopt_result_stream
+import pandas as pd
 
 BUS = "Polpaico220"
 ZONE = "CPF10s"
@@ -32,37 +34,30 @@ HOURS = 24
 
 
 def _read_table(out: Path, cls: str, field: str) -> list[dict[str, float]]:
-    """Rows of ``out/cls/field.{csv,parquet}`` as dicts (block, uid, value)."""
-    csv_path = out / cls / f"{field}.csv"
-    if csv_path.exists():
-        with csv_path.open(newline="") as fh:
-            raw = list(csv.DictReader(fh))
-    else:
-        pq = out / cls / f"{field}.parquet"
-        if not pq.exists():
-            raise FileNotFoundError(f"{cls}/{field} not found under {out}")
-        import pandas as pd  # pylint: disable=import-outside-toplevel
+    """Rows (block, uid, value) of stream ``<cls>/<field>``.
 
-        raw = pd.read_parquet(pq).to_dict("records")
+    Any layout (``output_partition`` per_scene / per_phase, CSV or
+    Parquet, shards or a single file, long or legacy wide ``uid:<n>``),
+    read through ``gtopt_shared.output_reader``.
+    """
+    df = gtopt_result_stream.read_stream(out, f"{cls}/{field}")
+    if df is None:
+        raise FileNotFoundError(f"{cls}/{field} not found under {out}")
     rows: list[dict[str, float]] = []
-    for r in raw:
-        keys = {str(k).strip('"'): v for k, v in r.items()}
-        if "uid" in keys and "value" in keys:
+    if {"uid", "value"}.issubset(df.columns):
+        for block, uid, value in zip(df["block"], df["uid"], df["value"], strict=True):
             rows.append(
-                {
-                    "block": float(keys["block"]),
-                    "uid": float(keys["uid"]),
-                    "value": float(keys["value"]),
-                }
+                {"block": float(block), "uid": float(uid), "value": float(value)}
             )
-            continue
-        for k, v in keys.items():  # wide layout: uid:<n> columns
-            if k.startswith("uid:") and v not in ("", None):
+        return rows
+    for col in (c for c in df.columns if str(c).startswith("uid:")):
+        for block, value in zip(df["block"], df[col], strict=True):
+            if pd.notna(value):
                 rows.append(
                     {
-                        "block": float(keys["block"]),
-                        "uid": float(k[4:]),
-                        "value": float(v),
+                        "block": float(block),
+                        "uid": float(col[4:]),
+                        "value": float(value),
                     }
                 )
     return rows

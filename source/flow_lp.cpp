@@ -22,13 +22,16 @@
 #include <optional>
 #include <stdexcept>
 
+#include <gtopt/active_ref.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/flow_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/system_lp.hpp>
+#include <gtopt/turbine_lp.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -53,6 +56,13 @@ FlowLP::FlowLP(const Flow& pflow, const InputContext& ic)
   }
 }
 
+bool FlowLP::is_built(const SystemContext& sc, const StageLP& stage) const
+{
+  return is_active(stage)
+      && (!has_junction()
+          || sc.element<JunctionLP>(junction_sid()).is_active(stage));
+}
+
 bool FlowLP::add_to_lp(SystemContext& sc,
                        const ScenarioLP& scenario,
                        const StageLP& stage,
@@ -69,6 +79,10 @@ bool FlowLP::add_to_lp(SystemContext& sc,
   if (has_junction()) {
     junction_ptr = &sc.element<JunctionLP>(junction_sid());
     if (!junction_ptr->is_active(stage)) {
+      warn_ref_once(Element::class_name.full_name(),
+                    uid(),
+                    "flow (junction out of service)",
+                    junction_ptr->uid());
       return true;
     }
   }
@@ -89,8 +103,19 @@ bool FlowLP::add_to_lp(SystemContext& sc,
   // inflows through `update_aperture`, which pins flow COLUMNS — a folded
   // inflow has no column and would silently keep the base scenario's
   // hydrology in every aperture / sampled LP.
+  //
+  // Also never for a flow a flow-mode Turbine converts: its conversion
+  // row `gen ≤ rate · flow` needs the column.  Folding it left the turbine
+  // with no flow column, so it closed its generator (lp_reduction turned
+  // the plant off — not optimum-neutral).
+  if (!m_feeds_turbine_.has_value()) {
+    m_feeds_turbine_ = std::ranges::any_of(
+        sc.elements<TurbineLP>(),
+        [&](const TurbineLP& t)
+        { return t.uses_flow() && &sc.element<FlowLP>(t.flow_sid()) == this; });
+  }
   const bool reduce_fixed_flow = sc.options().lp_reduction()
-      && !has_inflow_model
+      && !has_inflow_model && !*m_feeds_turbine_
       && sc.options().method_type_enum() == MethodType::monolithic;
 
   // ── AR(1) inflow model: resolve this stage's lag ─────────────────────
@@ -124,7 +149,7 @@ bool FlowLP::add_to_lp(SystemContext& sc,
       // equality row (design doc §3): the flow would be both a costed
       // decision and an AR-determined quantity.  Unsupported in v1.
       warn_once_per_key(
-          std::format("Flow:{}:inflow_model_ignored", uid()),
+          WarnKey {"Flow:inflow_model_ignored", uid()},
           "Flow {}: inflow_model is ignored at stage {} (and every other "
           "stage with fcost) because fcost is set (unsupported "
           "combination, see docs/formulation/sddp-ar-inflows.md §3).  "
@@ -197,6 +222,9 @@ bool FlowLP::add_to_lp(SystemContext& sc,
   std::optional<ColIndex> ar_last_flow_col;
 
   BIndexHolder<double> folded_discharge;
+  if (reduce_fixed_flow && junction_ptr != nullptr) {
+    map_reserve(folded_discharge, blocks.size());
+  }
   for (auto&& block : blocks) {
     const auto buid = block.uid();
 
@@ -306,7 +334,6 @@ bool FlowLP::add_to_lp(SystemContext& sc,
         StateVariable::key(
             scenario, stage, Element::class_name, uid(), InflowName),
         last_col,
-        /*scost=*/0.0,
         /*var_scale=*/lp.get_col_scale(last_col),
         make_stage_context(scenario.uid(), stage.uid()));
   }
@@ -361,7 +388,7 @@ bool FlowLP::add_to_output(OutputContext& out) const
 bool FlowLP::update_aperture(
     LinearInterface& li,
     const ScenarioLP& base_scenario,
-    const std::function<std::optional<double>(StageUid, BlockUid)>& value_fn,
+    compat::function_ref<std::optional<double>(StageUid, BlockUid)> value_fn,
     const StageLP& stage) const
 {
   if (!is_active(stage)) {

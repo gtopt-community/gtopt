@@ -54,8 +54,16 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from gtopt_shared.case_csv import store_csv
+from gtopt_shared.csv_dialect import CsvSettings, read_csv_with_dialect
 from gtopt_shared.csv_io import write_csv
 from gtopt_shared.dataframe import to_long_layout, write_parquet
+from gtopt_shared.output_reader import (
+    MixedLayoutError,
+    find_stream,
+    list_streams,
+    read_stream_pandas,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -577,6 +585,7 @@ def _detect_time_column(df: pd.DataFrame, requested: str) -> str:
 def load_timeseries(
     path: Path,
     time_column: str = "datetime",
+    csv_settings: CsvSettings | None = None,
 ) -> tuple[pd.DataFrame, str]:
     """Load a time-series file (CSV or Parquet) and attach helper columns.
 
@@ -590,7 +599,11 @@ def load_timeseries(
     time_column:
         Name of the datetime column.  Common alternatives are tried
         automatically if the exact name is not found.
-
+    csv_settings:
+        Dialect of a CSV input (default auto: a ``;`` file is read as the
+        semicolon/decimal-comma dialect with a warning; an undecidable file
+        raises :class:`~gtopt_shared.csv_dialect.CsvDialectError`,
+        ).
     Returns
     -------
     tuple[pd.DataFrame, str]
@@ -600,7 +613,7 @@ def load_timeseries(
     if path.suffix.lower() == ".parquet":
         df = pd.read_parquet(path)
     else:
-        df = pd.read_csv(path)
+        df = read_csv_with_dialect(path, csv_settings)
 
     col = _detect_time_column(df, time_column)
     df = df.copy()
@@ -679,10 +692,16 @@ def _agg_cell(
     bl_uid: int,
     bl_hours: list[int],
 ) -> dict[str, Any]:
-    """Aggregate one (stage, block) cell; return NaN dict if empty."""
+    """Aggregate one (stage, block) cell; return NaN dict if empty.
+
+    An empty cell means the input series does not cover that stage's
+    months / block's hours (partial year, wrong ``--year``, time-zone
+    shift): a WARNING, never a silent NaN.
+    """
     if cell_df.empty:
-        logger.debug(
-            "No data for stage %d months=%s, block %d hours=%s – NaN",
+        logger.warning(
+            "input has no rows for stage %d (months %s), block %d (hours %s):"
+            " the cell is NaN",
             st_uid,
             st_months,
             bl_uid,
@@ -1034,6 +1053,7 @@ def convert_timeseries(
     output_format: str = "parquet",
     compression: str = _DEFAULT_COMPRESSION,
     output_horizon_path: Path | None = None,
+    csv_settings: CsvSettings | None = None,
 ) -> dict[str, Path]:
     """Convert a batch of time-series files to gtopt schedule files.
 
@@ -1073,6 +1093,8 @@ def convert_timeseries(
         runtime availability.
     output_horizon_path:
         When given, write the duration-updated horizon JSON to this path.
+    csv_settings:
+        Dialect of CSV inputs (see :func:`load_timeseries`).
 
     Returns
     -------
@@ -1087,7 +1109,7 @@ def convert_timeseries(
     for idx, raw in enumerate(input_paths):
         input_path = Path(raw)
         logger.info("Processing %s", input_path)
-        ts_df, _ = load_timeseries(input_path, time_column)
+        ts_df, _ = load_timeseries(input_path, time_column, csv_settings)
 
         result_df = project_timeseries(
             ts_df,
@@ -1104,6 +1126,10 @@ def convert_timeseries(
 
         out_path = output_dir / f"{input_path.stem}.{ext}"
         write_schedule(result_df, out_path, output_format, compression)
+        if output_format == "csv":
+            # --compress-csv: >= 4 KiB -> <stem>.csv.zst (gtopt reads it
+            # where <stem>.csv is named)
+            out_path = store_csv(out_path)
         output_paths[input_path.stem] = out_path
 
     if output_horizon_path is not None and updated_horizon is not None:
@@ -1199,24 +1225,46 @@ def build_hour_block_map(
 # ---------------------------------------------------------------------------
 
 
-def _read_output_table(path: Path) -> pd.DataFrame | None:
-    """Read a CSV or Parquet output file.
+_KEY_COLS = ("scenario", "stage", "block")
 
-    Returns ``None`` if the file is unreadable or does not contain the
-    required ``scenario``, ``stage``, and ``block`` columns.
+
+def _read_output_table(output_dir: Path, stem: str) -> pd.DataFrame | None:
+    """Read result stream @p stem (``"<Class>/<field>"``) of any layout.
+
+    Goes through :mod:`gtopt_shared.output_reader`, so per_scene and
+    per_phase hive datasets, CSV shards (plain / ``.zst`` / ``.gz``) and
+    single files all read whole (every scene and phase, each row once).
+    Long tables (``uid, value``) are pivoted to the wide ``uid:<N>``
+    columns this module writes (a missing ``(block, uid)`` row is an
+    exact zero gtopt dropped, so it becomes ``0.0``).  The ``scene`` /
+    ``phase`` columns are dropped: ``scenario`` already identifies a row.
+
+    Returns ``None`` if the stream is unreadable or lacks the ``scenario``,
+    ``stage`` and ``block`` columns.  A stream holding both layouts raises
+    :class:`~gtopt_shared.output_reader.MixedLayoutError`.
     """
     try:
-        if path.suffix.lower() == ".parquet":
-            df = pd.read_parquet(path)
-        else:
-            df = pd.read_csv(path)
+        df = read_stream_pandas(output_dir, stem)
+    except MixedLayoutError:
+        raise
     except Exception as exc:  # pylint: disable=broad-except
-        logger.debug("Failed to read %s: %s", path, exc)
+        logger.debug("Failed to read %s: %s", stem, exc)
         return None
-
-    # Must have at least scenario, stage, block columns
-    if not {"scenario", "stage", "block"}.issubset(df.columns):
+    if df is None or not set(_KEY_COLS).issubset(df.columns):
         return None
+    df = df.drop(columns=[c for c in ("scene", "phase") if c in df.columns])
+    if {"uid", "value"}.issubset(df.columns):
+        wide = df.pivot_table(
+            index=list(_KEY_COLS),
+            columns="uid",
+            values="value",
+            aggfunc="first",
+            fill_value=0.0,
+        )
+        wide.columns = [f"uid:{int(u)}" for u in wide.columns]
+        df = wide.reset_index()
+    for col in _KEY_COLS:
+        df[col] = df[col].astype("int32")
     return df
 
 
@@ -1260,8 +1308,10 @@ def reconstruct_output_hours(
 ) -> dict[str, Path]:
     """Expand block-level gtopt output files into hourly time-series.
 
-    Reads every CSV/Parquet file under *output_dir* that contains
-    ``scenario``, ``stage``, and ``block`` columns, then replaces the
+    Reads every result stream ``<Class>/<field>`` under *output_dir* (any
+    gtopt layout: ``output_partition`` per_scene or per_phase, Parquet or
+    CSV shards, or a single file; long or wide) that has ``scenario``,
+    ``stage``, and ``block`` columns, then replaces the
     ``(stage, block)`` dimensions with a sequential ``hour`` index (0-based)
     using *hour_block_map*.  The resulting files are written to
     *output_hour_dir* preserving the subdirectory structure of *output_dir*.
@@ -1292,7 +1342,9 @@ def reconstruct_output_hours(
     Returns
     -------
     dict[str, Path]
-        Mapping from relative file path string to written :class:`~pathlib.Path`.
+        Mapping ``"<Class>/<field>.<csv|parquet>"`` (the stream and its
+        source format) to the written :class:`~pathlib.Path`
+        (``<output_hour_dir>/<Class>/<field>.<output_format>``).
 
     Raises
     ------
@@ -1315,40 +1367,40 @@ def reconstruct_output_hours(
     hour_map_df["block"] = hour_map_df["block"].astype("int32")
 
     written: dict[str, Path] = {}
-    glob_patterns = ["**/*.csv", "**/*.parquet"]
+    suffix = ".parquet" if output_format == "parquet" else ".csv"
 
-    # The two patterns are disjoint (one suffix each), so no path is
-    # visited twice.
-    for pattern in glob_patterns:
-        for src_path in sorted(output_dir.glob(pattern)):
-            df = _read_output_table(src_path)
-            if df is None:
-                continue
+    # One entry per STREAM, whatever its on-disk layout (a hive dataset
+    # directory and its leaves, or the CSV shards of one stream, are read
+    # once, together).
+    for stem in list_streams(output_dir):
+        ref = find_stream(output_dir, stem)
+        if ref is None:
+            continue
+        df = _read_output_table(output_dir, stem)
+        if df is None:
+            continue
 
-            uid_cols = [
-                c for c in df.columns if c not in {"scenario", "stage", "block"}
-            ]
-            if not uid_cols:
-                continue
+        uid_cols = [c for c in df.columns if c not in _KEY_COLS]
+        if not uid_cols:
+            continue
 
-            result = _expand_block_rows(df, uid_cols, hour_map_df)
+        result = _expand_block_rows(df, uid_cols, hour_map_df)
 
-            if result.empty:
-                logger.debug("No matching hour entries for %s - skipping", src_path)
-                continue
+        if result.empty:
+            logger.debug("No matching hour entries for %s - skipping", stem)
+            continue
 
-            result["scenario"] = result["scenario"].astype("int32")
-            result["hour"] = result["hour"].astype("int32")
-            result = result.sort_values(["scenario", "hour"]).reset_index(drop=True)
+        result["scenario"] = result["scenario"].astype("int32")
+        result["hour"] = result["hour"].astype("int32")
+        result = result.sort_values(["scenario", "hour"]).reset_index(drop=True)
 
-            # Mirror subdirectory structure
-            rel = src_path.relative_to(output_dir)
-            suffix = ".parquet" if output_format == "parquet" else ".csv"
-            out_path = output_hour_dir / rel.with_suffix(suffix)
-            _write_hourly_result(result, out_path, output_format, compression)
+        # Key: the stream with its source format (``Class/field.csv``).
+        src_ext = ".parquet" if ref.kind.startswith("parquet") else ".csv"
+        out_path = output_hour_dir / f"{stem}{suffix}"
+        _write_hourly_result(result, out_path, output_format, compression)
 
-            written[str(rel)] = out_path
-            logger.info("Reconstructed %d hourly rows -> %s", len(result), out_path)
+        written[f"{stem}{src_ext}"] = out_path
+        logger.info("Reconstructed %d hourly rows -> %s", len(result), out_path)
 
     return written
 

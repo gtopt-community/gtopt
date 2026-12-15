@@ -21,12 +21,13 @@
 #include <gtopt/domain_rules.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/log_async.hpp>
 #include <gtopt/log_flush.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/mip_start.hpp>
 #include <gtopt/mip_start_dive.hpp>
 #include <gtopt/scope_exit.hpp>
 #include <gtopt/solver_options.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -651,7 +652,7 @@ FixedLpResult solve_fixed_integer_lp(LinearInterface& li,
     const auto rr = li.resolve(opts);
     ok = rr.has_value() && li.is_optimal();
   } catch (const std::exception& e) {
-    spdlog::warn("MIP-start[dive]: fixed-integer LP solve threw: {}", e.what());
+    SPDLOG_WARN("MIP-start[dive]: fixed-integer LP solve threw: {}", e.what());
   }
   if (ok) {
     res.feasible = true;
@@ -699,7 +700,7 @@ std::vector<double> solve_elastic_lp(LinearInterface& li,
       sol.assign(s.begin(), s.end());
     }
   } catch (const std::exception& e) {
-    spdlog::warn("MIP-start[dive]: elastic LP solve threw: {}", e.what());
+    SPDLOG_WARN("MIP-start[dive]: elastic LP solve threw: {}", e.what());
   }
   return sol;
 }
@@ -712,7 +713,7 @@ namespace
 /// must not lose its diagnosis.
 void flush_log()
 {
-  flush_default_logger_best_effort();
+  flush_default_logger_best_effort(log_phase_flush_timeout);
 }
 
 /// Log `rows` grouped by label family (top entries only).
@@ -721,7 +722,7 @@ void log_families(const LinearInterface& li,
                   std::string_view what)
 {
   if (rows.empty()) {
-    spdlog::info("MIP-start[dive]: {}: 0 violated pure-integer rows", what);
+    SPDLOG_INFO("MIP-start[dive]: {}: 0 violated pure-integer rows", what);
     return;
   }
   const auto fam = row_families(li, rows);
@@ -733,10 +734,10 @@ void log_families(const LinearInterface& li,
   for (std::size_t k = 0; k < n; ++k) {
     s += std::format("{}{}={}", (k == 0) ? "" : ", ", v[k].first, v[k].second);
   }
-  spdlog::info("MIP-start[dive]: {}: {} violated pure-integer rows ({})",
-               what,
-               rows.size(),
-               s);
+  SPDLOG_INFO("MIP-start[dive]: {}: {} violated pure-integer rows ({})",
+              what,
+              rows.size(),
+              s);
 }
 
 /// The bounded repair sub-MIP: free the `free_mask` integer cells, fix the
@@ -792,7 +793,7 @@ void log_families(const LinearInterface& li,
       sol.assign(s.begin(), s.end());
     }
   } catch (const std::exception& e) {
-    spdlog::warn("MIP-start[dive]: repair sub-MIP threw: {}", e.what());
+    SPDLOG_WARN("MIP-start[dive]: repair sub-MIP threw: {}", e.what());
   }
   return sol;
 }
@@ -847,7 +848,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
                                DomainRuleContext {
                                    .commitments = ctx.commitments,
                                });
-      spdlog::info("MIP-start[dive]: seed overrode {} status targets", n);
+      SPDLOG_INFO("MIP-start[dive]: seed overrode {} status targets", n);
     }
   }
 
@@ -855,7 +856,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
   const bool have_flat = flat != nullptr && !flat->matbeg.empty()
       && std::cmp_less_equal(flat->ncols, ncols);
   if (!have_flat) {
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[dive]: no usable flat LP ({}) — dive degrades to round + "
         "domain rules",
         (flat == nullptr) ? "not retained" : "column mismatch");
@@ -897,7 +898,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
         .infinity = infinity,
     };
     auto out = propagation_dive(in);
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[dive]: dive fixed={} flipped={} forced={} deferred={} "
         "ignored_rows={} work={}{} ({:.1f}s)",
         out.fixed,
@@ -963,7 +964,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
     if (fx.feasible) {
       summary.verified = true;
       summary.start_obj = fx.obj;
-      spdlog::info(
+      SPDLOG_INFO(
           "MIP-start[dive]: start VERIFIED feasible after {} repair round(s) "
           "— fixed-integer LP obj={} ({:.1f}s)",
           r,
@@ -971,7 +972,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
           secs());
       return std::move(fx.solution);
     }
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[dive]: fixed-integer LP infeasible (round {}, {:.1f}s)",
         r,
         secs());
@@ -984,7 +985,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
     const auto el =
         solve_elastic_lp(li, ctx.int_cols, cand, penalty, elastic_opts);
     if (el.size() != ncols) {
-      spdlog::warn("MIP-start[dive]: elastic LP failed; stopping repair");
+      SPDLOG_WARN("MIP-start[dive]: elastic LP failed; stopping repair");
       break;
     }
     int moved = 0;
@@ -1002,7 +1003,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
       any_trouble = true;
       ++moved;
     }
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[dive]: repair round {}: elastic LP moves {} integer cells "
         "({:.1f}s)",
         r + 1,
@@ -1068,7 +1069,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
     SolverOptions sub_opts = ctx.relax_opts;
     sub_opts.max_fallbacks = 0;
     sub_opts.time_limit = dopts.sub_mip_time_limit.value_or(120.0);
-    spdlog::info(
+    SPDLOG_INFO(
         "MIP-start[dive]: repair sub-MIP over {} free integer cells "
         "(time_limit {:.0f}s)",
         nfree,
@@ -1082,7 +1083,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
         summary.verified = true;
         summary.sub_mip_used = true;
         summary.start_obj = fx.obj;
-        spdlog::info(
+        SPDLOG_INFO(
             "MIP-start[dive]: start VERIFIED feasible by the repair sub-MIP — "
             "fixed-integer LP obj={} ({:.1f}s)",
             confidential_value(fx.obj.value_or(0.0), 10),
@@ -1090,10 +1091,10 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
         return std::move(fx.solution);
       }
     }
-    spdlog::warn("MIP-start[dive]: repair sub-MIP found no feasible start");
+    SPDLOG_WARN("MIP-start[dive]: repair sub-MIP found no feasible start");
   }
 
-  spdlog::warn(
+  SPDLOG_WARN(
       "MIP-start[dive]: could not verify a feasible start; injecting the dive "
       "candidate for backend repair ({:.1f}s)",
       secs());

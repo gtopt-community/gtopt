@@ -1149,54 +1149,122 @@ def _collect_time_varying_capacity_issues(
 # ---------------------------------------------------------------------------
 
 
+#: Sink node of the water graph: water that leaves the modelled system
+#: (sea, irrigation withdrawal, drain).  Never a junction name.
+_WATER_EXIT = "<exit>"
+
+
+def _add_water_arc(graph: nx.DiGraph, a: str, b: str | None, name: str) -> None:
+    """Arc ``a -> b`` of the water graph; ``b = None`` leaves the system."""
+    graph.add_edge(a, _WATER_EXIT if b is None else b, name=name)
+
+
+def _water_graph_outlets(
+    sys: dict[str, Any], resolve: Any, graph: nx.DiGraph
+) -> set[str]:
+    """Add the non-waterway arcs; return the junctions fed by a Flow.
+
+    Turbines in built-in waterway mode (``junction_a`` [-> ``junction_b``],
+    without ``junction_b`` the turbined water leaves the system), junction
+    drains, reservoir storage drains (``spillway_cost`` set and
+    ``spillway_capacity`` not 0, to ``spill_junction`` or out) and flow
+    rights (non-consumptive return to ``junction_b``, else a withdrawal).
+    """
+    for tur in sys.get("turbine_array", []) or []:
+        a = resolve(tur.get("junction_a"))
+        if a is not None:
+            name = str(tur.get("name", tur.get("uid", "?")))
+            _add_water_arc(graph, a, resolve(tur.get("junction_b")), name)
+    for jun in sys.get("junction_array", []) or []:
+        name = resolve(jun.get("name"))
+        if jun.get("drain") and name is not None:
+            _add_water_arc(graph, name, None, f"{name}:drain")
+    for rsv in sys.get("reservoir_array", []) or []:
+        jun = resolve(rsv.get("junction"))
+        cap = _first_numeric(rsv.get("spillway_capacity"))
+        if jun is None or rsv.get("spillway_cost") is None or cap == 0.0:
+            continue
+        _add_water_arc(
+            graph, jun, resolve(rsv.get("spill_junction")), f"{rsv.get('name')}:spill"
+        )
+    for right in sys.get("flow_right_array", []) or []:
+        a = resolve(right.get("junction_a"))
+        if a is None:
+            continue
+        b = None if right.get("consumptive") else resolve(right.get("junction_b"))
+        _add_water_arc(graph, a, b, str(right.get("name", "?")))
+    fed: set[str] = set()
+    for flow in sys.get("flow_array", []) or []:
+        jun = resolve(flow.get("junction"))
+        if jun is None:
+            continue
+        if (_first_numeric(flow.get("direction")) or 1.0) < 0.0:
+            _add_water_arc(graph, jun, None, str(flow.get("name", "?")))
+        else:
+            fed.add(jun)
+    return fed
+
+
 def _collect_reservoir_cascade_issues(
     planning: dict[str, Any],
 ) -> list[ReservoirCascadeIssue]:
-    """E2 -- structural checks on the water-flow graph."""
+    """E2 -- structural checks on the water-flow graph.
+
+    The graph has every water arc gtopt builds: waterways (no
+    ``junction_b`` = an outflow of the system), turbines in built-in
+    waterway mode, junction drains, reservoir storage drains and flow
+    rights; junction references may be names or uids.
+    """
     sys = planning.get("system", {}) or {}
     reservoirs = sys.get("reservoir_array", []) or []
     junctions = sys.get("junction_array", []) or []
     waterways = sys.get("waterway_array", []) or []
 
     junction_names: set[str] = set()
+    name_of_uid: dict[int, str] = {}
     for j in junctions:
         n = j.get("name")
         if isinstance(n, str):
             junction_names.add(n)
+            uid = j.get("uid")
+            if isinstance(uid, int) and not isinstance(uid, bool):
+                name_of_uid[uid] = n
+
+    def resolve(ref: Any) -> str | None:
+        if isinstance(ref, bool):
+            return None
+        if isinstance(ref, int):
+            return name_of_uid.get(ref, str(ref))
+        return ref if isinstance(ref, str) else None
 
     out: list[ReservoirCascadeIssue] = []
 
-    # 1) Every waterway must reference real junctions.
+    # 1) Every waterway must reference real junctions (junction_b is
+    #    optional: without it the waterway is an outflow of the system).
     water_graph: nx.DiGraph = nx.DiGraph()
     for ww in waterways:
-        a = ww.get("junction_a")
-        b = ww.get("junction_b")
+        a = resolve(ww.get("junction_a"))
+        b = resolve(ww.get("junction_b"))
         name = str(ww.get("name", ww.get("uid", "?")))
-        if not isinstance(a, str) or not isinstance(b, str):
+        if a is None:
             out.append(
                 ReservoirCascadeIssue(
                     name=name,
-                    issue="waterway missing junction_a/junction_b",
+                    issue="waterway missing junction_a",
                 )
             )
             continue
-        if a not in junction_names:
-            out.append(
-                ReservoirCascadeIssue(
-                    name=name,
-                    issue="waterway references unknown junction",
-                    detail=f"junction_a='{a}'",
+        for label, ref in (("junction_a", a), ("junction_b", b)):
+            if ref is not None and ref not in junction_names:
+                out.append(
+                    ReservoirCascadeIssue(
+                        name=name,
+                        issue="waterway references unknown junction",
+                        detail=f"{label}='{ref}'",
+                    )
                 )
-            )
-        if b not in junction_names:
-            out.append(
-                ReservoirCascadeIssue(
-                    name=name,
-                    issue="waterway references unknown junction",
-                    detail=f"junction_b='{b}'",
-                )
-            )
-        water_graph.add_edge(a, b, name=name)
+        _add_water_arc(water_graph, a, b, name)
+    fed = _water_graph_outlets(sys, resolve, water_graph)
 
     # 2) Cycles in the water-flow digraph (water should NOT recirculate).
     for cyc in nx.simple_cycles(water_graph):
@@ -1210,13 +1278,13 @@ def _collect_reservoir_cascade_issues(
         )
 
     # 3) Reservoirs with no inflow source AND no initial volume.
-    # 4) Reservoirs whose outflow path is empty (water stranded).
+    # 4) Reservoirs with no path out of the system (water stranded).
     for res in reservoirs:
         name = res.get("name")
         if not isinstance(name, str):
             continue
-        junction = res.get("junction")
-        if not isinstance(junction, str):
+        junction = resolve(res.get("junction"))
+        if junction is None:
             out.append(
                 ReservoirCascadeIssue(
                     name=name,
@@ -1226,8 +1294,7 @@ def _collect_reservoir_cascade_issues(
             continue
         eini = _first_numeric(res.get("eini"))
         in_degree = water_graph.in_degree(junction) if junction in water_graph else 0
-        out_degree = water_graph.out_degree(junction) if junction in water_graph else 0
-        if in_degree == 0 and (eini is None or eini == 0.0):
+        if in_degree == 0 and junction not in fed and (eini is None or eini == 0.0):
             out.append(
                 ReservoirCascadeIssue(
                     name=name,
@@ -1235,7 +1302,11 @@ def _collect_reservoir_cascade_issues(
                     detail=f"junction='{junction}'",
                 )
             )
-        if out_degree == 0:
+        if (
+            junction not in water_graph
+            or _WATER_EXIT not in water_graph
+            or not nx.has_path(water_graph, junction, _WATER_EXIT)
+        ):
             out.append(
                 ReservoirCascadeIssue(
                     name=name,

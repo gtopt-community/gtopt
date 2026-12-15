@@ -123,6 +123,19 @@ public:
     m_dedup_key_ = std::move(key);
   }
 
+  /// The cross-cell dedup registry and this cell's key (null / empty
+  /// when dedup is off).  Also the scale-interning registry
+  /// (`FlatLpDedupRegistry::intern`).
+  [[nodiscard]] auto dedup_registry() const noexcept
+      -> const std::shared_ptr<FlatLpDedupRegistry>&
+  {
+    return m_dedup_registry_;
+  }
+  [[nodiscard]] auto dedup_key() const noexcept -> const std::string&
+  {
+    return m_dedup_key_;
+  }
+
   /// **S2** — drop the snapshot to its default-constructed state.
   /// Leaves the codec untouched (callers that want a full reset
   /// should also `set_codec(CompressionCodec::zstd)`).

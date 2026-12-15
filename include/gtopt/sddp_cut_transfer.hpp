@@ -53,6 +53,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -61,10 +62,13 @@
 
 #include <gtopt/basic_types.hpp>
 #include <gtopt/error.hpp>
+#include <gtopt/iteration.hpp>
 #include <gtopt/sddp_enums.hpp>
 
 namespace gtopt
 {
+
+struct CutKey;  // sddp_cut_store.hpp
 
 /// `Error::status` of a cut load refused because the cuts would be
 /// wrong in the target (a reused uid, a corrupt or non-physical cut
@@ -177,6 +181,24 @@ struct CutLoadOptions
   const StateMap* state_map {nullptr};
   /// Lost-cut fraction above which the load logs at ERROR level.
   double max_lost_fraction {0.10};
+  /// Added to every loaded cut's iteration index.  A second file loaded
+  /// into an LP that already holds cuts (a cascade level's own
+  /// `cuts_input_file` after its inherited cuts) passes the solver's
+  /// current iteration offset, so its cuts get new `CutKey`s / row
+  /// labels instead of colliding with the cuts already installed.
+  IterationIndex iteration_shift {};
+  /// Rows whose (shifted) `CutKey` is in this set are not installed and
+  /// are counted in `CutLoadResult::duplicates_skipped` (not lost).  The
+  /// cascade passes the keys its level hot start already installed from
+  /// the same file, so cuts inherited from a previous level that loaded
+  /// that file are not installed twice.  Not owned; may be null.
+  const std::set<CutKey>* skip_keys {nullptr};
+  /// When set, receives the (shifted) `CutKey` of every row the load
+  /// read: installed, lost, or skipped through `skip_keys`.  May point
+  /// at the same set as `skip_keys`: loading several files into one LP
+  /// then installs each cut once, whatever file holds it.  Not owned;
+  /// may be null.
+  std::set<CutKey>* read_keys_out {nullptr};
 };
 
 /// LP-side lookups of a load (callbacks, so the transform can be unit

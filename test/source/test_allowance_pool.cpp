@@ -5,8 +5,13 @@
 // covers defaults, attribute assignment, and JSON round-trip
 // only.
 
+#include <algorithm>
+#include <string_view>
+
 #include <doctest/doctest.h>
 #include <gtopt/allowance_pool.hpp>
+#include <gtopt/planning.hpp>
+#include <gtopt/validate_planning.hpp>
 
 using namespace gtopt;
 
@@ -82,4 +87,52 @@ TEST_CASE("AllowancePool borrowing config — emin < 0")  // NOLINT
 
   REQUIRE(ap.emin.has_value());
   CHECK(std::get<Real>(*ap.emin) == doctest::Approx(-10'000'000.0));
+}
+
+namespace
+{
+
+[[nodiscard]] bool pool_capacity_error(const ValidationResult& r,
+                                       std::string_view needle)
+{
+  return std::ranges::any_of(r.errors,
+                             [&](const auto& e) { return e.contains(needle); });
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "AllowancePool capacity / expansion fields are a validation error")
+{
+  // AllowancePoolLP is not a capacity object: capacity and expansion
+  // fields never reach the LP, so setting one must not pass silently.
+  Planning planning;
+  planning.system.allowance_pool_array = {
+      {.uid = Uid {1}, .name = "bank", .emin = 0.0, .emax = 1000.0},
+  };
+
+  SUBCASE("no capacity field: no pool error")
+  {
+    const auto r = validate_planning(planning);
+    CHECK_FALSE(pool_capacity_error(r, "AllowancePool 'bank'"));
+  }
+  SUBCASE("capacity set")
+  {
+    planning.system.allowance_pool_array.front().capacity = 1000.0;
+    const auto r = validate_planning(planning);
+    CHECK(pool_capacity_error(r, "AllowancePool 'bank': 'capacity'"));
+  }
+  SUBCASE("expansion fields set")
+  {
+    auto& pool = planning.system.allowance_pool_array.front();
+    pool.expcap = 10.0;
+    pool.expmod = 5.0;
+    pool.annual_capcost = 1.0;
+    pool.integer_expmod = true;
+    const auto r = validate_planning(planning);
+    CHECK(pool_capacity_error(r, "AllowancePool 'bank': 'expcap'"));
+    CHECK(pool_capacity_error(r, "AllowancePool 'bank': 'expmod'"));
+    CHECK(pool_capacity_error(r, "AllowancePool 'bank': 'annual_capcost'"));
+    CHECK(pool_capacity_error(r, "AllowancePool 'bank': 'integer_expmod'"));
+  }
 }

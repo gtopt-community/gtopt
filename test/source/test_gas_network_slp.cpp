@@ -22,10 +22,11 @@
 #include <gtopt/gas_node_lp.hpp>
 #include <gtopt/gas_pipe_lp.hpp>
 #include <gtopt/gas_slp.hpp>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -63,7 +64,7 @@ System slp_triangle(double load_a, double load_b, const char* extra_ab = "")
       kSlpKsb,
       kSlpKab,
       extra_ab);
-  return daw::json::from_json<System>(json);
+  return gtopt::test_json::system_from_json(json);
 }
 
 Simulation slp_simulation()
@@ -243,7 +244,7 @@ TEST_CASE("Gas SLP - a zero-flow dead-end pipe settles")  // NOLINT
   // sits on the +slp_min_flow·fmax floor.  That pipe must count as
   // settled, so the loop converges on the triangle alone.
   auto sys = slp_triangle(60.0, 40.0);
-  const auto tail = daw::json::from_json<System>(R"({
+  const auto tail = gtopt::test_json::system_from_json(R"({
    "name":"tail",
    "gas_node_array":[{"uid":4,"name":"D","pmin":1,"pmax":100}],
    "gas_pipe_array":[
@@ -268,7 +269,7 @@ TEST_CASE("Gas SLP - degenerate split ends at an exact point")  // NOLINT
   // costs the same, so the LP may alternate between vertices.  The
   // trust region pins the flows, and the final point satisfies the
   // Weymouth equation on both pipes.
-  const auto sys = daw::json::from_json<System>(R"({
+  const auto sys = gtopt::test_json::system_from_json(R"({
    "name":"split","bus_array":[{"uid":1,"name":"B"}],
    "gas_node_array":[
     {"uid":1,"name":"S1","pmin":1,"pmax":70},
@@ -366,7 +367,7 @@ TEST_CASE("GasCompressor - bidirectional valve")  // NOLINT
 {
   // Two sources joined by an open valve V (A → B by orientation); the
   // cheap source sits at B, so gas flows B → A through the valve.
-  auto sys = daw::json::from_json<System>(R"({
+  auto sys = gtopt::test_json::system_from_json(R"({
    "name":"valve","bus_array":[{"uid":1,"name":"B"}],
    "gas_node_array":[
     {"uid":1,"name":"A","pmin":40,"pmax":60},

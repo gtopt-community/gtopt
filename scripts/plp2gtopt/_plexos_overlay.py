@@ -10,7 +10,7 @@ Why this exists:
 
 * PLP carries a single ``gcost`` per generator (marginal cost in $/MWh).
 * PLEXOS carries ``heat_rate`` (scalar or piecewise), a ``Fuel`` FK with
-  ``price``, plus auxiliary derate and CO₂ plumbing.
+  ``price``, plus CO₂ plumbing.
 
 When the plp2gtopt long-term case is fed into gtopt SDDP, the per-fuel
 budget / emission accounting and the dispatch-vs-fuel-burn coupling need
@@ -26,7 +26,8 @@ Per :class:`Generator` (continuous only):
 * ``heat_rate`` (scalar)
 * ``heat_rate_segments`` + ``pmax_segments`` (piecewise)
 * ``fuel`` (FK by name)
-* ``lossfactor`` (PLEXOS Auxiliary Use)
+* ``lossfactor`` (copied when the PLEXOS case has one; plexos2gtopt
+  writes it only for an applied PLEXOS auxiliary use)
 * ``gcost`` (scalar VO&M-only) — replaced only when BOTH the PLP value
   and the PLEXOS value are scalars; a PLP per-stage profile is preserved.
 
@@ -71,6 +72,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from gtopt_shared.json_input import find_json_file, json_files_in, load_json
 
 logger = logging.getLogger(__name__)
 
@@ -340,10 +342,11 @@ def _resolve_overlay_path(path: Path) -> Path:
     if path.is_file():
         return path
     if path.is_dir():
-        preferred = path / f"{path.name}.json"
-        if preferred.exists():
+        # Each name also matches its .json.gz / .json.zst variant.
+        preferred = find_json_file(path / f"{path.name}.json")
+        if preferred is not None:
             return preferred
-        candidates = sorted(p for p in path.glob("*.json"))
+        candidates = json_files_in(path)
         if not candidates:
             raise FileNotFoundError(
                 f"--plexos-overlay {path}: no .json file in directory"
@@ -963,8 +966,7 @@ def load_plexos_overlay(path: Path, *, mode: str = "full") -> PlexosOverlay:
     :func:`_resolve_overlay_path` for the resolution rule).
     """
     json_path = _resolve_overlay_path(path)
-    with open(json_path, encoding="utf-8") as f:
-        data = json.load(f)
+    data = load_json(json_path)
     if not isinstance(data, dict):
         raise ValueError(
             f"--plexos-overlay {json_path}: expected a JSON object, "

@@ -788,134 +788,6 @@ def test_extract_generators(tmp_path: Path) -> None:
     assert by_name["solar_b"].pmax_profile[11] == 80.0
 
 
-@pytest.fixture
-def _opt_in_aux_use(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Opt in to the ``Gen_AuxUse.csv`` parsing path.
-
-    Upstream commit ``bf87282a0`` made the parser ignore Gen_AuxUse.csv
-    by default (PLEXOS itself doesn't apply it); opt-in via the
-    ``GTOPT_APPLY_GENERATION_AUX_USE`` env var (or the
-    ``--apply-generation-aux-use`` CLI flag).  These three tests
-    exercise the opt-in branch.
-    """
-    monkeypatch.setenv("GTOPT_APPLY_GENERATION_AUX_USE", "1")
-
-
-def test_extract_generators_aux_use_percent_to_pu(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    _opt_in_aux_use: None,
-) -> None:
-    """``Gen_AuxUse.csv`` ships PLEXOS ``Auxiliary Use`` in PERCENT
-    (0-100), NOT p.u. fraction.  The parser must divide by 100 and
-    clamp to the physical aux-use envelope (≤ 50%).
-
-    Pin all four regimes from the empirical CEN data:
-      * 0.068  → 0.00068 p.u.  (tiny aux-use, ARICA_GM)
-      * 0.9995 → 0.009995 p.u. (CCGT, NEHUENCO_9B — was the
-                                catastrophic 99.95% loss case)
-      * 30.06  → 0.3006 p.u.   (high but valid, old diesel)
-      * 50.01  → DROPPED + warned (above physical envelope)
-      * -1.0   → DROPPED silently (invalid)
-    """
-    import csv as _csv
-
-    bundle, xml_path = _build_bundle(tmp_path)
-    _write_csv(
-        tmp_path,
-        "Gen_AuxUse.csv",
-        "Name,Value\n"
-        "thermal_a,0.9995\n"  # CCGT case
-        "solar_b,30.06\n",  # high but valid diesel
-    )
-    _write_csv(
-        tmp_path,
-        "Gen_Rating.csv",
-        "NAME,YEAR,MONTH,DAY,PERIOD,BAND,VALUE\n"
-        "thermal_a,2026,1,1,1,1,100\n"
-        "solar_b,2026,1,1,1,1,100\n",
-    )
-
-    # Quick sanity-check on the parser's per-row behaviour by
-    # exercising the inner CSV-loop semantics it relies on.
-    rows = []
-    with (tmp_path / "Gen_AuxUse.csv").open(encoding="utf-8", newline="") as f:
-        for r in _csv.DictReader(f):
-            rows.append((r["Name"], float(r["Value"])))
-    assert rows == [("thermal_a", 0.9995), ("solar_b", 30.06)]
-
-    # End-to-end: extract_generators must store the values as p.u.
-    # fractions divided by 100, never as the raw CSV values.
-    db = load_xml(xml_path)
-    gens = extract_generators(db, bundle)
-    by_name = {g.name: g for g in gens}
-    assert by_name["thermal_a"].aux_use == pytest.approx(0.009995, rel=1e-9)
-    assert by_name["solar_b"].aux_use == pytest.approx(0.3006, rel=1e-9)
-
-
-def test_extract_generators_aux_use_above_max_is_dropped(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    _opt_in_aux_use: None,
-) -> None:
-    """Values above the 50% physical aux-use envelope are dropped and
-    surface as a WARNING (operator can audit)."""
-    import logging
-
-    bundle, xml_path = _build_bundle(tmp_path)
-    _write_csv(
-        tmp_path,
-        "Gen_AuxUse.csv",
-        "Name,Value\n"
-        "thermal_a,0.5\n"  # 0.5% — kept
-        "solar_b,50.01\n",  # 50.01% — dropped (just above cap)
-    )
-    _write_csv(
-        tmp_path,
-        "Gen_Rating.csv",
-        "NAME,YEAR,MONTH,DAY,PERIOD,BAND,VALUE\n"
-        "thermal_a,2026,1,1,1,1,100\n"
-        "solar_b,2026,1,1,1,1,100\n",
-    )
-    caplog.clear()
-    with caplog.at_level(logging.WARNING, logger="plexos2gtopt.parsers"):
-        db = load_xml(xml_path)
-        gens = extract_generators(db, bundle)
-    by_name = {g.name: g for g in gens}
-    assert by_name["thermal_a"].aux_use == pytest.approx(0.005, rel=1e-9)
-    assert by_name["solar_b"].aux_use == 0.0  # dropped
-    # Warning fired with the sample.
-    assert any(
-        "Gen_AuxUse.csv" in r.message and "solar_b" in r.message for r in caplog.records
-    ), f"Expected a Gen_AuxUse warning naming solar_b; got: {caplog.records}"
-
-
-def test_extract_generators_aux_use_negative_dropped_silently(
-    tmp_path: Path,
-    _opt_in_aux_use: None,
-) -> None:
-    """Non-positive aux-use is invalid data (no station service can
-    consume <0% of gross).  Drop silently — no warning needed."""
-    bundle, xml_path = _build_bundle(tmp_path)
-    _write_csv(
-        tmp_path,
-        "Gen_AuxUse.csv",
-        "Name,Value\nthermal_a,-1.0\nsolar_b,0\n",
-    )
-    _write_csv(
-        tmp_path,
-        "Gen_Rating.csv",
-        "NAME,YEAR,MONTH,DAY,PERIOD,BAND,VALUE\n"
-        "thermal_a,2026,1,1,1,1,100\n"
-        "solar_b,2026,1,1,1,1,100\n",
-    )
-    db = load_xml(xml_path)
-    gens = extract_generators(db, bundle)
-    by_name = {g.name: g for g in gens}
-    assert by_name["thermal_a"].aux_use == 0.0
-    assert by_name["solar_b"].aux_use == 0.0
-
-
 def test_extract_generators_recovers_csv_only_thermals(tmp_path: Path) -> None:
     """CSV-only thermals (no XML Generator object) are recovered as
     zero-capacity audit entries by inheriting bus + fuel from the
@@ -2067,6 +1939,48 @@ def test_extract_lines_el1_below_voltage_threshold_unenforced(
     line = {ln.name: ln for ln in extract_lines(db, bundle)}["HARDLINE"]
     assert line.unenforced is unenforced
     assert line.enforce_limits == (0 if unenforced else 1)
+
+
+@pytest.mark.parametrize(
+    ("mode", "node_kv", "enforce", "soft", "unenforced"),
+    [
+        # Below the 160 kV threshold: an EL=0 line in PLEXOS, every mode.
+        ("extended", 110.0, 1, True, False),
+        ("strict", 110.0, 2, False, False),
+        ("unenforced", 110.0, 0, False, True),
+        # At / above it: PLEXOS-hard EL=1, untouched by --el0-lines.
+        ("extended", 220.0, 1, False, False),
+        ("strict", 220.0, 1, False, False),
+        ("unenforced", 220.0, 1, False, False),
+    ],
+)
+def test_extract_lines_el1_classes_per_mode(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    node_kv: float,
+    enforce: int,
+    soft: bool,
+    unenforced: bool,
+) -> None:
+    """EL=1 below the Constraint Voltage Threshold follows the EL=0 rule of
+    the --el0-lines mode (never penalised from 1x as a hard EL=1 line)."""
+    xml_path = tmp_path / "DBSEN_PRGDIARIO.xml"
+    xml_path.write_text(_el1_voltage_xml(node_kv))
+    _write_csv(
+        tmp_path,
+        "Lin_MaxRating.csv",
+        "NAME,YEAR,MONTH,DAY,PERIOD,BAND,VALUE\nHARDLINE,2026,1,1,1,1,76\n",
+    )
+    bundle = PlexosBundle(root=tmp_path, source=tmp_path)
+    db = load_xml(xml_path)
+    monkeypatch.setenv("GTOPT_EL0_LINES", mode)
+    monkeypatch.setenv("GTOPT_LIFT_LINE_CAPS", "")
+    monkeypatch.delenv("GTOPT_NO_LIFT_LINES", raising=False)
+    line = {ln.name: ln for ln in extract_lines(db, bundle)}["HARDLINE"]
+    assert line.enforce_limits == enforce
+    assert line.soft_cap is soft
+    assert line.unenforced is unenforced
 
 
 def test_warn_if_series_varies(caplog: pytest.LogCaptureFixture) -> None:

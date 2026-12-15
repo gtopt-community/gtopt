@@ -18,6 +18,7 @@ Usage:
 """
 
 import argparse
+import csv
 import json
 import sys
 from pathlib import Path
@@ -77,15 +78,20 @@ def add_default_costs(net, cost_map=None):
         }
 
 
+def _write_golden_rows(f, header, row):
+    """Header quoted, data row unquoted -- the layout gtopt writes."""
+    csv.writer(f, quoting=csv.QUOTE_ALL, lineterminator="\n").writerow(header)
+    csv.writer(f, lineterminator="\n").writerow(row)
+
+
 def write_golden_csv(output_dir, rel_path, entries):
     """Write one golden CSV file from (uid_str, value) pairs."""
     path = output_dir / rel_path
     path.parent.mkdir(parents=True, exist_ok=True)
-    keys = [f'"uid:{u}"' for u, v in entries]
-    vals = [f"{v:.15g}" for u, v in entries]
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(f'"scenario","stage","block",{",".join(keys)}\n')
-        f.write(f"1,1,1,{','.join(vals)}\n")
+    keys = [f"uid:{u}" for u, _ in entries]
+    vals = [f"{v:.15g}" for _, v in entries]
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        _write_golden_rows(f, ["scenario", "stage", "block", *keys], [1, 1, 1, *vals])
 
 
 def generate_from_network(net, _name, output_dir):
@@ -140,9 +146,10 @@ def generate_from_network(net, _name, output_dir):
     )
 
     obj = float(net.get("res_cost", 0))
-    with open(output_dir / "solution.csv", "w", encoding="utf-8") as f:
-        f.write('"scene","phase","status","obj_value"\n')
-        f.write(f"0,0,0,{obj:.15g}\n")
+    with open(output_dir / "solution.csv", "w", encoding="utf-8", newline="") as f:
+        _write_golden_rows(
+            f, ["scene", "phase", "status", "obj_value"], [0, 0, 0, f"{obj:.15g}"]
+        )
     with open(output_dir / "monolithic_status.json", "w", encoding="utf-8") as f:
         json.dump({"status": "optimal", "obj_value": obj}, f, indent=2)
 

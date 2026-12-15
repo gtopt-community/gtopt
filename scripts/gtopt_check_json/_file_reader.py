@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import Any
 
 # Shared with the other preflight tools (re-exported for callers here).
-from gtopt_shared.field_sched import build_table_path
+from gtopt_shared.field_sched import (
+    TABLE_EXTENSIONS_CSV,
+    TABLE_EXTENSIONS_PARQUET,
+    build_table_path,
+    read_table_file,
+)
 
 __all__ = [
     "build_table_path",
@@ -42,12 +47,10 @@ def try_read_table(
     pandas.DataFrame or None
         The loaded table, or None if no file found.
     """
-    import pandas as pd  # pylint: disable=import-outside-toplevel
-
     extensions = (
-        [".parquet", ".parquet.gz", ".csv", ".csv.gz"]
+        TABLE_EXTENSIONS_PARQUET
         if preferred_format == "parquet"
-        else [".csv", ".csv.gz", ".parquet", ".parquet.gz"]
+        else TABLE_EXTENSIONS_CSV
     )
 
     for ext in extensions:
@@ -55,11 +58,7 @@ def try_read_table(
         if not fpath.exists():
             continue
         try:
-            if ".parquet" in ext:
-                df = pd.read_parquet(fpath)
-            else:
-                df = pd.read_csv(fpath)
-            return _pivot_long_to_wide(df)
+            return _pivot_long_to_wide(read_table_file(fpath))
         except Exception:  # noqa: BLE001, S112  # pylint: disable=broad-exception-caught
             continue
     return None

@@ -302,3 +302,14 @@ def test_topology_dot_to_stdout_and_rendered_without_show(
     monkeypatch.setattr(cli, "render_graphviz", lambda *a, **k: str(tmp_path / "x.png"))
     assert cli.main([str(case_file), "-f", "png", "-o", str(tmp_path / "x.png")]) == 0
     assert not viewer
+
+
+def test_main_reads_compressed_case(tmp_path):
+    from gtopt_shared.committed_csv import zstd_compress  # noqa: PLC0415
+
+    doc = {"system": {"bus_array": [{"uid": 1, "name": "b1"}]}}
+    (tmp_path / "zc.json.zst").write_bytes(zstd_compress(json.dumps(doc).encode()))
+    out = tmp_path / "zc.mmd"
+    args = ["-t", "planning", "-f", "mermaid", "-o", str(out)]
+    assert cli.main([str(tmp_path / "zc.json"), *args]) == 0
+    assert out.is_file()

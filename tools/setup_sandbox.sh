@@ -30,6 +30,7 @@
 #   --with-ipopt     Also install Ipopt (coinor-libipopt-dev, EPL-2.0) for
 #                    the optional NLP plugin of the AC-OPF (ac_opf_solver
 #                    = ipopt; docs/methods/ac-opf.md)
+#   --no-highs       Skip the pinned HiGHS with HiPO (built by default)
 #
 # Dependency groups (see also BUILDING.md):
 #   required  compilers (Clang 22 / GCC 14 fallback), clang-format-22,
@@ -38,12 +39,18 @@
 #             LAPACK/BLAS, jemalloc, zlib/zstd/lz4/snappy, libsodium, lcov,
 #             Graphviz (dot/neato: gtopt_diagram tests), cairo
 #             (cairosvg), mdbtools (cen2gtopt / plexos2gtopt .accdb),
+#             poppler-utils (pdftotext/pdfimages: leap2gtopt fetch-freedonia,
+#             cen2gtopt heat rates, opendss2gtopt ATD),
 #             uv, Python scripts[dev,lint] (ruff, pylint, mypy, ty,
 #             pytest-cov, pytest-xdist, actionlint, shellcheck,
-#             pre-commit), ctcache (tools/install_ctcache.sh)
+#             pre-commit), ctcache (tools/install_ctcache.sh),
+#             HiGHS 1.16.1 WITH HiPO (+ OpenBLAS; METIS/AMD embedded),
+#             built from source by tools/build_highs_hipo.sh into
+#             ~/opt/highs-1.16.1 (or ~/opt/highs-1.16.1-hipo when the
+#             former holds a build without HiPO: never overwritten)
 #   optional  --with-docs, --with-julia, --with-sparse-lu, --with-ipopt; commercial / GPU LP solvers
-#             (CPLEX, Gurobi, MindOpt, cuOpt) and SCIP/HiGHS plugins are
-#             never auto-installed -- see BUILDING.md.
+#             (CPLEX, Gurobi, MindOpt, cuOpt) and SCIP are never
+#             auto-installed -- see BUILDING.md.
 #
 # Build-type rationale:
 #   CIFast is -O0 -g1 with gc-sections — no optimisation (fast compile) and
@@ -96,6 +103,7 @@ WITH_DOCS=false
 WITH_JULIA=false
 WITH_SPARSE_LU=false
 WITH_IPOPT=false
+WITH_HIGHS=true
 DO_CONFIGURE=false
 DO_BUILD=false
 BUILD_TYPE=CIFast
@@ -119,6 +127,7 @@ while [[ $# -gt 0 ]]; do
     --with-julia)   WITH_JULIA=true ;;
     --with-sparse-lu) WITH_SPARSE_LU=true ;;
     --with-ipopt)   WITH_IPOPT=true ;;
+    --no-highs)     WITH_HIGHS=false ;;
     --no-python)    INSTALL_PYTHON=false ;;
     --configure)    DO_CONFIGURE=true ;;
     --build)        DO_CONFIGURE=true; DO_BUILD=true ;;
@@ -186,7 +195,7 @@ fi
 
 # ── Dependency lists (single source for install AND --check) ─────────────────
 # Mirrors .github/actions/install-apt-deps plus what the Python test
-# suite needs at runtime (graphviz, cairo, mdbtools).
+# suite needs at runtime (graphviz, cairo, mdbtools, poppler-utils).
 APT_BASE=(
   ccache lld ninja-build git
   coinor-libcbc-dev
@@ -197,6 +206,7 @@ APT_BASE=(
   lcov
   graphviz libcairo2-dev
   mdbtools
+  poppler-utils
   ca-certificates lsb-release wget curl
 )
 # White paper (docs/white_paper/main.tex \usepackage set) + Doxygen.
@@ -224,6 +234,32 @@ APT_SPARSE_LU=(libsuitesparse-dev libsuperlu-dev libeigen3-dev)
 UV_TOOLS=(ruff ty==0.0.107 actionlint-py shellcheck-py pre-commit)
 JULIA_PKGS='["JSON","JuMP","HiGHS","DataFrames","UnitCommitment","PowerSystems","PowerSimulations","PowerSystemCaseBuilder","HydroPowerSimulations","StorageSystemsSimulations"]'
 CLANG_TIDY_NEXT=23   # clang-tidy.yml TIDY_VERSION
+
+# ── HiGHS with HiPO (required since gtopt 1.4.0) ─────────────────────────────
+# The pinned HiGHS must have HiPO (the parallel interior point of gtopt's
+# `barrier`).  ~/opt/highs-<pin> is FindHiGHS's default; a host whose
+# ~/opt/highs-<pin> was built WITHOUT HiPO gets ~/opt/highs-<pin>-hipo
+# instead (FindHiGHS prefers it) -- the old prefix is never overwritten,
+# so jobs using it keep running.
+HIGHS_PIN=1.16.1
+HIGHS_PLAIN_PREFIX="$HOME/opt/highs-${HIGHS_PIN}"
+HIGHS_HIPO_PREFIX="$HOME/opt/highs-${HIGHS_PIN}-hipo"
+highs_hipo_found() {  # prints the prefix with HiPO, rc 1 if none
+  local d
+  for d in "$HIGHS_HIPO_PREFIX" "$HIGHS_PLAIN_PREFIX"; do
+    if bash "$REPO_ROOT/tools/build_highs_hipo.sh" --check "$d" &>/dev/null; then
+      echo "$d"; return 0
+    fi
+  done
+  return 1
+}
+highs_hipo_target() {  # where a missing HiPO build goes
+  if [[ -e "$HIGHS_PLAIN_PREFIX/include/highs/HConfig.h" ]]; then
+    echo "$HIGHS_HIPO_PREFIX"
+  else
+    echo "$HIGHS_PLAIN_PREFIX"
+  fi
+}
 
 # ── --check: report only, install nothing ────────────────────────────────────
 if $CHECK_ONLY; then
@@ -272,7 +308,7 @@ if $CHECK_ONLY; then
            "clang-tidy-${CLANG_TIDY_NEXT}"; do
     need_cmd required "$t" "apt.llvm.org llvm-toolchain-${CODENAME}-${t##*-} (bash tools/setup_sandbox.sh)"
   done
-  for t in cmake dot mdb-export python3; do
+  for t in cmake dot mdb-export pdftotext pdfimages python3; do
     need_cmd required "$t" "see the APT list above"
   done
   need_cmd required uv "curl -LsSf https://astral.sh/uv/install.sh | sh"
@@ -294,11 +330,32 @@ if $CHECK_ONLY; then
   for t in pylint mypy pytest; do
     need_cmd required "$t" 'uv pip install -e "./scripts[dev]" (needs the scripts deps in the same env)'
   done
+  # Integration-test validators (e2e_*_validate*, numstab_*) import these;
+  # integration_test/cmake/SelectTestPython.cmake picks the first Python
+  # that has them (GTOPT_TEST_PYTHON, venv, then PATH).
+  test_py="${GTOPT_TEST_PYTHON:-${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python}}"
+  test_py="${test_py:-python3}"
+  if "$test_py" -c "import pandas, pyarrow, numpy" &>/dev/null; then
+    ok "test Python deps: pandas, pyarrow, numpy ($test_py)"
+  else
+    missing_other+=("pandas/pyarrow/numpy for $test_py: uv pip install -e \"./scripts[dev]\" (or set GTOPT_TEST_PYTHON)")
+    req_missing=1
+  fi
   ctc="${CTCACHE_HOME:-$HOME/.local/opt/ctcache}"
   if [[ -x "$ctc/clang-tidy" || -x "$HOME/opt/ctcache/clang-tidy" ]]; then
     ok "ctcache"
   else
     missing_other+=("ctcache: bash tools/install_ctcache.sh")
+    req_missing=1
+  fi
+  echo "== HiGHS ${HIGHS_PIN} with HiPO (required)"
+  if hp=$(highs_hipo_found); then
+    ok "HiGHS ${HIGHS_PIN} with HiPO at $hp"
+  else
+    if [[ -e "$HIGHS_PLAIN_PREFIX/include/highs/HConfig.h" ]]; then
+      warn "$HIGHS_PLAIN_PREFIX has HiGHS WITHOUT HiPO (barrier = serial IPX)"
+    fi
+    missing_other+=("HiGHS ${HIGHS_PIN} with HiPO: bash tools/build_highs_hipo.sh --prefix $(highs_hipo_target)  (or bash tools/setup_sandbox.sh)")
     req_missing=1
   fi
   echo "== Optional: --with-docs"
@@ -315,6 +372,21 @@ if $CHECK_ONLY; then
   for t in highs cbc clp cplex gurobi_cl scip; do
     command -v "$t" &>/dev/null && ok "$t" || echo "  - $t not on PATH"
   done
+  # A gtopt distribution in the user / system site-packages can shadow
+  # this checkout's packages; an editable install of this
+  # checkout is fine.  Same scan as `install.sh --check`.
+  echo "== Stray gtopt Python distributions (user / system site-packages)"
+  stray=$(GTOPT_INSTALL_NO_MAIN=1 bash -c \
+    'source "$0"; stray_gtopt_dists "$1"' "$REPO_ROOT/install.sh" "$REPO_ROOT")
+  stray_found=0
+  if [[ -n "$stray" ]]; then
+    stray_found=1
+    while IFS=$'\t' read -r label dir; do
+      warn "stray: $label in $dir  -> python3 -m pip uninstall [--user] ${label%% *}"
+    done <<<"$stray"
+  else
+    ok "no stray gtopt distributions"
+  fi
   echo ""
   if ((${#missing_apt[@]})); then
     echo "Install missing required APT packages with:"
@@ -323,6 +395,9 @@ if $CHECK_ONLY; then
   for m in "${missing_other[@]}"; do echo "  * $m"; done
   if ((req_missing)); then
     echo "RESULT: required dependencies missing"; exit 1
+  fi
+  if ((stray_found)); then
+    echo "RESULT: stray gtopt Python distributions (remove them: they shadow this checkout)"; exit 1
   fi
   echo "RESULT: all required dependencies present"; exit 0
 fi
@@ -550,6 +625,21 @@ if [[ -f tools/install_ctcache.sh ]]; then
   bash tools/install_ctcache.sh || warn "ctcache install failed"
 else
   warn "tools/install_ctcache.sh not present -- ctcache not installed"
+fi
+
+# ── Step 4b2: HiGHS with HiPO (required, built from source) ──────────────────
+if $WITH_HIGHS; then
+  if hp=$(highs_hipo_found); then
+    ok "HiGHS ${HIGHS_PIN} with HiPO at $hp"
+  else
+    hp=$(highs_hipo_target)
+    log "Building HiGHS ${HIGHS_PIN} with HiPO into $hp (~5-10 min)..."
+    if bash tools/build_highs_hipo.sh --prefix "$hp"; then
+      ok "HiGHS ${HIGHS_PIN} with HiPO at $hp"
+    else
+      warn "HiGHS with HiPO build failed; see BUILDING.md (HiGHS)"
+    fi
+  fi
 fi
 
 # ── Step 4c: optional groups ─────────────────────────────────────────────────

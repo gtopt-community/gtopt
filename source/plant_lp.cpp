@@ -27,12 +27,12 @@
 #include <gtopt/index_holder.hpp>
 #include <gtopt/input_context.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/plant_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -172,6 +172,12 @@ bool PlantLP::add_to_lp(const SystemContext& sc,
 
     BIndexHolder<RowIndex> commit_brows;
     BIndexHolder<RowIndex> uniq_brows;
+    if (opt_n_units) {
+      map_reserve(commit_brows, blocks.size());
+    }
+    if (want_uniq) {
+      map_reserve(uniq_brows, blocks.size());
+    }
     std::vector<std::optional<ColIndex>> prev_status;
     std::vector<std::optional<ColIndex>> status;
     status.reserve(cmt_per_variant.size());

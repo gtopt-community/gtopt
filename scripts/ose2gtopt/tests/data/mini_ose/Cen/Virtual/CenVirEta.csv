@@ -1,0 +1,3 @@
+CenINum,CenAnoIni,CenAnoFin,CenNom,CenFunEta,CenEtaTip,Abr,May,Jun,Jul,Ago,Sep,Oct,Nov,Dic,Ene,Feb,Mar
+1,*,*,Riego Valle,CenQMax,EtaMes,0,0,0,0,0,0,5,8,10,10,10,6
+2,*,*,Riego Valle,CenQMin,EtaMes,0,0,0,0,0,0,5,8,10,10,10,6

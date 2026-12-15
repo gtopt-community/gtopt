@@ -212,7 +212,7 @@ export async function runGtopt(token: string): Promise<void> {
   // to force `--write-out all`.  They are checked against an allow-list
   // (GTOPT_EXTRA_ARGS_POLICY=any skips it) and the run is wrapped in
   // `prlimit` when GTOPT_JOB_MAX_* limits are configured.
-  const cmd = jobCommand(gtoptBin, systemFileArg, outputDir, logDir);
+  const cmd = jobCommand(gtoptBin, systemFileArg, outputDir, logDir, jobDir);
   if (!cmd.ok) {
     job.status = "failed";
     job.error = "Job refused by the webservice configuration (see the webservice log)";
@@ -338,8 +338,10 @@ export const SDDP_STOP_REQUEST_FILE = "sddp_stop_request.json";
  * saves all accumulated Benders cuts, and returns normally.
  *
  * The stop-request file contains a small JSON object with the timestamp and
- * the requesting source, useful for debugging.  The C++ solver only tests
- * file existence, not content.
+ * the requesting source, useful for debugging.  The C++ solver never reads
+ * the content; by default (`sddp_options.api_stop_auth = owner`) it trusts
+ * only an own regular file (no symlink, not world-writable, group-writable
+ * only by the user's primary group); this function writes it 0600.
  *
  * The output directory is created if it does not yet exist so that the file
  * can be written as soon as the solver starts.  Returns true if the file was
@@ -360,7 +362,23 @@ export async function softStopJob(token: string): Promise<boolean> {
       null,
       2
     );
-    await fs.writeFile(stopRequestPath, payload + "\n");
+    // gtopt (api_stop_auth = owner, the default) trusts only an own
+    // regular file that group and others cannot write: write a private
+    // 0600 temporary (exclusive create) and rename it over the name, so
+    // the umask never matters and a symlink planted there is replaced,
+    // never written through.
+    const tmpPath = path.join(
+      outputDir,
+      `.${SDDP_STOP_REQUEST_FILE}.${process.pid}.${uuidv4()}.tmp`
+    );
+    try {
+      await fs.writeFile(tmpPath, payload + "\n", { mode: 0o600, flag: "wx" });
+      await fs.chmod(tmpPath, 0o600);
+      await fs.rename(tmpPath, stopRequestPath);
+    } catch (e) {
+      await fs.unlink(tmpPath).catch(() => undefined);
+      throw e;
+    }
     log.info(
       `Job ${token}: wrote monitoring API stop-request to ${stopRequestPath}`
     );
@@ -393,25 +411,40 @@ async function cleanupStopRequestFile(token: string): Promise<void> {
 }
 
 /**
- * Stop a running job by sending SIGTERM to its child process (hard stop).
- * Returns true if a signal was sent successfully, false if the job was not
- * running or if the signal could not be delivered.
+ * Send @p signal to a running job's child process.  SIGTERM is gtopt's
+ * graceful "save and stop" (each further SIGTERM escalates: fast stop,
+ * then immediate exit, exit codes 4 / 5 / 6); SIGKILL is the last resort.
+ * Returns true if the signal was sent, false if the job was not running
+ * or the signal could not be delivered.
  */
-export async function stopJob(token: string): Promise<boolean> {
+async function signalJob(
+  token: string,
+  signal: "SIGTERM" | "SIGKILL"
+): Promise<boolean> {
   const proc = runningProcesses.get(token);
   if (!proc) {
     log.info(`Job ${token}: stop requested but no running process found`);
     return false;
   }
   try {
-    log.info(`Job ${token}: sending SIGTERM to process pid=${proc.pid}`);
-    proc.kill("SIGTERM");
+    log.info(`Job ${token}: sending ${signal} to process pid=${proc.pid}`);
+    proc.kill(signal);
     return true;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    log.warn(`Job ${token}: could not send SIGTERM (pid=${proc.pid}): ${msg}`);
+    log.warn(`Job ${token}: could not send ${signal} (pid=${proc.pid}): ${msg}`);
     return false;
   }
+}
+
+/** Graceful stop request: one SIGTERM (gtopt saves cuts and outputs). */
+export async function stopJob(token: string): Promise<boolean> {
+  return signalJob(token, "SIGTERM");
+}
+
+/** Last-resort kill: SIGKILL, nothing more is saved. */
+export async function killJob(token: string): Promise<boolean> {
+  return signalJob(token, "SIGKILL");
 }
 
 /**

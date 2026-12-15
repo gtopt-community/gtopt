@@ -35,6 +35,9 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -95,11 +98,47 @@ struct StateVarLink
   /// Variable scale factor: physical = LP × var_scale.
   /// Used by the elastic filter to scale the penalty per LP unit.
   double var_scale {1.0};
-  /// Per-variable state cost for elastic penalty [$/physical_unit / scale_obj].
-  /// When > 0, overrides the global penalty for this link.
-  /// Pre-divided by scale_objective during link construction for consistency
-  /// with the global penalty (which is also pre-divided by scale_objective).
-  double scost {0.0};
+  /// Energy-model marker of the elastic slacks (`elastic_cost_model =
+  /// energy`): `VOLL × energy_equivalent_factor × cost_factor /
+  /// scale_objective` per physical unit, possibly 0 or
+  /// negative.  Only its presence matters for pricing (with
+  /// `elastic_cost_ref > 0` the link takes the α blend; without it the
+  /// uniform price, `elastic_cost_model = penalty`), and a link without
+  /// `value_cost_ref` (test fixtures) keeps the legacy normalised
+  /// weight `penalty × (elastic_cost / elastic_cost_ref)`.  The price
+  /// itself comes from `value_cost` / `value_cost_ref`.
+  double elastic_cost {0.0};
+  /// Normaliser of `elastic_cost` (same expression with an energy factor
+  /// of 1); > 0 marks the
+  /// link energy-priced (`elastic_cost_model = energy`).
+  double elastic_cost_ref {0.0};
+  /// Absolute price of the state's violation, in PHYSICAL objective
+  /// units per PHYSICAL state unit (the units of `SparseCol::cost`,
+  /// which `add_col*` divides by `scale_objective`; NOT pre-divided):
+  ///   VOLL [$/MWh] × |energy_equivalent_factor [MWh/unit]| ×
+  ///   cost_factor(probability, discount) [-]
+  /// with VOLL = `PlanningOptionsLP::elastic_voll`
+  /// (`max(1 USD/MWh, demand_fail_cost)`).
+  /// Every
+  /// elastic clone (Phase-1 filters and `elastic_value_solve`) prices
+  /// the link from it: slack cost = `elastic_value_price(...)` ×
+  /// col_scale(dep) per raw slack unit, i.e. a raw LP coefficient of
+  /// `price × col_scale(dep) / scale_objective`.  0 = the state has no
+  /// energy conversion (e.g. a right): priced at the mean `value_cost`
+  /// of the energy states of the same link set, else `value_cost_ref`.
+  double value_cost {0.0};
+  /// The same expression with an energy factor of 1: the price of one
+  /// MWh at VOLL, in
+  /// physical objective units.  The uniform price is `b ×
+  /// value_cost_ref` (b = `elastic_base_cost`, dimensionless).  0 (test
+  /// fixtures only) = legacy `penalty × col_scale(dep)` pricing.
+  double value_cost_ref {0.0};
+  /// Price of an ACCEPTED elastic repair (`forward_accept_elastic`),
+  /// LP objective cost per physical unit of state violation at the
+  /// target phase = `demand_fail_cost [$/MWh] × energy_equivalent_factor
+  /// × cost_factor(probability, discount) / scale_objective`.  0 = not
+  /// an energy state (the accepted clone prices it with the penalty).
+  double accept_cost {0.0};
   /// Back-pointer to the StateVariable this link represents.
   ///
   /// The StateVariable lives in `SimulationLP::m_global_variable_map_`
@@ -212,10 +251,39 @@ struct RelaxedVarInfo
   /// Row index of the elastic fixing equation
   /// `dep_col + sup_col − sdn_col = trial_value` added to the clone
   /// by `relax_fixed_state_variable`.  The dual of this row at the
-  /// clone's Phase-1 optimum is the Farkas ray component that becomes
+  /// clone's Phase-1 optimum is the elastic-filter dual component that becomes
   /// the feasibility-cut coefficient on `source_col` — matches
   /// `plp-agrespd.f::AgrElastici` which reads `lp->getRowPrice()[row]`.
   RowIndex fixing_row {unknown_index};
+
+  /// Inward nudge of the fixing row's trial (`trial_value + trial_nudge`,
+  /// dependent-column LP units) applied by the elastic clone when the
+  /// trial sits ON an edge of its source box
+  /// (`ElasticCostPolicy::edge_nudge`); 0 = not nudged.  Cut builders
+  /// evaluate the cut at the nudged trial (`v̂ + trial_nudge ×
+  /// col_scale(dep)`), which is where the clone's duals and V belong.
+  double trial_nudge {0.0};
+
+  /// Legacy price unit of the clone (`κ`, > 0): the clone's absolute
+  /// uniform price per physical unit (`b · value_cost_ref`, the
+  /// VOLL-equivalent energy price in physical objective units) over the
+  /// legacy one (`penalty`, × b under the energy model).  One value per
+  /// clone (every relaxed link carries the same κ); for the PLP-parity
+  /// models (`plp_unit_rc_tilt`, `unit`) the legacy price is 1 per
+  /// physical unit, so κ = b · value_cost_ref (`value_cost_ref` under
+  /// `energy`), and the installed-cut z slacks are priced at κ too.
+  /// 1 for links without `value_cost_ref` (legacy fixtures).
+  ///
+  /// A Phase-1 (zero-objective) clone is homogeneous in its slack
+  /// prices: scaling them all by κ scales every fixing-row dual and V
+  /// by κ and leaves the primal repair unchanged.  The Phase-1 cut
+  /// builders divide the duals by κ, so the fcut rows — and every
+  /// absolute threshold, margin, dedup and implied-row test applied to
+  /// them downstream — are the legacy rows (same row up to the positive
+  /// factor κ, which is chosen as 1/κ).  The value solve
+  /// (`elastic_value_solve`) never divides: its value is in objective
+  /// units.
+  double price_scale {1.0};
 
   /// Implicit bool conversion: true iff the column was relaxed.
   // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions)
@@ -466,6 +534,50 @@ struct StrengthenedCutResult
 
 // ─── Elastic filter ─────────────────────────────────────────────────────────
 
+/// Relative floor of every energy-priced elastic slack weight: a state
+/// costs at least `k_elastic_cost_floor × base_cost`, so a zero (or
+/// non-finite-factor) energy cost never makes its slack free, also at
+/// `elastic_energy_alpha = 1` where the blend has no base term.
+inline constexpr double k_elastic_cost_floor = 1e-3;
+
+/// Mean ABSOLUTE normalised energy weight `|elastic_cost| /
+/// elastic_cost_ref` over the energy-priced links of @p links with a
+/// non-zero cost: the default `elastic_base_cost` of the price blend,
+/// so the uniform and the energy term share one scale.  1 when no link
+/// carries an energy cost.
+[[nodiscard]] double mean_elastic_energy_weight(
+    std::span<const StateVarLink> links) noexcept;
+
+/// Mean normalised absolute energy price `value_cost / value_cost_ref`
+/// over the links of @p links with a positive `value_cost`: the default
+/// `elastic_base_cost` b of the value-solve price blend, so that
+/// `b · value_cost_ref` is the mean absolute energy price of the
+/// phase's energy states.  1 when no link carries one.
+[[nodiscard]] double mean_value_energy_weight(
+    std::span<const StateVarLink> links) noexcept;
+
+/// THE elastic slack price, per PHYSICAL unit of the state violation of
+/// @p link, in physical objective units (before the `col_scale(dep)`
+/// lift and the `scale_objective` division of `add_col*`):
+///   max((1 − α) · b · ref + α · c, k_elastic_cost_floor · b · ref),
+/// ref = `link.value_cost_ref`, c = `link.value_cost`, or @p fallback
+/// when the state has no energy conversion (`value_cost` 0).  Callers
+/// pass α = 0 under `elastic_cost_model = penalty` (uniform price
+/// b · ref for every state).  A non-positive @p base counts as 1.
+/// nullopt when the link carries no absolute reference (`value_cost_ref`
+/// 0, test fixtures).
+[[nodiscard]] std::optional<double> elastic_value_price(
+    const StateVarLink& link,
+    double alpha,
+    double base,
+    double fallback) noexcept;
+
+/// The absolute fallback price of the states without an energy
+/// conversion in @p links: the mean `value_cost` of the links that have
+/// one, else 0 (each link then falls back to its own `value_cost_ref`).
+[[nodiscard]] double elastic_value_fallback_cost(
+    std::span<const StateVarLink> links) noexcept;
+
 /// Slack-pricing policy for the elastic Phase-1 clone.
 ///
 /// Selects how `elastic_filter_solve` prices the per-link slack pair
@@ -506,7 +618,7 @@ struct ElasticCostPolicy
     /// exactly 1.0 per PHYSICAL unit (`× dep_scale_phys`, same
     /// rationale as `plp_unit_rc_tilt`) — the Füllner–Rebennack
     /// §17.2 Phase-1 objective `eᵀy⁺ + eᵀy⁻`
-    /// (`elastic_filter_mode = farkas_recursive`).  Physical pricing
+    /// (`elastic_filter_mode = elastic_recursive`).  Physical pricing
     /// makes the clone optimum V measure physical repair, so the
     /// §17.3 intercept `σᵀv̂ + V` composes in one unit system and
     /// `σ_phys = σ_view / col_scale(dep)` lands at ±1 on every
@@ -514,13 +626,115 @@ struct ElasticCostPolicy
     unit = 2,
   };
   Model model {Model::penalty_scaled};
+  /// Convex blend of the Phase-1 slack weight of an energy-priced link
+  /// (`sddp_options.elastic_energy_alpha` α in [0, 1],
+  /// `sddp_options.elastic_base_cost` b):
+  ///   weight = max((1 − α) · b + α · |w|, k_elastic_cost_floor · b),
+  ///   w = elastic_cost / elastic_cost_ref
+  /// (the normalised energy weight; |w| so a negative energy factor never
+  /// makes a slack profitable, the floor so a zero one is never free).
+  /// α = 1 (default) is the pure energy price |w| and α = 0 the uniform
+  /// price b, both bit for bit where the floor does not bind.  With an
+  /// absolute reference (`value_cost_ref > 0`, every production link)
+  /// the same blend is taken in absolute objective units, for the
+  /// Phase-1 clones and the value solve alike (`elastic_value_price`):
+  /// `max((1 − α)·b·value_cost_ref + α·value_cost, k_elastic_cost_floor
+  /// · b·value_cost_ref)` (× col_scale(dep)); b stays dimensionless and
+  /// α is taken as 0 for links without `elastic_cost_ref` (the
+  /// `penalty` model: uniform price b · value_cost_ref).
+  double energy_alpha {1.0};
+  /// b; 0 = unset: the mean energy factor of the link set
+  /// (`mean_value_energy_weight`) for the money price, 1 for the legacy
+  /// normalised weight of fixtures without `value_cost_ref`.
+  double base_cost {0.0};
   /// PLP's 0.01 multiplier on the previous-basis reduced cost.
   double rc_tilt_factor {0.01};
   /// Global objective scale used to lift the stored raw rc to the
   /// physical convention (`rc_phys = rc_raw × scale_objective /
   /// var_scale`).  Callers pass `li.scale_objective()`.
   double scale_objective {1.0};
+  /// Box-edge nudge (`sddp_options.fcut_strip_edge_duals`), relative to
+  /// the source box width (0 = off).  A link whose trial sits exactly on
+  /// an edge of its source box has its fixing row moved inward by
+  /// `edge_nudge × max(1, width)` (LP units) and its outward slack
+  /// capped there.  At the edge the fixing-row dual is degenerate: going
+  /// out of the box is priced, going in is free, so every σ between 0
+  /// and the slack price is optimal and solvers return the slack price.
+  /// The aggregated cut then prices every state parked at emin / emax
+  /// although moving it repairs nothing, and the previous phase meets
+  /// the cut by moving one of them (2026-12-07 XM case: 500 fcut cycles,
+  /// 8 of 9 cut coefficients on reservoirs at emin).  Just inside the
+  /// box the dual is the true sensitivity (0 for a state that repairs
+  /// nothing); the clone's duals are a dual-feasible solution of the
+  /// edge problem too, so the cut built at the nudged trial is valid.
+  double edge_nudge {0.0};
+  /// Consumed-nudge shrink κ (`sddp_options.fcut_edge_nudge_shrink`,
+  ///). When the nudge's free water covers the whole
+  /// repair, the clone is re-solved at the trial (true V(v̂)) and then
+  /// inside the box with one uniform LP-unit nudge
+  /// δ = max(κ·V(v̂) / Σ c_k, kElasticNudgeTolFactor × feasible_eps), so
+  /// its duals are the interior sensitivities instead of the degenerate
+  /// edge duals.  0 = legacy (keep the at-trial clone and its edge
+  /// duals).
+  double edge_nudge_shrink {0.0};
+  /// Uniform absolute nudge in LP units, capped by the relative
+  /// `edge_nudge` one (0 = relative only).  Set by the consumed-nudge
+  /// retry.
+  double edge_nudge_abs {0.0};
+  /// The consumed-nudge retry's own solve: skip the consumed check.
+  bool edge_nudge_final {false};
+  /// Box-edge free bound (`sddp_options.fcut_edge_dual_mode = free_bound`,
+  ///): for a trial on an edge of its source box, drop the
+  /// dependent column's (redundant) bound on that edge in the clone, so
+  /// the fixing-row dual carries no box multiplier.  Exact, no extra
+  /// solve; replaces the nudge when set.
+  bool edge_free_bound {false};
+  /// Slacks without the trial-dependent caps `sup ≤ trial − low`,
+  /// `sdn ≤ upp − trial` (elastic_recursive; the dependent column's box
+  /// already bounds the state).  An active cap prices the cap instead of
+  /// the state: |σ| > c and a cut that may not cut its own trial (review
+  /// G1 of). The free_bound edge cap (outward slack 0 at an
+  /// edge, whose dependent bound is freed) is kept.
+  bool uncapped_slacks {false};
+  /// Box reduced-cost strip (`fcut_edge_dual_mode = rc_strip | both`,
+  ///): `build_elastic_recursive_cut` uses σ − rc(dep)
+  /// with the corrected intercept (Theorem 2 of the review).
+  bool edge_rc_strip {false};
+  /// Second solve of the clone (`sddp_options.elastic_second_pass`):
+  /// re-solve warm from the pass-1 basis with this algorithm and read
+  /// the duals / V from it.  nullopt = single solve (legacy).  The
+  /// consumed-nudge retries run with this algorithm.
+  std::optional<LPAlgo> second_pass {};
+  /// Price factor of the §17.2 `+ I z` slacks on the installed
+  /// feasibility-cut rows (elastic_recursive), relative to the state
+  /// slacks (1 = same price per physical unit).  At 1 a cut row that a
+  /// state relieves one-for-one (`efin_r ≥ b` and the state's own
+  /// initial volume) ties with that state's slack: the fixing-row dual
+  /// is then degenerate in [−c, 0], the solver may relax the cut row
+  /// instead and return σ = 0 for every state, and the elastic_recursive cut
+  /// has no coefficient (HOLGURAS, scene dropped).  A factor > 1 makes moving
+  /// the state strictly cheaper, so the clone relaxes a cut row only for the
+  /// part no state can repair; the cut stays valid for any positive price (V(x)
+  /// = 0 ⇔ x feasible).
+  double fcut_z_factor {1.0};
 };
+
+/// Default `ElasticCostPolicy::edge_nudge` of the SDDP elastic clones
+/// (`sddp_options.fcut_strip_edge_duals = true`): 1e-5 of the box width.
+inline constexpr double kElasticEdgeNudge = 1e-5;
+
+/// Floor of the consumed-nudge retry's uniform nudge, in multiples of
+/// the solver's primal feasibility tolerance (`feasible_eps`, 1e-6 when
+/// unset): a nudge at the tolerance is invisible to the solver and the
+/// degenerate edge duals come back (p43 offline sweep).
+inline constexpr double kElasticNudgeTolFactor = 10.0;
+
+/// Default `ElasticCostPolicy::fcut_z_factor` of the SDDP elastic clones
+/// (`sddp_options.fcut_slack_cost_factor`, applied with
+/// `fcut_strip_edge_duals = true`).  The run-time value comes from the
+/// defaults file; this constant is the documented default for callers
+/// outside the SDDP options path (tests, tools).
+inline constexpr double kElasticFcutZFactor = 2.0;
 
 /// Relax a single fixed state-variable column to its physical source bounds,
 /// adding penalised slack variables.
@@ -533,7 +747,7 @@ struct ElasticCostPolicy
     double penalty);
 
 /// One elasticized feasibility-cut row in the clone
-/// (`elastic_filter_mode = farkas_recursive` only): the installed cut
+/// (`elastic_filter_mode = elastic_recursive` only): the installed cut
 /// row `a_rᵀx ≥ b_r` received a slack `z_r ≥ 0` with raw coefficient
 /// +1 (`a_rᵀx + z_r ≥ b_r`) and cost = `row_scale(r)` — one raw z
 /// unit relaxes the PHYSICAL cut LHS by the row's composite scale, so
@@ -555,7 +769,7 @@ struct ElasticSolveResult
   /// One RelaxedVarInfo per outgoing link (same order as @p links)
   std::vector<RelaxedVarInfo> link_infos {};
   /// One entry per elasticized feasibility-cut row (empty unless the
-  /// caller passed `elastic_fcut_rows` — farkas_recursive mode).
+  /// caller passed `elastic_fcut_rows` — elastic_recursive mode).
   std::vector<FcutSlackInfo> fcut_infos {};
   /// True when the clone reached an optimal solution and its duals /
   /// primal values are usable for cut construction.  False when the
@@ -565,6 +779,15 @@ struct ElasticSolveResult
   /// callers should treat the clone as diagnostic-only (write it to
   /// disk for post-mortem) and NOT read duals from it.
   bool solved {true};
+  /// Copied from `ElasticCostPolicy::edge_rc_strip`: the cut builder
+  /// strips the dependent columns' box reduced costs from σ.
+  bool rc_strip {false};
+  /// V of pass 1 (NaN without a second pass) and the wall time of the
+  /// second pass in seconds (0 without one).
+  double v_first_pass {std::numeric_limits<double>::quiet_NaN()};
+  double second_pass_seconds {0.0};
+  /// Wall time of the pass-1 clone solve in seconds.
+  double first_pass_seconds {0.0};
 };
 
 /// Clone the LP, apply elastic relaxation on fixed state-variable columns,
@@ -592,7 +815,7 @@ struct ElasticSolveResult
 /// @param cost_policy       Slack pricing model (default: legacy
 ///                          `penalty × dep_scale_phys`; the
 ///                          state_repair mode passes
-///                          `plp_unit_rc_tilt`, farkas_recursive
+///                          `plp_unit_rc_tilt`, elastic_recursive
 ///                          passes `unit`).
 /// @param elastic_fcut_rows Feasibility-cut rows already installed in
 ///                          @p li to relax with a `+z_r` slack in the
@@ -611,6 +834,27 @@ struct ElasticSolveResult
     const SolverOptions& opts,
     const ElasticCostPolicy& cost_policy = {},
     std::span<const RowIndex> elastic_fcut_rows = {})
+    -> std::optional<ElasticSolveResult>;
+
+/// Elastic clone that KEEPS the original objective: the fixed state
+/// columns are relaxed with penalised slacks (same slacks and fixing
+/// rows as `elastic_filter_solve`) and the clone is solved.  Because the
+/// objective is kept in absolute LP units, every slack is priced in the
+/// same absolute units, whatever `elastic_cost_model` is: the
+/// money price `elastic_value_price` (VOLL × energy factor × cost_factor
+/// / scale_objective, blended by α within those
+/// units) × col_scale(dep) — never the flat Phase-1 `penalty`, which is
+/// kept only for links without `value_cost_ref` (test fixtures).  Its
+/// optimum is the LP's cost plus the penalised state violation — a
+/// relaxation, so its value and fixing-row duals give a cut that
+/// under-estimates the original value wherever it is finite
+/// (`aperture_failure_value = elastic`).  nullopt when no link is
+/// relaxable; `solved == false` when the clone is not optimal.
+[[nodiscard]] auto elastic_value_solve(const LinearInterface& li,
+                                       std::span<const StateVarLink> links,
+                                       double penalty,
+                                       const SolverOptions& opts,
+                                       ElasticCostPolicy cost_policy = {})
     -> std::optional<ElasticSolveResult>;
 
 /// Chinneck-style elastic IIS filter.
@@ -748,6 +992,391 @@ struct FeasibilityCutResult
                                     double cut_coeff_eps,
                                     int niter) -> std::vector<SparseRow>;
 
+// ─── Feasibility-cut progress check ──────────────────────────────────────────
+
+/// Relative tolerance under which a feasibility-cut row counts as NOT
+/// violated at the trial state (`fcut_trial_violation`), and under which
+/// two trial states count as equal (`same_trial_state`).
+inline constexpr double fcut_no_progress_tol = 1e-7;
+
+/// Solver feasibility tolerance assumed by `apply_fcut_inward_margin`
+/// when the forward solver options leave `feasible_eps` unset (the
+/// CPLEX / HiGHS / CLP default).
+inline constexpr double kDefaultFcutFeasEps = 1e-6;
+
+/// Trial value of a link: the source state variable's last physical
+/// solution (`col_sol_physical()`, what the cut builders read as v̂),
+/// else `trial_value` (cut-builder fixtures without a state variable).
+[[nodiscard]] double link_trial_value(const StateVarLink& link) noexcept;
+
+/// Relative violation of a physical-space feasibility-cut row at the
+/// trial state of `links` (the outgoing links of the cut's phase):
+///
+///   max(lowb − a·v̂, a·v̂ − uppb, 0) / max(1, Σ|aᵢ v̂ᵢ|, |finite side|)
+///
+/// A row at or below `fcut_no_progress_tol` does not cut off the trial
+/// state, so re-solving the phase under it cannot move the trial: the
+/// forward backtrack makes no progress.  Infinite sides are ignored.
+/// A row with a column that is not the source column of any link
+/// cannot be evaluated and returns +inf (counted as progress).
+[[nodiscard]] double fcut_trial_violation(
+    const SparseRow& row, std::span<const StateVarLink> links) noexcept;
+
+/// True when an installed feasibility-cut row `inst_coefs · x ≥
+/// inst_lowb` (physical space, upper side free) already implies @p row:
+/// both have the same columns, the coefficients of @p row are a common
+/// positive multiple `r` of the installed ones (within
+/// `fcut_no_progress_tol`), @p row has no finite upper side, and
+/// `row.lowb ≤ r · inst_lowb` up to `fcut_no_progress_tol · max(1,
+/// |row.lowb|)`.  Installing such a row changes nothing in the LP, so a
+/// trial violation of it is the solver tolerance the installed row is
+/// already kept to (`SDDPOptions::fcut_skip_implied`).
+[[nodiscard]] bool fcut_row_implied(
+    const SparseRow& row,
+    std::span<const std::pair<ColIndex, double>> inst_coefs,
+    double inst_lowb) noexcept;
+
+/// LP algorithm the forward elastic clone runs with
+/// (`sddp_options.elastic_algorithm`) given the forward pass's @p fwd.
+[[nodiscard]] constexpr LPAlgo resolve_elastic_algorithm(ElasticAlgorithm mode,
+                                                         LPAlgo fwd) noexcept
+{
+  switch (mode) {
+    case ElasticAlgorithm::inherit:
+      return fwd;
+    case ElasticAlgorithm::solver_default:
+      return LPAlgo::default_algo;
+    case ElasticAlgorithm::primal:
+      return LPAlgo::primal;
+    case ElasticAlgorithm::dual:
+      return LPAlgo::dual;
+    case ElasticAlgorithm::barrier:
+      return LPAlgo::barrier;
+  }
+  return fwd;
+}
+
+/// Pass-2 algorithm of the elastic clones (`sddp_options.
+/// elastic_second_pass`): nullopt = single solve.
+[[nodiscard]] constexpr std::optional<LPAlgo> elastic_second_pass_algorithm(
+    ElasticSecondPass mode) noexcept
+{
+  switch (mode) {
+    case ElasticSecondPass::none:
+      return std::nullopt;
+    case ElasticSecondPass::crossover:
+      return LPAlgo::primal;
+    case ElasticSecondPass::dual:
+      return LPAlgo::dual;
+  }
+  return std::nullopt;
+}
+
+/// Outcome of `fcut_box_clip`.
+struct FcutBoxClip
+{
+  int n_clipped {0};  ///< rows limited to their box maximum (per row)
+  /// Σ (r − M) over the clipped rows, in cut units.
+  double residual {0.0};
+  /// The same in physical state units: Σ (r − M) / ‖σ‖₁ (exact for a
+  /// single-state row).
+  double residual_phys {0.0};
+  /// The same in MWh: Σ (r − M)·Σ|σ_i| f_i / ‖σ‖₁² with f_i the link's
+  /// energy factor (`elastic_cost / elastic_cost_ref`, 1 when unpriced).
+  double residual_energy {0.0};
+  int n_shifted {0};  ///< rows shifted by the joint box LP
+  double joint_shift {0.0};  ///< Σ v_k of the joint box LP (cut units)
+  bool joint_failed {false};  ///< the installed rows alone are infeasible
+};
+
+/// Box limit of new feasibility-cut rows before they are installed on
+/// the previous phase (`sddp_options.fcut_box_check = clip`,
+///). The box is the previous phase's physical state box
+/// `[source_low, source_upp]` of @p links (the dependent column bounds
+/// of the elastic clone, same physical scaling as the cut rows); a
+/// column with no link is free.
+///
+/// 1. Per row: a `≥` side above the coordinate-wise box maximum M of
+///    `σᵀx` becomes M — the strongest version satisfiable inside the box
+///    (every state with σ_i ≠ 0 at its favourable bound); mirror for a
+///    `≤` side.  For a single-state row (state_repair) this is
+///    `r_i ← min(r_i, emax_i)`.  The part beyond the box is the physical
+///    shortfall, accumulated in the residuals.
+/// 2. Jointly, when @p rows plus @p installed hold two rows or more: the
+///    box LP  min Σ w_k v_k  s.t. x ∈ box, σ_kᵀx + v_k ≥ r_k (new rows),
+///    σ_jᵀx ≥ r_j (installed rows, kept hard), v ≥ 0, w_k = 1/‖σ_k‖₁;
+///    each new bound becomes r_k − v_k*, so the set is the closest
+///    box-feasible one and no row is dropped.
+///
+/// @p rows are modified in place.  @p tol is the relative round-off
+/// tolerance of the comparisons.
+[[nodiscard]] FcutBoxClip fcut_box_clip(std::span<SparseRow> rows,
+                                        std::span<const SparseRow> installed,
+                                        std::span<const StateVarLink> links,
+                                        const SolverOptions& opts,
+                                        double tol = 1e-9);
+
+/// True when two trial-state vectors agree element-wise within
+/// `fcut_no_progress_tol · max(1, |a|)` (same size required).
+[[nodiscard]] bool same_trial_state(std::span<const double> a,
+                                    std::span<const double> b) noexcept;
+
+/// Incoming state of a tolerance snap (`forward_snap_tol`): the state
+/// the elastic repair needed, one physical value per link, and the
+/// largest relative move `|required − trial| / max(1, box width)`.
+struct SnapState
+{
+  std::vector<double> values {};
+  double max_move {0.0};
+};
+
+/// The repaired incoming state of a solved elastic clone when every
+/// link moves by at most `tol · max(1, source box width)` (relative),
+/// clamped to the source box; `std::nullopt` when some link moves more,
+/// or the clone did not solve, or no link moved at all (nothing to
+/// snap).  `required = trial + (sdn − sup) · col_scale(dependent_col)`,
+/// the point the feasibility-cut builders use.
+[[nodiscard]] std::optional<SnapState> snap_repaired_state(
+    ElasticSolveResult& elastic,
+    std::span<const StateVarLink> links,
+    double tol);
+
+/// Size of an elastic repair against the forward tolerance accept
+/// (`sddp_options.forward_tolerance_factor` k and
+/// `forward_roundoff_factor` c).
+///
+/// `v_unit` is V in the units of the aggregated feasibility cut the
+/// repair would emit (the unit cut: clone objective ÷ κ,
+/// `clone_price_scale`), `rhs_abs` the magnitude |Σ σ·v̂ + V| of that
+/// cut's right-hand side, and `floor = max(c·eps·rhs_abs, k·feas_eps)`.
+/// `within` when 0 ≤ v_unit ≤ floor: the trial is infeasible only by
+/// roundoff of the cut itself (c) or by the solver's feasibility
+/// tolerance (k), not for want of a reachable state.
+struct ElasticToleranceGap
+{
+  double v_unit {0.0};  ///< V, unit-cut units
+  double v_clone {0.0};  ///< Raw clone objective (obj − constant, κ-priced)
+  double rhs_abs {0.0};  ///< |Σ σ·v̂ + V|, unit-cut units
+  double floor {0.0};  ///< max(c·eps·rhs_abs, k·feas_eps)
+  bool within {false};
+};
+
+/// The forward tolerance accept floor max(c·eps·rhs_abs, k·feas_eps)
+/// and its test v_unit ≤ floor (false when the floor is 0, i.e. both
+/// parts off, or v_unit is not finite).
+[[nodiscard]] double tolerance_accept_floor(double rhs_abs,
+                                            double roundoff_factor,
+                                            double tolerance_factor,
+                                            double feasible_eps) noexcept;
+[[nodiscard]] bool within_tolerance_floor(double v_unit, double floor) noexcept;
+
+/// V of a solved elastic clone in unit-cut units (clone objective minus
+/// its constant, ÷ κ) — the V the feasibility-cut builders put in the
+/// intercept.
+[[nodiscard]] double elastic_unit_gap(const ElasticSolveResult& elastic);
+
+/// Measure a solved elastic clone against the forward tolerance accept
+/// floor (see `ElasticToleranceGap`).  Both factors 0, or an unsolved
+/// clone, give `within = false`.
+[[nodiscard]] ElasticToleranceGap elastic_tolerance_gap(
+    ElasticSolveResult& elastic,
+    std::span<const StateVarLink> links,
+    double roundoff_factor,
+    double tolerance_factor,
+    double feasible_eps);
+
+/// Incoming state of a TOLERANCE_ACCEPT re-solve: per link, the
+/// physical interval the dependent column may take — the clone's
+/// repaired value ± τ·col_scale (τ in LP units), intersected with the
+/// source box (a state never leaves [low, upp]); unrelaxed links stay
+/// at their trial.
+struct ToleranceAcceptState
+{
+  std::vector<double> low {};
+  std::vector<double> upp {};
+  /// Largest |clone value − trial| over the links, physical units.
+  double max_move {0.0};
+};
+
+/// The TOLERANCE_ACCEPT incoming-state box of a solved elastic clone
+/// (`std::nullopt` when the clone did not solve or the link arrays do
+/// not match).
+[[nodiscard]] std::optional<ToleranceAcceptState> tolerance_accept_state(
+    ElasticSolveResult& elastic,
+    std::span<const StateVarLink> links,
+    double tau_lp);
+
+/// Apply a `ToleranceAcceptState` to the dependent columns of
+/// @p target_li and clear it.  False (nothing applied) when it is empty
+/// or does not match @p links.
+bool apply_tolerance_state(std::span<const StateVarLink> links,
+                           ToleranceAcceptState& state,
+                           LinearInterface& target_li);
+
+/// A requirement row an accepted repair may relax
+/// (`forward_accept_elastic`): an installed feasibility cut of the phase
+/// (`σᵀx ≥ r` on its outgoing states, the next phase's requirement).
+struct AcceptRowRelax
+{
+  RowIndex row {unknown_index};
+  /// LP objective cost per PHYSICAL cut unit of relaxation: the price of
+  /// the cheapest state that could have met it,
+  /// min_i accept_cost_i / |σ_i|.
+  double price {0.0};
+  /// MWh per physical cut unit (energy factor of that state / |σ_i|).
+  double mwh_per_unit {0.0};
+  std::string name {};  ///< For the log
+};
+
+/// How much of one requirement row an accepted repair relaxed.
+struct AcceptRowShort
+{
+  RowIndex row {unknown_index};
+  double z_raw {0.0};  ///< Raw LP relaxation of the row's lower bound
+  double z_phys {0.0};  ///< The same in physical cut units
+  double mwh {0.0};
+  double penalty {0.0};  ///< Physical objective units ($)
+  std::string name {};
+};
+
+/// An accepted elastic repair (`sddp_options.forward_accept_elastic`).
+struct ElasticAcceptRepair
+{
+  /// Repaired incoming state, one physical value per link, inside the
+  /// source box: the phase is re-solved at it.
+  std::vector<double> values {};
+  /// Requirement rows left short (their bounds are relaxed by `z_raw`
+  /// for the re-solve only).
+  std::vector<AcceptRowShort> shorts {};
+  /// Σ slack × price of the clone, physical objective units ($, with
+  /// probability and discount folded like every objective term); the
+  /// state-move part and the requirement-shortfall part.
+  double penalty {0.0};
+  double state_penalty {0.0};
+  double short_penalty {0.0};
+  /// Σ |Δx| in physical state units and in MWh (× energy factor).
+  double moved_phys {0.0};
+  double moved_energy {0.0};
+  /// Σ shortfall of the requirement rows in MWh.
+  double short_energy {0.0};
+  /// Links whose state moved.
+  int n_moved {0};
+  /// Clone optimum, physical objective units (cost + penalty).
+  double clone_value {0.0};
+};
+
+/// Repair of an infeasible phase that keeps its objective
+/// (`forward_accept_elastic`).  The incoming states of @p links stay in
+/// their source box (as in every elastic clone), relaxed with slacks
+/// priced at `link.accept_cost` (demand_fail_cost × energy factor × cost
+/// factor / scale_objective per physical unit; `penalty` × col scale for
+/// a link with accept_cost 0); the requirement rows @p rows (the
+/// installed fcuts of the phase, which may demand more than the box
+/// holds) get a `+z` slack priced at `AcceptRowRelax::price` — the
+/// shortfall no in-box state can cover lands on the requirement, never
+/// on a state outside its box.  The clone of @p li is solved
+/// (`elastic_value_solve` slacks, warm @p second_pass when set).
+/// nullopt when no link is relaxable, the clone is not optimal, or
+/// nothing moved.
+[[nodiscard]] std::optional<ElasticAcceptRepair> elastic_accept_repair(
+    const LinearInterface& li,
+    std::span<const StateVarLink> links,
+    double penalty,
+    const SolverOptions& opts,
+    std::optional<LPAlgo> second_pass = {},
+    std::span<const AcceptRowRelax> rows = {});
+
+/// Move the bounds of forward feasibility cuts inward by a tolerance-
+/// sized margin (`sddp_options.fcut_inward_margin`).  The solver
+/// satisfies a cut on p-1 only to its feasibility tolerance ε, in the
+/// row's LP units: a physical shortfall up to ε·max(scale_objective,
+/// max_i |π_i|·col_scale_i), and the state columns' own bound tolerance
+/// adds up to ε·max_i |π_i|·col_scale_i.  Each row whose columns are all
+/// state-link sources gets `lowb += m` / `uppb -= m` with
+/// `m = margin_factor · ε · max(1, scale_objective, max_i |π_i| cs_i)`,
+/// never past the row's maximum (minimum) over the source box, so the
+/// cut stays satisfiable.  The tightened cut removes only states within
+/// m of the original boundary.  @p li is the LP of p-1 (column scales).
+/// Returns the number of rows moved.
+int apply_fcut_inward_margin(std::span<SparseRow> rows,
+                             std::span<const StateVarLink> links,
+                             const LinearInterface& li,
+                             double margin_factor,
+                             double feas_eps) noexcept;
+
+/// Outcome of `deepen_feasibility_cut`.
+enum class DeepenStatus : std::uint8_t
+{
+  deepened,  ///< right-hand side raised to the supporting value
+  unchanged,  ///< the elastic right-hand side was already supporting
+  skipped,  ///< not an aggregated `>=` row over state sources
+  failed,  ///< the support LP did not solve to optimality
+};
+
+/// Raise the right-hand side of an aggregated feasibility cut
+/// `Σ a_i x_i >= r` (columns: the state links' source columns) to the
+/// deepest valid value `r* = min Σ a_i x_i` over the infeasible phase's
+/// feasible region with every incoming state free in its source box: a
+/// copy of the elastic clone (`elastic.clone`, whose dependent columns
+/// carry the source box) with zero slack costs and objective `a` on the
+/// dependent columns.  Every incoming state that makes the phase
+/// feasible satisfies the deepened row, so it stays valid; it supports
+/// the feasible region instead of shaving only the elastic vertex.  A
+/// solver-tolerance safety `fcut_no_progress_tol · max(1, Σ|a_i x_i|)` is
+/// kept below `r*`; the row is never weakened.
+///
+/// Validity conditions (Fable cut-oracle review 2026-12-06): the minimum
+/// runs with every elastic fixing row freed (so Chinneck-pinned states
+/// range over their box too), over the LIVE source box from
+/// @p source_li (the LP the cut goes on; nullptr = the box in the link),
+/// as a proven-optimal vertex (crossover forced on); a MIP clone is
+/// `skipped`, a non-optimal solve `failed` — the row is then unchanged.
+[[nodiscard]] DeepenStatus deepen_feasibility_cut(
+    const ElasticSolveResult& elastic,
+    std::span<const StateVarLink> links,
+    SparseRow& cut,
+    const SolverOptions& opts,
+    const LinearInterface* source_li = nullptr);
+
+/// Outcome counts of `project_multi_cuts`.
+struct MultiCutProjectionStats
+{
+  int kept {0};  ///< per-state bounds that stay (projected value)
+  int dropped {0};  ///< substitutable states: no valid per-state bound
+  int failed {0};  ///< projection LP not optimal: cut dropped
+};
+
+/// Make the per-state bounds of `build_multi_cuts` valid
+/// (`multi_cut_projection`).  A multi_cut row bounds ONE state at the
+/// value the elastic repair picked for it, but when several states can
+/// supply the same shortfall that bound cuts off states where another
+/// state supplies it — an invalid feasibility cut (the 2026-12-06
+/// CIPRESES chain: COLBUN's floor shortfall split into per-reservoir
+/// bounds on LMAULE / CIPRESES / COLBUN).  For each row on link k this
+/// solves, on a copy of the elastic clone (every incoming state free in
+/// its source box, slacks free, zero objective), min x_k (row bounds
+/// x_k from below) or max x_k (from above): the projection of p's
+/// feasible region on x_k, so the bound is necessary for feasibility of
+/// p whatever the other states do.  The row is rewritten to that bound
+/// when it still cuts off the trial state (by more than
+/// `fcut_no_progress_tol` relative to the box), and dropped otherwise —
+/// the state is substitutable and only the aggregated cut is valid.
+[[nodiscard]] std::vector<SparseRow> project_multi_cuts(
+    const ElasticSolveResult& elastic,
+    std::span<const StateVarLink> links,
+    std::vector<SparseRow> cuts,
+    const SolverOptions& opts,
+    MultiCutProjectionStats* stats = nullptr,
+    const LinearInterface* source_li = nullptr);
+
+/// Pin the dependent columns of @p links at the physical @p values
+/// (a `SnapState::values` vector) and clear @p values (one-shot).
+/// Returns false, and leaves the LP untouched, when @p values is empty
+/// or its size does not match @p links.
+bool apply_snap_state(std::span<const StateVarLink> links,
+                      std::vector<double>& values,
+                      LinearInterface& target_li);
+
 // ─── PLP-exact feasibility cuts (`elastic_filter_mode = state_repair`) ──────
 
 /// Return status of `build_plp_feasibility_cuts` — mirrors PLP's
@@ -825,14 +1454,14 @@ struct PlpFeasibilityCuts
     const LpContext& context,
     double fact_eps) -> PlpFeasibilityCuts;
 
-// ─── Recursive feasibility cut (`elastic_filter_mode = farkas_recursive`) ───
+// ─── Recursive feasibility cut (`elastic_filter_mode = elastic_recursive`) ───
 
-/// Füllner–Rebennack recursive feasibility cut (SIAM Review 2023,
-/// §17.2–17.3) — ONE aggregated cut per infeasibility event, built
-/// from ORDINARY optimal duals of the elastic Phase-1 clone.  Never
-/// touches a solver Farkas/ray API (CPXdualfarkas, GRB FarkasDual, …)
-/// so the construction is identical across backends
-/// (solver-independence directive, 2026-07-11).
+/// Füllner–Rebennack recursive feasibility cut (SIAM Review 67(3):415–539,
+/// 2025, doi:10.1137/23M1575093, §17.1) — ONE aggregated cut per infeasibility
+/// event, built from ORDINARY optimal duals of the elastic Phase-1 clone. Never
+/// touches a solver infeasibility-ray API (CPLEX / Gurobi infeasibility-ray
+/// calls) so the construction is identical across backends (solver-independence
+/// directive, 2026-07-11).
 ///
 /// The clone must come from `elastic_filter_solve` with
 /// `ElasticCostPolicy::Model::unit` (the review's `eᵀy⁺ + eᵀy⁻`
@@ -903,7 +1532,7 @@ struct PlpFeasibilityCuts
 /// @param context   LP context stamped on the emitted row.
 /// @param fact_eps  Zero-guard + outward-margin tolerance
 ///                  (`SDDPOptions::fact_eps`, default 1e-8).
-[[nodiscard]] auto build_farkas_recursive_cut(
+[[nodiscard]] auto build_elastic_recursive_cut(
     ElasticSolveResult& elastic,
     std::span<const StateVarLink> links,
     const LpContext& context,
@@ -924,7 +1553,28 @@ struct PlpFeasibilityCuts
 ///
 /// @param cuts    Collection of Benders optimality cuts (SparseRow)
 /// @param weights Per-cut probability weights (must be same size as cuts)
+///
+/// @note This RENORMALISES: weights that do not sum to 1 are rescaled to
+///       do so, and a single cut is returned verbatim whatever its
+///       weight.  An expected cut over a SUBSET of the outcomes (dropped
+///       apertures) is then not a valid under-estimator of the full
+///       expectation; use `probability_weighted_benders_cut` there.
 [[nodiscard]] auto weighted_average_benders_cut(
+    const std::vector<SparseRow>& cuts, const std::vector<double>& weights)
+    -> SparseRow;
+
+/// Probability-mass-preserving combination  Σₖ wₖ·cutₖ  (rhs and every
+/// coefficient, α's included), with NO renormalisation and no single-cut
+/// shortcut.  The caller owns the weights: for an expected cut they must
+/// be the outcome probabilities over the FULL outcome set, so that α's
+/// coefficient comes out as Σₖ wₖ = 1.  Rows of outcomes without a cut
+/// (e.g. dropped apertures) can enter as bound rows `α ≥ Lₖ`.
+///
+/// Returns an empty SparseRow when @p cuts is empty or the sizes differ.
+///
+/// @param cuts    Benders optimality cuts (α coefficient 1 each)
+/// @param weights Per-cut weights (same size as @p cuts)
+[[nodiscard]] auto probability_weighted_benders_cut(
     const std::vector<SparseRow>& cuts, const std::vector<double>& weights)
     -> SparseRow;
 

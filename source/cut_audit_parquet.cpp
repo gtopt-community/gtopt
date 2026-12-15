@@ -15,6 +15,7 @@
  */
 
 #include <array>
+#include <cerrno>
 #include <cmath>
 #include <format>
 #include <fstream>
@@ -23,18 +24,23 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <tuple>
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/cut_audit.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
+#include <gtopt/scope_exit.hpp>
 #include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
 #include <parquet/file_reader.h>
 #include <parquet/metadata.h>
+#include <unistd.h>
 
 namespace gtopt::cuts
 {
@@ -52,8 +58,11 @@ constexpr std::string_view alpha_var = "alpha";
   if (!std::filesystem::is_regular_file(p, ec)) {
     return std::nullopt;
   }
-  const std::ifstream in(p, std::ios::binary);
-  if (!in) {
+  // Through the path sandbox, like the cut file itself: a sidecar that
+  // leads outside the sandbox (a symlink) is refused and treated as absent
+  //.
+  const auto in = sandbox_ifstream(p, std::ios::binary);
+  if (!in || !in.is_open()) {
     return std::nullopt;
   }
   std::stringstream ss;
@@ -75,6 +84,10 @@ struct ArrowFile
     return std::unexpected(std::format(
         "cannot open {}: {}", path.string(), in.status().message()));
   }
+  // Close the OS handle on every exit, after the reader is gone: the
+  // parquet reader's pre-buffer may keep a reference to the file past
+  // ReadTable(), and Windows cannot delete a file that is still open.
+  const ScopeExit close_input {[file = *in] { std::ignore = file->Close(); }};
   std::unique_ptr<parquet::arrow::FileReader> reader;
 #if ARROW_VERSION_MAJOR >= 19
   auto of = parquet::arrow::OpenFile(*in, arrow::default_memory_pool());
@@ -183,6 +196,7 @@ struct ArrowFile
   std::shared_ptr<arrow::Array> phase;
   std::shared_ptr<arrow::Array> iteration;
   std::shared_ptr<arrow::Array> scene;
+  std::shared_ptr<arrow::Array> type_col;
   std::shared_ptr<arrow::DoubleArray> rhs;
   std::vector<std::shared_ptr<arrow::DoubleArray>> states;
   bool has_rhs = false;
@@ -192,7 +206,9 @@ struct ArrowFile
     const auto& type = *schema.field(c)->type();
     const auto arr = chunk0(tbl.column(c));
     const bool is_int = type.id() == arrow::Type::INT32;
-    if (name == "phase" || name == "iteration" || name == "scene") {
+    if (name == "phase" || name == "iteration" || name == "scene"
+        || name == "type")
+    {
       if (!is_int) {
         return std::unexpected(
             std::format("column '{}' must be an integer column, got {}",
@@ -205,6 +221,9 @@ struct ArrowFile
       } else if (name == "iteration") {
         iteration = arr;
         t.has_iteration = true;
+      } else if (name == "type") {
+        type_col = arr;
+        t.has_type = true;
       } else {
         scene = arr;
         t.has_scene = true;
@@ -257,6 +276,20 @@ struct ArrowFile
         return std::unexpected(v.error());
       }
       r.scene = *v;
+    }
+    if (type_col) {
+      auto v = int_cell(type_col, i, "type");
+      if (!v) {
+        return std::unexpected(v.error());
+      }
+      if (*v && *v != 0 && *v != cut_row_feasibility) {
+        return std::unexpected(std::format(
+            "row {}: type {} is neither 0 (optimality) nor {} (feasibility)",
+            i,
+            **v,
+            cut_row_feasibility));
+      }
+      r.type = *v;
     }
     if (rhs->IsNull(i) || !std::isfinite(rhs->Value(i))) {
       return std::unexpected(
@@ -424,7 +457,8 @@ std::expected<CutFilePeek, std::string> peek_cut_file(
 
 CutTable internal_rows_to_table(std::span<const InternalCutRow> rows,
                                 std::span<const CutStateInfo> states,
-                                std::size_t& skipped)
+                                std::size_t& skipped,
+                                bool keep_feasibility)
 {
   // (class, attribute, uid) → header
   std::map<std::tuple<std::string, std::string, int>, std::string> header_of;
@@ -443,7 +477,8 @@ CutTable internal_rows_to_table(std::span<const InternalCutRow> rows,
   };
   std::vector<Pending> pending;
   for (const auto& r : rows) {
-    if (r.type != 0) {
+    const bool feas = r.type == cut_row_feasibility;
+    if (r.type != 0 && !(feas && keep_feasibility)) {
       ++skipped;
       continue;
     }
@@ -455,7 +490,15 @@ CutTable internal_rows_to_table(std::span<const InternalCutRow> rows,
         ++na;
       }
     }
-    if (na != 1 || a == 0.0) {
+    if (feas) {
+      // A feasibility row has no α: `Σ val·x ≥ rhs` is the optimality
+      // arithmetic at a = 1 with the α term dropped.
+      if (na != 0) {
+        ++skipped;
+        continue;
+      }
+      a = 1.0;
+    } else if (na != 1 || a == 0.0) {
       ++skipped;
       continue;
     }
@@ -463,6 +506,10 @@ CutTable internal_rows_to_table(std::span<const InternalCutRow> rows,
     p.row.phase = r.phase;
     p.row.iteration = r.iteration;
     p.row.scene = r.scene;
+    if (feas) {
+      p.row.type = cut_row_feasibility;
+      t.has_type = true;
+    }
     p.row.rhs = r.rhs / a;
     bool ok = true;
     for (const auto& c : r.coeffs) {
@@ -498,7 +545,7 @@ CutTable internal_rows_to_table(std::span<const InternalCutRow> rows,
 }
 
 std::expected<CutFileContents, std::string> read_cut_file(
-    const std::filesystem::path& path)
+    const std::filesystem::path& path, bool keep_feasibility)
 {
   CutFileContents c;
   if (!is_parquet_file(path)) {
@@ -563,7 +610,7 @@ std::expected<CutFileContents, std::string> read_cut_file(
     return std::unexpected(std::format("{}: {}", path.string(), rows.error()));
   }
   std::size_t skipped = 0;
-  c.table = internal_rows_to_table(*rows, m->states, skipped);
+  c.table = internal_rows_to_table(*rows, m->states, skipped, keep_feasibility);
   return c;
 }
 
@@ -627,6 +674,13 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> cut_table_to_arrow(
       return fail(s);
     }
   }
+  if (t.has_type) {
+    if (const auto s = add_int("type", [](const CutRow& r) { return r.type; });
+        !s.ok())
+    {
+      return fail(s);
+    }
+  }
   if (const auto s = add_double("rhs", [](const CutRow& r) { return r.rhs; });
       !s.ok())
   {
@@ -673,39 +727,46 @@ std::expected<void, std::string> write_cut_parquet(
   const auto table = (*base)->ReplaceSchemaMetadata(
       arrow::KeyValueMetadata::Make(std::move(keys), std::move(vals)));
 
-  std::error_code ec;
-  if (path.has_parent_path()) {
-    std::filesystem::create_directories(path.parent_path(), ec);
-  }
-  const auto tmp = std::filesystem::path {path.string() + ".tmp"};
-  auto out = sandbox_open_output(tmp.string());
-  if (!out.ok()) {
-    return fail(out.status().message());
-  }
-  parquet::WriterProperties::Builder pb;
-  pb.compression(parquet::Compression::UNCOMPRESSED);
-  pb.disable_statistics();
-  parquet::ArrowWriterProperties::Builder ab;
-  ab.store_schema();
-  if (const auto s = parquet::arrow::WriteTable(*table,
-                                                pool,
-                                                *out,
-                                                /*chunk_size=*/1024L * 1024L,
-                                                pb.build(),
-                                                ab.build());
-      !s.ok())
-  {
-    return fail(s.message());
-  }
-  if (const auto s = (*out)->Close(); !s.ok()) {
-    return fail(s.message());
-  }
-  std::filesystem::rename(tmp, path, ec);
-  if (ec) {
-    return std::unexpected(
-        std::format("cannot rename {}: {}", tmp.string(), ec.message()));
-  }
-  return {};
+  // Streamed through the shared atomic writer: Arrow gets a dup() of the
+  // temporary's descriptor (it closes its own copy), the helper fsyncs,
+  // closes and renames it.
+  return with_atomic_fd(
+      path,
+      [&](int fd) -> std::expected<void, std::string>
+      {
+        const int own = ::dup(fd);
+        if (own < 0) {
+          return fail(std::format(
+              "cannot duplicate the descriptor: {}",
+              std::error_code {errno, std::generic_category()}.message()));
+        }
+        auto out = arrow::io::FileOutputStream::Open(own);
+        if (!out.ok()) {
+          // Not closed here: Arrow may already own `own` (a leaked
+          // descriptor on this rare path beats a double close).
+          return fail(out.status().message());
+        }
+        parquet::WriterProperties::Builder pb;
+        pb.compression(parquet::Compression::UNCOMPRESSED);
+        pb.disable_statistics();
+        parquet::ArrowWriterProperties::Builder ab;
+        ab.store_schema();
+        const auto s = parquet::arrow::WriteTable(*table,
+                                                  pool,
+                                                  *out,
+                                                  /*chunk_size=*/1024L * 1024L,
+                                                  pb.build(),
+                                                  ab.build());
+        // Close in every case (it owns `own`); the write error wins.
+        const auto c = (*out)->Close();
+        if (!s.ok()) {
+          return fail(s.message());
+        }
+        if (!c.ok()) {
+          return fail(c.message());
+        }
+        return {};
+      });
 }
 
 std::expected<void, std::string> write_cut_file(
@@ -722,29 +783,8 @@ std::expected<void, std::string> write_cut_file(
     return std::unexpected(
         "the internal SDDP layout is written by the SDDP solver only");
   }
-  const auto spit =
-      [](const std::filesystem::path& p,
-         std::string_view text) -> std::expected<void, std::string>
-  {
-    std::error_code ec;
-    if (p.has_parent_path()) {
-      std::filesystem::create_directories(p.parent_path(), ec);
-    }
-    const auto tmp = std::filesystem::path {p.string() + ".tmp"};
-    {
-      std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
-      o << text;
-      if (!o.good()) {
-        return std::unexpected(std::format("cannot write {}", tmp.string()));
-      }
-    }
-    std::filesystem::rename(tmp, p, ec);
-    if (ec) {
-      return std::unexpected(
-          std::format("cannot rename {}: {}", tmp.string(), ec.message()));
-    }
-    return {};
-  };
+  const auto spit = [](const std::filesystem::path& p, std::string_view text)
+  { return write_file_atomic(p, text); };
   if (auto r = spit(path, write_cut_csv(t)); !r) {
     return r;
   }

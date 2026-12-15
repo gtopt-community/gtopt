@@ -52,6 +52,8 @@ from typing import Iterable
 
 import pandas as pd
 
+from gtopt_shared.atomic_write import atomic_path
+
 from cen2gtopt._cen_client import CenApiClient, CenApiError, CenNotFoundError
 
 
@@ -197,9 +199,8 @@ def cached_paginated_fetch(
         # Atomic write: write to a sibling temp file, then rename.
         # Prevents a half-written .parquet from being read on the next
         # cache lookup if the process is interrupted mid-flush.
-        tmp = cpath.with_suffix(cpath.suffix + ".tmp")
-        df.to_parquet(tmp, index=False)
-        tmp.replace(cpath)
+        with atomic_path(cpath) as tmp:
+            df.to_parquet(tmp, index=False)
         _LOG.info("wrote %d rows → %s", len(df), cpath)
     return df
 

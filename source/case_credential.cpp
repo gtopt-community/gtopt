@@ -29,12 +29,14 @@
 #include <daw/json/daw_json_link.h>
 #include <gtopt/attestation.hpp>
 #include <gtopt/case_credential.hpp>
+#include <gtopt/json/json_parse_policy.hpp>
+#include <gtopt/json/json_strict.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_fingerprint.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/security_checks.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt::case_cred
 {
@@ -43,7 +45,6 @@ namespace
 {
 
 namespace fs = std::filesystem;
-using JsonValue = daw::json::json_value;
 
 [[nodiscard]] std::string q(std::string_view s)
 {
@@ -174,8 +175,8 @@ read_reference_elements(const fs::path& path)
 {
   std::map<std::string, std::map<std::string, std::string>> out;
   const auto text = read_bytes(path);
-  if (!text) {
-    return out;
+  if (!text || validate_json_syntax(*text)) {
+    return out;  // unreadable: only the element names are lost
   }
   try {
     const JsonValue doc {daw::string_view {text->data(), text->size()}};
@@ -325,6 +326,10 @@ std::expected<CredentialCell, std::string> cell_from_fingerprint_file(
   if (!text) {
     return std::unexpected(std::format("cannot read {}", path.string()));
   }
+  if (auto err = validate_json_syntax(*text)) {
+    return std::unexpected(
+        std::format("{}: invalid JSON {}", path.string(), *err));
+  }
   CredentialCell cell;
   try {
     const JsonValue doc {daw::string_view {text->data(), text->size()}};
@@ -442,6 +447,9 @@ std::expected<CaseCredential, std::string> parse_credential(
       return std::unexpected("empty credential");
     }
     json.remove_prefix(first);
+    if (auto err = validate_json_syntax(json)) {
+      return std::unexpected(std::format("credential: invalid JSON {}", *err));
+    }
     const JsonValue doc {daw::string_view {json.data(), json.size()}};
     if (!doc.is_class()) {
       return std::unexpected("credential is not a JSON object");
@@ -1117,7 +1125,7 @@ std::expected<void, std::string> CaseCredentialGuard::conclude(
                     join(problems, "; ")));
   }
   for (const auto& p : problems) {
-    spdlog::warn("Case credential ({}, input_verify=warn): {}", stage, p);
+    SPDLOG_WARN("Case credential ({}, input_verify=warn): {}", stage, p);
   }
   return {};
 }
@@ -1181,14 +1189,14 @@ CaseCredentialGuard::activate(VerifyMode mode,
   for (const auto& [path, files] : groups) {
     auto r = verify_credential(path, files, *keys, now, tables, revoked);
     if (!r.has_credential && mode == VerifyMode::warn) {
-      spdlog::info(
+      SPDLOG_INFO(
           "Case: {} has no credential ({}): hand-written or legacy "
           "case, inputs not certified",
           files.front().string(),
           path);
     } else if (r.problems.empty() && r.credential.has_value()) {
       const auto& c = *r.credential;
-      spdlog::info(
+      SPDLOG_INFO(
           "Case: credential {} {} ({} by {} {} for '{}', {} file(s) "
           "verified{})",
           short_hash(r.credential_id),
@@ -1207,7 +1215,7 @@ CaseCredentialGuard::activate(VerifyMode mode,
       problems.insert(problems.end(), r.problems.begin(), r.problems.end());
     }
     if (r.tables_skipped > 0) {
-      spdlog::info(
+      SPDLOG_INFO(
           "Case: {} data table hash(es) of {} not verified (security tier "
           "light; set {}=full or integrity_options.manifest=true to verify "
           "them)",
@@ -1342,7 +1350,7 @@ std::expected<void, std::string> CaseCredentialGuard::check_fingerprints(
             "{} pinned LP fingerprint cell(s) were not built before the "
             "solve and are not compared",
             unbuilt));
-        spdlog::info(
+        SPDLOG_INFO(
             "Case: {} pinned LP fingerprint cell(s) not built before "
             "the solve, not compared",
             unbuilt);
@@ -1424,7 +1432,7 @@ namespace
 void add_note(CaseVerifyReport& r, std::string note)
 {
   if (!std::ranges::contains(r.notes, note)) {
-    spdlog::info("Case: {}", note);
+    SPDLOG_INFO("Case: {}", note);
     r.notes.push_back(std::move(note));
   }
 }

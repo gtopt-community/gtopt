@@ -52,8 +52,13 @@ ELEMENT_TYPES = {
     "ammonia_storage",
     "battery",
     "bus",
+    "capacitor",
     "carrier_converter",
+    "carrier_process",
     "commitment",
+    "commodity_demand",
+    "commodity_node",
+    "commodity_storage",
     "converter",
     "decision_variable",
     "demand",
@@ -106,8 +111,23 @@ LP_VARIABLES = {
     "spill",
     "capacity",
     "capainst",
+    "expmod",
+    # CarrierProcess activity per mode of operation
+    "activity",
+    "activity_2",
+    "activity_3",
+    "activity_4",
+    "activity_5",
+    "activity_6",
+    "activity_7",
+    "activity_8",
     "pmax",
     "lmax",
+    # controllable phase-shifting transformer angle (Line, degrees)
+    "phase_shift_angle",
+    # LinDistFlow squared bus voltage (Bus) and reactive output (Generator)
+    "vsq",
+    "qgen",
     # gas network / LNG terminal (GasNode.pi, GasPipe line pack,
     # GasCompressor fuel/power, GasTurbine/LngTerminal fuel draw,
     # GasDemand served gas, LngTerminal delivery)
@@ -119,7 +139,182 @@ LP_VARIABLES = {
     "power",
     "served",
     "delivery",
+    "diversion",
     "spot",
+    "regas",
+    # Every column name registered via `add_ampl_variable` in source/ and
+    # include/gtopt/ (storage state, reserves, commitment, emissions,
+    # gas / LNG, user models).  Gate: tests/test_check_pampl_registry.py.
+    "auction",
+    "bypass",
+    "capacost",
+    "dn",
+    "drain",
+    "efin",
+    "eini",
+    "emissions",
+    "extraction",
+    "forfeit",
+    "free_allocation",
+    "input",
+    "offtake",
+    "prov",
+    "req",
+    "saving",
+    "shutdown",
+    "slack_neg",
+    "soft_emin",
+    "startup",
+    "status",
+    "throughput",
+    "up",
+    "value",
+    "value_in",
+    "loss",
+    "slack",
+    "slack_pos",
+    # Aliases documented in include/gtopt/constraint_expr.hpp
+    "angle",
+    "dn_provision",
+    "dn_requirement",
+    "down",
+    "dprovision",
+    "drequirement",
+    "flown",
+    "fout",
+    "lossn",
+    "lossp",
+    "seepage",
+    "up_provision",
+    "up_requirement",
+    "uprovision",
+    "urequirement",
+    "filtration",
+}
+
+# Filter-key schema of `sum(class(all : key ...))`, kept equal to
+# `register_ampl_filter_key_schemas` in source/ampl_dispatch_registry.cpp
+# and to the docs/user-constraints.md §5 metadata table (gate:
+# tests/test_filter_keys.py).  A predicate on any other key is a build
+# error in gtopt.
+_TYPE_ONLY = frozenset({"type"})
+_GAS_NODE_REF = frozenset({"type", "gas_node"})
+FILTER_KEYS: dict[str, frozenset[str]] = {
+    "generator": frozenset({"type", "bus", "fuel"}),
+    "demand": frozenset({"type", "bus"}),
+    "line": frozenset({"type", "bus_a", "bus_b"}),
+    "battery": _TYPE_ONLY,
+    "bus": _TYPE_ONLY,
+    "gas_node": _TYPE_ONLY,
+    "gas_supply": _GAS_NODE_REF,
+    "gas_demand": _GAS_NODE_REF,
+    "gas_pipe": frozenset({"type", "gas_node_a", "gas_node_b"}),
+    "gas_compressor": frozenset({"type", "gas_node_in", "gas_node_out"}),
+    "gas_turbine": frozenset({"type", "gas_node", "generator"}),
+    "carrier_converter": _TYPE_ONLY,
+    "carrier_process": _TYPE_ONLY,
+    "thermal_storage": _TYPE_ONLY,
+    "hydrogen_storage": _TYPE_ONLY,
+    "ammonia_storage": _TYPE_ONLY,
+    "commodity_storage": _TYPE_ONLY,
+}
+
+# Per-class params registered in source/ampl_dispatch_registry.cpp
+# (`register_ampl_param` and the param tables): `generator('G1').pmax`
+# resolves to the param's value.  Gate: tests/test_check_pampl_registry.py.
+PARAM_ATTRIBUTES = {
+    "annual_fixed_cost",
+    "auction_cap",
+    "auction_price",
+    "cap",
+    "cap_cost",
+    "capacity",
+    "capacity_factor",
+    "capacity_to_activity",
+    "capmin",
+    "combustion_emission_factor",
+    "conductor_rating_ab",
+    "conductor_rating_ba",
+    "cost",
+    "delivery",
+    "delivery_cost",
+    "demand",
+    "diversion_cost",
+    "diversion_value",
+    "ecost",
+    "efficiency",
+    "emax",
+    "emin",
+    "emission_rate",
+    "equipment_rating_ab",
+    "equipment_rating_ba",
+    "fail_cost",
+    "fcost",
+    "fmax",
+    "fmin",
+    "fuel_rate",
+    "gcost",
+    "heat_content",
+    "heat_rate",
+    "initial_generation",
+    "input_efficiency",
+    "lmax",
+    "lmin",
+    "load",
+    "loss_envelope",
+    "lossfactor",
+    "lte_rating_ab",
+    "lte_rating_ba",
+    "max_energy",
+    "max_flow",
+    "max_offtake",
+    "max_offtake_cost",
+    "max_rating",
+    "max_ratio",
+    "min_energy",
+    "min_energy_cost",
+    "min_flow",
+    "min_offtake",
+    "min_offtake_cost",
+    "min_rating",
+    "ocost",
+    "outage_max_rating",
+    "outage_min_rating",
+    "output_efficiency",
+    "overload_max_rating",
+    "overload_min_rating",
+    "phase_shift_deg",
+    "pmax",
+    "pmin",
+    "power_max",
+    "pressure_cost",
+    "price",
+    "production_factor",
+    "qload",
+    "rate",
+    "reactance",
+    "resistance",
+    "rhs",
+    "saving_rate",
+    "security_limit_ab",
+    "security_limit_ba",
+    "spot_cargo_max",
+    "spot_cost",
+    "ste_rating_ab",
+    "ste_rating_ba",
+    "tap_ratio",
+    "target",
+    "tcost",
+    "tmax_ab",
+    "tmax_ba",
+    "units_out",
+    "upstream_emission_factor",
+    "upstream_fuel_rate",
+    "upstream_rate",
+    "uvalue",
+    "vcost",
+    "voltage",
+    "volume",
 }
 
 COMPARISON_OPERATORS = {"<=", ">=", "="}
@@ -132,6 +327,11 @@ _RE_PARAM_DECL = re.compile(r"^\s*param\s+(\w+)", re.MULTILINE)
 _RE_ELEMENT_REF = re.compile(
     r"\b(\w+)\s*\(\s*(?:'([^']*)'|\"([^\"]*)\"|all)\s*\)\s*\.\s*(\w+)"
 )
+_RE_FILTERED_ALL = re.compile(r"\b(\w+)\s*\(\s*all\s*[:,]")
+_RE_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+_RE_SET_BODY = re.compile(r"\{[^{}]*\}")
+_RE_PRED_SPLIT = re.compile(r"\band\b|&&")
+_RE_PRED_KEY = re.compile(r"^\s*([A-Za-z_]\w*)")
 _RE_FOR_CLAUSE = re.compile(r"\bfor\s*\(")
 _RE_SUM_EXPR = re.compile(r"\bsum\s*\(")
 _RE_TEMPLATE_VAR = re.compile(r"\{\{.*?\}\}")
@@ -598,7 +798,7 @@ def check_element_references(
                 )
             )
 
-        if variable not in LP_VARIABLES:
+        if variable not in LP_VARIABLES and variable not in PARAM_ATTRIBUTES:
             lineno = source[: match.start()].count("\n") + 1
             findings.append(
                 Finding(
@@ -614,6 +814,67 @@ def check_element_references(
                 )
             )
 
+    return findings
+
+
+def _filter_text(source: str, start: int) -> str:
+    """Predicate text from @p start up to the `)` closing `class(all ...`."""
+    depth = 0
+    quote = ""
+    for idx in range(start, len(source)):
+        ch = source[idx]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "({":
+            depth += 1
+        elif ch in ")}":
+            if depth == 0:
+                return source[start:idx]
+            depth -= 1
+    return source[start:]
+
+
+def check_filter_keys(
+    source: str,
+    filename: str = "",
+) -> list[Finding]:
+    """Flag `sum(class(all : key ...))` predicates on a key the class lacks.
+
+    gtopt fails the build on such a predicate (naming the valid keys); it
+    used to leave the sum silently empty.
+    """
+    findings: list[Finding] = []
+    text = "\n".join(_strip_comments(line) for line in source.split("\n"))
+    for match in _RE_FILTERED_ALL.finditer(text):
+        cls = match.group(1)
+        if cls not in ELEMENT_TYPES:
+            continue  # reported by element_references
+        body = _RE_QUOTED.sub("''", _filter_text(text, match.end()))
+        body = _RE_SET_BODY.sub("{}", body)
+        valid = FILTER_KEYS.get(cls, frozenset())
+        lineno = text[: match.start()].count("\n") + 1
+        for part in _RE_PRED_SPLIT.split(body):
+            key_match = _RE_PRED_KEY.match(part)
+            if key_match is None or key_match.group(1) in valid:
+                continue
+            key = key_match.group(1)
+            keys = ", ".join(sorted(valid)) or "(none: no filter metadata)"
+            findings.append(
+                Finding(
+                    check_id="filter_keys",
+                    severity=Severity.CRITICAL,
+                    message=(
+                        f"'{key}' is not a filter key of {cls} on line "
+                        f"{lineno}; valid keys: {keys}"
+                    ),
+                    line=lineno,
+                    file=filename,
+                    action=f"Filter {cls} on one of: {keys}.",
+                )
+            )
     return findings
 
 
@@ -1001,6 +1262,392 @@ def check_limits(
     ]
 
 
+# ── Linearity of products (mirrors ConstraintParser::multiply_terms) ────────
+#
+# gtopt accepts a product when at most one factor holds a decision
+# variable: numbers, per-block profiles ``[...]`` and named params (scalar,
+# monthly ``p`` / ``p[month]``, stage-indexed) are coefficients resolved per
+# stage.  Every ``class(...).attr`` / ``state(...)`` / ``prev(...)`` /
+# ``sum(...)`` / ``sum{...}`` reference and every ``options.`` /
+# ``system.`` / ``stage.`` scalar is a variable-bearing term in the C++
+# parser; ``block.duration`` is the one scalar allowed to multiply one.  A
+# divisor must be a numeric constant (no param).  A param may be indexed
+# only by ``[month]``.
+
+_RE_LIN_TOKEN = re.compile(
+    r"\s*(?:"
+    r"(?P<num>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"|(?P<str>'[^']*'|\"[^\"]*\")"
+    r"|(?P<ident>[A-Za-z_]\w*)"
+    r"|(?P<op><=|>=|==|[-+*/()\[\]{},.:=<>])"
+    r")"
+)
+
+_LIN_SINGLETONS = frozenset({"options", "system", "stage", "block"})
+_LIN_CALL_FUNCS = frozenset({"abs", "max", "min"})
+_LIN_WRAP_FUNCS = frozenset({"state", "prev"})
+_LIN_STOP = frozenset({"<=", ">=", "=", "==", ",", "for", ")"})
+
+
+def _lin_number(text: str) -> float | None:
+    """Value of a numeric literal token (None when it does not parse)."""
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+class _LinAbort(Exception):
+    """The statement uses syntax this light analyser does not model."""
+
+
+@dataclass
+class _Degree:  # pylint: disable=too-many-instance-attributes
+    """Shape of a sub-expression, as ``ConstraintParser`` folds it.
+
+    ``variables``: 1 when a decision variable is present; ``number``: a
+    pure numeric literal expression (``value`` holds its folded value when
+    known); ``profile``: a bare ``[...]`` coefficient profile;
+    ``duration``: a bare ``block.duration``; ``multi``: a sum of several
+    variable-bearing terms.
+    """
+
+    variables: int
+    number: bool
+    value: float | None = None
+    profile: bool = False
+    duration: bool = False
+    multi: bool = False
+
+
+class _LinearityAnalyser:
+    """Small recursive-descent pass over one constraint expression."""
+
+    def __init__(self, text: str, line: int, filename: str) -> None:
+        self.tokens: list[tuple[str, str, int]] = []
+        pos = 0
+        text = text.rstrip()
+        while pos < len(text):
+            m = _RE_LIN_TOKEN.match(text, pos)
+            if m is None or m.end() == pos:
+                raise _LinAbort
+            kind = m.lastgroup or ""
+            value = m.group(kind)
+            self.tokens.append((kind, value, line + text.count("\n", 0, m.start(kind))))
+            pos = m.end()
+        self.pos = 0
+        self.line = line
+        self.filename = filename
+        self.findings: list[Finding] = []
+
+    # token helpers
+    def _peek(self, ahead: int = 0) -> tuple[str, str, int]:
+        idx = self.pos + ahead
+        if idx < len(self.tokens):
+            return self.tokens[idx]
+        return ("end", "", self.line)
+
+    def _next(self) -> tuple[str, str, int]:
+        tok = self._peek()
+        self.pos += 1
+        return tok
+
+    def _expect(self, value: str) -> None:
+        if self._next()[1] != value:
+            raise _LinAbort
+
+    def _skip_group(self, open_ch: str, close_ch: str) -> None:
+        self._expect(open_ch)
+        depth = 1
+        while depth:
+            kind, value, _ = self._next()
+            if kind == "end":
+                raise _LinAbort
+            if value == open_ch:
+                depth += 1
+            elif value == close_ch:
+                depth -= 1
+
+    def _add(self, line: int, message: str, action: str) -> None:
+        self.findings.append(
+            Finding(
+                check_id="linearity",
+                severity=Severity.CRITICAL,
+                message=message,
+                line=line,
+                file=self.filename,
+                action=action,
+            )
+        )
+
+    # grammar
+    def constraint(self) -> None:
+        """``expr op expr [op expr] [, for(...)]``."""
+        self.add_expr()
+        sides: list[tuple[int, int, int]] = []
+        while self._peek()[1] in {"<=", ">=", "=", "=="}:
+            line = self._next()[2]
+            start = self.pos
+            self.add_expr()
+            sides.append((start, self.pos, line))
+        if len(sides) == 2:
+            # `lo <= expr <= hi`: abs / max / min are convex on one side
+            # only (ConstraintParser rejects them in a range).
+            start, end, line = sides[0]
+            for idx in range(start, end - 1):
+                kind, value, _ = self.tokens[idx]
+                if (
+                    kind == "ident"
+                    and value in _LIN_CALL_FUNCS
+                    and self.tokens[idx + 1][1] == "("
+                ):
+                    self._add(
+                        line,
+                        f"'{value}(...)' inside a range constraint on line "
+                        f"{line}: abs / max / min are convex on one side only",
+                        "Split it into two single-sided constraints.",
+                    )
+                    break
+
+    def add_expr(self) -> _Degree:
+        """Sum of products: variables = max over the terms."""
+        deg = self.mul_expr()
+        while self._peek()[1] in {"+", "-"}:
+            _, sign, _ = self._next()
+            rhs = self.mul_expr()
+            value = None
+            if deg.value is not None and rhs.value is not None:
+                value = deg.value + rhs.value if sign == "+" else deg.value - rhs.value
+            deg = _Degree(
+                max(deg.variables, rhs.variables),
+                deg.number and rhs.number,
+                value=value,
+                multi=not (deg.number and rhs.number),
+            )
+        return deg
+
+    def mul_expr(self) -> _Degree:
+        """Products / quotients: variable counts add up."""
+        deg = self.unary()
+        while self._peek()[1] in {"*", "/"}:
+            _, op, line = self._next()
+            rhs = self.unary()
+            if op == "/":
+                deg = self._divide(deg, rhs, line)
+                continue
+            deg = self._multiply(deg, rhs, line)
+        return deg
+
+    def _divide(self, deg: _Degree, rhs: _Degree, line: int) -> _Degree:
+        """``deg / rhs``: the divisor must fold to a nonzero constant."""
+        if not rhs.number:
+            self._add(
+                line,
+                f"Division by a non-constant on line {line}: the "
+                "divisor must be a numeric constant (no variable "
+                "or param)",
+                "Multiply by the reciprocal constant, or move the "
+                "divisor to the other side as a factor.",
+            )
+        elif rhs.value == 0.0:
+            self._add(
+                line,
+                f"Division by zero on line {line}",
+                "The divisor folds to 0; fix the constant.",
+            )
+        value = None
+        if deg.value is not None and rhs.value not in (None, 0.0):
+            value = deg.value / rhs.value
+        return _Degree(
+            deg.variables,
+            deg.number and rhs.number,
+            value=value,
+            profile=deg.profile,
+            duration=deg.duration,
+            multi=deg.multi,
+        )
+
+    def _multiply(self, deg: _Degree, rhs: _Degree, line: int) -> _Degree:
+        """``deg * rhs``, with the C++ ``multiply_terms`` rules."""
+        if deg.variables and rhs.variables:
+            self._add(
+                line,
+                f"Non-linear product on line {line}: both sides of '*' "
+                "contain decision variables (params and constants are "
+                "coefficients; variable x variable is rejected by gtopt)",
+                "Keep at most one variable factor per product.",
+            )
+        elif deg.profile and rhs.profile:
+            self._add(
+                line,
+                f"Non-linear product on line {line}: both sides of '*' "
+                "are per-block coefficient profiles",
+                "A '[...]' profile must multiply a single variable term.",
+            )
+        elif (deg.profile and rhs.multi) or (rhs.profile and deg.multi):
+            self._add(
+                line,
+                f"Per-block coefficient profile on line {line} multiplies "
+                "a sum of terms",
+                "A '[...]' profile must multiply a single variable term; "
+                "write one profile per term.",
+            )
+        elif deg.duration and rhs.duration:
+            self._add(
+                line,
+                f"Non-linear product on line {line}: 'block.duration * block.duration'",
+                "Apply block.duration once per term.",
+            )
+        value = None
+        if deg.value is not None and rhs.value is not None:
+            value = deg.value * rhs.value
+        number = deg.number and rhs.number
+        # A constant factor keeps the other side's shape (a scaled profile
+        # is still a profile); any other product is a plain term.
+        if deg.number:
+            shape = rhs
+        elif rhs.number:
+            shape = deg
+        else:
+            shape = _Degree(0, False)
+        return _Degree(
+            min(deg.variables + rhs.variables, 1),
+            number,
+            value=value,
+            profile=shape.profile and not number,
+            duration=shape.duration and not number,
+            multi=(deg.multi or rhs.multi) and not number,
+        )
+
+    def unary(self) -> _Degree:
+        """Leading ``+`` / ``-`` signs."""
+        negate = False
+        while self._peek()[1] in {"+", "-"}:
+            negate ^= self._next()[1] == "-"
+        deg = self.primary()
+        if negate and deg.value is not None:
+            deg.value = -deg.value
+        return deg
+
+    def primary(self) -> _Degree:  # pylint: disable=too-many-return-statements
+        """Numbers, groups, profiles, references, wrappers and params."""
+        kind, value, line = self._peek()
+        if kind in {"num", "str"}:
+            # A string here is a stripped ``{{ ... }}`` template value.
+            self._next()
+            return _Degree(0, True, value=_lin_number(value) if kind == "num" else None)
+        if value == "(":
+            self._next()
+            deg = self.add_expr()
+            self._expect(")")
+            return deg
+        if value == "[":
+            self._skip_group("[", "]")
+            return _Degree(0, False, profile=True)
+        if kind != "ident":
+            raise _LinAbort
+        self._next()
+        nxt = self._peek()[1]
+        if value == "if":
+            raise _LinAbort
+        if value == "sum" and nxt == "{":
+            self._skip_group("{", "}")
+            inner = self.mul_expr()
+            return _Degree(max(inner.variables, 1), False)
+        if value in _LIN_CALL_FUNCS and nxt == "(":
+            self._next()
+            variables = self.add_expr().variables
+            while self._peek()[1] == ",":
+                self._next()
+                variables = max(variables, self.add_expr().variables)
+            self._expect(")")
+            return _Degree(min(variables, 1), False)
+        if nxt == "(":
+            # class(...).attr, state(...), prev(...), sum(...)
+            self._skip_group("(", ")")
+            if value not in _LIN_WRAP_FUNCS and value != "sum":
+                self._expect(".")
+                if self._next()[0] != "ident":
+                    raise _LinAbort
+            return _Degree(1, False)
+        if value in _LIN_SINGLETONS and nxt == ".":
+            self._next()
+            attr = self._next()[1]
+            is_duration = value == "block" and attr == "duration"
+            return _Degree(0 if is_duration else 1, False, duration=is_duration)
+        if nxt == "[":
+            if value == "dur":
+                self._skip_group("[", "]")
+                return _Degree(0, False)
+            self._next()
+            index = self._next()[1]
+            if index == "month" and self._peek()[1] != "]":
+                raise _LinAbort  # unclosed bracket: a syntax-check matter
+            if index != "month":
+                self._add(
+                    line,
+                    f"Param '{value}' on line {line} is indexed by "
+                    f"'[{index}...]': only '[month]' may index a param in a "
+                    "constraint",
+                    f"Write '{value}[month]' (or the bare '{value}') for a "
+                    "monthly param; a stage-indexed param is referenced by "
+                    "its bare name.",
+                )
+                raise _LinAbort
+            self._next()
+        return _Degree(0, False)
+
+
+def check_linearity(
+    source: str,
+    filename: str = "",
+) -> list[Finding]:
+    """Flag the products / quotients / param indexing gtopt rejects.
+
+    Mirrors ``ConstraintParser::multiply_terms``: param x param and
+    param x variable are linear (params are coefficients), variable x
+    variable is not; a divisor must be a numeric constant; a param may be
+    indexed only by ``[month]``.  Statements using syntax this light pass
+    does not model (``if ... then``) are skipped.
+    """
+    findings: list[Finding] = []
+    clean = _strip_template_syntax(source)
+    for stmt_text, start_line in _split_statements(clean):
+        stripped = stmt_text.lstrip()
+        if not re.match(r"(?:inactive\s+)?constraint\s", stripped):
+            continue
+        # Header (name, description, penalty / rhs / scope clauses) ends at
+        # the first ':' outside quotes and brackets.
+        depth = 0
+        quote = ""
+        colon = -1
+        for idx, ch in enumerate(stmt_text):
+            if quote:
+                quote = "" if ch == quote else quote
+            elif ch in "\"'":
+                quote = ch
+            elif ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            elif ch == ":" and depth == 0:
+                colon = idx
+                break
+        if colon < 0:
+            continue
+        body_line = start_line + stmt_text.count("\n", 0, colon)
+        try:
+            analyser = _LinearityAnalyser(stmt_text[colon + 1 :], body_line, filename)
+        except _LinAbort:
+            continue
+        try:
+            analyser.constraint()
+        except _LinAbort:
+            pass  # findings recorded before the unmodelled syntax are kept
+        findings.extend(analyser.findings)
+    return findings
+
+
 _CHECK_FUNCTIONS: dict[str, CheckFunction] = {
     "limits": check_limits,
     "syntax": check_syntax,
@@ -1013,6 +1660,8 @@ _CHECK_FUNCTIONS: dict[str, CheckFunction] = {
     "template_variables": check_template_variables,
     "duplicate_names": check_duplicate_names,
     "inactive_constraints": check_inactive_constraints,
+    "linearity": check_linearity,
+    "filter_keys": check_filter_keys,
 }
 
 

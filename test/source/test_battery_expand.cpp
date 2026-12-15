@@ -6,7 +6,6 @@
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/demand.hpp>
 #include <gtopt/generator.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options.hpp>
@@ -14,6 +13,7 @@
 #include <gtopt/system.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "require_value.hpp"
 
 using namespace gtopt;
@@ -184,6 +184,61 @@ TEST_CASE("expand_batteries pins synthetic charge demand fcost=0")  // NOLINT
   CHECK(dem.name == "bat1_dem");
   REQUIRE(dem.fcost.has_value());
   CHECK(std::get<Real>(dem.fcost.value_or(RealFieldSched2 {-1.0})) == 0.0);
+}
+
+TEST_CASE("expand_batteries routes charge_cost to a sink price")  // NOLINT
+{
+  // With Battery.charge_cost set, the synthetic charge demand is a sink
+  // (`sink_price = -charge_cost`, no fcost): the charging column costs
+  // +charge_cost per MWh and, unlike a negative fcost, the failure
+  // substitution adds no `fcost x lmax` baseline constant to the
+  // objective.  Without charge_cost the default `fcost = 0` stays and
+  // no sink is set.
+  using namespace gtopt;
+
+  System system;
+  system.name = "BatteryChargeCostSinkTest";
+  system.bus_array = {
+      {
+          .uid = Uid {1},
+          .name = "b1",
+      },
+  };
+  system.battery_array = {
+      {
+          .uid = Uid {1},
+          .name = "bat1",
+          .bus = Uid {1},
+          .pmax_charge = 50.0,
+          .pmax_discharge = 50.0,
+          .charge_cost = 2.5,
+          .capacity = 100.0,
+      },
+      {
+          .uid = Uid {2},
+          .name = "bat2",
+          .bus = Uid {1},
+          .pmax_charge = 50.0,
+          .pmax_discharge = 50.0,
+          .capacity = 100.0,
+      },
+  };
+
+  system.expand_batteries();
+
+  REQUIRE(system.demand_array.size() == 2);
+  const auto& dem1 = system.demand_array.front();
+  CHECK(dem1.name == "bat1_dem");
+  CHECK_FALSE(dem1.fcost.has_value());
+  REQUIRE(dem1.sink_price.has_value());
+  CHECK(std::get<Real>(dem1.sink_price.value_or(RealFieldSched2 {0.0}))
+        == doctest::Approx(-2.5));
+
+  const auto& dem2 = system.demand_array.back();
+  CHECK(dem2.name == "bat2_dem");
+  CHECK_FALSE(dem2.sink_price.has_value());
+  REQUIRE(dem2.fcost.has_value());
+  CHECK(std::get<Real>(dem2.fcost.value_or(RealFieldSched2 {-1.0})) == 0.0);
 }
 
 TEST_CASE("expand_batteries pins fcost=0 even with source_generator")  // NOLINT
@@ -717,18 +772,16 @@ TEST_CASE("expand_batteries wires pmin_* onto synthetic gen/demand")  // NOLINT
   const auto& gen = system.generator_array.back();
   // Battery.commitment unset → pmin_discharge is the HARD floor
   // `Generator.pmin` (mirror of pmin_charge → Demand.lmin).  It must
-  // not be routed to the synthesized Commitment, which is LP-relaxed
-  // here: `gen ≥ pmin·u` with continuous u would drop the floor.
+  // not be routed to a (legacy, LP-relaxed) synthesized Commitment:
+  // `gen ≥ pmin·u` with continuous u would drop the floor.
   REQUIRE(gen.pmin.has_value());
   CHECK(std::get<Real>(gen.pmin.value_or(RealFieldSched2 {0.0})) == 2.0);
   // pmax_discharge → Generator.pmax
   REQUIRE(gen.pmax.has_value());
   CHECK(std::get<Real>(gen.pmax.value_or(RealFieldSched2 {0.0})) == 10.0);
 
-  REQUIRE(system.commitment_array.size() == 1);
-  const auto& cmt = system.commitment_array.back();
-  CHECK(cmt.relax.value_or(false));
-  CHECK_FALSE(cmt.pmin.has_value());
+  // Battery commitment is opt-in: no uc_<bat>_gen by default.
+  CHECK(system.commitment_array.empty());
 
   REQUIRE(system.demand_array.size() == 1);
   const auto& dem = system.demand_array.back();
@@ -840,36 +893,76 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "expand_batteries — plain battery synthesizes a relaxed "
-    "Commitment")  // NOLINT
+    "expand_batteries — plain battery synthesizes no Commitment by "
+    "default")  // NOLINT
 {
-  System system;
-  system.bus_array = {{.uid = Uid {1}, .name = "b1"}};
-  system.battery_array = {
-      Battery {
-          .uid = Uid {1},
-          .name = "bat",
-          .bus = Uid {1},
-          .input_efficiency = 0.95,
-          .output_efficiency = 0.95,
-          .emin = 0.0,
-          .emax = 100.0,
-          .pmax_charge = 10.0,
-          .pmax_discharge = 10.0,
-          .discharge_cost = 1.0,
-          // No pmin_* and no commitment=true.
-      },
+  const auto make = []
+  {
+    System system;
+    system.bus_array = {{.uid = Uid {1}, .name = "b1"}};
+    system.battery_array = {
+        Battery {
+            .uid = Uid {1},
+            .name = "bat",
+            .bus = Uid {1},
+            .input_efficiency = 0.95,
+            .output_efficiency = 0.95,
+            .emin = 0.0,
+            .emax = 100.0,
+            .pmax_charge = 10.0,
+            .pmax_discharge = 10.0,
+            .pmin_discharge = 2.0,
+            .discharge_cost = 1.0,
+            // No commitment = true, no battery-mode Commitment.
+        },
+    };
+    return system;
   };
-  system.expand_batteries();
-  // The ``uc_<bat>_gen`` Commitment is synthesized UNCONDITIONALLY so
-  // PLEXOS-derived UserConstraints can reference its status column.
-  // For a plain battery (no pmin, no ``commitment = true``) it is
-  // LP-relaxed (continuous u ∈ [0, 1], zero integer cost) and carries
-  // no pmin floor.
-  REQUIRE(system.commitment_array.size() == 1);
-  CHECK(system.commitment_array.front().name == "uc_bat_gen");
-  CHECK(system.commitment_array.front().relax.value_or(false));
-  CHECK_FALSE(system.commitment_array.front().pmin.has_value());
+
+  SUBCASE("default: no uc_<bat>_gen, the floor stays a hard Generator.pmin")
+  {
+    auto system = make();
+    system.expand_batteries();
+    CHECK(system.commitment_array.empty());
+    REQUIRE(system.generator_array.size() == 1);
+    CHECK(std::get<double>(system.generator_array.front().pmin.value_or(-1.0))
+          == doctest::Approx(2.0));
+    REQUIRE(system.converter_array.size() == 1);
+    CHECK_FALSE(system.converter_array.front().commitment.has_value());
+  }
+
+  SUBCASE("battery_commitment_synthetic: the legacy relaxed uc_<bat>_gen")
+  {
+    auto system = make();
+    system.expand_batteries(/*uniform_commitment=*/false,
+                            /*default_flow_mode=*/ {},
+                            /*synthetic_commitment=*/true);
+    // LP-relaxed (continuous u ∈ [0, 1], zero cost), no pmin floor: the
+    // floor stays the hard Generator.pmin (a relaxed u would drop it).
+    REQUIRE(system.commitment_array.size() == 1);
+    CHECK(system.commitment_array.front().name == "uc_bat_gen");
+    CHECK(system.commitment_array.front().relax.value_or(false));
+    CHECK_FALSE(system.commitment_array.front().pmin.has_value());
+    REQUIRE(system.generator_array.size() == 1);
+    CHECK(system.generator_array.front().pmin.has_value());
+  }
+
+  SUBCASE("an explicit charge-mode Commitment brings the discharge status")
+  {
+    // The charge / discharge exclusivity row pairs the charge status with
+    // the discharge one, so the relaxed uc_<bat>_gen is synthesised.
+    auto system = make();
+    system.commitment_array.push_back(Commitment {
+        .uid = Uid {7},
+        .name = "bat_charge",
+        .battery = SingleId {Name {"bat"}},
+        .mode = Name {"charge"},
+    });
+    system.expand_batteries();
+    REQUIRE(system.commitment_array.size() == 2);
+    CHECK(system.commitment_array.back().name == "uc_bat_gen");
+    CHECK(system.commitment_array.back().relax.value_or(false));
+  }
 }
 
 TEST_CASE(
@@ -894,6 +987,7 @@ TEST_CASE(
           .pmax_discharge = 10.0,
           .pmin_discharge = 2.0,
           .discharge_cost = 1.0,
+          .commitment = OptBool {true},
       },
   };
   system.expand_batteries();
@@ -989,7 +1083,7 @@ TEST_CASE("Battery integer_expmod makes both expmod columns integer")
   for (const bool integer : {true, false}) {
     CAPTURE(integer);
     auto planning =
-        daw::json::from_json<Planning>(battery_expmod_json(integer));
+        gtopt::test_json::planning_from_json(battery_expmod_json(integer));
     PlanningLP planning_lp(std::move(planning));
     auto& system_lp = planning_lp.systems().front().front();
     const auto& li = system_lp.linear_interface();

@@ -29,6 +29,8 @@
 #include <gtopt/system_lp.hpp>
 #include <parquet/arrow/writer.h>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -179,8 +181,7 @@ void lis_write_long_int(
 // ---------------------------------------------------------------------------
 TEST_CASE("long input STB double — two uids dense resolves per-uid")  // NOLINT
 {
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_lis_stb_dense";
+  const auto tmp_root = gtopt::test::unique_test_path("test_lis_stb_dense");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -229,8 +230,7 @@ TEST_CASE("long input STB double — two uids dense resolves per-uid")  // NOLIN
 // ---------------------------------------------------------------------------
 TEST_CASE("long input STB double — missing cell zero-fills")  // NOLINT
 {
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_lis_stb_sparse";
+  const auto tmp_root = gtopt::test::unique_test_path("test_lis_stb_sparse");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -269,7 +269,7 @@ TEST_CASE("long input STB double — missing cell zero-fills")  // NOLINT
 // ---------------------------------------------------------------------------
 TEST_CASE("long input TB double resolves via Schedule::at")  // NOLINT
 {
-  const auto tmp_root = std::filesystem::temp_directory_path() / "test_lis_tb";
+  const auto tmp_root = gtopt::test::unique_test_path("test_lis_tb");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -305,7 +305,7 @@ TEST_CASE("long input TB double resolves via Schedule::at")  // NOLINT
 // ---------------------------------------------------------------------------
 TEST_CASE("long input T double resolves via Schedule::at")  // NOLINT
 {
-  const auto tmp_root = std::filesystem::temp_directory_path() / "test_lis_t";
+  const auto tmp_root = gtopt::test::unique_test_path("test_lis_t");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -333,7 +333,7 @@ TEST_CASE("long input T double resolves via Schedule::at")  // NOLINT
 // ---------------------------------------------------------------------------
 TEST_CASE("long input T int32 resolves via ActiveSched")  // NOLINT
 {
-  const auto tmp_root = std::filesystem::temp_directory_path() / "test_lis_int";
+  const auto tmp_root = gtopt::test::unique_test_path("test_lis_int");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -362,8 +362,7 @@ TEST_CASE("long input T int32 resolves via ActiveSched")  // NOLINT
 // ---------------------------------------------------------------------------
 TEST_CASE("long input STB double — missing block axis broadcasts")  // NOLINT
 {
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_lis_bcast";
+  const auto tmp_root = gtopt::test::unique_test_path("test_lis_bcast");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -403,8 +402,7 @@ TEST_CASE("long input STB double — missing block axis broadcasts")  // NOLINT
 // ---------------------------------------------------------------------------
 TEST_CASE("long input STB double — optval present and zero-fill")  // NOLINT
 {
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_lis_stb_optval";
+  const auto tmp_root = gtopt::test::unique_test_path("test_lis_stb_optval");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -449,8 +447,7 @@ TEST_CASE("long input STB double — optval present and zero-fill")  // NOLINT
 // ---------------------------------------------------------------------------
 TEST_CASE("long input STB double — int32 value column is widened")  // NOLINT
 {
-  const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_lis_stb_badtype";
+  const auto tmp_root = gtopt::test::unique_test_path("test_lis_stb_badtype");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 
@@ -493,7 +490,7 @@ TEST_CASE(
     "long input STB double — missing uid throws after cache hit")  // NOLINT
 {
   const auto tmp_root =
-      std::filesystem::temp_directory_path() / "test_lis_stb_missing_uid";
+      gtopt::test::unique_test_path("test_lis_stb_missing_uid");
   std::filesystem::remove_all(tmp_root);
   const auto input_dir = tmp_root / "input";
 

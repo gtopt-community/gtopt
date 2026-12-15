@@ -12,6 +12,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "solver_test_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -328,8 +329,7 @@ TEST_CASE("SimpleCommitmentLP - add_to_output via write_out")  // NOLINT
       },
   };
 
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_sc_out";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_sc_out");
   std::filesystem::create_directories(tmpdir);
 
   PlanningOptions opts;

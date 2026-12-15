@@ -9,6 +9,7 @@ by the host class) and on PLP parsed data attached to ``self.parser``.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict
 
@@ -16,11 +17,20 @@ from .aperture_writer import (
     build_aperture_array,
     build_phase_apertures,
     write_aperture_afluents,
+    warn_repeated_apertures,
 )
 from .block_writer import BlockWriter
 from .index_utils import parse_index_range, parse_stages_phase
 from .indhor_writer import IndhorWriter
+from .snowmelt import (
+    DeshieloDetection,
+    detect_deshielo,
+    report_deshielo,
+    snowmelt_apertures,
+)
 from .stage_writer import StageWriter
+
+_LOG = logging.getLogger(__name__)
 
 
 class TimeMixin:
@@ -372,6 +382,11 @@ class TimeMixin:
         if idap2_parser is None and idape_parser is None:
             return
 
+        # A hydrology the operator repeats in plpidap2.dat outside the
+        # deshielo stages is a weight: merged, reported (the deshielo
+        # stages have their own warning, process_deshielo).
+        warn_repeated_apertures(idap2_parser, skip_stages=set(self.deshielo().stages))
+
         # Build map: 0-based hydrology index → gtopt scenario UID
         scenarios = self.planning["simulation"].get("scenario_array", [])
         scenario_hydro_map: dict[int, int] = {}
@@ -472,6 +487,12 @@ class TimeMixin:
         # sorted **wettest → driest** (total flow × duration over the
         # phase's blocks).  Pairs with ``SddpOptions.num_apertures`` to
         # let each cascade level pick its top-N wettest per phase.
+        #
+        # A hydrology listed several times in a phase becomes one aperture
+        # with the summed probability (Phase.aperture_probabilities); in
+        # the deshielo stages (FDesh or plpidape own hydrology) the default
+        # ``rebuild`` also replaces a repeated block by every PLP
+        # hydrology (gtopt_shared.aperture_merge).
         phase_array = self.planning["simulation"].get("phase_array", [])
         build_phase_apertures(
             idap2_parser=idap2_parser,
@@ -480,6 +501,51 @@ class TimeMixin:
             num_stages=num_stages,
             aflce_parser=self.parser.parsed_data.get("aflce_parser", None),
             block_parser=self.parser.parsed_data.get("block_parser", None),
+            snowmelt_stages=set(self.deshielo().stages),
+            snowmelt_mode=snowmelt_apertures(options),
+            scenario_array=scenarios,
+        )
+
+    def deshielo(self) -> DeshieloDetection:
+        """Deshielo stages of the PLP sources (computed once per writer).
+
+        ``FDesh = T`` (``plpeta.dat``) or a simulation that lists its own
+        hydrology for every aperture (``plpidape.dat``); see
+        :func:`plp2gtopt.snowmelt.detect_deshielo`.
+        """
+        cached = self.__dict__.get("_deshielo_detection")
+        if isinstance(cached, DeshieloDetection):
+            return cached
+        data = self.parser.parsed_data
+        stage_parser = data.get("stage_parser", None)
+        det = detect_deshielo(
+            stage_parser.items if stage_parser is not None else [],
+            data.get("idape_parser", None),
+            data.get("idap2_parser", None),
+            self.planning["simulation"].get("phase_array", []),
+        )
+        self.__dict__["_deshielo_detection"] = det
+        return det
+
+    def process_deshielo(self, options: Dict[str, Any]) -> str | None:
+        """Log the one deshielo warning of the run (CORRECTED / KEPT).
+
+        Returns the text (``None`` without deshielo in the sources).
+        """
+        central_parser = self.parser.parsed_data.get("central_parser", None)
+        return report_deshielo(
+            self.deshielo(),
+            snowmelt_apertures(options),
+            # Centrals flagged Hid_Indep (the Flow elements are written
+            # later, so count at the source).
+            independent_flows=sum(
+                1
+                for c in (
+                    central_parser.get_all() if central_parser is not None else []
+                )
+                if c.get("hid_indep")
+            ),
+            log=_LOG,
         )
 
     def process_indhor(self, options: Dict[str, Any]) -> None:

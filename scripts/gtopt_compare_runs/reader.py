@@ -15,7 +15,6 @@ system converted by different tools line up.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -25,9 +24,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from gtopt_shared import output_reader
 from gtopt_shared.case_reader import TimeGrid
 from gtopt_shared.results_reader import GtoptResults
 from gtopt_shared.results_writer import find_planning_json
+from gtopt_shared.json_input import load_json
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,12 @@ STATE_FIELDS = frozenset(
     }
 )
 
-_SHARD = re.compile(r"^(?P<field>.+?)(?:_s\d+_p\d+)?\.(?:parquet|csv(?:\.zst|\.gz)?)$")
+
+def _shard_field(cls: str, name: str) -> str | None:
+    """Field of a class-directory entry (hive dataset, single file or CSV
+    shard of either ``output_partition``), ``None`` for other files."""
+    key = output_reader.stream_key(f"{cls}/{name}")
+    return key.split("/", 1)[1] if key and "/" in key else None
 
 
 def field_kind(fld: str) -> str:
@@ -63,7 +69,7 @@ def array_of(cls: str) -> str:
 
 def _load_planning(path: Path) -> dict[str, Any] | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = load_json(path)
     except (OSError, ValueError) as exc:
         logger.warning("%s: unreadable planning (%s)", path, exc)
         return None
@@ -93,9 +99,9 @@ def simulation_from_data(out_dir: Path) -> dict[str, Any]:
     rows: list[pd.DataFrame] = []
     for cdir in sorted(p for p in out_dir.iterdir() if p.is_dir()):
         for p in cdir.iterdir():
-            m = _SHARD.match(p.name)
-            if m:
-                df = probe.table(cdir.name, m.group("field"))
+            fld = _shard_field(cdir.name, p.name)
+            if fld:
+                df = probe.table(cdir.name, fld)
                 if df is not None and not df.empty:
                     rows.append(df)
     if not rows:
@@ -178,9 +184,9 @@ class Run:
             if cdir.name in ("logs", "solvers") or cdir.name[:1].islower():
                 continue
             for p in cdir.iterdir():
-                m = _SHARD.match(p.name)
-                if m:
-                    out.add((cdir.name, m.group("field")))
+                fld = _shard_field(cdir.name, p.name)
+                if fld:
+                    out.add((cdir.name, fld))
         return sorted(out)
 
     def elements(self, cls: str) -> list[dict[str, Any]]:

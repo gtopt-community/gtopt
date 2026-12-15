@@ -7,8 +7,11 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
+from gtopt_shared.output_reader import MixedLayoutError
+from gtopt_shared.testing.output_partitions import LAYOUTS, long_table, write_stream
 from ts2gtopt.main import main
 from ts2gtopt.ts2gtopt import (
     _infer_interval_hours,
@@ -68,12 +71,67 @@ def _hour_map() -> list[dict]:
 
 
 def test_read_output_table_unreadable_and_missing_columns(tmp_path: Path) -> None:
-    bad = tmp_path / "bad.parquet"
-    bad.write_bytes(b"not parquet")
-    assert _read_output_table(bad) is None
-    nocols = tmp_path / "x.csv"
-    pd.DataFrame({"a": [1]}).to_csv(nocols, index=False)
-    assert _read_output_table(nocols) is None
+    (tmp_path / "Gen").mkdir()
+    (tmp_path / "Gen" / "bad.parquet").write_bytes(b"not parquet")
+    assert _read_output_table(tmp_path, "Gen/bad") is None
+    pd.DataFrame({"a": [1]}).to_csv(tmp_path / "Gen" / "x.csv", index=False)
+    assert _read_output_table(tmp_path, "Gen/x") is None
+    assert _read_output_table(tmp_path, "Gen/absent") is None
+
+
+def _cells() -> dict[tuple[int, int], pa.Table]:
+    """2 scenes (scenario = scene) x 1 phase, 2 blocks, uids 1 and 2.
+
+    uid 2 has an exact zero in block 2 that gtopt drops from ``_sol``.
+    """
+    cells = {}
+    for scene in (1, 2):
+        rows = [
+            (scene, 1, b, u, float(scene * 10 + b + u / 10))
+            for b in (1, 2)
+            for u in (1, 2)
+            if not (u == 2 and b == 2)
+        ]
+        cells[(scene, 1)] = long_table(rows)
+    return cells
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("fmt", ["parquet", "csv"])
+def test_reconstruct_reads_each_stream_once_any_layout(
+    tmp_path: Path, layout: str, fmt: str
+) -> None:
+    """: a hive dir and its leaves (or a stream's CSV shards)
+    are ONE stream: read once, long rows pivoted to wide ``uid:N``."""
+    out = tmp_path / "output"
+    write_stream(out, "Generator/generation_sol", _cells(), layout=layout, fmt=fmt)
+    written = reconstruct_output_hours(out, _hour_map(), output_format="csv")
+    key = f"Generator/generation_sol.{'parquet' if fmt == 'parquet' else 'csv'}"
+    assert list(written) == [key]
+    assert written[key] == tmp_path / "output_hour" / "Generator" / "generation_sol.csv"
+    hourly = pd.read_csv(written[key])
+    assert sorted(hourly.columns) == ["hour", "scenario", "uid:1", "uid:2"]
+    hmap = pd.DataFrame(_hour_map())
+    assert len(hourly) == 2 * len(hmap)
+    merged = hourly.merge(hmap, on="hour")
+    got = merged.groupby(["scenario", "block"])[["uid:1", "uid:2"]].agg(["min", "max"])
+    for (scenario, block), row in got.iterrows():
+        want1 = scenario * 10 + block + 0.1
+        # Block 2 of uid 2 was dropped by gtopt (exact zero): reads 0.0.
+        want2 = 0.0 if block == 2 else scenario * 10 + block + 0.2
+        assert row[("uid:1", "min")] == pytest.approx(want1)
+        assert row[("uid:1", "max")] == pytest.approx(want1)
+        assert row[("uid:2", "min")] == pytest.approx(want2)
+        assert row[("uid:2", "max")] == pytest.approx(want2)
+    assert sorted(set(merged["scenario"])) == [1, 2]
+
+
+def test_reconstruct_rejects_a_mixed_layout_stream(tmp_path: Path) -> None:
+    out = tmp_path / "output"
+    write_stream(out, "Generator/generation_sol", _cells(), layout="per_phase")
+    write_stream(out, "Generator/generation_sol", _cells(), layout="per_scene")
+    with pytest.raises(MixedLayoutError):
+        reconstruct_output_hours(out, _hour_map())
 
 
 def test_reconstruct_skips_unusable_tables(tmp_path: Path) -> None:
@@ -155,3 +213,51 @@ def test_write_bat4b_case_end_to_end(tmp_path: Path) -> None:
         tmp_path / "input" / "GeneratorProfile" / "profile.parquet"
     )
     assert "uid:3" not in profile.columns
+
+
+def _excel_copy(src: Path, dst: Path) -> Path:
+    """``src`` rewritten as an Excel export: ';', decimal comma, BOM, CRLF."""
+    df = pd.read_csv(src)
+    text = df.to_csv(index=False, sep=";", decimal=",", lineterminator="\r\n")
+    dst.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+    return dst
+
+
+def test_cli_spreadsheet_csv_forced_comma_is_an_error(tmp_path: Path, caplog) -> None:
+    """A ';' input with --csv-delimiter comma fails, naming the file (#861)."""
+    csv = _excel_copy(_hourly_csv(tmp_path / "ts.csv"), tmp_path / "xl.csv")
+    argv = [str(csv), "-y", "2023", "-o", str(tmp_path / "o")]
+    assert _main([*argv, "--csv-delimiter", "comma"]) == 1
+    assert "xl.csv line 1" in caplog.text
+    assert "--csv-delimiter" in caplog.text
+
+
+def test_cli_spreadsheet_csv_auto_matches_plain(tmp_path: Path, caplog) -> None:
+    """By default a ';' / decimal-comma input is read, with a warning."""
+    plain = _hourly_csv(tmp_path / "ts.csv")
+    (tmp_path / "xl").mkdir()
+    excel = _excel_copy(plain, tmp_path / "xl" / "ts.csv")
+    common = ["-y", "2023", "--stages", "2", "--blocks", "2", "-f", "csv"]
+    assert _main([str(plain), "-o", str(tmp_path / "a"), *common]) == 0
+    assert "semicolon/decimal-comma dialect detected" not in caplog.text
+    assert _main([str(excel), "-o", str(tmp_path / "b"), *common]) == 0
+    assert "semicolon/decimal-comma dialect detected" in caplog.text
+    a = pd.read_csv(next((tmp_path / "a").rglob("ts.csv")))
+    b = pd.read_csv(next((tmp_path / "b").rglob("ts.csv")))
+    pd.testing.assert_frame_equal(a, b)
+
+
+def test_uncovered_cell_warns(caplog) -> None:
+    """A stage the series does not cover is a WARNING, not a silent NaN (#888)."""
+    # pylint: disable-next=import-outside-toplevel
+    from ts2gtopt.ts2gtopt import project_timeseries
+
+    idx = pd.date_range("2023-01-01", periods=24 * 31, freq="h")  # January only
+    df = pd.DataFrame({"datetime": idx, "uid:1": 1.0})
+    df["_month"] = df["datetime"].dt.month
+    df["_hour"] = df["datetime"].dt.hour
+    df["_year"] = df["datetime"].dt.year
+    horizon = make_horizon(2023, n_stages=2, n_blocks=1, interval_hours=1.0)
+    out = project_timeseries(df, horizon, interval_hours=1.0)
+    assert out["uid:1"].isna().any()
+    assert "input has no rows for stage 2" in caplog.text

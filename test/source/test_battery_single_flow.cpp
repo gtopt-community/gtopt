@@ -889,12 +889,13 @@ TEST_CASE("validate_planning: battery_flow_mode")  // NOLINT
         },
         "Commitment 'cg' on bat1_gen");
   }
-  SUBCASE("cost_eps warns")
+  SUBCASE("cost_eps applies: no warning, no error")
   {
     auto p = base();
     p.options.model_options.battery_cost_eps = 0.1;
     const auto r = validate_planning(p);
-    CHECK(has_warning(r, "not applicable under flow_mode = single"));
+    CHECK_FALSE(has_warning(r, "cost_eps"));
+    CHECK_FALSE(has_error(r, "cost_eps"));
   }
 }
 

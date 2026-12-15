@@ -10,23 +10,31 @@
  *  1. Default-constructed writer is inactive
  *  2. Empty-directory writer is inactive
  *  3. Non-empty-directory writer is active
- *  4. compress_async with no compression leaves file unchanged
- *  5. compress_async with "gzip" creates .gz and removes original
- *  6. compress_async with "zstd" creates .zst and removes original
- *  7. drain() clears pending futures
- *  8. Unknown codec falls back to cascade
- *  9. Nonexistent file handled gracefully
+ *  4. Inline gzip / zstd compression through the file layer
+ *  5. Unknown codec names fall back to zstd (no external program)
+ *  6. Nonexistent file handled gracefully
+ *  7. write() publishes a compressed model and leaves no raw temporary
  */
 
+#include <algorithm>
+#include <cerrno>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
+#include <string_view>
+#include <thread>
+#include <tuple>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/lp_debug_writer.hpp>
 #include <gtopt/lp_matrix_options.hpp>
+#include <gtopt/temp_registry.hpp>
+
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -98,328 +106,6 @@ TEST_CASE("LpDebugWriter with non-empty directory is active")  // NOLINT
   CHECK(writer.is_active());
 }
 
-TEST_CASE(
-    "LpDebugWriter compress_async no-op when compression is none")  // NOLINT
-{
-  using namespace gtopt;
-
-  const TmpFile tmp("test_lp_nocompress.lp");
-  {
-    LpDebugWriter writer(tmp.path.parent_path().string(),
-                         /*compression=*/"none",
-                         /*pool=*/nullptr);
-    writer.compress_async(tmp.path.string());
-    writer.drain();
-  }
-  // "none" means no compression; file should still exist unchanged
-  CHECK(std::filesystem::exists(tmp.path));
-}
-
-TEST_CASE("LpDebugWriter compress_async uncompressed is no-op")  // NOLINT
-{
-  using namespace gtopt;
-
-  const TmpFile tmp("test_lp_uncompressed.lp");
-  {
-    LpDebugWriter writer(tmp.path.parent_path().string(),
-                         "uncompressed",
-                         /*pool=*/nullptr);
-    writer.compress_async(tmp.path.string());
-    writer.drain();
-  }
-  CHECK(std::filesystem::exists(tmp.path));
-}
-
-TEST_CASE(
-    "LpDebugWriter compress_async gzip creates .gz and removes .lp")  // NOLINT
-{
-  using namespace gtopt;
-
-  const TmpFile tmp("test_lp_gzip.lp");
-  const auto gz = std::filesystem::path(tmp.path.string() + ".gz");
-  std::filesystem::remove(gz);  // ensure clean state
-
-  {
-    LpDebugWriter writer(
-        tmp.path.parent_path().string(), "gzip", /*pool=*/nullptr);
-    writer.compress_async(tmp.path.string());
-    writer.drain();
-  }
-
-  CHECK(std::filesystem::exists(gz));
-  CHECK_FALSE(std::filesystem::exists(tmp.path));
-  CHECK(std::filesystem::file_size(gz) > 0);
-}
-
-TEST_CASE(
-    "LpDebugWriter compress_async zstd creates .zst and removes .lp")  // NOLINT
-{
-  using namespace gtopt;
-
-  const TmpFile tmp("test_lp_zstd.lp");
-  const auto zst = std::filesystem::path(tmp.path.string() + ".zst");
-  std::filesystem::remove(zst);  // ensure clean state
-
-  {
-    LpDebugWriter writer(
-        tmp.path.parent_path().string(), "zstd", /*pool=*/nullptr);
-    writer.compress_async(tmp.path.string());
-    writer.drain();
-  }
-
-  CHECK(std::filesystem::exists(zst));
-  CHECK_FALSE(std::filesystem::exists(tmp.path));
-  CHECK(std::filesystem::file_size(zst) > 0);
-}
-
-TEST_CASE("LpDebugWriter drain clears futures and is re-entrant")  // NOLINT
-{
-  using namespace gtopt;
-
-  const auto lp1 = make_tmp_lp("test_drain1.lp");
-  const auto lp2 = make_tmp_lp("test_drain2.lp");
-  const auto gz1 = std::filesystem::path(lp1.string() + ".gz");
-  const auto gz2 = std::filesystem::path(lp2.string() + ".gz");
-
-  LpDebugWriter writer(lp1.parent_path().string(), "gzip", nullptr);
-  writer.compress_async(lp1.string());
-  writer.drain();  // first drain
-  CHECK(std::filesystem::exists(gz1));
-
-  writer.compress_async(lp2.string());
-  writer.drain();  // second drain after first
-  CHECK(std::filesystem::exists(gz2));
-
-  std::filesystem::remove(gz1);
-  std::filesystem::remove(gz2);
-}
-
-TEST_CASE("LpDebugWriter compress_async empty compression is no-op")  // NOLINT
-{
-  using namespace gtopt;
-
-  const TmpFile tmp("test_lp_empty_codec.lp");
-  {
-    LpDebugWriter writer(tmp.path.parent_path().string(),
-                         /*compression=*/"",
-                         /*pool=*/nullptr);
-    writer.compress_async(tmp.path.string());
-    writer.drain();
-  }
-  // Empty compression string means no compression
-  CHECK(std::filesystem::exists(tmp.path));
-}
-
-TEST_CASE("LpDebugWriter compress_async with nonexistent file")  // NOLINT
-{
-  using namespace gtopt;
-
-  const auto bogus_path =
-      std::filesystem::temp_directory_path() / "nonexistent_lp_file.lp";
-  std::filesystem::remove(bogus_path);  // ensure it doesn't exist
-
-  // Should not throw — compression silently fails
-  LpDebugWriter writer(bogus_path.parent_path().string(), "gzip", nullptr);
-  writer.compress_async(bogus_path.string());
-  writer.drain();
-
-  // No .gz file should have been created
-  CHECK_FALSE(std::filesystem::exists(bogus_path.string() + ".gz"));
-}
-
-TEST_CASE("LpDebugWriter compress_async zstd with nonexistent file")  // NOLINT
-{
-  using namespace gtopt;
-
-  const auto bogus_path =
-      std::filesystem::temp_directory_path() / "nonexistent_zstd_file.lp";
-  std::filesystem::remove(bogus_path);
-
-  LpDebugWriter writer(bogus_path.parent_path().string(), "zstd", nullptr);
-  writer.compress_async(bogus_path.string());
-  writer.drain();
-
-  CHECK_FALSE(std::filesystem::exists(bogus_path.string() + ".zst"));
-}
-
-TEST_CASE(
-    "LpDebugWriter compress_async with unknown codec "
-    "falls back")  // NOLINT
-{
-  using namespace gtopt;
-
-  const TmpFile tmp("test_lp_unknown_codec.lp");
-  const auto zst = std::filesystem::path(tmp.path.string() + ".zst");
-  const auto gz = std::filesystem::path(tmp.path.string() + ".gz");
-  std::filesystem::remove(zst);
-  std::filesystem::remove(gz);
-
-  {
-    // "brotli" is not in the codec table — should fall back to zstd or gzip
-    LpDebugWriter writer(
-        tmp.path.parent_path().string(), "brotli", /*pool=*/nullptr);
-    writer.compress_async(tmp.path.string());
-    writer.drain();
-  }
-
-  // The file should have been compressed via the cascade fallback
-  // (either zstd or gzip, depending on what's available)
-  const bool compressed = std::filesystem::exists(zst)
-      || std::filesystem::exists(gz) || !std::filesystem::exists(tmp.path);
-  CHECK(compressed);
-}
-
-TEST_CASE("LpDebugWriter drain on inactive writer is safe")  // NOLINT
-{
-  using namespace gtopt;
-
-  LpDebugWriter writer;
-  CHECK_FALSE(writer.is_active());
-  writer.drain();  // should not crash or throw
-}
-
-TEST_CASE("LpDebugWriter multiple compress_async + drain cycle")  // NOLINT
-{
-  using namespace gtopt;
-
-  constexpr int kCount = 5;
-  std::vector<std::filesystem::path> lp_files;
-  std::vector<std::filesystem::path> gz_files;
-
-  for (int i = 0; i < kCount; ++i) {
-    auto name = std::string("test_lp_multi_") + std::to_string(i) + ".lp";
-    lp_files.push_back(make_tmp_lp(name));
-    gz_files.emplace_back(lp_files.back().string() + ".gz");
-    std::filesystem::remove(gz_files.back());  // ensure clean state
-  }
-
-  {
-    LpDebugWriter writer(
-        lp_files[0].parent_path().string(), "gzip", /*pool=*/nullptr);
-
-    // Submit all compressions before draining
-    for (int i = 0; i < kCount; ++i) {
-      writer.compress_async(lp_files[i].string());
-    }
-    writer.drain();
-  }
-
-  for (int i = 0; i < kCount; ++i) {
-    CHECK(std::filesystem::exists(gz_files[i]));
-    CHECK_FALSE(std::filesystem::exists(lp_files[i]));
-    CHECK(std::filesystem::file_size(gz_files[i]) > 0);
-    std::filesystem::remove(gz_files[i]);
-  }
-}
-
-TEST_CASE("LpDebugWriter compress_async zstd then gzip in sequence")  // NOLINT
-{
-  using namespace gtopt;
-
-  // Test switching codecs between writer instances
-  const TmpFile tmp1("test_lp_zstd_seq.lp");
-  const TmpFile tmp2("test_lp_gzip_seq.lp");
-  const auto zst = std::filesystem::path(tmp1.path.string() + ".zst");
-  const auto gz = std::filesystem::path(tmp2.path.string() + ".gz");
-  std::filesystem::remove(zst);
-  std::filesystem::remove(gz);
-
-  {
-    LpDebugWriter w1(tmp1.path.parent_path().string(), "zstd", nullptr);
-    w1.compress_async(tmp1.path.string());
-    w1.drain();
-  }
-  CHECK(std::filesystem::exists(zst));
-  CHECK_FALSE(std::filesystem::exists(tmp1.path));
-
-  {
-    LpDebugWriter w2(tmp2.path.parent_path().string(), "gzip", nullptr);
-    w2.compress_async(tmp2.path.string());
-    w2.drain();
-  }
-  CHECK(std::filesystem::exists(gz));
-  CHECK_FALSE(std::filesystem::exists(tmp2.path));
-}
-
-TEST_CASE("LpDebugWriter compress with lz4 codec")  // NOLINT
-{
-  using namespace gtopt;
-
-  const TmpFile tmp("test_lp_lz4.lp");
-  const auto lz4 = std::filesystem::path(tmp.path.string() + ".lz4");
-  const auto zst = std::filesystem::path(tmp.path.string() + ".zst");
-  const auto gz = std::filesystem::path(tmp.path.string() + ".gz");
-  std::filesystem::remove(lz4);
-  std::filesystem::remove(zst);
-  std::filesystem::remove(gz);
-
-  {
-    LpDebugWriter writer(
-        tmp.path.parent_path().string(), "lz4", /*pool=*/nullptr);
-    writer.compress_async(tmp.path.string());
-    writer.drain();
-  }
-
-  // lz4 may not be installed; the cascade should produce some compression
-  const bool compressed = std::filesystem::exists(lz4)
-      || std::filesystem::exists(zst) || std::filesystem::exists(gz)
-      || !std::filesystem::exists(tmp.path);
-  CHECK(compressed);
-}
-
-TEST_CASE("LpDebugWriter compress with bzip2 codec")  // NOLINT
-{
-  using namespace gtopt;
-
-  const TmpFile tmp("test_lp_bzip2.lp");
-  const auto bz2 = std::filesystem::path(tmp.path.string() + ".bz2");
-  const auto zst = std::filesystem::path(tmp.path.string() + ".zst");
-  const auto gz = std::filesystem::path(tmp.path.string() + ".gz");
-  std::filesystem::remove(bz2);
-  std::filesystem::remove(zst);
-  std::filesystem::remove(gz);
-
-  {
-    LpDebugWriter writer(
-        tmp.path.parent_path().string(), "bzip2", /*pool=*/nullptr);
-    writer.compress_async(tmp.path.string());
-    writer.drain();
-  }
-
-  // bzip2 may or may not be installed; cascade covers it
-  const bool compressed = std::filesystem::exists(bz2)
-      || std::filesystem::exists(zst) || std::filesystem::exists(gz)
-      || !std::filesystem::exists(tmp.path);
-  CHECK(compressed);
-}
-
-TEST_CASE("LpDebugWriter compress with xz codec")  // NOLINT
-{
-  using namespace gtopt;
-
-  const TmpFile tmp("test_lp_xz.lp");
-  const auto xz = std::filesystem::path(tmp.path.string() + ".xz");
-  const auto zst = std::filesystem::path(tmp.path.string() + ".zst");
-  const auto gz = std::filesystem::path(tmp.path.string() + ".gz");
-  std::filesystem::remove(xz);
-  std::filesystem::remove(zst);
-  std::filesystem::remove(gz);
-
-  {
-    LpDebugWriter writer(
-        tmp.path.parent_path().string(), "xz", /*pool=*/nullptr);
-    writer.compress_async(tmp.path.string());
-    writer.drain();
-  }
-
-  const bool compressed = std::filesystem::exists(xz)
-      || std::filesystem::exists(zst) || std::filesystem::exists(gz)
-      || !std::filesystem::exists(tmp.path);
-  CHECK(compressed);
-}
-
-// ── Direct tests for inline compression functions ──
-
 TEST_CASE("gzip_lp_file_inline compresses and removes original")  // NOLINT
 {
   using namespace gtopt;
@@ -482,8 +168,8 @@ TEST_CASE("compress_lp_file with auto cascade")  // NOLINT
   // Empty string triggers auto-cascade
   const auto result = compress_lp_file(tmp.path.string(), "");
 
-  // Should have compressed via one of the available methods
-  CHECK_FALSE(result.empty());
+  // The default codec is zstd (inline libzstd, never an external tool).
+  CHECK(result == tmp.path.string() + ".zst");
   CHECK(std::filesystem::exists(result));
   CHECK_FALSE(std::filesystem::exists(tmp.path));
 }
@@ -521,8 +207,8 @@ TEST_CASE("compress_lp_file with unknown codec falls back")  // NOLINT
   const TmpFile tmp("test_compress_unknown.lp");
   const auto result = compress_lp_file(tmp.path.string(), "brotli");
 
-  // Should fall back to zstd or gzip cascade
-  CHECK_FALSE(result.empty());
+  // Codecs other than zstd / gzip fall back to inline zstd.
+  CHECK(result == tmp.path.string() + ".zst");
   CHECK(std::filesystem::exists(result));
 }
 
@@ -543,7 +229,7 @@ TEST_CASE("LpDebugWriter inactive when directory empty")  // NOLINT
 {
   using namespace gtopt;
 
-  LpDebugWriter writer("", "", nullptr);
+  LpDebugWriter writer("", "");
   CHECK_FALSE(writer.is_active());
 }
 
@@ -551,18 +237,10 @@ TEST_CASE("LpDebugWriter active when directory set")  // NOLINT
 {
   using namespace gtopt;
 
-  const auto tmp = std::filesystem::temp_directory_path() / "lp_debug_test";
-  LpDebugWriter writer(tmp.string(), "none", nullptr);
+  const auto tmp = gtopt::test::unique_test_path("lp_debug_test");
+  LpDebugWriter writer(tmp.string(), "none");
   CHECK(writer.is_active());
   std::filesystem::remove_all(tmp);
-}
-
-TEST_CASE("LpDebugWriter drain with no futures is safe")  // NOLINT
-{
-  using namespace gtopt;
-
-  LpDebugWriter writer("", "", nullptr);
-  writer.drain();  // should not throw
 }
 
 TEST_CASE("compress_lp_file with codec none returns path")  // NOLINT
@@ -675,7 +353,7 @@ TEST_CASE("LpDebugWriter never throws on an uncreatable directory")  // NOLINT
 
   // A directory below a regular file can never be created.
   const TmpFile blocker("lp_debug_blocker.lp");
-  LpDebugWriter writer((blocker.path / "sub").string(), "gzip", nullptr);
+  LpDebugWriter writer((blocker.path / "sub").string(), "gzip");
   REQUIRE(writer.is_active());
 
   SUBCASE("labelled model")
@@ -699,7 +377,9 @@ TEST_CASE("LpDebugWriter never throws on an uncreatable directory")  // NOLINT
     opts.row_with_names = true;
     LinearInterface li;
     li.load_flat(lp.flatten(opts));
-    CHECK_NOTHROW(writer.write(li, (blocker.path / "sub" / "x").string()));
+    CHECK_NOTHROW(std::ignore =
+                      writer.write(li, (blocker.path / "sub" / "x").string()));
+    CHECK_FALSE(writer.write(li, (blocker.path / "sub" / "x").string()));
   }
   SUBCASE("unlabelable model: names cannot be generated")
   {
@@ -714,9 +394,215 @@ TEST_CASE("LpDebugWriter never throws on an uncreatable directory")  // NOLINT
     LinearInterface li;
     li.load_flat(lp.flatten(LpMatrixOptions {}));
     const auto dir = std::filesystem::temp_directory_path();
-    CHECK_NOTHROW(writer.write(li, (dir / "lp_debug_unlabelable").string()));
+    CHECK_NOTHROW(std::ignore = writer.write(
+                      li, (dir / "lp_debug_unlabelable").string()));
     CHECK_FALSE(
         li.write_lp((dir / "lp_debug_unlabelable").string()).has_value());
   }
-  CHECK_NOTHROW(writer.drain());
+}
+
+// ─── Every model file through the file layer ─────────────
+namespace
+{
+
+/// A tiny labelled LP.
+[[nodiscard]] LinearInterface lpdw_tiny_li()
+{
+  LinearProblem lp("tiny");
+  const auto c = lp.add_col(SparseCol {
+      .uppb = 10.0,
+      .cost = 1.0,
+      .class_name = "Generator",
+      .variable_name = "gen",
+      .variable_uid = Uid {1},
+  });
+  const auto r = lp.add_row(SparseRow {
+      .lowb = 1.0,
+      .class_name = "Bus",
+      .constraint_name = "balance",
+      .variable_uid = Uid {1},
+  });
+  lp.set_coeff(r, c, 1.0);
+  LpMatrixOptions opts;
+  opts.col_with_names = true;
+  opts.row_with_names = true;
+  LinearInterface li;
+  li.load_flat(lp.flatten(opts));
+  return li;
+}
+
+[[nodiscard]] std::string lpdw_head(const std::filesystem::path& p,
+                                    std::size_t n)
+{
+  std::ifstream in(p, std::ios::binary);
+  std::string bytes(n, '\0');
+  in.read(bytes.data(), static_cast<std::streamsize>(n));
+  bytes.resize(static_cast<std::size_t>(in.gcount()));
+  return bytes;
+}
+
+/// Every entry of @p dir (names), sorted.
+[[nodiscard]] std::vector<std::string> lpdw_entries(
+    const std::filesystem::path& dir)
+{
+  std::vector<std::string> names;
+  for (const auto& e : std::filesystem::directory_iterator(dir)) {
+    names.push_back(e.path().filename().string());
+  }
+  std::ranges::sort(names);
+  return names;
+}
+
+constexpr std::string_view lpdw_zstd_magic {"\x28\xB5\x2F\xFD", 4};
+constexpr std::string_view lpdw_gzip_magic {"\x1F\x8B", 2};
+
+}  // namespace
+
+TEST_CASE("LpDebugWriter write: compressed model, no raw left")  // NOLINT
+{
+  const auto dir = test::unique_test_dir("lpdw_write");
+  const auto li = lpdw_tiny_li();
+
+  SUBCASE("default codec zstd")
+  {
+    const LpDebugWriter writer(dir.string());
+    const auto r = writer.write(li, (dir / "m").string());
+    REQUIRE(r.has_value());
+    CHECK(r.value_or("") == (dir / "m.lp.zst").string());
+    CHECK(lpdw_head(dir / "m.lp.zst", 4) == lpdw_zstd_magic);
+    CHECK(lpdw_entries(dir) == std::vector<std::string> {"m.lp.zst"});
+  }
+  SUBCASE("gzip")
+  {
+    const LpDebugWriter writer(dir.string(), "gzip");
+    const auto r = writer.write(li, (dir / "m").string());
+    REQUIRE(r.has_value());
+    CHECK(lpdw_head(dir / "m.lp.gz", 2) == lpdw_gzip_magic);
+    CHECK(lpdw_entries(dir) == std::vector<std::string> {"m.lp.gz"});
+  }
+  SUBCASE("none writes a plain .lp atomically")
+  {
+    const LpDebugWriter writer(dir.string(), "none");
+    const auto r = writer.write(li, (dir / "m").string());
+    REQUIRE(r.has_value());
+    CHECK(lpdw_head(dir / "m.lp", 1) != "");
+    CHECK(lpdw_entries(dir) == std::vector<std::string> {"m.lp"});
+  }
+  SUBCASE("creates a missing directory")
+  {
+    const LpDebugWriter writer((dir / "sub").string());
+    CHECK(writer.write(li, (dir / "sub" / "m").string()).has_value());
+    CHECK(std::filesystem::exists(dir / "sub" / "m.lp.zst"));
+  }
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("write_lp: a compression failure leaves nothing")  // NOLINT
+{
+  const auto dir = test::unique_test_dir("lpdw_fault");
+  const auto li = lpdw_tiny_li();
+  fio::fio_detail::set_compress_fault(ENOSPC);
+  const auto r = li.write_lp((dir / "m").string());
+  fio::fio_detail::set_compress_fault(0);
+  REQUIRE_FALSE(r.has_value());
+  CHECK(r.error().code == ErrorCode::FileIOError);
+  // No raw model, no partial final file, no temporary.
+  CHECK(lpdw_entries(dir).empty());
+  // Without the fault the same call succeeds.
+  CHECK(li.write_lp((dir / "m").string()).value_or("")
+        == (dir / "m.lp.zst").string());
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("write_lp: explicit codecs and the process-wide default")  // NOLINT
+{
+  const auto dir = test::unique_test_dir("lpdw_codec");
+  const auto li = lpdw_tiny_li();
+  CHECK(li.write_lp((dir / "a").string(),
+                    LpFileFormat::lp,
+                    LpFormatFallback::other_format,
+                    fio::FileCodec::none)
+            .value_or("")
+        == (dir / "a.lp").string());
+  const auto saved = fio::lp_file_codec();
+  fio::set_lp_file_codec(fio::FileCodec::gzip);
+  CHECK(li.write_lp((dir / "b").string()).value_or("")
+        == (dir / "b.lp.gz").string());
+  fio::set_lp_file_codec(saved);
+  CHECK(lpdw_entries(dir) == std::vector<std::string> {"a.lp", "b.lp.gz"});
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("LpDebugWriter write: concurrent dumps are safe")  // NOLINT
+{
+  const auto dir = test::unique_test_dir("lpdw_threads");
+  const LpDebugWriter writer((dir / "out").string());
+  constexpr int kThreads = 8;
+  std::vector<int> ok(kThreads, 0);
+  {
+    std::vector<std::jthread> threads;
+    threads.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+      threads.emplace_back(
+          [&, t]
+          {
+            const auto li = lpdw_tiny_li();
+            ok[static_cast<std::size_t>(t)] =
+                writer.write(li, (dir / "out" / std::format("m{}", t)).string())
+                    .has_value()
+                ? 1
+                : 0;
+          });
+    }
+  }
+  CHECK(std::ranges::count(ok, 1) == kThreads);
+  CHECK(lpdw_entries(dir / "out").size() == std::size_t {kThreads});
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("StagedNativeFile: the raw file never survives")  // NOLINT
+{
+  const auto dir = test::unique_test_dir("lpdw_staged");
+  SUBCASE("destroyed without commit")
+  {
+    {
+      fio::StagedNativeFile staged(dir / "x.lp");
+      CHECK(staged.raw_path().parent_path() == dir);
+      CHECK(staged.raw_path().filename().string().starts_with(".x.lp."));
+      CHECK(staged.raw_path().extension() == ".lp");
+      CHECK(temp_registry::is_tracked(staged.raw_path()));
+      std::ofstream(staged.raw_path()) << "raw";
+    }
+    CHECK(lpdw_entries(dir).empty());
+  }
+  SUBCASE("commit renames with codec none")
+  {
+    fio::StagedNativeFile staged(dir / "x.lp");
+    std::ofstream(staged.raw_path()) << "raw";
+    const auto r = staged.commit(fio::FileCodec::none);
+    CHECK(r.value_or("") == dir / "x.lp");
+    CHECK(lpdw_entries(dir) == std::vector<std::string> {"x.lp"});
+    CHECK_FALSE(temp_registry::is_tracked(staged.raw_path()));
+  }
+  SUBCASE("commit of a missing raw file fails cleanly")
+  {
+    fio::StagedNativeFile staged(dir / "x.lp");
+    CHECK_FALSE(staged.commit(fio::FileCodec::zstd).has_value());
+    CHECK(lpdw_entries(dir).empty());
+  }
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("fio codec names")  // NOLINT
+{
+  CHECK(fio::codec_from_name("") == fio::FileCodec::zstd);
+  CHECK(fio::codec_from_name("auto") == fio::FileCodec::zstd);
+  CHECK(fio::codec_from_name("zstd") == fio::FileCodec::zstd);
+  CHECK(fio::codec_from_name("lz4") == fio::FileCodec::zstd);
+  CHECK(fio::codec_from_name("gzip") == fio::FileCodec::gzip);
+  CHECK(fio::codec_from_name("none") == fio::FileCodec::none);
+  CHECK(fio::codec_from_name("uncompressed") == fio::FileCodec::none);
+  CHECK(fio::codec_extension(fio::FileCodec::zstd) == ".zst");
+  CHECK(fio::codec_extension(fio::FileCodec::gzip) == ".gz");
+  CHECK(fio::codec_extension(fio::FileCodec::none).empty());
 }

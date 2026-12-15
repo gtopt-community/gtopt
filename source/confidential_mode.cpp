@@ -8,6 +8,8 @@
  */
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -19,6 +21,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -26,18 +30,24 @@
 #include <arrow/io/memory.h>
 #include <arrow/result.h>
 #include <arrow/status.h>
+#include <fcntl.h>
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/cut_audit.hpp>
+#include <gtopt/file_io.hpp>
 #include <gtopt/gtopt_json_io.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/minisign.hpp>
 #include <gtopt/output_cert.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/planning.hpp>
+#include <gtopt/platform/file_ops.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sealed_file.hpp>
 #include <gtopt/secure_file.hpp>
-#include <spdlog/spdlog.h>
+#include <gtopt/temp_registry.hpp>
+#include <unistd.h>
 
 #ifndef _WIN32
 #  include <sys/resource.h>
@@ -161,7 +171,7 @@ std::expected<std::string, std::string> ConfidentialMode::verify_signer(
           sealed_path.string(),
           sig_path.filename().string()));
     }
-    spdlog::warn(
+    SPDLOG_WARN(
         "sealed input {} is unsigned (require_bidder_signature = false)",
         sealed_path.string());
     return std::string {};
@@ -241,10 +251,19 @@ std::expected<void, std::string> ConfidentialMode::enter()
   {
     return std::unexpected(std::string {
         "confidential market mode (sealed inputs): debug / trace logging "
-        "(-v, --log-level debug|trace, --trace-log) is not allowed"});
+        "(-v/--verbose, SPDLOG_LEVEL=debug|trace, -T/--trace-log) is not "
+        "allowed"});
   }
+#ifdef _WIN32
+  // Not ported (docs/design/windows-port.md, M6): nothing here keeps the
+  // decrypted offers out of a crash dump (WER), so refuse instead of
+  // running with the protection silently missing.
+  return std::unexpected(std::string {
+      "confidential market mode (sealed inputs) is not available on Windows "
+      "yet: crash dumps cannot be disabled (docs/design/windows-port.md, "
+      "milestone M6)"});
+#else
   const std::scoped_lock lock(m_mutex_);
-#ifndef _WIN32
   // Intentional exception to the "core dumps always on" rule: a core of a
   // confidential run holds the decrypted offers.
   rlimit rl {};
@@ -261,12 +280,12 @@ std::expected<void, std::string> ConfidentialMode::enter()
   (void)::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
   // NOLINTEND(cppcoreguidelines-pro-type-vararg)
 #  endif
-#endif
   m_active_.store(true, std::memory_order_release);
-  spdlog::warn(
+  SPDLOG_WARN(
       "confidential market mode: sealed inputs in use; core dumps, model "
       "files, solver log files and value diagnostics are disabled");
   return {};
+#endif
 }
 
 std::expected<std::shared_ptr<seal::PlainBuffer>, std::string>
@@ -332,11 +351,11 @@ ConfidentialMode::open_sealed(const fs::path& sealed_path,
         .signer_key_id = *signer,
     });
   }
-  spdlog::info("  opened sealed input {} (role {}, key id {}, signer {})",
-               sealed_path.string(),
-               role,
-               key_id,
-               signer->empty() ? std::string {"none"} : *signer);
+  SPDLOG_INFO("  opened sealed input {} (role {}, key id {}, signer {})",
+              sealed_path.string(),
+              role,
+              key_id,
+              signer->empty() ? std::string {"none"} : *signer);
   return plain;
 }
 
@@ -366,9 +385,10 @@ std::expected<void, std::string> ConfidentialMode::configure_outputs(
     extra.push_back(*pk);
   }
   if (io.encrypt_outputs.value_or(false) && !active()) {
-    return std::unexpected(std::string {
-        "integrity_options.encrypt_outputs needs confidential market mode "
-        "(a sealed input and its decrypt key)"});
+    return std::unexpected(
+        std::string {"Invalid options: integrity_options.encrypt_outputs needs "
+                     "confidential market mode "
+                     "(a sealed input and its decrypt key)"});
   }
   const std::scoped_lock lock(m_mutex_);
   if (extra.size() + 1 > seal::max_recipients) {
@@ -385,8 +405,8 @@ std::expected<void, std::string> ConfidentialMode::configure_outputs(
   m_encrypt_outputs_.store(io.encrypt_outputs.value_or(false),
                            std::memory_order_release);
   if (encrypt_outputs()) {
-    spdlog::info("  confidential mode: every output is sealed to {} key(s)",
-                 m_extra_recipients_.size() + 1);
+    SPDLOG_INFO("  confidential mode: every output is sealed to {} key(s)",
+                m_extra_recipients_.size() + 1);
   }
   return {};
 }
@@ -440,7 +460,8 @@ std::optional<std::pair<std::string, std::string>> output_class_field(
   if (parts.size() < 2) {
     return std::nullopt;
   }
-  // CSV: `…/<Class>/<stem>_s<N>_p<M>.csv[.zst|.gz|…]`.
+  // CSV: `…/<Class>/<stem>_s<N>_p<M>.csv[.zst|.gz|…]` (`per_phase`) or
+  // `…/<Class>/<stem>_s<N>.csv[…]` (`output_partition = per_scene`).
   auto name = parts.back();
   if (const auto dot = name.find('.'); dot != std::string::npos) {
     name.resize(dot);
@@ -460,6 +481,10 @@ std::optional<std::pair<std::string, std::string>> output_class_field(
     if (const auto s = digits_before(p, 's'); s != std::string::npos) {
       name.resize(s);
     }
+  } else if (const auto s = digits_before(name.size(), 's');
+             s != std::string::npos)
+  {
+    name.resize(s);
   }
   return std::pair {parts[parts.size() - 2], std::move(name)};
 }
@@ -542,19 +567,18 @@ std::expected<fs::path, std::string> ConfidentialMode::write_sealed(
   }
   auto target = path;
   target += seal::file_suffix;
-  const std::string target_s = target.string();
-  auto out = sandbox_open_output(target_s);
-  if (!out.ok()) {
-    return std::unexpected(out.status().ToString());
-  }
-  const auto stream = output_cert::hashing_stream(*out, target);
-  auto st =
-      stream->Write(sealed->data(), static_cast<std::int64_t>(sealed->size()));
-  if (st.ok()) {
-    st = stream->Close();
-  }
-  if (!st.ok()) {
-    return std::unexpected(st.ToString());
+  // Atomic: a full disk never leaves a truncated sealed
+  // file; the certificate entry is recorded only after the commit.
+  if (auto w = fio::write_output_bytes(
+          target,
+          std::string_view {
+              // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+              reinterpret_cast<const char*>(sealed->data()),
+              sealed->size()},
+          fio::FileClass::critical);
+      !w)
+  {
+    return std::unexpected(w.error().message());
   }
   return target;
 }
@@ -776,45 +800,70 @@ private:
 
 }  // namespace
 
-std::expected<std::shared_ptr<arrow::io::OutputStream>, std::string>
-open_output_stream(std::string& path, bool confidential)
+namespace
+{
+
+[[nodiscard]] StagedOutputPolicy conf_staged_policy(std::string_view path,
+                                                    bool confidential)
 {
   const auto& mode = ConfidentialMode::instance();
-  auto policy = mode.output_policy(path);
+  auto policy = mode.output_policy(fs::path {path});
   if (confidential && mode.active()) {
     policy = mode.audit_sealed() ? ConfidentialMode::OutputPolicy::sealed
                                  : ConfidentialMode::OutputPolicy::omitted;
   }
-  if (policy == ConfidentialMode::OutputPolicy::omitted) {
-    // A price-revealing output with `confidential_audit = omit`: the
-    // bytes go nowhere.
-    return std::make_shared<arrow::io::MockOutputStream>();
+  switch (policy) {
+    case ConfidentialMode::OutputPolicy::sealed:
+      return StagedOutputPolicy::sealed;
+    case ConfidentialMode::OutputPolicy::omitted:
+      return StagedOutputPolicy::omitted;
+    case ConfidentialMode::OutputPolicy::plain:
+      break;
   }
-  const bool sealed = policy == ConfidentialMode::OutputPolicy::sealed;
-  const std::string plain_path = path;
-  if (sealed) {
-    path += seal::file_suffix;
-  }
-  auto file = sandbox_open_output(path);
-  if (!file.ok()) {
-    return std::unexpected(file.status().ToString());
-  }
-  auto hashed = output_cert::hashing_stream(*file, path);
-  if (!sealed) {
-    return hashed;
-  }
-  auto writer =
-      seal::SealWriter::start(mode.output_role(plain_path), mode.recipients());
+  return StagedOutputPolicy::plain;
+}
+
+[[nodiscard]] std::expected<std::shared_ptr<arrow::io::OutputStream>,
+                            std::string>
+conf_seal_stream(std::shared_ptr<arrow::io::OutputStream> inner,
+                 std::string_view plain_path)
+{
+  const auto& mode = ConfidentialMode::instance();
+  auto writer = seal::SealWriter::start(mode.output_role(fs::path {plain_path}),
+                                        mode.recipients());
   if (!writer) {
     return std::unexpected(std::move(writer.error()));
   }
-  auto stream = std::make_shared<SealingOutputStream>(std::move(hashed),
+  auto stream = std::make_shared<SealingOutputStream>(std::move(inner),
                                                       std::move(*writer));
   if (const auto st = stream->Init(); !st.ok()) {
     return std::unexpected(st.ToString());
   }
   return stream;
 }
+
+[[nodiscard]] bool conf_force_anonymous() noexcept
+{
+  return ConfidentialMode::instance().active();
+}
+
+constexpr OutputSealHook k_conf_seal_hook {
+    .policy = conf_staged_policy,
+    .sealed_suffix = seal::file_suffix,
+    .seal = conf_seal_stream,
+    .force_anonymous = conf_force_anonymous,
+};
+
+/// Installed before `main`: the staged-output layer (gtopt_core) asks
+/// the confidential mode through it.  The mode can only be active in a
+/// process that links this object, so a missing hook means plain.
+[[maybe_unused]] const bool k_conf_seal_hook_installed = [] noexcept
+{
+  set_output_seal_hook(&k_conf_seal_hook);
+  return true;
+}();
+
+}  // namespace
 
 std::expected<fs::path, std::string> write_output_text(const fs::path& path,
                                                        std::string_view text)
@@ -828,13 +877,12 @@ std::expected<fs::path, std::string> write_output_text(const fs::path& path,
     case ConfidentialMode::OutputPolicy::plain:
       break;
   }
-  auto f = sandbox_ofstream(path, std::ios::out | std::ios::trunc);
-  if (!f) {
-    return std::unexpected(std::format("cannot write {}", path.string()));
-  }
-  f << text;
-  if (!f) {
-    return std::unexpected(std::format("cannot write {}", path.string()));
+  // Atomic: the close / flush error of the former
+  // ofstream was never checked and the file was truncated in place.
+  if (auto w = fio::write_output_bytes(path, text, fio::FileClass::critical);
+      !w)
+  {
+    return std::unexpected(w.error().message());
   }
   return path;
 }

@@ -31,6 +31,7 @@
 #pragma once
 
 #include <gtopt/reservoir_discharge_limit.hpp>
+#include <gtopt/reservoir_enums.hpp>
 #include <gtopt/reservoir_lp.hpp>
 #include <gtopt/sddp_common.hpp>
 #include <gtopt/turbine_lp.hpp>
@@ -65,6 +66,16 @@ public:
   [[nodiscard]] constexpr bool uses_turbine() const noexcept
   {
     return reservoir_discharge_limit().turbine.has_value();
+  }
+
+  /// @return Which flow the limit caps (`applies_to`; unset or unknown:
+  /// `turbine`, the legacy behaviour).
+  [[nodiscard]] constexpr DischargeLimitScope applies_to() const noexcept
+  {
+    const auto& name = reservoir_discharge_limit().applies_to;
+    return name ? enum_from_name<DischargeLimitScope>(*name).value_or(
+                      DischargeLimitScope::turbine)
+                : DischargeLimitScope::turbine;
   }
 
   [[nodiscard]] auto waterway_sid() const -> WaterwayLPSId

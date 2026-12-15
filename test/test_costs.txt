@@ -1,0 +1,105 @@
+# Expected wall time (seconds) of the slow gtoptTests cases, one per line:
+#   <seconds> <test case name>
+# Read by cmake_local/DoctestAddTestsFast.cmake (option
+# GTOPT_TEST_COST_HINTS, default ON) to set the ctest COST property, so
+# `ctest -jN` starts the longest cases first.  ctest cannot read its own
+# Testing/Temporary/CTestCostData.txt back for names with spaces (all
+# doctest names), so without this table a 35 s case may start last.
+# Measured costs in that file, when it holds the test, take precedence.
+# A name that matches no test case gives a discovery warning: rename or
+# drop the entry.  Only the order matters; refresh the values now and
+# then (cases >= 1 s of a `ctest -j6` run on a 20-thread host with
+# GTOPT_TEST_THREADS=2 and the default solver, CPLEX).
+35.1 AC check: the block pool gives the same results
+16.1 AC check: warm starts agree with the flat start
+14.8 DIAG: dual±1 efin_cost=500 — sweep mitigations for LB overshoot
+13.1 DIAG: dual±1 — does LB-overshoot threshold scale with thermal_cost or demand_fail_cost?
+12.9 Cascade 4-level on 10-scene 2-reservoir dual±1 fixture
+12.2 kappa of a relaxed MIP model is finite or absent, never a sentinel
+11.3 SDDP cut exactness - boundary cuts with apertures and multicut
+9.8 SolverOptions - query methods reflect applied options
+9.5 SolverOptions - log_mode detailed writes log file
+8.9 kappa_mode on every backend: one query per solve, none off
+8.3 SDDPMethod - 10-phase 2-rsv 4-aperture: K=1 (full parallel) ≡ K=4 (full serial)
+7.5 mip_gap_abs reaches every MIP backend in scaled units
+7.3 MindOpt get_basis/set_basis round-trip warm-starts
+7.1 MindOpt apply_options after load_problem reaches the model
+6.3 MindOpt set_log_filename(level>0) writes a log, clear stops it
+6.2 LinearInterface - advanced_basis warm-start across every available solver
+6.2 MindOpt backend: parallel create+load+clone is race-free
+5.9 kappa_mode exact vs estimate on every backend
+5.9 time_limit budget e2e — hard MIP with MIP start stops at the limit, no fallback retry after exhaustion (CPLEX)
+5.9 MindOpt load_problem destroys previous LP state
+5.7 SolverOptions - barrier then resolve with dual on all solvers
+5.7 check_solvers - add_cols [solver=mindopt]
+5.7 SDDP cut exactness - phi_expectation boundary cuts, any layout
+5.7 cut seal: overhead on a large cut set
+5.7 MindOpt barrier on a MIP: solved, LP keeps barrier
+4.8 LinearInterface - get_kappa with explicit solver
+4.8 SolverRegistry create throws with descriptive message
+4.8 SolverOptions - barrier with threads on all solvers
+4.7 MindOpt options applied before load_problem still apply
+4.7 line losses: every mode keeps the objective >= the lossless optimum
+4.7 gtopt_main - --solver naming an unavailable solver fails, no fallback
+4.4 SolverRegistry - explicit unavailable solver throws
+4.4 gtopt_main - log_mode=detailed creates solver log files
+4.4 SolverRegistry create throws for unknown solver
+4.3 MindOpt apply_options survives load_problem cycle
+4.3 MindOpt set_log_filename with level<=0 or empty name stays silent
+4.3 LinearInterface - get_kappa never returns the 1.0 sentinel silently
+4.3 AC-OPF backend factories never throw out of a route
+4.2 MindOpt default ctor is silent (no stray *.log)
+4.2 clone owns its own MDOenv+MDOmodel: source may be destroyed
+4.0 kvl_big_m_mode on Garver 6-bus static TEP (Romero 2002 optima)
+4.0 AC check: the automatic chunk size follows the threads
+3.8 cheby_small library - block and point objectives
+3.3 kvl_big_m_mode shortest_path is valid at open-line points
+3.1 candidate KVL — IEEE 24-bus TEP with new corridors
+3.0 cycle_basis OTS big-M per_cycle matches node_angle
+3.0 case credential: gtopt_main end to end
+2.8 kvl_big_m_mode shortest_path falls back without an always-on path
+2.7 cycle_basis OTS honours LineCommitment.kvl_big_m
+2.7 LineCommitmentLP cycle_basis: IEEE 9b + LP-relax OTS matches node_angle baseline (v1)
+2.7 AC check: every sparse LU backend gives the same AC points
+2.7 CommitmentLP — MIP u/v/w binary values for startup profile
+2.7 cplex.prm canary - gtopt_main honours every documented source
+2.7 candidate KVL — integer modules: one built module closes the line
+2.7 LineCommitment status_cost: block and scenario schedules
+2.7 LineCommitmentLP node_angle: per-line kvl_big_m override changes the upper-side row's uppb (v1)
+2.7 LineCommitmentLP: must_run = true matches baseline objective
+2.6 LineCommitmentLP KVL big-M: relaxed solve picks u_l = 1, matches no-OTS objective
+2.6 candidate KVL — indicator fraction vs binary (continuous)
+2.6 kvl_big_m_mode shortest_path uses the always-on path bound
+2.6 fix_integers_and_resolve recovers duals on a small commitment MIP
+2.6 LineCommitmentLP cycle_basis: IEEE 9b + must_run matches baseline (v1)
+2.6 SystemLP::resolve runs fix-integers pass and populates bus balance duals
+2.6 LineCommitmentLP: relaxed solve picks u_l = 1, matches no-OTS objective
+2.6 penalty sink SOS2: the lambda-form bracket holds with and without overflow headroom (IMMUNE)
+2.6 line losses: booked loss stays >= 0 under negative lossless LMPs
+2.5 DecisionVariableLP integer — MIP optimum vs LP relaxation
+2.5 candidate KVL — candidate with capacity unset = unlimited (expansion-bounded)
+2.4 LineCommitmentLP KVL big-M: IEEE 9b + LP-relax OTS on l4_6 matches no-OTS objective
+2.4 LineCommitmentLP cycle_basis: kvl_minus row added when switchable line is on the cycle (v1)
+2.4 Solver selection canary - --solver > config solver > GTOPT_SOLVER
+2.4 LineCommitmentLP KVL big-M: IEEE 9b + must_run reproduces baseline
+2.4 LineCommitmentLP KVL big-M: 1 mutated equality + 1 kvl_minus row per (line, block)
+2.4 candidate KVL — equals the LineCommitment + user-constraint workaround
+2.4 LineCommitmentLP cycle_basis: relaxed solve picks u_l = 1, objective matches no-OTS baseline (v1)
+2.4 LineCommitment status_cost unset or zero: LP unchanged
+2.3 LineCommitmentLP tiers: strict thresholds and the initial outage at every block, as CommitmentLP
+2.3 kvl_big_m_mode shortest_path keeps LineCommitment.kvl_big_m
+2.3 LineCommitment status_cost: meshed ring opens a true circuit
+2.3 GeneratorLP — integer_expmod MIP gives integer expansion modules
+2.3 add_obj_constant - successive calls accumulate, clone carries the sum
+2.3 SimpleCommitmentLP — solved dispatch ∈ {0} ∪ [pmin, pmax] (off-or-min)
+2.2 SDDP strengthened cuts — identical scenes converge toward the extensive MIP optimum
+2.2 LineCommitment status_cost: feeder opens iff price > VOLL x load
+2.2 LineCommitment status_cost: Rhodes OPS case5_risk_sys2
+2.1 SimpleCommitmentLP — MIP status u binary when pmin exceeds demand
+2.0 output cert: gtopt_main end to end
+1.8 confidential mode: sealed book gives the plaintext public results
+1.3 gtopt_main writes the run manifest when enabled
+1.3 numerics stress - input order with a thermal cost ladder
+1.2 run policy case keys: gtopt_main enforces input_verify and pinned keys
+1.2 run policy: gtopt_main verifies and enforces
+1.2 SDDP cut oracle — cut_sharing=none: every optimality cut underestimates the persistent per-scene tail

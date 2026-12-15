@@ -19,6 +19,9 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "json_parse_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace risk_measure_test
@@ -128,7 +131,7 @@ struct Solved
 
 Solved solve(const std::string& json)
 {
-  auto planning = daw::json::from_json<Planning>(json);
+  auto planning = gtopt::test_json::planning_from_json(json);
   PlanningLP planning_lp(std::move(planning));
   const auto result = planning_lp.resolve();
   REQUIRE(result.has_value());
@@ -516,12 +519,11 @@ TEST_CASE("CVaR duals are a risk-adjusted probability measure")  // NOLINT
 
 TEST_CASE("risk_measure.csv is written by PlanningLP::write_out")  // NOLINT
 {
-  const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_risk_measure";
+  const auto tmpdir = gtopt::test::unique_test_path("gtopt_test_risk_measure");
   std::filesystem::remove_all(tmpdir);
   std::filesystem::create_directories(tmpdir);
-  auto planning =
-      daw::json::from_json<Planning>(screening_case(cvar_options(0.5, 1.0)));
+  auto planning = gtopt::test_json::planning_from_json(
+      screening_case(cvar_options(0.5, 1.0)));
   planning.options.output_directory = tmpdir.string();
   PlanningLP planning_lp(std::move(planning));
   REQUIRE(planning_lp.resolve().has_value());
@@ -533,6 +535,8 @@ TEST_CASE("risk_measure.csv is written by PlanningLP::write_out")  // NOLINT
   const auto csv = ss.str();
   CHECK(csv.starts_with("scene,phase,scenario,probability,"));
   CHECK(std::ranges::count(csv, '\n') == 4);
+  // Windows cannot remove a file that is still open.
+  f.close();
   std::filesystem::remove_all(tmpdir);
 }
 

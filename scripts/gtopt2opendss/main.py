@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_config import add_color_argument
+from gtopt_shared.gtopt_binary import find_gtopt_binary, not_found_hint
+from gtopt_shared.json_input import load_json
 
 from . import slp
 from .convert import planning_to_dss, read_dispatch
@@ -135,7 +137,7 @@ def gtopt_vsq(planning: dict[str, Any], results: Path, block: int) -> dict[str, 
 def run(args: argparse.Namespace) -> int:
     """Execute the export for parsed *args*; return the exit code."""
     try:
-        planning = json.loads(args.planning.read_text(encoding="utf-8"))
+        planning = load_json(args.planning)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -296,17 +298,18 @@ def _parse_blocks(text: str) -> str | list[int]:
 
 def run_slp_cli(args: argparse.Namespace, engine: Any = None) -> int:
     """Execute ``gtopt2opendss slp``; return the exit code."""
-    import os  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-    import shutil  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
     try:
-        planning = json.loads(args.planning.read_text(encoding="utf-8"))
+        planning = load_json(args.planning)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    gtopt = args.gtopt or os.environ.get("GTOPT_BIN") or shutil.which("gtopt")
+    gtopt = args.gtopt or find_gtopt_binary()
     if not gtopt:
-        print("error: no gtopt binary (--gtopt or GTOPT_BIN)", file=sys.stderr)
+        print(
+            "error: no gtopt binary: pass --gtopt or " + not_found_hint(),
+            file=sys.stderr,
+        )
         return 1
     if engine is None:
         from . import ac  # noqa: PLC0415  # pylint: disable=import-outside-toplevel

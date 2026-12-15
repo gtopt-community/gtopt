@@ -8,8 +8,10 @@
  * `DblMax` block cap overflowed the slopes to `inf` and the row scale
  * to 0, stamping NaN coefficients: CPLEX and HiGHS then returned
  * different "optimal" objectives for the same case (ldf_tiny, 0.15 %).
- * Such a line is now modelled lossless (with a warning); a rated line
- * keeps its losses.
+ * Such a line was then modelled lossless (with a warning); since
+ * its losses are spread over the physical range of the
+ * system (`line_losses::physical_loss_range`), like a ``tmax = 9999``
+ * placeholder.  A rated line keeps its losses.
  */
 
 #include <cmath>
@@ -17,15 +19,14 @@
 #include <string>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -49,6 +50,7 @@ Outcome solve_two_bus(std::string_view mode, std::string_view line_extra)
       "use_single_bus": false, "use_kirchhoff": false,
       "use_line_losses": true, "line_losses_mode": "{}",
       "loss_segments": 8, "loss_cost_eps": 0.0,
+      "unlimited_line_losses": "keep",
       "scale_objective": 1, "demand_fail_cost": 1000
     }}
   }},
@@ -72,7 +74,7 @@ Outcome solve_two_bus(std::string_view mode, std::string_view line_extra)
 }})",
       mode,
       line_extra);
-  auto planning = daw::json::from_json<Planning>(json, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(json);
   const PlanningOptionsLP options_lp(planning.options);
   SimulationLP simulation_lp(planning.simulation, options_lp);
   SystemLP system_lp(planning.system, simulation_lp);
@@ -105,11 +107,21 @@ TEST_CASE("PWL losses on an unrated line stay finite")  // NOLINT
        })
   {
     CAPTURE(mode);
-    {  // unrated: lossless, finite matrix
+    {  // unrated: losses over the physical range (#970), finite matrix
+      // range = min(Σ capacity 100, 1.2 · 5 MW) = 6 MW
       const auto r = solve_two_bus(mode, "");
       CHECK(r.finite);
       REQUIRE(r.optimal);
-      CHECK(r.obj == doctest::Approx(50.0 * 5.0));
+      CHECK(r.obj > 50.0 * 5.2);
+      CHECK(r.obj < 50.0 * 5.4);
+    }
+    {  // the 9999 placeholder is unrated too (#970)
+      const auto r =
+          solve_two_bus(mode, R"(, "tmax_ab": 9999, "tmax_ba": 9999)");
+      CHECK(r.finite);
+      REQUIRE(r.optimal);
+      CHECK(r.obj > 50.0 * 5.2);
+      CHECK(r.obj < 50.0 * 5.4);
     }
     {  // rated: losses kept
       const auto r = solve_two_bus(mode, R"(, "tmax_ab": 10, "tmax_ba": 10)");

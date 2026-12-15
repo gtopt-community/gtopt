@@ -133,9 +133,15 @@ Plain C++ structs that represent every element of a power system:
 | **Electrical network** | `Bus`, `Line` |
 | **Generation** | `Generator`, `GeneratorProfile` |
 | **Demand** | `Demand`, `DemandProfile` |
-| **Storage** | `Battery`, `Converter`, `Reservoir`, `Turbine` |
-| **Hydro cascade** | `Junction`, `Waterway`, `Flow`, `Filtration`, `VolumeRight`, `FlowRight` |
-| **Reserves** | `ReserveZone`, `ReserveProvision`, `ReserveMarket` |
+| **Generation (cont.)** | `CapacityProfile`, `Plant`, `Fuel`, `Commitment`, `SimpleCommitment` |
+| **Network devices** | `Capacitor`, `LineCommitment`, `Contingency` |
+| **Storage** | `Battery`, `Converter`, `Reservoir`, `Turbine`, `Pump` |
+| **Hydro cascade** | `Junction`, `Waterway`, `Flow`, `ReservoirSeepage`, `ReservoirProductionFactor`, `ReservoirDischargeLimit`, `VolumeRight`, `FlowRight` |
+| **Reserves** | `ReserveZone`, `ReserveProvision`, `ReserveMarket`, `InertiaZone`, `InertiaProvision` |
+| **Emissions** | `Emission`, `EmissionZone`, `EmissionSource`, `AllowancePool` |
+| **Gas and LNG** | `GasNode`, `GasSupply`, `GasDemand`, `GasPipe`, `GasCompressor`, `GasTurbine`, `LngTerminal` |
+| **Energy carriers** | `ThermalNode`, `ThermalStorage`, `HydrogenNode`, `HydrogenStorage`, `HydrogenDemand`, `AmmoniaNode`, `AmmoniaStorage`, `CarrierConverter`, `CommodityNode`, `CommodityStorage`, `CommodityDemand`, `CarrierProcess` |
+| **User rules** | `UserParam`, `DecisionVariable`, `UserConstraint`, `UserModel`, `FutureCost` |
 | **Time** | `Phase`, `Scene`, `Stage`, `Block`, `Scenario` |
 | **Top-level** | `System` (all components), `Planning` (system + options + simulation) |
 
@@ -178,10 +184,15 @@ stored in `boost::container::flat_map` for cache-friendly iteration
 - **`SolverBackend`** is a pure virtual interface: `solve()`, `get_solution()`,
   `get_kappa()`, etc.
 - **`SolverRegistry`** discovers plugins at runtime by scanning for
-  `libgtopt_solver_*.so` files in standard paths (`$GTOPT_PLUGIN_DIR`,
-  `<exe>/../lib/gtopt/plugins/`, etc.).
-- Three plugins are provided: **OSI** (wraps CLP/CBC from COIN-OR), **CPLEX**
-  (direct C Callable Library), and **HiGHS**.
+  `libgtopt_solver_*.so` files.  Since 1.4.0 the search is closed by
+  default: an installed gtopt loads plugins only from its own
+  `<prefix>/lib/gtopt/plugins` tree (a build tree from its own plugin
+  dirs); a `$GTOPT_PLUGIN_DIR` outside that tree is ignored with a
+  warning unless `--allow-external-plugins` is given.  See
+  [Security, closed by default](security.md#closed-by-default).
+- The LP/MIP plugins wrap **OSI** (COIN-OR CLP/CBC), **HiGHS**, **CPLEX**,
+  **Gurobi**, **SCIP**, **MindOpt** and **cuOpt** (GPU); a separate
+  nonlinear plugin wraps **Ipopt** for the AC-OPF.
 
 This design means the solver can be swapped without recompiling the core
 library. Priority order if multiple plugins are present: CPLEX > HiGHS >
@@ -212,7 +223,12 @@ See [SDDP Method](methods/sddp.md), [Cascade Method](methods/cascade.md), and
   if the preferred one is not found.
 - **Output**: `OutputContext` writes solution arrays (generation, flows, duals,
   SoC) to Parquet or CSV files organised by component type in the
-  `output/` directory.
+  `output/` directory.  Since 1.4.0 each stream is one file per scene by
+  default (`generation_sol.parquet/scene=0/part.parquet`; the per-(scene,
+  phase) layout remains selectable with `output_partition`), every file
+  is written atomically (staged under a hidden name, renamed once
+  complete), and the output directory is probe-written before the LP is
+  built.
 - **JSON**: `Planning` is deserialised directly from the JSON planning file(s)
   via DAW JSON Link.
 
@@ -311,7 +327,14 @@ blocks, and phases group stages for the SDDP decomposition](diagrams/planning_st
 | `Reservoir` | Storage lake; volume balance in hm³ across blocks |
 | `Turbine` | Links a waterway to a generator |
 | `Flow` | External inflow or evaporation at a junction |
-| `Filtration` | Water seepage from a waterway into a reservoir |
+| `ReservoirSeepage` | Water seepage from a waterway into a reservoir (formerly `Filtration`) |
+
+The table lists the core components only.  Every element of the
+`system` object (60 arrays: commitment, emissions, gas and LNG, energy
+carriers, water rights, user constraints, ...) is catalogued in
+[What gtopt can model](modelling-catalog.md#part-2-element-catalogue)
+and documented field by field, with its formulation, output files and
+PAMPL attributes, in the [element reference](elements/network.md).
 
 ### Modeling Modes
 
@@ -348,6 +371,13 @@ format, plus validation and visualization utilities:
 | `gtopt_check_json` | Validate JSON planning files |
 | `gtopt_check_lp` | Diagnose infeasible LP files |
 | `gtopt_check_output` | Analyse solver output completeness |
+| `osemosys2gtopt` | Convert an OSeMOSYS data file → gtopt JSON (with `compare`) |
+| `leap2gtopt` | Convert LEAP energy-platform databases → gtopt JSON |
+| `ose2gtopt` | Convert CNE OSE2000 databases → monthly gtopt SDDP case |
+
+The 1.4.0 converters (`osemosys2gtopt`, `leap2gtopt`, `ose2gtopt`) and
+the node-price tool `gtopt_node_price` are documented in the
+[Scripts Guide](scripts-guide.md).
 
 For full details see the [Scripts Guide](scripts-guide.md).
 

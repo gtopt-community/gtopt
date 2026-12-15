@@ -18,23 +18,28 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <daw/daw_read_file.h>
 #include <daw/json/daw_json_link.h>
+#include <gtopt/compressed_text_file.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/gtopt_json_io.hpp>
+#include <gtopt/json/json_foreign_sections.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/json/json_strict.hpp>
 #include <gtopt/json_canonicalize.hpp>
+#include <gtopt/logging.hpp>
+#include <gtopt/merge_by_uid.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sealed_file.hpp>
+#include <gtopt/utf8_names.hpp>
 #include <sodium.h>
-#include <spdlog/spdlog.h>
 #include <spdlog/stopwatch.h>
 
 namespace gtopt
@@ -43,11 +48,26 @@ namespace gtopt
 namespace
 {
 
+/// The existing file for the JSON name @p p: @p p itself, or the first
+/// existing of its variants `x.json`, `x.json.gz`, `x.json.zst` (plain
+/// wins, a warning names the ignored ones; `resolve_json_file`).
+[[nodiscard]] std::optional<std::filesystem::path> existing_json_variant(
+    const std::filesystem::path& p)
+{
+  auto resolved = resolve_json_file(p);
+  if (std::filesystem::exists(resolved)) {
+    return resolved;
+  }
+  return std::nullopt;
+}
+
 /// Map a planning-file argument to the JSON path that is actually read:
-/// force the `.json` extension and, when the file is not found relative
-/// to the CWD, fall back to `<input_directory>/<filename>`.  The returned
-/// path may not exist — callers check before calling `daw::read_file`,
-/// which is noexcept and would `std::terminate` on a missing file.
+/// force the `.json` extension (a name already ending in `.json`,
+/// `.json.gz` or `.json.zst` is kept), take the first existing of
+/// `x.json`, the sealed `x.json.gtseal`, `x.json.gz`, `x.json.zst` and,
+/// when none is found relative to the CWD, fall back to
+/// `<input_directory>/<filename>` (same variants).  The returned path may
+/// not exist — callers check before reading it.
 [[nodiscard]] std::filesystem::path locate_planning_file(
     const std::string& planning_file,
     const std::optional<std::string>& input_directory,
@@ -66,29 +86,35 @@ namespace
     }
     return fpath;
   }
-  fpath.replace_extension(".json");
+  // `case.json.zst` / `case.json.gz` named explicitly are read as given.
+  if (!text_file_stem(fpath, ".json")) {
+    fpath.replace_extension(".json");
+  }
   const auto sealed_twin = [](const std::filesystem::path& p)
   {
     auto s = p;
     s += seal::file_suffix;
     return s;
   };
-  if (!std::filesystem::exists(fpath)
+  if (!std::filesystem::exists(fpath) && fpath.extension() == ".json"
       && std::filesystem::exists(sealed_twin(fpath)))
   {
     return sealed_twin(fpath);
   }
+  if (auto found = existing_json_variant(fpath)) {
+    return *found;
+  }
 
-  if (!std::filesystem::exists(fpath) && input_directory.has_value()) {
-    auto alt =
+  if (input_directory.has_value()) {
+    const auto alt =
         std::filesystem::path(input_directory.value()) / fpath.filename();
-    if (std::filesystem::exists(alt)) {
+    if (auto found = existing_json_variant(alt)) {
       if (verbose) {
-        spdlog::info("  Found '{}' in input_directory '{}'",
-                     fpath.filename().string(),
-                     input_directory.value());
+        SPDLOG_INFO("  Found '{}' in input_directory '{}'",
+                    found->filename().string(),
+                    input_directory.value());
       }
-      fpath = std::move(alt);
+      return *found;
     }
   }
   return fpath;
@@ -126,8 +152,14 @@ namespace
   const auto col_no =
       offset - (last_nl == std::string_view::npos ? 0 : last_nl + 1) + 1;
   constexpr std::size_t max_context = 50;
-  const auto ctx_begin = offset > max_context ? offset - max_context : 0;
-  const auto ctx_end = std::min(offset + 1, document.size());
+  // Whole UTF-8 characters only: the 50-byte window may start inside a
+  // multibyte character ("Concepción"), and the byte at the error offset
+  // may be the lead byte of one.
+  const auto ctx_begin = std::min(
+      offset,
+      utf8_ceil(document, offset > max_context ? offset - max_context : 0));
+  const auto ctx_end =
+      utf8_ceil(document, std::min(offset + 1, document.size()));
   std::string context;
   context.reserve(ctx_end - ctx_begin);
   for (const char c : document.substr(ctx_begin, ctx_end - ctx_begin)) {
@@ -164,7 +196,11 @@ namespace
   if (!plain) {
     return std::unexpected(std::move(plain.error()));
   }
-  spdlog::info("  Parsing sealed input file {}", fpath.string());
+  SPDLOG_INFO("  Parsing sealed input file {}", fpath.string());
+  if (auto err = validate_json_utf8((*plain)->view(), /*redact=*/true)) {
+    return std::unexpected(std::format(
+        "Invalid JSON in sealed file '{}' {}", fpath.string(), *err));
+  }
   auto canonical = canonicalize_json_keys((*plain)->view(), enforce_dialect);
   const auto wipe = [&canonical]
   { ::sodium_memzero(canonical.data(), canonical.size()); };
@@ -175,6 +211,7 @@ namespace
     return std::unexpected(std::format(
         "Invalid JSON in sealed file '{}' {}", fpath.string(), *err));
   }
+  (void)blank_foreign_sections(canonical, fpath.string());
   try {
     auto plan = daw::json::from_json<Planning>(json_document(canonical),
                                                StrictParsePolicy);
@@ -191,6 +228,23 @@ namespace
 
 }  // namespace
 
+std::expected<std::string, std::string> read_json_input_text(
+    const std::filesystem::path& path,
+    const std::optional<std::uint64_t> max_bytes)
+{
+  if (is_compressed_text_file(path)) {
+    return read_text_file(path, max_bytes);
+  }
+  // A plain file is read as it always was; the cap only applies to the
+  // decompressed content (a plain file's size is checked by
+  // check_planning_file_sizes before the read).
+  auto text = daw::read_file(path.string());
+  if (!text) {
+    return std::unexpected(std::format("cannot read '{}'", path.string()));
+  }
+  return std::move(*text);
+}
+
 Planning parse_planning_json(std::string_view json_content)
 {
   // Rewrite alternative key names (PyPSA / pandapower / PLEXOS /
@@ -198,19 +252,49 @@ Planning parse_planning_json(std::string_view json_content)
   // before the strict daw::json parser sees the document.  See
   // include/gtopt/json_canonicalize.hpp and
   // docs/analysis/naming-conventions.md §9 / §10.
+  // UTF-8 first, on the text as written (canonicalisation may shift
+  // offsets): see validate_json_utf8.
+  if (auto err = validate_json_utf8(json_content, path_sandbox_active())) {
+    throw std::invalid_argument(
+        std::format("<input>: invalid JSON input {}", *err));
+  }
   auto canonical = canonicalize_json_keys(json_content);
   check_json_strict(canonical, JsonStrictRoot::planning, "<input>");
+  (void)blank_foreign_sections(canonical, "<input>");
   return daw::json::from_json<Planning>(json_document(canonical),
                                         StrictParsePolicy);
+}
+
+std::optional<PlanningMergeRule> parse_planning_merge_rule(
+    std::string_view name) noexcept
+{
+  if (name == "legacy") {
+    return PlanningMergeRule::legacy;
+  }
+  if (name == "by-uid" || name == "by_uid") {
+    return PlanningMergeRule::by_uid;
+  }
+  return std::nullopt;
 }
 
 std::expected<Planning, std::string> parse_planning_files(
     const std::vector<std::string>& planning_files,
     const std::optional<std::string>& input_directory,
-    std::string_view enforce_dialect)
+    std::string_view enforce_dialect,
+    PlanningMergeRule merge_rule,
+    const std::vector<std::string>& set_options)
 {
   const spdlog::stopwatch sw;
+  // Read-time cap on the (decompressed) planning JSON files: the
+  // --set resource_limits.max_input_file_size override when given, else
+  // the finite decompression-bomb default (see resource_limits.hpp).
+  const auto input_cap = planning_input_file_cap(set_options);
   Planning my_planning;
+  const bool by_uid = merge_rule == PlanningMergeRule::by_uid;
+  // by_uid: the plain files are merged as JSON (merge_by_uid.hpp) and
+  // parsed once after the loop; sealed files are merged after them.
+  CaseMerger merger;
+  std::vector<std::filesystem::path> sealed_files;
 
   for (const auto& planning_file : planning_files) {
     try {
@@ -225,6 +309,11 @@ std::expected<Planning, std::string> parse_planning_files(
         return std::unexpected(ok.error());
       }
       if (fpath.extension() == seal::file_suffix) {
+        if (by_uid) {
+          // parsed after the merged plain files offered their decrypt key
+          sealed_files.push_back(fpath);
+          continue;
+        }
         auto sealed = parse_sealed_planning_file(fpath, enforce_dialect);
         if (!sealed) {
           return std::unexpected(std::move(sealed.error()));
@@ -232,14 +321,15 @@ std::expected<Planning, std::string> parse_planning_files(
         my_planning.merge(std::move(*sealed));
         continue;
       }
-      const auto json_result = daw::read_file(fpath.string());
+      const auto json_result = read_json_input_text(fpath, input_cap);
 
       if (!json_result) {
-        return std::unexpected(
-            std::format("Failed to read input file '{}'", planning_file));
+        return std::unexpected(std::format("Failed to read input file '{}': {}",
+                                           planning_file,
+                                           json_result.error()));
       }
 
-      spdlog::info("  Parsing input file {}", fpath.string());
+      SPDLOG_INFO("  Parsing input file {}", fpath.string());
       record_input_file(manifest_role::planning_json, fpath);
 
       // `canonical` must outlive the catch block: `daw::json::json_exception`
@@ -249,6 +339,15 @@ std::expected<Planning, std::string> parse_planning_files(
       // pre-canonicalisation source) made daw's `to_formatted_string`
       // segfault when the canonicalisation shifted byte offsets — see the
       // `BAT_ALICANTO` reproducer on the `plp_2y` case (gtopt-cases).
+      // UTF-8 first, on the file as written, so the byte offset is the
+      // file's (canonicalisation may shift it): daw's writer over-reads a
+      // string holding raw invalid UTF-8 (validate_json_utf8).
+      if (auto err =
+              validate_json_utf8(json_result.value(), path_sandbox_active()))
+      {
+        return std::unexpected(
+            std::format("Invalid JSON in file '{}' {}", fpath.string(), *err));
+      }
       auto canonical =
           canonicalize_json_keys(json_result.value(), enforce_dialect);
       if (auto err = validate_json_input(
@@ -256,6 +355,16 @@ std::expected<Planning, std::string> parse_planning_files(
       {
         return std::unexpected(
             std::format("Invalid JSON in file '{}' {}", fpath.string(), *err));
+      }
+      // the top-level sections of other tools (gtopt-stability): one
+      // closed allow-list, each skip logged
+      (void)blank_foreign_sections(canonical, fpath.string());
+      if (by_uid) {
+        if (auto added = merger.add_text(canonical, fpath.string()); !added) {
+          return std::unexpected(std::format(
+              "Invalid JSON in file '{}': {}", fpath.string(), added.error()));
+        }
+        continue;
       }
       try {
         auto plan = daw::json::from_json<Planning>(json_document(canonical),
@@ -272,6 +381,12 @@ std::expected<Planning, std::string> parse_planning_files(
                         format_json_error(jex, canonical)));
       }
 
+    } catch (const std::invalid_argument& ex) {
+      // An enum-valued option with an unknown name (`output_format:
+      // "bogus"`): the enum's constructor throws, listing the valid
+      // names.  An input error (exit code 2), not an internal one.
+      return std::unexpected(std::format(
+          "Invalid option value in file '{}': {}", planning_file, ex.what()));
     } catch (const std::exception& ex) {
       return std::unexpected(
           std::format("Unexpected error processing file '{}': {}",
@@ -280,7 +395,36 @@ std::expected<Planning, std::string> parse_planning_files(
     }
   }
 
-  spdlog::info("  Parse all input files time {:.3f}s", sw.elapsed().count());
+  if (by_uid) {
+    if (!merger.ok()) {
+      std::string msg = "planning files do not merge by uid:";
+      for (const auto& i : merger.issues()) {
+        msg += std::format("\n  [{}] {}", to_string(i.kind), i.message);
+      }
+      return std::unexpected(std::move(msg));
+    }
+    auto merged = merger.merged_text();
+    try {
+      // merged into a default Planning, as the legacy path does per file
+      my_planning.merge(daw::json::from_json<Planning>(json_document(merged),
+                                                       StrictParsePolicy));
+      ConfidentialMode::instance().offer_options(
+          my_planning.options.integrity_options);
+    } catch (const daw::json::json_exception& jex) {
+      return std::unexpected(
+          std::format("JSON parsing error in the merged planning files: {}",
+                      format_json_error(jex, merged)));
+    }
+    for (const auto& fpath : sealed_files) {
+      auto sealed = parse_sealed_planning_file(fpath, enforce_dialect);
+      if (!sealed) {
+        return std::unexpected(std::move(sealed.error()));
+      }
+      my_planning.merge(std::move(*sealed));
+    }
+  }
+
+  SPDLOG_INFO("  Parse all input files time {:.3f}s", sw.elapsed().count());
   return my_planning;
 }
 
@@ -300,7 +444,7 @@ PlanningDirectoryPeek peek_planning_directories(
       if (!sandbox_check(fpath, SandboxAccess::read)) {
         continue;  // parse_planning_files reports the violation later
       }
-      const auto json_result = daw::read_file(fpath.string());
+      const auto json_result = read_json_input_text(fpath);
       if (!json_result) {
         continue;
       }
@@ -309,7 +453,7 @@ PlanningDirectoryPeek peek_planning_directories(
       // walked; the (possibly large) `system` / `simulation` payloads
       // are skipped without being deserialised.
       const auto canonical = canonicalize_json_keys(json_result.value());
-      const daw::json::json_value doc {daw::string_view {canonical}};
+      const JsonValue doc {daw::string_view {canonical}};
       const auto read_string =
           [&doc](std::string_view path) -> std::optional<std::string>
       {
@@ -329,9 +473,9 @@ PlanningDirectoryPeek peek_planning_directories(
       }
     } catch (const std::exception& ex) {
       // Best effort: a malformed file is reported by the full parse.
-      spdlog::debug("peek_planning_directories: skipping '{}': {}",
-                    planning_file,
-                    ex.what());
+      SPDLOG_DEBUG("peek_planning_directories: skipping '{}': {}",
+                   planning_file,
+                   ex.what());
     }
   }
 

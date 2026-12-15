@@ -166,6 +166,8 @@ public:
   constexpr StableVector(StableVector&& other) noexcept
       : m_chunks_(std::move(other.m_chunks_))
       , m_size_(std::exchange(other.m_size_, 0))
+      , m_fill_(std::exchange(other.m_fill_, 0))
+      , m_fill_end_(std::exchange(other.m_fill_end_, 0))
   {
     other.m_chunks_.clear();
   }
@@ -175,6 +177,8 @@ public:
       m_chunks_ = std::move(other.m_chunks_);
       other.m_chunks_.clear();
       m_size_ = std::exchange(other.m_size_, 0);
+      m_fill_ = std::exchange(other.m_fill_, 0);
+      m_fill_end_ = std::exchange(other.m_fill_end_, 0);
     }
     return *this;
   }
@@ -191,6 +195,7 @@ public:
       add_chunk();
       m_chunks_.back().assign(src.begin(), src.end());
     }
+    sync_fill();
   }
   constexpr StableVector& operator=(const StableVector& other)
   {
@@ -213,11 +218,13 @@ public:
   template<typename... Args>
   constexpr reference emplace_back(Args&&... args)
   {
-    if (m_size_ == capacity()) {
-      add_chunk();
+    // Chunks fill strictly in order: `m_fill_` is the chunk the next
+    // element goes to and `m_fill_end_` the first index past it, so the
+    // common append needs no `chunk_of` (bit-width) computation.
+    if (m_size_ == m_fill_end_) [[unlikely]] {
+      advance_fill();
     }
-    auto& chunk = m_chunks_[chunk_of(m_size_)];
-    auto& elem = chunk.emplace_back(std::forward<Args>(args)...);
+    auto& elem = m_chunks_[m_fill_].emplace_back(std::forward<Args>(args)...);
     ++m_size_;
     return elem;
   }
@@ -265,6 +272,8 @@ public:
   {
     m_chunks_.clear();
     m_size_ = 0;
+    m_fill_ = 0;
+    m_fill_end_ = 0;
   }
 
   [[nodiscard]] constexpr iterator begin() noexcept { return {this, 0}; }
@@ -308,6 +317,29 @@ private:
     chunk.reserve(kFirst << c);
   }
 
+  /// Move the fill position to the chunk of element `m_size_` (called
+  /// when the current fill chunk is full, or before the first append).
+  constexpr void advance_fill()
+  {
+    m_fill_ = chunk_of(m_size_);
+    while (m_chunks_.size() <= m_fill_) {
+      add_chunk();
+    }
+    m_fill_end_ = chunk_start(m_fill_ + 1);
+  }
+
+  /// Recompute the fill position from `m_size_` (after a copy).
+  constexpr void sync_fill() noexcept
+  {
+    if (m_size_ == 0) {
+      m_fill_ = 0;
+      m_fill_end_ = 0;
+    } else {
+      m_fill_ = chunk_of(m_size_ - 1);
+      m_fill_end_ = chunk_start(m_fill_ + 1);
+    }
+  }
+
   constexpr void check(size_type i) const
   {
     if (i >= m_size_) {
@@ -317,6 +349,11 @@ private:
 
   std::vector<std::vector<T>> m_chunks_ {};
   size_type m_size_ {0};
+  /// Chunk receiving the next `emplace_back` (valid when
+  /// `m_size_ < m_fill_end_`).
+  size_type m_fill_ {0};
+  /// First element index past chunk `m_fill_` (0 = no fill chunk yet).
+  size_type m_fill_end_ {0};
 };
 
 }  // namespace gtopt

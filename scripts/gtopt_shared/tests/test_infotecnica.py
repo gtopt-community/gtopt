@@ -132,13 +132,21 @@ def test_urllib_get(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def fake_urlopen(req: Any, timeout: float, context: Any = None) -> Resp:
         seen["ua"] = req.get_header("User-agent")
+        seen["accept"] = req.get_header("Accept")
         seen["timeout"] = timeout
         seen["verified"] = context is not None
         return Resp()
 
     monkeypatch.setattr(it.urllib.request, "urlopen", fake_urlopen)
     assert it.urllib_get("https://x/", timeout=5) == b"[]"
-    assert seen == {"ua": it.USER_AGENT, "timeout": 5, "verified": True}
+    assert seen == {
+        "ua": it.USER_AGENT,
+        "accept": "application/json",
+        "timeout": 5,
+        "verified": True,
+    }
+    assert it.urllib_get("https://x/", accept="*/*") == b"[]"
+    assert seen["accept"] == "*/*"
     assert "gtopt" in it.USER_AGENT and "@" not in it.USER_AGENT
     with pytest.raises(ValueError, match="non-http"):
         it.urllib_get("file:///etc/passwd")

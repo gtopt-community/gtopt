@@ -10,37 +10,100 @@
  * Extracted from sddp_solver.cpp to reduce coupling and improve testability.
  */
 
-// SPDLOG_ACTIVE_LEVEL must be set BEFORE any header that transitively
-// includes <spdlog/spdlog.h> — otherwise the SPDLOG_TRACE macro is
-// baked to `(void)0` for this whole translation unit and runtime
-// `set_level(trace)` cannot recover the compiled-out calls.
-#ifndef SPDLOG_ACTIVE_LEVEL
-#  define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
-#endif
-
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <limits>
+#include <map>
 #include <mutex>
+#include <numeric>
+#include <optional>
 #include <ranges>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
+#include <vector>
 
+#include <daw/json/daw_json_link.h>
 #include <gtopt/as_label.hpp>
+#include <gtopt/atomic_file.hpp>
 #include <gtopt/collection.hpp>
 #include <gtopt/flow_lp.hpp>
+#include <gtopt/json/json_write.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
+#include <gtopt/output_write_status.hpp>
 #include <gtopt/phase_lp.hpp>
 #include <gtopt/scenario_lp.hpp>
 #include <gtopt/sddp_aperture.hpp>
+#include <gtopt/sddp_backward_trace.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
-#include <spdlog/spdlog.h>
+
+namespace gtopt::aperture_repeats_detail
+{
+/// One phase of `aperture_repeats.json`.
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+struct RepeatsPhase
+{
+  int phase {};
+  int listed {};
+  int distinct {};
+  int max_multiplicity {};
+  std::vector<int> repeated {};
+};
+
+/// `aperture_repeats.json`.
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+struct RepeatsFile
+{
+  std::vector<RepeatsPhase> phases {};
+  int collapsed {};
+};
+}  // namespace gtopt::aperture_repeats_detail
+
+namespace daw::json
+{
+template<>
+struct json_data_contract<gtopt::aperture_repeats_detail::RepeatsPhase>
+{
+  using type = json_member_list<json_link<"phase", int>,
+                                json_link<"listed", int>,
+                                json_link<"distinct", int>,
+                                json_link<"max_multiplicity", int>,
+                                json_link<"repeated", std::vector<int>>>;
+  static auto to_json_data(
+      const gtopt::aperture_repeats_detail::RepeatsPhase& p)
+  {
+    return std::forward_as_tuple(
+        p.phase, p.listed, p.distinct, p.max_multiplicity, p.repeated);
+  }
+};
+
+template<>
+struct json_data_contract<gtopt::aperture_repeats_detail::RepeatsFile>
+{
+  using type = json_member_list<
+      json_link<"phases",
+                std::vector<gtopt::aperture_repeats_detail::RepeatsPhase>>,
+      json_link<"collapsed", int>>;
+  static auto to_json_data(const gtopt::aperture_repeats_detail::RepeatsFile& f)
+  {
+    return std::forward_as_tuple(f.phases, f.collapsed);
+  }
+};
+}  // namespace daw::json
 
 namespace gtopt
 {
@@ -48,7 +111,8 @@ namespace gtopt
 // ─── build_effective_apertures ──────────────────────────────────────────────
 
 auto build_effective_apertures(std::span<const Aperture> aperture_defs,
-                               std::span<const Uid> phase_apertures)
+                               std::span<const Uid> phase_apertures,
+                               std::span<const double> phase_probabilities)
     -> std::vector<ApertureEntry>
 {
   std::vector<ApertureEntry> result;
@@ -67,21 +131,40 @@ auto build_effective_apertures(std::span<const Aperture> aperture_defs,
     return result;
   }
 
-  // Count occurrences of each UID in the phase_apertures list.
-  // Preserving order of first appearance keeps results deterministic.
-  std::vector<std::pair<Uid, int>> uid_counts;
-  for (const auto ap_uid : phase_apertures) {
+  // Per-phase weights apply only when parallel to the uid list
+  // (validation rejects any other length upstream).
+  const bool explicit_weights = !phase_probabilities.empty()
+      && phase_probabilities.size() == phase_apertures.size();
+
+  // Count occurrences of each UID in the phase_apertures list (and sum
+  // their per-phase weights).  Preserving order of first appearance keeps
+  // results deterministic.
+  struct UidTally
+  {
+    Uid uid;
+    int count;
+    double weight;
+  };
+  std::vector<UidTally> uid_counts;
+  for (std::size_t i = 0; i < phase_apertures.size(); ++i) {
+    const auto ap_uid = phase_apertures[i];
+    const double w = explicit_weights ? phase_probabilities[i] : 0.0;
     const auto it = std::ranges::find_if(
-        uid_counts, [ap_uid](const auto& p) { return p.first == ap_uid; });
+        uid_counts, [ap_uid](const auto& t) { return t.uid == ap_uid; });
     if (it != uid_counts.end()) {
-      ++it->second;
+      ++it->count;
+      it->weight += w;
     } else {
-      uid_counts.emplace_back(ap_uid, 1);
+      uid_counts.push_back({.uid = ap_uid, .count = 1, .weight = w});
     }
   }
 
   // Map each unique UID to its aperture definition
-  for (const auto& [uid, cnt] : uid_counts) {
+  for (const auto& [uid, cnt, weight] : uid_counts) {
+    if (explicit_weights && (!std::isfinite(weight) || weight <= 0.0)) {
+      // No probability mass in this phase: not part of the expectation.
+      continue;
+    }
     const auto it = std::ranges::find_if(
         aperture_defs,
         [uid](const auto& ap) { return ap.uid == uid && ap.is_active(); });
@@ -89,6 +172,8 @@ auto build_effective_apertures(std::span<const Aperture> aperture_defs,
       result.push_back({
           .aperture = std::cref(*it),
           .count = cnt,
+          .probability = explicit_weights ? std::optional<double> {weight}
+                                          : std::optional<double> {},
       });
     }
   }
@@ -98,33 +183,39 @@ auto build_effective_apertures(std::span<const Aperture> aperture_defs,
 
 // ─── select_apertures ───────────────────────────────────────────────────────
 
-auto select_apertures(std::span<const Uid> phase_apertures,
-                      const std::optional<int>& num_apertures,
-                      ApertureSelectionMode mode) -> std::vector<Uid>
+auto select_aperture_indices(std::size_t total,
+                             const std::optional<int>& num_apertures,
+                             ApertureSelectionMode mode)
+    -> std::vector<std::size_t>
 {
-  // No truncation requested or empty input → return a full copy.
-  if (!num_apertures || phase_apertures.empty()) {
-    return {phase_apertures.begin(), phase_apertures.end()};
+  const auto all = [total]
+  {
+    std::vector<std::size_t> idx(total);
+    std::ranges::iota(idx, std::size_t {0});
+    return idx;
+  };
+  // No truncation requested or empty input → every position.
+  if (!num_apertures || total == 0) {
+    return all();
   }
 
-  const auto total = phase_apertures.size();
   const auto n = static_cast<std::size_t>(std::max(0, *num_apertures));
 
   if (n == 0) {
     return {};
   }
   if (n >= total) {
-    return {phase_apertures.begin(), phase_apertures.end()};
+    return all();
   }
 
-  std::vector<Uid> out;
+  std::vector<std::size_t> out;
   out.reserve(n);
 
   switch (mode) {
     case ApertureSelectionMode::head:
       // First N (= N wettest when input is wettest-first).
       for (std::size_t i = 0; i < n; ++i) {
-        out.push_back(phase_apertures[i]);
+        out.push_back(i);
       }
       break;
     case ApertureSelectionMode::stride:
@@ -144,11 +235,10 @@ auto select_apertures(std::span<const Uid> phase_apertures,
       // single sample for `stride` semantics.  (Use `head` if you want
       // the wettest, `tail` for the driest.)
       if (n == 1) {
-        out.push_back(phase_apertures[total / 2]);
+        out.push_back(total / 2);
       } else {
         for (std::size_t i = 0; i < n; ++i) {
-          const auto idx = (i * (total - 1)) / (n - 1);
-          out.push_back(phase_apertures[idx]);
+          out.push_back((i * (total - 1)) / (n - 1));
         }
       }
       break;
@@ -157,12 +247,329 @@ auto select_apertures(std::span<const Uid> phase_apertures,
       // head: original wetness order is preserved within the picks
       // (wetter of the surviving N first, then drier ones).
       for (std::size_t i = total - n; i < total; ++i) {
-        out.push_back(phase_apertures[i]);
+        out.push_back(i);
       }
       break;
   }
 
   return out;
+}
+
+auto select_apertures(std::span<const Uid> phase_apertures,
+                      const std::optional<int>& num_apertures,
+                      ApertureSelectionMode mode) -> std::vector<Uid>
+{
+  const auto idx =
+      select_aperture_indices(phase_apertures.size(), num_apertures, mode);
+  std::vector<Uid> out;
+  out.reserve(idx.size());
+  for (const auto i : idx) {
+    out.push_back(phase_apertures[i]);
+  }
+  return out;
+}
+
+// ─── order_apertures ────────────────────────────────────────────────────────
+
+auto order_apertures(std::vector<Uid> apertures, ApertureSolveOrder order)
+    -> std::vector<Uid>
+{
+  switch (order) {
+    case ApertureSolveOrder::given:
+      break;
+    case ApertureSolveOrder::reverse:
+      std::ranges::reverse(apertures);
+      break;
+    case ApertureSolveOrder::uid:
+      std::ranges::stable_sort(apertures);
+      break;
+  }
+  return apertures;
+}
+
+// ─── ordered_phase_apertures ────────────────────────────────────────────────
+
+auto ordered_phase_apertures(std::span<const Uid> phase_apertures,
+                             const std::optional<int>& num_apertures,
+                             ApertureSelectionMode mode,
+                             ApertureSolveOrder order,
+                             std::span<const Aperture> aperture_defs)
+    -> std::vector<Uid>
+{
+  auto selected = select_apertures(phase_apertures, num_apertures, mode);
+  if (order == ApertureSolveOrder::given) {
+    return selected;
+  }
+  if (phase_apertures.empty()) {
+    // "Every active definition": make the implicit list explicit.
+    selected.clear();
+    selected.reserve(aperture_defs.size());
+    for (const auto& ap : aperture_defs) {
+      if (ap.is_active()) {
+        selected.push_back(ap.uid);
+      }
+    }
+  }
+  return order_apertures(std::move(selected), order);
+}
+
+auto ordered_phase_aperture_list(std::span<const Uid> phase_apertures,
+                                 std::span<const double> phase_probabilities,
+                                 const std::optional<int>& num_apertures,
+                                 ApertureSelectionMode mode,
+                                 ApertureSolveOrder order,
+                                 std::span<const Aperture> aperture_defs)
+    -> PhaseApertureList
+{
+  if (phase_probabilities.empty() || phase_apertures.empty()
+      || phase_probabilities.size() != phase_apertures.size())
+  {
+    return {
+        .uids = ordered_phase_apertures(
+            phase_apertures, num_apertures, mode, order, aperture_defs),
+    };
+  }
+
+  // Select positions, then order (uid, weight) pairs with the same rules
+  // as `order_apertures`, so each weight stays with its own entry.
+  const auto idx =
+      select_aperture_indices(phase_apertures.size(), num_apertures, mode);
+  std::vector<std::pair<Uid, double>> picked;
+  picked.reserve(idx.size());
+  for (const auto i : idx) {
+    picked.emplace_back(phase_apertures[i], phase_probabilities[i]);
+  }
+  switch (order) {
+    case ApertureSolveOrder::given:
+      break;
+    case ApertureSolveOrder::reverse:
+      std::ranges::reverse(picked);
+      break;
+    case ApertureSolveOrder::uid:
+      std::ranges::stable_sort(picked, {}, &std::pair<Uid, double>::first);
+      break;
+  }
+
+  PhaseApertureList out;
+  out.uids.reserve(picked.size());
+  out.probabilities.reserve(picked.size());
+  for (const auto& [uid, w] : picked) {
+    out.uids.push_back(uid);
+    out.probabilities.push_back(w);
+  }
+  return out;
+}
+
+// ─── Dependent hydrology: who keeps the scene's inflow ──────────────────────
+
+namespace
+{
+/// True when element @p e keeps the scene's own value in @p stage instead
+/// of the aperture's: a Flow not marked `independent_hydrology` in a
+/// dependent-hydrology stage.  The aperture updater and the dedup
+/// signature must apply the same rule, hence one definition.
+template<typename E>
+[[nodiscard]] constexpr bool keeps_scene_inflow(
+    const E& e, const StageLP& stage, bool dependent_hydrology) noexcept
+{
+  if constexpr (std::same_as<E, FlowLP>) {
+    return dependent_hydrology && stage.is_dependent_hydrology()
+        && !e.is_independent_hydrology();
+  } else {
+    return false;
+  }
+}
+}  // namespace
+
+// ─── Identical apertures (aperture_dedup) ───────────────────────────────────
+
+void append_aperture_value(ApertureSignature& sig,
+                           const std::optional<double>& value)
+{
+  sig.push_back(value.has_value() ? 1U : 0U);
+  sig.push_back(value.has_value() ? std::bit_cast<std::uint64_t>(*value) : 0U);
+}
+
+auto group_identical_apertures(std::span<const ApertureSignature> signatures)
+    -> std::vector<std::size_t>
+{
+  std::vector<std::size_t> rep(signatures.size());
+  for (std::size_t i = 0; i < signatures.size(); ++i) {
+    rep[i] = i;
+    for (std::size_t j = 0; j < i; ++j) {
+      if (rep[j] == j && signatures[j] == signatures[i]) {
+        rep[i] = j;
+        break;
+      }
+    }
+  }
+  return rep;
+}
+
+void ApertureDedupStats::record(PhaseUid phase_uid,
+                                ApertureDedupReport report,
+                                std::optional<std::size_t> merged_solves)
+{
+  if (merged_solves.has_value()) {
+    m_saved_.fetch_add(*merged_solves);
+  } else if (report.listed > report.distinct) {
+    m_saved_.fetch_add(
+        static_cast<std::size_t>(report.listed - report.distinct));
+  }
+  const std::scoped_lock lock(m_mutex_);
+  const bool inserted = m_phases_.try_emplace(phase_uid, report).second;
+  if (!inserted || report.listed <= report.distinct) {
+    return;
+  }
+  std::string uids;
+  for (const auto uid : report.repeated) {
+    uids += std::format("{}{}", uids.empty() ? "" : " ", uid);
+  }
+  if (report.distinct <= 1) {
+    SPDLOG_WARN(
+        "SDDP apertures, phase {}: all {} apertures are the same hydrology "
+        "(uids {}), so the backward pass sees NO uncertainty in this phase. "
+        "This is a modelling problem of the case, not a gtopt failure: "
+        "apertures must be distinct hydrologies (or one aperture with its "
+        "probability).  gtopt solves the LP once with the summed weight.",
+        phase_uid,
+        report.listed,
+        uids);
+  } else {
+    SPDLOG_WARN(
+        "SDDP apertures, phase {}: {} apertures but only {} distinct "
+        "hydrologies (largest group {}; repeated uids {}).  Repeating a "
+        "hydrology is a modelling problem of the case, not a gtopt failure: "
+        "use distinct hydrologies, or an explicit probability_factor "
+        "instead of repeats.  gtopt solves each distinct one once with the "
+        "summed weight.",
+        phase_uid,
+        report.listed,
+        report.distinct,
+        report.max_multiplicity,
+        uids);
+  }
+}
+
+auto ApertureDedupStats::repeated_phase_counts() const
+    -> std::pair<std::size_t, std::size_t>
+{
+  const std::scoped_lock lock(m_mutex_);
+  std::size_t repeated = 0;
+  std::size_t collapsed = 0;
+  for (const auto& [uid, rep] : m_phases_) {
+    if (rep.listed > rep.distinct) {
+      ++repeated;
+      if (rep.distinct <= 1) {
+        ++collapsed;
+      }
+    }
+  }
+  return {repeated, collapsed};
+}
+
+auto ApertureDedupStats::report(PhaseUid phase_uid) const
+    -> std::optional<ApertureDedupReport>
+{
+  const std::scoped_lock lock(m_mutex_);
+  const auto it = m_phases_.find(phase_uid);
+  if (it == m_phases_.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+auto ApertureDedupStats::repeated_reports() const
+    -> std::vector<std::pair<PhaseUid, ApertureDedupReport>>
+{
+  const std::scoped_lock lock(m_mutex_);
+  std::vector<std::pair<PhaseUid, ApertureDedupReport>> out;
+  for (const auto& [uid, rep] : m_phases_) {
+    if (rep.listed > rep.distinct) {
+      out.emplace_back(uid, rep);
+    }
+  }
+  return out;
+}
+
+auto ApertureDedupStats::cached_groups(PhaseUid phase_uid,
+                                       std::span<const Uid> key) const
+    -> std::optional<std::vector<std::size_t>>
+{
+  const std::scoped_lock lock(m_mutex_);
+  const auto it = m_groups_.find(phase_uid);
+  if (it == m_groups_.end() || !std::ranges::equal(it->second.first, key)) {
+    return std::nullopt;
+  }
+  return it->second.second;
+}
+
+void ApertureDedupStats::store_groups(PhaseUid phase_uid,
+                                      std::vector<Uid> key,
+                                      std::vector<std::size_t> groups)
+{
+  const std::scoped_lock lock(m_mutex_);
+  m_groups_.insert_or_assign(phase_uid,
+                             std::pair {std::move(key), std::move(groups)});
+}
+
+std::string ApertureDedupStats::summary() const
+{
+  const auto [repeated, collapsed] = repeated_phase_counts();
+  if (repeated == 0) {
+    return {};
+  }
+  return std::format(
+      "{} phase(s) with repeated apertures, {} collapse to one hydrology "
+      "(a modelling problem of the case: apertures must be distinct "
+      "hydrologies or carry explicit probabilities)",
+      repeated,
+      collapsed);
+}
+
+bool write_aperture_repeats_json(const std::filesystem::path& dir,
+                                 const ApertureDedupStats& stats)
+{
+  const auto reports = stats.repeated_reports();
+  if (reports.empty()) {
+    // No repeats in this run: a file left by an earlier run into the same
+    // directory would report repeats that no longer exist.
+    std::error_code ec;
+    std::filesystem::remove(dir / "aperture_repeats.json", ec);
+    return false;
+  }
+  aperture_repeats_detail::RepeatsFile file;
+  for (const auto& [phase_uid, rep] : reports) {
+    file.phases.push_back({
+        .phase = static_cast<int>(phase_uid),
+        .listed = rep.listed,
+        .distinct = rep.distinct,
+        .max_multiplicity = rep.max_multiplicity,
+        .repeated = {rep.repeated.begin(), rep.repeated.end()},
+    });
+    if (rep.distinct <= 1) {
+      ++file.collapsed;
+    }
+  }
+  std::string json;
+  try {
+    namespace opts = daw::json::options;
+    json = to_json_text(file,
+                        "aperture_repeats.json",
+                        opts::output_flags<opts::SerializationFormat::Pretty,
+                                           opts::IndentationType::Space2>);
+  } catch (const std::exception& e) {
+    SPDLOG_WARN("SDDP: cannot serialise aperture_repeats.json: {}", e.what());
+    return false;
+  }
+  json += '\n';
+  if (auto written = write_file_atomic(dir / "aperture_repeats.json", json);
+      !written)
+  {
+    record_output_write_failure("aperture_repeats.json", written.error());
+    return false;
+  }
+  return true;
 }
 
 // ─── partition_apertures ────────────────────────────────────────────────────
@@ -212,6 +619,101 @@ auto build_synthetic_apertures(std::span<const ScenarioLP> all_scenarios,
     });
   }
   return synthetic;
+}
+
+// ─── SDDP warm-start bookkeeping ────────────────────────────
+namespace
+{
+struct AtomicWarmStartStats
+{
+  std::atomic<std::uint64_t> chains {0};
+  std::atomic<std::uint64_t> chain_seeded {0};
+  std::atomic<std::uint64_t> chain_seed_rejected {0};
+  std::atomic<std::uint64_t> chain_no_seed {0};
+  std::atomic<std::uint64_t> chain_first_barrier {0};
+  std::atomic<std::uint64_t> chain_first_simplex {0};
+  std::atomic<std::uint64_t> chain_first_other {0};
+  std::atomic<std::uint64_t> warm_solves {0};
+  std::atomic<std::uint64_t> cold_solves {0};
+  std::atomic<std::uint64_t> forward_solves {0};
+  std::atomic<std::uint64_t> forward_seeded {0};
+  std::atomic<std::uint64_t> forward_seed_rejected {0};
+};
+
+AtomicWarmStartStats& warm_start_stats() noexcept
+{
+  static AtomicWarmStartStats stats;
+  return stats;
+}
+
+void bump(std::atomic<std::uint64_t>& c) noexcept
+{
+  c.fetch_add(1, std::memory_order_relaxed);
+}
+}  // namespace
+
+void note_aperture_chain_start(bool seed_given,
+                               bool seeded,
+                               const SolverOptions& first_opts) noexcept
+{
+  auto& st = warm_start_stats();
+  bump(st.chains);
+  if (seeded) {
+    bump(st.chain_seeded);
+  } else if (seed_given) {
+    bump(st.chain_seed_rejected);
+  } else {
+    bump(st.chain_no_seed);
+  }
+  if (first_opts.advanced_basis || first_opts.algorithm == LPAlgo::dual
+      || first_opts.algorithm == LPAlgo::primal)
+  {
+    bump(st.chain_first_simplex);
+  } else if (first_opts.algorithm == LPAlgo::barrier
+             || first_opts.force_barrier_crossover)
+  {
+    bump(st.chain_first_barrier);
+  } else {
+    bump(st.chain_first_other);
+  }
+}
+
+void note_aperture_solve(bool warm) noexcept
+{
+  auto& st = warm_start_stats();
+  bump(warm ? st.warm_solves : st.cold_solves);
+}
+
+void note_forward_seed(bool seed_given, bool seeded) noexcept
+{
+  auto& st = warm_start_stats();
+  bump(st.forward_solves);
+  if (seeded) {
+    bump(st.forward_seeded);
+  } else if (seed_given) {
+    bump(st.forward_seed_rejected);
+  }
+}
+
+SddpWarmStartStats take_sddp_warm_start_stats() noexcept
+{
+  auto& st = warm_start_stats();
+  const auto take = [](std::atomic<std::uint64_t>& c)
+  { return c.exchange(0, std::memory_order_relaxed); };
+  return SddpWarmStartStats {
+      .chains = take(st.chains),
+      .chain_seeded = take(st.chain_seeded),
+      .chain_seed_rejected = take(st.chain_seed_rejected),
+      .chain_no_seed = take(st.chain_no_seed),
+      .chain_first_barrier = take(st.chain_first_barrier),
+      .chain_first_simplex = take(st.chain_first_simplex),
+      .chain_first_other = take(st.chain_first_other),
+      .warm_solves = take(st.warm_solves),
+      .cold_solves = take(st.cold_solves),
+      .forward_solves = take(st.forward_solves),
+      .forward_seeded = take(st.forward_seeded),
+      .forward_seed_rejected = take(st.forward_seed_rejected),
+  };
 }
 
 // ─── dual_shared_bound_correction ───────────────────────────────────────────
@@ -281,6 +783,61 @@ auto dual_shared_bound_correction(std::span<const double> rep_reduced_costs,
 
 // ─── solve_apertures_for_phase ──────────────────────────────────────────────
 
+auto aperture_null_fcut_value_cut(LinearInterface& clone,
+                                  std::span<const StateVarLink> links,
+                                  std::span<const RelaxedVarInfo> link_infos,
+                                  ColIndex alpha_col,
+                                  double floor,
+                                  double cut_coeff_eps)
+    -> std::optional<SparseRow>
+{
+  // V₁ and the fixing-row duals of the Phase-1 clone are in the
+  // objective's physical units (cost_factor folded, × scale_objective):
+  // the slacks are priced at the absolute money price, so — unlike the
+  // feasibility-cut row — nothing is divided by κ
+  // (`RelaxedVarInfo::price_scale`).  Same units as every other
+  // optimality cut on α (`build_aperture_elastic_value_cut`).
+  const double value = clone.get_obj_value();
+  if (!std::isfinite(value) || !std::isfinite(floor)) {
+    return std::nullopt;
+  }
+  const auto duals = clone.get_row_dual();
+  auto row = SparseRow {
+      .lowb = floor + value,
+      .uppb = LinearProblem::DblMax,
+      .pivot_col = alpha_col,
+  };
+  row[alpha_col] = 1.0;
+  for (const auto& [link, info] : std::views::zip(links, link_infos)) {
+    if (!info.relaxed || info.fixing_row == RowIndex {unknown_index}) {
+      continue;
+    }
+    // y = ∂V₁/∂(trial, LP-raw); per physical unit of the state it is
+    // y / col_scale(dep).
+    const double y = duals[info.fixing_row];
+    if (!std::isfinite(y)) {
+      return std::nullopt;
+    }
+    const double dep_scale = clone.get_col_scale(link.dependent_col);
+    const double g = (dep_scale > 0.0) ? y / dep_scale : y;
+    if (std::abs(g) < cut_coeff_eps) {
+      continue;
+    }
+    // The clone's fixing row sits at the (box-edge nudged) trial: the
+    // duals and V₁ belong there.
+    const double v_hat =
+        ((link.state_var != nullptr) ? link.state_var->col_sol_physical()
+                                     : link.trial_value)
+        + (info.trial_nudge * (dep_scale > 0.0 ? dep_scale : 1.0));
+    row[link.source_col] = -g;
+    row.lowb -= g * v_hat;
+  }
+  if (!std::isfinite(row.lowb)) {
+    return std::nullopt;
+  }
+  return row;
+}
+
 auto build_aperture_feasibility_cut(const LinearInterface& aperture_li,
                                     std::span<const StateVarLink> links,
                                     double elastic_penalty,
@@ -300,7 +857,9 @@ auto try_build_aperture_feasibility_cut(const LinearInterface& aperture_li,
                                         std::span<const StateVarLink> links,
                                         double elastic_penalty,
                                         const SolverOptions& opts,
-                                        double cut_coeff_eps)
+                                        double cut_coeff_eps,
+                                        const ApertureFcutRelax& relax,
+                                        ApertureFcutRelaxOut* relax_out)
     -> std::expected<SparseRow, ApertureFcutFailure>
 {
   // Crossover MUST stay on: the cut reads vertex row duals of the fixing
@@ -309,8 +868,16 @@ auto try_build_aperture_feasibility_cut(const LinearInterface& aperture_li,
   elastic_opts.crossover = CrossoverMode::primal;
   elastic_opts.advanced_basis = false;
 
-  auto elastic =
-      elastic_filter_solve(aperture_li, links, elastic_penalty, elastic_opts);
+  auto elastic = elastic_filter_solve(aperture_li,
+                                      links,
+                                      elastic_penalty,
+                                      elastic_opts,
+                                      ElasticCostPolicy {
+                                          .energy_alpha = relax.energy_alpha,
+                                          .base_cost = relax.base_cost.value_or(
+                                              mean_value_energy_weight(links)),
+                                          .second_pass = relax.second_pass,
+                                      });
   if (!elastic.has_value()) {
     return std::unexpected(ApertureFcutFailure::no_state_link);
   }
@@ -332,6 +899,25 @@ auto try_build_aperture_feasibility_cut(const LinearInterface& aperture_li,
   auto& clone = elastic->clone;
   const auto duals = clone.get_row_dual();
   const auto sol_raw = clone.get_col_sol_raw();
+  // Null feasibility cut (no state variation left for the previous
+  // phase, typically the trial already at the edge of its box): export
+  // the optimality cut of THIS elastic solve instead (value + fixing-row
+  // duals, no second solve).  Only for a solved clone with finite duals.
+  const auto export_null_value_cut = [&]
+  {
+    if (relax_out == nullptr || relax.alpha_col == ColIndex {unknown_index}
+        || !relax.value_floor.has_value())
+    {
+      return;
+    }
+    relax_out->null_value_cut =
+        aperture_null_fcut_value_cut(clone,
+                                     links,
+                                     elastic->link_infos,
+                                     relax.alpha_col,
+                                     *relax.value_floor,
+                                     cut_coeff_eps);
+  };
   auto cut = SparseRow {
       .lowb = 0.0,
       .uppb = LinearProblem::DblMax,
@@ -341,7 +927,10 @@ auto try_build_aperture_feasibility_cut(const LinearInterface& aperture_li,
     if (!info.relaxed || info.fixing_row == RowIndex {unknown_index}) {
       continue;
     }
-    const double pi = -duals[info.fixing_row];
+    // ÷ κ (`RelaxedVarInfo::price_scale`): the dual in the legacy price
+    // unit, so the row, the separation and the eps / margin / repeat
+    // tests below are the legacy ones (homogeneous Phase-1 clone).
+    const double pi = -duals[info.fixing_row] / info.price_scale;
     if (!std::isfinite(pi)) {
       // Poisoned duals: no cut rather than a bad one.
       return std::unexpected(ApertureFcutFailure::degenerate);
@@ -372,15 +961,287 @@ auto try_build_aperture_feasibility_cut(const LinearInterface& aperture_li,
   // An empty row is `0 ≥ rhs` (useless or poisoned); a row that does not
   // cut off the trial point adds nothing — never return either.
   if (cut.cmap.empty()) {
+    export_null_value_cut();
     return std::unexpected(ApertureFcutFailure::no_link_duals);
   }
-  if (!std::isfinite(cut.lowb) || !(separation > cut_coeff_eps)) {
+  // `aperture_fcut_eps` (0 = off → margin 0, today's cut): only a cut
+  // that REPEATS the previous cut of this aperture (normalised distance
+  // <= `aperture_fcut_repeat_tol`) is relaxed; its k-th consecutive
+  // repeat moves it outward by k·eps·max(1, |r|) + |Δ|, PLP's
+  // `rhs + FactEPS·|rhs|` grown with k.  A changed cut is a new cut
+  // (margin 0, k restarts at 0).  The margin also separates a repeated
+  // cut whose repair distance alone is ~0.
+  const bool same = relax.eps > 0.0 && relax.previous != nullptr
+      && aperture_fcut_same(*relax.previous, cut, relax.same_tol);
+  const int streak = same ? std::max(0, relax.previous_streak) + 1 : 0;
+  const double margin = same
+      ? aperture_fcut_margin(relax.eps, streak, cut.lowb, separation)
+      : 0.0;
+  if (relax_out != nullptr) {
+    // The un-margined row is the next `previous`, kept even when it is
+    // rejected as degenerate below: its repeat then gets a margin.
+    *relax_out = ApertureFcutRelaxOut {
+        .margin = 0.0,
+        .same = same,
+        .streak = streak,
+        .base = relax.eps > 0.0 ? std::optional<SparseRow> {cut}
+                                : std::optional<SparseRow> {},
+    };
+  }
+  if (!std::isfinite(cut.lowb)) {
     return std::unexpected(ApertureFcutFailure::degenerate);
+  }
+  if (!(separation + margin > cut_coeff_eps)) {
+    export_null_value_cut();
+    return std::unexpected(ApertureFcutFailure::degenerate);
+  }
+  cut.lowb += margin;
+  if (relax_out != nullptr) {
+    relax_out->margin = margin;
   }
   sddp_afcut_tag.apply_to(cut);
   return cut;
 }
 
+auto build_aperture_elastic_value_cut(const LinearInterface& aperture_li,
+                                      std::span<const StateVarLink> links,
+                                      ColIndex alpha_col,
+                                      double penalty,
+                                      const SolverOptions& opts,
+                                      double cut_coeff_eps,
+                                      double energy_alpha,
+                                      std::optional<double> base_cost,
+                                      std::optional<LPAlgo> second_pass)
+    -> std::optional<SparseRow>
+{
+  // Vertex duals of the fixing rows (same requirement as the
+  // feasibility-cut builder).
+  auto elastic_opts = opts;
+  elastic_opts.crossover = CrossoverMode::primal;
+  elastic_opts.advanced_basis = false;
+  auto elastic = elastic_value_solve(
+      aperture_li,
+      links,
+      penalty,
+      elastic_opts,
+      ElasticCostPolicy {
+          .energy_alpha = energy_alpha,
+          .base_cost = base_cost.value_or(mean_value_energy_weight(links)),
+          .second_pass = second_pass,
+      });
+  if (!elastic.has_value() || !elastic->solved) {
+    return std::nullopt;
+  }
+  auto& clone = elastic->clone;
+  const double value = clone.get_obj_value();
+  if (!std::isfinite(value)) {
+    return std::nullopt;
+  }
+  const auto duals = clone.get_row_dual();
+  auto row = SparseRow {
+      .lowb = value,
+      .uppb = LinearProblem::DblMax,
+      .pivot_col = alpha_col,
+  };
+  row[alpha_col] = 1.0;
+  for (const auto& [link, info] : std::views::zip(links, elastic->link_infos)) {
+    if (!info.relaxed || info.fixing_row == RowIndex {unknown_index}) {
+      continue;
+    }
+    // y = ∂V_el/∂(trial, LP-raw) of the fixing row dep + sup − sdn =
+    // trial; per physical unit of the state it is y / col_scale(dep)
+    // (same lift as the reduced costs of `build_benders_cut_physical`).
+    const double y = duals[info.fixing_row];
+    if (!std::isfinite(y)) {
+      return std::nullopt;
+    }
+    const double dep_scale = clone.get_col_scale(link.dependent_col);
+    const double g = (dep_scale > 0.0) ? y / dep_scale : y;
+    if (std::abs(g) < cut_coeff_eps) {
+      continue;
+    }
+    const double v_hat = (link.state_var != nullptr)
+        ? link.state_var->col_sol_physical()
+        : link.trial_value;
+    row[link.source_col] = -g;
+    row.lowb -= g * v_hat;
+  }
+  if (!std::isfinite(row.lowb)) {
+    return std::nullopt;
+  }
+  return row;
+}
+
+auto probability_preserving_aperture_cut(std::vector<SparseRow> cuts,
+                                         std::vector<double> weights,
+                                         double failed_weight,
+                                         double floor,
+                                         ColIndex alpha_col) -> SparseRow
+{
+  double all_weight = failed_weight;
+  for (const double w : weights) {
+    all_weight += w;
+  }
+  if (cuts.empty() || cuts.size() != weights.size() || !(all_weight > 0.0)) {
+    return {};
+  }
+  // Σ_F pₖ cₖ(x) + Σ_D pₖ·L with pₖ normalised over EVERY aperture
+  // attempted (feasible + failed): the failed mass enters as the bound
+  // row α ≥ L, so α's coefficient sums to exactly 1.
+  for (auto& w : weights) {
+    w /= all_weight;
+  }
+  if (failed_weight > 0.0) {
+    auto bound_row = SparseRow {
+        .lowb = floor,
+        .uppb = LinearProblem::DblMax,
+    };
+    bound_row[alpha_col] = 1.0;
+    cuts.push_back(std::move(bound_row));
+    weights.push_back(failed_weight / all_weight);
+  }
+  return probability_weighted_benders_cut(cuts, weights);
+}
+
+namespace
+{
+
+/// `aperture_failure_value`: may this failed aperture be valued (stale /
+/// elastic cut) instead of dropped?  `wettest` values PROVEN
+/// infeasibilities only (mass transfer, else stale): a timed-out /
+/// abandoned / non-optimal solve stays a dropped solver failure, as
+/// under `drop_weighting`.
+[[nodiscard]] bool sddp_aperture_may_value(
+    const ApertureDropCutPolicy* policy,
+    const ApertureCutResult& result) noexcept
+{
+  return policy != nullptr && policy->values_failures()
+      && (policy->failure_value != ApertureFailureValue::wettest
+          || sddp_aperture_proven_infeasible(result));
+}
+
+/// Per-cell failure counts added to `ApertureFailureHooks::stats`.
+struct SddpApertureFailureCounts
+{
+  int rescued {0};
+  int timed_out {0};
+  int abandoned {0};
+  int non_optimal {0};
+  int infeasible {0};
+};
+
+void sddp_aperture_add_failure_stats(const ApertureFailureHooks* hooks,
+                                     const SddpApertureFailureCounts& counts)
+{
+  if (hooks == nullptr || hooks->stats == nullptr) {
+    return;
+  }
+  auto& st = *hooks->stats;
+  st.rescued.fetch_add(counts.rescued);
+  st.timed_out.fetch_add(counts.timed_out);
+  st.abandoned.fetch_add(counts.abandoned);
+  st.non_optimal.fetch_add(counts.non_optimal);
+  st.infeasible.fetch_add(counts.infeasible);
+}
+
+/// Cross-iteration bookkeeping of a cell's dropped apertures (issue
+/// #551): records them in @p drop_tracker and logs the soft→hard
+/// switches and the newly persistent drops.  Empty record without a
+/// tracker.
+[[nodiscard]] auto sddp_aperture_record_drops(
+    ApertureDropTracker* drop_tracker,
+    const ApertureFeasibilityCuts* feasibility_cuts,
+    IterationIndex iteration_index,
+    SceneUid scene_uid_val,
+    PhaseUid phase_uid_val,
+    int n_solved,
+    std::span<const ApertureDrop> dropped_apertures) -> ApertureDropRecord
+{
+  ApertureDropRecord drop_record;
+  if (drop_tracker != nullptr) {
+    drop_record = drop_tracker->record(scene_uid_val,
+                                       phase_uid_val,
+                                       iteration_index,
+                                       n_solved,
+                                       dropped_apertures);
+    // `feasibility_cut_reforward` cuts from the first infeasibility: no
+    // soft→hard switch to report.
+    const bool report_switch =
+        feasibility_cuts == nullptr || !feasibility_cuts->reforward;
+    for (const auto& sw : drop_record.newly_hard) {
+      if (!report_switch) {
+        break;
+      }
+      SPDLOG_INFO(
+          "{}: aperture a{} switches to feasibility cuts after {} "
+          "infeasible drop(s) (scene {}, phase {}, aperture {}, "
+          "aperture_fcut_after_drops = {})",
+          sddp_log("Aperture",
+                   gtopt::uid_of(iteration_index),
+                   scene_uid_val,
+                   phase_uid_val),
+          sw.aperture_uid,
+          sw.drops,
+          scene_uid_val,
+          phase_uid_val,
+          sw.aperture_uid,
+          drop_tracker->hard_after_drops().value_or(0));
+    }
+    for (const auto& pd : drop_record.newly_persistent) {
+      SPDLOG_WARN(
+          "{}: persistent aperture infeasibility — aperture a{} dropped in "
+          "{} consecutive iterations (scene {}, phase {}, aperture {}).  The "
+          "model lacks relatively complete recourse for this aperture (e.g. "
+          "a hard `efin` without `efin_cost`, or a full reservoir without a "
+          "spillway under a wetter aperture): it is dropped every "
+          "iteration (expected cut per aperture_drop_weighting) and the run "
+          "will not be reported as converged while it is dropped.  See "
+          "docs/methods/sddp.md (Infeasible apertures).",
+          sddp_log("Aperture",
+                   gtopt::uid_of(iteration_index),
+                   scene_uid_val,
+                   phase_uid_val),
+          pd.aperture_uid,
+          pd.consecutive,
+          scene_uid_val,
+          phase_uid_val,
+          pd.aperture_uid);
+    }
+  }
+  return drop_record;
+}
+
+/// Null aperture fcut → the feasible result valued by the optimality cut
+/// of the same elastic solve (`sddp_aperture_null_fcut_as_feasible`);
+/// @p base carries the aperture's uid, weight, solve time and retry flag.
+[[nodiscard]] ApertureCutResult sddp_aperture_null_fcut_result(
+    SparseRow value_cut,
+    const ApertureContext& context,
+    IterationIndex iteration_index,
+    const ApertureCutResult& base)
+{
+  sddp_aperture_cut_tag.apply_to(value_cut);
+  value_cut.variable_uid = std::get<1>(context);
+  value_cut.context = context;
+  SPDLOG_INFO(
+      "SDDP Aperture [i{} s{} p{} a{}]: aperture a{} fcut null at box edge "
+      "→ value cut from the fcut duals",
+      gtopt::uid_of(iteration_index),
+      std::get<0>(context),
+      std::get<1>(context),
+      base.ap_uid,
+      base.ap_uid);
+  auto result = sddp_aperture_null_fcut_as_feasible(
+      base.ap_uid, base.weight, base.solve_s, std::move(value_cut));
+  result.retried_cold = base.retried_cold;
+  return result;
+}
+
+}  // namespace
+
+// Already 835 statements on master (threshold 800); its split is a
+// separate refactor.
+// NOLINTNEXTLINE(readability-function-size)
 auto solve_apertures_for_phase(
     [[maybe_unused]] SceneIndex scene_index,
     [[maybe_unused]] PhaseIndex phase_index,
@@ -415,7 +1276,14 @@ auto solve_apertures_for_phase(
     int aperture_screen_count,
     Basis* last_basis_out,
     ApertureDropTracker* drop_tracker,
-    ApertureFeasibilityCuts* feasibility_cuts) -> std::optional<SparseRow>
+    ApertureFeasibilityCuts* feasibility_cuts,
+    bool warm_presolve,
+    ApertureDropCutPolicy* drop_cut_policy,
+    const ApertureFailureHooks* failure_hooks,
+    bool dependent_hydrology,
+    ApertureDedupStats* dedup_stats,
+    std::span<const double> phase_aperture_probabilities)
+    -> std::optional<SparseRow>
 {
   const auto& phase_li = sys.linear_interface();
 
@@ -427,6 +1295,24 @@ auto solve_apertures_for_phase(
   {
     feasibility_cuts->hard_apertures =
         drop_tracker->hard_apertures(scene_uid_val, phase_uid_val);
+  }
+  // `aperture_fcut_eps`: the repetition counters k of this cell, same
+  // read-only snapshot discipline.
+  if (feasibility_cuts != nullptr && drop_tracker != nullptr
+      && feasibility_cuts->relax_enabled())
+  {
+    feasibility_cuts->repeats =
+        drop_tracker->infeasible_repeats(scene_uid_val, phase_uid_val);
+    feasibility_cuts->last_cuts =
+        drop_tracker->last_fcuts(scene_uid_val, phase_uid_val);
+  }
+  // `aperture_failure_value`: the last per-aperture optimality cuts of
+  // this cell (the `stale` values), same snapshot discipline.
+  if (drop_cut_policy != nullptr && drop_tracker != nullptr
+      && drop_cut_policy->values_failures())
+  {
+    drop_cut_policy->stale_cuts =
+        drop_tracker->last_value_cuts(scene_uid_val, phase_uid_val);
   }
 
   // Dual-shared modes (Lemma AP2): solve the highest-weight
@@ -480,8 +1366,8 @@ auto solve_apertures_for_phase(
   }
 
   // Build the effective aperture list for this phase
-  const auto effective_apertures =
-      build_effective_apertures(aperture_defs, phase_apertures);
+  const auto effective_apertures = build_effective_apertures(
+      aperture_defs, phase_apertures, phase_aperture_probabilities);
 
   if (effective_apertures.empty()) {
     return std::nullopt;
@@ -555,11 +1441,40 @@ auto solve_apertures_for_phase(
     std::reference_wrapper<const Aperture> aperture;
     int count {};
     std::ptrdiff_t scenario_idx {-1};  // -1 = use aperture_cache fallback
+    /// Explicit per-phase weight (`Phase::aperture_probabilities`).
+    std::optional<double> probability {};
+    /// `aperture_dedup`: Σ weight of the identical apertures merged into
+    /// this one (0 when none).
+    double merged_weight {0.0};
+
+    /// Weight of this aperture alone: the per-phase weight when given,
+    /// else count × probability (a non-positive probability_factor
+    /// counts as 1).  Same rule as `ApertureEntry::weight`.
+    [[nodiscard]] double own_weight() const noexcept
+    {
+      return ApertureEntry {
+          .aperture = aperture,
+          .count = count,
+          .probability = probability,
+      }
+          .weight();
+    }
+    /// Weight of this aperture's term in the expected cut.
+    [[nodiscard]] double weight() const noexcept
+    {
+      return own_weight() + merged_weight;
+    }
   };
   std::vector<PreparedAperture> prepared;
   prepared.reserve(effective_apertures.size());
   int n_skipped = 0;
-  for (const auto& [ap_ref, ap_count] : effective_apertures) {
+  // Probability mass of the apertures with no source: part of Q(x) =
+  // Σ_k pₖ Qₖ(x) like any other, so it is counted as DROPPED (charged
+  // the floor, or the cut skipped), never silently left out of the
+  // denominator.
+  double skipped_weight = 0.0;
+  for (const auto& entry : effective_apertures) {
+    const auto& ap_ref = entry.aperture;
     const auto& aperture = ap_ref.get();
     const ApertureUid ap_uid = make_uid<Scenario>(aperture.uid);
     const auto scen_it = std::ranges::find_if(
@@ -567,7 +1482,7 @@ auto solve_apertures_for_phase(
         [&aperture](const auto& scen)
         { return Uid {scen.uid()} == aperture.source_scenario; });
     if (scen_it == all_scenarios.end() && aperture_cache.empty()) {
-      spdlog::info(
+      SPDLOG_INFO(
           "SDDP Aperture [i{} s{} p{} a{}]: source_scenario {} not found and "
           "no aperture cache, skipping",
           gtopt::uid_of(iteration_index),
@@ -576,30 +1491,136 @@ auto solve_apertures_for_phase(
           ap_uid,
           aperture.source_scenario);
       ++n_skipped;
+      skipped_weight += entry.weight();
       continue;
     }
     const auto idx = scen_it == all_scenarios.end()
         ? std::ptrdiff_t {-1}
         : std::distance(all_scenarios.begin(), scen_it);
-    prepared.push_back(
-        {.aperture = ap_ref, .count = ap_count, .scenario_idx = idx});
+    prepared.push_back({
+        .aperture = ap_ref,
+        .count = entry.count,
+        .scenario_idx = idx,
+        .probability = entry.probability,
+    });
+  }
+
+  // ── aperture_dedup: solve identical apertures once ──────────────────
+  //
+  // Two apertures are identical when they would write the same values
+  // into the aperture LP.  The signature lists, for every updatable
+  // element, every stage of the phase and every block of the stage, the
+  // value the aperture provides (a superset of what `update_aperture`
+  // reads), after the dependent-hydrology rule: a Flow that keeps the
+  // scene's own inflow contributes nothing.  Identical apertures give
+  // identical LPs, hence identical cuts, so the group is solved once and
+  // its term enters the expected cut with the summed weight
+  // Σ weight (count × probability, or the per-phase
+  // weights) — the same expected cut as solving every copy.
+  // The first of a group in solve order represents it (drop tracking,
+  // feasibility cuts and logs carry its uid).
+  if (dedup_stats != nullptr && !prepared.empty()) {
+    // The groups are the same for every scene and iteration: build the
+    // signatures once per phase (cache keyed by the uid list in solve
+    // order and the dependent-hydrology flag).
+    std::vector<Uid> group_key;
+    group_key.reserve(prepared.size() + 1);
+    for (const auto& prep : prepared) {
+      group_key.push_back(prep.aperture.get().uid);
+    }
+    group_key.push_back(dependent_hydrology ? Uid {1} : Uid {0});
+    auto cached = dedup_stats->cached_groups(phase_uid_val, group_key);
+    if (!cached.has_value()) {
+      std::vector<ApertureSignature> signatures;
+      signatures.reserve(prepared.size());
+      for (const auto& prep : prepared) {
+        const auto& aperture = prep.aperture.get();
+        const ScenarioLP* scen_ptr = prep.scenario_idx >= 0
+            ? &all_scenarios[static_cast<std::size_t>(prep.scenario_idx)]
+            : nullptr;
+        const ScenarioUid cache_uid =
+            make_uid<Scenario>(aperture.source_scenario);
+        ApertureSignature sig;
+        const auto visitor = [&](const auto& e) -> bool
+        {
+          using E = std::remove_cvref_t<decltype(e)>;
+          if constexpr (HasUpdateAperture<E>) {
+            for (const auto& stage : phase_lp.stages()) {
+              if (keeps_scene_inflow(e, stage, dependent_hydrology)) {
+                continue;
+              }
+              for (const auto& block : stage.blocks()) {
+                append_aperture_value(
+                    sig,
+                    scen_ptr != nullptr
+                        ? e.aperture_value(
+                              scen_ptr->uid(), stage.uid(), block.uid())
+                        : aperture_cache.lookup(
+                              E::Element::class_name.full_name(),
+                              e.id().second,
+                              cache_uid,
+                              stage.uid(),
+                              block.uid()));
+              }
+            }
+          }
+          return true;
+        };
+        visit_elements(sys.collections(), visitor);
+        signatures.push_back(std::move(sig));
+      }
+      cached = group_identical_apertures(signatures);
+      dedup_stats->store_groups(phase_uid_val, std::move(group_key), *cached);
+    }
+    const auto& rep = *cached;
+
+    ApertureDedupReport report;
+    std::vector<int> group_size(prepared.size(), 0);
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+      report.listed += prepared[i].count;
+      group_size[rep[i]] += prepared[i].count;
+      if (rep[i] != i) {
+        prepared[rep[i]].merged_weight += prepared[i].own_weight();
+      }
+    }
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+      if (rep[i] == i) {
+        ++report.distinct;
+      }
+      if (group_size[rep[i]] > 1) {
+        report.max_multiplicity =
+            std::max(report.max_multiplicity, group_size[rep[i]]);
+        report.repeated.push_back(prepared[i].aperture.get().uid);
+      }
+    }
+    // Keep the representatives, in solve order.
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+      if (rep[i] == i) {
+        if (kept != i) {
+          prepared[kept] = prepared[i];
+        }
+        ++kept;
+      }
+    }
+    const auto merged_solves = prepared.size() - kept;
+    prepared.erase(prepared.begin() + static_cast<std::ptrdiff_t>(kept),
+                   prepared.end());
+    dedup_stats->record(phase_uid_val, std::move(report), merged_solves);
   }
 
   // ── Dual-shared: rotate the representative to the front ────────────
   //
   // The representative anchors the shared dual point, so pick the
-  // highest-weight (count × probability_factor) aperture — it carries
+  // highest-weight (per-phase weight, else count × probability_factor)
+  // aperture — it carries
   // the largest share of the expected cut, and every synthesized
   // intercept is exact at zero delta from it.  `std::ranges::rotate`
   // preserves the relative order of the rest (memo/duplicate semantics
   // unchanged).
   if (ds_mode && prepared.size() > 1) {
-    const auto ds_weight = [](const PreparedAperture& p) noexcept
-    {
-      const double pf = p.aperture.get().probability_factor.value_or(1.0);
-      return static_cast<double>(p.count) * (pf > 0.0 ? pf : 1.0);
-    };
-    const auto rep_it = std::ranges::max_element(prepared, {}, ds_weight);
+    const auto rep_it = std::ranges::max_element(
+        prepared, {}, [](const PreparedAperture& p) { return p.weight(); });
     std::ranges::rotate(prepared, rep_it);
   }
 
@@ -613,7 +1634,11 @@ auto solve_apertures_for_phase(
   std::vector<ApertureEntry> prepared_view;
   prepared_view.reserve(prepared.size());
   for (const auto& p : prepared) {
-    prepared_view.push_back({.aperture = p.aperture, .count = p.count});
+    prepared_view.push_back({
+        .aperture = p.aperture,
+        .count = p.count,
+        .probability = p.probability,
+    });
   }
   // Dual-shared forces a SINGLE chunk: the synthesis needs the
   // representative's snapshot resident in the same task as every
@@ -689,7 +1714,7 @@ auto solve_apertures_for_phase(
           // K ≈ 4..16 in production).  Maps an already-solved
           // aperture UID to its index inside `results` so duplicates
           // copy the cut + feasibility but use this instance's
-          // weight = ap_count × probability_factor.
+          // weight = ap_count × probability_factor (or the per-phase weight).
           struct MemoEntry
           {
             ApertureUid uid;
@@ -730,13 +1755,12 @@ auto solve_apertures_for_phase(
           // from it efficiently, whereas primal would restart from a
           // primal-infeasible point.  Use dual for the warm re-solve.
           warm_opts.algorithm = LPAlgo::dual;
-          // CRITICAL: disable presolve for the warm solve.  CPLEX presolve
-          // rebuilds the model and DISCARDS the resident/seeded basis, so an
-          // "advanced basis" warm start with presolve on silently degrades to
-          // a cold solve — this is why the warm aperture mode measured as "not
-          // faster" and was left disabled.  With presolve off the dual simplex
-          // actually resumes from the basis in a few pivots.
-          warm_opts.presolve = false;
+          // Presolve for the warm solve: OFF by default (legacy).  CPLEX
+          // crushes an advanced basis through LP presolve (ADVIND = 1), so
+          // `aperture_warm_presolve = true` keeps the resident basis AND the
+          // reduced model (PLP's `osi_lp_dualopt` setting).  Backends that
+          // discard the basis when presolving (HiGHS) must keep it off.
+          warm_opts.presolve = warm_presolve;
 
           // Coordinated-seed cold anchor: when the seed scheme is active, the
           // FIRST aperture (no resident basis — iteration 1) solves barrier +
@@ -752,6 +1776,8 @@ auto solve_apertures_for_phase(
             cold_opts.force_barrier_crossover = true;
           }
           bool clone_has_basis = false;
+          // Whether an aperture of this chunk was already solved on `clone`.
+          bool solved_on_clone = false;
           // Whether the most recent actual solve on `clone` was optimal,
           // i.e. its resident basis is an optimal basis worth persisting.
           bool last_solve_feasible = false;
@@ -840,6 +1866,14 @@ auto solve_apertures_for_phase(
               using E = std::remove_cvref_t<decltype(e)>;
               if constexpr (HasUpdateAperture<E>) {
                 for (const auto& stage : phase_lp.stages()) {
+                  // Dependent-hydrology stage (PLP `FDesh = T`): the
+                  // aperture re-draws only the flows marked
+                  // `independent_hydrology`; every other Flow keeps the
+                  // inflow the clone inherited from the scene's forward
+                  // LP (no aperture of this chain ever wrote it).
+                  if (keeps_scene_inflow(e, stage, dependent_hydrology)) {
+                    continue;
+                  }
                   // Row-touching updater: record whether it actually
                   // receives a value (dual-shared precondition guard).
                   // Every non-FlowLP updater is row-touching; FlowLP is
@@ -908,6 +1942,17 @@ auto solve_apertures_for_phase(
               return true;
             };
             visit_elements(sys.collections(), visitor);
+            // Inflow-driven bound rules (`fmin_rule`, axis = inflow):
+            // re-evaluated from the aperture inflow the FlowLP visit
+            // just pinned on the clone, so the aperture LP's floors are
+            // consistent with its own hydrology (a pure column-bound
+            // delta, except a soft `fmin_fcost` waterway floor, which
+            // rewrites a row RHS and trips the dual-shared gate).
+            if (apply_inflow_bound_rules(
+                    sys.collections(), clone, base_scenario, phase_lp))
+            {
+              non_bound_write = true;
+            }
             return non_bound_write;
           };
 
@@ -924,7 +1969,7 @@ auto solve_apertures_for_phase(
             const auto& aperture = prep.aperture.get();
             const ApertureUid ap_uid = make_uid<Scenario>(aperture.uid);
             const double pf = aperture.probability_factor.value_or(1.0);
-            if (pf <= 0.0) {
+            if (pf <= 0.0 && !prep.probability.has_value()) {
               SPDLOG_WARN(
                   "SDDP Aperture [i{} s{} p{} a{}]: non-positive "
                   "probability_factor {:.6f}, using 1.0 as fallback",
@@ -934,9 +1979,7 @@ auto solve_apertures_for_phase(
                   ap_uid,
                   pf);
             }
-            const double effective_pf = pf > 0.0 ? pf : 1.0;
-            const double weight =
-                static_cast<double>(prep.count) * effective_pf;
+            const double weight = prep.weight();
 
             // Per-chunk UID memo hit.
             if (const auto it = std::ranges::find_if(
@@ -963,7 +2006,7 @@ auto solve_apertures_for_phase(
             const bool non_bound_write = apply_aperture_update(prep);
             if (ds_mode && non_bound_write && ds_sharing_allowed) {
               ds_sharing_allowed = false;
-              spdlog::info(
+              SPDLOG_INFO(
                   "SDDP Aperture [i{} s{} p{} a{}]: row-touching aperture "
                   "update (profile element or AR-mode flow) — dual-shared "
                   "synthesis disabled for this chunk, falling back to exact "
@@ -997,7 +2040,7 @@ auto solve_apertures_for_phase(
                                  ap_uid,
                                  iteration_index))
                       .string();
-              lp_debug_writer->write(clone, dbg_stem);
+              std::ignore = lp_debug_writer->write(clone, dbg_stem);
             }
 
             // ── Dual-shared synthesis (no solve) ─────────────────────
@@ -1030,7 +2073,7 @@ auto solve_apertures_for_phase(
                 cut.context = make_aperture_context(
                     scene_uid_val, phase_uid_val, ap_uid, total_cuts);
                 if (spdlog::should_log(spdlog::level::trace)) {
-                  spdlog::trace(
+                  SPDLOG_TRACE(
                       "SDDP Aperture [i{} s{} p{} a{}]: dual-shared cut "
                       "(corr={:.6g}) [thread {}]",
                       gtopt::uid_of(iteration_index),
@@ -1062,7 +2105,7 @@ auto solve_apertures_for_phase(
               }
               ++ds_n_delta_fallback;
               if (spdlog::should_log(spdlog::level::trace)) {
-                spdlog::trace(
+                SPDLOG_TRACE(
                     "SDDP Aperture [i{} s{} p{} a{}]: dual-shared delta "
                     "unusable (non-finite/sentinel), exact re-solve",
                     gtopt::uid_of(iteration_index),
@@ -1123,6 +2166,7 @@ auto solve_apertures_for_phase(
             // / unbridgeable mismatch) the solve falls back to the cold anchor
             // and self-heals on capture below.
             bool seeded_first = false;
+            const bool chain_start = first_solve_pending;
             if (first_solve_pending && effective_seed != nullptr
                 && clone.set_basis(*effective_seed))
             {
@@ -1150,6 +2194,46 @@ auto solve_apertures_for_phase(
               solve_opts_ptr = &cold_opts;
             }
             const SolverOptions& solve_opts = *solve_opts_ptr;
+            // `cold` / `reduced_cost`: every aperture is an independent
+            // solve.  A backend that re-optimizes off any valid resident
+            // basis on its own (HiGHS skips presolve and restarts the
+            // simplex from it) would otherwise chain the chunk's apertures
+            // like `warm`.  The cut of an aperture then depends on which
+            // aperture was solved before it (another dual vertex at a
+            // degenerate trial state), so `aperture_dedup`, which removes
+            // solves from the chain, changed the SDDP path under HiGHS.
+            if (solved_on_clone
+                && (aperture_solve_mode == ApertureSolveMode::cold
+                    || aperture_solve_mode == ApertureSolveMode::reduced_cost))
+            {
+              clone.clear_basis();
+              clone_has_basis = false;
+            }
+            solved_on_clone = true;
+            note_aperture_solve(solve_opts.advanced_basis);
+            if (chain_start) {
+              note_aperture_chain_start(
+                  effective_seed != nullptr, seeded_first, solve_opts);
+              if (spdlog::should_log(spdlog::level::debug)) {
+                std::string_view seed_state = "none";
+                if (seeded_first) {
+                  seed_state = "installed";
+                } else if (effective_seed != nullptr) {
+                  seed_state = "REJECTED";
+                }
+                SPDLOG_DEBUG(
+                    "SDDP Aperture [i{} s{} p{} a{}]: chain start, seed {}, "
+                    "{} solve, algorithm {}{}",
+                    gtopt::uid_of(iteration_index),
+                    scene_uid_val,
+                    phase_uid_val,
+                    ap_uid,
+                    seed_state,
+                    use_warm ? "warm" : "cold",
+                    enum_name(solve_opts.algorithm),
+                    solve_opts.force_barrier_crossover ? " (cold anchor)" : "");
+              }
+            }
             const auto solve_t0 = std::chrono::steady_clock::now();
             [[maybe_unused]] const auto solve_result =
                 clone.resolve(solve_opts);
@@ -1162,45 +2246,83 @@ auto solve_apertures_for_phase(
             // Abandoned-solve recovery.  A solve can end abandoned or
             // non-optimal (numerical trouble off the resident basis, a
             // backend abort) without proving anything about the aperture.
-            // Dropping it as infeasible loses a valid cut, so retry ONCE
-            // from scratch: discard the resident basis (HiGHS would
-            // otherwise restart from it, skipping presolve) and solve
-            // barrier + crossover.  A proven-infeasible result (status 2)
-            // and a timeout are final: the first is the answer, and a
-            // retry of the second would double the time budget.
+            // Dropping it as infeasible loses a valid cut, so retry ONCE.
+            // A proven-infeasible result (status 2) and a timeout are
+            // final: the first is the answer, and a retry of the second
+            // would double the time budget.
+            //
+            // `aperture_rescue = none` (and no hooks): the legacy retry —
+            // discard the resident basis (HiGHS would otherwise restart
+            // from it, skipping presolve) and solve barrier + crossover.
+            // `numerics`: presolve OFF (it disambiguates infeasible-or-
+            // unbounded), the backend's robust mode (numerical emphasis,
+            // aggressive scaling, Markowitz 0.9 on CPLEX; restored after
+            // the solve) and the OTHER algorithm family, within
+            // min(timeout - elapsed, timeout / 2).
+            bool rescue_ran = false;
+            bool rescued = false;
+            const SolverOptions* last_opts = &solve_opts;
+            SolverOptions retry_opts;
             if (!feasible) {
               const auto first_status = clone.get_status();
               const auto first_kind = classify_aperture_failure(
                   first_status, solve_s, aperture_timeout);
+              const bool numerics_rescue = failure_hooks != nullptr
+                  && failure_hooks->rescue == ApertureRescueMode::numerics;
               if (first_kind == ApertureFailureKind::abandoned
                   || first_kind == ApertureFailureKind::non_optimal)
               {
                 clone.clear_basis();
                 clone_has_basis = false;
-                SolverOptions retry_opts = aperture_opts;
-                retry_opts.algorithm = LPAlgo::barrier;
-                retry_opts.crossover = CrossoverMode::primal;
-                retry_opts.force_barrier_crossover = true;
+                retry_opts = aperture_opts;
                 retry_opts.advanced_basis = false;
-                retry_opts.presolve = true;
-                if (aperture_timeout > 0.0) {
-                  retry_opts.time_limit =
-                      std::max(aperture_timeout - solve_s, 1.0);
+                if (numerics_rescue) {
+                  const bool was_barrier =
+                      solve_opts.algorithm == LPAlgo::barrier;
+                  retry_opts.algorithm =
+                      was_barrier ? LPAlgo::dual : LPAlgo::barrier;
+                  retry_opts.force_barrier_crossover = !was_barrier;
+                  retry_opts.crossover = was_barrier ? retry_opts.crossover
+                                                     : CrossoverMode::primal;
+                  retry_opts.presolve = false;
+                  if (aperture_timeout > 0.0) {
+                    retry_opts.time_limit =
+                        std::max(std::min(aperture_timeout - solve_s,
+                                          aperture_timeout / 2.0),
+                                 1.0);
+                  }
+                } else {
+                  retry_opts.algorithm = LPAlgo::barrier;
+                  retry_opts.crossover = CrossoverMode::primal;
+                  retry_opts.force_barrier_crossover = true;
+                  retry_opts.presolve = true;
+                  if (aperture_timeout > 0.0) {
+                    retry_opts.time_limit =
+                        std::max(aperture_timeout - solve_s, 1.0);
+                  }
                 }
                 const auto retry_t0 = std::chrono::steady_clock::now();
-                [[maybe_unused]] const auto retry_result =
-                    clone.resolve(retry_opts);
+                [[maybe_unused]] const auto retry_result = numerics_rescue
+                    ? clone.resolve_robust(retry_opts)
+                    : clone.resolve(retry_opts);
                 const auto retry_s =
                     std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - retry_t0)
                         .count();
                 solve_s += retry_s;
                 feasible = clone.is_optimal();
-                retried_cold = true;
-                spdlog::debug(
+                last_opts = &retry_opts;
+                if (numerics_rescue) {
+                  rescue_ran = true;
+                  rescued = feasible;
+                } else {
+                  retried_cold = true;
+                }
+                GTOPT_LOG(
+                    numerics_rescue && feasible ? spdlog::level::info
+                                                : spdlog::level::debug,
                     "SDDP Aperture [i{} s{} p{} a{}]: {} solve status {} "
-                    "after {:.2f}s, cold barrier retry {} (status {}, "
-                    "{:.2f}s)",
+                    "after {:.2f}s, {} {} (status {}, {:.2f}s)",
                     gtopt::uid_of(iteration_index),
                     scene_uid_val,
                     phase_uid_val,
@@ -1208,12 +2330,42 @@ auto solve_apertures_for_phase(
                     use_warm ? "warm" : "cold",
                     first_status,
                     solve_s - retry_s,
+                    numerics_rescue ? "numerics rescue" : "cold barrier retry",
                     feasible ? "recovered" : "failed",
                     clone.get_status(),
                     retry_s);
               }
             }
             last_solve_feasible = feasible;
+            // Determinism trace, off unless
+            // $GTOPT_SDDP_BACKWARD_TRACE is set.
+            if (sddp_backward_trace_enabled()) {
+              const auto post_basis = clone.get_basis();
+              SPDLOG_INFO(
+                  "BWDTRACE ap i{} s{} p{} a{} warm={} seeded={} seed={:016x} "
+                  "rows={} rowb={:016x} colb={:016x} st={} obj={:016x} "
+                  "basis={:016x}",
+                  gtopt::uid_of(iteration_index),
+                  scene_uid_val,
+                  phase_uid_val,
+                  ap_uid,
+                  use_warm,
+                  seeded_first,
+                  effective_seed != nullptr ? trace_hash_basis(*effective_seed)
+                                            : std::uint64_t {0},
+                  clone.get_numrows(),
+                  trace_hash_doubles(
+                      clone.get_row_upp_raw(),
+                      trace_hash_doubles(clone.get_row_low_raw())),
+                  trace_hash_doubles(
+                      clone.get_col_upp_raw(),
+                      trace_hash_doubles(clone.get_col_low_raw())),
+                  clone.get_status(),
+                  feasible ? std::bit_cast<std::uint64_t>(clone.get_obj_value())
+                           : std::uint64_t {0},
+                  post_basis ? trace_hash_basis(*post_basis)
+                             : std::uint64_t {0});
+            }
             if (use_warm) {
               warm_solve_s += solve_s;
               ++n_warm_solves;
@@ -1246,7 +2398,7 @@ auto solve_apertures_for_phase(
                     std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - ap_start)
                         .count();
-                spdlog::trace(
+                SPDLOG_TRACE(
                     "SDDP Aperture [i{} s{} p{} a{}]: infeasible ({:.3f}s) "
                     "[thread {}]",
                     gtopt::uid_of(iteration_index),
@@ -1265,6 +2417,7 @@ auto solve_apertures_for_phase(
               // aperture.
               std::optional<SparseRow> fcut;
               std::optional<ApertureFcutFailure> fcut_failure;
+              ApertureFcutRelaxOut fcut_relax {};
               // Soft→hard switch: only apertures already dropped
               // `after_drops` times in this (scene, phase) get a cut.
               const bool want_fcut = feasibility_cuts != nullptr
@@ -1277,20 +2430,158 @@ auto solve_apertures_for_phase(
                     cut_links.empty()
                     ? std::span<const StateVarLink>(src_state.outgoing_links)
                     : cut_links;
-                auto built = try_build_aperture_feasibility_cut(
-                    clone,
-                    fcut_links,
-                    feasibility_cuts->elastic_penalty,
-                    aperture_opts,
-                    cut_coeff_eps);
-                if (built.has_value()) {
-                  built->variable_uid = phase_uid_val;
-                  built->context = make_aperture_context(
-                      scene_uid_val, phase_uid_val, ap_uid, total_cuts);
-                  fcut = std::move(*built);
+                // `aperture_fcut_eps`: the cap counts the earlier proven
+                // infeasibilities of this triple (changed cut or not);
+                // past it the aperture is dropped as without the option
+                // (`aperture_failure_value = elastic`: valued by its
+                // elastic solve instead).  The margin's k is the
+                // same-cut streak (builder).
+                const int repeat = feasibility_cuts->repeat_count(ap_uid);
+                const auto* last = feasibility_cuts->relax_enabled()
+                    ? feasibility_cuts->last_cut(ap_uid)
+                    : nullptr;
+                if (feasibility_cuts->relax_enabled()
+                    && repeat >= aperture_fcut_repeat_cap(
+                           feasibility_cuts->relax_max_repeats,
+                           fcut_links.size()))
+                {
+                  fcut_failure = ApertureFcutFailure::repeat_cap;
                 } else {
-                  fcut_failure = built.error();
+                  auto built = try_build_aperture_feasibility_cut(
+                      clone,
+                      fcut_links,
+                      feasibility_cuts->elastic_penalty,
+                      aperture_opts,
+                      cut_coeff_eps,
+                      ApertureFcutRelax {
+                          .eps = feasibility_cuts->relax_eps,
+                          .previous = last != nullptr ? &last->cut : nullptr,
+                          .previous_streak = last != nullptr ? last->streak : 0,
+                          .same_tol = feasibility_cuts->relax_same_tol,
+                          .energy_alpha =
+                              feasibility_cuts->elastic_energy_alpha,
+                          .base_cost = feasibility_cuts->elastic_base_cost,
+                          .second_pass = feasibility_cuts->elastic_second_pass,
+                          .alpha_col = src_alpha_col,
+                          .value_floor = drop_cut_policy != nullptr
+                              ? drop_cut_policy->lower_bound
+                              : std::optional<double> {},
+                      },
+                      &fcut_relax);
+                  if (built.has_value()) {
+                    built->variable_uid = phase_uid_val;
+                    built->context = make_aperture_context(
+                        scene_uid_val, phase_uid_val, ap_uid, total_cuts);
+                    fcut = std::move(*built);
+                  } else {
+                    fcut_failure = built.error();
+                  }
                 }
+              }
+              // Null feasibility cut (no state variation left for the
+              // previous phase, the trial at the edge of its box): the
+              // optimality cut of the SAME elastic solve (value +
+              // fixing-row duals, no second solve) replaces it, and the
+              // aperture counts as FEASIBLE — valued at its elastic cost,
+              // at its own full probability like a solved aperture: no
+              // `wettest` mass transfer, not a drop, not an infeasibility
+              // for the drop tracker / soft→hard counters.
+              if (fcut_relax.null_value_cut.has_value()) {
+                results.push_back(sddp_aperture_null_fcut_result(
+                    std::move(*fcut_relax.null_value_cut),
+                    ApertureContext {
+                        scene_uid_val, phase_uid_val, ap_uid, total_cuts},
+                    iteration_index,
+                    ApertureCutResult {
+                        .ap_uid = ap_uid,
+                        .weight = weight,
+                        .solve_s = solve_s,
+                        .retried_cold = retried_cold,
+                    }));
+                seen.push_back({.uid = ap_uid, .idx = results.size() - 1});
+                continue;
+              }
+              // `aperture_failure_value = elastic`: a failed aperture
+              // left without a feasibility cut — proven infeasible past
+              // the repeat cap or with an unbuildable cut, in the soft
+              // window, or timed out / abandoned / non-optimal — is
+              // valued by its elastic relaxation (kept at full
+              // probability).  The elastic LP is a relaxation of the
+              // aperture LP whatever made the solve fail, so its value
+              // and duals are a valid cut whenever it solves.  An
+              // aperture that got a feasibility cut is NOT valued (no
+              // double cut, its weight goes to the fcut share).
+              std::optional<SparseRow> elastic_value_cut;
+              if (drop_cut_policy != nullptr
+                  && drop_cut_policy->failure_value
+                      == ApertureFailureValue::elastic
+                  && !fcut.has_value())
+              {
+                const std::span<const StateVarLink> value_links =
+                    cut_links.empty()
+                    ? std::span<const StateVarLink>(src_state.outgoing_links)
+                    : cut_links;
+                elastic_value_cut = build_aperture_elastic_value_cut(
+                    clone,
+                    value_links,
+                    src_alpha_col,
+                    drop_cut_policy->elastic_value_penalty,
+                    aperture_opts,
+                    cut_coeff_eps,
+                    drop_cut_policy->elastic_energy_alpha,
+                    drop_cut_policy->elastic_base_cost,
+                    drop_cut_policy->elastic_second_pass);
+                if (elastic_value_cut.has_value()) {
+                  sddp_aperture_cut_tag.apply_to(*elastic_value_cut);
+                  elastic_value_cut->variable_uid = phase_uid_val;
+                  elastic_value_cut->context = make_aperture_context(
+                      scene_uid_val, phase_uid_val, ap_uid, total_cuts);
+                }
+              }
+              // The failure kind is decided here, where the rescue is
+              // known (its time is in solve_s: re-classifying the total
+              // later could mistake a slow rescue for a time-out).
+              std::string_view failure_kind;
+              switch (classify_aperture_failure(
+                  rescue_ran ? clone.get_status() : status,
+                  rescue_ran ? 0.0 : solve_s,
+                  aperture_timeout))
+              {
+                case ApertureFailureKind::infeasible:
+                  failure_kind = (want_fcut && !fcut.has_value())
+                      ? std::string_view {"infeasible_no_fcut"}
+                      : std::string_view {"infeasible"};
+                  break;
+                case ApertureFailureKind::timed_out:
+                  failure_kind = "timed_out";
+                  break;
+                case ApertureFailureKind::abandoned:
+                  failure_kind =
+                      rescue_ran ? "abandoned_after_rescue" : "abandoned";
+                  break;
+                case ApertureFailureKind::non_optimal:
+                  failure_kind =
+                      rescue_ran ? "non_optimal_after_rescue" : "non_optimal";
+                  break;
+              }
+              if (failure_hooks != nullptr && failure_hooks->on_failure) {
+                const std::span<const StateVarLink> hook_links =
+                    cut_links.empty()
+                    ? std::span<const StateVarLink>(src_state.outgoing_links)
+                    : cut_links;
+                failure_hooks->on_failure(
+                    clone,
+                    ApertureFailureEvent {
+                        .aperture_uid = ap_uid,
+                        .kind = failure_kind,
+                        .no_valid_cut = failure_kind != "infeasible",
+                        .status = status,
+                        .solve_s = solve_s,
+                        .limit_s = aperture_timeout,
+                        .fcut_failure = fcut_failure,
+                        .solver_options = last_opts,
+                    },
+                    hook_links);
               }
               results.push_back(ApertureCutResult {
                   .ap_uid = ap_uid,
@@ -1299,9 +2590,14 @@ auto solve_apertures_for_phase(
                   .status = status,
                   .solve_s = solve_s,
                   .retried_cold = retried_cold,
+                  .failure_kind = failure_kind,
                   .fcut_attempted = want_fcut,
                   .fcut = std::move(fcut),
                   .fcut_failure = fcut_failure,
+                  .fcut_margin = fcut_relax.margin,
+                  .fcut_base = std::move(fcut_relax.base),
+                  .fcut_streak = fcut_relax.streak,
+                  .elastic_value_cut = std::move(elastic_value_cut),
               });
               // Memo: future duplicates inside the chunk inherit the
               // infeasible status (and don't pay the resolve cost).
@@ -1352,7 +2648,7 @@ auto solve_apertures_for_phase(
               const auto ap_s = std::chrono::duration<double>(
                                     std::chrono::steady_clock::now() - ap_start)
                                     .count();
-              spdlog::trace(
+              SPDLOG_TRACE(
                   "SDDP Aperture [i{} s{} p{} a{}]: solved ({:.3f}s) "
                   "[thread {}]",
                   gtopt::uid_of(iteration_index),
@@ -1369,6 +2665,7 @@ auto solve_apertures_for_phase(
                 .feasible = true,
                 .status = 0,
                 .retried_cold = retried_cold,
+                .rescued = rescued,
                 .cut = std::move(cut),
             });
             seen.push_back({.uid = ap_uid, .idx = results.size() - 1});
@@ -1420,7 +2717,7 @@ auto solve_apertures_for_phase(
                 // primal-infeasible: Q_a = +∞).  The synthesized cut
                 // stays — any finite cut underestimates +∞, and for
                 // feasible-but-unsolved cases weak duality still holds.
-                spdlog::debug(
+                SPDLOG_DEBUG(
                     "SDDP Aperture [i{} s{} p{} a{}]: screened re-solve "
                     "not optimal (status {}), keeping dual-shared cut",
                     gtopt::uid_of(iteration_index),
@@ -1448,7 +2745,7 @@ auto solve_apertures_for_phase(
           if (ds_mode && !ds_synth.empty()
               && spdlog::should_log(spdlog::level::debug))
           {
-            spdlog::debug(
+            SPDLOG_DEBUG(
                 "SDDP Aperture dual-shared [s{} p{}]: {} exact solve(s) "
                 "({} cold + {} warm), {} synthesized, {} delta fallback(s), "
                 "{} screened re-solve(s)",
@@ -1462,8 +2759,6 @@ auto solve_apertures_for_phase(
                 ds_n_screen_resolved);
           }
 
-          // spdlog::trace function form — SPDLOG_TRACE macro is baked
-          // to `(void)0` in this build (PCH compiles spdlog at INFO).
           // Gate explicitly so we don't materialise the chunk elapsed
           // time / std::format args on the common no-trace path.
           if (spdlog::should_log(spdlog::level::trace)) {
@@ -1471,7 +2766,7 @@ auto solve_apertures_for_phase(
                 std::chrono::duration<double>(std::chrono::steady_clock::now()
                                               - chunk_start)
                     .count();
-            spdlog::trace(
+            SPDLOG_TRACE(
                 "SDDP Aperture [i{} s{} p{}]: chunk of {} done ({:.3f}s) "
                 "[thread {}]",
                 gtopt::uid_of(iteration_index),
@@ -1491,7 +2786,7 @@ auto solve_apertures_for_phase(
             const double cold_avg_ms =
                 n_cold_solves > 0 ? (cold_solve_s / n_cold_solves) * 1e3 : 0.0;
             const double warm_avg_ms = (warm_solve_s / n_warm_solves) * 1e3;
-            spdlog::debug(
+            SPDLOG_DEBUG(
                 "SDDP Aperture warm-start [s{} p{}]: {} cold {:.1f}ms/avg "
                 "+ {} warm {:.1f}ms/avg (warm/cold={:.2f})",
                 scene_uid_val,
@@ -1522,16 +2817,299 @@ auto solve_apertures_for_phase(
   double total_weight = 0.0;
   int n_infeasible = 0;
   int n_timed_out = 0;
-  double dropped_weight = 0.0;
+  // No-source apertures (pre-filter) start the dropped mass.
+  double dropped_weight = skipped_weight;
   int n_solved = 0;  // aperture results collected (feasible + dropped)
   int n_retried = 0;  // abandoned / non-optimal solves retried cold
   int n_recovered = 0;  // ... of which the cold retry reached an optimum
+  int n_rescued = 0;  // `aperture_rescue = numerics` rescues that solved
+  int n_abandoned = 0;  // dropped abandoned (incl. after the rescue)
+  int n_non_optimal = 0;  // dropped non-optimal (incl. after the rescue)
+  int n_dropped_infeasible = 0;  // dropped proven infeasible
   std::vector<ApertureDrop> dropped_apertures;
   // Distinct apertures whose feasibility cut was already collected (an
   // in-chunk duplicate copies its original's result, cut included).
   std::vector<ApertureUid> fcut_seen;
   // Apertures whose feasibility cut was built (not dropped).
   std::vector<ApertureUid> fcut_cut_uids;
+  // Probability of the infeasible apertures whose feasibility cut was
+  // built (not "dropped"; failed mass of `aperture_fcut_cell_cut`).
+  double fcut_weight = 0.0;
+
+  // `aperture_failure_value = wettest`: failures are valued after every
+  // chunk joined (the full feasible set — hence every transfer target —
+  // is known only then).
+  const bool fill_wettest = drop_cut_policy != nullptr
+      && drop_cut_policy->failure_value == ApertureFailureValue::wettest;
+  std::vector<ApertureCutResult> deferred_failures;
+  // Wetness rank (position in the phase's wettest → driest
+  // `Phase.apertures`, NOT in the solve order of `phase_apertures`),
+  // `aperture_cuts` index and uid of every aperture that solved optimal
+  // with a cut.
+  std::vector<std::size_t> feasible_positions;
+  std::vector<SddpApertureFeasible> feasible_entries;
+
+  // A failed aperture (proven infeasible, timed out, abandoned,
+  // non-optimal) enters the cell here.  @p transfer_target (only under
+  // `aperture_failure_value = wettest`, set by the caller after every
+  // chunk joined) is the `aperture_cuts` / `aperture_weights` index of
+  // the nearest feasible aperture on the WET side of the ordered
+  // wetness list (`next_wetter_feasible_aperture_target`): the failure's whole
+  // probability is ADDED to that entry's weight — no new row —, so the
+  // cell keeps its full mass.
+  std::vector<ApertureUid> mass_transferred_uids;
+  const auto handle_failed_aperture =
+      [&](ApertureCutResult& result, std::optional<std::size_t> transfer_target)
+  {
+    // `wettest`: move the failure's probability onto the target cut's
+    // weight, a single time per distinct aperture uid — a memo-hit
+    // duplicate of an already-transferred uid carries no new mass for
+    // the cell's cut (its listing shares the original's transfer).
+    const auto already_transferred = [&]
+    { return std::ranges::contains(mass_transferred_uids, result.ap_uid); };
+    const auto transfer_mass = [&] -> bool
+    {
+      if (!transfer_target.has_value() || already_transferred()) {
+        return false;
+      }
+      mass_transferred_uids.push_back(result.ap_uid);
+      aperture_weights[*transfer_target] += result.weight;
+      total_weight += result.weight;
+      if (drop_cut_policy != nullptr) {
+        ++drop_cut_policy->n_valued_wettest;
+      }
+      return true;
+    };
+    // an infeasible aperture whose feasibility cut was
+    // built is NOT dropped — the cut carries its signal to phase
+    // s-1.  Duplicates of an aperture already cut are skipped.
+    if (feasibility_cuts != nullptr
+        && std::ranges::contains(fcut_cut_uids, result.ap_uid))
+    {
+      if (already_transferred()) {
+        // memo-hit duplicate: its uid's mass moved with the original
+        return;
+      }
+      if (transfer_mass()) {
+        dropped_apertures.push_back(ApertureDrop {
+            .aperture_uid = result.ap_uid,
+            .infeasible = true,
+            .feasibility_cut = true,
+            .valued_wettest = true,
+        });
+      } else {
+        fcut_weight += result.weight;
+      }
+      return;
+    }
+    bool fcut_fallback = false;
+    if (feasibility_cuts != nullptr && result.fcut_attempted
+        && !std::ranges::contains(fcut_seen, result.ap_uid))
+    {
+      fcut_seen.push_back(result.ap_uid);
+      // `aperture_fcut_eps`: the un-margined row (cut or rejected
+      // as degenerate) is this triple's next `previous`.
+      if (drop_tracker != nullptr && result.fcut_base.has_value()) {
+        drop_tracker->record_last_fcut(scene_uid_val,
+                                       phase_uid_val,
+                                       result.ap_uid,
+                                       ApertureLastFcut {
+                                           .cut = std::move(*result.fcut_base),
+                                           .streak = result.fcut_streak,
+                                       });
+      }
+      if (result.fcut.has_value()) {
+        fcut_cut_uids.push_back(result.ap_uid);
+        feasibility_cuts->cuts.push_back({
+            .aperture_uid = result.ap_uid,
+            .cut = std::move(*result.fcut),
+            .margin = result.fcut_margin,
+        });
+        dropped_apertures.push_back(ApertureDrop {
+            .aperture_uid = result.ap_uid,
+            .infeasible = true,
+            .feasibility_cut = true,
+            .fcut_relaxed = result.fcut_margin > 0.0,
+            .valued_wettest = transfer_target.has_value(),
+        });
+        // `wettest`: the feasibility cut carries the infeasibility and
+        // the failure's probability moves onto the target cut's weight;
+        // with no target the aperture keeps its mass at the floor of
+        // `aperture_fcut_cell_cut`, as before.
+        if (!transfer_mass()) {
+          fcut_weight += result.weight;
+        }
+        return;
+      }
+      ++feasibility_cuts->n_unusable;
+      fcut_fallback = true;
+      const bool values_failures =
+          drop_cut_policy != nullptr && drop_cut_policy->values_failures();
+      SPDLOG_WARN(
+          "SDDP Aperture [i{} s{} p{} a{}]: infeasible and no "
+          "feasibility cut could be built ({}); falling back to "
+          "{} for this aperture ({}scene {}, phase {}, aperture {})",
+          gtopt::uid_of(iteration_index),
+          scene_uid_val,
+          phase_uid_val,
+          result.ap_uid,
+          to_string(result.fcut_failure.value_or(
+              ApertureFcutFailure::elastic_not_optimal)),
+          values_failures ? std::string_view {"its "
+                                              "aperture_failure_value "
+                                              "cut, else drop"}
+                          : std::string_view {"drop"},
+          values_failures ? std::string_view {}
+                          : std::string_view {"expected cut per "
+                                              "aperture_drop_weighting; "},
+          scene_uid_val,
+          phase_uid_val,
+          result.ap_uid);
+    }
+    // `aperture_failure_value`: a failed aperture with a valid value
+    // cut (elastic solve, else its last cut) keeps its probability
+    // and is not dropped.
+    if (transfer_target.has_value()) {
+      // `wettest`: the failure's probability moved onto the target
+      // cut's weight (one INFO line per cell, written by the caller).
+      if (transfer_mass()) {
+        dropped_apertures.push_back(ApertureDrop {
+            .aperture_uid = result.ap_uid,
+            .infeasible = result.failure_kind.starts_with("infeasible")
+                || (result.failure_kind.empty() && result.status == 2),
+            .fcut_fallback = fcut_fallback,
+            .relax_capped = fcut_fallback
+                && result.fcut_failure == ApertureFcutFailure::repeat_cap,
+            .valued_wettest = true,
+        });
+      }
+      return;
+    }
+    if (sddp_aperture_may_value(drop_cut_policy, result)) {
+      std::optional<SparseRow> valued;
+      std::string_view source;
+      if (result.elastic_value_cut.has_value()) {
+        valued = std::move(*result.elastic_value_cut);
+        source = "elastic";
+        ++drop_cut_policy->n_valued_elastic;
+      } else if (const auto* stale = drop_cut_policy->stale_cut(result.ap_uid);
+                 stale != nullptr)
+      {
+        valued = *stale;
+        valued->context = make_aperture_context(
+            scene_uid_val, phase_uid_val, result.ap_uid, total_cuts);
+        source = "stale";
+        ++drop_cut_policy->n_valued_stale;
+      }
+      if (valued.has_value()) {
+        const bool proven_infeasible =
+            result.failure_kind.starts_with("infeasible")
+            || (result.failure_kind.empty() && result.status == 2);
+        SPDLOG_INFO(
+            "SDDP Aperture [i{} s{} p{} a{}]: failed ({}) and valued "
+            "by its {} cut at full probability "
+            "(aperture_failure_value)",
+            gtopt::uid_of(iteration_index),
+            scene_uid_val,
+            phase_uid_val,
+            result.ap_uid,
+            result.failure_kind.empty() ? std::string_view {"failed"}
+                                        : result.failure_kind,
+            source);
+        aperture_cuts.push_back(std::move(*valued));
+        aperture_weights.push_back(result.weight);
+        total_weight += result.weight;
+        dropped_apertures.push_back(ApertureDrop {
+            .aperture_uid = result.ap_uid,
+            .infeasible = proven_infeasible,
+            .fcut_fallback = fcut_fallback,
+            .relax_capped = fcut_fallback
+                && result.fcut_failure == ApertureFcutFailure::repeat_cap,
+            .valued_elastic = source == "elastic",
+            .valued_stale = source == "stale",
+        });
+        return;
+      }
+    }
+    ++n_infeasible;
+    dropped_weight += result.weight;
+    // The chunk task decided the kind (it knows whether a rescue
+    // ran); results without one (tests, memo copies) classify here.
+    const auto kind = [&]
+    {
+      const std::string_view fk = result.failure_kind;
+      if (fk.empty()) {
+        return classify_aperture_failure(
+            result.status, result.solve_s, aperture_timeout);
+      }
+      if (fk == "timed_out") {
+        return ApertureFailureKind::timed_out;
+      }
+      if (fk.starts_with("abandoned")) {
+        return ApertureFailureKind::abandoned;
+      }
+      if (fk.starts_with("non_optimal")) {
+        return ApertureFailureKind::non_optimal;
+      }
+      return ApertureFailureKind::infeasible;
+    }();
+    n_abandoned += kind == ApertureFailureKind::abandoned ? 1 : 0;
+    n_non_optimal += kind == ApertureFailureKind::non_optimal ? 1 : 0;
+    n_dropped_infeasible += kind == ApertureFailureKind::infeasible ? 1 : 0;
+    dropped_apertures.push_back(ApertureDrop {
+        .aperture_uid = result.ap_uid,
+        .infeasible = kind == ApertureFailureKind::infeasible,
+        .fcut_fallback = fcut_fallback,
+        .relax_capped = fcut_fallback
+            && result.fcut_failure == ApertureFcutFailure::repeat_cap,
+    });
+    if (kind == ApertureFailureKind::timed_out) {
+      ++n_timed_out;
+      SPDLOG_WARN(
+          "SDDP Aperture [i{} s{} p{} a{}]: timed out ({:.1f}s, "
+          "limit {:.1f}s, status {}), treating as infeasible",
+          gtopt::uid_of(iteration_index),
+          scene_uid_val,
+          phase_uid_val,
+          result.ap_uid,
+          result.solve_s,
+          aperture_timeout,
+          result.status);
+    } else if (kind == ApertureFailureKind::abandoned) {
+      SPDLOG_WARN(
+          "SDDP Aperture [i{} s{} p{} a{}]: solve abandoned after "
+          "{:.1f}s (status {}: iteration/objective limit or numerical "
+          "abort, not the {:.1f}s timeout), treating as infeasible",
+          gtopt::uid_of(iteration_index),
+          scene_uid_val,
+          phase_uid_val,
+          result.ap_uid,
+          result.solve_s,
+          result.status,
+          aperture_timeout);
+    } else if (kind == ApertureFailureKind::non_optimal) {
+      SPDLOG_WARN(
+          "SDDP Aperture [i{} s{} p{} a{}]: non-optimal after {:.1f}s "
+          "(status {}: neither optimal nor proven infeasible, e.g. "
+          "infeasible-or-unbounded or unscaled infeasibilities), "
+          "treating as infeasible",
+          gtopt::uid_of(iteration_index),
+          scene_uid_val,
+          phase_uid_val,
+          result.ap_uid,
+          result.solve_s,
+          result.status);
+    } else if (spdlog::should_log(spdlog::level::trace)) {
+      SPDLOG_TRACE(
+          "SDDP Aperture [i{} s{} p{} a{}]: infeasible (status {}), "
+          "skipping",
+          gtopt::uid_of(iteration_index),
+          scene_uid_val,
+          phase_uid_val,
+          result.ap_uid,
+          result.status);
+    }
+  };
 
   // Each future yields a chunk's worth of per-aperture results
   // (1..K elements depending on chunk_size).  Flatten as we collect.
@@ -1554,115 +3132,66 @@ auto solve_apertures_for_phase(
           ++n_retried;
           n_recovered += result.feasible ? 1 : 0;
         }
+        n_rescued += result.rescued ? 1 : 0;
         if (!result.feasible) {
-          // an infeasible aperture whose feasibility cut was
-          // built is NOT dropped — the cut carries its signal to phase
-          // s-1.  Duplicates of an aperture already cut are skipped.
-          if (feasibility_cuts != nullptr
-              && std::ranges::contains(fcut_cut_uids, result.ap_uid))
-          {
-            continue;
-          }
-          bool fcut_fallback = false;
-          if (feasibility_cuts != nullptr && result.fcut_attempted
-              && !std::ranges::contains(fcut_seen, result.ap_uid))
-          {
-            fcut_seen.push_back(result.ap_uid);
-            if (result.fcut.has_value()) {
-              fcut_cut_uids.push_back(result.ap_uid);
-              feasibility_cuts->cuts.push_back({
-                  .aperture_uid = result.ap_uid,
-                  .cut = std::move(*result.fcut),
-              });
-              dropped_apertures.push_back(ApertureDrop {
-                  .aperture_uid = result.ap_uid,
-                  .infeasible = true,
-                  .feasibility_cut = true,
-              });
-              continue;
-            }
-            ++feasibility_cuts->n_unusable;
-            fcut_fallback = true;
-            spdlog::warn(
-                "SDDP Aperture [i{} s{} p{} a{}]: infeasible and no "
-                "feasibility cut could be built ({}); falling back to "
-                "drop-and-renormalise for this aperture (scene {}, phase {}, "
-                "aperture {})",
-                gtopt::uid_of(iteration_index),
-                scene_uid_val,
-                phase_uid_val,
-                result.ap_uid,
-                to_string(result.fcut_failure.value_or(
-                    ApertureFcutFailure::elastic_not_optimal)),
-                scene_uid_val,
-                phase_uid_val,
-                result.ap_uid);
-          }
-          ++n_infeasible;
-          dropped_weight += result.weight;
-          const auto kind = classify_aperture_failure(
-              result.status, result.solve_s, aperture_timeout);
-          dropped_apertures.push_back(ApertureDrop {
-              .aperture_uid = result.ap_uid,
-              .infeasible = kind == ApertureFailureKind::infeasible,
-              .fcut_fallback = fcut_fallback,
-          });
-          if (kind == ApertureFailureKind::timed_out) {
-            ++n_timed_out;
-            spdlog::warn(
-                "SDDP Aperture [i{} s{} p{} a{}]: timed out ({:.1f}s, "
-                "limit {:.1f}s, status {}), treating as infeasible",
-                gtopt::uid_of(iteration_index),
-                scene_uid_val,
-                phase_uid_val,
-                result.ap_uid,
-                result.solve_s,
-                aperture_timeout,
-                result.status);
-          } else if (kind == ApertureFailureKind::abandoned) {
-            spdlog::warn(
-                "SDDP Aperture [i{} s{} p{} a{}]: solve abandoned after "
-                "{:.1f}s (status {}: iteration/objective limit or numerical "
-                "abort, not the {:.1f}s timeout), treating as infeasible",
-                gtopt::uid_of(iteration_index),
-                scene_uid_val,
-                phase_uid_val,
-                result.ap_uid,
-                result.solve_s,
-                result.status,
-                aperture_timeout);
-          } else if (kind == ApertureFailureKind::non_optimal) {
-            spdlog::warn(
-                "SDDP Aperture [i{} s{} p{} a{}]: non-optimal after {:.1f}s "
-                "(status {}: neither optimal nor proven infeasible, e.g. "
-                "infeasible-or-unbounded or unscaled infeasibilities), "
-                "treating as infeasible",
-                gtopt::uid_of(iteration_index),
-                scene_uid_val,
-                phase_uid_val,
-                result.ap_uid,
-                result.solve_s,
-                result.status);
-          } else if (spdlog::should_log(spdlog::level::trace)) {
-            spdlog::trace(
-                "SDDP Aperture [i{} s{} p{} a{}]: infeasible (status {}), "
-                "skipping",
-                gtopt::uid_of(iteration_index),
-                scene_uid_val,
-                phase_uid_val,
-                result.ap_uid,
-                result.status);
+          // `wettest`: the transfer target is known only once every
+          // chunk joined.
+          if (fill_wettest) {
+            deferred_failures.push_back(std::move(result));
+          } else {
+            handle_failed_aperture(result, std::nullopt);
           }
           continue;
         }
 
         if (result.cut.has_value()) {
+          // `aperture_failure_value`: the stale value of a later failure.
+          if (drop_tracker != nullptr && drop_cut_policy != nullptr
+              && drop_cut_policy->values_failures())
+          {
+            drop_tracker->record_last_value_cut(
+                scene_uid_val, phase_uid_val, result.ap_uid, *result.cut);
+          }
+          if (fill_wettest) {
+            feasible_positions.push_back(aperture_wetness_position(
+                drop_cut_policy->wetness_order, aperture_defs, result.ap_uid));
+            feasible_entries.push_back({
+                .cut_index = aperture_cuts.size(),
+                .uid = result.ap_uid,
+            });
+          }
           aperture_cuts.push_back(std::move(*result.cut));
           aperture_weights.push_back(result.weight);
           total_weight += result.weight;
         }
       }
     }
+  }
+
+  // ── `aperture_failure_value = wettest` ──────────────────────────────
+  // Every PROVEN-infeasible failure k of the cell transfers its whole
+  // probability p_k to the nearest feasible aperture on the WET side of
+  // the ordered wetness list (the first feasible one above k in the
+  // wettest → driest `Phase.apertures` order): the target cut's weight
+  // absorbs p_k, no new row is pushed and the cell keeps its full mass
+  // (several failures may collapse into one target).  Valid
+  // under-estimator: with t wetter than k, c_t(x) ≤ Q_t(x) ≤ Q_k(x)
+  // (the cost-to-go is non-increasing in the inflow) — and tighter than
+  // the 1.4.0 wet fill, which used the cut of the WETTEST feasible
+  // aperture for every failure.  The infeasibility itself is carried by
+  // the feasibility cut.  When no feasible aperture is wetter than k:
+  // stale, then drop_weighting (an aperture with a feasibility cut keeps
+  // its mass at the floor of `aperture_fcut_cell_cut`, as before).
+  if (!deferred_failures.empty()) {
+    sddp_aperture_fill_wettest(deferred_failures,
+                               drop_cut_policy->wetness_order,
+                               aperture_defs,
+                               feasible_positions,
+                               feasible_entries,
+                               iteration_index,
+                               scene_uid_val,
+                               phase_uid_val,
+                               handle_failed_aperture);
   }
 
   // Persist this iteration's first-aperture basis for next iteration's seed.
@@ -1689,13 +3218,19 @@ auto solve_apertures_for_phase(
   // `SDDPLogTag` aggregate (string_view + uids, no alloc) and the
   // formatter that materialises the string is invoked by spdlog /
   // std::format AFTER the level filter.
+  // `n_total` = apertures listed for the cell (distinct uids); those
+  // `aperture_dedup` merged into an identical one are reported apart, so
+  // "1/18 feasible" does not read as 17 lost.
   const auto n_total = effective_apertures.size();
+  const auto n_merged = n_total
+      - std::min(n_total,
+                 prepared.size() + static_cast<std::size_t>(n_skipped));
   const auto n_feasible = aperture_cuts.size();
   const auto phase_elapsed = std::chrono::duration<double>(
                                  std::chrono::steady_clock::now() - phase_start)
                                  .count();
-  spdlog::info(
-      "{}: {}/{} feasible, {} infeasible, {} skipped ({:.3f}s) "
+  SPDLOG_INFO(
+      "{}: {}/{} feasible, {} infeasible, {} skipped, {} merged ({:.3f}s) "
       "[thread {}]",
       sddp_log("Aperture",
                gtopt::uid_of(iteration_index),
@@ -1705,12 +3240,13 @@ auto solve_apertures_for_phase(
       n_total,
       n_infeasible,
       n_skipped,
+      n_merged,
       phase_elapsed,
       std::hash<std::thread::id> {}(caller_tid) % 10000);
 
   // Abandoned solves retried cold: visible only when one happened.
   if (n_retried > 0) {
-    spdlog::info(
+    SPDLOG_INFO(
         "{}: {} abandoned/non-optimal aperture solve(s) retried cold, {} "
         "recovered, {} still dropped",
         sddp_log("Aperture",
@@ -1733,115 +3269,278 @@ auto solve_apertures_for_phase(
   // every aperture it reports is already known-persistent, so a model
   // without relatively complete recourse does not flood the log with the
   // same drop every iteration.
-  ApertureDropRecord drop_record;
-  if (drop_tracker != nullptr) {
-    drop_record = drop_tracker->record(scene_uid_val,
-                                       phase_uid_val,
-                                       iteration_index,
-                                       n_solved,
-                                       dropped_apertures);
-    for (const auto& sw : drop_record.newly_hard) {
-      spdlog::info(
-          "{}: aperture a{} switches to feasibility cuts after {} "
-          "infeasible drop(s) (scene {}, phase {}, aperture {}, "
-          "aperture_fcut_after_drops = {})",
-          sddp_log("Aperture",
-                   gtopt::uid_of(iteration_index),
-                   scene_uid_val,
-                   phase_uid_val),
-          sw.aperture_uid,
-          sw.drops,
-          scene_uid_val,
-          phase_uid_val,
-          sw.aperture_uid,
-          drop_tracker->hard_after_drops().value_or(0));
-    }
-    for (const auto& pd : drop_record.newly_persistent) {
-      spdlog::warn(
-          "{}: persistent aperture infeasibility — aperture a{} dropped in "
-          "{} consecutive iterations (scene {}, phase {}, aperture {}).  The "
-          "model lacks relatively complete recourse for this aperture (e.g. "
-          "a hard `efin` without `efin_cost`, or a full reservoir without a "
-          "spillway under a wetter aperture): its cut is renormalised away "
-          "every iteration, the LB is computed over a rescaled distribution "
-          "and the run will not be reported as converged while it is "
-          "dropped.  See docs/methods/sddp.md (Infeasible apertures).",
-          sddp_log("Aperture",
-                   gtopt::uid_of(iteration_index),
-                   scene_uid_val,
-                   phase_uid_val),
-          pd.aperture_uid,
-          pd.consecutive,
-          scene_uid_val,
-          phase_uid_val,
-          pd.aperture_uid);
-    }
-  }
+  const ApertureDropRecord drop_record =
+      sddp_aperture_record_drops(drop_tracker,
+                                 feasibility_cuts,
+                                 iteration_index,
+                                 scene_uid_val,
+                                 phase_uid_val,
+                                 n_solved,
+                                 dropped_apertures);
 
-  if (n_infeasible > 0) {
-    const double all_weight = total_weight + dropped_weight;
-    const double dropped_share =
-        all_weight > 0.0 ? dropped_weight / all_weight : 0.0;
-    spdlog::log(
-        drop_record.all_already_persistent ? spdlog::level::debug
-                                           : spdlog::level::warn,
-        "{}: {} of {} apertures dropped ({} timed out at the {:.1f}s "
-        "aperture_timeout); {:.1f}% of the aperture weight lost, expected "
-        "cut renormalised over the {} remaining (dropped apertures are solved "
-        "again in the next iteration)",
+  sddp_aperture_add_failure_stats(failure_hooks,
+                                  SddpApertureFailureCounts {
+                                      .rescued = n_rescued,
+                                      .timed_out = n_timed_out,
+                                      .abandoned = n_abandoned,
+                                      .non_optimal = n_non_optimal,
+                                      .infeasible = n_dropped_infeasible,
+                                  });
+  if (n_rescued > 0) {
+    SPDLOG_INFO(
+        "{}: {} abandoned/non-optimal aperture solve(s) rescued "
+        "(aperture_rescue = numerics)",
         sddp_log("Aperture",
                  gtopt::uid_of(iteration_index),
                  scene_uid_val,
                  phase_uid_val),
-        n_infeasible,
+        n_rescued);
+  }
+
+  if (n_infeasible > 0 || n_skipped > 0) {
+    const double all_weight = total_weight + dropped_weight;
+    const double dropped_share =
+        all_weight > 0.0 ? dropped_weight / all_weight : 0.0;
+    GTOPT_LOG(
+        drop_record.all_already_persistent ? spdlog::level::debug
+                                           : spdlog::level::warn,
+        "{}: {} of {} apertures dropped ({} timed out at the {:.1f}s "
+        "aperture_timeout, {} abandoned, {} non-optimal, {} infeasible, {} "
+        "without source; {} rescued); {:.1f}% of the aperture weight lost, "
+        "{} feasible remain "
+        "(expected cut per aperture_drop_weighting; dropped apertures are "
+        "solved again in the next iteration)",
+        sddp_log("Aperture",
+                 gtopt::uid_of(iteration_index),
+                 scene_uid_val,
+                 phase_uid_val),
+        n_infeasible + n_skipped,
         n_total,
         n_timed_out,
         aperture_timeout,
+        n_abandoned,
+        n_non_optimal,
+        n_dropped_infeasible,
+        n_skipped,
+        n_rescued,
         100.0 * dropped_share,
         n_feasible);
   }
 
-  // `aperture_infeasibility = feasibility_cut`: Q(x̂) = +∞
-  // at this trial state, so the cell's contribution this iteration is the
-  // feasibility cut(s) alone.  A cut renormalised over the feasible
-  // apertures is tight at x̂ but is not a valid under-estimator of the
-  // full expectation elsewhere, so no optimality cut is returned
-  // (classical L-shaped rule).
+  const auto finish_cut = [&](SparseRow ecut, const CutTag& tag) -> SparseRow
+  {
+    tag.apply_to(ecut);
+    ecut.variable_uid = phase_uid_val;
+    ecut.context = make_iteration_context(
+        scene_uid_val, phase_uid_val, uid_of(iteration_index), total_cuts);
+    return ecut;
+  };
+
+  // ── Some apertures dropped (`aperture_drop_weighting`) ──────────────
+  //
+  // Q(x) = Σ_k p_k Q_k(x) over ALL apertures.  A cut renormalised over
+  // the feasible set F, (1/P_F) Σ_F p_k c_k(x), is valid only if
+  // (1 − P_F)·Q_F(x) ≤ Σ_D p_k Q_k(x) — false when the dropped apertures
+  // are the cheap (wet) ones.  `lower_bound` keeps the probability mass
+  // and charges each dropped aperture a known floor L ≤ Q_k(x).
+  // No policy → no cut for a cell with dropped mass: the renormalised
+  // cut is not a valid under-estimator, so it is never a silent default.
+  const auto weighting = drop_cut_policy != nullptr
+      ? drop_cut_policy->weighting
+      : ApertureDropWeighting::skip_cut;
+  const auto set_outcome = [&](ApertureDropCutOutcome outcome)
+  {
+    if (drop_cut_policy != nullptr) {
+      drop_cut_policy->outcome = outcome;
+    }
+    if (drop_tracker != nullptr
+        && drop_tracker->record_drop_cut(iteration_index, outcome))
+    {
+      SPDLOG_WARN(
+          "{}: renormalised (possibly invalid) expected cut installed: "
+          "{:.1f}% of the aperture weight was dropped and the cut is "
+          "renormalised over the feasible apertures "
+          "(aperture_drop_weighting = renormalise).  It overestimates the "
+          "expected cost-to-go where the dropped apertures are cheaper, "
+          "so the lower bound may be inflated; such cuts are tagged "
+          "'rcut' and counted in the run summary / solver_status.  "
+          "(Warned once per run.)",
+          sddp_log("Aperture",
+                   gtopt::uid_of(iteration_index),
+                   scene_uid_val,
+                   phase_uid_val),
+          total_weight + dropped_weight > 0.0
+              ? 100.0 * dropped_weight / (total_weight + dropped_weight)
+              : 0.0);
+    }
+  };
+
+  // `aperture_infeasibility = feasibility_cut`: Q(x̂) = +∞ at this trial
+  // state.  `aperture_fcut_cell_cut = lower_bound` (with `lower_bound`
+  // weighting, outside the re-forward mode, with a finite floor L): the
+  // cell ALSO gets the probability-preserving optimality cut — the
+  // feasible apertures at their original probabilities, every failed
+  // aperture (with or without a feasibility cut) at L — next to its
+  // feasibility cuts; valid for the same reason as the drop case below.
+  // Otherwise the classical L-shaped rule: feasibility cuts only (a cut
+  // renormalised over the feasible apertures is tight at x̂ but not a
+  // valid under-estimator elsewhere).
   if (feasibility_cuts != nullptr && !feasibility_cuts->cuts.empty()) {
-    spdlog::info(
-        "{}: {} feasibility cut(s) from infeasible aperture(s) staged for "
-        "the source phase (active from the next forward pass); optimality "
-        "cut skipped this iteration{}",
+    const auto floor = drop_cut_policy != nullptr ? drop_cut_policy->lower_bound
+                                                  : std::optional<double> {};
+    // `wettest`: every failed aperture (with a feasibility cut or not)
+    // transferred its probability onto a feasible target's weight — no
+    // failed mass is left for the floor, so the cell's cut is the full
+    // expectation at the original probabilities, installed in the same
+    // iteration as the feasibility cuts.
+    const bool fully_valued =
+        fill_wettest && !(dropped_weight + fcut_weight > 0.0);
+    const bool with_cut = drop_cut_policy != nullptr
+        && drop_cut_policy->cut_with_feasibility_cuts
+        && !feasibility_cuts->reforward && !aperture_cuts.empty()
+        && total_weight > 0.0
+        && (fully_valued
+            || (weighting == ApertureDropWeighting::lower_bound
+                && floor.has_value() && std::isfinite(*floor)));
+    std::string cut_note;
+    if (with_cut && fully_valued) {
+      cut_note =
+          "kept: failed apertures' probability transferred to the next "
+          "feasible aperture in wetness order "
+          "(aperture_failure_value = wettest)";
+    } else if (with_cut) {
+      cut_note = std::format(
+          "kept: {:.1f}% of the aperture weight at the floor {} "
+          "(aperture_fcut_cell_cut)",
+          100.0 * (dropped_weight + fcut_weight)
+              / (total_weight + dropped_weight + fcut_weight),
+          floor.value_or(0.0));
+    } else if (feasibility_cuts->reforward) {
+      cut_note = "skipped until the re-solve";
+    } else {
+      cut_note = "skipped this iteration";
+    }
+    SPDLOG_INFO(
+        "{}: {} feasibility cut(s) from infeasible aperture(s) {}; "
+        "optimality cut {}{}",
         sddp_log("Aperture",
                  gtopt::uid_of(iteration_index),
                  scene_uid_val,
                  phase_uid_val),
         feasibility_cuts->cuts.size(),
+        feasibility_cuts->reforward
+            ? "for the source phase (installed now, re-forward follows)"
+            : "staged for the source phase (active from the next forward "
+              "pass)",
+        cut_note,
         feasibility_cuts->n_unusable > 0
             ? std::format(" ({} other infeasible aperture(s) fell back to "
                           "drop)",
                           feasibility_cuts->n_unusable)
             : std::string {});
-    return std::nullopt;
-  }
-  if (aperture_cuts.empty()) {
-    return std::nullopt;
-  }
-
-  // Normalise weights
-  if (total_weight > 0.0) {
-    for (auto& w : aperture_weights) {
-      w /= total_weight;
+    if (!with_cut) {
+      return std::nullopt;
     }
+    if (!fully_valued) {
+      set_outcome(ApertureDropCutOutcome::lower_bound);
+    }
+    return finish_cut(
+        probability_preserving_aperture_cut(std::move(aperture_cuts),
+                                            std::move(aperture_weights),
+                                            dropped_weight + fcut_weight,
+                                            floor.value_or(0.0),
+                                            src_alpha_col),
+        sddp_ecut_tag);
   }
 
-  // Compute the probability-weighted expected cut
-  auto ecut = weighted_average_benders_cut(aperture_cuts, aperture_weights);
-  sddp_ecut_tag.apply_to(ecut);
-  ecut.variable_uid = phase_uid_val;
-  ecut.context = make_iteration_context(
-      scene_uid_val, phase_uid_val, uid_of(iteration_index), total_cuts);
-  return ecut;
+  // ── No aperture dropped: the full expectation (unchanged path) ──────
+  if (n_infeasible == 0 && n_skipped == 0) {
+    if (aperture_cuts.empty()) {
+      return std::nullopt;
+    }
+    // The weights cover every outcome: normalising them is exact.
+    if (total_weight > 0.0) {
+      for (auto& w : aperture_weights) {
+        w /= total_weight;
+      }
+    }
+    return finish_cut(
+        weighted_average_benders_cut(aperture_cuts, aperture_weights),
+        sddp_ecut_tag);
+  }
+
+  switch (weighting) {
+    case ApertureDropWeighting::renormalise: {
+      if (aperture_cuts.empty() || !(total_weight > 0.0)) {
+        // Every aperture failed: nothing to renormalise over.  No cut
+        // (never the caller's plain Benders fallback, which ignores the
+        // aperture distribution): counted as skipped.
+        set_outcome(ApertureDropCutOutcome::skipped);
+        SPDLOG_WARN(
+            "{}: all {} aperture(s) failed, no expected cut to renormalise: "
+            "optimality cut skipped (aperture_drop_weighting = renormalise)",
+            sddp_log("Aperture",
+                     gtopt::uid_of(iteration_index),
+                     scene_uid_val,
+                     phase_uid_val),
+            n_infeasible + n_skipped);
+        return std::nullopt;
+      }
+      for (auto& w : aperture_weights) {
+        w /= total_weight;
+      }
+      set_outcome(ApertureDropCutOutcome::renormalised);
+      return finish_cut(
+          probability_weighted_benders_cut(aperture_cuts, aperture_weights),
+          sddp_rcut_tag);
+    }
+    case ApertureDropWeighting::skip_cut:
+      set_outcome(ApertureDropCutOutcome::skipped);
+      SPDLOG_DEBUG(
+          "{}: {} aperture(s) dropped, optimality cut skipped "
+          "(aperture_drop_weighting = skip_cut)",
+          sddp_log("Aperture",
+                   gtopt::uid_of(iteration_index),
+                   scene_uid_val,
+                   phase_uid_val),
+          n_infeasible + n_skipped);
+      return std::nullopt;
+    case ApertureDropWeighting::lower_bound:
+      break;
+  }
+
+  const auto bound = drop_cut_policy != nullptr ? drop_cut_policy->lower_bound
+                                                : std::optional<double> {};
+  const double all_weight = total_weight + dropped_weight;
+  if (!bound.has_value() || !std::isfinite(*bound) || !(all_weight > 0.0)
+      || aperture_cuts.empty())
+  {
+    set_outcome(ApertureDropCutOutcome::skipped_no_bound);
+    SPDLOG_DEBUG(
+        "{}: {} aperture(s) dropped and no finite per-aperture lower bound "
+        "on the cost-to-go is known (alpha_floor_mode = auto found no "
+        "non-negativity proof; aperture_drop_floor_alpha_min off) or no "
+        "aperture solved, so the probability-preserving cut cannot be "
+        "completed: optimality cut skipped (aperture_drop_weighting = "
+        "lower_bound)",
+        sddp_log("Aperture",
+                 gtopt::uid_of(iteration_index),
+                 scene_uid_val,
+                 phase_uid_val),
+        n_infeasible + n_skipped);
+    return std::nullopt;
+  }
+
+  // Σ_F pₖ cₖ(x) + Σ_D pₖ·L with the ORIGINAL probabilities (see
+  // `probability_preserving_aperture_cut` for the validity argument).
+  set_outcome(ApertureDropCutOutcome::lower_bound);
+  return finish_cut(
+      probability_preserving_aperture_cut(std::move(aperture_cuts),
+                                          std::move(aperture_weights),
+                                          dropped_weight,
+                                          *bound,
+                                          src_alpha_col),
+      sddp_ecut_tag);
 }
 
 }  // namespace gtopt

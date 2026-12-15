@@ -47,6 +47,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "sddp_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -179,8 +180,8 @@ TEST_CASE(
 
 TEST_CASE("boundary_cut_coeff_stats summarises each cut column")  // NOLINT
 {
-  const auto tmp = std::filesystem::temp_directory_path()
-      / "test_boundary_cut_coeff_stats.csv";
+  const auto tmp =
+      gtopt::test::unique_test_path("test_boundary_cut_coeff_stats.csv");
   {
     std::ofstream out(tmp);
     // header: scene, rhs, then two state columns
@@ -294,8 +295,8 @@ TEST_CASE(  // NOLINT
   // is cut on load, the other N-1 columns free-fall to 0, and the LB
   // collapses at iter-1 of every cascade level.
 
-  const auto dir = std::filesystem::temp_directory_path()
-      / "gtopt_test_multicut_bcast_roundtrip";
+  const auto dir =
+      gtopt::test::unique_test_path("gtopt_test_multicut_bcast_roundtrip");
   std::filesystem::create_directories(dir);
   const auto cuts_file = (dir / "sddp_cuts.parquet").string();
 
@@ -375,8 +376,8 @@ TEST_CASE(  // NOLINT
   // carries every state's cuts — otherwise the non-origin `varphi_m`
   // columns free-fall to 0 on reload.
 
-  const auto dir = std::filesystem::temp_directory_path()
-      / "gtopt_test_markov_bcast_roundtrip";
+  const auto dir =
+      gtopt::test::unique_test_path("gtopt_test_markov_bcast_roundtrip");
   std::filesystem::create_directories(dir);
   const auto cuts_file = (dir / "sddp_cuts.parquet").string();
 

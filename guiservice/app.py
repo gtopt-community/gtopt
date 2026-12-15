@@ -15,6 +15,7 @@ import re
 import signal
 import sys
 import tempfile
+import threading
 import uuid
 import zipfile
 from base64 import b64decode
@@ -78,7 +79,10 @@ try:
         ELEMENT_TO_ARRAY_KEY,
         OPTIONS_SCHEMA,
     )
+    from guiservice import _geo as geo
+    from guiservice._map_routes import bp as map_blueprint
     from guiservice._zip_helpers import (  # noqa: F401
+        NoCaseJsonError,
         UploadLimitError,
         _build_case_json,
         _build_zip,
@@ -97,7 +101,10 @@ except ImportError:
         ELEMENT_TO_ARRAY_KEY,
         OPTIONS_SCHEMA,
     )
+    import _geo as geo  # type: ignore[no-redef]
+    from _map_routes import bp as map_blueprint  # type: ignore[no-redef]
     from _zip_helpers import (  # type: ignore[no-redef]  # noqa: F401
+        NoCaseJsonError,
         UploadLimitError,
         _build_case_json,
         _build_zip,
@@ -110,6 +117,7 @@ except ImportError:
 # pylint: enable=unused-import,wrong-import-position
 
 app = Flask(__name__)
+app.register_blueprint(map_blueprint)
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB
 # Session cookie only carries the "authenticated" marker (see _security).
 app.secret_key = security.secret_key()
@@ -278,8 +286,6 @@ _webservice_url = os.environ.get("GTOPT_WEBSERVICE_URL", DEFAULT_WEBSERVICE_URL)
 #: Methods that never change state and therefore skip the CSRF header check.
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-_LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
-_WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::"})  # noqa: S104 - detection only
 
 # Job tokens are opaque path segments: never allow '/', '..', '?', '#', '%'.
 _JOB_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -500,30 +506,12 @@ def host_header_allowed(host_header: str | None) -> bool:
     address in ``GTOPT_GUI_HOST`` when it is a concrete address; and every
     ``host`` / ``host:port`` listed in ``GTOPT_GUI_ALLOWED_HOSTS``.
     """
-    if not host_header:
-        return False
-    try:
-        parts = urlsplit(f"//{host_header.strip()}")
-        host = (parts.hostname or "").lower()
-        port = parts.port
-    except ValueError:
-        return False
-    if not host:
-        return False
-    if host in _LOOPBACK_NAMES:
-        gui_port = _configured_gui_port()
-        return port is None or gui_port is None or port == gui_port
-    allowed = {
-        item.strip().lower()
-        for item in os.environ.get(ALLOWED_HOSTS_ENV, "").split(",")
-        if item.strip()
-    }
-    bind_host = os.environ.get("GTOPT_GUI_HOST", "").strip().lower()
-    if bind_host not in _WILDCARD_BIND_HOSTS:
-        allowed.add(bind_host)
-    netloc_host = f"[{host}]" if ":" in host else host
-    host_port = f"{netloc_host}:{port}" if port is not None else netloc_host
-    return bool({host, netloc_host, host_port} & allowed)
+    return security.host_allowed(
+        host_header,
+        service_port=_configured_gui_port(),
+        allowed_hosts=os.environ.get(ALLOWED_HOSTS_ENV, ""),
+        bind_host=os.environ.get("GTOPT_GUI_HOST", ""),
+    )
 
 
 _generated_token: list[str] = []
@@ -639,6 +627,12 @@ def _upload_too_large(exc: UploadLimitError):
     return jsonify({"error": str(exc)}), 413
 
 
+@app.errorhandler(NoCaseJsonError)
+def _no_case_json(exc: NoCaseJsonError):
+    """An uploaded case ZIP without a planning JSON."""
+    return jsonify({"error": str(exc)}), 400
+
+
 @app.errorhandler(zipfile.BadZipFile)
 def _bad_zip(_exc: zipfile.BadZipFile):
     """The uploaded file is not a valid ZIP archive."""
@@ -647,8 +641,12 @@ def _bad_zip(_exc: zipfile.BadZipFile):
 
 @app.after_request
 def _security_headers(response):
-    """CSP, anti-framing, nosniff, no-referrer; no-store on API responses."""
-    return security.apply_security_headers(response, request.path)
+    """CSP, anti-framing, nosniff, no-referrer; no-store on API responses.
+
+    Pages may load images from the configured map tile servers.
+    """
+    origins = geo.tile_origins(geo.tile_layers()) if request.path == "/" else ()
+    return security.apply_security_headers(response, request.path, origins)
 
 
 # ---------------------------------------------------------------------------
@@ -839,6 +837,120 @@ def submit_solve():
         return _internal_error_response("Unexpected error on submit")
 
 
+# ---------------------------------------------------------------------------
+# Stopping a running job (gtopt graceful signal handling)
+# ---------------------------------------------------------------------------
+#
+# gtopt treats SIGTERM as a request, not a kill: the 1st one is a graceful
+# "save and stop" (SDDP saves cuts and writes its outputs, a MIP writes
+# its incumbent; exit 4, or 5 when outputs are incomplete), the 2nd a fast
+# stop (optional outputs skipped; exit 5), the 3rd an immediate exit
+# (exit 6).  The webservice sends one SIGTERM per ``mode=force`` call, so
+# every stop request of the GUI becomes exactly one SIGTERM, and nothing
+# is ever timed out: a graceful stop may take minutes.  Only an explicit
+# ``mode=force`` request *after* the immediate-exit request asks the
+# webservice for ``mode=kill`` (SIGKILL, last resort).
+
+#: Stop stages, one per SIGTERM, then the explicit SIGKILL.
+STOP_STAGES = ("graceful", "fast", "immediate")
+STOP_STAGE_KILL = "kill"
+
+_STOP_STAGE_MESSAGES = {
+    "graceful": (
+        "Graceful stop requested (SIGTERM): gtopt finishes the current step, "
+        "saves cuts and writes its outputs, then stops. This may take a while; "
+        "stop again for a fast stop."
+    ),
+    "fast": (
+        "Fast stop requested (2nd SIGTERM): optional outputs are skipped; "
+        "cuts and status are still saved. Stop again to exit immediately."
+    ),
+    "immediate": (
+        "Immediate exit requested (3rd SIGTERM): outputs will be incomplete. "
+        "Use Force Stop to kill the process if it does not exit."
+    ),
+    STOP_STAGE_KILL: "SIGKILL requested: the process is killed, outputs are incomplete.",
+}
+
+#: gtopt exit codes of a run stopped on request -> ``stop_outcome``.
+STOP_EXIT_OUTCOMES = {4: "complete", 5: "incomplete", 6: "immediate"}
+_STOP_OUTCOME_MESSAGES = {
+    "complete": "Stopped on request: outputs complete",
+    "incomplete": "Stopped on request: outputs incomplete (cuts and status saved)",
+    "immediate": "Stopped immediately on request: outputs incomplete",
+}
+_EXIT_CODE_RE = re.compile(r"exited with code (\d+)")
+
+
+class StopEscalation:
+    """Per-job count of the stop requests sent (thread-safe)."""
+
+    def __init__(self) -> None:
+        self._levels: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    def level(self, token: str) -> int:
+        with self._lock:
+            return self._levels.get(token, 0)
+
+    def next_action(self, token: str, force: bool) -> tuple[str | None, str]:
+        """``(webservice mode, stage)`` of the next stop request.
+
+        Each request raises the stage by one SIGTERM (``mode=force`` at the
+        webservice); past the immediate-exit stage only an explicit *force*
+        sends ``mode=kill``, otherwise nothing is sent (mode ``None``).
+        """
+        with self._lock:
+            level = self._levels.get(token, 0)
+            if level < len(STOP_STAGES):
+                self._levels[token] = level + 1
+                return "force", STOP_STAGES[level]
+            if force:
+                return "kill", STOP_STAGE_KILL
+            return None, STOP_STAGES[-1]
+
+    def undo(self, token: str) -> None:
+        """The last request reached no process: do not count it."""
+        with self._lock:
+            level = self._levels.get(token, 0)
+            if level <= 1:
+                self._levels.pop(token, None)
+            else:
+                self._levels[token] = level - 1
+
+    def forget(self, token: str) -> None:
+        with self._lock:
+            self._levels.pop(token, None)
+
+    def reset(self) -> None:
+        """Forget every job (tests; a restarted service starts empty too)."""
+        with self._lock:
+            self._levels.clear()
+
+
+_stop_escalation = StopEscalation()
+
+
+def annotate_stopped_job(data: Any) -> Any:
+    """Mark a job that ended because it was asked to stop.
+
+    The webservice reports any non-zero exit as ``failed`` with
+    ``"gtopt exited with code N"``; exit 4 / 5 / 6 is a stop on request,
+    not a failure.  ``status`` is left unchanged (API compatibility);
+    ``stopped_on_request``, ``stop_outcome`` (``complete`` /
+    ``incomplete`` / ``immediate``) and ``stop_message`` are added.
+    """
+    if not isinstance(data, dict) or data.get("status") != "failed":
+        return data
+    match = _EXIT_CODE_RE.search(str(data.get("error") or ""))
+    outcome = STOP_EXIT_OUTCOMES.get(int(match.group(1))) if match else None
+    if outcome is not None:
+        data["stopped_on_request"] = True
+        data["stop_outcome"] = outcome
+        data["stop_message"] = _STOP_OUTCOME_MESSAGES[outcome]
+    return data
+
+
 @app.route("/api/solve/status/<token>", methods=["GET"])
 def get_solve_status(token):
     """Poll the webservice for the status of a submitted job.
@@ -857,7 +969,10 @@ def get_solve_status(token):
             timeout=30,
         )
         resp.raise_for_status()
-        return jsonify(resp.json())
+        data = annotate_stopped_job(resp.json())
+        if isinstance(data, dict) and data.get("status") in ("completed", "failed"):
+            _stop_escalation.forget(token)
+        return jsonify(data)
     except http_requests.ConnectionError:
         app.logger.warning("Webservice connection error on status token=%s", token)
         return (
@@ -1110,31 +1225,73 @@ def get_solve_monitor(token):
 
 @app.route("/api/solve/stop/<token>", methods=["POST"])
 def stop_solve(token):
-    """Stop a running solver job.
+    """Stop a running solver job: one escalation step per request.
 
-    Proxies to POST /api/jobs/:token/stop on the webservice.
+    Proxies to POST /api/jobs/:token/stop on the webservice.  gtopt
+    handles SIGTERM gracefully, so (see ``StopEscalation``):
 
-    Query parameters forwarded to the webservice:
-      mode=soft  (default) — Write the monitoring API stop-request file
-                  (sddp_stop_request.json) so the SDDP solver finishes the
-                  current iteration and saves cuts before stopping gracefully.
-      mode=force — Send SIGTERM to the process immediately (hard stop).
+      1st request  — SIGTERM: graceful stop; gtopt saves cuts and writes
+                     its outputs, then exits 4 (outputs complete) or 5.
+      2nd request  — 2nd SIGTERM: fast stop (optional outputs skipped).
+      3rd request  — 3rd SIGTERM: immediate exit (6).
+      later        — only with ``mode=force``: SIGKILL (webservice
+                     ``mode=kill``), the last resort; a plain request
+                     sends nothing more.
+
+    Query parameters:
+      mode=soft  (default) — next escalation step, never SIGKILL.
+      mode=force — next escalation step; SIGKILL once the immediate exit
+                   was already requested.
+
+    The webservice answer is returned with ``stage`` (``graceful`` /
+    ``fast`` / ``immediate`` / ``kill``), ``stop_requests`` (SIGTERMs sent
+    so far) and a stage ``message`` added.  Poll /api/solve/status: a job
+    stopped on request carries ``stopped_on_request``.
     """
     bad = _bad_job_token(token)
     if bad is not None:
         return bad
     mode = request.args.get("mode", "soft")
+    if mode not in ("soft", "force"):
+        return jsonify({"error": f'Invalid mode "{mode}". Accepted values: "soft", "force"'}), 400
+    ws_mode, stage = _stop_escalation.next_action(token, force=mode == "force")
+    if ws_mode is None:
+        return jsonify(
+            {
+                "mode": mode,
+                "stage": stage,
+                "stop_requests": _stop_escalation.level(token),
+                "message": _STOP_STAGE_MESSAGES[stage],
+                "stopped": False,
+            }
+        )
+    return _forward_stop(token, ws_mode, stage)
+
+
+def _forward_stop(token: str, ws_mode: str, stage: str):
+    """Send one stop step (``ws_mode``) to the webservice; see stop_solve."""
     try:
         resp = http_requests.post(
             f"{_webservice_url}/api/jobs/{token}/stop",
             headers=_ws_headers(token),
-            params={"mode": mode},
+            params={"mode": ws_mode},
             timeout=10,
         )
         resp.raise_for_status()
-        return jsonify(resp.json())
+        data = resp.json()
+        if not isinstance(data, dict):
+            data = {"result": data}
+        if data.get("stopped"):
+            data["message"] = _STOP_STAGE_MESSAGES[stage]
+        elif ws_mode == "force":
+            _stop_escalation.undo(token)  # nothing was signalled
+        data["stage"] = stage
+        data["stop_requests"] = _stop_escalation.level(token)
+        return jsonify(data)
     except http_requests.ConnectionError:
         app.logger.warning("Webservice connection error on stop token=%s", token)
+        if ws_mode == "force":
+            _stop_escalation.undo(token)  # nothing was signalled
         return (
             jsonify(
                 {
@@ -1149,7 +1306,12 @@ def stop_solve(token):
     except http_requests.HTTPError as e:
         status = e.response.status_code if e.response is not None else 502
         app.logger.warning("Webservice HTTP error on stop token=%s status=%s", token, status)
-        return jsonify({"error": f"Webservice error: {status}"}), status
+        if ws_mode == "force":
+            _stop_escalation.undo(token)
+        error = f"Webservice error: {status}"
+        if ws_mode == "kill" and status == 400:
+            error += " (this webservice cannot SIGKILL a job: mode=kill unsupported)"
+        return jsonify({"error": error}), status
     except Exception:
         return _internal_error_response("Unexpected error on stop token=%s", token)
 
@@ -1441,23 +1603,12 @@ def get_template(slug: str):
     return jsonify(_planning_json_to_case_data(planning, slug))
 
 
-def _validate_case(case_data: dict[str, Any]) -> dict[str, Any]:
-    """Run structural checks and return a ``{errors, warnings}`` dict.
-
-    Errors indicate that the case will fail to solve (duplicate UIDs,
-    missing required refs).  Warnings indicate smells that do not
-    necessarily cause a failure (buses with no connected element, empty
-    arrays, etc.).
-    """
-    errors: list[dict[str, Any]] = []
-    warnings: list[dict[str, Any]] = []
-
-    system = case_data.get("system") or {}
-
-    # Duplicate UIDs and name collection per element type
+def _check_uids_and_names(
+    system: dict[str, Any], errors: list[dict[str, Any]]
+) -> tuple[dict[str, set[str]], dict[str, set[int]]]:
+    """Duplicate uids / names and missing names; return the names and uids per type."""
     by_type_names: dict[str, set[str]] = {}
     by_type_uids: dict[str, set[int]] = {}
-
     for elem_type, items in system.items():
         if not isinstance(items, list):
             continue
@@ -1503,8 +1654,16 @@ def _validate_case(case_data: dict[str, Any]) -> dict[str, Any]:
                 names.add(str(name))
         by_type_names[elem_type] = names
         by_type_uids[elem_type] = uids
+    return by_type_names, by_type_uids
 
-    # Referential integrity: every field with a ``ref`` must resolve
+
+def _check_refs(
+    system: dict[str, Any],
+    by_type_names: dict[str, set[str]],
+    by_type_uids: dict[str, set[int]],
+    errors: list[dict[str, Any]],
+) -> None:
+    """Referential integrity: every field with a ``ref`` must resolve."""
     for elem_type, items in system.items():
         schema = ELEMENT_SCHEMAS.get(elem_type)
         if schema is None or not isinstance(items, list):
@@ -1555,8 +1714,11 @@ def _validate_case(case_data: dict[str, Any]) -> dict[str, Any]:
                         }
                     )
 
-    # Warning: buses with no connected element
-    bus_names = by_type_names.get("bus", set())
+
+def _check_isolated_buses(
+    system: dict[str, Any], bus_names: set[str], warnings: list[dict[str, Any]]
+) -> None:
+    """Warn about buses with no connected element."""
     referenced_buses: set[str] = set()
     for elem_type, items in system.items():
         schema = ELEMENT_SCHEMAS.get(elem_type)
@@ -1584,8 +1746,9 @@ def _validate_case(case_data: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    # Warning: simulation array empty
-    sim = case_data.get("simulation") or {}
+
+def _check_simulation_arrays(sim: dict[str, Any], warnings: list[dict[str, Any]]) -> None:
+    """Warn about empty simulation arrays."""
     for key, label in (
         ("block_array", "blocks"),
         ("stage_array", "stages"),
@@ -1600,6 +1763,24 @@ def _validate_case(case_data: dict[str, Any]) -> dict[str, Any]:
                     "message": f"No {label} defined (simulation.{key} is empty)",
                 }
             )
+
+
+def _validate_case(case_data: dict[str, Any]) -> dict[str, Any]:
+    """Run structural checks and return a ``{errors, warnings}`` dict.
+
+    Errors indicate that the case will fail to solve (duplicate UIDs,
+    missing required refs).  Warnings indicate smells that do not
+    necessarily cause a failure (buses with no connected element, empty
+    arrays, etc.).
+    """
+    errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+
+    system = case_data.get("system") or {}
+    by_type_names, by_type_uids = _check_uids_and_names(system, errors)
+    _check_refs(system, by_type_names, by_type_uids, errors)
+    _check_isolated_buses(system, by_type_names.get("bus", set()), warnings)
+    _check_simulation_arrays(case_data.get("simulation") or {}, warnings)
 
     return {
         "ok": not errors,

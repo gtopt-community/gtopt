@@ -33,6 +33,8 @@ CHECK_DEFAULTS: dict[str, str] = {
     "template_variables": "true",
     "duplicate_names": "true",
     "inactive_constraints": "true",
+    "linearity": "true",
+    "filter_keys": "true",
 }
 
 # Keys that are read from [global] (AI + color)

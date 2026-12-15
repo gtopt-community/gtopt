@@ -309,7 +309,8 @@ TEST_CASE("cut seal: sealed SDDP cut files (rows digest)")  // NOLINT
   SUBCASE("the writing run loads it")
   {
     const auto r = load(sealed, &key);
-    REQUIRE_MESSAGE(r.has_value(), r.error().message);
+    REQUIRE_MESSAGE(r.has_value(),
+                    (r ? std::string {} : std::string {r.error().message}));
     CHECK(r->count > 0);
   }
   SUBCASE("a sealed file without a key still has its digest checked")
@@ -367,7 +368,8 @@ TEST_CASE("cut seal: sealed SDDP cut files (rows digest)")  // NOLINT
   }
 }
 
-TEST_CASE("cut seal: overhead on a large cut set")  // NOLINT
+TEST_CASE("cut seal: overhead on a large cut set"
+          * doctest::test_suite("perf"))  // NOLINT
 {
   // 20 000 cuts x 50 coefficients through the row digest, timed: the
   // check is one SHA-256 pass over the rows (docs/cut-auditing.md).

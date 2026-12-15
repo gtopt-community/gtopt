@@ -13,9 +13,14 @@
 
 #include <gtopt/sealed_mode.hpp>
 
+#ifndef _WIN32
 // Defined only by a sealed link (`--defsym=gtopt_sealed_marker=main`):
-// its address is then non-null.  Never called.
+// its address is then non-null.  Never called.  Not on Windows: sealed
+// builds are Linux-only (cmake_local/SealedBuild.cmake), and GNU ld for
+// PE/COFF does not resolve a weak undefined reference to null (the
+// .refptr auto-import stub needs a definition: link error).
 extern "C" [[gnu::weak]] void gtopt_sealed_marker();
+#endif
 
 namespace gtopt::sealed
 {
@@ -31,9 +36,13 @@ std::atomic<bool>& testing_override() noexcept
 
 bool built_sealed() noexcept
 {
+#ifdef _WIN32
+  return false;  // sealed builds are Linux-only
+#else
   // A weak undefined symbol resolves to null in a normal link.  (Through
   // bit_cast: a plain `&f != nullptr` may be folded or warned about.)
   return std::bit_cast<std::uintptr_t>(&gtopt_sealed_marker) != 0;
+#endif
 }
 
 bool active() noexcept

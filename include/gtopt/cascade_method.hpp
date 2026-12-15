@@ -23,8 +23,10 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,6 +34,7 @@
 #include <vector>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/cascade_progress.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/cut_seal.hpp>
 #include <gtopt/lp_context.hpp>
@@ -63,11 +66,46 @@ struct InheritedCutStats
   int coeffs_unmapped {};
   int alpha_remapped {};
   int key_mismatches {};
+  /// Inherited rows not installed: the level's hot start had already
+  /// installed the same cut from the same base `cuts_input_file`.
+  int duplicates_skipped {};
   /// Inherited-bound check after the level's first iteration.
   double first_lower_bound {};
   double first_upper_bound {};
   bool lb_check_failed {false};
+  /// `inherit_cuts_lb_failed = purge` acted: the level's cuts were
+  /// removed after the failed check and it re-solved with its own cuts.
+  bool purged {false};
 };
+
+/// The level-end note of a failed inherited-bound check:
+/// whether the reported gap certifies convergence.
+[[nodiscard]] inline auto inherited_lb_check_note(bool purged) -> std::string
+{
+  return purged
+      ? std::string {
+            "the inherited cuts failed the bound check and were purged "
+            "(inherit_cuts_lb_failed = purge): the level's bounds and gap "
+            "come from its own cuts only"}
+      : std::string {
+            "the inherited cuts failed the bound check and were kept "
+            "(inherit_cuts_lb_failed = warn): the reported gap is NOT a "
+            "valid convergence certificate (it may be negative); set "
+            "inherit_cuts_lb_failed = purge or error to act on it"};
+}
+
+/// Suffix of a level's summary line after a failed inherited-bound
+/// check; empty when the check passed.
+[[nodiscard]] constexpr auto inherited_lb_summary_suffix(
+    const InheritedCutStats& stats) noexcept -> std::string_view
+{
+  if (!stats.lb_check_failed) {
+    return {};
+  }
+  return stats.purged ? " [inherited cuts purged]"
+                      : " [gap NOT certified: inherited cuts failed the "
+                        "bound check]";
+}
 
 /// Relative excess of a lower bound over an upper bound beyond @p tol
 /// (relative to max(1, |ub|)); nullopt when within tolerance or when
@@ -108,6 +146,9 @@ struct CascadeLevelStats
   ApertureSummary apertures {};
   /// Transfer accounting of the cuts this level inherited.
   InheritedCutStats inherited {};
+  /// Cuts installed from the level's own `sddp_options.cuts_input_file`
+  /// (0 when the level names none).
+  int input_cuts {};
 };
 
 /// `cascade_levels.csv` (one row per finished level, written through
@@ -123,11 +164,34 @@ struct CascadeLevelStats
 /// message to log, or nothing (the level sets `use_line_losses` itself,
 /// the effective value is not false, no loss mode is set, or `source`
 /// is empty: the false comes from the global options).
+///
+/// Also catches the mirror trap: the level sets
+/// `use_line_losses = true` WITHOUT a `line_losses_mode` while the
+/// effective options inherit `line_losses_mode = "none"` — the level
+/// would silently run lossless.  Pass the RAW effective options (before
+/// `resolve_inherited_line_loss_mode`); the check fires whether or not
+/// `source` is empty, because the "none" may come from the cascade base
+/// rather than a level.  A `line_losses_mode` the level declares itself
+/// (including an intentional "none") never triggers the check.
 [[nodiscard]] std::optional<std::string> cascade_inherited_loss_off(
     std::string_view level,
     const ModelOptions& level_options,
     const ModelOptions& effective,
     std::string_view source);
+
+/// Why the caller's base LP of a cascade would never be solved, so
+/// `build_solve_and_output()` may build a `PlanningLP::DeferCells` shell
+/// instead (`cascade_options.lazy_base_build`, default `true`): level 0
+/// swaps in its own `system_file`, or level 0 is inactive.  Only level 0
+/// can reuse the caller's LP.  Empty when the options are not a cascade,
+/// `lazy_base_build = false`, there are no levels, level 0 may reuse
+/// the base LP, or the cascade runs as the monolithic solver because it
+/// has fewer than 2 phases (`multi_phase_method_runs_monolithic`): the
+/// monolithic solver needs the base cells built.  `num_phases` counts the
+/// phases as `effective_num_phases()` does (an empty `phase_array` is one
+/// phase).
+[[nodiscard]] std::optional<std::string> cascade_deferred_base_reason(
+    const PlanningOptions& options, std::size_t num_phases);
 
 /**
  * @class CascadePlanningMethod
@@ -173,6 +237,19 @@ public:
     return m_owned_lps_.size();
   }
 
+  /// Observer installed on every level's SDDP solver: called after each
+  /// training iteration with the level index and the iteration result.
+  /// Returning `true` asks that level's solver to stop (the same
+  /// cooperative stop as a signal): the level ends at its safe point and
+  /// stays `in_progress` in `cascade_progress.json`, so `--hot-start`
+  /// resumes it.  Used by tests to stop a level at a deterministic point.
+  using LevelIterationCallback =
+      std::function<bool(std::size_t level_idx, const SDDPIterationResult&)>;
+  void set_level_iteration_callback(LevelIterationCallback cb) noexcept
+  {
+    m_level_iteration_callback_ = std::move(cb);
+  }
+
 protected:
   /// Audit every active level against a nonanticipative scene merge of
   /// @p sim: the level's effective SDDP options
@@ -185,6 +262,9 @@ protected:
   /// Build SDDPOptions for a level, overriding base with level solver opts.
   /// @param level_solver      Per-level solver configuration (may be absent).
   /// @param remaining_budget  Global iteration budget remaining (-1 = no cap).
+  /// @param level_index       Index of the level within `level_array`
+  ///                          (0 = first level; the level-0 iteration
+  ///                          default applies only at index 0).
   ///
   /// ``protected`` (not ``private``) so unit-test subclasses can wrap
   /// it via a public ``test_build_level_sddp_opts`` shim and pin the
@@ -192,10 +272,20 @@ protected:
   /// see ``test/source/test_cascade_method.cpp::TestableCascade``.
   [[nodiscard]] auto build_level_sddp_opts(
       const std::optional<CascadeLevelMethod>& level_solver,
-      int remaining_budget) const -> SDDPOptions;
+      int remaining_budget,
+      std::size_t level_index = 0) const -> SDDPOptions;
+
+  /// The stopping options of @p level as stored in the checkpoint
+  /// (`cascade_progress.json`): uncapped by the budget.
+  /// @param level_index  Index of @p level within `level_array`, so the
+  ///                     level-0 iteration default is fingerprinted too.
+  [[nodiscard]] auto level_fingerprint(const CascadeLevel& level,
+                                       std::size_t level_index = 0) const
+      -> CascadeLevelFingerprint;
 
 private:
-  /// Clone Planning data with model option overrides applied.
+  /// Clone Planning data with @p model_opts as its complete model options
+  /// (the level's base ⊕ its overrides, already resolved by the caller).
   [[nodiscard]] static auto clone_planning_with_overrides(
       const Planning& source, const ModelOptions& model_opts) -> Planning;
 
@@ -220,6 +310,8 @@ private:
   /// (`integrity_options.cascade_cut_seal`, default on); created when
   /// solve() starts, wiped when it returns.
   std::optional<CutSealKey> m_seal_key_ {};
+  /// See set_level_iteration_callback().
+  LevelIterationCallback m_level_iteration_callback_ {};
 
   /// True when @p path lives directly in m_tmp_dir_, i.e. it is a
   /// level-to-level hand-off file this run created (and may delete).

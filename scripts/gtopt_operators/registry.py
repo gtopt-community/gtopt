@@ -70,6 +70,9 @@ Operators shipped outside this repository register an extra
 ``sources.toml`` through the ``gtopt.operators`` entry-point group: the
 entry point must resolve to an importable package that contains a
 ``sources.toml``; it overrides a built-in operator with the same id.
+Closed by default: such entry points are read only with
+``GTOPT_ALLOW_EXTERNAL_OPERATORS=1`` (logged as a warning); otherwise
+they are ignored with a warning naming them.
 """
 
 from __future__ import annotations
@@ -77,6 +80,8 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import importlib.util
+import logging
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -106,6 +111,11 @@ BUILTIN_OPERATORS = ("cen", "amm", "eor", "coes", "xm", "aemo")
 
 #: Entry-point group for operators shipped by other packages.
 ENTRY_POINT_GROUP = "gtopt.operators"
+
+#: Opt-in to operators registered by other packages (closed by default).
+ALLOW_EXTERNAL_OPERATORS_ENV = "GTOPT_ALLOW_EXTERNAL_OPERATORS"
+
+log = logging.getLogger(__name__)
 
 _KNOWN_DATASET_KEYS = frozenset(
     {
@@ -443,11 +453,30 @@ def _package_sources(package: str) -> Path:
 
 
 def _entry_point_packages() -> dict[str, str]:
+    """Operators other packages register (only on explicit opt-in)."""
     try:
         eps = importlib.metadata.entry_points(group=ENTRY_POINT_GROUP)
     except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
         return {}
-    return {ep.name: ep.value.split(":")[0] for ep in eps}
+    found = {ep.name: ep.value.split(":")[0] for ep in eps}
+    if not found:
+        return {}
+    names = ", ".join(f"{k} ({v})" for k, v in sorted(found.items()))
+    if os.environ.get(ALLOW_EXTERNAL_OPERATORS_ENV, "") in ("", "0"):
+        log.warning(
+            "ignoring operators registered outside gtopt (%s entry points): "
+            "%s; set %s=1 to load them",
+            ENTRY_POINT_GROUP,
+            names,
+            ALLOW_EXTERNAL_OPERATORS_ENV,
+        )
+        return {}
+    log.warning(
+        "%s is set: loading operators registered outside gtopt: %s",
+        ALLOW_EXTERNAL_OPERATORS_ENV,
+        names,
+    )
+    return found
 
 
 @cache

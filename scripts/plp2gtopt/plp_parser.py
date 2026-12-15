@@ -39,6 +39,7 @@ from .ralco_parser import RalcoParser
 from .gnl_parser import GnlParser
 from .laja_parser import LajaParser
 from .maule_parser import MauleParser
+from .manqeco_parser import ManqecoParser
 from .compressed_open import find_compressed_path, resolve_compressed_path
 
 logger = logging.getLogger(__name__)
@@ -46,13 +47,9 @@ logger = logging.getLogger(__name__)
 # PLP input files that plp2gtopt knows about but does not convert:
 # (file name, what it holds, status note).  Each one present in the
 # input directory is reported with a WARNING, never ignored silently.
-UNSUPPORTED_PLP_FILES: tuple[tuple[str, str, str], ...] = (
-    (
-        "plpmanqeco.dat",
-        "ecological minimum flows (caudales ecologicos)",
-        "not modelled yet",
-    ),
-)
+# plpmanqeco.dat left this list with (eco_flow_writer.py);
+# ``--eco-flow-mode drop`` keeps its old warn-and-ignore behaviour.
+UNSUPPORTED_PLP_FILES: tuple[tuple[str, str, str], ...] = ()
 
 
 class PLPParser:
@@ -148,6 +145,22 @@ class PLPParser:
                 p = parser_class(opt_path)
                 p.parse(self.parsed_data)
                 self.parsed_data[name] = p
+
+        # plpmanqeco.dat: ecological minimum flows.
+        manqeco_path = _opt("plpmanqeco.dat")
+        if manqeco_path is not None:
+            if str(
+                self._options.get("eco_flow_mode") or "cap"
+            ) == "drop" and not self._options.get("eco_flow_mode_for"):
+                logger.warning(
+                    "%s (ecological minimum flows) is present but ignored"
+                    " (--eco-flow-mode drop)",
+                    manqeco_path,
+                )
+            else:
+                mq = ManqecoParser(manqeco_path)
+                mq.parse(self.parsed_data)
+                self.parsed_data["manqeco_parser"] = mq
 
         for filename, content, issue in UNSUPPORTED_PLP_FILES:
             found = _opt(filename)

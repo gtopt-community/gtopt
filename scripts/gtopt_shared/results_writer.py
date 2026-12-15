@@ -7,9 +7,19 @@ The inverse of :mod:`gtopt_shared.results_reader`: the importers
 the time grid of the case they converted, and :meth:`ImportedResults.write`
 lays them out exactly as a ``gtopt`` run of that case would:
 
-* ``<Class>/<field>.parquet/scene=<S>/phase=<P>/part.parquet`` -- one
-  hive partition per (scene, phase) of the planning (``scene=0`` /
-  ``phase=0`` when the planning has no ``scene_array`` / ``phase_array``),
+* the planning's ``output_partition`` (resolved as gtopt does: unset ->
+  ``per_scene``):
+
+  - ``per_scene``: ``<Class>/<field>.parquet/scene=<S>/part.parquet`` --
+    one file per (stream, scene), one row group per phase in phase order
+    (empty phases skipped), an explicit int32 ``phase`` column last,
+    statistics on ``phase`` / ``stage`` only, and the key-value metadata
+    ``gtopt.output_partition = per_scene``;
+  - ``per_phase``: ``<Class>/<field>.parquet/scene=<S>/phase=<P>/
+    part.parquet`` -- one hive partition per (scene, phase);
+
+  (``scene=0`` / ``phase=0`` when the planning has no ``scene_array`` /
+  ``phase_array``),
 * the long schema ``scenario, stage, block, uid`` (``int32``) ``value``
   (``float32`` after rounding to ``output_round_decimals`` = 7, as gtopt
   does by default; ``float64`` without rounding when the planning asks
@@ -25,7 +35,9 @@ lays them out exactly as a ``gtopt`` run of that case would:
   ``planning.json`` (the converted planning) and a ``README.md``.
 
 ``output_format = csv`` in the planning gives gtopt's CSV shards instead
-(``<field>_s<S>_p<P>.csv``, compressed per ``output_compression``).
+(``<field>_s<S>.csv`` with the ``phase`` column under ``per_scene``,
+``<field>_s<S>_p<P>.csv`` under ``per_phase``; compressed per
+``output_compression``).
 
 Units are gtopt's (MW, $/MWh, m3/s, the reservoir's own volume unit, MWh
 for batteries); converting the source's units is the importer's job.
@@ -54,6 +66,7 @@ import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
 from gtopt_shared.case_reader import TimeGrid
+from gtopt_shared.json_input import find_json_file, json_files_in, load_json
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +74,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_ROUND_DECIMALS = 7
 #: gtopt's default ``output_compression``.
 DEFAULT_COMPRESSION = "zstd"
+#: gtopt's default ``output_partition`` (``PlanningOptionsLP``).
+DEFAULT_PARTITION = "per_scene"
+#: Values of ``output_partition``.
+OUTPUT_PARTITIONS = ("per_phase", "per_scene")
 
 SOLUTION_HEADER = (
     "scene",
@@ -401,6 +418,34 @@ class ImportedResults:
         fmt = str(self.options.get("output_format") or "parquet")
         return "csv" if fmt == "csv" else "parquet"
 
+    def _partition(self) -> str:
+        """``output_partition`` as gtopt resolves it (unset -> per_scene)."""
+        value = self.options.get("output_partition")
+        if value is None or value == "":
+            return DEFAULT_PARTITION
+        value = str(value)
+        if value not in OUTPUT_PARTITIONS:
+            raise ValueError(
+                f"output_partition {value!r}: expected one of {OUTPUT_PARTITIONS}"
+            )
+        return value
+
+    def _parquet_compression(self) -> str | None:
+        comp = self._compression()
+        return None if comp in ("", "none", "uncompressed") else comp
+
+    def _write_csv(self, table: pa.Table, base: Path, name: str) -> Path:
+        base.mkdir(parents=True, exist_ok=True)
+        comp = self._compression()
+        ext = {"zstd": ".csv.zst", "gzip": ".csv.gz"}.get(comp, ".csv")
+        path = base / f"{name}{ext}"
+        if ext == ".csv":
+            pacsv.write_csv(table, path)
+        else:
+            with pa.CompressedOutputStream(str(path), comp) as out:
+                pacsv.write_csv(table, out)
+        return path
+
     def _table(
         self,
         cell: Cell,
@@ -455,25 +500,57 @@ class ImportedResults:
             )
             part.mkdir(parents=True, exist_ok=True)
             path = part / "part.parquet"
-            comp = self._compression()
             pq.write_table(
                 table,
                 path,
-                compression=None if comp in ("", "none", "uncompressed") else comp,
+                compression=self._parquet_compression(),
                 use_dictionary=list(_SCHEMA_IDS),
                 column_encoding={"value": "BYTE_STREAM_SPLIT"},
                 write_statistics=False,
             )
             return path
-        base.mkdir(parents=True, exist_ok=True)
-        comp = self._compression()
-        ext = {"zstd": ".csv.zst", "gzip": ".csv.gz"}.get(comp, ".csv")
-        path = base / f"{fld}_s{cell.scene_uid}_p{cell.phase_uid}{ext}"
-        if ext == ".csv":
-            pacsv.write_csv(table, path)
-        else:
-            with pa.CompressedOutputStream(str(path), comp) as out:
-                pacsv.write_csv(table, out)
+        return self._write_csv(
+            table, base, f"{fld}_s{cell.scene_uid}_p{cell.phase_uid}"
+        )
+
+    def _write_scene(
+        self,
+        tables: list[tuple[Cell, pa.Table]],
+        cls: str,
+        fld: str,
+        scene_uid: int,
+    ) -> Path:
+        """``per_scene``: the phase tables of one scene (in phase order) as
+        one file, an int32 ``phase`` column appended to each."""
+        with_phase = [
+            t.append_column("phase", pa.array([c.phase_uid] * t.num_rows, pa.int32()))
+            for c, t in tables
+        ]
+        base = Path(self._out) / cls
+        if self._format() != "parquet":
+            return self._write_csv(
+                pa.concat_tables(with_phase), base, f"{fld}_s{scene_uid}"
+            )
+        part = base / f"{fld}.parquet" / f"scene={scene_uid}"
+        part.mkdir(parents=True, exist_ok=True)
+        path = part / "part.parquet"
+        schema = with_phase[0].schema.with_metadata(
+            {"gtopt.output_partition": "per_scene"}
+        )
+        with pq.ParquetWriter(
+            path,
+            schema,
+            compression=self._parquet_compression(),
+            use_dictionary=[*_SCHEMA_IDS, "phase"],
+            column_encoding={"value": "BYTE_STREAM_SPLIT"},
+            write_statistics=["phase", "stage"],
+        ) as writer:
+            for table in with_phase:
+                if table.num_rows:  # one row group per non-empty phase
+                    writer.write_table(
+                        table.replace_schema_metadata(schema.metadata),
+                        row_group_size=table.num_rows,
+                    )
         return path
 
     def _cell_cost(self, cell: Cell) -> float:
@@ -552,12 +629,24 @@ class ImportedResults:
         self._out.mkdir(parents=True, exist_ok=True)
         self._expand_batteries()
         cells = planning_cells(self.planning, self.grid)
+        per_scene = self._partition() == "per_scene"
+        scenes: dict[int, list[Cell]] = {}
+        for cell in cells:
+            scenes.setdefault(cell.scene_uid, []).append(cell)
         files: list[Path] = []
         for store, per_stage in ((self.block_data, False), (self.stage_data, True)):
             for (cls, fld), series in sorted(store.items()):
                 if not series:
                     continue
                 keep = fld.endswith("_dual")
+                if per_scene:
+                    for scene_uid, scene_cells in scenes.items():
+                        tables = [
+                            (c, self._table(c, series, per_stage, keep))
+                            for c in scene_cells
+                        ]
+                        files.append(self._write_scene(tables, cls, fld, scene_uid))
+                    continue
                 for cell in cells:
                     files.append(
                         self._write_table(
@@ -636,16 +725,17 @@ class ImportedResults:
 def find_planning_json(case_dir: Path) -> Path:
     """The planning JSON a converter wrote into ``case_dir``.
 
-    ``<case_dir>/<case_dir.name>.json`` when it exists, else the only
-    ``*.json`` there holding a ``system`` block.
+    ``<case_dir>/<case_dir.name>.json`` (or its ``.json.gz`` /
+    ``.json.zst`` variant) when it exists, else the only ``*.json*``
+    there holding a ``system`` block.
     """
-    own = case_dir / f"{case_dir.name}.json"
-    if own.is_file():
+    own = find_json_file(case_dir / f"{case_dir.name}.json")
+    if own is not None:
         return own
     found = []
-    for p in sorted(case_dir.glob("*.json")):
+    for p in json_files_in(case_dir):
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = load_json(p)
         except (OSError, ValueError):
             continue
         if isinstance(data, dict) and "system" in data and "simulation" in data:
@@ -658,8 +748,8 @@ def find_planning_json(case_dir: Path) -> Path:
 
 
 def load_planning(path: Path) -> dict[str, Any]:
-    """Read a planning JSON."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    """Read a planning JSON (``.json``, ``.json.gz`` or ``.json.zst``)."""
+    data = load_json(path)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: not a planning JSON object")
     return data

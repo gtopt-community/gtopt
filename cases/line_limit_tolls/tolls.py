@@ -22,9 +22,16 @@ Assumptions (stated in the README): VATT = 7.5 M$/yr, split allocation
 from __future__ import annotations
 
 import argparse
-import csv
 import json
+import sys
 from pathlib import Path
+
+# gtopt_shared of THIS checkout (cases/<case>/ -> <checkout>/scripts).
+_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+if (_SCRIPTS / "gtopt_shared").is_dir() and str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+from gtopt_shared import output_reader  # pylint: disable=wrong-import-position
 
 MODES = ("lossless", "flow", "sending", "full")
 VATT = 7.5e6  # $/yr, assumed annual value of the line (AVI + COMA)
@@ -32,17 +39,17 @@ A_SHARE = 0.5  # split allocation: half of the loss at each end
 CASE_DIR = Path(__file__).resolve().parent
 
 
-def _read(path: Path) -> dict[tuple[int, int], float]:
-    """``(block, uid) -> value`` of a long-form CSV output (missing → {})."""
-    if not path.exists():
-        path = path.with_name(path.stem + "_s0_p0.csv")
-    if not path.exists():
+def _read(out: Path, stem: str) -> dict[tuple[int, int], float]:
+    """``(block, uid) -> value`` of result stream *stem* (``"Class/field"``)
+    in any output layout (``per_scene`` / ``per_phase`` shards, Parquet or
+    a single CSV) via :mod:`gtopt_shared.output_reader` (missing → {})."""
+    df = output_reader.read_stream_pandas(out, stem)
+    if df is None:
         return {}
-    with path.open(encoding="utf-8") as fh:
-        return {
-            (int(r["block"]), int(r["uid"])): float(r["value"])
-            for r in csv.DictReader(fh)
-        }
+    return {
+        (int(b), int(u)): float(v)
+        for b, u, v in zip(df["block"], df["uid"], df["value"].fillna(0.0), strict=True)
+    }
 
 
 def _segment_slope(flow: float, coef: float, tmax: float, k: int) -> float:
@@ -63,11 +70,11 @@ def analyse(mode: str, out: Path) -> list[dict[str, float]]:
         int(b["uid"]): float(b["duration"]) for b in case["simulation"]["block_array"]
     }
     lmax = {int(d["uid"]): d["lmax"][0] for d in case["system"]["demand_array"]}
-    pi = _read(out / "Bus" / "balance_dual.csv")
-    flow = _read(out / "Line" / "flow_sol.csv")
-    loss = _read(out / "Line" / "loss_sol.csv")
-    thermal = _read(out / "Line" / "thermalp_dual.csv")
-    rc_f = _read(out / "Line" / "flow_cost.csv")
+    pi = _read(out, "Bus/balance_dual")
+    flow = _read(out, "Line/flow_sol")
+    loss = _read(out, "Line/loss_sol")
+    thermal = _read(out, "Line/thermalp_dual")
+    rc_f = _read(out, "Line/flow_cost")
     a = 0.0 if mode == "lossless" else A_SHARE
     rows = []
     for blk in sorted(dur):

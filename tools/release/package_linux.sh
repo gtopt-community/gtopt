@@ -38,18 +38,19 @@ set -euo pipefail
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
 
-build_dir="" version="" out_dir="" highs_license=""
+build_dir="" version="" out_dir="" highs_license="" bundle_gcc_runtime=0
 while (($#)); do
   case $1 in
     --build-dir) build_dir=$2; shift 2 ;;
     --version) version=$2; shift 2 ;;
     --out-dir) out_dir=$2; shift 2 ;;
     --highs-license) highs_license=$2; shift 2 ;;
+    --bundle-gcc-runtime) bundle_gcc_runtime=1; shift ;;
     *) die "unknown option: $1" ;;
   esac
 done
 [[ -n $build_dir && -n $version && -n $out_dir ]] ||
-  die "usage: $0 --build-dir DIR --version X.Y.Z --out-dir DIR [--highs-license FILE]"
+  die "usage: $0 --build-dir DIR --version X.Y.Z --out-dir DIR [--highs-license FILE] [--bundle-gcc-runtime]"
 
 for tool in cmake patchelf objcopy strip ldd tar zstd gzip; do
   command -v "$tool" >/dev/null || die "missing tool: $tool"
@@ -75,6 +76,12 @@ allowed_plugins=(libgtopt_solver_osi.so libgtopt_solver_highs.so)
 # (libssl3/libssl3t64, pulled in by Arrow) stays a system dependency so it
 # keeps receiving distribution security updates.
 system_lib_re='^(linux-vdso|ld-linux|libc|libm|libmvec|libdl|libpthread|librt|libresolv|libutil|libstdc\+\+|libgcc_s|libssl|libcrypto)\.so'
+# --bundle-gcc-runtime: the build compiler's libstdc++ / libgcc_s are newer
+# than the target distribution's (GCC 15 from the toolchain PPA on Ubuntu
+# 24.04), so they are copied into lib/ like any other dependency.
+if ((bundle_gcc_runtime)); then
+  system_lib_re='^(linux-vdso|ld-linux|libc|libm|libmvec|libdl|libpthread|librt|libresolv|libutil|libssl|libcrypto)\.so'
+fi
 
 say "Installing into staging tree"
 cmake --install "$build_dir" --prefix "$stage" >/dev/null

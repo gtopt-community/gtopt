@@ -23,7 +23,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data,
 {
   const auto file = gtopt::fuzz::write_input("root.basis", data, size);
   try {
-    (void)gtopt::load_basis(file);
+    [[maybe_unused]] const auto result = gtopt::load_basis(file);
   } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
   }
   return 0;

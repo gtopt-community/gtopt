@@ -41,16 +41,13 @@
 
 using namespace gtopt;
 
-TEST_CASE(
-    "set_mip_start - accepted + re-solves to optimum per MIP plugin")  // NOLINT
+TEST_CASE("set_mip_start - accepted + re-solves to optimum per MIP plugin"
+          * doctest::test_suite("solver_matrix"))  // NOLINT
 {
-  auto& reg = SolverRegistry::instance();
-  reg.load_all_plugins();
-
   bool tested_any = false;
   // exact_mip_solvers() drops LP-only backends (e.g. clp — covered by the
   // decline test) and cuOpt (thread-unsafe B&B logger; see helper doc).
-  for (const auto& name : gtopt::solver_test::exact_mip_solvers()) {
+  for (const auto& name : gtopt::solver_test::sweep_mip_solvers()) {
     tested_any = true;
     CAPTURE(name);  // logs the failing plugin name under ctest
 

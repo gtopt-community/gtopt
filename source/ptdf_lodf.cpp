@@ -18,6 +18,7 @@
 
 #include <gtopt/ptdf_lodf.hpp>
 #include <gtopt/sparse_lu.hpp>
+#include <gtopt/std_compat.hpp>
 
 namespace gtopt::ptdf
 {
@@ -92,7 +93,7 @@ namespace
   if (n < 0) {
     return std::unexpected(std::format("negative bus count {}", n));
   }
-  for (const auto& [i, br] : std::views::enumerate(branches)) {
+  for (const auto& [i, br] : gtopt::compat::enumerate(branches)) {
     if (br.from < 0 || br.from >= n || br.to < 0 || br.to >= n) {
       return std::unexpected(
           std::format("branch {}: terminal out of range ({} -> {}, {} buses)",
@@ -373,7 +374,8 @@ std::expected<std::shared_ptr<const Glodf>, std::string> PtdfNetwork::glodf(
 {
   std::vector<int> key(outaged.begin(), outaged.end());
   std::ranges::sort(key);
-  key.erase(std::ranges::unique(key).begin(), key.end());
+  const auto duplicates = std::ranges::unique(key);
+  key.erase(duplicates.begin(), duplicates.end());
   if (key.empty()) {
     return std::unexpected(std::string {"GLODF: empty outage set"});
   }

@@ -1,0 +1,5 @@
+BarINum,BarNom,BarFOpe,BarFecOpeIni,BarFecOpeFin,BarFacPen,BarSis,BarEmp,BarAux,CenFalFBarAlt,CenFalBarAlt,BarFPri,BarPriAso
+1,Norte 220,T,*,*,1,SIC Norte,CNE,CNE,F,Norte 220,T,Norte 220
+2,Centro 220,T,*,*,1,SIC Centro,CNE,CNE,F,Centro 220,T,Centro 220
+3,Sur 154,T,*,*,1,SIC Sur,CNE,CNE,F,Sur 154,T,Sur 154
+4,Futura 220,F,MesEne-2012,*,1,SIC Sur,CNE,CNE,F,Futura 220,T,Futura 220

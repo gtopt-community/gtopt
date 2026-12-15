@@ -22,14 +22,13 @@
 #include <string>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/plant_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -93,7 +92,7 @@ Solved solve_with_plant(std::string_view plant_json)
   json += plant_json;
   json += fixture_tail;
 
-  auto planning = daw::json::from_json<Planning>(json, StrictParsePolicy);
+  auto planning = gtopt::test_json::planning_from_json_strict(json);
   PlanningLP planning_lp(std::move(planning));
   auto result = planning_lp.resolve();
   REQUIRE(result.has_value());

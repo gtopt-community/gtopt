@@ -13,13 +13,15 @@ Inputs:
 Output: one case directory whose stages follow
 :mod:`gtopt_daily.calendar`, every base schedule resampled
 (:mod:`gtopt_daily.resample`), the PCP overlay applied to phase 0, and a
-two-level cascade (design doc sections 4.2 / 4.3):
+two-step cascade (design doc sections 4.2 / 4.3):
 
-* ``L0_lp``: every phase LP (``continuous_phases = "all"``) — converges
-  the water values;
-* ``L1_week1_mip``: only phase 0 integer (``continuous_phases = "1:"``),
-  inheriting every cut — the UC week as a MIP with the LP tail spliced
-  through the cuts.
+* step 1, the LP levels, every phase LP (``continuous_phases = "all"``) —
+  converge the water values: plp2gtopt's standard cascade (``warmup``,
+  ``uninodal``, ``transport``, ``full_network``; ``--sddp-levels plp``,
+  the default) or one ``L0_lp`` level (``--sddp-levels single``);
+* step 2, ``L1_week1_mip``: only phase 0 integer
+  (``continuous_phases = "1:"``), inheriting every cut — the UC week as a
+  MIP with the LP tail spliced through the cuts.
 
 ``daily_build_report.json`` lists the layout, the name-map coverage, every
 unmatched element and every parameter conflict with the rule applied.
@@ -34,6 +36,7 @@ import shutil
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -44,16 +47,64 @@ from gtopt_daily.base import BaseCase, find_case_json, load_base
 from gtopt_daily.calendar import Layout, LayoutOptions, build_layout
 from gtopt_daily.emissions import add_emissions, unit_fuels
 from gtopt_daily.names import load_aliases
-from gtopt_daily.pcp_overlay import OverlayOptions, apply_overlay
+from gtopt_daily.pcp_base import (
+    BASE_MODES,
+    PcpBaseInputs,
+    apply_pcp_base,
+    default_hydro_map_path,
+    load_hydro_elements,
+    load_hydro_map,
+    make_grid,
+    merge_model_options,
+    stash_base_files,
+)
+from gtopt_daily.pcp_overlay import (
+    OverlayOptions,
+    OverlayReport,
+    apply_overlay,
+    overlay_initial_states,
+)
 from gtopt_daily.pmin_check import (
     DEFAULT_BATTERY_STANDING_LOSS,
     reconcile_battery_close,
     reconcile_initial_states,
     reconcile_pmin,
 )
-from gtopt_daily.resample import Resampler, make_resampler, resample_file
+from gtopt_daily.uc_grid import (
+    apply_uc_grid,
+    cells_per_day,
+    mixed_fixed_cells,
+    parse_uc_grid,
+)
+from gtopt_daily.snowmelt import (
+    DEFAULT_SNOWMELT_APERTURES,
+    PHASE_FIELD,
+    aperture_composition,
+    base_stage_dependence,
+    describe_composition,
+    flag_daily_phases,
+    plan_apertures,
+    stage_inflow,
+)
+from gtopt_daily.resample import (
+    Resampler,
+    make_resampler,
+    resample_file,
+    resample_inline_system,
+)
+from gtopt_shared.aperture_merge import (
+    PHASE_PROBABILITIES_FIELD,
+    deshielo_warning,
+    format_ranges,
+)
+from gtopt_shared.cli_flags import apply_spill_om_cost
+from gtopt_shared.json_input import load_json
+from gtopt_shared.scene_exchange import apply_exchange_groups
 
 _LOG = logging.getLogger("gtopt_daily.builder")
+
+#: Classes whose resampled PLP files ``--base pcp`` rebuilds.
+PCP_FILE_CLASSES = ("Generator", "Line", "Battery", "Demand", "Commitment")
 
 _MONTHS = (
     "january",
@@ -74,6 +125,12 @@ _MONTHS = (
 _SKIP_NAMES = frozenset({"README.md", "logs"})
 
 METHODS = ("cascade", "sddp")
+#: LP levels of the cascade ahead of the MIP level: ``plp`` = plp2gtopt's
+#: default cascade (warmup 1 aperture -> uninodal 4 -> transport 8 ->
+#: full_network all), ``single`` = one ``L0_lp`` level (the old layout).
+SDDP_LEVELS = ("plp", "single")
+#: Name of the MIP (PCP week) level.
+MIP_LEVEL = "L1_week1_mip"
 
 
 @dataclass
@@ -83,11 +140,33 @@ class BuildOptions:
     layout: LayoutOptions = field(default_factory=LayoutOptions)
     overlay: OverlayOptions = field(default_factory=OverlayOptions)
     method: str = "cascade"
-    lp_iterations: int = 30
-    mip_iterations: int = 3
+    #: Fixed iteration caps of the LP level (L0, or the plain SDDP) and the
+    #: MIP level (L1).  None (default): no cap is written and the base's
+    #: ``sddp_options.max_iterations`` is dropped, so every level stops on
+    #: gtopt's convergence criteria (``convergence_mode``) with gtopt's own
+    #: ``max_iterations`` default as the safety cap.  An int restores the
+    #: fixed-count behaviour (the old defaults were 30 and 3).
+    lp_iterations: int | None = None
+    mip_iterations: int | None = None
+    #: LP levels ahead of the MIP level (:data:`SDDP_LEVELS`).
+    sddp_levels: str = "plp"
     name: str | None = None
     aliases_file: Path | None = None
     force: bool = False
+    #: Electrical base of every phase: ``plp`` (default: the PLP network and
+    #: fleet, the PCP overlaid on phase 0) or ``pcp`` (the PCP network and
+    #: fleet in every phase, the PLP hydro model / calendar / scenarios;
+    #: see :mod:`gtopt_daily.pcp_base`).
+    base: str = "plp"
+    #: PCP unit -> plant map (``plexos_hydro_map.csv``) for ``base = pcp``;
+    #: None = the packaged table when present, else the ``_U<n>`` rule.
+    hydro_map_file: Path | None = None
+    #: ``--base pcp``: keep the PCP hydro units (``units``) or absorb them
+    #: into the PLP turbine generator (``absorb``)
+    hydro_units: str = "units"
+    #: Commitment grid of the PCP week (``gtopt_daily.uc_grid``), e.g.
+    #: ``"1h:2d,2h:1d,4h:rest"``; None = one commitment per (hourly) block.
+    uc_grid: str | None = None
     #: Emission accounting from the PCP fuels (gtopt_daily.emissions).
     emissions: bool = True
     #: Carbon price [USD/tCO2e] on the global_ghg zone; None = accounting only.
@@ -116,22 +195,44 @@ class BuildOptions:
     #: Calendar year of the first stage for the per-year prices (default:
     #: the year of the programme day).
     price_start_year: int | None = None
+    #: Snowmelt (PLP FDesh) phases (gtopt_daily.snowmelt): ``rebuild``
+    #: = stagewise-independent apertures (no Phase.hydro_dependent);
+    #: ``keep`` = PLP parity, Phase.hydro_dependent (``--legacy-profile
+    #: cen`` only).
+    snowmelt_apertures: str = DEFAULT_SNOWMELT_APERTURES
+    #: ``--legacy-profile`` in effect (recorded in the report).
+    legacy_profile: str | None = None
+    #: ``model_options.spill_om_cost`` [USD/hm3] (``--spill-om-cost``):
+    #: None keeps the base case's value, else the converter default 0.1;
+    #: a number (0 = off) replaces it.
+    spill_om_cost: float | None = None
 
     def social_costs_on(self) -> bool:
         """True when a social price is asked for."""
         return self.carbon_price_schedule != "off" or self.local_pollutants != "off"
 
 
-def _phase_apertures(base: BaseCase) -> list[list[int]]:
-    """Aperture list of the base phase of every base stage."""
+def _phase_apertures(base: BaseCase) -> list[dict[str, Any]]:
+    """Aperture fields of the base phase of every base stage.
+
+    ``apertures`` and, when the base has it, the parallel
+    ``aperture_probabilities`` (plp2gtopt writes it for merged repeats).
+    """
     sim = base.simulation
     n_st = len(sim["stage_array"])
-    out: list[list[int]] = [[] for _ in range(n_st)]
+    out: list[dict[str, Any]] = [{"apertures": []} for _ in range(n_st)]
     for ph in sim.get("phase_array", []):
         first = int(ph.get("first_stage", 0))
         count = int(ph.get("count_stage", n_st - first))
+        fields: dict[str, Any] = {
+            "apertures": [int(a) for a in ph.get("apertures", [])]
+        }
+        if ph.get(PHASE_PROBABILITIES_FIELD):
+            fields[PHASE_PROBABILITIES_FIELD] = [
+                float(w) for w in ph[PHASE_PROBABILITIES_FIELD]
+            ]
         for s in range(first, min(first + count, n_st)):
-            out[s] = [int(a) for a in ph.get("apertures", [])]
+            out[s] = fields
     return out
 
 
@@ -169,8 +270,21 @@ def set_phase0_cycle_close(
     return n
 
 
-def make_simulation(base: BaseCase, layout: Layout) -> dict[str, Any]:
-    """The ``simulation`` section of the new case."""
+def make_simulation(
+    base: BaseCase,
+    layout: Layout,
+    snowmelt_apertures: str = DEFAULT_SNOWMELT_APERTURES,
+    base_dependence: list[bool] | None = None,
+) -> dict[str, Any]:
+    """The ``simulation`` section of the new case.
+
+    ``base_dependence`` (per base stage, :func:`base_stage_dependence`)
+    marks the snowmelt phases (``hydro_dependent`` written only in
+    ``keep`` mode); their uids are returned in ``out["_snowmelt_phases"]``
+    (popped by the caller).  ``Phase.apertures`` (and
+    ``aperture_probabilities``) is the base list, copied verbatim in both
+    modes.
+    """
     sim = base.simulation
     blocks: list[dict[str, Any]] = []
     stages: list[dict[str, Any]] = []
@@ -197,16 +311,30 @@ def make_simulation(base: BaseCase, layout: Layout) -> dict[str, Any]:
     for p_idx, (first, count) in enumerate(layout.phases):
         st = layout.stages[first]
         first_hour = min(st.blocks[0])
-        aps = [] if p_idx == 0 else ap_of_stage[int(base.hour_stage[first_hour])]
+        aps: dict[str, Any] = (
+            {"apertures": []}
+            if p_idx == 0
+            else ap_of_stage[int(base.hour_stage[first_hour])]
+        )
         phases.append(
             {
                 "uid": p_idx + 1,
                 "name": f"{st.kind}_{st.start:%Y%m%d}",
                 "first_stage": first,
                 "count_stage": count,
-                "apertures": aps,
+                **{k: list(v) for k, v in aps.items()},
             }
         )
+    last_stage = []
+    for first, count in layout.phases:
+        st = layout.stages[first + count - 1]
+        last_stage.append(int(base.hour_stage[st.last_hour]))
+    snow = flag_daily_phases(
+        phases,
+        last_stage,
+        base_dependence or [False] * len(base_stages),
+        snowmelt_apertures,
+    )
     out: dict[str, Any] = {}
     for k in ("annual_discount_rate",):
         if k in sim:
@@ -214,10 +342,133 @@ def make_simulation(base: BaseCase, layout: Layout) -> dict[str, Any]:
     out["block_array"] = blocks
     out["stage_array"] = stages
     out["phase_array"] = phases
+    out["_snowmelt_phases"] = snow
     out["block_hour_map"] = "BlockHourMap/block_hour_map"
     for k in ("scenario_array", "scene_array", "aperture_array"):
         if k in sim:
             out[k] = copy.deepcopy(sim[k])
+    return out
+
+
+def snowmelt_report(
+    simulation: dict[str, Any],
+    snow_phases: list[int],
+    source: str,
+    opts: BuildOptions,
+    case_options: dict[str, Any],
+    notes: list[str],
+    *,
+    fdesh_stages: Sequence[int] = (),
+    merged: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """Report of the snowmelt treatment; appends the notes / warnings.
+
+    Lists, per phase, the composition of ``Phase.apertures`` by source
+    hydrology (``"33 distinct"``), after :func:`plan_apertures` merged
+    the repeated ones.  A detected deshielo (*fdesh_stages*: base stage
+    uids with ``FDesh = T``) gets ONE warning (logger + notes): what was
+    found (*merged*: the :func:`plan_apertures` rows, i.e. the repeated
+    hydrology of each phase) and whether it was CORRECTED (``rebuild``)
+    or KEPT (``keep``, incorrect, comparison only); one debug line per
+    snowmelt phase.
+    """
+    mode = opts.snowmelt_apertures
+    action = "kept (PLP, incorrect)" if mode == "keep" else "stagewise-independent"
+    before = {int(r["phase"]): str(r["before"]) for r in merged}
+    source_of = {
+        int(a["uid"]): int(a.get("source_scenario", a["uid"]))
+        for a in simulation.get("aperture_array", [])
+    }
+    snow = set(snow_phases)
+    rows: list[dict[str, Any]] = []
+    for ph in simulation["phase_array"]:
+        comp = aperture_composition(ph.get("apertures", []), source_of)
+        if not comp:
+            continue
+        uid = int(ph["uid"])
+        row = {
+            "phase": uid,
+            "name": ph.get("name"),
+            "snowmelt": uid in snow,
+            "hydro_dependent": bool(ph.get(PHASE_FIELD)),
+            "listed": sum(comp.values()),
+            "distinct": len(comp),
+            "composition": describe_composition(comp),
+            "repeated": {str(h): n for h, n in comp.items() if n > 1},
+        }
+        rows.append(row)
+        if uid in snow:
+            _LOG.debug(
+                "deshielo phase %d %s: base apertures %s, now %s%s: %s",
+                uid,
+                row["name"],
+                before.get(uid, row["composition"]),
+                row["composition"],
+                " (hydro_dependent)" if row["hydro_dependent"] else "",
+                action,
+            )
+        elif row["repeated"]:
+            _LOG.debug(
+                "phase %d %s: apertures %s", uid, row["name"], row["composition"]
+            )
+    sddp = case_options.get("sddp_options", {})
+    dh_mode = sddp.get("dependent_hydrology_mode")
+    out: dict[str, Any] = {
+        "apertures": mode,
+        "legacy_profile": opts.legacy_profile,
+        "source": source,
+        "snowmelt_phases": snow_phases,
+        "phases_hydro_dependent": [r["phase"] for r in rows if r["hydro_dependent"]],
+        "dependent_hydrology_mode": dh_mode,
+        "phases": rows,
+    }
+    if source.startswith("none"):
+        notes.append(
+            "WARNING: snowmelt: the base has no FDesh data (no "
+            "Phase.hydro_dependent / Stage.dependent_hydrology / plpeta.dat): "
+            "no phase is treated as a snowmelt phase"
+        )
+    elif fdesh_stages or snow_phases:
+        text = deshielo_warning(
+            mode,
+            stages=fdesh_stages,
+            num_phases=len(snow_phases),
+            evidence=_deshielo_evidence(fdesh_stages, source, snow, merged),
+            legacy_option=f"--legacy-profile {opts.legacy_profile or 'cen'}",
+        )
+        _LOG.warning("%s", text)
+        notes.append(f"WARNING: snowmelt: {text}")
+        out["deshielo_warning"] = text
+        if mode == "keep" and dh_mode == "off":
+            notes.append(
+                "WARNING: snowmelt: sddp_options.dependent_hydrology_mode = off "
+                "in the base: gtopt ignores Phase.hydro_dependent, so the "
+                "legacy snowmelt apertures have no effect"
+            )
+    return out
+
+
+def _deshielo_evidence(
+    fdesh_stages: Sequence[int],
+    source: str,
+    snow: set[int],
+    merged: Sequence[dict[str, Any]],
+) -> list[str]:
+    """How the deshielo shows: the FDesh stages, the repeated apertures."""
+    out: list[str] = []
+    if fdesh_stages:
+        out.append(
+            f"FDesh = T in {len(set(fdesh_stages))} base stage(s) "
+            f"({format_ranges(fdesh_stages)}; from {source})"
+        )
+    rep = [r for r in merged if int(r["phase"]) in snow]
+    if rep:
+        first = rep[0]
+        out.append(
+            f"the base apertures repeat a hydrology in {len(rep)} snowmelt "
+            f"phase(s) ({format_ranges([int(r['phase']) for r in rep])}; "
+            f"phase {first['phase']}: {first['before']})"
+        )
     return out
 
 
@@ -251,44 +502,95 @@ def write_block_hour_map(layout: Layout, path: Path) -> None:
     pq.write_table(table, path, compression="zstd")
 
 
+def _lp_levels(opts: BuildOptions, mo: dict[str, Any], sddp: dict[str, Any]) -> list:
+    """The LP levels ahead of the MIP level, every phase relaxed."""
+    if opts.sddp_levels not in SDDP_LEVELS:
+        raise ValueError(f"sddp levels {opts.sddp_levels!r} not in {SDDP_LEVELS}")
+    if opts.sddp_levels == "single":
+        levels: list[dict[str, Any]] = [{"uid": 1, "name": "L0_lp"}]
+    else:
+        # pylint: disable-next=import-outside-toplevel
+        from plp2gtopt.gtopt_writer import default_cascade_options
+
+        levels = default_cascade_options(copy.deepcopy(mo), copy.deepcopy(sddp))[
+            "level_array"
+        ]
+    for lvl in levels:
+        lvl.setdefault("model_options", {})["continuous_phases"] = "all"
+        lso = lvl.setdefault("sddp_options", {})
+        lso.pop("max_iterations", None)
+        if opts.lp_iterations is not None:
+            lso["max_iterations"] = opts.lp_iterations
+        if not lso:
+            lvl.pop("sddp_options")
+    return levels
+
+
 def make_options(base: BaseCase, opts: BuildOptions, out_name: str) -> dict[str, Any]:
-    """``options`` of the new case: base options + the two-step cascade."""
+    """``options`` of the new case: base options + the LP levels + the MIP level.
+
+    The LP levels are plp2gtopt's default cascade (``sddp_levels =
+    "plp"``) or one ``L0_lp`` level (``"single"``), every phase relaxed;
+    the MIP level ``L1_week1_mip`` keeps phase 0 integer.  Iteration caps
+    are written only when asked for (``lp_iterations`` on every LP level,
+    ``mip_iterations``); by default each level stops on gtopt's
+    convergence criteria.  The base's global ``max_iterations`` (the PLP
+    ``PDMaxIte``) is always dropped, so it never caps a level.
+    """
     o = copy.deepcopy(base.data.get("options", {}))
     o["input_directory"] = "."
     o["output_directory"] = "results"
     mo = o.setdefault("model_options", {})
+    if opts.spill_om_cost is not None:
+        mo.pop("spill_om_cost", None)
+    # Explicit --spill-om-cost > the base's value > the converter default.
+    apply_spill_om_cost(mo, opts.spill_om_cost)
+    o.get("sddp_options", {}).pop("max_iterations", None)
     if opts.method == "sddp":
         o["method"] = "sddp"
         mo["continuous_phases"] = "1:"
-        o.setdefault("sddp_options", {})["max_iterations"] = opts.lp_iterations
+        if opts.lp_iterations is not None:
+            o.setdefault("sddp_options", {})["max_iterations"] = opts.lp_iterations
         return o
     o["method"] = "cascade"
     mo.pop("continuous_phases", None)
-    o["cascade_options"] = {
-        "level_array": [
-            {
-                "uid": 1,
-                "name": "L0_lp",
-                "model_options": {"continuous_phases": "all"},
-                "sddp_options": {"max_iterations": opts.lp_iterations},
-            },
-            {
-                "uid": 2,
-                "name": "L1_week1_mip",
-                "model_options": {"continuous_phases": "1:"},
-                "transition": {
-                    "inherit_optimality_cuts": -1,
-                    "inherit_cuts_missing_key": "skip_cut",
-                },
-                "sddp_options": {
-                    "max_iterations": opts.mip_iterations,
-                    "min_iterations": 1,
-                },
-            },
-        ]
+    levels = _lp_levels(opts, mo, o.get("sddp_options", {}))
+    l1_sddp: dict[str, Any] = {"min_iterations": 1}
+    if opts.mip_iterations is not None:
+        l1_sddp["max_iterations"] = opts.mip_iterations
+    l1: dict[str, Any] = {
+        "uid": len(levels) + 1,
+        "name": MIP_LEVEL,
+        "model_options": {"continuous_phases": "1:"},
+        "transition": {
+            "inherit_optimality_cuts": -1,
+            "inherit_cuts_missing_key": "skip_cut",
+        },
+        "sddp_options": l1_sddp,
     }
+    o["cascade_options"] = {"level_array": [*levels, l1]}
     _LOG.debug("options for %s: %s", out_name, o)
     return o
+
+
+def _iterations_note(opts: BuildOptions) -> str:
+    """Report line: how each level stops (fixed caps or convergence)."""
+
+    def cap(n: int | None) -> str:
+        return "gtopt convergence criteria" if n is None else f"fixed {n} iterations"
+
+    if opts.method == "sddp":
+        return f"iterations: sddp stops on {cap(opts.lp_iterations)}"
+    lp = (
+        "L0_lp"
+        if opts.sddp_levels == "single"
+        else "the plp2gtopt LP levels (warmup, uninodal, transport, full_network)"
+    )
+    return (
+        f"iterations: {lp} stop on {cap(opts.lp_iterations)}, "
+        f"{MIP_LEVEL} on {cap(opts.mip_iterations)} "
+        "(base sddp_options.max_iterations dropped)"
+    )
 
 
 def _copy_aux(base: BaseCase, out_dir: Path) -> list[str]:
@@ -385,6 +687,49 @@ def _apply_social_costs(
     return rep.to_dict()
 
 
+def _apply_pcp_base(  # noqa: PLR0913
+    pcp: dict[str, Any],
+    pcp_dir: Path,
+    system: dict[str, Any],
+    out_dir: Path,
+    layout: Any,
+    n0: int,
+    opts: BuildOptions,
+) -> dict[str, Any]:
+    """``--base pcp``: the PCP electrical system on every phase."""
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    stash_base_files(out_dir, PCP_FILE_CLASSES)
+    aliases = load_aliases(opts.aliases_file)
+    hmap_path = opts.hydro_map_file or default_hydro_map_path()
+    rep = apply_pcp_base(
+        PcpBaseInputs(
+            pcp=pcp,
+            pcp_dir=pcp_dir,
+            system=system,
+            out_dir=out_dir,
+            grid=make_grid(layout, n0),
+            aliases=aliases,
+            hydro_map=load_hydro_map(hmap_path),
+            hydro_elements=load_hydro_elements(hmap_path),
+            hydro_units=opts.hydro_units,
+        )
+    )
+    rep.lists["hydro_map"] = str(hmap_path) if hmap_path else None
+    ov = OverlayReport()
+    if opts.overlay.initial_states:
+        overlay_initial_states(
+            pcp,
+            system,
+            aliases,
+            ov,
+            opts.overlay.volume_frame,
+            opts.overlay.volume_offsets,
+        )
+    out = rep.to_json()
+    out["initial_states"] = ov.to_json()
+    return out
+
+
 def build_case(
     base_dir: Path,
     out_dir: Path,
@@ -412,6 +757,12 @@ def build_case(
 
     system = copy.deepcopy(base.system)
     notes: list[str] = []
+    inline = resample_inline_system(system, rs, base)
+    if inline:
+        notes.append(
+            f"{len(inline)} inline per-stage / [stage][block] schedules of the "
+            "base resampled onto the new stages (see inline_resampled)"
+        )
     if layout.dropped_tail_hours and system.get("future_cost_array"):
         system.pop("future_cost_array")
         notes.append(
@@ -442,15 +793,28 @@ def build_case(
         "layout": layout_summary(layout),
         "dropped_tail_hours": layout.dropped_tail_hours,
         "resampled_files": rows,
+        "inline_resampled": inline,
         "copied_files": aux,
         "notes": notes,
     }
     n0 = 24 * opts.layout.phase0_days
+    pcp_model_options: dict[str, Any] | None = None
     fuels_of_units: dict[str, tuple[dict[str, Any], float]] = {}
-    if pcp_dir is not None:
+    if opts.base not in BASE_MODES:
+        raise ValueError(f"base {opts.base!r} not in {BASE_MODES}")
+    if opts.base == "pcp":
+        if pcp_dir is None:
+            raise ValueError("--base pcp needs --pcp-case")
         pcp_json = find_case_json(Path(pcp_dir))
-        with pcp_json.open(encoding="utf-8") as fh:
-            pcp = json.load(fh)
+        pcp = load_json(pcp_json)
+        report["pcp"] = pcp_json.name
+        report["pcp_base"] = _apply_pcp_base(
+            pcp, Path(pcp_dir), system, out_dir, layout, n0, opts
+        )
+        pcp_model_options = pcp.get("options", {}).get("model_options", {})
+    elif pcp_dir is not None:
+        pcp_json = find_case_json(Path(pcp_dir))
+        pcp = load_json(pcp_json)
         ov = apply_overlay(
             pcp,
             system,
@@ -544,16 +908,100 @@ def build_case(
             f"WARNING: {left} Generator.pmin > pmax rows/units remain "
             "(see pmin_check.pmin_conflicts)"
         )
+    notes.append(_iterations_note(opts))
 
+    case_options = make_options(base, opts, name)
+    if pcp_model_options is not None:
+        case_options["model_options"] = merge_model_options(
+            case_options.get("model_options", {}), pcp_model_options
+        )
+    base_dep, dep_source = base_stage_dependence(base)
+    simulation = make_simulation(base, layout, opts.snowmelt_apertures, base_dep)
+    snow_phases = simulation.pop("_snowmelt_phases")
+    ap_dir = case_options.get("sddp_options", {}).get("aperture_directory")
+    merged = plan_apertures(
+        simulation,
+        snow_phases,
+        opts.snowmelt_apertures,
+        lambda: stage_inflow(out_dir, simulation, ap_dir),
+    )
+    report["snowmelt"] = snowmelt_report(
+        simulation,
+        snow_phases,
+        dep_source,
+        opts,
+        case_options,
+        notes,
+        fdesh_stages=[
+            int(st["uid"])
+            for st, dep in zip(base.simulation["stage_array"], base_dep)
+            if dep
+        ],
+        merged=merged,
+    )
+    report["snowmelt"]["merged_phases"] = merged
+    if merged:
+        n_rebuilt = sum(1 for r in merged if r["rebuilt"])
+        notes.append(
+            f"apertures: {len(merged)} phases listed a hydrology more than "
+            "once: merged into one aperture with the summed probability"
+            + (
+                f"; {n_rebuilt} snowmelt phases rebuilt to the full "
+                "stochastic set (wettest -> driest)"
+                if n_rebuilt
+                else ""
+            )
+        )
+    if opts.uc_grid:
+        day_grid = parse_uc_grid(opts.uc_grid, n_p0)
+        n_set = apply_uc_grid(simulation["stage_array"][:n_p0], day_grid)
+        by_uid = {int(c["uid"]): c["name"] for c in system.get("commitment_array", [])}
+        mixed = mixed_fixed_cells(
+            out_dir / "Commitment" / "fixed_status.parquet", day_grid, n0
+        )
+        for row in mixed:
+            row["commitment"] = by_uid.get(row["uid"])
+        # A fixed schedule that changes inside a coarse cell (e.g. a solar
+        # unit's sunrise) cannot live on the cell: that unit keeps one
+        # commitment per block (Commitment.commitment_grid = "block", which
+        # gtopt ranks above Stage.commitment_breaks).
+        per_block = {row["commitment"] for row in mixed}
+        for c in system.get("commitment_array", []):
+            if c["name"] in per_block and not c.get("commitment_period"):
+                c["commitment_grid"] = "block"
+        report["uc_grid"] = {
+            "spec": opts.uc_grid,
+            "breaks_per_day": day_grid,
+            "cells_per_day": [cells_per_day(x) for x in day_grid],
+            "stages_with_breaks": n_set,
+            "fixed_status_mixed_in_cell": mixed,
+            "units_kept_per_block": sorted(x for x in per_block if x),
+        }
+        notes.append(
+            f"UC grid {opts.uc_grid}: Stage.commitment_breaks on {n_set} PCP "
+            f"days; {len(per_block)} units whose fixed commitment changes inside "
+            "a cell keep one commitment per block (needs Stage.commitment_breaks "
+            "support in gtopt)"
+        )
     case = {
-        "options": make_options(base, opts, name),
-        "simulation": make_simulation(base, layout),
+        "options": case_options,
+        "simulation": simulation,
         "system": system,
     }
     if opts.social_costs_on():
         report["social_costs"] = _apply_social_costs(case, day, opts, fuels_of_units)
+    # Scene exchangeability (cut sharing one_phi / exchangeable): groups
+    # written to Scene.exchange_group, one reason per split (#1006).
+    exch = apply_exchange_groups(case, logger=_LOG)
+    report["exchange_groups"] = {
+        "groups": exch.groups,
+        "reasons": exch.reasons,
+        "deshielo_phases": exch.deshielo_phases,
+    }
+    notes.extend(f"exchange groups: split: {r}" for r in exch.reasons)
     with (out_dir / f"{name}.json").open("w", encoding="utf-8") as fh:
         json.dump(case, fh, indent=1)
+    report["case_json"] = f"{name}.json"
     with (out_dir / "daily_build_report.json").open("w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1, default=str)
     return report

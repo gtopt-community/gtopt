@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, TextIO
 
+from gtopt_shared.gtopt_binary import find_gtopt_tool
 from gtopt_shared.status import STATUS_FILE, load_status
 from gtopt_shared.solution_csv import (
     GTOPT_REVISION,
@@ -22,10 +23,17 @@ from gtopt_shared.solution_csv import (
     format_gtopt_build,
     resolve_objective,
 )
+from gtopt_shared.json_input import (
+    find_json_file,
+    is_json_name,
+    json_files_in,
+    load_json,
+    logical_json_path,
+)
 
 from ._heartbeat import BatchProgress
+from ._levelwatch import LevelWatcher
 from ._interrupt import InterruptController
-from ._paths import write_stop_request
 from ._process import (
     ErrorCollector,
     RunResult,
@@ -170,14 +178,15 @@ def _find_case_json(case_dir: Path) -> Path | None:
     so the tail thread polls the right place for new gtopt logs.
     """
     if case_dir.is_file():
-        return case_dir if case_dir.suffix == ".json" else None
+        return case_dir if is_json_name(case_dir) else None
     if not case_dir.is_dir():
         return None
-    # Prefer a JSON file matching the dir name (the plp2gtopt convention).
-    canonical = case_dir / f"{case_dir.name}.json"
-    if canonical.is_file():
+    # Prefer a JSON file matching the dir name (the plp2gtopt convention);
+    # each name also matches its .json.gz / .json.zst variant.
+    canonical = find_json_file(case_dir / f"{case_dir.name}.json")
+    if canonical is not None:
         return canonical
-    candidates = sorted(case_dir.glob("*.json"))
+    candidates = json_files_in(case_dir)
     return candidates[0] if candidates else None
 
 
@@ -246,8 +255,7 @@ def _resolve_log_dir_candidates(
     json_path = _find_case_json(case_dir)
     if json_path is not None:
         try:
-            with open(json_path, encoding="utf-8") as fh:
-                data = json.load(fh)
+            data = load_json(json_path)
             opts = data.get("options") or {}
             if isinstance(opts.get("output_directory"), str):
                 output_dir = opts["output_directory"]
@@ -524,6 +532,7 @@ def _run_batch(
     env: dict[str, str],
     case_dir: Path,
     output_dir: Path | None = None,
+    watcher: LevelWatcher | None = None,
 ) -> int:
     """Run gtopt and stream its log file to stdout.
 
@@ -566,13 +575,14 @@ def _run_batch(
         return 127
     tail_thread = _start_tail(baselines, _emit_log, stop_event, found)
 
-    def _request_stop() -> bool:
-        return output_dir is not None and write_stop_request(output_dir) is not None
-
     def _notify(msg: str) -> None:
         print(f"\nrun_gtopt: {msg}", file=sys.stderr, flush=True)
 
-    ctl = InterruptController(proc, _request_stop, _notify)
+    if watcher is not None:
+        watcher.emit = _notify
+        watcher.start()
+
+    ctl = InterruptController(proc, _notify)
     progress = BatchProgress(output_dir, sys.stderr, since=proc.started_wall - 1.0)
     try:
         with ctl.installed():
@@ -586,6 +596,8 @@ def _run_batch(
         stop_event.set()
         if tail_thread is not None:
             tail_thread.join(timeout=2.0)
+        if watcher is not None:
+            watcher.stop()
 
     _print_batch_final(
         _finish(
@@ -605,6 +617,7 @@ def _run_interactive(
     case_dir: Path,
     output_dir: Path | None = None,
     case_name: str | None = None,
+    watcher: LevelWatcher | None = None,
 ) -> int:
     """Run gtopt with a live Rich terminal dashboard.
 
@@ -621,14 +634,16 @@ def _run_interactive(
       s  Graceful stop — create stop-request file (saves cuts)
       i  Toggle system stats overlay
       h  Toggle help overlay
-      q  Quit — terminate the solver process
+      q  Quit — one stop request (SIGTERM: graceful, then fast, immediate)
     """
     from ._tui import SolverDisplay  # noqa: PLC0415
 
     case_path = Path(case_dir)
     if case_name is None:
         # The target may be the temporary "<name>_sanitized.json" copy.
-        case_name = case_path.stem if case_path.is_file() else case_path.name
+        case_name = (
+            logical_json_path(case_path).stem if case_path.is_file() else case_path.name
+        )
         case_name = case_name.removesuffix("_sanitized")
     candidate_dirs = _resolve_log_dir_candidates(case_path, output_dir)
 
@@ -671,15 +686,27 @@ def _run_interactive(
         return 127
     tail_thread = _start_tail(baselines, _log_line, stop_event, found)
     display.start()
-    ctl = InterruptController(proc, display.request_stop, display.set_shutdown_state)
+    if watcher is not None:
+        watcher.emit = lambda line: display.add_log_line(f">>> {line}")
+        watcher.start()
+    ctl = InterruptController(
+        proc,
+        display.set_shutdown_state,
+        info=lambda msg: display.add_log_line(f">>> {msg}"),
+        on_suspend=display.pause,
+        on_resume=display.resume,
+    )
     try:
-        # Poll the TUI quit flag while the subprocess runs; Ctrl-C is
-        # handled by the controller (graceful stop -> SIGTERM -> SIGKILL).
+        # Poll the TUI quit flag while the subprocess runs.  Ctrl-C,
+        # SIGTERM, SIGHUP and each 'q' are one stop request each,
+        # forwarded as one SIGTERM (graceful -> fast -> immediate ->
+        # SIGKILL); Ctrl-Z suspends gtopt with the dashboard.
         with ctl.installed():
             while proc.poll() is None:
                 ctl.tick()
-                if display.quit_requested.is_set() and ctl.forced is None:
-                    log.info("quit requested via TUI — terminating solver")
+                if display.quit_requested.is_set():
+                    display.quit_requested.clear()
+                    log.info("quit requested via TUI — stopping solver")
                     ctl.terminate("q (quit)")
                 time.sleep(0.1)
         proc.wait()
@@ -687,6 +714,8 @@ def _run_interactive(
         stop_event.set()
         if tail_thread is not None:
             tail_thread.join(timeout=2.0)
+        if watcher is not None:
+            watcher.stop()
         display.stop()
         display.print_final(
             _finish(
@@ -710,6 +739,7 @@ def run_gtopt(
     *,
     output_dir: Path | None = None,
     case_name: str | None = None,
+    watcher: LevelWatcher | None = None,
 ) -> int:
     """Run the gtopt binary on a case directory.
 
@@ -717,7 +747,10 @@ def run_gtopt(
     :func:`run_gtopt._paths.resolve_output_dir`); it anchors the log
     tail, the status / stop files and the captured solver stderr.
     *case_name* is shown in the dashboard header (default: derived from
-    *case_dir*, without a ``_sanitized`` suffix).
+    *case_dir*, without a ``_sanitized`` suffix).  *watcher* (a
+    :class:`._levelwatch.LevelWatcher`) checks each cascade level as soon
+    as it is written; it starts after gtopt and is stopped (its running
+    check finished, one last scan) when gtopt exits.
 
     When stdout is an interactive terminal, a Rich live dashboard is
     shown in a background thread.  Otherwise the solver runs as a
@@ -742,8 +775,8 @@ def run_gtopt(
     env.setdefault("MALLOC_CONF", "background_thread:true")
 
     if is_interactive():
-        return _run_interactive(cmd, env, case_dir, output_dir, case_name)
-    return _run_batch(cmd, env, case_dir, output_dir)
+        return _run_interactive(cmd, env, case_dir, output_dir, case_name, watcher)
+    return _run_batch(cmd, env, case_dir, output_dir, watcher)
 
 
 # ---------------------------------------------------------------------------
@@ -786,7 +819,7 @@ def run_check_lp(lp_files: list[Path], file: TextIO | None = None) -> None:
     print(f"  Found {total} error LP file(s) in {log_dir}", file=file)
     print(file=file)
 
-    check_bin = shutil.which("gtopt_check_lp")
+    check_bin = find_gtopt_tool("gtopt_check_lp")
     if not check_bin:
         print(
             "  gtopt_check_lp not installed — cannot analyse automatically.", file=file
@@ -1031,38 +1064,19 @@ def _total_dir_size(path: Path) -> int:
 
 
 def _read_result_table(results_dir: Path, stem: str):
-    """Try to read a result file as a pandas DataFrame.
+    """Read result stream *stem* as a pandas DataFrame, or ``None``.
 
-    Handles three layouts transparently:
-
-    * Legacy single file: ``{stem}.{ext}``.
-    * Hive-partitioned parquet directory: ``{stem}.parquet/`` containing
-      ``scene=<N>/phase=<M>/part.parquet`` — read as one frame via
-      ``pd.read_parquet``.
-    * CSV shards: ``{stem}_s*_p*.{csv,csv.zst,csv.gz}`` concatenated in
-      sorted order.
+    Every output layout (single files, ``per_phase`` / ``per_scene`` hive
+    Parquet, CSV shards plain / ``.zst`` / ``.gz``) through
+    :func:`gtopt_shared.output_reader.read_stream_pandas`; ``scene`` and
+    ``phase`` come back as int32 columns.
     """
     try:
-        import pandas as pd  # noqa: PLC0415
+        from gtopt_shared import output_reader  # noqa: PLC0415
 
-        pq_path = results_dir / (stem + ".parquet")
-        if pq_path.is_dir() or pq_path.is_file():
-            return pd.read_parquet(pq_path)
-
-        parent = results_dir / Path(stem).parent
-        name = Path(stem).name
-        for ext in (".csv", ".csv.zst", ".csv.gz"):
-            shards = sorted(parent.glob(f"{name}_s*_p*{ext}"))
-            if shards:
-                frames = [pd.read_csv(f) for f in shards]
-                return pd.concat(frames, ignore_index=True) if frames else None
-
-            fpath = results_dir / (stem + ext)
-            if fpath.is_file():
-                return pd.read_csv(fpath)
-    except Exception:  # noqa: BLE001, S110  # pylint: disable=broad-exception-caught
-        pass
-    return None
+        return output_reader.read_stream_pandas(results_dir, stem)
+    except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        return None
 
 
 def _compute_energy_indicators(
@@ -1100,8 +1114,7 @@ def _compute_energy_indicators(
         # ``generated_twh``).
         data: dict = {}
         if planning_json and planning_json.is_file():
-            with open(planning_json, encoding="utf-8") as f:
-                data = json.load(f)
+            data = load_json(planning_json)
             blocks = data.get("simulation", {}).get("block_array", [])
             for b in blocks:
                 durations[b["uid"]] = b.get("duration", 1.0)

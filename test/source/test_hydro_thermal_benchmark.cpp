@@ -52,6 +52,8 @@
 #include <gtopt/turbine.hpp>
 #include <gtopt/waterway.hpp>
 
+#include "json_parse_helpers.hpp"
+
 using namespace gtopt;
 
 // ═════════════════════════════════════════════════════════════════════════
@@ -810,7 +812,7 @@ TEST_CASE("Hydro thermal benchmark — Hydro Valley loaded from JSON literal")
   // status `obj_value=0` reported in
   // `cases/hydro_valley_sddpjl/output/solution.csv`.
   const auto planning =
-      daw::json::from_json<Planning>(hydro_valley_json, StrictParsePolicy);
+      gtopt::test_json::planning_from_json_strict(hydro_valley_json);
 
   PlanningLP planning_lp(Planning {planning});
   const auto result = planning_lp.resolve();
@@ -848,8 +850,8 @@ TEST_CASE(
   //     per-scenario cost is 20 (matching ours); the stochastic
   //     expectation over both scenarios is 0.5 × 20 + 0.5 × 0 = 10.
   //     Our deterministic-LP test pins the worst-case branch.
-  const auto planning = daw::json::from_json<Planning>(fast_hydro_thermal_json,
-                                                       StrictParsePolicy);
+  const auto planning =
+      gtopt::test_json::planning_from_json_strict(fast_hydro_thermal_json);
 
   PlanningLP planning_lp(Planning {planning});
   const auto result = planning_lp.resolve();
@@ -1055,8 +1057,8 @@ constexpr std::string_view hydro_thermal_sddpjl_json = R"json(
 
 TEST_CASE("Hydro thermal benchmark — Hydro_thermal loaded from JSON literal")
 {
-  const auto planning = daw::json::from_json<Planning>(
-      hydro_thermal_sddpjl_json, StrictParsePolicy);
+  const auto planning =
+      gtopt::test_json::planning_from_json_strict(hydro_thermal_sddpjl_json);
   PlanningLP planning_lp(Planning {planning});
   const auto result = planning_lp.resolve();
   REQUIRE(result.has_value());

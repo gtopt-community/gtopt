@@ -284,6 +284,25 @@ def test_locate_bundle_xml_xz(tmp_path: Path) -> None:
     assert not root.exists()
 
 
+def test_locate_bundle_xml_xz_warns_on_sibling_csv(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """CSVs next to a ``*.xml.xz`` are not read: say so (#889)."""
+    xz_path = tmp_path / "Some-Model.xml.xz"
+    with lzma.open(xz_path, "wb") as dst:
+        dst.write(_TINY_XML.encode())
+    with locate_bundle(xz_path) as bundle:
+        assert not bundle.has("Nod_Load.csv")
+    assert "ignored" not in caplog.text
+    for k in range(7):
+        (tmp_path / f"T{k}.csv").write_text("a\n1\n")
+    (tmp_path / "Nod_Load.csv.zst").write_bytes(b"")
+    with locate_bundle(xz_path) as bundle:
+        assert not bundle.has("Nod_Load.csv")
+    assert "the 8 CSV file(s) next to it are ignored" in caplog.text
+    assert ", ..." in caplog.text
+
+
 def test_resolve_output_paths_strips_xml_suffixes(tmp_path: Path) -> None:
     """``foo.xml`` / ``foo.xml.xz`` inputs slug to ``foo``."""
     for name in ("118-Bus.xml", "118-Bus.xml.xz"):

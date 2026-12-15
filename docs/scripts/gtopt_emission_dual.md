@@ -1,4 +1,4 @@
-# gtopt_emission_dual — carbon value of stored water and energy
+# gtopt_emission_dual — carbon value of stored water, energy and LNG
 
 `gtopt_emission_dual` solves a case with the emissions objective
 (`model_options.objective_mode = emissions`) and writes the storage
@@ -38,6 +38,8 @@ reuses an existing run.
 |------|-------|------|
 | `<out>/Reservoir/emission_value_dual.parquet` | `Reservoir/water_value_dual` of the emissions run | tCO₂-eq/hm³ |
 | `<out>/Battery/emission_value_dual.parquet` | `Battery/energy_dual` of the emissions run | tCO₂-eq/MWh |
+| `<out>/LngTerminal/emission_value_dual.parquet` | `LngTerminal/energy_dual` of the emissions run: emission value of the stored LNG (the flare CO₂ + CH₄ slip is counted in that run) | tCO₂-eq/m³_LNG (`unit` column `tCO2e/m3`) |
+| `<out>/GasNode/emission_value_dual.parquet` | `GasNode/balance_dual` of the emissions run | tCO₂-eq/km³ (gtopt km³ = 1 000 m³; `unit` column `tCO2e/dam3`) |
 
 Each table has the columns `scenario, stage, block, uid, value` plus
 `unit`, `objective_mode` and, with `--cost-output`, `cost_value`.

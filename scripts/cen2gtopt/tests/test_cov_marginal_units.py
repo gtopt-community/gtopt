@@ -296,6 +296,16 @@ def test_build_unit_metadata_modes() -> None:
     assert mu.build_unit_metadata(bare, pmin_mode="binding")[0] == {2: 0.0}
 
 
+def test_build_unit_metadata_missing_columns(caplog: pytest.LogCaptureFixture) -> None:
+    """No pmax column is an error, no pmin column a WARNING (#890)."""
+    no_pmax = pd.DataFrame({"id_central": [2], "pot_min_tecnica": ["7"]})
+    with pytest.raises(ValueError, match="neither 'pot_neta_efectiva'"):
+        mu.build_unit_metadata(no_pmax)
+    bare = pd.DataFrame({"id_central": [2], "pot_max_bruta": ["7"]})
+    assert mu.build_unit_metadata(bare)[0] == {2: 0.0}
+    assert "no pot_min_tecnica column" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Fetch wrappers
 # ---------------------------------------------------------------------------

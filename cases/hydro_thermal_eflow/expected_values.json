@@ -1,0 +1,18 @@
+{
+  "eflow_none": {
+    "objective": 13.166666666666666,
+    "rtol": 1e-06
+  },
+  "eflow_fixed_soft": {
+    "objective": 82.0111111111111,
+    "rtol": 1e-06
+  },
+  "eflow_rule": {
+    "objective": 13.744444444444444,
+    "rtol": 1e-06
+  },
+  "eflow_richter": {
+    "objective": 13.966666666666667,
+    "rtol": 1e-06
+  }
+}

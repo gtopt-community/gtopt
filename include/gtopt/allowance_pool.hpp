@@ -136,7 +136,11 @@ struct AllowancePool
                        ///< set when an auction has a fixed lot size
                        ///< or the secondary market is illiquid.
 
-  // ── Capacity expansion (rare — allowance pools usually don't expand) ──
+  // ── Capacity expansion: NOT supported ────────────────────────────
+  // Kept for schema symmetry with the other storages, but
+  // AllowancePoolLP is not a capacity object: none of these fields
+  // reaches the LP, and `validate_planning` rejects a pool that sets
+  // any of them (bound the bank with `emin` / `emax`).
   OptTRealFieldSched capacity {};  ///< Installed pool size [tCO₂].
   OptTRealFieldSched expcap {};  ///< Per-expansion-module capacity.
   OptTRealFieldSched expmod {};  ///< Maximum expansion modules.

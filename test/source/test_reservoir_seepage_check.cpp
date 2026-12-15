@@ -24,6 +24,7 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
 
 using namespace gtopt;
@@ -361,6 +362,53 @@ TEST_CASE("check_seepage_segments_structure")  // NOLINT
     // A loose tolerance accepts the small jumps only.
     CHECK(check_seepage_segments_structure(segs, 0.2).size() == 1);
   }
+  SUBCASE("max_of_lines: jumps are not checked, convexity is")
+  {
+    // COLBUN: jumps but non-decreasing slopes (convex enough): silent.
+    const std::vector<ReservoirSeepageSegment> colbun {
+        {.volume = 0.0, .slope = 0.0, .constant = 0.0},
+        {.volume = 660.6, .slope = 0.004061368, .constant = -1.868229129},
+        {.volume = 750.0, .slope = 0.011517246, .constant = -7.605085852},
+        {.volume = 979.5, .slope = 0.011894884, .constant = -7.924137075},
+    };
+    CHECK(check_seepage_segments_structure(
+              colbun, 1e-3, SeepageMode::max_of_lines)
+              .empty());
+    // CIPRESES: slope drops at segment 1; the envelope forces
+    // q >= 12.103 m³/s at 0 hm³ where the curve gives 2.189 m³/s and
+    // exceeds it by up to 9.914 m³/s there.
+    const std::vector<ReservoirSeepageSegment> cipreses {
+        {.volume = 0.0, .slope = 0.16131527, .constant = 2.189179627},
+        {.volume = 70.0, .slope = 0.019689188, .constant = 12.10300518},
+        {.volume = 98.0, .slope = 0.077987072, .constant = 6.389812555},
+    };
+    const auto fs = check_seepage_segments_structure(
+        cipreses, 1e-3, SeepageMode::max_of_lines);
+    REQUIRE(fs.size() == 1);
+    CHECK(fs[0].issue == SeepageIssue::non_convex);
+    CHECK(fs[0].segment == 1);
+    CHECK(fs[0].value == doctest::Approx(12.10300518));
+    CHECK(fs[0].limit == doctest::Approx(0.0));
+    CHECK(fs[0].excess == doctest::Approx(12.10300518 - 2.189179627));
+    CHECK(fs[0].excess_volume == doctest::Approx(0.0));
+    CHECK(describe_seepage_finding(fs[0]).contains("not convex"));
+    // Below the tolerance: silent.
+    CHECK(check_seepage_segments_structure(
+              cipreses, 50.0, SeepageMode::max_of_lines)
+              .empty());
+    // segment_at_start keeps the jump check only (CIPRESES continuous).
+    CHECK(check_seepage_segments_structure(cipreses, 1e-3).empty());
+  }
+  SUBCASE("seepage_lines_envelope")
+  {
+    const std::vector<ReservoirSeepageSegment> segs {
+        {.volume = 0.0, .slope = 0.1, .constant = 0.0},
+        {.volume = 10.0, .slope = 0.0, .constant = 2.0},
+    };
+    CHECK(seepage_lines_envelope(segs, 0.0) == doctest::Approx(2.0));
+    CHECK(seepage_lines_envelope(segs, 30.0) == doctest::Approx(3.0));
+    CHECK(seepage_lines_envelope({}, 30.0) == doctest::Approx(0.0));
+  }
   SUBCASE("non-monotone break-points are detected")
   {
     const std::vector<ReservoirSeepageSegment> segs {
@@ -466,7 +514,7 @@ TEST_CASE("SanityOptions seepage_check option")  // NOLINT
   }
   SUBCASE("JSON round trip")
   {
-    const auto planning = daw::json::from_json<Planning>(R"({
+    const auto planning = gtopt::test_json::planning_from_json(R"({
       "options": {"sanity_options": {"seepage_check": "strict",
                                      "seepage_tolerance": 0.01}}
     })");
@@ -475,7 +523,7 @@ TEST_CASE("SanityOptions seepage_check option")  // NOLINT
     CHECK(so.effective_seepage_tolerance() == doctest::Approx(0.01));
     const auto text = daw::json::to_json(so);
     CHECK(text.contains(R"("seepage_check":"strict")"));
-    const auto off = daw::json::from_json<Planning>(
+    const auto off = gtopt::test_json::planning_from_json(
         R"({"options": {"sanity_options": {"seepage_check": "off"}}})");
     CHECK(off.options.sanity_options.effective_seepage_check()
           == SeepageCheckMode::off);
@@ -483,7 +531,7 @@ TEST_CASE("SanityOptions seepage_check option")  // NOLINT
   SUBCASE("invalid value is rejected")
   {
     CHECK_THROWS(
-        std::ignore = daw::json::from_json<Planning>(
+        std::ignore = gtopt::test_json::planning_from_json(
             R"({"options": {"sanity_options": {"seepage_check": "loud"}}})"));
   }
 }
@@ -503,6 +551,16 @@ TEST_CASE("validate_planning seepage structure check")  // NOLINT
                                      },
                                  });
   planning.simulation = month_simulation();
+
+  SUBCASE("max_of_lines (default): a jump of a convex curve is silent")
+  {
+    const auto r = validate_planning(planning);
+    CHECK_FALSE(any_contains(r.warnings, "jumps by"));
+    CHECK_FALSE(any_contains(r.warnings, "not convex"));
+  }
+
+  // The jump matters only for the line selected at the start of stage.
+  planning.options.model_options.seepage_mode = "segment_at_start";
 
   SUBCASE("warn (default): a warning naming the element")
   {
@@ -527,6 +585,48 @@ TEST_CASE("validate_planning seepage structure check")  // NOLINT
   }
 }
 
+TEST_CASE("validate_planning seepage convexity under max_of_lines")  // NOLINT
+{
+  // CEN 2026-10 ELTORO (plpfilemb.dat): concave.  The max of its lines
+  // forces q >= 15.088 m³/s at an empty reservoir (PLP: 0 m³/s).
+  Planning planning;
+  planning.system = drain_system(
+      "filt_concave",
+      0.0,
+      0.0,
+      {
+          {.volume = 0.0, .slope = 0.043150359, .constant = 0.0},
+          {.volume = 400.0, .slope = 0.005429197, .constant = 15.08846449},
+          {.volume = 2700.0, .slope = 0.007149312, .constant = 10.44415451},
+      });
+  planning.simulation = month_simulation();
+
+  SUBCASE("max_of_lines: forced seepage warned")
+  {
+    planning.options.model_options.seepage_mode = "max_of_lines";
+    const auto r = validate_planning(planning);
+    CHECK(any_contains(r.warnings, "ReservoirSeepage 'filt_concave'"));
+    CHECK(any_contains(r.warnings, "not convex"));
+    CHECK(any_contains(r.warnings, "q ≥ 15.0885 m³/s already at 0 hm³"));
+    CHECK_FALSE(any_contains(r.warnings, "jumps by"));
+  }
+  SUBCASE("default (convex_hull): no forced seepage, no warning")
+  {
+    const auto r = validate_planning(planning);
+    CHECK_FALSE(any_contains(r.warnings, "not convex"));
+  }
+  SUBCASE("scoped to segment_at_start: no convexity warning")
+  {
+    planning.options.model_options.seepage_mode = "segment_at_start";
+    planning.options.model_options.seepage_mode_reservoirs =
+        std::vector<SingleId> {
+            Name {"rsv"},
+        };
+    const auto r = validate_planning(planning);
+    CHECK_FALSE(any_contains(r.warnings, "not convex"));
+  }
+}
+
 TEST_CASE("ReservoirSeepageLP hidden vmin from a negative constant")  // NOLINT
 {
   // q_filt = −2 + 0.01·efin ≥ 0  →  efin ≥ 200 hm³ although emin = 0.
@@ -536,7 +636,9 @@ TEST_CASE("ReservoirSeepageLP hidden vmin from a negative constant")  // NOLINT
   SUBCASE("a well-defined line lets the reservoir drain")
   {
     const auto name = unique_name("filt_ok");
-    const gtopt::test::LogCapture logs;
+    // Warnings only: the live DEBUG lines name every element.
+    const gtopt::test::LogCapture logs {std::size_t {1} << 16U,
+                                        spdlog::level::warn};
     const auto efin =
         solve_efin(drain_system(name, 0.01, 0.0), options_with({}));
     CHECK(efin == doctest::Approx(0.0).epsilon(1e-6));
@@ -546,7 +648,9 @@ TEST_CASE("ReservoirSeepageLP hidden vmin from a negative constant")  // NOLINT
   SUBCASE("check off: the floor is there, silently")
   {
     const auto name = unique_name("filt_off");
-    const gtopt::test::LogCapture logs;
+    // Warnings only: the live DEBUG lines name every element.
+    const gtopt::test::LogCapture logs {std::size_t {1} << 16U,
+                                        spdlog::level::warn};
     const auto efin = solve_efin(drain_system(name, 0.01, -2.0),
                                  options_with(SeepageCheckMode::off));
     CHECK(efin == doctest::Approx(200.0));

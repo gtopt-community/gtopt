@@ -1,0 +1,142 @@
+{
+  "pncp_sic2006_2m": {
+    "description": "CNE OSE2000 PNCP Oct-2006 SIC base, Oct-Nov 2006, hydrology 1, monolithic: objective [USD] and the bar-to-bar price structure (balance_dual ratios to Polpaico 220)",
+    "objective": 31122890.759089395,
+    "rtol": 1e-06,
+    "atol": 1e-06,
+    "checks": [
+      {
+        "file": "Bus/balance_dual",
+        "uid": 1,
+        "stage": 1,
+        "ratio_to_uid": 27,
+        "value": 1.4157105981418006,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "Diego de Almagro 220 / Polpaico 220, sum of the stage's two blocks"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 15,
+        "stage": 1,
+        "ratio_to_uid": 27,
+        "value": 0.9845853063308085,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "Quillota 220 / Polpaico 220, sum of the stage's two blocks"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 36,
+        "stage": 1,
+        "ratio_to_uid": 27,
+        "value": 0.22788216404262518,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "Alto Jahuel 220 / Polpaico 220, sum of the stage's two blocks"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 73,
+        "stage": 1,
+        "ratio_to_uid": 27,
+        "atol": 1e-06,
+        "note": "Charrua 220 / Polpaico 220, sum of the stage's two blocks (south spills water: almost zero, 2.9e-08)",
+        "max": 0.01,
+        "min": 0.0
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 98,
+        "stage": 1,
+        "ratio_to_uid": 27,
+        "atol": 1e-06,
+        "note": "Puerto Montt 220 / Polpaico 220, sum of the stage's two blocks (south spills water: almost zero, 1.2e-04)",
+        "max": 0.01,
+        "min": 0.0
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 27,
+        "stage": 1,
+        "value": 66.44712,
+        "rtol": 0.0001,
+        "note": "Polpaico 220 [USD/MWh], sum of the stage's two blocks"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 1,
+        "stage": 1,
+        "value": 94.069892,
+        "rtol": 0.0001,
+        "note": "Diego de Almagro 220 [USD/MWh]: the far north, priced by thermal units"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 1,
+        "stage": 2,
+        "ratio_to_uid": 27,
+        "value": 1.366608042766321,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "Diego de Almagro 220 / Polpaico 220, sum of the stage's two blocks"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 15,
+        "stage": 2,
+        "ratio_to_uid": 27,
+        "value": 0.9817079900877039,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "Quillota 220 / Polpaico 220, sum of the stage's two blocks"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 36,
+        "stage": 2,
+        "ratio_to_uid": 27,
+        "value": 0.18919585039354067,
+        "rtol": 0.0001,
+        "atol": 1e-06,
+        "note": "Alto Jahuel 220 / Polpaico 220, sum of the stage's two blocks"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 73,
+        "stage": 2,
+        "ratio_to_uid": 27,
+        "atol": 1e-06,
+        "note": "Charrua 220 / Polpaico 220, sum of the stage's two blocks (south spills water: almost zero, 2.3e-08)",
+        "max": 0.01,
+        "min": 0.0
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 98,
+        "stage": 2,
+        "ratio_to_uid": 27,
+        "atol": 1e-06,
+        "note": "Puerto Montt 220 / Polpaico 220, sum of the stage's two blocks (south spills water: almost zero, 1.3e-04)",
+        "max": 0.01,
+        "min": 0.0
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 27,
+        "stage": 2,
+        "value": 68.883737,
+        "rtol": 0.0001,
+        "note": "Polpaico 220 [USD/MWh], sum of the stage's two blocks"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 1,
+        "stage": 2,
+        "value": 94.137069,
+        "rtol": 0.0001,
+        "note": "Diego de Almagro 220 [USD/MWh]: the far north, priced by thermal units"
+      }
+    ]
+  }
+}

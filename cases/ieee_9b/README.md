@@ -16,7 +16,7 @@ Written for GTOpt, derived from the WSCC 9-bus system (see
 | Element | Data |
 |---------|------|
 | Network | as `ieee_9b_ori` |
-| Generators | `g1`: 10–250 MW, 20 $/MWh; `g2`: 10–300 MW, 35 $/MWh; `g3`: 270 MW solar, zero cost, profile peaking at noon |
+| Generators | `g1`: 10–250 MW, 20 \$/MWh; `g2`: 10–300 MW, 35 \$/MWh; `g3`: 270 MW solar, zero cost, profile peaking at noon |
 | Demands | 24-hour profiles at `b5`, `b7` and `b9` |
 
 Results to look at: the hourly dispatch (`Generator/generation_sol.csv`),
@@ -35,8 +35,10 @@ default GTOpt writes to `output/`, which here holds the reference
 results.  `--write-out all` writes every result (costs and duals
 included), as the tests do; without it GTOpt writes the main ones.
 The objective value is in `results/solution.csv` (`obj_value`), and the
-per-element results in `results/<Element>/<field>_s0_p0.csv` (scene 0,
-phase 0), which correspond to `output/<Element>/<field>.csv`.
+per-element results in `results/<Element>/<field>_s0.csv` (scene 0,
+every phase; `_s0_p0.csv` per phase under
+`--set output_partition=per_phase`), which correspond to
+`output/<Element>/<field>.csv`.
 
 ## Checking against the reference
 
@@ -57,6 +59,6 @@ This runs `e2e_ieee_9b_solve`, `e2e_ieee_9b_validate_solution` and one
 python3 tools/gtopt_compare_csv.py \
   cases/ieee_9b/results/solution.csv cases/ieee_9b/output/solution.csv
 python3 tools/gtopt_compare_csv.py \
-  cases/ieee_9b/results/Bus/balance_dual_s0_p0.csv \
+  cases/ieee_9b/results/Bus/balance_dual_s0.csv \
   cases/ieee_9b/output/Bus/balance_dual.csv
 ```

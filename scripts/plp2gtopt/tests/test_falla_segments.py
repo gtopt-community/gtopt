@@ -185,9 +185,11 @@ def test_first_mode_is_default_and_unsplit(tmp_path: Path) -> None:
     default, out_d = _convert(tmp_path, None)
     first, out_f = _convert(tmp_path, "first")
     assert default["system"]["demand_array"] == first["system"]["demand_array"]
+    # The cheapest tier is the global VOLL: no per-demand fcost.
     assert first["system"]["demand_array"] == [
-        {"uid": 1, "name": "Bus1", "bus": 1, "lmax": "lmax", "fcost": 300.0},
+        {"uid": 1, "name": "Bus1", "bus": 1, "lmax": "lmax"},
     ]
+    assert first["options"]["model_options"]["demand_fail_cost"] == 300.0
     pd.testing.assert_frame_equal(_lmax(out_d), _lmax(out_f))
     assert _lmax(out_f)[1].tolist() == [80.0, 100.0]
 
@@ -236,8 +238,10 @@ def test_apply_fail_segments_writes_tier_schedule(tmp_path: Path) -> None:
 def test_split_mode_splits_into_tiers(tmp_path: Path) -> None:
     case, out = _convert(tmp_path, "split")
     dems = case["system"]["demand_array"]
-    assert [(d["uid"], d["name"], d["fcost"]) for d in dems] == [
-        (1, "Bus1_falla1", 300.0),
+    # Tier 1 is the global VOLL (cheapest falla): no fcost of its own.
+    assert case["options"]["model_options"]["demand_fail_cost"] == 300.0
+    assert [(d["uid"], d["name"], d.get("fcost")) for d in dems] == [
+        (1, "Bus1_falla1", None),
         (11, "Bus1_falla2", 500.0),
         (21, "Bus1_falla3", 1000.0),
     ]

@@ -21,6 +21,7 @@ import logging
 import sys
 from pathlib import Path
 
+from gtopt_shared.gtopt_binary import require_gtopt_binary, resolve_gtopt_arg
 from gtopt_shared.derive_case import (
     UNIT_KINDS,
     DeriveCaseError,
@@ -113,7 +114,11 @@ def _run_cfg(args: argparse.Namespace) -> RunConfig:
     for kv in args.set or []:
         extra += ["--set", kv]
     return RunConfig(
-        gtopt=args.gtopt,
+        gtopt=(
+            (resolve_gtopt_arg(args.gtopt) or "gtopt")
+            if args.dry_run
+            else require_gtopt_binary(args.gtopt)
+        ),
         solver=args.solver,
         extra=extra + list(args.gtopt_arg or []),
         dry_run=args.dry_run,
@@ -147,7 +152,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--base-results", type=Path, help="solved base output dir (skip base run)"
     )
-    r.add_argument("--gtopt", default="gtopt", help="gtopt binary")
+    r.add_argument(
+        "--gtopt",
+        default=None,
+        help="gtopt binary (default: $GTOPT_BIN, else this install's gtopt)",
+    )
     r.add_argument("--solver", help="LP solver plugin (cplex, highs, ...)")
     r.add_argument("--set", action="append", help="gtopt --set key=value")
     r.add_argument(

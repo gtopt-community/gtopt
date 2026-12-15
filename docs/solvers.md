@@ -88,7 +88,7 @@ note above).
 | MindOpt | 2.3.0 | `algorithm: barrier` applies to LP solves only: 2.3.0 crashes with barrier on a model with integer columns, so a MIP solves with MindOpt's automatic method (logged once) |
 | SCIP | 9.1.1 | `install.sh` installs the SCIP Opt Suite 10.1.0 package, not yet covered by the test suites |
 | CBC / CLP | 2.10.12 / 1.17.10 | Ubuntu/Debian `coinor-libcbc-dev` / `coinor-libclp-dev` |
-| cuOpt | 26.08; 26.12 (nightly) | from 26.10 the C API ships in the `libcuopt_mathopt` wheel; `install.sh` installs `>= 26.8` |
+| cuOpt | 26.10.1; 26.12 (nightly) | minimum 26.10 (method enum renumbered); the C API ships in the `libcuopt_mathopt` wheel; `install.sh` installs `>= 26.10` |
 | Gurobi | — | written against the C API of Gurobi 10–14 (`libgurobi100` … `libgurobi140`); not run against any version |
 
 **Tried another version?**  If you run gtopt with a solver version not
@@ -194,11 +194,11 @@ How gtopt's generic solver options map onto HiGHS (1.16):
 |--------------|---------------|
 | `algorithm: default` | `solver=choose` (dual simplex for LPs) |
 | `algorithm: dual` / `primal` | `solver=simplex`, `simplex_strategy=1` / `4` |
-| `algorithm: barrier` | `solver` from `barrier_solver`: `auto` (default) = `ipm`, i.e. **HiPO** (parallel) when HiGHS was built with `-DHIPO=ON`, otherwise IPX (serial); `hipo` = HiPO (IPX if unavailable); `ipx` = IPX |
+| `algorithm: barrier` | `solver` from `barrier_solver`: `auto` (default) = `ipx`, IPX (serial) in every method; `hipo` = **HiPO** (parallel, opt-in; IPX if the HiGHS build has none); `ipx` = IPX |
 | `crossover: none` | `run_crossover=off` (any other value: `on`), set on every solve |
 | `threads: 0` (default) | 4 for an LP, every physical core for a MIP |
 | `mip_lp_algorithm` (MIP root LP) | `mip_lp_solver`: unset/`default` = `choose`, `primal`/`dual` = `simplex`, `barrier` = the `barrier_solver` IPM |
-| `barrier_solver` (MIP) | `mip_ipm_solver`: `auto` = `choose`, `ipx`, `hipo` |
+| `barrier_solver` (MIP) | `mip_ipm_solver`: `auto` = `ipx`, `ipx`, `hipo` |
 | `mip_heuristic_effort` | `mip_heuristic_effort` (unset: HiGHS 0.05, or 0.5 under `mip_start_effort: repair`) |
 | `advanced_basis` (warm start) | simplex, presolve off, off the resident basis; a solve with no resident basis stays cold, with presolve (`cold_solve_without_basis: false` applies the warm settings anyway) |
 | `kappa_mode` | `estimate`: `getKappa(exact=false)`; `exact`: `getKappa(exact=true)`; `off`: not computed nor printed (default: `$GTOPT_KAPPA_MODE`, else the compiled default, `off` in release builds) |
@@ -263,7 +263,7 @@ rely on two things cuOpt does not provide:
 
 cuOpt needs an NVIDIA GPU and driver; without one the plugin loads but
 fails its validation and is skipped.  `install.sh` installs it from the
-`libcuopt-cu12` / `libcuopt-cu13` wheels (version `>= 26.8`) when a GPU is
+`libcuopt-cu12` / `libcuopt-cu13` wheels (version `>= 26.10`) when a GPU is
 present.
 
 ### Gurobi
@@ -284,9 +284,22 @@ yourself with a valid license and point the build at them (see
 
 ## Plugin search path
 
-Plugins are looked up in, in order: `$GTOPT_PLUGIN_DIR`,
-`<exe>/../lib/gtopt/plugins/`, `<exe>/plugins/`,
-`/usr/local/lib/gtopt/plugins/`.
+Plugins load only from gtopt's own tree (closed by default,
+[security.md](security.md#closed-by-default)):
+
+- an **installed** gtopt (install marker present) searches
+  `$GTOPT_PLUGIN_DIR` if it lies inside the install prefix, then
+  `<prefix>/lib/gtopt/plugins/` only;
+- a gtopt in its **build tree** (developer runs, ctest) searches
+  `$GTOPT_PLUGIN_DIR` if it lies inside the build directory, then
+  `<exe>/../lib/gtopt/plugins/`, `<exe>/plugins/`, `<exe>/../plugins/`
+  and `<exe>/`.
+
+A `$GTOPT_PLUGIN_DIR` outside that tree (and the old
+`/usr/local/lib/gtopt/plugins/` fallback, unless the prefix is
+`/usr/local`) is ignored with a warning; `--allow-external-plugins` (or
+`GTOPT_ALLOW_EXTERNAL_PLUGINS=1`) searches it anyway and warns.  A sealed
+gtopt and `--plugin-trust strict` keep their stricter rules.
 
 A plugin file that is world-writable, or that sits in a world-writable
 directory (such as `/tmp`), is never loaded; the refusal is listed by
@@ -545,6 +558,15 @@ needed.
    `gtopt_plugin_name()`, `gtopt_solver_names()` (the names accepted by
    `--solver`), `gtopt_create_backend(name)` and
    `gtopt_solver_infinity(name)`.  Copy them from an existing plugin.
+   Optional: `gtopt_solver_set_interrupt_flag(int* word)` receives the
+   process-wide interrupt words of the signal manager (`word[0]` != 0 =
+   stop requested, CPLEX `CPXsetterminate`-compatible; `word[1]` > 0 = a
+   monolithic solve may be interrupted).  Read them through
+   `plugin_interrupt_requested()` / `plugin_interrupt_armed()`
+   (`solver_backend.hpp`) and make the solver return with its incumbent
+   when set (a callback or event handler).  Plugins without it finish
+   the running solve before a SIGTERM stop applies.  No ABI bump: the
+   symbol is looked up with `dlsym` and may be absent.
 3. **Build** — a `Find<Name>.cmake` module in `cmake_local/` that locates
    headers and libraries (search the usual system paths and the user's
    home, e.g. `/opt/<name>` and `~/opt/<name>`), a three-line

@@ -5,8 +5,9 @@ case name/value interpolated into an ``innerHTML`` template must be
 escaped.  Two layers:
 
 * a static scan: every ``${...}`` inside an HTML template in app.js is
-  either wrapped in ``escapeHtml``/``jsAttrString``, a loop index, or a
-  ternary between string literals;
+  either wrapped in ``escapeHtml``/``jsAttrString``, a ``trustedHtml``
+  fragment (itself built only from escaped parts, checked by this same
+  scan), a loop index, or a ternary between string literals;
 * a behavioural check run under Node (skipped when ``node`` is absent):
   the real render functions are extracted from app.js, fed hostile case
   data through a minimal DOM stub, and the produced markup must contain
@@ -24,6 +25,7 @@ from pathlib import Path
 import pytest
 
 APP_JS = Path(__file__).resolve().parent.parent / "static" / "js" / "app.js"
+MAP_JS = APP_JS.with_name("map.js")
 
 # A value that breaks out of a quoted attribute and opens a tag if it is
 # interpolated raw.
@@ -33,6 +35,7 @@ _SAFE_INTERPOLATION = re.compile(
     r"""\$\{\s*(?:
         escapeHtml\(.*\)              # escaped value
       | jsAttrString\(.*\)            # JS string literal in an attribute
+      | trustedHtml\(.*\)             # fragment built only from escaped parts
       | i                             # loop index
       | [^{}?]+\?\s*"[^"]*"\s*:\s*"[^"]*"  # ternary between literals
     )\s*\}$""",
@@ -64,10 +67,11 @@ def _interpolations(line: str) -> list[str]:
     return out
 
 
-def test_every_html_interpolation_is_escaped():
+@pytest.mark.parametrize("js", [APP_JS, MAP_JS], ids=lambda p: p.name)
+def test_every_html_interpolation_is_escaped(js: Path):
     """No raw ``${...}`` inside markup-producing template literals."""
     offenders = []
-    for lineno, line in enumerate(_read_app_js().splitlines(), start=1):
+    for lineno, line in enumerate(js.read_text(encoding="utf-8").splitlines(), start=1):
         if "${" not in line or not re.search(r"<\w|=\"", line):
             continue
         if "querySelector" in line or line.lstrip().startswith(("*", "//")):
@@ -150,6 +154,14 @@ def test_render_functions_escape_hostile_case_data(tmp_path):
             "const _HTML_ESCAPES",
             "function escapeHtml(",
             "function jsAttrString(",
+            "function trustedHtml(",
+            "function fieldLabel(",
+            "function fieldHelp(",
+            "function fieldInputHtml(",
+            "function isJsonField(",
+            "function isGeoField(",
+            "function cellText(",
+            "function refDatalist(",
             "function getElements(",
             "function renderBlocksTable(",
             "function renderStagesTable(",

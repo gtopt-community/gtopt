@@ -5,6 +5,13 @@ name: Release
 # GitHub Release with notes taken from CHANGELOG.md.  A maintainer reviews
 # the draft and publishes it by hand.  See docs/releasing.md.
 #
+# Release assets are signed: the linux-x86_64 job writes the CycloneDX SBOM
+# (gtopt.cdx.json, tools/generate_sbom.py) and the release job writes
+# SHA256SUMS plus a minisign signature per asset when the repository secret
+# GTOPT_RELEASE_MINISIGN_KEY is set (tools/sign_release.sh;
+# .github/release-signing/minisign.pub is committed).  Users verify with
+# tools/verify_release.sh; see docs/security.md "Release signing".
+#
 #   push of a tag vX.Y.Z  -> build, test, create the draft release
 #   workflow_dispatch     -> dry run: build, test and upload everything as
 #                            a workflow artifact; no release is created
@@ -107,9 +114,11 @@ jobs:
   # -------------------------------------------------------------------------
   # Linux x86_64 binary.
   #
-  # Built on ubuntu-24.04 with GCC 14, so the binary needs glibc >= 2.39
-  # and the GCC 14 libstdc++ (GLIBCXX_3.4.33): Ubuntu 24.04+, Debian 13+.
-  # Ubuntu 22.04 is not built: C++26 needs GCC 14, whose libstdc++ is
+  # Built on ubuntu-24.04 with GCC 15 (toolchain PPA), the compiler the
+  # project is pinned to; its libstdc++ / libgcc_s are newer than 24.04's,
+  # so they are bundled in lib/ (package_linux.sh --bundle-gcc-runtime).
+  # The binary needs glibc >= 2.39: Ubuntu 24.04+, Debian 13+.
+  # Ubuntu 22.04 is not built: C++26 needs GCC >= 14, whose libstdc++ is
   # newer than 22.04's, so a 22.04 binary would have to bundle libstdc++
   # (fragile next to dlopen'd vendor solver libraries) for a platform
   # install.sh does not support either.
@@ -119,8 +128,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
-      CC: gcc-14
-      CXX: g++-14
+      CC: gcc-15
+      CXX: g++-15
       VERSION: ${{ needs.prepare.outputs.version }}
       # A tag build must report exactly X.Y.Z (see the smoke tests).
       GTOPT_SMOKE_EXACT_VERSION: ${{ github.ref_type == 'tag' && '1' || '' }}
@@ -135,9 +144,9 @@ jobs:
       - name: setup ccache
         uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
         with:
-          key: gtopt-release-linux-x86_64-gcc14
+          key: gtopt-release-linux-x86_64-gcc15
           restore-keys: |
-            gtopt-release-linux-x86_64-gcc14-
+            gtopt-release-linux-x86_64-gcc15-
           max-size: 2G
           # Keep only what this job used: no stale objects in the saved snapshot.
           evict-old-files: job
@@ -158,7 +167,8 @@ jobs:
       - name: setup gcc
         uses: ./.github/actions/install-gcc
         with:
-          version: 14
+          version: 15
+          toolchain-ppa: 'true'
 
       # HiGHS is not packaged for Ubuntu 24.04: build the same release
       # install.sh uses, as a shared library, and cache it.
@@ -170,7 +180,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/highs
-          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc14
+          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc15
 
       - name: build HiGHS
         if: steps.highs-cache.outputs.cache-hit != 'true'
@@ -189,7 +199,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/highs
-          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc14
+          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc15
 
       - name: configure
         run: |
@@ -209,7 +219,11 @@ jobs:
             -DCMAKE_DISABLE_FIND_PACKAGE_Gurobi=ON \
             -DCMAKE_DISABLE_FIND_PACKAGE_MindOpt=ON \
             -DCMAKE_DISABLE_FIND_PACKAGE_CuOpt=ON \
-            -DGTOPT_DISABLE_SCIP=ON -DGTOPT_DISABLE_CUOPT=ON
+            -DGTOPT_DISABLE_SCIP=ON -DGTOPT_DISABLE_CUOPT=ON \
+            -DGTOPT_HIGHS_REQUIRE_HIPO=OFF
+          # 1.4.0 ships HiGHS without HiPO: the barrier default is IPX
+          # (barrier_solver auto), and barrier_solver=hipo warns and runs
+          # IPX.  The HiPO tarball (libhighs_extras + OpenBLAS) is 1.4.1.
 
       - name: build
         run: cmake --build build -j"$(nproc)"
@@ -217,7 +231,13 @@ jobs:
       - name: package
         run: |
           tools/release/package_linux.sh --build-dir build --version "$VERSION" \
-            --out-dir dist --highs-license "$RUNNER_TEMP/highs/LICENSE.txt"
+            --out-dir dist --highs-license "$RUNNER_TEMP/highs/LICENSE.txt" \
+            --bundle-gcc-runtime
+
+      - name: SBOM (CycloneDX)
+        run: |
+          python3 tools/generate_sbom.py --check-pins
+          python3 tools/generate_sbom.py --build-dir build -o dist/gtopt.cdx.json
 
       - name: smoke test (tar.zst)
         run: tools/release/smoke_test.sh "dist/gtopt-$VERSION-linux-x86_64.tar.zst" "$VERSION"
@@ -296,11 +316,33 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: checksums
+      - name: install dependencies
+        uses: ./.github/actions/install-apt-deps
+        with:
+          extra-packages: minisign
+
+      - name: sign (SHA256SUMS + minisign)
+        env:
+          GTOPT_RELEASE_MINISIGN_KEY: ${{ secrets.GTOPT_RELEASE_MINISIGN_KEY }}
+          GTOPT_RELEASE_MINISIGN_PASSWORD: ${{ secrets.GTOPT_RELEASE_MINISIGN_PASSWORD }}
         run: |
-          cd dist
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS
+          # SHA256SUMS always; one <asset>.minisig per asset when the
+          # repository secret is set (without it the step says so and
+          # succeeds, and the release is published unsigned).
+          bash tools/sign_release.sh \
+            --comment "gtopt ${TAG} commit:${GITHUB_SHA} run:${GITHUB_RUN_ID}" dist
+          if [ -f .github/release-signing/minisign.pub ] \
+             && ls dist/*.minisig >/dev/null 2>&1; then
+            bash tools/verify_release.sh -p .github/release-signing/minisign.pub dist
+          else
+            (cd dist && sha256sum --strict -c SHA256SUMS)
+          fi
+          if ls dist/*.minisig >/dev/null 2>&1; then
+            echo "minisign: signed (<asset>.minisig)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "minisign: **skipped** (secret GTOPT_RELEASE_MINISIGN_KEY not set)." \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: release notes from CHANGELOG.md
         run: |
@@ -343,6 +385,12 @@ jobs:
             echo "- \`gtopt_scripts-$VERSION-py3-none-any.whl\` / \`.tar.gz\`: Python tools"
             echo "  (plp2gtopt, plexos2gtopt, pp2gtopt, gtopt_diagram, run_gtopt, ...)."
             echo "- \`SHA256SUMS\`: verify with \`sha256sum -c SHA256SUMS\`."
+            echo "- \`gtopt.cdx.json\`: CycloneDX SBOM of the binary and its"
+            echo "  pinned dependencies."
+            echo "- \`<asset>.minisig\`: minisign signatures, verifiable with"
+            echo "  \`minisign -V -m <asset> -x <asset>.minisig -P <minisign.pub>\`"
+            echo "  (committed as \`.github/release-signing/minisign.pub\`; only when"
+            echo "  the signing secret is set)."
           } >> notes.md
           cat notes.md
 

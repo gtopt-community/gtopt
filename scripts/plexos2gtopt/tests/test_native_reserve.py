@@ -546,8 +546,8 @@ class TestApply:
         out = apply_native_reserve(_case(commitments=commits), _EXO_I)
         up = _zone(out, "CPF10s")
         assert (up.inertia_term, up.inertia_zone) == ("exogenous", "")
-        assert out.inertia_zones == ()
-        assert out.inertia_provisions == ()
+        assert isinstance(out.inertia_zones, tuple) and not out.inertia_zones
+        assert isinstance(out.inertia_provisions, tuple) and not out.inertia_provisions
         si = up.system_inertia
         assert si[:6] == pytest.approx((8.0, 5.0, 5.0, 8.0, 8.0, 8.0))
         assert si[6:] == pytest.approx((5.0,) * 18)
@@ -620,7 +620,7 @@ class TestApply:
         assert up.urreq_planes[0].demand_coef == pytest.approx(-0.0366)
         assert up.urreq_planes[0].inertia_coef is None
         assert up.inertia_zone == ""
-        assert out.inertia_provisions == ()
+        assert isinstance(out.inertia_provisions, tuple) and not out.inertia_provisions
         assert "no defining row found" in caplog.text
         assert "inertia term dropped" in caplog.text
         assert "without a ReserveProvision" not in caplog.text

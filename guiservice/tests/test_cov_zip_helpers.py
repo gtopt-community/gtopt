@@ -1,5 +1,9 @@
 """Coverage tests for guiservice._zip_helpers edge cases."""
 
+# The helpers under test are module-private (``_parse_uploaded_zip``, ...).
+# pylint: disable=protected-access
+
+import gzip
 import io
 import json
 import logging
@@ -109,6 +113,9 @@ def test_parse_solution_rows_edge_cases():
         ("gen.parquet/scene=1/part.parquet", "gen"),
         ("Generator/gen.parquet/scene=1/phase=0/part.parquet", "Generator/gen"),
         ("gen_s1_p0.csv.gz", "gen"),
+        # output_partition = per_scene
+        ("Bus/balance_dual.parquet/scene=3/part.parquet", "Bus/balance_dual"),
+        ("Bus/balance_dual_s3.csv.zst", "Bus/balance_dual"),
     ],
 )
 def test_output_key(name, expected):
@@ -218,3 +225,83 @@ def test_parse_results_zip_merge_failure_logged(monkeypatch, caplog):
         res = zh._parse_results_zip(payload)  # pylint: disable=protected-access
     assert not res["outputs"]
     assert "Failed to merge results for Bus/b" in caplog.text
+
+
+def test_merge_output_entries_same_for_both_layouts():
+    """A per_scene file (``phase`` column) pivots like the per_phase leaves."""
+    cols = ["scenario", "stage", "block", "uid", "value"]
+    per_phase = [
+        (cols, [[1, 1, 1, 7, 2.0], [1, 1, 1, 9, 3.0]]),
+        (cols, [[1, 2, 2, 7, 4.0]]),
+    ]
+    per_scene = [
+        ([*cols, "phase"], [[1, 1, 1, 7, 2.0, 1], [1, 1, 1, 9, 3.0, 1], [1, 2, 2, 7, 4.0, 2]]),
+    ]
+    merge = zh._merge_output_entries  # pylint: disable=protected-access
+    assert merge(per_phase) == merge(per_scene)
+
+
+# ---------------------------------------------------------------------------
+# Compressed planning JSON members (case.json.zst / .json.gz)
+
+
+def _zstd(data: bytes) -> bytes:
+    zstandard = pytest.importorskip("zstandard")
+    return zstandard.ZstdCompressor(level=3).compress(data)
+
+
+_CASE = {"options": {}, "simulation": {}, "system": {"bus_array": [{"uid": 1}]}}
+
+
+def test_upload_zip_with_compressed_case_json():
+    raw = json.dumps(_CASE).encode()
+    data = _zip({"c/c.json.zst": _zstd(raw), "c/notes.json": "{}"})
+    case = zh._parse_uploaded_zip(data)
+    assert case["case_name"] == "c"
+    assert case["_system_file"] == "c/c.json.zst"
+    assert case["system"]["bus"] == [{"uid": 1}]
+
+
+def test_upload_zip_plain_json_wins_over_compressed():
+    plain = dict(_CASE, options={"v": "plain"})
+    gz = dict(_CASE, options={"v": "gz"})
+    data = _zip(
+        {
+            "c/c.json.zst": _zstd(json.dumps(_CASE).encode()),
+            "c/c.json.gz": gzip.compress(json.dumps(gz).encode()),
+            "c/c.json": json.dumps(plain),
+        }
+    )
+    case = zh._parse_uploaded_zip(data)
+    assert case["_system_file"] == "c/c.json" and case["options"] == {"v": "plain"}
+    data = _zip(
+        {
+            "c/c.json.zst": _zstd(json.dumps(_CASE).encode()),
+            "c/c.json.gz": gzip.compress(json.dumps(gz).encode()),
+        }
+    )
+    assert zh._parse_uploaded_zip(data)["_system_file"] == "c/c.json.gz"
+
+
+def test_upload_zip_corrupt_compressed_json_is_skipped():
+    data = _zip({"c/c.json.zst": b"junk", "c/d.json": json.dumps(_CASE)})
+    assert zh._parse_uploaded_zip(data)["_system_file"] == "c/d.json"
+
+
+def test_upload_zip_compressed_json_bomb_is_refused(monkeypatch):
+    monkeypatch.setenv(zh.MAX_UNCOMPRESSED_ENV, "1000")
+    big = json.dumps(dict(_CASE, pad="x" * 5000)).encode()
+    with pytest.raises(zh.UploadLimitError):
+        zh._parse_uploaded_zip(_zip({"c/c.json.zst": _zstd(big)}))
+
+
+def test_json_variant_helpers():
+    assert zh._logical_json_name("a/b.json.gz") == "a/b.json"
+    assert zh._logical_json_name("a/b.csv") is None
+    assert zh._json_variant_rank("x.txt")[0] == 3
+    assert zh._decompress_member("x.json", b"{}") == b"{}"
+
+
+def test_decompress_member_without_zstandard(monkeypatch):
+    monkeypatch.setitem(sys.modules, "zstandard", None)
+    assert zh._decompress_member("x.json.zst", b"..") is None

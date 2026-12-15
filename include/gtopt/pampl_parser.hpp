@@ -38,15 +38,26 @@
  * constraint_stmt := constraint_hdr? constraint_expr ';'
  *
  * constraint_hdr  := ['inactive'] 'constraint' IDENT [STRING]
- *                    (penalty_clause | rhs_clause)* ':'
+ *                    (penalty_clause | rhs_clause | scope_clause)* ':'
+ *
+ * scope_clause    := 'scope' ('block' | 'stage' | 'phase' | 'global')
  *
  * penalty_clause  := 'penalty' VALUE_EXPR
  *
- * rhs_clause      := 'rhs' '[' VALUE_EXPR (',' VALUE_EXPR)* ']'
+ * rhs_clause      := 'rhs' value_list
  *                    # per-block (scheduled) RHS → UserConstraint.rhs as the
- *                    # single-row TB matrix [[v0, ..., vK]]; the inline
+ *                    # single-row TB matrix [[v0, ..., vK]] (one stage; a
+ *                    # single value is a scalar broadcast); the inline
  *                    # `<op> NUMBER` tail of constraint_expr is the per-block
  *                    # fallback.
+ *                  | 'rhs' '[' value_list (',' value_list)* ']'
+ *                    # multi-stage RHS: one row per stage, one value per
+ *                    # block of that stage → the JSON TB matrix verbatim.
+ *                  | 'rhs' STRING
+ *                    # field reference (FileSched), as the JSON string
+ *                    # form "rhs": "field".
+ *
+ * value_list      := '[' VALUE_EXPR (',' VALUE_EXPR)* ']'
  *
  * var_stmt        := 'var' IDENT (',' IDENT)* ';'
  *                    # AMPL-style free-variable declarations.  Today these
@@ -85,6 +96,10 @@
  * # Per-block (scheduled) RHS: the inline `<= 0` is the fallback, the
  * # `rhs [...]` vector overrides it per block (one value per block).
  * constraint ralco_ramp_max "RALCO daily ramp" rhs [40, 40, 60, 60]:
+ *   generator('RALCO').generation <= 0;
+ *
+ * # Two daily stages of 3 blocks: one rhs row per stage.
+ * constraint ralco_cap rhs [[40, 40, 60], [50, 50, 70]]:
  *   generator('RALCO').generation <= 0;
  * ```
  *

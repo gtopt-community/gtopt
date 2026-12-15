@@ -106,10 +106,16 @@ def test_apply_state_to_args_merges_and_coerces(caplog):
 
 def test_apply_state_skips_missing_dests_and_non_str_values():
     parser = _parser()
+    # A SUPPRESS default leaves the dest out of the parsed namespace, so
+    # the coercion walk must skip a dest that is absent.
+    parser.add_argument("--opt-out", type=int, default=argparse.SUPPRESS)
     merged = ss.apply_state_to_args(parser, {"scale": 3.0, "count": 4}, [])
     assert merged.scale == 3.0
     assert merged.count == 4
-    assert not hasattr(merged, "input")
+    # Dests the state does not carry come back at their argparse default.
+    assert merged.input is None
+    assert merged.name == "x"
+    assert not hasattr(merged, "opt_out")
 
 
 @pytest.mark.parametrize(

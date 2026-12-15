@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from gtopt_shared.json_input import load_json
+
 MIB = 1024 * 1024
 #: Largest planning JSON read (also every other JSON file the tools read).
 DEFAULT_MAX_JSON_BYTES = 64 * MIB
@@ -240,11 +242,14 @@ class Policy:
     def read_json(self, path: Path, *, what: str = "JSON file") -> Any:
         """Parse a JSON file of at most ``max_json_bytes``."""
         self._check_file(path, self.max_json_bytes, what)
-        with path.open(encoding="utf-8") as fh:
-            try:
-                return json.load(fh)
-            except json.JSONDecodeError as exc:
-                raise PolicyError(f"{path.name}: invalid JSON: {exc}") from exc
+        try:
+            # A .json.gz / .json.zst is decompressed in memory; the cap also
+            # bounds the decompressed size (no decompression bomb).
+            return load_json(path, max_bytes=self.max_json_bytes)
+        except json.JSONDecodeError as exc:
+            raise PolicyError(f"{path.name}: invalid JSON: {exc}") from exc
+        except ValueError as exc:
+            raise PolicyError(f"{what} {exc}") from exc
 
     def read_text(self, path: Path, *, max_bytes: int | None = None) -> str:
         """Read a text file of at most *max_bytes* (default ``max_doc_bytes``)."""

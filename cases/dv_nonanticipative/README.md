@@ -37,7 +37,8 @@ scenarios (270 $ > 150 $). Above that it only helps the dry scenario:
 
 Without the flag each scene picks its own value (35.37 wet, 75.37 dry;
 3183.33 + 6783.33 = 9966.67). The output stays split per original
-scene: the `_s1_p0` / `_s2_p0` shards hold the wet / dry rows (the dry
+scene: the `_s1` / `_s2` files (`_s1_p0` / `_s2_p0` under
+`output_partition = per_phase`) hold the wet / dry rows (the dry
 scene buys 120 MWh from the peaker, so its bus price is 100 $/MWh), and
 `cargo` (one column) is reported once, under scene 1. `solution.csv`
 has one row for the merged LP (scene uid 1).

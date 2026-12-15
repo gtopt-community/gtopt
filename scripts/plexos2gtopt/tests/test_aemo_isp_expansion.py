@@ -498,6 +498,20 @@ def test_cli(xcase: tuple[Path, Path], tmp_path: Path) -> None:
     assert st["fill_years"] == 1 and st["report_years"] == 1  # CLI default
 
 
+def test_cli_missing_trace(xcase: tuple[Path, Path], tmp_path: Path) -> None:
+    """A missing solar trace fails; --missing-traces zero lists it (#871)."""
+    xml, traces = xcase
+    (traces / "solar" / "S1_SAT_RefYear5000.csv").unlink()
+    base = [str(xml), "-t", str(traces), "--first-fy", "2028", "--years", "1"]
+    out = tmp_path / "cli"
+    assert exp.main([*base, "-o", str(out), "-n", "c"]) == 1
+    assert not (out / "c.json").exists()
+    flags = ["--missing-traces", "zero"]
+    assert exp.main([*base, "-o", str(out), "-n", "c", *flags]) == 0
+    st = json.loads((out / "c.stats.json").read_text())
+    assert st["missing_traces"] == ["S1_SAT"]
+
+
 def test_reservoir_terminal_rule_and_fill_year(xcase: tuple[Path, Path]) -> None:
     """Coupled volumes, free end volume, Recycle cycles within a stage."""
     xml, traces = xcase
@@ -1005,3 +1019,11 @@ def test_periodic_storage_model_option(xcase: tuple[Path, Path]) -> None:
     assert "periodic_storage" not in plain
     per = _build(*xcase, periodic_storage=True).planning["options"]["model_options"]
     assert per["periodic_storage"] is True
+
+
+@pytest.mark.parametrize("value", [None, 0.25])
+def test_expansion_spill_om_cost(xcase: tuple[Path, Path], value: float | None) -> None:
+    """``model_options.spill_om_cost``: converter default 0.1, flag value."""
+    case = _build(*xcase, spill_om_cost=value)
+    mo = case.planning["options"]["model_options"]
+    assert mo["spill_om_cost"] == pytest.approx(0.1 if value is None else value)

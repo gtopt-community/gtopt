@@ -14,11 +14,8 @@
 #include <algorithm>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/emission.hpp>
-#include <gtopt/json/json_parse_policy.hpp>
-#include <gtopt/json/json_planning.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_lp.hpp>
@@ -26,6 +23,8 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -286,8 +285,8 @@ TEST_CASE(
     "Planning — priced zone listing co2 by name + legacy emission_rate "
     "pays the price")  // NOLINT
 {
-  auto planning = daw::json::from_json<Planning>(priced_zone_by_name_json,
-                                                 StrictParsePolicy);
+  auto planning =
+      gtopt::test_json::planning_from_json_strict(priced_zone_by_name_json);
   PlanningLP planning_lp(std::move(planning));
   auto result = planning_lp.resolve();
   REQUIRE(result.has_value());

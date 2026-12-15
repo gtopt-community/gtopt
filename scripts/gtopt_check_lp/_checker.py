@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from gtopt_shared.lp_files import glob_model_files
+
 from . import _colors as _col
 from ._timeout import find_solver_timeouts
 
@@ -54,8 +56,9 @@ def _find_latest_error_lp(
     Searches *search_dirs* (default: current directory and its ``logs/``
     and ``output/`` subdirectories) and returns the newest file, or ``None``.
 
-    Recognised file patterns:
+    Recognised file patterns (gtopt writes ``error*.lp.zst`` by default):
       - ``error*.lp``
+      - ``error*.lp.zst``
       - ``error*.lp.gz``
       - ``error*.lp.gzip``
     """
@@ -65,10 +68,7 @@ def _find_latest_error_lp(
 
     candidates: list[Path] = []
     for d in search_dirs:
-        if d.is_dir():
-            candidates.extend(d.glob("error*.lp"))
-            candidates.extend(d.glob("error*.lp.gz"))
-            candidates.extend(d.glob("error*.lp.gzip"))
+        candidates.extend(glob_model_files(d, "error*"))
 
     if not candidates:
         return None

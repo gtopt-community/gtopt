@@ -139,8 +139,8 @@ def test_week_profile_on_six_day_layout() -> None:
     assert bat.reserve_zones == ("CPF_RS", "CPF10s", "CSF_UpMinProvision")
     assert bat.ur_zone_factors == (1.0, 1.0, 1.0)
     # No Battery object: no battery terms, no Inertia_SEN provisions.
-    assert out.batteries == ()
-    assert out.inertia_provisions == ()
+    assert isinstance(out.batteries, tuple) and not out.batteries
+    assert isinstance(out.inertia_provisions, tuple) and not out.inertia_provisions
 
 
 def test_unalignable_profile_names_the_row() -> None:

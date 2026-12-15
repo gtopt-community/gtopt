@@ -20,15 +20,16 @@
 #include <gtopt/gas_pipe_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/sparse_row.hpp>
+#include <gtopt/std_compat.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -63,7 +64,7 @@ constexpr int kDefaultSegments = 8;
 }  // namespace
 
 GasPipeLP::GasPipeLP(const GasPipe& pipe, const InputContext& ic)
-    : ObjectLP<GasPipe>(pipe, ic, Element::class_name)
+    : StorageBase(pipe, ic, Element::class_name)
     , fmax_(ic, Element::class_name, id(), std::move(object().fmax))
 {
 }
@@ -113,6 +114,14 @@ double GasPipeLP::elevation_exponent(double h_a,
                                  p.temperature.value_or(go.temperature()));
 }
 
+bool GasPipeLP::is_built(const SystemContext& sc, const StageLP& stage) const
+{
+  const auto& pipe = gas_pipe();
+  return is_active(stage)
+      && sc.element<GasNodeLP>(GasNodeLPSId {pipe.gas_node_a}).is_active(stage)
+      && sc.element<GasNodeLP>(GasNodeLPSId {pipe.gas_node_b}).is_active(stage);
+}
+
 bool GasPipeLP::add_to_lp(SystemContext& sc,
                           const ScenarioLP& scenario,
                           const StageLP& stage,
@@ -130,7 +139,7 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
   if (!node_a.is_active(stage) || !node_b.is_active(stage)) {
     return true;
   }
-  {
+  if (sc.need_ampl_element_metadata(ampl_name, uid())) {
     AmplElementMetadata metadata;
     metadata.reserve(3);
     if (pipe.type) {
@@ -162,7 +171,7 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
   // Auto-fix (behaviour kept; validate_planning should reject it): a
   // negative fmax is clamped to 0 — warn once per element.
   if (*fmax_opt < 0.0) {
-    warn_once_per_key(std::format("GasPipe:{}:negative_fmax", uid()),
+    warn_once_per_key(WarnKey {"GasPipe:negative_fmax", uid()},
                       "GasPipe '{}': fmax = {} < 0 is clamped to 0 (the pipe "
                       "carries no flow).  Logged once per element.",
                       pipe.name,
@@ -246,7 +255,7 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
       fmin);
   if (linearized_ && !pipe.reference_flow && go.slp_max_iterations() <= 0) {
     warn_once_per_key(
-        std::format("GasPipe:{}:no_reference_flow", uid()),
+        WarnKey {"GasPipe:no_reference_flow", uid()},
         "GasPipe '{}': linearized without reference_flow and without "
         "gas_options.slp_iterations: f0 = {:.4g} is a guess, set either.  "
         "Logged once per element.",
@@ -328,18 +337,29 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
   BIndexHolder<ColIndex> fcols;
   BIndexHolder<ColIndex> fin_cols;
   BIndexHolder<ColIndex> fout_cols;
-  BIndexHolder<ColIndex> lp_cols;
   BIndexHolder<std::vector<RowIndex>> wrows;
   BIndexHolder<ColIndex> pa_keep;
   BIndexHolder<ColIndex> pb_keep;
-  BIndexHolder<RowIndex> lp_bal_rows;
   BIndexHolder<RowIndex> lin_rows;
   BIndexHolder<RowIndex> prox_rows;
   const double slp_prox =
       go.slp_max_iterations() > 0 ? go.slp_proximal_cost_value() : 0.0;
   BIndexHolder<double> ref_flows;
+  map_reserve_all(blocks.size(), pa_keep, pb_keep);
+  if (linepack) {
+    map_reserve_all(blocks.size(), fin_cols, fout_cols);
+  } else {
+    map_reserve(fcols, blocks.size());
+  }
+  if (linearized_) {
+    map_reserve_all(blocks.size(), lin_rows, ref_flows);
+    if (slp_prox > 0.0) {
+      map_reserve(prox_rows, blocks.size());
+    }
+  } else {
+    map_reserve(wrows, blocks.size());
+  }
 
-  std::optional<ColIndex> prev_lp;
   for (const auto& block : blocks) {
     const auto buid = block.uid();
     const auto ctx = make_block_context(scen_uid, stage_uid, buid);
@@ -365,47 +385,6 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
       lp.row_at(bal_a.at(buid))[fin] = -1.0;
       lp.row_at(bal_b.at(buid))[fout] = 1.0;
       flow_terms = {{0.5, fin}, {0.5, fout}};
-
-      const auto lpc = lp.add_col(SparseCol {
-          .lowb = 0.0,
-          .class_name = cname,
-          .variable_name = LinepackName,
-          .variable_uid = uid(),
-          .context = ctx,
-      });
-      lp_cols[buid] = lpc;
-
-      // linepack_def: LP − α π_a − α π_b = β
-      SparseRow def {
-          .class_name = cname,
-          .constraint_name = LinepackDefName,
-          .variable_uid = uid(),
-          .context = ctx,
-      };
-      def[lpc] = 1.0;
-      def[pa_cols.at(buid)] = -lp_alpha;
-      def[pb_cols.at(buid)] = -lp_alpha;
-      std::ignore = lp.add_row(std::move(def).equal(lp_beta));
-
-      // linepack_balance: Δt fin − Δt fout − LP[b] + LP[b−1] = 0
-      SparseRow bal {
-          .class_name = cname,
-          .constraint_name = LinepackBalanceName,
-          .variable_uid = uid(),
-          .context = ctx,
-      };
-      const double dur = block.duration();
-      bal[fin] = dur;
-      bal[fout] = -dur;
-      bal[lpc] = -1.0;
-      double rhs = 0.0;
-      if (prev_lp) {
-        bal[*prev_lp] = 1.0;
-      } else {
-        rhs = -lp_ini;
-      }
-      lp_bal_rows[buid] = lp.add_row(std::move(bal).equal(rhs));
-      prev_lp = lpc;
     } else {
       const auto f = make_flow(FlowName);
       fcols[buid] = f;
@@ -469,7 +448,7 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
     // ≥ −K_e t_k².
     std::vector<RowIndex> rows;
     rows.reserve(tpts.size());
-    for (const auto& [k, t_k] : std::views::enumerate(tpts)) {
+    for (const auto& [k, t_k] : gtopt::compat::enumerate(tpts)) {
       SparseRow row {
           .class_name = cname,
           .constraint_name = WeymouthName,
@@ -489,18 +468,61 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
     pb_keep[buid] = pb_cols.at(buid);
   }
 
-  if (linepack && prev_lp && go.linepack_is_cyclic()) {
-    // Cycle (gas_options.linepack_cyclic, default true): the stage
-    // closes with at least its initial line pack.  Off: the pack may be
-    // drawn down to the pressure bounds (outage studies).
-    SparseRow end {
+  if (linepack) {
+    // The line pack is a StorageLP stock (common storage base): per
+    // block LP[b] = LP[b−1] + Δt (flow_in − flow_out) (`energy_balance`),
+    // carried from stage to stage, an SDDP state across phases
+    // (`efin` / `sini`), started at `linepack_ini` (the `eini` column)
+    // and, under `gas_options.linepack_cyclic`, closed at the horizon's
+    // last stage with LP ≥ linepack_ini (the base's `efin` row).  The
+    // pack has no bounds of its own: the pressures bound it through the
+    // element's `linepack_def` row below.
+    const StorageOptions opts {
+        .use_state_variable = true,
+        .daily_cycle = false,
         .class_name = cname,
-        .constraint_name = LinepackEndName,
         .variable_uid = uid(),
-        .context = make_stage_context(scen_uid, stage_uid),
+        .energy_scale = sc.options().variable_scale_map().lookup(
+            cname, StorageBase::EnergyName, uid()),
+        .eini = lp_ini,
+        .efin = go.linepack_is_cyclic() ? std::optional<Real> {lp_ini}
+                                        : std::nullopt,
     };
-    end[*prev_lp] = 1.0;
-    std::ignore = lp.add_row(std::move(end).greater_equal(lp_ini));
+    if (!StorageBase::add_to_lp(
+            Element::class_name,
+            /*ampl_class=*/ {},
+            sc,
+            scenario,
+            stage,
+            lp,
+            /*flow_conversion_rate=*/1.0,
+            fin_cols,
+            [](BlockUid) { return 1.0; },
+            fout_cols,
+            [](BlockUid) { return 1.0; },
+            LinearProblem::DblMax,
+            std::nullopt,
+            {},
+            {},
+            opts))
+    {
+      return false;
+    }
+
+    // linepack_def: LP − α π_a − α π_b = β (pressure-linked pack, the
+    // element's own row on the base's level column).
+    for (const auto& [buid, lpc] : energy_cols_at(scenario, stage)) {
+      SparseRow def {
+          .class_name = cname,
+          .constraint_name = LinepackDefName,
+          .variable_uid = uid(),
+          .context = make_block_context(scen_uid, stage_uid, buid),
+      };
+      def[lpc] = 1.0;
+      def[pa_cols.at(buid)] = -lp_alpha;
+      def[pb_cols.at(buid)] = -lp_alpha;
+      std::ignore = lp.add_row(std::move(def).equal(lp_beta));
+    }
   }
 
   tangents_[st_key] = std::move(tpts);
@@ -518,8 +540,6 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
   if (linepack) {
     flow_in_cols_[st_key] = std::move(fin_cols);
     flow_out_cols_[st_key] = std::move(fout_cols);
-    linepack_cols_[st_key] = std::move(lp_cols);
-    linepack_balance_rows_[st_key] = std::move(lp_bal_rows);
     sc.add_ampl_variable(ampl_name,
                          uid(),
                          FlowInName,
@@ -537,7 +557,7 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
                          LinepackName,
                          scenario,
                          stage,
-                         linepack_cols_.at(st_key));
+                         energy_cols_at(scenario, stage));
     // With line pack the pipe has no single flow column: `flow` is the
     // mean (f_in + f_out)/2 — the f̄ the Weymouth rows are written on.
     BIndexHolder<std::vector<std::pair<ColIndex, double>>> mean_flow;
@@ -647,6 +667,7 @@ bool GasPipeLP::add_to_output(OutputContext& out) const
   double worst = 0.0;
   double worst_gap = 0.0;
   if (out.emit_solution(cname)) {
+    map_reserve_all(pi_a_cols_.size(), gaps, perr);
     for (const auto& [st_key, pa_map] : pi_a_cols_) {
       const auto& pb_map = pi_b_cols_.at(st_key);
       const bool lpk = flow_in_cols_.contains(st_key);
@@ -704,8 +725,10 @@ bool GasPipeLP::add_to_output(OutputContext& out) const
   if (!flow_in_cols_.empty()) {
     out.add_col_sol(cname, FlowInName, pid, flow_in_cols_);
     out.add_col_sol(cname, FlowOutName, pid, flow_out_cols_);
-    out.add_col_sol(cname, LinepackName, pid, linepack_cols_);
-    out.add_row_dual(cname, LinepackBalanceName, pid, linepack_balance_rows_);
+    // Line pack (StorageLP outputs): linepack_sol / linepack_cost per
+    // block, linepack_dual (value of stored gas, $/km³, positive), and
+    // eini / sini / efin.
+    StorageBase::add_to_output(out, cname, LinepackName, LinepackName);
   }
   return true;
 }

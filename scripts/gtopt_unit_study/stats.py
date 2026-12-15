@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from gtopt_shared.case_reader import GtoptCase, TimeGrid
-from gtopt_shared.field_sched import find_table_file
+from gtopt_shared.field_sched import find_table_file, read_table_file
 from gtopt_shared.results_reader import GtoptResults
 
 logger = logging.getLogger(__name__)
@@ -161,7 +161,7 @@ def block_calendar(case: GtoptCase) -> tuple[np.ndarray, np.ndarray]:
     if isinstance(ref, str) and ref:
         path = find_table_file(str(case.input_root / ref), case.input_format)
         if path is not None:
-            df = pd.read_parquet(path) if ".parquet" in path.name else pd.read_csv(path)
+            df = read_table_file(path)
             if {"block", "year", "month"} <= set(df.columns):
                 pos = {u: i for i, u in enumerate(grid.block_uids)}
                 top = (

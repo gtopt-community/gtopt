@@ -53,6 +53,12 @@ namespace detail
   // (`SimulationLP::stages()` holds the active stages only).
   const auto global_offset = static_cast<Index>(std::ranges::count_if(
       stage_array.first(phase.first_stage), &Stage::is_active));
+  // `Phase.hydro_dependent` (PLP `FDesh` of the phase's last stage) is
+  // the phase-level spelling of `Stage.dependent_hydrology`: it flags the
+  // LAST active stage of the phase, unless that stage sets its own flag.
+  const auto num_active =
+      static_cast<Index>(std::ranges::count_if(stages, &Stage::is_active));
+  const bool phase_dependent = phase.is_hydro_dependent();
 
   return std::ranges::to<PositionVector<PhaseStageIndex, StageLP>>(
       enumerate_active<PhaseStageIndex>(stages)
@@ -60,8 +66,14 @@ namespace detail
           [&](auto&& is)
           {
             const auto& [phase_stage_index, stage] = is;
+            Stage stage_copy = stage;
+            if (phase_dependent && !stage_copy.dependent_hydrology.has_value()
+                && Index {phase_stage_index} + 1 == num_active)
+            {
+              stage_copy.dependent_hydrology = true;
+            }
             return StageLP {
-                stage,
+                std::move(stage_copy),
                 all_blocks,
                 annual_discount_rate,
                 StageIndex {global_offset + Index {phase_stage_index}},
@@ -173,6 +185,13 @@ public:
   [[nodiscard]] constexpr const auto& apertures() const noexcept
   {
     return m_phase_.apertures;
+  }
+
+  /// @return Per-phase aperture probabilities, parallel to `apertures()`
+  /// (empty = weight by `probability_factor × multiplicity`)
+  [[nodiscard]] constexpr const auto& aperture_probabilities() const noexcept
+  {
+    return m_phase_.aperture_probabilities;
   }
 
   /// @return Per-phase aperture-system file override (the simplified

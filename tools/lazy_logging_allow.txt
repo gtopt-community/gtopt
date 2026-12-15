@@ -1,0 +1,32 @@
+# tools/check_lazy_logging.py: tolerated `eager-arg` findings, per file.
+# Format: path | count | reason.  The check fails when a file has more
+# findings than its count, and (full-tree run) when an entry allows more
+# than the file still has: lower the count or drop the line when a site
+# is cleaned up.  Every finding listed here sits inside a lazy SPDLOG_*
+# macro (include/gtopt/logging.hpp), so it is evaluated only when the
+# line is emitted; what remains is an optional suffix
+# (`cond ? std::format(...) : std::string {}`) or an enum `to_string`
+# in a summary / warning line that is emitted at the default level.
+include/gtopt/main_options.hpp | 1 | optional suffix (cond ? std::format : empty) of WARN summary/warning line(s), emitted at the default level; lazy macro
+include/gtopt/sddp_pool.hpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+include/gtopt/work_pool.hpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+source/ac_check.cpp | 3 | optional suffix (cond ? std::format : empty) of INFO/WARN summary/warning line(s), emitted at the default level; lazy macro
+source/ac_opf_system.cpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+source/cascade_method.cpp | 3 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+source/case_credential.cpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+source/commitment_lp.cpp | 1 | optional suffix (cond ? std::format : empty) of WARN summary/warning line(s), emitted at the default level; lazy macro
+source/cut_audit_lp.cpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+source/gtopt_lp_runner.cpp | 1 | optional " kappa=" suffix of the per-cell solver-stats DEBUG line; lazy macro, built only with debug on
+source/json_canonicalize.cpp | 1 | optional suffix (cond ? std::format : empty) of ERROR summary/warning line(s), emitted at the default level; lazy macro
+source/lindistflow_ac.cpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+source/line_lp.cpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+source/planning_lp.cpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary line(s), emitted at the default level; lazy macro
+source/plugin_integrity.cpp | 1 | to_string of an enum constant (static string) in a one-off config WARN
+source/reserve_market_lp.cpp | 2 | optional suffix (cond ? std::format : empty) of WARN summary/warning line(s), emitted at the default level; lazy macro
+source/sddp_aperture.cpp | 2 | optional suffix (cond ? std::format : empty) of INFO/WARN summary/warning line(s), emitted at the default level; lazy macro
+source/sddp_failure_dump.cpp | 1 | optional suffix (cond ? std::format : empty) of WARN summary/warning line(s), emitted at the default level; lazy macro
+source/sddp_forward_pass.cpp | 6 | optional suffix (cond ? std::format : empty) of INFO/WARN summary/warning line(s), emitted at the default level; lazy macro
+source/sddp_iteration.cpp | 4 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+source/sddp_method.cpp | 4 | optional suffix (cond ? std::format : empty) of INFO/WARN summary/warning line(s), emitted at the default level; lazy macro
+source/sddp_method_cut_store.cpp | 1 | optional suffix (cond ? std::format : empty) of WARN summary/warning line(s), emitted at the default level; lazy macro
+source/signal_manager.cpp | 1 | optional suffix (cond ? std::format : empty) of WARN summary/warning line(s), emitted at the default level; lazy macro

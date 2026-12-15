@@ -1,0 +1,1 @@
+abs(line('Alto Jahuel → Charrúa').flow - line('Charrúa → Concepción').flow) <= 50

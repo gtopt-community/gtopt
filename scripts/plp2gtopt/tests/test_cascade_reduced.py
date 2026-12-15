@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
 from plp2gtopt.gtopt_writer import GTOptWriter
+from plp2gtopt.tests._falla_case import falla_case_parser
 
 
 def _writer_with_phases(n_apertures_per_phase: int = 16) -> GTOptWriter:
     """Build a GTOptWriter with a synthetic phase_array carrying apertures
     so the L2 aperture computation has something to inspect."""
-    w = GTOptWriter(MagicMock())
+    w = GTOptWriter(falla_case_parser())
     w.planning["simulation"]["phase_array"] = [
         {
             "uid": 1,
@@ -335,7 +335,7 @@ def test_reduced_level_jsons_drop_internal_metadata_keys(tmp_path: Path) -> None
     unknown members — so the reducer must see the stripped planning.
     Regression: the keys used to be copied verbatim into L1/L2.
     """
-    w = GTOptWriter(MagicMock())
+    w = GTOptWriter(falla_case_parser())
     w.planning["system"] = {
         "bus_array": [{"uid": i, "name": f"b{i}"} for i in range(1, 5)],
         "line_array": [

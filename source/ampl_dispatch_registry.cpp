@@ -25,6 +25,8 @@
  * value every resolver returns on a fixture.
  */
 
+#include <array>
+#include <cstddef>
 #include <functional>
 #include <initializer_list>
 #include <optional>
@@ -39,8 +41,13 @@
 #include <gtopt/ampl_variable.hpp>
 #include <gtopt/battery_lp.hpp>
 #include <gtopt/bus_lp.hpp>
+#include <gtopt/capacitor_lp.hpp>
 #include <gtopt/carrier_converter_lp.hpp>
+#include <gtopt/carrier_process_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
+#include <gtopt/commodity_demand_lp.hpp>
+#include <gtopt/commodity_node_lp.hpp>
+#include <gtopt/commodity_storage_lp.hpp>
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/demand_lp.hpp>
@@ -140,6 +147,40 @@ void register_params(SimulationLP& sim,
   }
 }
 
+/// Storage peers of Battery / Reservoir (thermal, hydrogen, ammonia,
+/// commodity): emin / emax / ecost from the StorageLP base plus the
+/// Battery-pattern efficiencies.  One table for every carrier storage.
+template<typename LP>
+void register_carrier_storage_params(SimulationLP& sim)
+{
+  register_params<LP>(
+      sim,
+      {
+          {"emin", shim<LP, &LP::param_emin>},
+          {"emax", shim<LP, &LP::param_emax>},
+          {"ecost", shim<LP, &LP::param_ecost>},
+          {"input_efficiency", shim<LP, &LP::param_input_efficiency>},
+          {"output_efficiency", shim<LP, &LP::param_output_efficiency>},
+      });
+}
+
+/// The CarrierDemandLP instances (HydrogenDemand, CommodityDemand): one
+/// table for both.
+template<typename LP>
+void register_carrier_demand_params(SimulationLP& sim)
+{
+  register_params<LP>(
+      sim,
+      {
+          {"lmax", shim<LP, &LP::param_lmax>},
+          {"lmin", shim<LP, &LP::param_lmin>},
+          {"price", shim<LP, &LP::param_price>},
+          {"min_energy", shim<LP, &LP::param_min_energy>},
+          {"max_energy", shim<LP, &LP::param_max_energy>},
+          {"min_energy_cost", shim<LP, &LP::param_min_energy_cost>},
+      });
+}
+
 /// ``generator.initial_generation`` — the scalar ``t = 0⁻`` dispatch
 /// (``Generator.initial_generation``), stage/block independent.  Read by
 /// the ``_prev`` boundary rule in ``resolve_single_param`` as the value
@@ -213,6 +254,8 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
                            {"lmax", shim<L, &L::param_lmax>},
                            {"fcost", shim<L, &L::param_fcost>},
                            {"lossfactor", shim<L, &L::param_lossfactor>},
+                           // LinDistFlow reactive load [MVAr].
+                           {"qload", shim<L, &L::param_qload>},
                        });
   }
   {
@@ -238,6 +281,13 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
             {"equipment_rating_ba", shim<L, &L::param_equipment_rating_ba>},
             {"security_limit_ab", shim<L, &L::param_security_limit_ab>},
             {"security_limit_ba", shim<L, &L::param_security_limit_ba>},
+            // N-1 short-term / long-term emergency ratings and the
+            // loss-model upper envelope [MW].
+            {"ste_rating_ab", shim<L, &L::param_ste_rating_ab>},
+            {"ste_rating_ba", shim<L, &L::param_ste_rating_ba>},
+            {"lte_rating_ab", shim<L, &L::param_lte_rating_ab>},
+            {"lte_rating_ba", shim<L, &L::param_lte_rating_ba>},
+            {"loss_envelope", shim<L, &L::param_loss_envelope>},
             {"tcost", shim<L, &L::param_tcost>},
             {"reactance", shim<L, &L::param_reactance>},
             {"voltage", shim<L, &L::param_voltage>},
@@ -328,11 +378,14 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
   }
   {
     using L = EmissionSourceLP;
-    register_params<L>(sim,
-                       {
-                           {"rate", shim<L, &L::param_rate>},
-                           {"upstream_rate", shim<L, &L::param_upstream_rate>},
-                       });
+    register_params<L>(
+        sim,
+        {
+            {"rate", shim<L, &L::param_rate>},
+            {"upstream_rate", shim<L, &L::param_upstream_rate>},
+            {"fuel_rate", shim<L, &L::param_fuel_rate>},
+            {"upstream_fuel_rate", shim<L, &L::param_upstream_fuel_rate>},
+        });
   }
   {
     // Per-(stage, block) RHS override, readable from other constraints'
@@ -348,13 +401,21 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
     // `delivery / stage_duration`) and the tank-level bounds / holding
     // cost.
     using L = LngTerminalLP;
-    register_params<L>(sim,
-                       {
-                           {"delivery", shim<L, &L::param_delivery>},
-                           {"emin", shim<L, &L::param_emin>},
-                           {"emax", shim<L, &L::param_emax>},
-                           {"ecost", shim<L, &L::param_ecost>},
-                       });
+    register_params<L>(
+        sim,
+        {
+            {"delivery", shim<L, &L::param_delivery>},
+            {"emin", shim<L, &L::param_emin>},
+            {"emax", shim<L, &L::param_emax>},
+            {"ecost", shim<L, &L::param_ecost>},
+            // Contract cargo cost and the spot market.
+            {"delivery_cost", shim<L, &L::param_delivery_cost>},
+            {"spot_cargo_max", shim<L, &L::param_spot_cargo_max>},
+            {"spot_cost", shim<L, &L::param_spot_cost>},
+            // Cargo release (diversion / cancellation).
+            {"diversion_cost", shim<L, &L::param_diversion_cost>},
+            {"diversion_value", shim<L, &L::param_diversion_value>},
+        });
   }
   // Gas network: node pressure limits [bar] and pressure cost; supply
   // offtake limits [km³/h], unit cost and stage volume cap; scheduled
@@ -412,42 +473,9 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
   }
   // Storage peers of Battery / Reservoir (PR #483): emin / emax / ecost
   // from the StorageLP base plus the Battery-pattern efficiencies.
-  {
-    using L = ThermalStorageLP;
-    register_params<L>(
-        sim,
-        {
-            {"emin", shim<L, &L::param_emin>},
-            {"emax", shim<L, &L::param_emax>},
-            {"ecost", shim<L, &L::param_ecost>},
-            {"input_efficiency", shim<L, &L::param_input_efficiency>},
-            {"output_efficiency", shim<L, &L::param_output_efficiency>},
-        });
-  }
-  {
-    using L = HydrogenStorageLP;
-    register_params<L>(
-        sim,
-        {
-            {"emin", shim<L, &L::param_emin>},
-            {"emax", shim<L, &L::param_emax>},
-            {"ecost", shim<L, &L::param_ecost>},
-            {"input_efficiency", shim<L, &L::param_input_efficiency>},
-            {"output_efficiency", shim<L, &L::param_output_efficiency>},
-        });
-  }
-  {
-    using L = AmmoniaStorageLP;
-    register_params<L>(
-        sim,
-        {
-            {"emin", shim<L, &L::param_emin>},
-            {"emax", shim<L, &L::param_emax>},
-            {"ecost", shim<L, &L::param_ecost>},
-            {"input_efficiency", shim<L, &L::param_input_efficiency>},
-            {"output_efficiency", shim<L, &L::param_output_efficiency>},
-        });
-  }
+  register_carrier_storage_params<ThermalStorageLP>(sim);
+  register_carrier_storage_params<HydrogenStorageLP>(sim);
+  register_carrier_storage_params<AmmoniaStorageLP>(sim);
   {
     // Multi-carrier converter (PR #485).
     using L = CarrierConverterLP;
@@ -457,18 +485,24 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
                            {"ocost", shim<L, &L::param_ocost>},
                        });
   }
+  register_carrier_storage_params<CommodityStorageLP>(sim);
+  // Commodity demand: the hydrogen offtake on the generic carrier.
+  register_carrier_demand_params<CommodityDemandLP>(sim);
   {
-    // Hydrogen offtake with per-stage energy targets.
-    using L = HydrogenDemandLP;
-    register_params<L>(sim,
-                       {
-                           {"lmax", shim<L, &L::param_lmax>},
-                           {"lmin", shim<L, &L::param_lmin>},
-                           {"price", shim<L, &L::param_price>},
-                           {"min_energy", shim<L, &L::param_min_energy>},
-                           {"max_energy", shim<L, &L::param_max_energy>},
-                       });
+    // Multi-input / multi-output technology.
+    using L = CarrierProcessLP;
+    register_params<L>(
+        sim,
+        {
+            {"vcost", shim<L, &L::param_vcost>},
+            {"capacity_factor", shim<L, &L::param_capacity_factor>},
+            {"capacity_to_activity", shim<L, &L::param_capacity_to_activity>},
+            {"annual_fixed_cost", shim<L, &L::param_annual_fixed_cost>},
+            {"capmin", shim<L, &L::param_capmin>},
+        });
   }
+  // Hydrogen offtake with per-stage energy targets.
+  register_carrier_demand_params<HydrogenDemandLP>(sim);
   {
     // CO₂ cap-and-trade pool (PR #495 / #496): StorageLP emin / emax /
     // ecost plus the per-stage free allocation `delivery`.
@@ -479,7 +513,94 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
                            {"emax", shim<L, &L::param_emax>},
                            {"ecost", shim<L, &L::param_ecost>},
                            {"delivery", shim<L, &L::param_delivery>},
+                           // Auction market price / purchase cap.
+                           {"auction_price", shim<L, &L::param_auction_price>},
+                           {"auction_cap", shim<L, &L::param_auction_cap>},
                        });
+  }
+}
+
+namespace
+{
+/// Capacity of a row of the attribute catalogue (the widest class,
+/// `battery`, has 12); a longer row does not compile.
+constexpr std::size_t k_max_ampl_class_attributes = 12;
+}  // namespace
+
+void register_ampl_variable_attributes(SimulationLP& sim)
+{
+  // One row per class: every attribute some `add_ampl_variable` call
+  // registers (canonical names; the parser folds the accepted aliases of
+  // ampl_attribute_aliases.hpp onto these).  `test_user_constraint_attr_
+  // catalogue.cpp` checks that every registration a fixture makes is
+  // catalogued here and that docs/user-constraints.md §3 lists exactly
+  // this set.  Storage classes share the StorageLP columns (energy, eini,
+  // efin, soft_emin); `drain` only where StorageLP builds a drain column
+  // (a spillway: reservoir, lng_terminal; plus the junction drain), so
+  // `<storage>.drain` on any other class is an unknown attribute, never a
+  // silent 0.  Capacity classes add the CapacityObject columns (capainst,
+  // capacost, expmod).
+  //
+  // Static storage, no allocation: each row is a fixed-capacity array
+  // whose unused tail stays empty.  (A nested std::initializer_list here
+  // dangled: the inner lists' backing arrays die at the end of the
+  // initialisation, so the loop read dead stack.)
+  using ClassAttributes =
+      std::pair<std::string_view,
+                std::array<std::string_view, k_max_ampl_class_attributes>>;
+  // clang-format off
+  static constexpr auto table = std::to_array<ClassAttributes>({
+      {"allowance_pool", {"energy", "eini", "efin", "soft_emin", "free_allocation", "auction"}},
+      {"ammonia_storage", {"energy", "eini", "efin", "soft_emin", "charge", "discharge", "capainst", "capacost", "expmod"}},
+      {"battery", {"energy", "eini", "efin", "soft_emin", "charge", "discharge", "flow", "throughput", "capainst", "capacost", "expmod"}},
+      {"bus", {"theta", "vsq"}},
+      {"capacitor", {"capainst", "capacost", "expmod"}},
+      {"carrier_converter", {"input", "capainst", "capacost", "expmod"}},
+      {"carrier_process", {"activity", "activity_2", "activity_3", "activity_4",
+                            "activity_5", "activity_6", "activity_7", "activity_8",
+                            "capainst", "capacost", "expmod"}},
+      {"commitment", {"status", "startup", "shutdown", "power"}},
+      {"commodity_demand", {"load"}},
+      {"commodity_storage", {"energy", "eini", "efin", "soft_emin", "charge", "discharge", "capainst", "capacost", "expmod"}},
+      {"converter", {"charge", "discharge", "capainst", "capacost", "expmod"}},
+      {"decision_variable", {"value", "value_in"}},
+      {"demand", {"load", "fail", "capainst", "capacost", "expmod"}},
+      {"emission_source", {"emissions"}},
+      {"flow", {"flow"}},
+      {"flow_right", {"flow", "bypass"}},
+      {"fuel", {"offtake"}},
+      {"gas_compressor", {"flow", "fuel", "power"}},
+      {"gas_demand", {"served", "fail"}},
+      {"gas_node", {"pi"}},
+      {"gas_pipe", {"flow", "flow_in", "flow_out", "linepack"}},
+      {"gas_supply", {"flow"}},
+      {"gas_turbine", {"generation", "fuel"}},
+      {"generator", {"generation", "qgen", "capainst", "capacost", "expmod"}},
+      {"hydrogen_demand", {"load"}},
+      {"hydrogen_storage", {"energy", "eini", "efin", "soft_emin", "charge", "discharge", "capainst", "capacost", "expmod"}},
+      {"inertia_provision", {"prov"}},
+      {"inertia_zone", {"req"}},
+      {"junction", {"drain"}},
+      {"line", {"flow", "loss", "phase_shift_angle", "capainst", "capacost", "expmod"}},
+      {"line_commitment", {"status"}},
+      {"lng_terminal", {"energy", "drain", "eini", "efin", "soft_emin", "volume", "delivery", "fuel", "spot", "regas"}},
+      {"reserve_provision", {"up", "dn"}},
+      {"reserve_zone", {"up", "dn"}},
+      {"reservoir", {"energy", "drain", "eini", "efin", "soft_emin", "volume", "extraction"}},
+      {"seepage", {"flow"}},
+      {"thermal_storage", {"energy", "eini", "efin", "soft_emin", "charge", "discharge", "capainst", "capacost", "expmod"}},
+      {"turbine", {"generation", "flow"}},
+      {"user_constraint", {"slack", "slack_pos", "slack_neg"}},
+      {"volume_right", {"energy", "eini", "efin", "soft_emin", "extraction", "flow", "forfeit", "saving"}},
+      {"waterway", {"flow"}},
+  });
+  // clang-format on
+  for (const auto& [class_name, attributes] : table) {
+    for (const auto attribute : attributes) {
+      if (!attribute.empty()) {
+        sim.register_ampl_variable_attribute(class_name, attribute);
+      }
+    }
   }
 }
 
@@ -569,6 +690,14 @@ void register_ampl_iterator_dispatchers(SimulationLP& sim)
                          &iter_class<AmmoniaStorageLP>);
   sim.register_ampl_iter(CarrierConverter::class_name.snake_case(),
                          &iter_class<CarrierConverterLP>);
+  sim.register_ampl_iter(CommodityNode::class_name.snake_case(),
+                         &iter_class<CommodityNodeLP>);
+  sim.register_ampl_iter(CommodityStorage::class_name.snake_case(),
+                         &iter_class<CommodityStorageLP>);
+  sim.register_ampl_iter(CommodityDemand::class_name.snake_case(),
+                         &iter_class<CommodityDemandLP>);
+  sim.register_ampl_iter(CarrierProcess::class_name.snake_case(),
+                         &iter_class<CarrierProcessLP>);
 
   // AllowancePool — CO₂ cap-and-trade pool (PR #495 / #496).
   sim.register_ampl_iter(AllowancePool::class_name.snake_case(),
@@ -588,10 +717,93 @@ void register_ampl_iterator_dispatchers(SimulationLP& sim)
   sim.register_ampl_iter(GasTurbine::class_name.snake_case(),
                          &iter_class<GasTurbineLP>);
 
+  // Capacitor: its expansion columns (capainst / capacost / expmod) sum
+  // like any other capacity class's.
+  sim.register_ampl_iter(Capacitor::class_name.snake_case(),
+                         &iter_class<CapacitorLP>);
+
   // LineCommitment registers `status` per (scenario, stage); iterable so
   // `sum(line_commitment(all).status)` resolves.
   sim.register_ampl_iter(LineCommitment::class_name.snake_case(),
                          &iter_class<LineCommitmentLP>);
+
+  register_ampl_filter_key_schemas(sim);
+}
+
+void register_ampl_filter_key_schemas(SimulationLP& sim)
+{
+  // Filter-key schema of `sum(class(all : key ...))`: every metadata key
+  // the class's `add_to_lp` may register, set or not on a given element.
+  // A predicate on any other key is a build error (element_column_resolver
+  // `check_filter_keys`).  Keep equal to the docs/user-constraints.md §5
+  // metadata table (test_pampl_filter_keys.cpp checks both).
+  using SV = std::string_view;
+  static constexpr std::array<SV, 3> generator_keys {
+      GeneratorLP::TypeKey,
+      GeneratorLP::BusKey,
+      GeneratorLP::FuelKey,
+  };
+  static constexpr std::array<SV, 2> demand_keys {
+      DemandLP::TypeKey,
+      DemandLP::BusKey,
+  };
+  static constexpr std::array<SV, 3> line_keys {
+      LineLP::TypeKey,
+      LineLP::BusAKey,
+      LineLP::BusBKey,
+  };
+  static constexpr std::array<SV, 1> type_keys {
+      GasNodeLP::TypeKey,
+  };
+  static constexpr std::array<SV, 2> gas_node_ref_keys {
+      GasNodeLP::TypeKey,
+      GasNodeLP::GasNodeKey,
+  };
+  static constexpr std::array<SV, 3> gas_pipe_keys {
+      GasNodeLP::TypeKey,
+      GasPipeLP::GasNodeAKey,
+      GasPipeLP::GasNodeBKey,
+  };
+  static constexpr std::array<SV, 3> gas_compressor_keys {
+      GasNodeLP::TypeKey,
+      GasCompressorLP::GasNodeInKey,
+      GasCompressorLP::GasNodeOutKey,
+  };
+  static constexpr std::array<SV, 3> gas_turbine_keys {
+      GasNodeLP::TypeKey,
+      GasNodeLP::GasNodeKey,
+      GasTurbineLP::GeneratorKey,
+  };
+
+  sim.register_ampl_filter_keys(Generator::class_name.snake_case(),
+                                generator_keys);
+  sim.register_ampl_filter_keys(Demand::class_name.snake_case(), demand_keys);
+  sim.register_ampl_filter_keys(Line::class_name.snake_case(), line_keys);
+  for (const auto cls :
+       {
+           Battery::class_name.snake_case(),
+           Bus::class_name.snake_case(),
+           GasNode::class_name.snake_case(),
+           CarrierConverter::class_name.snake_case(),
+           CarrierProcess::class_name.snake_case(),
+           ThermalStorage::class_name.snake_case(),
+           HydrogenStorage::class_name.snake_case(),
+           AmmoniaStorage::class_name.snake_case(),
+           CommodityStorage::class_name.snake_case(),
+       })
+  {
+    sim.register_ampl_filter_keys(cls, type_keys);
+  }
+  sim.register_ampl_filter_keys(GasSupply::class_name.snake_case(),
+                                gas_node_ref_keys);
+  sim.register_ampl_filter_keys(GasDemand::class_name.snake_case(),
+                                gas_node_ref_keys);
+  sim.register_ampl_filter_keys(GasPipe::class_name.snake_case(),
+                                gas_pipe_keys);
+  sim.register_ampl_filter_keys(GasCompressor::class_name.snake_case(),
+                                gas_compressor_keys);
+  sim.register_ampl_filter_keys(GasTurbine::class_name.snake_case(),
+                                gas_turbine_keys);
 }
 
 }  // namespace gtopt

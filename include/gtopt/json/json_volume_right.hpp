@@ -14,6 +14,7 @@
 #include <gtopt/json/json_field_sched.hpp>
 #include <gtopt/json/json_right_bound_rule.hpp>
 #include <gtopt/json/json_single_id.hpp>
+#include <gtopt/json/json_write.hpp>
 #include <gtopt/volume_right.hpp>
 
 namespace daw::json
@@ -35,6 +36,7 @@ struct VolumeRightConstructor
       OptTBRealFieldSched emin,
       OptTBRealFieldSched emax,
       OptTBRealFieldSched ecost,
+      OptName ecost_mode_str,
       OptReal eini,
       OptReal efin,
       OptReal efin_cost,
@@ -67,6 +69,10 @@ struct VolumeRightConstructor
     vr.emin = std::move(emin);
     vr.emax = std::move(emax);
     vr.ecost = std::move(ecost);
+    if (ecost_mode_str) {
+      vr.ecost_mode = gtopt::require_enum<gtopt::StorageEcostMode>(
+          "ecost_mode", *ecost_mode_str);
+    }
     vr.eini = eini;
     vr.efin = efin;
     vr.efin_cost = efin_cost;
@@ -110,6 +116,7 @@ struct json_data_contract<VolumeRight>
       json_variant_null<"emin", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
       json_variant_null<"emax", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
       json_variant_null<"ecost", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
+      json_string_null<"ecost_mode", OptName>,
       json_number_null<"eini", OptReal>,
       json_number_null<"efin", OptReal>,
       json_number_null<"efin_cost", OptReal>,
@@ -141,36 +148,37 @@ struct json_data_contract<VolumeRight>
 
   constexpr static auto to_json_data(VolumeRight const& vr)
   {
-    return std::make_tuple(vr.uid,
-                           vr.name,
-                           vr.active,
-                           vr.purpose,
-                           vr.reservoir,
-                           vr.right_reservoir,
-                           vr.direction,
-                           vr.emin,
-                           vr.emax,
-                           vr.ecost,
-                           vr.eini,
-                           vr.efin,
-                           vr.efin_cost,
-                           vr.soft_emin,
-                           vr.soft_emin_cost,
-                           vr.demand,
-                           vr.fmax,
-                           vr.fail_cost,
-                           vr.priority,
-                           vr.saving_rate,
-                           vr.forfeit,
-                           vr.flow_conversion_rate,
-                           vr.use_state_variable,
-                           vr.annual_standing_loss,
-                           detail::enum_to_opt_name(vr.reset_month),
-                           vr.reset_monthly,
-                           vr.reset_value,
-                           vr.reset_debit_right,
-                           vr.reset_credit_right,
-                           vr.bound_rule);
+    return gtopt::json_tuple(vr.uid,
+                             vr.name,
+                             vr.active,
+                             vr.purpose,
+                             vr.reservoir,
+                             vr.right_reservoir,
+                             vr.direction,
+                             vr.emin,
+                             vr.emax,
+                             vr.ecost,
+                             detail::enum_to_opt_name(vr.ecost_mode),
+                             vr.eini,
+                             vr.efin,
+                             vr.efin_cost,
+                             vr.soft_emin,
+                             vr.soft_emin_cost,
+                             vr.demand,
+                             vr.fmax,
+                             vr.fail_cost,
+                             vr.priority,
+                             vr.saving_rate,
+                             vr.forfeit,
+                             vr.flow_conversion_rate,
+                             vr.use_state_variable,
+                             vr.annual_standing_loss,
+                             detail::enum_to_opt_name(vr.reset_month),
+                             vr.reset_monthly,
+                             vr.reset_value,
+                             vr.reset_debit_right,
+                             vr.reset_credit_right,
+                             vr.bound_rule);
   }
 };
 }  // namespace daw::json

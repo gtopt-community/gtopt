@@ -75,7 +75,17 @@ endif()
 # runs.  Narenas/percpu/decay tuning added
 # nothing.  Override at runtime with the MALLOC_CONF env var.
 # Opt-in via -DGTOPT_USE_JEMALLOC=ON (default ON when jemalloc is found).
-option(GTOPT_USE_JEMALLOC "Link jemalloc as the malloc replacement" ON)
+# macOS: OFF by default.  jemalloc's Mach-O build keeps the je_ prefix
+# (so main.cpp's malloc_conf is never read) and takes over malloc as the
+# default malloc zone, a setup gtopt has not been measured with; the
+# system allocator (libmalloc) is used.  -DGTOPT_USE_JEMALLOC=ON links it.
+if(APPLE)
+  set(_gtopt_jemalloc_default OFF)
+else()
+  set(_gtopt_jemalloc_default ON)
+endif()
+option(GTOPT_USE_JEMALLOC "Link jemalloc as the malloc replacement"
+       ${_gtopt_jemalloc_default})
 if(GTOPT_USE_JEMALLOC)
   # Prefer the `-dev` package (libjemalloc.so symlink).  Fall back to the
   # runtime SONAME `libjemalloc.so.2` so that systems which only ship the
@@ -101,6 +111,55 @@ if(GTOPT_USE_JEMALLOC)
   endif()
 endif()
 
+# ---- Dynamic exports: whitelist only ----
+# Nothing but these may sit in gtopt's .dynsym (ExecutableExports.cmake):
+#  - malloc_conf: libjemalloc.so defines its own (empty) malloc_conf and
+#    reads it through the GOT, so it sees main.cpp's
+#    "background_thread:true" only while the executable exports it;
+#  - gtopt_sealed_marker: the sealed link defines and exports it
+#    (SealedBuild.cmake; read by sealed_mode.cpp).
+include(ExecutableExports)
+set(_gtopt_exe_exports "")
+if(JEMALLOC_LIB)
+  list(APPEND _gtopt_exe_exports malloc_conf)
+endif()
+if(GTOPT_SEALED OR GTOPT_STATIC_BUILD)
+  list(APPEND _gtopt_exe_exports gtopt_sealed_marker)
+endif()
+gtopt_limit_executable_exports(${PROJECT_NAME} EXPORTS ${_gtopt_exe_exports})
+
+# ---- --malloc-thp launcher switch (ctest; `--version` only, cheap) ----
+# The switch re-executes the binary with thp:always in front of
+# $MALLOC_CONF (gtopt/malloc_tuning.hpp).  `MALLOC_CONF=thp:never` makes
+# the second process report what jemalloc took, which proves the exec,
+# the marker (no exec loop) and that the user's own entry wins.
+if(JEMALLOC_LIB AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(_thp_exe "$<TARGET_FILE:${PROJECT_NAME}>")
+  set(_thp_never ${CMAKE_COMMAND} -E env MALLOC_CONF=thp:never)
+  set(_thp_report "malloc-thp has no effect: jemalloc reports thp=never")
+  add_test(NAME gtopt_malloc_thp_flag COMMAND ${_thp_exe} --malloc-thp
+                                              --version)
+  set_tests_properties(
+    gtopt_malloc_thp_flag PROPERTIES FAIL_REGULAR_EXPRESSION
+                                     "malloc-thp ignored|jemalloc reports")
+  add_test(NAME gtopt_malloc_thp_user_conf_wins
+           COMMAND ${_thp_never} ${_thp_exe} --malloc-thp --version)
+  add_test(NAME gtopt_malloc_thp_env
+           COMMAND ${_thp_never} GTOPT_MALLOC_THP=1 ${_thp_exe} --version)
+  set_tests_properties(
+    gtopt_malloc_thp_user_conf_wins gtopt_malloc_thp_env
+    PROPERTIES PASS_REGULAR_EXPRESSION "${_thp_report}")
+  # Off (the default, and `=off` over the env switch): no exec, no report.
+  add_test(NAME gtopt_malloc_thp_default_off COMMAND ${_thp_never} ${_thp_exe}
+                                                     --version)
+  add_test(NAME gtopt_malloc_thp_flag_off
+           COMMAND ${_thp_never} GTOPT_MALLOC_THP=1 ${_thp_exe}
+                   --malloc-thp=off --version)
+  set_tests_properties(
+    gtopt_malloc_thp_default_off gtopt_malloc_thp_flag_off
+    PROPERTIES FAIL_REGULAR_EXPRESSION "malloc-thp")
+endif()
+
 # ---- Coverage ----
 include(Coverage)
 if(ENABLE_TEST_COVERAGE)
@@ -114,6 +173,43 @@ configure_install_rpath(${PROJECT_NAME} gtopt)
 # ---- Install ----
 # Not install(TARGETS): see gtopt_install_with_rpath() in InstallRpath.cmake.
 gtopt_install_with_rpath(${PROJECT_NAME} bin)
+
+# ---- Installed RUNPATH completeness (ctest) ----
+# test/check_install_runpath.cmake: copies bin/gtopt and every plugin into
+# a scratch prefix with their INSTALL_RPATH (as gtopt_install_with_rpath()
+# does) and requires ldd to resolve every library, to the same file as the
+# build tree, with LD_LIBRARY_PATH unset.  Catches a non-system Arrow /
+# Parquet missing from the installed RUNPATH ("libparquet.so.2600: cannot
+# open shared object file").
+if(CMAKE_READELF AND NOT APPLE AND NOT WIN32 AND NOT GTOPT_STATIC_BUILD)
+  set(_rp_plugins "")
+  set(_rp_rpaths "")
+  foreach(_rp_t IN ITEMS gtopt_solver_osi gtopt_solver_cplex gtopt_solver_highs
+                         gtopt_solver_mindopt gtopt_solver_gurobi
+                         gtopt_solver_scip gtopt_solver_cuopt gtopt_nlp_ipopt
+                         gtopt_sparse_lu_klu gtopt_sparse_lu_superlu)
+    if(TARGET ${_rp_t})
+      get_target_property(_rp_type ${_rp_t} TYPE)
+      if(_rp_type STREQUAL "MODULE_LIBRARY")
+        list(APPEND _rp_plugins "$<TARGET_FILE:${_rp_t}>")
+        list(APPEND _rp_rpaths
+             "$<JOIN:$<TARGET_PROPERTY:${_rp_t},INSTALL_RPATH>,:>")
+      endif()
+    endif()
+  endforeach()
+  list(JOIN _rp_plugins "|" _rp_plugins)
+  list(JOIN _rp_rpaths "|" _rp_rpaths)
+  add_test(
+    NAME gtopt.install_runpath
+    COMMAND
+      ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:${PROJECT_NAME}>"
+      "-DEXE_RPATH=$<JOIN:$<TARGET_PROPERTY:${PROJECT_NAME},INSTALL_RPATH>,:>"
+      "-DPLUGINS=${_rp_plugins}" "-DPLUGIN_RPATHS=${_rp_rpaths}"
+      "-DBUILD_ROOT=${CMAKE_BINARY_DIR}"
+      "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/install_runpath_run"
+      -P "${CMAKE_CURRENT_LIST_DIR}/../test/check_install_runpath.cmake")
+  set_tests_properties(gtopt.install_runpath PROPERTIES TIMEOUT 120)
+endif()
 
 # ---- ELF security check (ctest) ----
 # Inspects the built binary and solver plugins with readelf: RUNPATH (no
@@ -281,7 +377,29 @@ install(CODE "
 # loads them before the plugin (include/gtopt/sealed_loader.hpp).
 set(GTOPT_SEALED_EXTRA_LIBS "" CACHE STRING
     "Sealed install: shared libraries installed to lib/gtopt/plugins and hashed into the install manifest")
+# install(CODE) / install(SCRIPT) run in cmake_install.cmake WITHOUT the
+# project's policies (no cmake_minimum_required there): no IN_LIST
+# (CMP0057), if(TEST), PATH_EQUAL, ... in them -- list(FIND) instead.
+# tools/check_install_code_policies.py enforces it.
 install(CODE "set(GTOPT_IM_EXTRA_FILES \"\")")
+# The shared spdlog bin/gtopt and every plugin load (DT_NEEDED
+# libspdlog.so.<soname>; RUNPATH $ORIGIN/../lib): only that file, under
+# its soname, listed in the install manifest.  spdlog's own install rules
+# are off (SPDLOG_INSTALL, top-level CMakeLists.txt) unless this is a
+# development install.
+if(TARGET spdlog)
+  get_target_property(_spdlog_type spdlog TYPE)
+  if(_spdlog_type STREQUAL "SHARED_LIBRARY")
+    install(FILES "$<TARGET_FILE:spdlog>" DESTINATION lib
+            RENAME "$<TARGET_SONAME_FILE_NAME:spdlog>"
+            PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
+    install(CODE "list(FIND GTOPT_IM_EXTRA_FILES \"lib/$<TARGET_SONAME_FILE_NAME:spdlog>\" _gtopt_im_i)
+if(_gtopt_im_i EQUAL -1)
+  list(APPEND GTOPT_IM_EXTRA_FILES \"lib/$<TARGET_SONAME_FILE_NAME:spdlog>\")
+endif()")
+  endif()
+  unset(_spdlog_type)
+endif()
 # Name each library by its soname (the DT_NEEDED a plugin asks for, e.g.
 # /opt/highs/lib/libhighs.so.1): the resolved file is installed under it.
 foreach(_lib IN LISTS GTOPT_SEALED_EXTRA_LIBS)
@@ -298,7 +416,10 @@ endforeach()
 set(GTOPT_SEALED_MANIFEST_FILES "" CACHE STRING
     "Sealed install: prefix-relative files placed in the prefix beforehand and hashed into the install manifest")
 foreach(_rel IN LISTS GTOPT_SEALED_MANIFEST_FILES)
-  install(CODE "list(APPEND GTOPT_IM_EXTRA_FILES \"${_rel}\")")
+  install(CODE "list(FIND GTOPT_IM_EXTRA_FILES \"${_rel}\" _gtopt_im_i)
+if(_gtopt_im_i EQUAL -1)
+  list(APPEND GTOPT_IM_EXTRA_FILES \"${_rel}\")
+endif()")
 endforeach()
 # Sealed build: the CycloneDX SBOM of the static binary (what is linked
 # in, with licences) is installed first and listed in the manifest, so the

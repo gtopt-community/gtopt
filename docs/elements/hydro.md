@@ -17,6 +17,16 @@ $`T_t`$ stage duration and $`\omega_{s,t,b}`$ the cost weight
 volumes in hm³; the user guide is
 [storage and water values](../storage-and-water-values.md).
 
+Each section closes with the **Output** files the element writes under
+`<output_directory>/<Class>/` (`.parquet` or `.csv`, by
+`output_format`): `<name>_sol` is a primal value, `<name>_dual` a row
+dual in physical units and `<name>_cost` the reduced cost of a column.
+The `Written` column says when a file appears: `default`, or `rc` =
+only with reduced costs requested (`--write-out rc`; by default they
+are written for Generator and Line only, see
+[`--write-out`](../usage.md)).  Then come the **PAMPL attributes** a
+user constraint can reference and the **Cases** that use the element.
+
 ## Junction (`junction_array`)
 
 A hydraulic node: a point of the river network where waterways, inflows,
@@ -52,7 +62,9 @@ input reference: [input data §3.7](../input-data.md#37-junction).
 | `description` | string | — | — | Optional free-text description |
 | `drain` | boolean (true/false) | — | — | If true, excess water drains freely (spills without cost) |
 | `drain_capacity` | number | m³/s | — | Upper bound [m³/s] |
-| `drain_cost` | number | \$/(m³/s·h) | — | Per-(m³/s)·h cost on the drain column |
+| `drain_cost` | number | \$/(m³/s)/h | — | Per-(m³/s)·h cost on the drain column [\$/(m³/s)/h] |
+| `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
 
 <!-- END generated-fields junction_array -->
 
@@ -79,6 +91,27 @@ $`c_j^{\text{drain}}\, \omega_{s,t,b}\, \delta_{j,s,t,b}`$.
 
 See also:
 [formulation §5.10](../formulation/mathematical-formulation.md#junction-water-balance).
+
+**Output**
+
+Files under `<output_directory>/Junction/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `drain_sol` | m³/s | Water drained (spilled) at the junction | default, with `drain` |
+| `balance_dual` | \$/(m³/s)/h | Dual of the water balance: value of one more m³/s at the junction | default |
+
+**PAMPL attributes**
+
+Variable `drain` (block); no parameters.  Example:
+`junction("j_dam").drain`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`reservoir_water_value`](../../cases/reservoir_water_value/),
+[`fast_hydro_thermal`](../../cases/fast_hydro_thermal/),
+[`hydro_valley_sddpjl`](../../cases/hydro_valley_sddpjl/).
 
 ## Waterway (`waterway_array`)
 
@@ -125,6 +158,11 @@ input reference: [input data §3.8](../input-data.md#38-waterway).
 | `fmin_fcost` | number \| array \| filename | \$/(m³/s)/h | — | Optional penalty cost [\$/(m³/s)/h] |
 | `fmax` | number \| array \| filename | m³/s | — | Maximum flow rate [m³/s] |
 | `fcost` | number \| array \| filename | \$/m³/s/h | — | Per-unit flow cost [\$/m³/s/h] charged on the waterway flow column. |
+| `travel_time` | number | h | — | Water travel time junction_a → junction_b [h] (unset/0 = instantaneous) |
+| `travel_mode` | string | — | — | Routing model: none, lag (pure delay) or buffer (linear reservoirs); unset = lag when travel_time > 0 |
+| `travel_buffers` | integer | — | 1 | Number of linear-reservoir buffers of travel_mode = buffer (1..8, default 1) |
+| `initial_transit_flow` | number | m³/s | — | Steady flow released before the horizon start [m³/s] (water in transit at t = 0; unset = empty channel) |
+| `fmin_rule` | JSON object | — | — | Hydrology-dependent minimum flow: bound_rule with axis='inflow' mapping the same-stage inflow of 'flows' to fmin (replaces fmin; combine='max' raises it instead; segment 'months' limit it to some calendar months). |
 
 <!-- END generated-fields waterway_array -->
 
@@ -143,8 +181,222 @@ $`\varphi_{w,s,t,b} + u_{w,s,t,b} \ge \underline{Q}_{w,t}`$ with the
 slack $`u_{w,s,t,b} \ge 0`$ priced at `fmin_fcost`.  Cost term:
 $`c_w\, \omega_{s,t,b}\, \varphi_{w,s,t,b}`$ (`fcost`).
 
+**Hydrology-dependent minimum flow (`fmin_rule`).**  A minimum-flow rule
+that perfect operation cannot deliver in the driest hydrologies is
+linked to the same-stage natural inflow instead of being clipped for
+every year.  `fmin_rule` is a `bound_rule` object with
+`"axis": "inflow"`; it replaces `fmin`:
+
+```math
+\underline{Q}_{w,s,t,b} = \min\Bigl(\overline{Q}_{w,t,b},\;
+  \operatorname{clamp}\bigl(a_i + k_i\, Q_{s,t,b},\; F^{lo}, F^{hi}\bigr)\Bigr),
+\qquad Q_{s,t,b} = \sum_{f \in \text{flows}} q_{f,s,t,b}
+```
+
+with the active segment $`i`$ (last breakpoint `volume` $`\le Q`$),
+`floor` $`F^{lo}`$ (default 0) and `cap` $`F^{hi}`$.  With
+`"aggregate": "stage_mean"` the input is the stage duration-weighted
+mean of $`Q`$ and every block gets the same floor.  It combines with
+`fmin_fcost` (soft floor).
+
+```json
+{
+  "waterway_array": [
+    {
+      "uid": 3, "name": "eco_flow", "junction_a": "j_dam",
+      "junction_b": "j_river", "fmax": 500, "fmin_fcost": 2000,
+      "fmin_rule": {
+        "axis": "inflow", "flows": ["inflow_dam", "inflow_side"],
+        "aggregate": "stage_mean",
+        "segments": [{"volume": 0, "slope": 0.4, "constant": 2.0}],
+        "floor": 1.0, "cap": 12.0
+      }
+    }
+  ]
+}
+```
+
+The floor is evaluated as data, never as a row: at LP build from each
+scenario's inflow, and under SDDP / cascade again after every aperture
+(backward pass) and every sampled forward realization rewrites the Flow
+discharge bounds, so each LP sees the floor consistent with its own
+inflow (a pure column-bound delta; a soft floor rewrites its row RHS
+and disables `dual_shared` synthesis for the chunk).  A capped rule is
+non-convex in $`Q`$ as a constraint, but $`Q`$ is exogenous data, so
+every LP stays convex and the cuts stay valid.  Flows with
+`inflow_model` (AR, state-dependent inflow) are refused, and the rule
+is never indexed by scenario id; see
+[formulation §5.10](../formulation/mathematical-formulation.md#waterway-flow-bounds).
+`FlowRight.fmin_rule` works the same way on a water right's hard
+minimum.
+
+*Seasonal rules and the element's own `fmin`.*  A segment may carry
+`"months"` (calendar month names): the rule of a stage is the piecewise
+function of the segments listed for the stage's month (segments without
+`months` exist in every month), and a month with no segment leaves the
+rule inactive there, so the element's own `fmin` applies.  Every stage
+needs `month` when a filter is used.  `"combine": "max"` takes
+$`\max(\text{fmin}, \text{rule})`$ instead of replacing `fmin`
+(default `"replace"`); the result is still capped by `fmax`.  A
+dry-season minimum that changes by month and only raises the
+year-round `fmin`:
+
+```json
+{
+  "waterway_array": [
+    {
+      "uid": 3, "name": "eco_flow", "junction_a": "j_dam",
+      "junction_b": "j_river", "fmax": 500, "fmin": 2.0,
+      "fmin_rule": {
+        "axis": "inflow", "flows": ["inflow_dam"], "combine": "max",
+        "segments": [
+          {"volume": 0, "slope": 0.5, "constant": 1.0,
+           "months": ["june"]},
+          {"volume": 0, "slope": 0.5, "constant": 2.0,
+           "months": ["july", "august"]}
+        ]
+      }
+    }
+  ]
+}
+```
+
+Both are per-stage data choices: the floor is still a bound delta,
+re-evaluated per aperture, and every LP stays convex.  `months` and
+`combine` are refused on a `bound_rule` (validation error).
+
 See also:
 [formulation §5.10](../formulation/mathematical-formulation.md#waterway-flow-bounds).
+
+### Water travel time
+
+Water released at `junction_a` can reach `junction_b` `travel_time`
+hours later (river reaches between plants of a cascade).  The delay
+acts on the downstream credit only: a turbine on the waterway generates
+when the water is released.
+
+The travel time is **data of the hydro network** (plp2gtopt writes it
+on every conversion from its packaged geographic table) and its **use
+is a model option**: `model_options.use_water_travel_time = true`
+applies it in `method = monolithic` (hourly UC) solves.  It is never
+applied under `sddp` or `cascade` (one info line), and the default
+(`false`) keeps every link instantaneous, so the LP is identical to a
+case without these fields.  No `travel_time` (or `0`) is instantaneous
+in any case.
+
+```json
+{"waterway_array": [{
+  "uid": 7, "name": "rucue_to_quilleco", "junction_a": "j_rucue_out",
+  "junction_b": "j_quilleco", "travel_time": 1.5,
+  "initial_transit_flow": 80
+}]}
+```
+
+Two routing models (`travel_mode`):
+
+- `lag` (default when `travel_time > 0`): pure translation.  The
+  arrival in block $`b = [t_0, t_1]`$ is the release over the window
+  $`[t_0 - \tau, t_1 - \tau]`$:
+
+  ```math
+  a_b = \sum_j \varphi_j \,
+        \frac{|[t_0-\tau,\,t_1-\tau] \cap [s_j, e_j]|}{t_1 - t_0}
+        + \frac{V^{in}}{0.0036\,\tau}\,
+          \frac{|[t_0-\tau,\,t_1-\tau] \cap [P-\tau, P]|}{t_1 - t_0}
+  ```
+
+  With hourly blocks and $`\tau = n + f`$ this is the classic split
+  $`a_t = (1-f)\,\varphi_{t-n} + f\,\varphi_{t-n-1}`$; with
+  non-uniform blocks it is the exact time overlap (a block longer than
+  τ keeps part of its own release — a warning says so).  Sources are
+  the blocks of the stage and of the earlier stages of the same phase.
+- `buffer`: `travel_buffers` linear reservoirs in series (Nash
+  cascade), each with storage constant $`k = \tau / n`$ h, implicit
+  Euler on the block step $`d`$:
+  $`S_{i,b}(1 + d/k) - S_{i,b-1} - 0.0036\,d\,I_{i,b} = 0`$,
+  $`I_{1,b} = \varphi_b`$, $`I_{i,b} = S_{i-1,b}/(0.0036\,k)`$,
+  $`a_b = S_{n,b}/(0.0036\,k)`$.  Mass-conserving; the mean delay is
+  τ and the wave is attenuated.
+
+`junction_b` is credited $`(1-\lambda_w)\,a_b`$ (`lossfactor` applies
+to the arrival).
+
+`fmin`, `fmin_fcost` and the inflow-driven `fmin_rule` bound the
+**release** column `flow` at `junction_a` in every mode: the minimum
+(ecological / irrigation) flow is an obligation at the intake, and the
+travel time only delays when that water is credited downstream.  The
+rule's floor is still evaluated from the same-stage natural inflow.
+
+**Water in transit.**  At the horizon start the channel holds the
+release of a steady flow `initial_transit_flow` [m³/s]:
+$`V^{in} = 0.0036\,\tau\,Q_0`$ hm³ (`buffer`: each buffer holds
+$`0.0036\,k\,Q_0`$); it arrives at rate $`Q_0`$ during the first τ
+hours.  Unset = empty channel (warned once).  At the end of every stage
+the volume still in transit (the release of the last τ hours, hm³) is
+the `transit` column; across the phases of a multi-phase monolithic
+build it is a state variable carried to the next phase like a reservoir
+`efin`.  At a phase start that volume is delivered uniformly over the
+first τ hours (mass-exact; the intra-phase arrival profile is exact).
+SDDP and cascade never build the routing (see above).  In `buffer`
+mode the state is each buffer's content (`buffer_1`..`buffer_n`).  The
+water still in transit at the end of the horizon is not credited to
+any reservoir (it is visible in `Waterway/transit_sol`).
+
+**Every water link.**  The same four fields, and the same C++ routing
+(`WaterTravelRoute`), delay the water of the other links that carry it
+downstream:
+
+| Link | Fields | Delayed water | Outputs |
+|------|--------|---------------|---------|
+| Waterway | `travel_time`, ... | flow credited to `junction_b` | `Waterway/{arrival,transit,buffer_i}_sol` |
+| Turbine (built-in mode) | `travel_time`, ... | turbined flow credited to `junction_b`; the plant generates at release | `Turbine/{arrival,transit,buffer_i}_sol` |
+| Reservoir spill | `spill_travel_time`, `spill_travel_mode`, `spill_travel_buffers`, `spill_initial_transit_flow` | spill credited to `spill_junction` | `Reservoir/{spill_arrival,spill_transit,spill_buffer_i}_sol` |
+| FlowRight | `travel_time`, ... | non-consumptive return + bypass credited to `junction_b` | `FlowRight/{arrival,transit,buffer_i}_sol` |
+| Filtration | the seepage waterway's fields | `ReservoirSeepage` acts on a Waterway | as Waterway |
+
+Each link's in-transit volume is its own state.
+
+The travel times of the Chilean plp_2y links (geographic estimates:
+OSM path, SRTM profile, Manning at the plant design flow) were produced by an internal geographic
+analysis; plp2gtopt writes them on every
+conversion as data.
+
+**Outputs**: `Waterway/arrival_sol` (m³/s per block),
+`Waterway/transit_sol` (hm³ per stage, `lag`),
+`Waterway/buffer_sol` (hm³ per block, sum over the buffers).
+
+**Sources of τ.**  PLEXOS `Waterway.Traversal Time` (plexos2gtopt maps
+it; the CEN PCP bundles set 0 h everywhere), or a CSV table
+(`plp2gtopt --travel-time-table`, columns `waterway`,
+`travel_time_h` [, `travel_mode`, `travel_buffers`,
+`initial_transit_flow_m3s`]); geographic estimates for the Chilean
+basins are documented with the packaged
+tables (see `scripts/gtopt_shared/data/hydro_network/`).
+
+**Output**
+
+Files under `<output_directory>/Waterway/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `flow_sol` | m³/s | Water flow | default |
+| `fmin_unserved_sol` | m³/s | Shortfall below the soft `fmin` floor | default, with `fmin_fcost` |
+| `fmin_unserved_cost` | \$/(m³/s)/h | Reduced cost of the shortfall | `rc`, with `fmin_fcost` |
+| `fmin_soft_dual` | \$/(m³/s)/h | Dual of the soft `fmin` row | default, with `fmin_fcost` |
+
+The reduced cost of `flow` is not written.
+
+**PAMPL attributes**
+
+Variable `flow` (block); parameters `fmin`, `fmax`, `capacity`,
+`lossfactor`, `fcost`.  Example: `waterway("w1").flow`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`reservoir_water_value`](../../cases/reservoir_water_value/),
+[`fast_hydro_thermal`](../../cases/fast_hydro_thermal/),
+[`hydro_valley_sddpjl`](../../cases/hydro_valley_sddpjl/).
 
 ## Flow (`flow_array`)
 
@@ -189,6 +441,7 @@ input reference: [input data §3.11](../input-data.md#311-flow-inflow).
 | `discharge` | number \| array \| filename | m³/s | required | Flow discharge [m³/s]: scalar, array, or filename |
 | `fcost` | number \| array \| filename | \$/(m³/s)/h | — | Optional per-(stage, block) flow cost [\$/(m³/s)/h] |
 | `inflow_model` | JSON object | — | — | Opt-in AR(1) inflow model (see InflowModel). |
+| `independent_hydrology` | boolean (true/false) | — | — | Independent (rain-fed) hydrology, PLP Hid_Indep = T: the SDDP backward apertures re-draw this inflow also in stages flagged dependent_hydrology. No effect in other stages. |
 
 <!-- END generated-fields flow_array -->
 
@@ -211,6 +464,27 @@ pass.
 
 See also:
 [formulation, Autoregressive Inflows](../formulation/mathematical-formulation.md#autoregressive-inflows-opt-in-flowinflow_model).
+
+**Output**
+
+Files under `<output_directory>/Flow/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `flow_sol` | m³/s | Inflow (+) or outflow (−) at the junction | default |
+| `flow_cost` | \$/(m³/s)/h | Reduced cost of the flow column | `rc` |
+
+**PAMPL attributes**
+
+Variable `flow` (also `discharge`; block); no parameters.  Example:
+`flow("inflow_1").flow`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`reservoir_water_value`](../../cases/reservoir_water_value/),
+[`fast_hydro_thermal`](../../cases/fast_hydro_thermal/),
+[`hydro_valley_sddpjl`](../../cases/hydro_valley_sddpjl/).
 
 ## Reservoir (`reservoir_array`)
 
@@ -255,6 +529,9 @@ input reference: [input data §3.9](../input-data.md#39-reservoir).
 | `spill_junction` | integer or string (uid or name) | — | — | Optional downstream junction uid or name for spill routing. When set, spilled water flows downstream instead of vanishing (mirrors PLP SerVer chaining). |
 | `spillway_capacity` | number | m³/s | — | Maximum spillway flow capacity [m³/s] |
 | `spillway_cost` | number | \$/(m³/s)/h | — | Penalty cost per unit of spillway flow [\$/(m³/s)/h] — LP pays spillway_cost · q · duration per block (same convention as Waterway.fcost) |
+| `spill_om_cost` | number | \$/hm³ | — | Spill O&M cost of the reservoir's own spill [\$/hm³] (gates, tunnel); added to its drain, junction drain and _ver arcs. Unset: model_options.spill_om_cost (1), capped at 0.01 \$/MWh of energy equivalent; 0 disables |
+| `spill_mode` | string | — | free | Use of the spill (drain) column: free (any storage level, up to spillway_capacity), overflow (uncontrolled overflow spillway: storage capped at spill_crest, spill bounded by the LP hull of 'no spill below the crest', no cost) or overflow_mip (exact, one binary per block). Unset: model_options.reservoir_spill_mode (default free). |
+| `spill_crest` | number | hm³ | emax | Storage level where the overflow spillway starts [hm³] (overflow modes only; default emax; PLP VolReb). |
 | `capacity` | number \| array \| filename | hm³ | — | Reservoir storage capacity [hm³] |
 | `annual_standing_loss` | number \| array \| filename | p.u./year | — | Annual evaporation/seepage loss factor [p.u./year] |
 | `emin` | number \| array \| filename | hm³ | — | Minimum reservoir volume [hm³] |
@@ -263,10 +540,12 @@ input reference: [input data §3.9](../input-data.md#39-reservoir).
 | `eini` | number | hm³ | — | Initial reservoir volume [hm³] |
 | `efin` | number | hm³ | — | Required final reservoir volume [hm³] |
 | `efin_cost` | number | \$/hm³ | — | Penalty cost per unit of efin shortfall [\$/hm³]. When set (and > 0) the hard vol_end >= efin row becomes soft. |
-| `mean_production_factor` | number | MWh/hm³ | — | Expected turbine production factor [MWh/hm³]. Converts the global state_violation_cost (\$/MWh) into reservoir-specific units (\$/hm³). Defaults to 5.0 MWh/hm³. |
-| `scost` | number \| array \| filename | \$/hm³ | — | State cost: elastic penalty for SDDP state-variable violations [\$/hm³] per-(stage, block). When unset, computed from state_fail_cost × mean_production_factor. |
+| `energy_equivalent_factor` | number | MWh/hm³ | — | Energy equivalent factor [MWh/hm³]: converts demand_fail_cost (\$/MWh) into the SDDP state-slack price [\$/hm³] and sets the volume scale. Unset: sum of the plant production factors down the hydro chain (max branch at bifurcations). |
 | `soft_emin` | number \| array \| filename | hm³ | — | Soft minimum volume [hm³] — allows volume to drop below at a penalty cost |
 | `soft_emin_cost` | number \| array \| filename | \$/hm³ | — | Penalty cost [\$/hm³] for volume below soft_emin |
+| `emin_ramp` | string | — | — | emin ramp: none (default) or from_eini — with strict_storage_emin the hard floor is min(emin, deliverable level from eini) |
+| `emin_ramp_mode` | string | — | — | Ramp growth: rate (eini + emin_ramp_rate·hours) or inflow (scenario-minimum junction inflow − fmin − seepage) |
+| `emin_ramp_rate` | number | hm³/h | — | Ramp rate of mode rate [hm³/h], > 0 |
 | `fmin` | number | m³/s | — | Minimum turbine discharge [m³/s] |
 | `fmax` | number | m³/s | — | Maximum turbine discharge [m³/s] |
 | `flow_conversion_rate` | number | m³/s | — | Conversion factor from flow [m³/s] to volume [hm³/block] |
@@ -278,9 +557,34 @@ input reference: [input data §3.9](../input-data.md#39-reservoir).
 | `discharge_limit` | JSON array | — | — | Inline list of ReservoirDischargeLimit rows scoped to this reservoir (folded into the top-level `reservoir_discharge_limit_array` at parse time). |
 | `production_factor` | JSON array | — | — | Inline list of ReservoirProductionFactor rows scoped to this reservoir (folded into the top-level `reservoir_production_factor_array` at parse time). |
 | `water_value_hint` | number | \$/hm³ | — | Expected \|water value\| [\$/hm³] used to condition the energy-balance row when `lp_matrix_options.water_dual_target > 0` (experimental; unset = state-violation cost). |
-| `dual_scale` | number | — | — | Explicit post-equilibration factor c of the energy-balance row (LP dual = y / c; physical duals unchanged; experimental, unset/1 = off). |
+| `dual_scale` | number | p.u. | — | Explicit post-equilibration factor c of the energy-balance row (LP dual = y / c; physical duals unchanged; experimental, unset/1 = off) [p.u.]. |
+| `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `spill_travel_time` | number | h | — | Water travel time of the spill to spill_junction [h] (unset/0 = instantaneous) |
+| `spill_travel_mode` | string | — | — | Routing model: none, lag (pure delay) or buffer (linear reservoirs); unset = lag when spill_travel_time > 0 |
+| `spill_travel_buffers` | integer | — | 1 | Number of linear-reservoir buffers of spill_travel_mode = buffer (1..8, default 1) |
+| `spill_initial_transit_flow` | number | m³/s | — | Steady flow released before the horizon start [m³/s] (water in transit at t = 0; unset = empty channel) |
+| `cycle_window` | number | h | — | Cyclic window [h] inside a closing stage: the level returns to the stage start level at every window boundary (e.g. 24 = daily) |
+| `mean_production_factor` | number | MWh/hm³ | — | Deprecated alias of energy_equivalent_factor [MWh/hm³] |
 
 <!-- END generated-fields reservoir_array -->
+
+**Energy equivalent factor.** When `energy_equivalent_factor` is unset,
+validation fills it with the sum of the average production factors of
+every plant on the reservoir's downstream chain (junction → waterway →
+junction, turbines on the way; pumping waterways are skipped).  At a
+bifurcation the branch with the largest sum is taken.  A plant's factor
+is its `reservoir_production_factor` element's `mean_production_factor`
+when set and > 0, else that element's head curve
+pf(V) = min_i(constant_i + slope_i·(V − volume_i)) evaluated at the
+reservoir's `eini` (else the midpoint of `emin` and `emax`, else the
+largest-volume breakpoint), else the turbine's `production_factor` ×
+mean efficiency.  The sum, divided by the
+reservoir's `flow_conversion_rate`, is in MWh/hm³.  A reservoir with no
+plant downstream gets 1 and a warning.  The factor prices the SDDP state
+elastic slack (VOLL = `max(1 USD/MWh, demand_fail_cost)` × factor) and picks the volume scale under
+`energy_scale_mode = energy` (see
+[planning options](../planning-options.md)).
 
 **Formulation**
 
@@ -301,17 +605,89 @@ v_{r,s,t,b} = v_{r,s,t,b-1} (1 - \mu^h_r \Delta_b)
 \qquad v_{r,s,t_0,b_0} = V^0_r
 ```
 
+The extraction is bounded by `fmin` / `fmax` when set.  When both are
+unset (the default) $`d_{r,s,t,b}`$ is a free column: the junction balance
+fixes its value, so it restricts nothing and the LP_QUALITY FREE-column
+check does not report it (`lp_matrix_options.validation.warn_structural_free
+= true` reports it).  gtopt does not derive implied bounds from the
+waterways itself: an implied bound that becomes active only moves the
+duals to an alternative optimum; set `fmin` / `fmax` when the data
+justify them.
+
 The final volume target is hard, or soft with `efin_cost`.  Cost terms:
 the spill at $`c^{\text{spill}}_{r,t}\, \omega_{s,t,b}`$, the soft
 minimum and final-volume slacks, and `ecost` on the stored volume.  A
 priced spill can make the water value negative while the reservoir
 spills; that is a valid result.
 
+**Overflow-only spill (`spill_mode`).**  With the default `free` the
+spill is a controlled outlet usable at any level.  `overflow` models an
+uncontrolled overflow spillway without any cost: the volume is capped at
+the crest $`C`$ (`spill_crest`, default `emax`) and the spill obeys the
+hull row $`\text{spill}_b\,(C - L) \le Q\,(v_b - L)`$ ($`Q`$ =
+`spillway_capacity`, $`L`$ = the volume floor), the tightest LP of "no
+spill below the crest"; `overflow_mip` is the exact law with one binary
+per block.  Both overflow modes also bound the spill by the water arriving
+at the reservoir junction in the block (row `spill_inflow`: at the crest
+the spill can never exceed the inflow), which forbids any spill below the
+crest when nothing flows in.  An LP cannot forbid every voluntary spill below the crest
+without a cost (formulation §5.10, "Overflow-only spill"); it does not
+pay to spill below the crest when the spill goes to a sink, or when a
+turbine with spare capacity reaches the same junction.  The routed bypass
+of a capped turbine is closed by a `ReservoirDischargeLimit` with
+`applies_to = "net_drawdown"`.
+
+**Spill destination.**  plp2gtopt sends every reservoir's spill to a sink
+by default (no `spill_junction`, `spillway_cost = 0`): spilled water
+cannot be reused downstream, so the LP has no incentive to spill past a
+capped outlet (e.g. Ralco's volume-dependent discharge limit) to feed
+the next plant.  `--spill-destination downstream` (or
+`--spill-downstream R1,R2` for documented exceptions; by default the CEN
+head ponds Pehuenche, Pangue, Pilmaiquén and Cipreses, whose spill is
+turbined downstream) restores the PLP `ser_ver` routing.  Spill is
+finite: plp2gtopt writes `spillway_capacity` on every drain
+(`--spillway-capacity`).
+
 See also:
 [formulation §5.10](../formulation/mathematical-formulation.md#reservoir-volume-balance),
 [§5.7 inter-stage linking](../formulation/mathematical-formulation.md#inter-stage-linking)
 and the
 [storage and water values guide](../storage-and-water-values.md).
+
+**Output**
+
+Files under `<output_directory>/Reservoir/` (the storage files come
+from the common storage base):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `energy_sol` | hm³ | Volume at the end of each block | default |
+| `eini_sol` | hm³ | Volume at the start of the stage (first phase) | default |
+| `sini_sol` | hm³ | Incoming volume of a later SDDP phase (state) | default, SDDP |
+| `efin_sol` | hm³ | Volume at the end of the stage | default |
+| `extraction_sol` | m³/s | Net extraction into the junction | default |
+| `drain_sol` | m³/s | Spill | default, with `spillway_cost` |
+| `water_value_dual` | \$/hm³ | Dual of the volume balance: the water value | default |
+| `efin_dual` | \$/hm³ | Dual of the final-volume row | default, with `efin` |
+| `efin_slack_sol` | hm³ | Shortfall below `efin` | default, with `efin_cost` |
+| `soft_emin_sol` | hm³ | Shortfall below `soft_emin` | default, with `soft_emin` |
+| `soft_emin_dual` | \$/hm³ | Dual of the soft-minimum row | default, with `soft_emin` |
+| `<name>_cost` | per column | Reduced cost of `energy`, `eini`, `sini`, `efin`, `extraction`, `drain`, `efin_slack`, `soft_emin` | `rc` |
+
+There is no `volume_sol`: the volume is `energy_sol`.
+
+**PAMPL attributes**
+
+Variables `volume` (= `energy`), `eini`, `efin`, `drain` (also
+`spill`), `soft_emin`, `extraction`; parameters `emin`, `emax`,
+`ecost`, `capacity`.  Example: `reservoir("dam").efin`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`reservoir_water_value`](../../cases/reservoir_water_value/),
+[`hydro_valley_sddpjl`](../../cases/hydro_valley_sddpjl/),
+[`sddp_hydro_3phase`](../../cases/sddp_hydro_3phase/).
 
 ## Turbine (`turbine_array`)
 
@@ -361,6 +737,18 @@ input reference: [input data §3.10](../input-data.md#310-turbine).
 | `efficiency` | number \| array \| filename | p.u. | 1.0 | Turbine efficiency [p.u.] (default 1.0). Effective conversion rate = efficiency × production_factor. |
 | `capacity` | number \| array \| filename | m³/s | — | Maximum turbine flow [m³/s] |
 | `main_reservoir` | integer or string (uid or name) | — | — | Reservoir uid or name that is the primary head source |
+| `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `travel_time` | number | h | — | Water travel time of the turbined water to junction_b (built-in mode) [h] (unset/0 = instantaneous) |
+| `travel_mode` | string | — | — | Routing model: none, lag (pure delay) or buffer (linear reservoirs); unset = lag when travel_time > 0 |
+| `travel_buffers` | integer | — | 1 | Number of linear-reservoir buffers of travel_mode = buffer (1..8, default 1) |
+| `initial_transit_flow` | number | m³/s | — | Steady flow released before the horizon start [m³/s] (water in transit at t = 0; unset = empty channel) |
+| `regulation_volume` | number | hm³ | — | Regulation pond volume at the plant intake [hm³] (data; used with model_options.regulation_ponds = cyclic) |
+| `regulation_vmin` | number | hm³ | 0 | Minimum pond volume [hm³] (default 0) |
+| `regulation_cycle` | string | — | — | Pond cycle: daily (default), weekly or stage |
+| `regulation_energy` | number | MWh | — | Pond energy [MWh] (unset: volume × efficiency × production_factor / 0.0036) |
+| `regulation_source` | string | — | — | Source of the pond data (notes) |
+| `regulation_hours` | number | h | — | Pond size in hours of the turbine flow capacity [h] (volume = hours × capacity × 0.0036; with regulation_volume both must agree) |
 
 <!-- END generated-fields turbine_array -->
 
@@ -382,8 +770,95 @@ $`q_{u,s,t,b} \le \overline{Q}_{u,t}`$.  An inactive turbine or a
 missing flow column closes the generator ($`p_{g,s,t,b} \le 0`$).  The
 turbine adds no cost term; the generator carries the dispatch cost.
 
+**Regulation pond.**  `regulation_volume` [hm³] (with `regulation_vmin`,
+`regulation_cycle`, `regulation_energy`, `regulation_source`) is data
+of the plant; `regulation_hours` [h] gives the same pond as hours of the
+turbine flow capacity, $`V = h\,\overline{Q}_u\cdot 0.0036`$ (volume
+only: hours derived; hours only: volume derived; both: they must agree
+to 1e-6, else validation fails).  plp2gtopt writes the documented
+volume when known, else `regulation_hours = 4` with
+`regulation_source = assumed_4h`.  The pond is the daily / weekly regulation pond at its intake (CEN
+Infotécnica, DGA, EIA).  It changes nothing unless
+`model_options.regulation_ponds = cyclic`.  Then every pond whose OWN
+energy $`E = V\,\kappa_u / 0.0036`$ MWh ($`\kappa_u`$ = efficiency ×
+production_factor of the plant itself, never the cascade energy;
+`regulation_energy` only when production_factor is not a scalar, and a
+differing `regulation_energy` is warned and ignored) is at least
+`regulation_pond_min_mwh` (0.5 MWh) becomes a Reservoir `<turbine>_pond`
+on the intake junction (`junction_a`, or the waterway's `junction_a`):
+`emin = regulation_vmin`, `emax = capacity = regulation_volume`,
+`use_state_variable = false` (always: a pond carries no state),
+exchange bounds `fmin = -Qmax`, `fmax = Qmax` with Qmax [m³/s] the
+turbine `capacity`, else the generator's scalar pmax (or capacity) /
+$`\kappa_u`$ (no free column, no fictitious water path),
+`spillway_capacity = 0` (no spill of its own), and the close of the
+cycle:
+
+| `regulation_cycle` | Storage settings | Close |
+|--------------------|------------------|-------|
+| `daily` (default) | `daily_cycle`, `cycle_window = 24` | end of every day (stage end, plus each 24 h boundary of a longer chronological stage) |
+| `weekly` | `cycle_window = 168` | end of every week |
+| `stage` | — | stage end |
+
+The pond is an ordinary ReservoirLP, so the volume balance, the bounds,
+the cyclic close and the outputs (`Reservoir/energy_sol`, water value
+duals) are the storage base's (StorageLP), as for any reservoir or
+battery.  The turbine can then turbine differently from the inflow
+within the day; overflow leaves through the junction's own outlets
+(drain, spill waterway with its travel time).  The pond has no
+cross-phase state, so it is valid under SDDP too.  A plant whose intake
+already holds a Reservoir (e.g. a `plp2gtopt --ror-as-reservoirs`
+promotion) keeps that storage and the pond is not applied (warning).
+A pond at or above the threshold is never skipped silently: when it
+cannot be built (flow-driven run-of-river turbine without an intake
+junction, no Qmax, unknown energy) the run fails with one error listing
+every such plant and its MWh; give it a junction (`plp2gtopt
+--regulation-ponds cyclic` converts the pond plants) or drop its data.
+
+A cyclic closure and a state contradict: validation rejects a storage
+with explicit `daily_cycle = true` and explicit
+`use_state_variable = true`, or with `cycle_window > 0` and explicit
+`use_state_variable = true` (error); with the state only as the class
+default it warns (the closure wins, the state request is void).
+
+A pond and a travel-time buffer can sit on the same water path: the
+buffers of a routed waterway (`travel_mode = buffer`, storages of the
+`<Link>Buffer<i>` classes) hold the water *in the channel* on its way to
+the intake, the pond holds the water *at* the intake.  They are two
+distinct stocks (each a StorageLP), and `regulation_volume` must be the
+pond basin only (the Infotécnica "volumen estanque de regulación" /
+the documented usable band), never the volume of the adduction canal
+or river reach upstream, which the routing already carries.
+
 See also:
 [formulation §5.10](../formulation/mathematical-formulation.md#turbine-power-conversion).
+
+**Output**
+
+Files under `<output_directory>/Turbine/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `flow_sol` | m³/s | Turbined flow | default, built-in waterway mode |
+| `conversion_dual` | \$/MWh | Dual of the flow-to-power conversion row | default |
+| `capacity_dual` | \$/(m³/s)/h | Dual of the flow cap | default, with `capacity` |
+
+With `model_options.lp_reduction` the single-column capacity row
+becomes a column bound and `capacity_dual` is not written.  The
+generation itself is in `Generator/generation_sol`.
+
+**PAMPL attributes**
+
+Variables `generation`, `flow` (block); parameters
+`production_factor`, `efficiency`, `capacity`.  Example:
+`turbine("t1").generation`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[`reservoir_water_value`](../../cases/reservoir_water_value/),
+[`fast_hydro_thermal`](../../cases/fast_hydro_thermal/),
+[`hydro_valley_sddpjl`](../../cases/hydro_valley_sddpjl/).
 
 ## Pump (`pump_array`)
 
@@ -444,6 +919,31 @@ pumping direction of the waterway.
 See also:
 [formulation §5.10 bis](../formulation/mathematical-formulation.md#510-bis-hydro-pump).
 
+**Output**
+
+Files under `<output_directory>/pump/` (lower-case: the pump writes
+under its short class name):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `conversion_dual` | \$/MWh | Dual of the flow-to-load conversion row | default |
+| `capacity_dual` | \$/(m³/s)/h | Dual of the flow cap | default, with `capacity` |
+
+The pumped flow is `Waterway/flow_sol` and the pump load is
+`Demand/load_sol`.  With `model_options.lp_reduction` the capacity row
+becomes a column bound and `capacity_dual` is not written.
+
+**PAMPL attributes**
+
+None: the pump has no PAMPL class.  Reference its waterway
+(`waterway("w_pump").flow`) or its demand
+(`demand("pump_motor").load`) instead.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_pump_lp.cpp`.
+
 ## Reservoir seepage (`reservoir_seepage_array`)
 
 Water lost from a reservoir by seepage (filtration) into a waterway, as
@@ -491,7 +991,7 @@ The seepage flow is the waterway column $`\varphi_{i,s,t,b}`$, tied to
 the end-of-stage volume $`v^{\text{fin}}_{r,s,t}`$.  A single line gives
 $`\varphi_{i,s,t,b} = a_i + b_i\, v^{\text{fin}}_{r,s,t}`$.  With
 segments $`(V_k, b_k, c_k)`$ and `model_options.seepage_mode =
-"max_of_lines"` (default), the flow follows the upper envelope
+"max_of_lines"`, the flow follows the upper envelope
 $`M(v) = \max\lbrace 0, \max_k (c_k + b_k v)\rbrace`$, capped by its
 chord over the stage volume range $`[\underline{v}, \overline{v}]`$:
 
@@ -507,8 +1007,39 @@ chord over the stage volume range $`[\underline{v}, \overline{v}]`$:
 segment selected by the start-of-stage volume and writes one equality
 row, re-selected between SDDP iterations.
 
+`seepage_mode = "convex_hull"` (the default) writes the convex hull of
+the curve's
+graph over $`[\underline{v}, \overline{v}]`$ (lower lines `>=`, upper
+lines `<=`): the tightest LP form for convex, concave and mixed curves,
+off the curve by at most the hull gaps logged at build.
+`seepage_mode = "exact_mip"` adds one binary per piece of the curve and
+keeps the flow on it exactly (monolithic only).  The mode table and
+trade-offs are in [input data, ReservoirSeepage](../input-data.md).
+
 See also:
 [formulation, Filtration](../formulation/mathematical-formulation.md#filtration-water-seepage).
+
+**Output**
+
+Files under `<output_directory>/ReservoirSeepage/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `seepage_sol` | m³/s | Seepage flow (the flow of the seepage waterway) | default |
+| `seepage_cost` | \$/(m³/s)/h | Reduced cost of the seepage flow | `rc` |
+| `seepage_dual` | \$/(m³/s)/h | Dual of the seepage row; with `max_of_lines`, the sum of the segment-row duals of the block | default |
+
+**PAMPL attributes**
+
+Class `seepage` (also `filtration`): variable `flow` (also `seepage`,
+`filtration`; block); no parameters.  Example:
+`seepage("dam_filt").flow`.  Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_reservoir_seepage.cpp`.
 
 ## Reservoir production factor (`reservoir_production_factor_array`)
 
@@ -570,6 +1101,21 @@ initial volume in the first iteration).
 See also:
 [formulation, Volume-Dependent Efficiency](../formulation/mathematical-formulation.md#volume-dependent-efficiency).
 
+**Output**
+
+None: the element writes no file.  The updated coefficient acts
+through the turbine conversion row (`Turbine/conversion_dual`).
+
+**PAMPL attributes**
+
+None.  The coefficient in force is the turbine parameter
+`turbine("t1").production_factor`.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_reservoir_production_factor.cpp`.
+
 ## Reservoir discharge limit (`reservoir_discharge_limit_array`)
 
 A safety or environmental cap on the discharge of a waterway or a
@@ -610,6 +1156,7 @@ input reference: [input data §3.14](../input-data.md#314-reservoir-discharge-li
 | `waterway` | integer or string (uid or name) | — | — | Waterway uid or name whose discharge is limited. Exactly one of ``waterway`` / ``turbine`` must be set: ``waterway`` is the legacy reference for the classic Reservoir → Waterway → drain topology; ``turbine`` is the new reference for built-in waterway turbines (``Turbine.junction_a/b``) that own their own flow column instead of going through a Waterway. |
 | `turbine` | integer or string (uid or name) | — | — | Turbine uid or name whose built-in waterway flow is limited. Alternative to ``waterway`` — exactly one of the two must be set. Use this when the cascade plant carries its flow via the Turbine itself (``junction_a/junction_b``) rather than through a separate Waterway element. |
 | `reservoir` | integer or string (uid or name) | — | required | Reservoir uid or name providing the volume reference |
+| `applies_to` | string | — | — | What the cap limits: turbine (default; the per-block flow of waterway / turbine) or net_drawdown (stage-average net storage drawdown = turbine + spill net of inflows, PLP genpdralco qe; no waterway / turbine reference needed). |
 | `segments` | JSON array | hm³ | — | Piecewise-linear discharge-limit curve: JSON array of {volume [hm³], slope [m³/s per hm³], intercept [m³/s]} objects. The active segment is selected based on reservoir volume. Example: [{"volume":0,"slope":6.9868e-5,"intercept":15.787},{"volume":757000,"slope":1.3985e-4,"intercept":57.454}] |
 
 <!-- END generated-fields reservoir_discharge_limit_array -->
@@ -629,6 +1176,25 @@ SDDP iterations):
 
 See also:
 [formulation §5.10 ter](../formulation/mathematical-formulation.md#510-ter-reservoir-discharge-limit).
+
+**Output**
+
+Files under `<output_directory>/ReservoirDischargeLimit/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `dvol_dual` | \$/(m³/s)/h | Dual of the per-block discharge cap | default |
+
+**PAMPL attributes**
+
+None: `reservoir_discharge_limit` is a known class with no variable or
+parameter (`sum(...)` iterates it).  Constrain the capped waterway
+instead, e.g. `waterway("w_out").flow`.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_reservoir_discharge_limit.cpp`.
 
 ## Flow right (`flow_right_array`)
 
@@ -672,18 +1238,23 @@ input reference: [input data §3.20](../input-data.md#320-flow-right).
 | `fmin` | number \| array \| filename | m³/s | 0 | Hard lower bound on the served flow [m³/s] per-(stage, block). Default 0. |
 | `fmax` | number \| array \| filename | m³/s | — | Hard upper bound on the served flow [m³/s] per-(stage, block). When unset, defaults to target (or fmin). |
 | `target` | number \| array \| filename | m³/s | — | Soft kink point [m³/s] per-(stage, block). Below target: fcost penalty; above target: uvalue bonus/penalty. Aliases legacy `discharge`. |
-| `discharge` | number \| array \| filename | — | — | Legacy alias for `target`; normalized to `target` by the AMPL naming-registry before LP build. |
+| `discharge` | number \| array \| filename | m³/s | — | Legacy alias for `target`; normalized to `target` by the AMPL naming-registry before LP build [m³/s]. |
 | `flow_mode` | string | — | — | Time-resolution mode: 'per_block' (default), 'stage_average', or 'stage_uniform'. |
 | `use_average` | boolean (true/false) | — | — | Deprecated: true → flow_mode='stage_average'; false → 'per_block'. Ignored when flow_mode is set explicitly. |
 | `fcost` | number \| array \| filename | \$/m³/s/h | — | Penalty cost for unmet flow below target [\$/m³/s/h] per-(stage, block). |
 | `uvalue` | number \| array \| filename | \$/m³/s/h | — | Value of exercising the right above target [\$/m³/s/h] per-(stage, block). Positive = incentivize; negative = penalize. |
 | `priority` | number | dimensionless | — | Priority level for allocation ordering [dimensionless]. |
-| `bound_rule` | JSON object | — | — | Volume-dependent piecewise-linear bound rule for dynamic fmax (reservoir-volume-driven cushion zones). |
+| `bound_rule` | JSON object | — | — | Volume-dependent piecewise-linear bound rule for dynamic fmax (reservoir-volume-driven cushion zones; 'reservoirs' sums the volumes of several reservoirs). |
 | `junction_b` | integer or string (uid or name) | — | — | Optional bypass / pressure-release junction uid or name. When set, excess flow above the consumptive cap is routed here instead of through a synthetic parallel waterway. |
 | `use_bypass` | boolean (true/false) | — | — | Opt-in pass-through bypass arc junction_a -> junction_b (reported as bypass_sol). |
-| `bypass_cost` | number | \$/m³/s·h | — | Per-unit cost on the bypass column (\$/m³/s·h). |
+| `bypass_cost` | number | \$/(m³/s)/h | — | Per-unit cost on the bypass column [\$/(m³/s)/h]. |
 | `bypass_fmax` | number | m³/s | — | Upper bound on the bypass column [m³/s] (unset = unbounded). |
 | `consumptive` | boolean (true/false) | — | — | Consumptive flag for the SERVED flow (``flow_b`` / ``qeh``). |
+| `travel_time` | number | h | — | Water travel time of the water credited to junction_b (return + bypass) [h] (unset/0 = instantaneous) |
+| `travel_mode` | string | — | — | Routing model: none, lag (pure delay) or buffer (linear reservoirs); unset = lag when travel_time > 0 |
+| `travel_buffers` | integer | — | 1 | Number of linear-reservoir buffers of travel_mode = buffer (1..8, default 1) |
+| `initial_transit_flow` | number | m³/s | — | Steady flow released before the horizon start [m³/s] (water in transit at t = 0; unset = empty channel) |
+| `fmin_rule` | JSON object | — | — | Hydrology-dependent hard minimum: bound_rule with axis='inflow' mapping the same-stage inflow of 'flows' to fmin (replaces fmin; combine='max' raises it instead; segment 'months' limit it to some calendar months). |
 
 <!-- END generated-fields flow_right_array -->
 
@@ -704,7 +1275,38 @@ column (no row); with neither, the target is a hard value.
 
 A `bound_rule` caps the flow,
 $`f^{\max}_{i,t,b} \leftarrow \min(f^{\max}_{i,t,b}, B_i(x))`$,
-with $`B_i`$ evaluated outside the LP.  `flow_mode = "stage_average"`
+with $`B_i`$ evaluated outside the LP.  On the `reservoir_volume` axis
+$`x`$ is the volume of `reservoir`, or with `"reservoirs": [...]` the
+SUM of the listed reservoirs' volumes, $`x = \sum_{r} V_r`$, read
+exactly like the single volume (build: case / predecessor-state
+volume; SDDP `update_lp`: each reservoir's stage-start volume).  A
+basin release plan that falls when a whole reservoir chain is empty is
+a plan minimum `fmin = fmax = plan` capped by
+$`B(\sum_r V_r)`$:
+
+```json
+{
+  "flow_right_array": [
+    {
+      "uid": 1, "name": "chili_plan", "junction_a": "j_charcani6",
+      "direction": -1, "fmin": 11.4, "fmax": 11.4,
+      "bound_rule": {
+        "reservoirs": ["pillones", "el_pane", "el_frayle", "charcani5"],
+        "segments": [{"volume": 0, "slope": 0.05, "constant": 0}],
+        "cap": 11.4
+      }
+    }
+  ]
+}
+```
+
+`reservoirs` and `reservoir` are exclusive; an empty list, a duplicate
+or an unknown reservoir is a validation error; a one-element list is
+exactly the single-reservoir rule.  A `fmin_rule` (`"axis": "inflow"`, see
+[Waterway](#waterway-waterway_array)) replaces `fmin` with a function
+of the same-stage inflow of the named Flows, re-evaluated per scenario,
+SDDP aperture and sampled realization; the volume `bound_rule` cap
+still applies on top.  `flow_mode = "stage_average"`
 applies the kink to the stage-average column; `stage_uniform` keeps
 one flow for the stage.  The flow is debited from `junction_a` (and
 credited to `junction_b` when not consumptive).  Cost terms: `fcost` on
@@ -715,6 +1317,39 @@ column and cost.
 See also:
 [formulation §5.13.1](../formulation/mathematical-formulation.md#5131-flow-rights)
 and the [irrigation agreements guide](../irrigation-agreements.md).
+
+**Output**
+
+Files under `<output_directory>/FlowRight/`:
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `flow_sol` | m³/s | Served flow | default |
+| `bypass_sol` | m³/s | Pass-through flow `junction_a` → `junction_b` | default, with `use_bypass` |
+| `fail_sol` | m³/s | Shortfall below `target` | default, with `target` and `fcost` |
+| `excess_sol` | m³/s | Flow above `target` | default, with `target` and `uvalue` |
+| `flow_kink_dual` | \$/(m³/s)/h | Dual of the kink row | default, with both `fcost` and `uvalue` |
+| `qeh_sol` | m³/s | Stage-average flow | default, `flow_mode` `stage_average` / `stage_uniform` |
+| `qavg_dual` | \$/(m³/s)/h | Dual of the stage-average row | as `qeh_sol` |
+| `qeh_sp_sol`, `qeh_sn_sol` | m³/s | Stage-level excess / shortfall around `target` | default, stage modes with a soft target |
+| `qkink_dual` | \$/(m³/s)/h | Dual of the stage-level kink row | as `qeh_sp_sol` |
+| `<name>_cost` | \$/(m³/s)/h | Reduced cost of `flow`, `bypass`, and of the explicit `fail`, `excess`, `qeh_sp`, `qeh_sn` columns | `rc` |
+
+With only one of `fcost` and `uvalue` the slack is folded into the flow
+column; `fail_sol` / `excess_sol` are then reconstructed from `target`
+and the flow (no reduced cost).
+
+**PAMPL attributes**
+
+Variables `flow`, `bypass` (block); parameters `fmin`, `fmax`,
+`target`, `fcost`, `uvalue`.  Example: `flow_right("irr_canal").flow`.
+Full contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_flow_right.cpp`.
 
 ## Volume right (`volume_right_array`)
 
@@ -759,7 +1394,8 @@ input reference: [input data §3.21](../input-data.md#321-volume-right).
 | `direction` | integer | — | — | Direction sign on right_reservoir balance: +1 = supply, -1 = withdrawal. |
 | `emin` | number \| array \| filename | hm³ | — | Minimum accumulated right volume [hm³] per-(stage, block). |
 | `emax` | number \| array \| filename | hm³ | — | Maximum accumulated right volume [hm³] per-(stage, block). |
-| `ecost` | number \| array \| filename | \$/hm³ | — | Shadow cost of accumulated rights [\$/hm³] per-(stage, block). |
+| `ecost` | number \| array \| filename | \$/hm³ | — | Cost of the accumulated rights volume [\$/hm³] per-(stage, block); charged as set by ``ecost_mode``. |
+| `ecost_mode` | string | — | — | How ``ecost`` enters the objective: ``per_stage`` (default) once per stage on the stage-end volume (PLP ``FVol · EconInvernCosto``, genpdmaule.f:529); ``per_block`` (legacy) on every block's volume, N times per N-block stage. |
 | `eini` | number | hm³ | — | Initial accumulated volume at start of horizon [hm³]. |
 | `efin` | number | hm³ | — | Minimum required accumulated volume at end [hm³]. |
 | `efin_cost` | number | \$/hm³ | — | Penalty cost per unit of efin shortfall [\$/hm³]. |
@@ -775,11 +1411,11 @@ input reference: [input data §3.21](../input-data.md#321-volume-right).
 | `use_state_variable` | boolean (true/false) | — | — | Propagate accumulated volume state across phases via StateVariables (SDDP coupling). |
 | `annual_standing_loss` | number \| array \| filename | p.u./year | — | Annual fractional loss [p.u./year], stage-schedulable. |
 | `reset_month` | string | — | — | Calendar month at which rights are re-provisioned (e.g. 'april'). At reset, eini is set from bound_rule (or emax). |
-| `reset_monthly` | boolean (true/false) | — | — | Reset at EVERY stage that starts a new calendar month (PLP: ``TipoEtaDE != INTRAETA``, genpdmaule.f:937 — the monthly electric counter IVMGEMF re-provisions ea… |
+| `reset_monthly` | boolean (true/false) | — | — | Reset at EVERY stage that starts a new calendar month (PLP: ``TipoEtaDE != INTRAETA``, genpdmaule.f:937 — the monthly electric counter IVMGEMF re-provisions each month). Requires stage months; the first stage keeps its ``eini``. May be combined with ``reset_month``; do not combine with a ``bound_rule`` provision. |
 | `reset_value` | number | hm³ | — | Explicit provision value at reset_month [hm³] |
 | `reset_debit_right` | integer or string (uid or name) | — | — | Debit reference for the reset provisioning. |
-| `reset_credit_right` | integer or string (uid or name) | — | — | Credit reference for the reset provisioning (PLP compensation recompute at INICIOANO, genpdmaule.f:942-957): provision = min(emax, own_incoming + credit_incomi… |
-| `bound_rule` | JSON object | — | — | Volume-dependent piecewise-linear rule for dynamic extraction adjustment and at-reset eini provisioning. |
+| `reset_credit_right` | integer or string (uid or name) | — | — | Credit reference for the reset provisioning (PLP compensation recompute at INICIOANO, genpdmaule.f:942-957): provision = min(emax, own_incoming + credit_incoming), where credit_incoming is the referenced right's remaining volume. The referenced VolumeRight must appear EARLIER in volume_right_array. |
+| `bound_rule` | JSON object | — | — | Volume-dependent piecewise-linear rule for dynamic extraction adjustment and at-reset eini provisioning ('reservoirs' sums the volumes of several reservoirs). |
 
 <!-- END generated-fields volume_right_array -->
 
@@ -808,8 +1444,51 @@ With a `reservoir`, the extraction enters that reservoir's balance with
 $`+\alpha_o \Delta_b`$.  At `reset_month` the initial volume is fixed to
 the provision (`reset_value`, the `bound_rule` value or `emax`).  Cost
 terms: $`\pi_s \delta_t c^f_o\, q^{\text{fail}}_{o,s,t}`$ and the storage
-costs (`ecost`, soft minimum, final volume).
+costs (`ecost`, soft minimum, final volume).  `ecost` [\$/hm³] is
+charged once per stage on the stage-end volume,
+$`\pi_s \delta_t c^e_o\, \nu_{o,s,t,b_N}`$ (`ecost_mode = "per_stage"`,
+the default; PLP `FVol · EconInvernCosto`, `genpdmaule.f:529`), not on
+every block: `ecost_mode = "per_block"` restores the legacy charge on
+each block's volume ($N_t$ charges on an $N_t$-block stage).  Example:
+[`cases/volume_right_ecost`](../../cases/volume_right_ecost/README.md).
 
 See also:
 [formulation §5.13.2](../formulation/mathematical-formulation.md#5132-volume-rights)
 and the [irrigation agreements guide](../irrigation-agreements.md).
+
+**Output**
+
+Files under `<output_directory>/VolumeRight/` (the storage files come
+from the common storage base):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `energy_sol` | hm³ | Rights balance at the end of each block | default |
+| `eini_sol`, `sini_sol`, `efin_sol` | hm³ | Balance at the start of the stage / incoming SDDP state / end of the stage | default |
+| `energy_dual` | \$/hm³ | Dual of the ledger balance: the value of the right | default |
+| `efin_dual`, `efin_slack_sol` | \$/hm³, hm³ | Final-balance row dual and shortfall | default, with `efin` / `efin_cost` |
+| `soft_emin_sol`, `soft_emin_dual` | hm³, \$/hm³ | Soft-minimum shortfall and row dual | default, with `soft_emin` |
+| `extraction_sol` | m³/s | Water drawn against the right | default |
+| `saving_sol` | m³/s | Water saved into the right | default, with `saving_rate` |
+| `forfeit_sol` | m³/s | Free disposal of unused right | default, with `forfeit` |
+| `fail_sol` | hm³ | Stage shortfall below `demand` | default, with `demand` |
+| `demand_dual` | \$/hm³ | Dual of the stage demand row | default, with `demand` |
+| `reset_debit_dual` | \$/hm³ | Dual of the reset row debited by `reset_debit_right` | default, with `reset_debit_right` |
+| `<name>_cost` | per column | Reduced cost of the storage columns, `extraction` and `fail` | `rc` |
+
+A volume right has no drain column, so `drain` reads 0 in user
+constraints.
+
+**PAMPL attributes**
+
+Variables `energy`, `eini`, `efin`, `drain` (also `spill`),
+`soft_emin`, `extraction` (also `fout`, `flow`), `saving`, `forfeit`;
+parameters `fmax`, `emin`, `emax`, `demand`, `saving_rate`,
+`fail_cost`.  Example: `volume_right("irr_season").efin`.  Full
+contract:
+[User Constraints §3](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+No case in `cases/` uses it yet; see the unit tests
+`test/source/test_volume_right_fail_cost.cpp`.

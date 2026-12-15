@@ -18,8 +18,8 @@
 #include <gtopt/basic_types.hpp>
 #include <gtopt/element_index.hpp>
 #include <gtopt/fmap.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/single_id.hpp>
-#include <spdlog/spdlog.h>
 
 /**
  * This file defines the Collection class, which is a central data structure

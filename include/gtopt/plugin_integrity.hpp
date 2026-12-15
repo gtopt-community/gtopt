@@ -21,9 +21,11 @@
 
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,21 +48,75 @@ struct ElfIdentity
 };
 
 /// Read build-id, soname and runpath from the ELF file @p path without
-/// loading it.  Returns an error string for unreadable / non-ELF64-LE files.
+/// loading it.  Returns an error string for unreadable / non-ELF64-LE files,
+/// and always on hosts without <elf.h> (macOS: plugins are Mach-O, see
+/// `parse_macho_identity`).
 [[nodiscard]] std::expected<ElfIdentity, std::string> read_elf_identity(
+    const std::filesystem::path& path);
+
+// ── Mach-O inspection ──────────────────────────────────────────────────────
+
+/// Identity fields of a 64-bit Mach-O image (macOS dylib / executable).
+struct MachOIdentity
+{
+  std::string uuid {};  ///< LC_UUID as 32 lowercase hex digits, "" if none
+  std::string install_name {};  ///< LC_ID_DYLIB name, "" if none
+};
+
+/// Parse the identity of a 64-bit little-endian Mach-O image from @p image:
+/// its `mach_header_64` followed by the load commands (the rest of the
+/// file is not needed).  Pure byte parsing, built on every host: macOS
+/// feeds it the header of an image mapped in memory, the tests a
+/// synthetic image.  The UUID is the build-time record's id
+/// (cmake_local/PluginLinkedLibraries.cmake, `otool -l`), the install
+/// name its soname.  Error for a short buffer, another magic or a
+/// malformed load command.
+[[nodiscard]] std::expected<MachOIdentity, std::string> parse_macho_identity(
+    std::span<const std::byte> image);
+
+/// CPU type (`CPU_TYPE_ARM64` / `CPU_TYPE_X86_64`) of this build, the
+/// slice read from a universal Mach-O file; 0 on other architectures.
+[[nodiscard]] std::uint32_t macho_host_cputype() noexcept;
+
+/// `parse_macho_identity` of the Mach-O file @p path without loading it: a
+/// thin 64-bit image, or the @p cputype slice of a universal file.  Error
+/// for an unreadable, truncated or non-Mach-O file.
+[[nodiscard]] std::expected<MachOIdentity, std::string> read_macho_identity(
+    const std::filesystem::path& path,
+    std::uint32_t cputype = macho_host_cputype());
+
+/// The id a plugin's build-id manifest (`<plugin>.build-id`) records for
+/// @p path: the ELF GNU build-id, else the Mach-O LC_UUID (32 lowercase hex
+/// digits); "" when the file has none.  Error (the ELF reader's message)
+/// when the file is neither.
+[[nodiscard]] std::expected<std::string, std::string> read_file_build_id(
     const std::filesystem::path& path);
 
 /// An object mapped into this process.
 struct LoadedObject
 {
   std::filesystem::path path {};  ///< canonical path ("" if unknown)
-  std::string build_id {};  ///< from the in-memory PT_NOTE, "" if none
+  /// From the in-memory PT_NOTE (ELF) or LC_UUID (Mach-O), "" if none.
+  std::string build_id {};
+  /// Mach-O install name (LC_ID_DYLIB) of the mapped image; "" on ELF,
+  /// where the caller reads DT_SONAME from the file.
+  std::string soname {};
   bool is_main_program {false};
 };
 
 /// Find the loaded object (executable or shared library) whose PT_LOAD
-/// segments contain @p address.  `std::nullopt` if none does.
+/// segments contain @p address.  `std::nullopt` if none does.  Hosts
+/// without ELF (macOS) answer through `find_loaded_object_dladdr`.
 [[nodiscard]] std::optional<LoadedObject> find_loaded_object(
+    const void* address);
+
+/// `dladdr` form of `find_loaded_object`: the object's canonical path,
+/// whether it is the main program and, for a Mach-O image (macOS), the
+/// LC_UUID and install name read from its in-memory header (`dli_fbase`,
+/// the image's `mach_header_64`, as `_dyld_get_image_header` returns it).
+/// What macOS uses; built on every host with <dlfcn.h> so Linux tests it
+/// against the ELF form (there it gives no build-id).
+[[nodiscard]] std::optional<LoadedObject> find_loaded_object_dladdr(
     const void* address);
 
 /// First 12 hex digits of a build-id (for compact listings).
@@ -257,11 +313,6 @@ struct SolverVersion
 /// (solver name upper-cased, e.g. `GTOPT_HIGHS_ALLOW_UNPINNED`).
 [[nodiscard]] std::string solver_allow_unpinned_env(std::string_view solver);
 
-/// Parse a boolean environment flag: `1/true/yes/on` → true,
-/// `0/false/no/off/""` → false (case-insensitive), anything else →
-/// `std::nullopt`.
-[[nodiscard]] std::optional<bool> parse_env_flag(std::string_view text);
-
 /// True when `$GTOPT_<SOLVER>_ALLOW_UNPINNED` is set to a true value (an
 /// unparsable value logs a warning and counts as false).
 [[nodiscard]] bool solver_allow_unpinned_from_env(std::string_view solver);
@@ -377,6 +428,19 @@ struct LoadedLibraryIdentity
     const std::vector<std::string>& runpath,
     const std::filesystem::path& origin);
 
+/// The `DT_NEEDED` libraries of a plugin that its RUNPATH resolves through
+/// an `$ORIGIN` entry, i.e. that live next to (or below) the plugin's real
+/// directory @p origin: what the dynamic loader would load, in @p needed
+/// order.  A plugin dlopen()ed from its verified descriptor
+/// (`/proc/<pid>/fd/<n>`) sees `$ORIGIN` expanded to `/proc/<pid>/fd`, so
+/// the plugin loader preloads these by full path first (the release
+/// tarball ships libhighs next to the HiGHS plugin).  A library the
+/// RUNPATH resolves elsewhere first (an absolute entry) is not returned.
+[[nodiscard]] std::vector<std::filesystem::path> origin_dependencies(
+    const std::vector<std::string>& needed,
+    const std::vector<std::string>& runpath,
+    const std::filesystem::path& origin);
+
 // ── Plugin trust (opt-in production mode) ──────────────────
 
 /// How far gtopt trusts the plugin search path and the plugin files.
@@ -393,7 +457,10 @@ enum class PluginTrustMode : int
   strict,
 };
 
-/// Parse "standard" (also "default") / "strict", case-insensitive.
+/// Parse "standard" (also "default" / "permissive") / "strict",
+/// case-insensitive.  `permissive` is the solver-parameter escape hatch
+/// (`GTOPT_PLUGIN_TRUST=permissive` keeps file-naming solver parameters,
+/// see solver_cfg.hpp); plugin loading treats it as `standard`.
 [[nodiscard]] std::optional<PluginTrustMode> parse_plugin_trust_mode(
     std::string_view text);
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import csv
 import json
 import math
 import os
@@ -458,8 +459,8 @@ def metrics(planning: dict[str, Any], out: Path) -> dict[str, Any]:
     res = GtoptResults(out, TimeGrid.from_planning(planning))
     sysd = planning["system"]
     m: dict[str, Any] = {}
-    sol = (out / "solution.csv").read_text().splitlines()[1].split(",")
-    m["obj"] = float(sol[4])
+    with (out / "solution.csv").open(newline="", encoding="utf-8") as fh:
+        m["obj"] = float(next(csv.DictReader(fh))["obj_value"])
     sink = next((d for d in sysd["demand_array"] if is_sink(d)), None)
     exported = np.zeros(len(planning["simulation"]["block_array"]))
     if sink is not None and "sink_price" not in sink:  # old fcost sink

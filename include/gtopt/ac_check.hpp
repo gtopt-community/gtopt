@@ -5,7 +5,12 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- * `model_options.ac_check` (monolithic, `network_model = "dc"`):
+ * `model_options.ac_check` (monolithic, `network_model = "dc"`; under
+ * `network_model = "lindistflow"` with `ac_check_lindistflow = "system"`,
+ *, the whole mixed network: a LinDistFlow bus takes its P
+ * and Q from the LP's active / reactive balances — the identity of
+ * `ldf_ac_check` — and an optimised transformer its solved tap; the
+ * slack of an island is the first `ac_check_slack_buses` bus in it):
  *
  *  - `"report"`: after the solve of a (scene, phase), every (scenario,
  *    stage, block) of the DC dispatch is checked by an AC power flow
@@ -61,8 +66,11 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -181,6 +189,24 @@ enum class AcColdStart : std::uint8_t
 {
   flat = 0,  ///< |V| = 1, θ = 0
   dc = 1,  ///< the DC power-flow angles on flat magnitudes
+  /// `ac_check_lindistflow = system`: the LP's LinDistFlow magnitudes
+  /// √w at the LinDistFlow buses, 1 p.u. elsewhere, θ = 0; a start that
+  /// fails is redone from the DC angles, then flat
+  ldf = 2,
+};
+
+/// What `ac_check` does under `network_model = "lindistflow"`
+/// (`ac_check_lindistflow`).
+enum class AcCheckLindistflow : std::uint8_t
+{
+  /// skipped with a warning (the behaviour before):
+  /// LinDistFlow has `ldf_ac_check`
+  skip = 0,
+  /// one AC power flow of the whole network per checked block: the DC
+  /// zone at its LP dispatch, the LinDistFlow zone at the LP's active
+  /// and reactive bus balances, the solved taps of the optimised
+  /// transformers 
+  system = 1,
 };
 
 /// Who solves a checked block (`ac_check_validator`).
@@ -206,6 +232,9 @@ struct AcCheckConfig
   AcCheckMode mode {AcCheckMode::off};
   AcCheckSlack slack {AcCheckSlack::headroom};
   bool q_limits {true};
+  /// `ac_check_emit_operating_points`: write the operating point of
+  /// every checked block (gtopt-stability hand-off)
+  bool emit_operating_points {false};
   bool shunt_control {true};
   AcShuntDispatch shunt_dispatch {AcShuntDispatch::automatic};
   double tolerance {1e-8};  ///< [MVA]
@@ -213,6 +242,9 @@ struct AcCheckConfig
   /// 1 = sequential, N = N threads.
   int threads {0};
   double base_mva {100.0};
+  /// `model_options.f_base` [Hz]: the system nominal frequency carried
+  /// into the operating-point hand-off (gtopt-stability); 0 = not fixed
+  double f_base {0.0};
   int iterations {5};
   double derate_tolerance {0.1};  ///< [MW]
   /// Max step of the derate iterations after the first (0, 1]; halved
@@ -255,6 +287,25 @@ struct AcCheckConfig
   /// start without a warm start (`ac_check_cold_start`); a DC start that
   /// fails is redone flat
   AcColdStart cold_start {AcColdStart::dc};
+  /// `ac_check_lindistflow`: skip (default) or check the whole system
+  /// under `network_model = "lindistflow"`
+  AcCheckLindistflow lindistflow {AcCheckLindistflow::skip};
+  /// `ac_check_slack_buses`: bus names / uids; the slack of an island
+  /// is the first of them in it (before the `reference_theta` bus)
+  std::vector<std::string> slack_buses {};
+  /// `ac_check_voltage_control`: false treats every unit as PQ (its
+  /// `vset` ignored), the no-voltage-control reference (default true)
+  bool voltage_control {true};
+  /// `ac_check_pv_dispatched`: a unit with `vset` holds its bus only
+  /// when dispatched (P > 0), an offline unit is PQ at Q = 0 (default
+  /// false: every unit with a generation column holds it)
+  bool pv_dispatched {false};
+  /// `ac_check_q_limits_retry`: with `q_limits`, a power flow that fails
+  /// with every PV bus at its set point is re-solved with the PV buses
+  /// beyond their Q range at the best iterate held at that limit
+  /// (acpf::Options::q_limits_retry).  Default: on under
+  /// `ac_check_lindistflow = system`, off otherwise.
+  bool q_limits_retry {false};
   /// who solves a checked block (`ac_check_validator`)
   AcValidator validator {AcValidator::power_flow};
   /// Newton sparse LU; `linear_auto` resolves it per network size and
@@ -265,6 +316,12 @@ struct AcCheckConfig
   /// `ac_check_lu_growth_limit`)
   sparse_lu::PivotMode lu_pivot_mode {sparse_lu::PivotMode::relative};
   double lu_growth_limit {1e8};
+  /// the LP's zero-impedance ties in the power flow
+  /// (`ac_check_tie_mode`): `merge` (default) joins their buses, so the
+  /// AC network is the LP's (the tie flows come from the bus balance);
+  /// `floor` stamps them with their impedance, |z| floored at 1e-9
+  /// p.u. (the behaviour before)
+  acpf::ZeroImpedanceMode tie_mode {acpf::ZeroImpedanceMode::merge};
   /// Time every LU factor / solve (AcCheckStats::lu_*_seconds); set by
   /// benchmarks, not an option
   bool lu_profile {false};
@@ -368,6 +425,27 @@ struct AcCheckStats
   int calibration_raises {0};  ///< requirements raised / coefficients set
   bool calibration_converged {false};
 };
+
+/// Phase shift [rad] of branch @p b in one block, as the AC check and
+/// its operating-point export use it: the block's angle (a controllable
+/// PST's solved alpha, else the fixed angle) when @p block_shift has the
+/// branch, else @p fixed_shift.  `nullopt` for a controllable PST without
+/// a block angle: the template carries 0 for it, which must never be
+/// exported silently (the caller warns, naming the line and block).
+[[nodiscard]] constexpr std::optional<double> ac_branch_shift_rad(
+    std::span<const double> block_shift,
+    std::size_t b,
+    double fixed_shift,
+    bool controllable) noexcept
+{
+  if (b < block_shift.size()) {
+    return block_shift[b];
+  }
+  if (controllable) {
+    return std::nullopt;
+  }
+  return fixed_shift;
+}
 
 /// Run the AC check (and the derate iterations) of a solved system;
 /// a no-op returning empty stats when `ac_check` is off.

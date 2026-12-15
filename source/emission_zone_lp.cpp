@@ -40,13 +40,12 @@
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/emission_zone_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
-#include <gtopt/state_variable.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/warn_once.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -177,7 +176,7 @@ double emission_objective_weight(const SystemContext& sc,
 }
 
 EmissionZoneLP::EmissionZoneLP(const EmissionZone& zone, const InputContext& ic)
-    : Base(zone, ic, Element::class_name)
+    : StorageBase(zone, ic, Element::class_name)
     , cap_(ic, Element::class_name, id(), std::move(object().cap))
     , cap_cost_(ic, Element::class_name, id(), std::move(object().cap_cost))
     , price_(ic, Element::class_name, id(), std::move(object().price))
@@ -324,91 +323,76 @@ bool EmissionZoneLP::add_cap_window_to_lp(SystemContext& sc,
   const auto& windows = window_of_stage(sc);
   const auto gidx = to_size(stage.stage_index());
   const auto window = gidx < windows.size() ? windows[gidx] : 0;
-  const bool window_last =
-      gidx + 1 >= windows.size() || windows[gidx + 1] != window;
+  // The window's budget binds at its last stage, or at the last stage of
+  // an active run when the zone is out of service in the next stage of
+  // the window: an inactive next stage never builds the cap row, so the
+  // window would otherwise go uncapped (the run's emissions would
+  // accumulate into a cumulative column that no cap row ever reads).
+  // After a gap the chain restarts (`window_first` below), so each active
+  // run of a window is capped on its own.
+  const auto& all_stages = sc.simulation().stages();
+  const bool window_last = gidx + 1 >= windows.size()
+      || windows[gidx + 1] != window || gidx + 1 >= all_stages.size()
+      || !is_active(all_stages[next(stage.stage_index())]);
 
-  // Cumulative total at the end of this stage.  Free: a zone whose
-  // sources include net-negative emitters may run below zero.
+  // Cumulative emissions are a StorageLP stock (the common storage base,
+  // the same stock AllowancePool models as a bank): per block
+  //   C[b] − C[b−1] − Σ_s α_{s,b} · gen_{s,b} = 0   (`energy_balance`,
+  // the −α stamped by `EmissionSourceLP`), carried from stage to stage
+  // and across phases as an SDDP state (`efin` / `sini`).  Free level
+  // (`free_level`): net-negative sources may take it below zero.  It
+  // starts at 0 (`eini`) at the horizon start and at every window start:
+  // a fresh start column (`break_stage_chain` inside a phase,
+  // `skip_state_link` across a phase boundary) pinned at 0 below.
   // `variable_scales` may scale it (class EmissionZone, variable
-  // `cumulative`); the cross-phase copy below shares that scale.
-  const auto cum = lp.add_col({
-      .lowb = -LinearProblem::DblMax,
-      .uppb = LinearProblem::DblMax,
-      .cost_scale_type = ConstraintScaleType::Energy,
-      .class_name = cname,
-      .variable_name = CumulativeName,
-      .variable_uid = uid(),
-      .context = stg_ctx,
-  });
-  const double cum_scale = lp.col_at(cum).scale;
-  cumulative_cols_[st_key] = cum;
-
-  // Incoming cumulative total C_{t−1}: none at a window's first stage
-  // (or when the zone was inactive before), the previous stage's column
-  // inside a phase, a `cumulative_sini` column linked to the previous
-  // phase's state variable across a phase boundary.
+  // `cumulative`).
   const auto [prev_stage, prev_phase] = sc.prev_stage(stage);
   const bool window_first = prev_stage == nullptr || gidx == 0
       || gidx >= windows.size() || windows[gidx - 1] != window
       || !is_active(*prev_stage);
-  std::optional<ColIndex> incoming;
-  if (!window_first) {
-    if (prev_phase == nullptr) {
-      const auto it = cumulative_cols_.find({scen_uid, prev_stage->uid()});
-      if (it != cumulative_cols_.end()) {
-        incoming = it->second;
-      }
-    } else {
-      incoming = lp.add_col({
-          .lowb = -LinearProblem::DblMax,
-          .uppb = LinearProblem::DblMax,
-          .cost_scale_type = ConstraintScaleType::Energy,
-          .scale = cum_scale,
-          .class_name = cname,
-          .variable_name = CumulativeSiniName,
-          .variable_uid = uid(),
-          .context = stg_ctx,
-      });
-      sc.defer_state_link(
-          // NOLINTNEXTLINE(readability-suspicious-call-argument)
-          StateVariable::key(scenario,
-                             *prev_stage,
-                             Element::class_name,
-                             uid(),
-                             CumulativeName),
-          *incoming);
-    }
-  }
-
-  if (!window_last) {
-    // The next stage continues the window: carry C_t as a state
-    // variable (the SDDP backward pass cuts on it at phase boundaries).
-    sc.add_state_col(
-        lp,
-        // NOLINTNEXTLINE(readability-suspicious-call-argument)
-        StateVariable::key(
-            scenario, stage, Element::class_name, uid(), CumulativeName),
-        cum,
-        0.0 /*scost*/,
-        cum_scale,
-        stg_ctx);
-  }
-
-  // Balance C_t − C_{t−1} − Σ α·gen = 0; `EmissionSourceLP` stamps the
-  // −α coefficients on the dispatch columns afterwards.  Its dual is the
-  // marginal value of one tonne emitted in this stage.
-  SparseRow balance {
-      .cost_scale_type = ConstraintScaleType::Energy,
+  const bool window_reset = window_first && prev_stage != nullptr;
+  const StorageOptions opts {
+      .use_state_variable = true,
+      .daily_cycle = false,
+      .skip_state_link = window_reset && prev_phase != nullptr,
+      .break_stage_chain = window_reset && prev_phase == nullptr,
       .class_name = cname,
-      .constraint_name = CumulativeName,
       .variable_uid = uid(),
-      .context = stg_ctx,
+      .energy_scale = sc.options().variable_scale_map().lookup(
+          cname, CumulativeName, uid()),
+      .eini = 0.0,
+      .free_level = true,
   };
-  balance[cum] = 1.0;
-  if (incoming) {
-    balance[*incoming] = -1.0;
+  const BIndexHolder<ColIndex> no_flow;
+  if (!StorageBase::add_to_lp(
+          Element::class_name,
+          /*ampl_class=*/ {},
+          sc,
+          scenario,
+          stage,
+          lp,
+          /*flow_conversion_rate=*/1.0,
+          no_flow,
+          [](BlockUid) { return 1.0; },
+          no_flow,
+          [](BlockUid) { return 1.0; },
+          LinearProblem::DblMax,
+          std::nullopt,
+          {},
+          {},
+          opts))
+  {
+    return false;
   }
-  cumulative_rows_[st_key] = lp.add_row(std::move(balance).equal(0.0));
+  if (window_first) {
+    // A window starts here: the start column is a fresh one (horizon
+    // start, commissioning, chain break or unlinked `sini`) — pin it.
+    auto& start = lp.col_at(eini_col_at(scenario, stage));
+    start.lowb = 0.0;
+    start.uppb = 0.0;
+  }
+  const auto cum = efin_col_at(scenario, stage);
+  cumulative_cols_[st_key] = cum;
 
   // The window budget binds at the window's last stage only.
   const auto stage_cap = param_cap(stage_uid);
@@ -453,8 +437,10 @@ bool EmissionZoneLP::add_to_output(OutputContext& out) const
   // processors aggregate by zone if needed).
   out.add_row_dual(cname, CapName, pid, cap_rows_);
   if (!cumulative_cols_.empty()) {
-    out.add_col_sol(cname, CumulativeName, pid, cumulative_cols_);
-    out.add_row_dual(cname, CumulativeName, pid, cumulative_rows_);
+    // StorageLP outputs: cumulative_sol / cumulative_cost per block,
+    // cumulative_dual (positive: value of one tonne less in the window
+    // total), eini / sini / efin (stage-end total).
+    StorageBase::add_to_output(out, cname, CumulativeName, CumulativeName);
   }
   if (!cap_slack_cols_.empty()) {
     out.add_col_sol(cname, CapSlackName, pid, cap_slack_cols_);

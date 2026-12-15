@@ -15,6 +15,7 @@
 #include <gtopt/main_options.hpp>
 
 #include "config_test_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -22,8 +23,7 @@ TEST_CASE("parse_ini_file - Basic sections and key-value pairs")
 {
   using namespace gtopt;
 
-  const auto tmp =
-      std::filesystem::temp_directory_path() / "test_ini_basic.ini";
+  const auto tmp = gtopt::test::unique_test_path("test_ini_basic.ini");
   {
     std::ofstream f(tmp);
     f << "[global]\n"
@@ -54,8 +54,7 @@ TEST_CASE("parse_ini_file - Comments and blank lines")
 {
   using namespace gtopt;
 
-  const auto tmp =
-      std::filesystem::temp_directory_path() / "test_ini_comments.ini";
+  const auto tmp = gtopt::test::unique_test_path("test_ini_comments.ini");
   {
     std::ofstream f(tmp);
     f << "# This is a comment\n"
@@ -81,7 +80,7 @@ TEST_CASE("parse_ini_file - Whitespace trimming")
 {
   using namespace gtopt;
 
-  const auto tmp = std::filesystem::temp_directory_path() / "test_ini_trim.ini";
+  const auto tmp = gtopt::test::unique_test_path("test_ini_trim.ini");
   {
     std::ofstream f(tmp);
     f << "[  section  ]\n"
@@ -110,8 +109,7 @@ TEST_CASE("parse_ini_file - Empty value")
 {
   using namespace gtopt;
 
-  const auto tmp =
-      std::filesystem::temp_directory_path() / "test_ini_empty.ini";
+  const auto tmp = gtopt::test::unique_test_path("test_ini_empty.ini");
   {
     std::ofstream f(tmp);
     f << "[gtopt]\n"
@@ -134,7 +132,7 @@ TEST_CASE("parse_ini_file - CRLF line endings (Windows-edited config)")
   // section names and keys must not carry the '\r' — in particular an
   // empty value must stay empty (an "\r" value would be passed on as a
   // non-empty option string).
-  const auto tmp = std::filesystem::temp_directory_path() / "test_ini_crlf.ini";
+  const auto tmp = gtopt::test::unique_test_path("test_ini_crlf.ini");
   {
     std::ofstream f(tmp, std::ios::binary);
     f << "[gtopt]\r\n"
@@ -164,8 +162,7 @@ TEST_CASE("load_gtopt_config - Reads [gtopt] section via GTOPT_CONFIG")
 {
   using namespace gtopt;
 
-  const auto tmp =
-      std::filesystem::temp_directory_path() / "test_gtopt_config.conf";
+  const auto tmp = gtopt::test::unique_test_path("test_gtopt_config.conf");
   {
     std::ofstream f(tmp);
     f << "[gtopt]\n"

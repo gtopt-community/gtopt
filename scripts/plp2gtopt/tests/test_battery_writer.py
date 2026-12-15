@@ -785,6 +785,13 @@ def test_ess_dcmod2_generates_regulation_reservoir(tmp_path):
     # unit bug 2.0 * 12 = 24 p.u./year, i.e. 0.27 %/h).
     assert r["annual_standing_loss"] == pytest.approx(0.2424325, rel=1e-6)
     assert r["daily_cycle"] is True
+    # no state between phases; signed extraction bounded by the tank's
+    # flow capacity DCMax / pf = 328.1 MW / 0.43 MW/(m3/s) (pre-existing
+    # master bug: free extraction column, default state variable)
+    assert r["use_state_variable"] is False
+    assert r["fmax"] == pytest.approx(328.1 / 0.43)
+    assert r["fmin"] == pytest.approx(-328.1 / 0.43)
+    assert "spillway_cost" not in r and "spillway_capacity" not in r
 
 
 def test_ess_dcmod2_no_reservoir_without_cenpc(tmp_path):
@@ -1064,3 +1071,33 @@ def test_cenbat_efficiency_clamped_to_one(tmp_path, caplog):
     warn_records = [r for r in caplog.records if "input_efficiency" in r.message]
     assert len(warn_records) == 1
     assert "5.23" in warn_records[0].message
+
+
+def test_ess_dcmod2_without_dcmax_keeps_free_extraction(tmp_path, caplog):
+    """DCMax 0: no flow capacity, the bounds are omitted with a warning."""
+    ep = _make_ess_parser(
+        tmp_path,
+        " 1\n  P_ERD  1.0  1.0  0.0  200.0  0.0  2  P1\n",
+    )
+    mock_cp = type(
+        "MockCentralParser",
+        (),
+        {
+            "centrals": [
+                {
+                    "name": "P1",
+                    "number": 42,
+                    "type": "pasada",
+                    "pmax": 80.0,
+                    "efficiency": 2.0,
+                },
+                {"name": "P_ERD", "number": 900, "type": "bateria", "pmax": 80.0},
+            ]
+        },
+    )()
+    with caplog.at_level("WARNING"):
+        r = BatteryWriter(ess_parser=ep, central_parser=mock_cp)
+        reservoirs = r.get_regulation_reservoirs()
+    assert reservoirs[0]["use_state_variable"] is False
+    assert "fmin" not in reservoirs[0] and "fmax" not in reservoirs[0]
+    assert "stays unbounded" in caplog.text

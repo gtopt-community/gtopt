@@ -141,6 +141,14 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * extrapolation (over-building against a negative α).  Not valid with
    * negative-cost elements or `boundary_cuts_mean_shift`. */
   OptReal alpha_min {};
+  /** @brief α floor after a cut: `auto` (default, `max(0, box min)` when
+   * the future cost is provably ≥ 0) or `box_min` (cut box minimum
+   * only, the behaviour before #947).  See `AlphaFloorMode`. */
+  std::optional<AlphaFloorMode> alpha_floor_mode {};
+  /** @brief Reported lower bound: `best` (default, running maximum of
+   * the master values) or `last` (current master value).  The raw value
+   * is kept as `lower_bound_raw`.  See `LowerBoundMode`. */
+  std::optional<LowerBoundMode> lower_bound_mode {};
 
   // ── Cut file management ────────────────────────────────────────────────────
   /** @brief Cut persistence mode: none (default), keep, append, or replace.
@@ -162,9 +170,21 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /** @brief Path to a sentinel file; if it exists, the solver stops gracefully
    * after the current iteration (analogous to PLP's userstop) */
   OptName sentinel_file {};
+  /** @brief A stop request (SIGTERM / SIGINT / SIGHUP, sentinel or API stop
+   * file) during the α / state-link setup ends the run before any
+   * iteration: the setup skips its remaining cells and no simulation pass
+   * or solution output is run (false: the setup runs to completion first,
+   * the previous behaviour).  Default: true. */
+  OptBool setup_honours_stop {};
+  /// Directory hot-start cuts enter the cut store (default true,
+  ///): the combined / scene files rewritten under
+  /// `cut_recovery_mode = replace` and the cascade transition keep them.
+  /// `false`: the previous behaviour (LP rows only).  Not applied under
+  /// `append` (the combined file already holds them).
+  OptBool hot_start_cuts_persist {};
   /** @brief Elastic filter mode: chinneck (default, alias "iis"),
    *         single_cut (alias "cut"), multi_cut, state_repair
-   *         (alias "plp"), or farkas_recursive.
+   *         (alias "plp"), or elastic_recursive.
    *         See ElasticFilterMode in sddp_enums.hpp for semantics.
    *         Serialization emits the canonical "state_repair"; the
    *         legacy "plp" spelling still parses.  The legacy
@@ -172,19 +192,24 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *         through to the default. */
   std::optional<ElasticFilterMode> elastic_mode {};
   /** @brief PLP FactEPS tolerance for `elastic_mode = state_repair`
-   *         (alias plp) and `farkas_recursive` (default:
+   *         (alias plp) and `elastic_recursive` (default:
    *         `PlanningOptionsLP::default_sddp_fact_eps` = 1e-8).
    *         Single knob behind the ray-zero / dx-activation /
    *         emission-skip / RHS-margin tolerances of the PLP-exact
    *         builder, and the σ/ω zero-guard + RHS margin of the
-   *         farkas_recursive builder.  Ignored by every other mode. */
+   *         elastic_recursive builder.  Ignored by every other mode. */
   OptReal fact_eps {};
   /** @brief PLP FactMXC cycle cap for `elastic_mode = state_repair`
-   *         (alias plp) and `farkas_recursive` (default:
+   *         (alias plp) and `elastic_recursive` (default:
    *         `PlanningOptionsLP::default_sddp_fact_max_cycles` = 500).
    *         Maximum solve cycles per (scene, phase) LP within one
    *         forward pass; exceeding it declares the scene infeasible
-   *         for the iteration.  Ignored by every other mode. */
+   *         for the iteration.  Ignored by every other elastic mode.
+   *         Also, under `aperture_infeasibility =
+   *         feasibility_cut_reforward` (any elastic mode), the cap of
+   *         aperture solve cycles per (scene, phase) and iteration that
+   *         may emit feasibility cuts (PLP fasedual's FactMXC); later
+   *         cycles drop and renormalise. */
   OptInt fact_max_cycles {};
   /** @brief Write the PLP-style feasibility-cut debug log
    *         `gtopt_fcut.log` to the resolved `log_directory`
@@ -196,6 +221,149 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *         Works with every `elastic_mode`.  CLI shorthand:
    *         `--fcut-log`.  See `FcutLogWriter` in `fcut_log.hpp`. */
   OptBool fcut_log {};
+  /** @brief Which failed backward apertures get their LP saved to
+   *         `<log_directory>/aperture_failures/` (`none`, `no_cut`
+   *         (default), `all`).  See `ApertureFailureDump`.  CLI:
+   *         `--aperture-failure-dump`. */
+  std::optional<ApertureFailureDump> aperture_failure_dump {};
+  /** @brief Cap of aperture-failure dumps per run (default 20; also the
+   *         cap of infeasibility-loop dumps, counted separately).
+   *         CLI: `--aperture-failure-dump-max`. */
+  OptInt aperture_failure_dump_max {};
+  /** @brief Retry of an `abandoned` / `non_optimal` aperture solve
+   *         (`none` = legacy cold barrier retry, `numerics` (default) =
+   *         numerics-emphasis rescue).  See `ApertureRescueMode`.  CLI:
+   *         `--aperture-rescue`. */
+  std::optional<ApertureRescueMode> aperture_rescue {};
+  /** @brief Infeasibility-loop dump threshold T: when a (scene, phase)
+   *         reaches T forward elastic events, or a (scene, phase,
+   *         aperture) T proven-infeasible aperture solves, its LP, trial
+   *         state and the feasibility cuts installed on the source phase
+   *         (with their violation by the trial state) are dumped to
+   *         `<log_directory>/infeasibility_loops/`, again at 2T, 3T, ...
+   *         Unset or -1 = auto: T = ceil(infeasibility_dump_factor · M),
+   *         M = the state variables coupling into the phase (at least 1);
+   *         N > 0 = explicit T; 0 = off.  CLI:
+   *         `--infeasibility-dump-after auto|N`. */
+  OptInt infeasibility_dump_after {};
+  /** @brief k of the auto threshold T = ceil(k · M) (default 1.0: a
+   *         cut loop cannot need more feasibility cuts than the state
+   *         dimension M to remove a trial state). */
+  OptReal infeasibility_dump_factor {};
+  /** @brief Infeasibility-loop dumps kept per key: the first plus the
+   *         latest K-1 (default 3; older ones are deleted). */
+  OptInt infeasibility_dump_keep {};
+  /** @brief Byte cap of all infeasibility-loop dumps of a run, in MiB
+   *         (default 2048 = 2 GiB).  Past it (or past
+   *         `aperture_failure_dump_max` loop dumps) one WARNING; the
+   *         loops are still counted and logged, nothing is written. */
+  OptInt infeasibility_dump_max_mb {};
+  /** @brief Add the backend's conflict refiner (CPLEX
+   *         `CPXrefineconflict`) output to an infeasibility-loop dump
+   *         (default true; backends without one skip it). */
+  OptBool infeasibility_dump_iis {};
+  /** @brief Optimality cut of a cell whose infeasible apertures produced
+   *         feasibility cuts: `lower_bound` (default; with
+   *         `aperture_drop_weighting = lower_bound`, the
+   *         probability-preserving cut next to the feasibility cuts) or
+   *         `skip` (feasibility cuts only, L-shaped).  See
+   *         `ApertureFcutCellCut`. */
+  std::optional<ApertureFcutCellCut> aperture_fcut_cell_cut {};
+  /** @brief Value of an aperture that stays failed (no optimality cut):
+   *         `wettest` (default, alias `cheapest`: the cut of the wettest
+   *         feasible aperture of the cell at the failed aperture's own
+   *         probability, next to its feasibility cut; else `stale`;
+   *         else `drop_weighting`), `drop_weighting` (dropped, cell cut
+   *         per `aperture_drop_weighting`), `elastic` (every failure without a
+   *         feasibility cut: elastic solve with the original objective
+   *         kept → value cut; else `stale`; else `drop_weighting`) or
+   *         `stale` (last per-aperture cut of the triple; else
+   *         `drop_weighting`).  A valued aperture keeps its
+   *         probability mass and is NOT counted as dropped
+   *         (`aperture_drop_tolerance`, weight lost).  See
+   *         `ApertureFailureValue`. */
+  std::optional<ApertureFailureValue> aperture_failure_value {};
+  /** @brief Use `alpha_min` as the per-aperture floor L of the
+   *         probability-preserving cut (`aperture_drop_weighting =
+   *         lower_bound`, `aperture_fcut_cell_cut = lower_bound`).
+   *         Default false: L comes only from the `alpha_floor_mode =
+   *         auto` non-negativity proof.  Opt-in because `alpha_min`
+   *         bounds the expected cost-to-go, not each aperture's: set it
+   *         only when `alpha_min` <= Q_k(x) for EVERY aperture k and
+   *         state x (in the alpha column's units). */
+  OptBool aperture_drop_floor_alpha_min {};
+  /** @brief Margin step of a repeated aperture feasibility cut (PLP
+   *         FactEPS style; default 0 = off, today's cut).
+   *
+   * With `aperture_infeasibility = feasibility_cut` /
+   * `feasibility_cut_reforward`, every proven-infeasible solve of a
+   * (scene, phase, aperture) increments its repetition counter k
+   * (starting at 0, kept for the whole solve).  With eps > 0 the cut
+   * built for the k-th repetition, `Σ πᵢ xᵢ ≥ r` (r = Σ πᵢ·repairedᵢ),
+   * gets
+   *
+   *     r ← r + k·eps·max(1, |r|) + |Δ|,   Δ = Σ πᵢ (repairedᵢ − x̂ᵢ)
+   *
+   * (Δ = the elastic repair distance of the trial state x̂ measured on
+   * that aperture, in the cut's units).  The margin moves the cut
+   * OUTWARD, as PLP's `rhs = rhs + FactEPS·|rhs|` (plp-agrespd.f:722,
+   * :791): the next trial state lands strictly inside the aperture's
+   * feasible region, which makes its LP numerically more feasible.  A
+   * cut whose separation Δ is ~0 (`degenerate`, otherwise dropped) is
+   * kept once the margin separates it.  Capped by
+   * `aperture_fcut_max_repeats`. */
+  OptReal aperture_fcut_eps {};
+  /** @brief Feasibility cuts per (scene, phase, aperture) under
+   *         `aperture_fcut_eps > 0`.  Once the repetition counter k
+   *         reaches the cap the aperture is no longer cut: it is
+   *         dropped as today (expected cut per
+   *         `aperture_drop_weighting`, failure kind
+   *         `infeasible_no_fcut`, reason "repetition cap").
+   *         `-1` / unset = auto = number of state variables coupling
+   *         into the phase × 2; `0` = never cut.  Ignored when
+   *         `aperture_fcut_eps` is 0.  Past the cap
+   *         `aperture_failure_value = elastic` values the aperture by
+   *         its elastic solve instead of dropping it. */
+  OptInt aperture_fcut_max_repeats {};
+  /** @brief When a new aperture feasibility cut counts as a REPEAT of
+   *         the previous cut of the same (scene, phase, aperture): the
+   *         normalised distance `aperture_fcut_distance` (each cut
+   *         divided by its largest |coefficient|; max of the
+   *         coefficient differences and the relative rhs difference)
+   *         is <= this tolerance.  Only a repeat gets the
+   *         `aperture_fcut_eps` margin, with k = consecutive repeats
+   *         (1 for the first repeat); a changed cut is a new cut:
+   *         margin 0 and k restarts.  The repetition cap and the dump
+   *         threshold count every proven infeasibility, changed cut or
+   *         not.  Default 1e-4 (one constant, the `aperture-fcut-repeat-tol`
+   *         line of the defaults file; to be tuned on real dumps): well
+   *         above the solvers' 1e-6 feasibility tolerance, so cuts read
+   *         off the same elastic vertex count as one cut even when the
+   *         repaired point moves slightly; a vertex change (a different
+   *         dual ray, O(1e-3) or more in the normalised coefficients)
+   *         stays a new cut.  1e-6 left every cut "new" on the
+   *         4-aperture test fixture.  Ignored when
+   *         `aperture_fcut_eps` is 0. */
+  OptReal aperture_fcut_repeat_tol {};
+  /** @brief Proven infeasibilities of a (scene, phase, aperture) from
+   *         which its LP and trial state (plus the repeat count) are
+   *         saved to `log_directory/aperture_failures`, every
+   *         occurrence up to the `aperture_fcut_max_repeats` cap (past
+   *         it nothing is added for the aperture: no cut, no margin, no
+   *         dump).  `-1` / unset = auto = floor(state variables / 2) + 1;
+   *         `0` = off.  Independent of `aperture_failure_dump` (same
+   *         `aperture_failure_dump_max` caps).  Ignored when
+   *         `aperture_fcut_eps` is 0. */
+  OptInt aperture_fcut_dump_after {};
+  /** @brief Largest fraction of an iteration's backward aperture
+   *         solves that may be infeasible — dropped (any failure) or
+   *         replaced by a feasibility cut — and still let a convergence
+   *         stop (gap, stationary, statistical) through.  Default 0 =
+   *         the strict rule (any infeasible aperture blocks the stop).
+   *         Example: 0.001 accepts up to 0.1 %.  An accepted stop logs
+   *         the count and the fraction.  The per-scene async gate stays
+   *         strict. */
+  OptReal aperture_drop_tolerance {};
   /** @brief Forward-pass infeasibility count threshold for switching
    *         from single_cut to multi_cut.  Default:
    *         `PlanningOptionsLP::default_sddp_multi_cut_threshold`
@@ -261,6 +429,56 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * Each cascade level can override via its own `sddp_options`.
    */
   OptName aperture_selection_mode {};
+
+  /** @brief Wetness-order safeguard for `num_apertures` sub-selection.
+   *
+   * `head` / `tail` / `stride` assume `Phase.apertures` is ordered
+   * wettest → driest; an arbitrary-order list makes `head` silently train
+   * on the driest hydrology (see `ApertureOrderCheck`).  At validation
+   * time, when sub-selection is active, the check compares the selected
+   * extreme against the per-phase inflow energy of every listed aperture
+   * and warns when they disagree.
+   *
+   * - `"warn"` (default): one warning per offending phase.
+   * - `"off"`: no check.
+   *
+   * The check never changes what `head`/`tail`/`stride` select — it only
+   * advertises the order assumption is broken.
+   */
+  OptName aperture_order_check {};
+
+  /** @brief Order in which the backward pass solves the apertures of a
+   *  (scene, phase), applied after `num_apertures` selected them.
+   *
+   * - `"given"`: the order of `Phase::apertures` (`plp2gtopt` writes it
+   *   wettest → driest).
+   * - `"reverse"` (default): that list backwards (driest → wettest).
+   * - `"uid"`: ascending aperture uid (PLP's order).
+   *
+   * Only the warm-chain pivot path changes: the aperture set, the
+   * probabilities and so the expected cut are the same up to the choice
+   * among degenerate optima.  A cascade applies the value to every level
+   * (no per-level override).  See `ApertureSolveOrder`.
+   */
+  OptName aperture_solve_order {};
+
+  /** @brief How the backward pass treats stages flagged
+   *  `Stage.dependent_hydrology` (PLP `FDesh = T`).
+   *
+   * - `"apertures"` (default): in such a stage an aperture re-draws only
+   *   the flows marked `Flow.independent_hydrology`; every other Flow
+   *   keeps the scene's forward inflow (PLP's snowmelt-stage apertures).
+   * - `"persistent"`: `apertures`, plus PLP's pricing of a dependent
+   *   phase: with `cut_sharing_mode = multicut` its LP prices only the
+   *   scene's own future-cost column, so the hydrological year persists
+   *   across the boundary that leaves the phase.
+   * - `"off"`: the flag is ignored, every Flow follows the aperture in
+   *   every stage (the behaviour before the option).
+   *
+   * No effect on a case without flagged stages.  See
+   * `DependentHydrologyMode`.
+   */
+  OptName dependent_hydrology_mode {};
 
   /** @brief Directory for aperture-specific scenario data.
    *
@@ -378,6 +596,13 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * keep it live until the post-initialisation sweep, the previous behaviour).
    * Default: true. */
   OptBool release_after_alpha {};
+
+  /** Under low_memory = compress, share each cell's scale metadata (column /
+   * row scale vectors, objective scale types) with the bit-identical copies
+   * of the other scenes of its phase instead of one private copy per cell
+   * (false: one copy per cell, the previous behaviour).  Same values either
+   * way.  Default: true. */
+  OptBool share_cell_scales {};
 
   /** @brief DEPRECATED, ignored.  Was "drop feasibility cuts from aperture
    *  clone replay"; no solver code has read it since it was re-added to the
@@ -505,6 +730,65 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    */
   OptBool aperture_seed_basis {};
 
+  /**
+   * @brief Keep solver presolve ON for the warm (basis-resident) aperture
+   *        re-solves of a chunk.
+   *
+   * The warm dual re-solves of apertures 2..N run with presolve OFF by
+   * default (`false`, the legacy behaviour).  CPLEX crushes an advanced
+   * basis through its LP presolve (ADVIND = 1), so with `true` the warm
+   * solve keeps the resident basis AND gets the reduced model — the PLP
+   * setting (`osi_lp_dualopt` with presolve on).  Other backends may
+   * drop the basis when presolving (HiGHS does), so leave it `false`
+   * there.  Correctness-neutral: only the pivot path changes.
+   *
+   * Default: `nullopt` → `false`.
+   */
+  OptBool aperture_warm_presolve {};
+
+  /**
+   * @brief Re-evaluate the volume-dependent LP coefficients before the
+   *        backward pass of the same iteration.
+   *
+   * The forward pass re-evaluates the volume-dependent coefficients of a
+   * (scene, phase) LP (turbine production factor, seepage segment,
+   * discharge limit) before solving it.  The backward / aperture solves
+   * of that cell must use the SAME LP the forward solved: the cut is a
+   * supporting hyperplane of that LP's value function at the forward
+   * trial state.
+   *
+   * - `false` (default): the backward / aperture LPs keep the forward's
+   *   coefficients (they persist on the live backend and in the replay
+   *   buffer, so `compress` reconstructs them too).  The coefficients
+   *   are refreshed only by the next forward pass, like PLP's `Rendim`.
+   * - `true`: legacy behaviour.  `update_lp_for_phase` runs again before
+   *   the backward / aperture solves and re-evaluates the coefficients at
+   *   the forward SOLUTION of the cell ((vini + vfin) / 2), so the cut is
+   *   built from an LP whose turbine efficiencies differ from the one the
+   *   forward solved.
+   *
+   * Default: `nullopt` → `false`.
+   */
+  OptBool backward_update_lp {};
+
+  /**
+   * @brief Solve identical backward apertures once.
+   *
+   * Two apertures of a (scene, phase) are identical when they write the
+   * same values into the aperture LP (every inflow / profile value they
+   * provide, after the dependent-hydrology rule; exact comparison, no
+   * tolerance).  With `true` (default) each distinct aperture is solved
+   * once and enters the expected cut with the summed weight of its
+   * copies — the same cut as solving every copy.  A phase whose list has
+   * repeats is reported once (N apertures, K distinct): repeating a
+   * hydrology is a modelling problem of the case.  `false` solves every
+   * listed aperture (the behaviour before the option) and reports
+   * nothing.
+   *
+   * Default: `nullopt` → `true`.
+   */
+  OptBool aperture_dedup {};
+
   /** @brief Handling of an aperture LP proven infeasible in the backward
    *         pass.
    *
@@ -515,8 +799,15 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *   skipped in that iteration.  When the cut cannot be built the
    *   aperture falls back to `drop` (WARNING, counted as a fallback).
    *   See `ApertureInfeasibilityMode`.
-   * - `drop`: drop the aperture and renormalise the expected cut over
-   *   the remaining ones (1.2.0 behaviour).
+   * - `drop`: drop the aperture and build the expected cut over the
+   *   remaining ones as `aperture_drop_weighting` says (1.2.0 behaviour
+   *   = `renormalise`).
+   * - `feasibility_cut_reforward` (alias `reforward`): PLP `fasedual`
+   *   parity.  The same cut, from the first infeasibility, installed on
+   *   phase s-1 at once; the scene's forward pass is re-run over phases
+   *   s-1..s (or s-1..T, see `aperture_fcut_reduced_iterations`) and the
+   *   apertures of phase s are re-solved before the optimality cut is
+   *   built, in the same iteration.  Capped by `fact_max_cycles`.
    *
    * Default: `nullopt` → `feasibility_cut`.
    */
@@ -552,10 +843,50 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * every solve (each cascade level starts from zero).  Ignored when
    * `aperture_infeasibility = drop`.
    *
-   * Default: `nullopt` → 2 (`default_aperture_fcut_after_drops`): a
-   * persistently infeasible aperture is cut at its third infeasibility.
+   * Default: `nullopt` → 0 (`default_aperture_fcut_after_drops`): the
+   * L-shaped rule from the first infeasibility.  N > 0 (2 was the default
+   * before 2026-12) drops the first N infeasibilities and builds the
+   * cell's expected cut with `aperture_drop_weighting`.
    */
   OptInt aperture_fcut_after_drops {};
+
+  /** @brief Expected optimality cut of a (scene, phase) cell some of
+   *         whose apertures were dropped.
+   *
+   * Applies wherever a cut is still built with dropped apertures:
+   * `aperture_infeasibility = drop`, the soft window of
+   * `aperture_fcut_after_drops > 0`, and every fallback (feasibility cut
+   * not buildable, time-out, abandoned / non-optimal solve).
+   *
+   * - `lower_bound` (default): probability-preserving
+   *   α ≥ Σ_F pₖ cₖ(x) + Σ_D pₖ·alpha_min.  Needs a finite `alpha_min`
+   *   (a valid lower bound on every aperture's cost-to-go, e.g. 0 with
+   *   non-negative costs); without it the cell falls back to `skip_cut`.
+   * - `skip_cut`: no optimality cut for the cell in that iteration.
+   * - `renormalise` (alias `renormalize`): the pre-2026-12 cut,
+   *   renormalised over the feasible apertures.  Possibly invalid
+   *   (overestimates Q when the cheap apertures are the infeasible
+   *   ones); tagged `rcut`, counted and warned about.
+   *
+   * See `ApertureDropWeighting`.  Default: `nullopt` → `lower_bound`.
+   */
+  std::optional<ApertureDropWeighting> aperture_drop_weighting {};
+
+  /** @brief Iterations whose aperture re-forward is reduced (PLP
+   *         DualFactIter, `aperture_infeasibility =
+   *         feasibility_cut_reforward` only).
+   *
+   * While the iteration (counted from the first iteration of this solve,
+   * 0-based) is below N, an aperture feasibility cut on phase s-1 is
+   * followed by a re-forward of phases s-1..s only (PLP "Fase dual
+   * reducida").  From iteration N on the re-forward runs to the last
+   * phase and the scene's backward pass restarts from the last phase
+   * down to s, as PLP does.  `0` → always the full window.
+   *
+   * Default: `nullopt` → 10 (`default_aperture_fcut_reduced_iterations`,
+   * PLP's DualFactIter).
+   */
+  OptInt aperture_fcut_reduced_iterations {};
 
   /** @brief State links kept in the aggregated forward-pass feasibility
    *         cut.
@@ -587,9 +918,94 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * off where the row structure is not tail-append compatible
    * (e.g. `aperture_system_file`).
    *
-   * See `BasisCrossMode`.  Default: `nullopt` → `off` (legacy behaviour).
+   * See `BasisCrossMode`.  Default: `nullopt` → `off`, except with the
+   * HiGHS backend, where an unset value resolves to `full_cross` in
+   * `build_sddp_options` (perf/highs-hotstart, issue #1076: measured
+   * -30..-32 % solver time vs `off` on gtopt 1.4 + HiGHS 1.16.1, with
+   * identical convergence; the `off` default stands for the other
+   * backends).  An explicit value — even `off` — always wins.
    */
   std::optional<BasisCrossMode> basis_cross_mode {};
+
+  /** @brief Solver parameter profile of a seeded forward solve.
+   *
+   * `main` (default): a forward solve with a seed basis (`basis_cross_mode`
+   * warm / backward_to_forward / full_cross) keeps the forward pass's own
+   * method and parameters (main `param_file` + typed
+   * `forward_solver_options`); the warm-start sibling
+   * (`cplex_warmstart.prm`, ...) is reserved for the backward aperture
+   * warm re-solves.  `warm`: advanced_basis + dual simplex + presolve off
+   * + the warm sibling.  See `ForwardParamProfile`.
+   */
+  std::optional<ForwardParamProfile> forward_param_profile {};
+
+  /** @brief Training forward crosses over because a simulation pass
+   *         follows.
+   *
+   * The final simulation pass always crosses over (its duals are written
+   * out).  `true` (default): the training forward also crosses over
+   * whenever a simulation pass follows (the 2026-12-06 b59c11bd5d
+   * coupling), so training and simulation walk the same vertex.  `false`
+   * (opt-in): the training forward pass stays barrier
+   * WITHOUT crossover every iteration (crossover is the expensive part)
+   * unless something consumes its vertex — forward duals
+   * feeding the cuts (no aperture set), or forward basis capture
+   * (`basis_cross_mode` warm / forward_to_backward / full_cross).  On a
+   * degenerate phase the simulation vertex can then meet cuts trained
+   * around the barrier centre and its upper bound can depart from the
+   * training bound; that is logged, not hidden (gtopt2sddp round trip
+   * +26.7 %; hydro_thermal_eflow fixed_soft SDDP: gap 18.06 % vs
+   * 13.01 % with crossover, the reason the default went back to `true`).
+   * An explicit non-`auto` `forward_solver_options.crossover` always
+   * wins.
+   *
+   * Default: `nullopt` → `true`.
+   */
+  OptBool forward_crossover_with_simulation {};
+
+  /** @brief Mixed LP algorithm schedule: iteration of the switch.
+   *
+   * `N > 0`: the first `N` training iterations of the run (of each cascade
+   * level: the count restarts at every level) solve with the configured
+   * forward / backward algorithms (e.g. barrier); from iteration `N` on,
+   * both passes solve with `algorithm_after_switch` (default dual simplex)
+   * and `advanced_basis` on, warm-started from the bases saved per
+   * (scene, phase) cell.  When `basis_cross_mode` is `off` the run uses
+   * `full_cross` from the last pre-switch iteration on (that iteration is
+   * crossed over when its solve would stay interior, so the first
+   * post-switch solves get a vertex basis to start from).  Dual simplex
+   * profits from the warm basis once the policy settles; barrier is
+   * faster while the cuts still move the solution a lot.
+   *
+   * Default: `nullopt` → 0 (off: the configured algorithms all run long).
+   */
+  OptInt algorithm_switch_iteration {};
+
+  /** @brief LP algorithm after `algorithm_switch_iteration`.
+   *
+   * Default: `nullopt` → `dual`.
+   */
+  std::optional<LPAlgo> algorithm_after_switch {};
+
+  /** @brief State trajectory of the final simulation pass.
+   *
+   * `training` (default): when the training converged but the free
+   * simulation upper bound departs from the training one, the simulation
+   * is re-run on the last training forward trajectory (a phase whose free
+   * outgoing states depart from that pass's values is re-solved with them
+   * fixed, lo = hi).  Otherwise identical to `free`.  The simulated policy
+   * is the one the training bounds certify.  `free`:
+   * re-optimise the states (pre-). See
+   * `SimulationStateMode`.
+   */
+  std::optional<SimulationStateMode> simulation_state_mode {};
+
+  /** @brief Simulation-vs-training upper bound check.
+   *
+   * `warn_and_unconverge` (default) | `warn` | `off`.  See
+   * `SimulationUbCheck`.
+   */
+  std::optional<SimulationUbCheck> simulation_ub_check {};
 
   /** @brief CSV file with boundary (future-cost) cuts for the last phase.
    *
@@ -713,6 +1129,40 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   OptBool single_cut_storage {};
   /// Maximum total stored cuts per scene (0 = unlimited).  Default: 0.
   OptInt max_stored_cuts {};
+
+  /** @brief Dominated-cut filter mode ("fase A", exact):
+   *         `off` (default) or `dominance`.  In `dominance` mode every
+   *         `cut_filter_interval` iterations each (scene, phase) cell
+   *         holding more than `cut_filter_min_cell_cuts` stored
+   *         optimality cuts is swept: a cut whose hyperplane lies above
+   *         another same-pivot cut on the whole frozen state box is
+   *         deleted (exact — Q̂ and the lower bound do not move on any
+   *         feasible state; see `gtopt/cut_dominance_filter.hpp`).  Only
+   *         optimality cuts are candidates; cuts of the last
+   *         `cut_filter_keep_recent_iters` iterations and feasibility /
+   *         boundary cuts are never deleted.  Deletion goes through
+   *         `SDDPCutManager::forget_cuts` (LP rows + store + low-memory
+   *         replay stay consistent). */
+  std::optional<CutFilterMode> cut_filter_mode {};
+  /** @brief Iterations between dominance-filter sweeps.  Default: 10
+   *         (the `cut_prune_interval` cadence).  Over-threshold cells are
+   *         visited in a round-robin schedule, so the per-iteration cost
+   *         stays bounded on cases with thousands of cells. */
+  OptInt cut_filter_interval {};
+  /** @brief Never delete cuts younger than this many iterations (per
+   *         cell).  Default: 10.  This also guarantees a cut is never
+   *         filtered in the iteration that created it. */
+  OptInt cut_filter_keep_recent_iters {};
+  /** @brief Only cells with more than this many stored optimality cuts
+   *         are swept.  Default: 50 — small cells keep every cut (their
+   *         sweep would save little and they are usually still
+   *         tightening fast). */
+  OptInt cut_filter_min_cell_cuts {};
+  /** @brief Dominance tolerance: a cut `k` is deleted when the box-test
+   *         margin `δ(k, j)` is `>= -cut_filter_tol` for some kept cut
+   *         `j` (δ ≥ 0 is exact dominance; the tolerance only absorbs
+   *         floating-point roundoff of sibling cuts).  Default: 1e-7. */
+  OptReal cut_filter_tol {};
 
   /// Run in simulation mode: no training iterations (max_iterations=0),
   /// forward-only evaluation of the policy from loaded cuts.
@@ -865,11 +1315,69 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * last ``stationary_window`` iterations — robust to a noisy UB; ignores
    * the LB and the gap sign.  ``"ub"``: the pre-2026-12 ``|ΔUB|`` rule;
    * ``"lb"``: LB stall only; ``"either"``: UB or LB stalled;
-   * ``"both"``: both must stall; ``"off"``: no stationary stop
+   * ``"both"``: both must stall; ``"ub_best_lb"`` (alias
+   * ``"ub_best_and_lb"``): best UB not improving AND LB stalled;
+   * ``"off"``: no stationary stop
    * (``convergence_tol`` decides, like ``stationary_tol = 0``).  The gap
    * ceiling / floor, the own-iteration window and ``min_iterations`` gate every
    * mode. */
   std::optional<StationaryBound> stationary_bound {};
+
+  /** @brief Which iterations the best-UB stall signal ranks (#975).
+   *
+   * ``"none"`` (default): the raw minimum UB over every iteration.
+   * ``"clean"``: only iterations with no lost scene probability, an
+   * effective gap ``<= stationary_ub_best_max_gap`` and a UB not below the
+   * current LB (eviction skipped when the gap is ``<=
+   * stationary_gap_floor`` or the current UB is below the current LB),
+   * ranked on the effective (boundary-corrected) UB.  Feeds ``ub_best``
+   * and the best-UB half of ``ub_best_lb``. */
+  std::optional<UbBestFilter> stationary_ub_best_filter {};
+
+  /** @brief Largest effective gap of an iteration eligible for the best
+   * UB under ``stationary_ub_best_filter = clean``.  Default 0.10;
+   * ``<= 0`` disables the clause. */
+  OptReal stationary_ub_best_max_gap {};
+
+  /** @brief Which iterations the stationary window counts at a cascade
+   * level.  ``"cumulative"`` (default): the (UB, LB) pairs seeded from the
+   * previous levels count toward the ``stationary_window`` minimum and
+   * the look-back; ``"level"``: the level's own iterations only (the rule
+   * before 2026-12-07).  No effect outside a cascade. */
+  std::optional<StationaryWindowScope> stationary_window_scope {};
+
+  /** @brief Independent cut-validity oracle (diagnostic, default off).
+   *
+   * ``"off"`` (default): nothing runs.  ``"sample"``: after every
+   * backward pass, each new cut is compared at sampled states (forward
+   * trial point, state-box corners, random points) with the expected
+   * value of the next-phase LPs over ALL backward apertures; runs on real
+   * cases at about one extra backward pass per sampled state.
+   * ``"full"``: exact check against the deterministic equivalent of the
+   * backward scenario tree, one adversarial LP per cut, plus the reported
+   * lower bound against the tree optimum — small cases only.  Violations
+   * are logged at WARNING and counted in the iteration results; the
+   * oracle never changes a cut or a bound.  See
+   * ``gtopt/sddp_cut_oracle.hpp``. */
+  std::optional<CutAuditOracleMode> cut_audit_oracle {};
+
+  /** @brief When the other scenes' cuts reach a scene's LP under
+   * ``cut_sharing_mode = one_phi | exchangeable``: ``"barrier"``
+   * (default; per-phase synchronised backward pass) or ``"lagged"`` (no
+   * per-phase wait; the iteration's cuts are copied when the backward
+   * pass ends, so a scene sees the others' cuts one iteration late).
+   * See ``CutSharingSync``. */
+  std::optional<CutSharingSync> cut_sharing_sync {};
+
+  /** @brief How the scenes are proven to share the same future under
+   * ``cut_sharing_mode = one_phi | exchangeable``: ``"input"`` (default;
+   * input-data check before the LP build, groups in
+   * ``Scene.exchange_group``), ``"full"`` (start-up LP check, every
+   * backward aperture of every phase), ``"sample"`` (LP check, first /
+   * middle / last aperture), ``"both"`` (input + LP ``full``) or
+   * ``"off"`` (no check; ``one_phi`` only).  See
+   * ``ExchangeabilityCheck``. */
+  std::optional<ExchangeabilityCheck> exchangeability_check {};
 
   /** @brief Consecutive structural failures before terminal-skip kicks in.
    *
@@ -910,6 +1418,239 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    */
   OptBool forward_fail_stop {};
 
+  /** @brief Stop a forward backtrack that makes no progress (default:
+   *  true, see `PlanningOptionsLP::default_sddp_forward_no_progress_stop`).
+   *
+   *  When true, the backtracking forward pass declares the scene
+   *  infeasible for the iteration as soon as a feasibility cut cannot
+   *  change the trial state of the previous phase: none of the
+   *  installed cut rows is violated at that trial state (the elastic
+   *  repair lies outside the state box and the cut was clamped to it),
+   *  or the previous phase returns a trial state it already returned
+   *  in this pass.  The warning names the phase, the state links and
+   *  their required values.  false = the legacy loop, bounded only by
+   *  `forward_max_attempts` (5000 solves per scene and pass).
+   */
+  OptBool forward_no_progress_stop {};
+
+  /** @brief Tolerance snap of a no-progress backtrack (default: 1e-6,
+   *  see `PlanningOptionsLP::default_sddp_forward_snap_tol`).
+   *
+   *  When the elastic repair of an infeasible forward phase p moves every
+   *  state link by at most `forward_snap_tol × max(1, |box|)` and no
+   *  installed feasibility-cut row cuts off the trial state of p-1, the
+   *  infeasibility is below the solver tolerance: p is re-solved once,
+   *  cold, with its incoming state pinned at the repaired values, before
+   *  `forward_no_progress_stop` may declare the scene infeasible.
+   *  0 disables the snap.
+   */
+  OptReal forward_snap_tol {};
+
+  /** @brief Solver-tolerance factor k of the forward tolerance accept
+   *  (default: 10, see
+   * `PlanningOptionsLP::default_sddp_forward_tolerance_factor`).
+   *
+   *  An infeasible forward phase whose elastic repair V, in the units of
+   *  its feasibility cut (the unit cut), is at most
+   *  `max(forward_roundoff_factor · eps · |rhs|, k · feasible_eps)` is
+   *  feasible within tolerance: no feasibility cut, no backtrack; the
+   *  phase is re-solved once, cold, at the elastic solution
+   *  (TOLERANCE_ACCEPT).  0 drops the solver-tolerance part.
+   */
+  OptReal forward_tolerance_factor {};
+
+  /** @brief Roundoff factor c of the forward tolerance accept (default:
+   *  1000, see `PlanningOptionsLP::default_sddp_forward_roundoff_factor`):
+   *  V ≤ c · eps · |rhs| is roundoff of the cut itself.  0 drops the
+   *  roundoff part; both 0 disable the tolerance accept.
+   */
+  OptReal forward_roundoff_factor {};
+
+  /** @brief Inward safety margin of forward feasibility cuts, in units
+   *  of the solver feasibility tolerance (default: 0 = off, see
+   *  `PlanningOptionsLP::default_sddp_fcut_inward_margin`).
+   *
+   *  A feasibility cut on p-1 is satisfied by the solver only to its
+   *  feasibility tolerance ε, so the next trial state can land up to
+   *  ε·(row scale) short of the boundary and p is infeasible again by the
+   *  same tolerance-sized amount.  The bound is moved inward by
+   *  `fcut_inward_margin × ε × max(1, max_i |π_i|·col_scale_i)` (capped
+   *  at the row's maximum over the state box), so the trial lands
+   *  strictly inside.  It cuts off only states within that margin of the
+   *  boundary, so it is opt-in: a case whose only feasible state lies on
+   *  the boundary becomes infeasible.  0 disables.
+   */
+  OptReal fcut_inward_margin {};
+
+  /** @brief Valid per-state multi_cut bounds (default: true, see
+   *  `PlanningOptionsLP::default_sddp_multi_cut_projection`).
+   *
+   *  When true, every per-state bound of the multi_cut feasibility cut
+   *  family is replaced by the projection of the infeasible phase's
+   *  feasible region on that state (min / max of the state with every
+   *  other incoming state free in its box, `project_multi_cuts`), and
+   *  dropped when that projection does not cut off the trial state —
+   *  the state is substitutable and a per-state bound would cut off
+   *  feasible states.  false = the legacy bounds at the elastic
+   *  repair's values (can be invalid when several states can supply
+   *  the same shortfall).
+   */
+  OptBool multi_cut_projection {};
+
+  /** @brief Deepest aggregated feasibility cut (default: true, see
+   *  `PlanningOptionsLP::default_sddp_fcut_deepen`).
+   *
+   *  An aggregated forward feasibility cut `π·x ≥ r` takes its right-hand
+   *  side from the elastic repair at the trial state, so each cut shaves
+   *  only the current vertex: with many substitutable states the
+   *  backtrack enumerates vertices for thousands of attempts (2026-12-06
+   *  CL-BO, 16 reservoirs, infeas_count 789 on one phase).  When true the
+   *  right-hand side is raised to `min π·x` over the infeasible phase's
+   *  feasible region with every incoming state free in its box: the cut
+   *  then supports that region (still valid, as deep as possible in the
+   *  direction π).  false = the elastic right-hand side.
+   */
+  OptBool fcut_deepen {};
+
+  /** @brief Skip forward feasibility-cut rows already implied by an
+   *  installed fcut (default: true, see
+   *  `PlanningOptionsLP::default_sddp_fcut_skip_implied`).
+   *
+   *  A predecessor phase solved to its feasibility tolerance keeps an
+   *  installed bound only to that tolerance, so the next elastic repair
+   *  re-emits the same row.  When true such a row is neither installed
+   *  nor counted as backtrack progress, so the aggregated fallback and
+   *  the no-progress escalation still act.  false = legacy behaviour.
+   */
+  OptBool fcut_skip_implied {};
+
+  /** @brief Box limit of new feasibility cuts before installing them
+   *  (default: `clip`, see
+   * `PlanningOptionsLP::default_sddp_fcut_box_check`):
+   *  `clip` | `off`.  See `FcutBoxMode`.
+   */
+  std::optional<FcutBoxMode> fcut_box_check {};
+
+  /** @brief Second solve of the forward elastic clone (default: `dual`,
+   *  see `PlanningOptionsLP::default_sddp_elastic_second_pass`,
+   *). See `ElasticSecondPass`.
+   */
+  std::optional<ElasticSecondPass> elastic_second_pass {};
+
+  /** @brief Accept the priced elastic repair of a phase at a forward
+   *  no-progress point (default: `box_clipped`, see
+   *  `PlanningOptionsLP::default_sddp_forward_accept_elastic`,
+   *): `never` | `box_clipped` | `always`. See
+   *  `ForwardAcceptElastic`.
+   */
+  std::optional<ForwardAcceptElastic> forward_accept_elastic {};
+
+  /** @brief LP algorithm of pass 1 of the forward elastic clone
+   *  (default: `dual`,
+   *  see `PlanningOptionsLP::default_sddp_elastic_algorithm`,
+   *). See `ElasticAlgorithm`.
+   */
+  std::optional<ElasticAlgorithm> elastic_algorithm {};
+
+  /** @brief Energy share α of the elastic slack price, in [0, 1]
+   *  (default: 1, see `PlanningOptionsLP::default_sddp_elastic_energy_alpha`).
+   *
+   *  Under `model_options.elastic_cost_model = energy` each elastic
+   *  slack (every elastic filter and the elastic value cut) costs, in
+   *  money per physical unit, `max((1 − α) · b · VOLL + α · VOLL · |f_i|,
+   *  1e-3 · b · VOLL) × cost_factor`, VOLL = `demand_fail_cost`, f_i the
+   *  state's energy_equivalent_factor, b = `elastic_base_cost`.  α = 1 is
+   *  the per-state energy price, α = 0 the uniform price b · VOLL (the
+   *  `penalty` model).
+   */
+  OptReal elastic_energy_alpha {};
+
+  /** @brief Uniform part of the elastic slack price (> 0).  Unset
+   *  (default): the mean normalised energy weight `w_i` over the
+   *  energy-priced incoming states of the infeasible phase, so both
+   *  terms of the blend have the same scale and α means the same in
+   *  every case.  An explicit number (e.g. 1) overrides the mean.
+   */
+  OptReal elastic_base_cost {};
+
+  /** @brief Strip box-edge duals from elastic feasibility cuts (default:
+   *  true, see `PlanningOptionsLP::default_sddp_fcut_strip_edge_duals`).
+   *
+   *  A state whose trial sits exactly on its box edge (emin / emax) gets
+   *  a degenerate fixing-row dual in the elastic clone: any value between
+   *  0 and the slack price is optimal and solvers return the slack price.
+   *  The aggregated cut then lets the previous phase satisfy it by moving
+   *  that unrelated state (2026-12-07 XM case: 500 fcut cycles).  When
+   *  true the clone evaluates such a state just inside its box, where the
+   *  dual is the true sensitivity (the cut stays valid).  false = legacy.
+   */
+  OptBool fcut_strip_edge_duals {};
+
+  /** @brief Cost factor of the elastic slacks on installed fcut rows
+   *  (default: 2, see
+   *  `PlanningOptionsLP::default_sddp_fcut_slack_cost_factor`).
+   *
+   *  Under `fcut_strip_edge_duals` the elastic clone relaxes the phase's
+   *  own installed feasibility-cut rows with slacks priced at
+   *  `factor × row_scale`.  At factor 1 a cut the incoming state relieves
+   *  1:1 ties with the state slack: the fixing-row dual is degenerate,
+   *  solvers return 0 and the scene ends with no usable cut (HOLGURAS).
+   *  Any factor > 1 breaks the tie; the cut stays valid for every
+   *  positive factor.  1 = legacy.
+   */
+  OptReal fcut_slack_cost_factor {};
+
+  /** @brief Consumed edge-nudge shrink κ (default: 0.1, see
+   *  `PlanningOptionsLP::default_sddp_fcut_edge_nudge_shrink`,
+   *). See `ElasticSecondPass`.
+   *
+   *  When the `fcut_strip_edge_duals` nudge covers the whole elastic
+   *  repair, the clone is re-solved at the trial and then inside the box
+   *  with the nudge scaled to κ × the true repair, so the fcut keeps the
+   *  interior (non-degenerate) duals.  0 = legacy at-trial clone, whose
+   *  edge duals price every state parked at emin / emax.
+   */
+  OptReal fcut_edge_nudge_shrink {};
+
+  /** @brief Box-edge dual handling of the elastic fcuts (default:
+   *  `free_bound`, see
+   *  `PlanningOptionsLP::default_sddp_fcut_edge_dual_mode`,
+   *): `free_bound` | `rc_strip` | `nudge` | `both` | `off`. See
+   *  `FcutEdgeDualMode`.
+   */
+  std::optional<FcutEdgeDualMode> fcut_edge_dual_mode {};
+
+  /** @brief The multicut broadcast also re-installs each cut on the
+   *  scene that produced it (default: false, see
+   *  `PlanningOptionsLP::default_sddp_share_cut_own_scene`).
+   *
+   *  The backward pass already installs every cut on its own scene's LP,
+   * so the copy is a repeated row (N+1 rows per LP
+   *  instead of N, degenerate duals on the pair).  true = legacy.
+   */
+  OptBool share_cut_own_scene {};
+
+  /** @brief Relative cut-coefficient threshold (default: 1e-9, see
+   *  `PlanningOptionsLP::default_sddp_cut_coeff_rel_eps`).
+   *
+   *  A cut term a_i x_i is dropped when |a_i| (u_i - l_i) is below
+   *  `cut_coeff_rel_eps` times the largest such product of the row (over
+   *  terms with a finite box), with the row bound relaxed by the term's
+   *  worst case over the box so the cut stays valid
+   *  (`cut_coeff_filter.hpp`).  0 disables the relative rule.
+   */
+  OptReal cut_coeff_rel_eps {};
+
+  /** @brief Validity-preserving cut-coefficient drop (default: true, see
+   *  `PlanningOptionsLP::default_sddp_cut_coeff_safe_drop`).
+   *
+   *  true: a term dropped by `cut_coeff_eps` relaxes the row bound by
+   *  its worst case over the column box (kept when the box is
+   *  unbounded).  false: the legacy plain drop, which can make a cut
+   *  invalid.
+   */
+  OptBool cut_coeff_safe_drop {};
+
   /** @brief Per-scene rollback on forward-pass infeasibility (default:
    *  true, see `PlanningOptionsLP::default_sddp_forward_infeas_rollback`).
    *
@@ -934,6 +1675,11 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *  behaviour.
    */
   OptBool forward_infeas_rollback {};
+
+  /** @brief Cuts the rollback deletes: `all` (default) or
+   *  `fcuts_only` (the optimality cuts stay; they are valid whatever
+   *  the trajectory).  See `RollbackScope`. */
+  std::optional<RollbackScope> forward_infeas_rollback_scope {};
 
   /** @brief Re-solve target phase t LP before extracting cut data
    *  (default: true).
@@ -1034,6 +1780,37 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    */
   std::optional<CutDrainMode> cut_drain_mode {};
 
+  /** @brief What a graceful stop leaves of the simulation pass (default
+   *  `no_backtrack`, see `StopSimulationMode`).
+   */
+  std::optional<StopSimulationMode> stop_simulation_mode {};
+
+  /** @brief What a problem without state variables does (default `auto`:
+   *  skip the training, solve every phase once; `train`: iterate as
+   *  before).  See `StatelessMode`.
+   */
+  std::optional<StatelessMode> stateless_mode {};
+
+  /** @brief Which backward optimality cuts equal to an installed one are
+   *  skipped (default `stateless`: the constant cuts of a problem without
+   *  state variables; `all`; `off` installs every cut, the behaviour
+   *  before the option).  Never under cut sharing across scenes.  See
+   *  `CutDedupMode`.
+   */
+  std::optional<CutDedupMode> cut_dedup {};
+
+  /** @brief Which stop / sentinel files are trusted (default `owner`:
+   *  own regular file, not a symlink, not world-writable, group-writable
+   *  only by the user's primary group; `any` = legacy existence test).
+   *  See `ApiStopAuth`.
+   */
+  std::optional<ApiStopAuth> api_stop_auth {};
+
+  /** @brief File mode of `solver_status.json` (default `owner` = 0600;
+   *  `group` = 0640; `umask` = legacy).  See `ApiStatusMode`.
+   */
+  std::optional<ApiStatusMode> api_status_mode {};
+
   /** @brief Optional LP solver configuration for SDDP forward pass.
    *
    * When set, these options are merged with the global
@@ -1063,7 +1840,7 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// and `SDDP_OPTION_KEYS` in `scripts/gtopt_shared/options_meta.py`
   /// (a schema-parity pytest enforces the Python side; a `static_assert`
   /// in `json_sddp_options.hpp` enforces the tuple against this count).
-  static constexpr std::size_t json_field_count = 85;
+  static constexpr std::size_t json_field_count = 158;
 
   void merge(SddpOptions&& opts)
   {
@@ -1074,6 +1851,11 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(markov_states, std::move(opts.markov_states));
     merge_opt(markov_transition, std::move(opts.markov_transition));
     merge_opt(cut_drain_mode, opts.cut_drain_mode);
+    merge_opt(stop_simulation_mode, opts.stop_simulation_mode);
+    merge_opt(stateless_mode, opts.stateless_mode);
+    merge_opt(cut_dedup, opts.cut_dedup);
+    merge_opt(api_stop_auth, opts.api_stop_auth);
+    merge_opt(api_status_mode, opts.api_status_mode);
     merge_opt(cut_directory, std::move(opts.cut_directory));
     merge_opt(api_enabled, opts.api_enabled);
     merge_opt(update_lp_skip, opts.update_lp_skip);
@@ -1083,19 +1865,44 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(elastic_penalty, opts.elastic_penalty);
     merge_opt(scale_alpha, opts.scale_alpha);
     merge_opt(alpha_min, opts.alpha_min);
+    merge_opt(alpha_floor_mode, opts.alpha_floor_mode);
+    merge_opt(lower_bound_mode, opts.lower_bound_mode);
     merge_opt(cut_recovery_mode, opts.cut_recovery_mode);
     merge_opt(recovery_mode, opts.recovery_mode);
     merge_opt(save_per_iteration, opts.save_per_iteration);
     merge_opt(cuts_input_file, std::move(opts.cuts_input_file));
     merge_opt(sentinel_file, std::move(opts.sentinel_file));
+    merge_opt(setup_honours_stop, opts.setup_honours_stop);
+    merge_opt(hot_start_cuts_persist, opts.hot_start_cuts_persist);
     merge_opt(elastic_mode, opts.elastic_mode);
     merge_opt(fact_eps, opts.fact_eps);
     merge_opt(fact_max_cycles, opts.fact_max_cycles);
     merge_opt(fcut_log, opts.fcut_log);
+    merge_opt(aperture_failure_dump, opts.aperture_failure_dump);
+    merge_opt(aperture_failure_dump_max, opts.aperture_failure_dump_max);
+    merge_opt(aperture_rescue, opts.aperture_rescue);
+    merge_opt(infeasibility_dump_after, opts.infeasibility_dump_after);
+    merge_opt(infeasibility_dump_factor, opts.infeasibility_dump_factor);
+    merge_opt(infeasibility_dump_keep, opts.infeasibility_dump_keep);
+    merge_opt(infeasibility_dump_max_mb, opts.infeasibility_dump_max_mb);
+    merge_opt(infeasibility_dump_iis, opts.infeasibility_dump_iis);
+    merge_opt(aperture_fcut_cell_cut, opts.aperture_fcut_cell_cut);
+    merge_opt(aperture_failure_value, opts.aperture_failure_value);
+    merge_opt(aperture_drop_floor_alpha_min,
+              opts.aperture_drop_floor_alpha_min);
+    merge_opt(aperture_fcut_eps, opts.aperture_fcut_eps);
+    merge_opt(aperture_fcut_max_repeats, opts.aperture_fcut_max_repeats);
+    merge_opt(aperture_fcut_repeat_tol, opts.aperture_fcut_repeat_tol);
+    merge_opt(aperture_fcut_dump_after, opts.aperture_fcut_dump_after);
+    merge_opt(aperture_drop_tolerance, opts.aperture_drop_tolerance);
     merge_opt(multi_cut_threshold, opts.multi_cut_threshold);
     merge_opt(apertures, std::move(opts.apertures));
     merge_opt(num_apertures, opts.num_apertures);
     merge_opt(aperture_selection_mode, std::move(opts.aperture_selection_mode));
+    merge_opt(aperture_order_check, std::move(opts.aperture_order_check));
+    merge_opt(aperture_solve_order, std::move(opts.aperture_solve_order));
+    merge_opt(dependent_hydrology_mode,
+              std::move(opts.dependent_hydrology_mode));
     merge_opt(aperture_directory, std::move(opts.aperture_directory));
     merge_opt(aperture_system_file, std::move(opts.aperture_system_file));
     merge_opt(aperture_timeout, opts.aperture_timeout);
@@ -1104,17 +1911,31 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(release_backends, opts.release_backends);
     merge_opt(free_solver_scratch, opts.free_solver_scratch);
     merge_opt(release_after_alpha, opts.release_after_alpha);
+    merge_opt(share_cell_scales, opts.share_cell_scales);
     merge_opt(aperture_drop_fcuts, opts.aperture_drop_fcuts);
     merge_opt(aperture_chunk_mode, opts.aperture_chunk_mode);
     merge_opt(aperture_chunk_size, opts.aperture_chunk_size);
     merge_opt(aperture_solve_mode, opts.aperture_solve_mode);
     merge_opt(aperture_screen_count, opts.aperture_screen_count);
     merge_opt(aperture_seed_basis, opts.aperture_seed_basis);
+    merge_opt(aperture_warm_presolve, opts.aperture_warm_presolve);
+    merge_opt(backward_update_lp, opts.backward_update_lp);
+    merge_opt(aperture_dedup, opts.aperture_dedup);
     merge_opt(aperture_infeasibility, opts.aperture_infeasibility);
     merge_opt(aperture_fcut_sharing, opts.aperture_fcut_sharing);
     merge_opt(aperture_fcut_after_drops, opts.aperture_fcut_after_drops);
+    merge_opt(aperture_drop_weighting, opts.aperture_drop_weighting);
+    merge_opt(aperture_fcut_reduced_iterations,
+              opts.aperture_fcut_reduced_iterations);
     merge_opt(feasibility_cut_links, opts.feasibility_cut_links);
     merge_opt(basis_cross_mode, opts.basis_cross_mode);
+    merge_opt(forward_param_profile, opts.forward_param_profile);
+    merge_opt(forward_crossover_with_simulation,
+              opts.forward_crossover_with_simulation);
+    merge_opt(algorithm_switch_iteration, opts.algorithm_switch_iteration);
+    merge_opt(algorithm_after_switch, opts.algorithm_after_switch);
+    merge_opt(simulation_state_mode, opts.simulation_state_mode);
+    merge_opt(simulation_ub_check, opts.simulation_ub_check);
     merge_opt(boundary_cuts_file, std::move(opts.boundary_cuts_file));
     merge_opt(boundary_cuts_mode, opts.boundary_cuts_mode);
     merge_opt(boundary_cut_sharing_mode, opts.boundary_cut_sharing_mode);
@@ -1126,6 +1947,11 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(prune_dual_threshold, opts.prune_dual_threshold);
     merge_opt(single_cut_storage, opts.single_cut_storage);
     merge_opt(max_stored_cuts, opts.max_stored_cuts);
+    merge_opt(cut_filter_mode, opts.cut_filter_mode);
+    merge_opt(cut_filter_interval, opts.cut_filter_interval);
+    merge_opt(cut_filter_keep_recent_iters, opts.cut_filter_keep_recent_iters);
+    merge_opt(cut_filter_min_cell_cuts, opts.cut_filter_min_cell_cuts);
+    merge_opt(cut_filter_tol, opts.cut_filter_tol);
     merge_opt(simulation_mode, opts.simulation_mode);
     merge_opt(low_memory_mode, opts.low_memory_mode);
     merge_opt(memory_codec, opts.memory_codec);
@@ -1139,10 +1965,39 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(stationary_gap_ceiling, opts.stationary_gap_ceiling);
     merge_opt(stationary_gap_floor, opts.stationary_gap_floor);
     merge_opt(stationary_bound, opts.stationary_bound);
+    merge_opt(stationary_ub_best_filter, opts.stationary_ub_best_filter);
+    merge_opt(stationary_ub_best_max_gap, opts.stationary_ub_best_max_gap);
+    merge_opt(stationary_window_scope, opts.stationary_window_scope);
+    merge_opt(cut_audit_oracle, opts.cut_audit_oracle);
+    merge_opt(cut_sharing_sync, opts.cut_sharing_sync);
+    merge_opt(exchangeability_check, opts.exchangeability_check);
     merge_opt(terminal_failure_threshold, opts.terminal_failure_threshold);
     merge_opt(forward_max_fallbacks, opts.forward_max_fallbacks);
     merge_opt(forward_fail_stop, opts.forward_fail_stop);
+    merge_opt(forward_no_progress_stop, opts.forward_no_progress_stop);
+    merge_opt(forward_snap_tol, opts.forward_snap_tol);
+    merge_opt(forward_tolerance_factor, opts.forward_tolerance_factor);
+    merge_opt(forward_roundoff_factor, opts.forward_roundoff_factor);
+    merge_opt(fcut_inward_margin, opts.fcut_inward_margin);
+    merge_opt(multi_cut_projection, opts.multi_cut_projection);
+    merge_opt(fcut_deepen, opts.fcut_deepen);
+    merge_opt(fcut_skip_implied, opts.fcut_skip_implied);
+    merge_opt(fcut_box_check, opts.fcut_box_check);
+    merge_opt(elastic_algorithm, opts.elastic_algorithm);
+    merge_opt(elastic_second_pass, opts.elastic_second_pass);
+    merge_opt(forward_accept_elastic, opts.forward_accept_elastic);
+    merge_opt(elastic_energy_alpha, opts.elastic_energy_alpha);
+    merge_opt(elastic_base_cost, opts.elastic_base_cost);
+    merge_opt(fcut_strip_edge_duals, opts.fcut_strip_edge_duals);
+    merge_opt(fcut_slack_cost_factor, opts.fcut_slack_cost_factor);
+    merge_opt(fcut_edge_nudge_shrink, opts.fcut_edge_nudge_shrink);
+    merge_opt(fcut_edge_dual_mode, opts.fcut_edge_dual_mode);
+    merge_opt(share_cut_own_scene, opts.share_cut_own_scene);
+    merge_opt(cut_coeff_rel_eps, opts.cut_coeff_rel_eps);
+    merge_opt(cut_coeff_safe_drop, opts.cut_coeff_safe_drop);
     merge_opt(forward_infeas_rollback, opts.forward_infeas_rollback);
+    merge_opt(forward_infeas_rollback_scope,
+              opts.forward_infeas_rollback_scope);
     merge_opt(backward_resolve_target, opts.backward_resolve_target);
     merge_opt(aperture_cut_resolve, opts.aperture_cut_resolve);
     merge_opt(backward_max_fallbacks, opts.backward_max_fallbacks);
@@ -1153,14 +2008,14 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(pool_swap_growth_mb, opts.pool_swap_growth_mb);
     if (opts.forward_solver_options.has_value()) {
       if (forward_solver_options.has_value()) {
-        forward_solver_options->merge(*opts.forward_solver_options);
+        forward_solver_options->merge_pass(*opts.forward_solver_options);
       } else {
         forward_solver_options = opts.forward_solver_options;
       }
     }
     if (opts.backward_solver_options.has_value()) {
       if (backward_solver_options.has_value()) {
-        backward_solver_options->merge(*opts.backward_solver_options);
+        backward_solver_options->merge_pass(*opts.backward_solver_options);
       } else {
         backward_solver_options = opts.backward_solver_options;
       }

@@ -59,7 +59,8 @@
 #      solver plugin loaded, no refusal, >= 1 LP solver; --list-linear-
 #      solvers reports builtin (+ eigen when compiled in, + every packaged
 #      LU plugin); every available LP solver solves cases/ieee_9b with
-#      --verify-binary;
+#      --verify-binary; a HiGHS packaged with libhighs_extras.so solves
+#      it with barrier on HiPO (tools/check_hipo_smoke.sh);
 #   8. reproducible NAME.tar.zst.
 set -euo pipefail
 umask 022
@@ -242,6 +243,14 @@ for s in "${solvers[@]}"; do
   echo "  solved ieee_9b with $s"
 done
 rm -rf "$run"
+# HiPO (required since 1.4.0): a packaged HiGHS with libhighs_extras must
+# run its barrier on HiPO from the installed tree.
+if [ -e "$prefix/lib/gtopt/plugins/libhighs_extras.so" ]; then
+  bash "$here/check_hipo_smoke.sh" "$prefix/bin/gtopt" "$src/cases/ieee_9b"
+elif printf '%s\n' "${solvers[@]}" | grep -qx highs; then
+  echo "  WARNING: HiGHS packaged without libhighs_extras.so (no HiPO):" \
+       "barrier runs the serial IPX" >&2
+fi
 
 say "8. package"
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$src" log -1 --format=%ct)}

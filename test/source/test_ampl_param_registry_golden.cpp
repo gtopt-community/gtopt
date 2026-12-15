@@ -9,7 +9,8 @@
  * `register_ampl_param_dispatchers` (ampl_dispatch_registry.cpp) fills
  * the `(class, attribute) -> resolver` table read by user constraints.
  * `kGolden` below was dumped from the hand-written shims (one function
- * per pair, before the table-driven rewrite) and pins two contracts:
+ * per pair, before the table-driven rewrite; the commodity / process
+ * rows were added with those elements) and pins two contracts:
  *
  *  1. the registered set is EXACTLY the golden set (nothing dropped,
  *     nothing added by accident — adding an attribute means adding a
@@ -31,12 +32,12 @@
 #include <string_view>
 #include <vector>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -64,6 +65,21 @@ struct GoldenParam
 // clang-format off
 constexpr auto kGolden = std::to_array<GoldenParam>({
     // Dumped from the hand-written shims (origin/master 47aa89eae).
+    golden_row("allowance_pool", "auction_cap", 14),
+    golden_row("allowance_pool", "auction_price", 13),
+    golden_row("demand", "qload", std::nullopt),
+    golden_row("emission_source", "fuel_rate", std::nullopt),
+    golden_row("emission_source", "upstream_fuel_rate", std::nullopt),
+    golden_row("line", "loss_envelope", 180),
+    golden_row("line", "lte_rating_ab", 270),
+    golden_row("line", "lte_rating_ba", 271),
+    golden_row("line", "ste_rating_ab", 260),
+    golden_row("line", "ste_rating_ba", 261),
+    golden_row("lng_terminal", "delivery_cost", 11),
+    golden_row("lng_terminal", "diversion_cost", std::nullopt),
+    golden_row("lng_terminal", "diversion_value", std::nullopt),
+    golden_row("lng_terminal", "spot_cargo_max", 2),
+    golden_row("lng_terminal", "spot_cost", 12),
     golden_row("allowance_pool", "delivery", 60),
     golden_row("allowance_pool", "ecost", 0.050000000000000003),
     golden_row("allowance_pool", "emax", 505),
@@ -80,6 +96,22 @@ constexpr auto kGolden = std::to_array<GoldenParam>({
     golden_row("battery", "output_efficiency", 0.93999999999999995),
     golden_row("carrier_converter", "efficiency", 0.65000000000000002),
     golden_row("carrier_converter", "ocost", 4),
+    golden_row("carrier_process", "annual_fixed_cost", 44),
+    golden_row("carrier_process", "capacity_factor", 0.55),
+    golden_row("carrier_process", "capacity_to_activity", 31.5),
+    golden_row("carrier_process", "capmin", 0.5),
+    golden_row("carrier_process", "vcost", 8),
+    golden_row("commodity_demand", "lmax", 13),
+    golden_row("commodity_demand", "lmin", 3),
+    golden_row("commodity_demand", "max_energy", 10),
+    golden_row("commodity_demand", "min_energy", 2),
+    golden_row("commodity_demand", "min_energy_cost", 70),
+    golden_row("commodity_demand", "price", 7),
+    golden_row("commodity_storage", "ecost", 0.6),
+    golden_row("commodity_storage", "emax", 606),
+    golden_row("commodity_storage", "emin", 6),
+    golden_row("commodity_storage", "input_efficiency", 0.61),
+    golden_row("commodity_storage", "output_efficiency", 0.62),
     golden_row("demand", "fcost", 501),
     golden_row("demand", "lmax", 51),
     golden_row("demand", "lossfactor", 0.021000000000000001),
@@ -126,6 +158,7 @@ constexpr auto kGolden = std::to_array<GoldenParam>({
     golden_row("hydrogen_demand", "lmin", 2),
     golden_row("hydrogen_demand", "max_energy", 9),
     golden_row("hydrogen_demand", "min_energy", 1),
+    golden_row("hydrogen_demand", "min_energy_cost", 80),
     golden_row("hydrogen_demand", "price", 6),
     golden_row("hydrogen_storage", "ecost", 0.20000000000000001),
     golden_row("hydrogen_storage", "emax", 202),
@@ -207,7 +240,9 @@ constexpr std::string_view kGoldenElectricHydroJson = R"({
    "outage_max_rating":180,"outage_min_rating":-179,"units_out":0,
    "conductor_rating_ab":230,"conductor_rating_ba":231,
    "equipment_rating_ab":240,"equipment_rating_ba":241,
-   "security_limit_ab":250,"security_limit_ba":251}],
+   "security_limit_ab":250,"security_limit_ba":251,
+   "ste_rating_ab":260,"ste_rating_ba":261,"lte_rating_ab":270,
+   "lte_rating_ba":271,"loss_envelope":180}],
  "fuel_array":[{"uid":1,"name":"gas","price":5.5,"heat_content":1.1,
    "combustion_emission_factor":0.2,"upstream_emission_factor":0.01,
    "max_offtake":1000,"max_offtake_cost":7,"min_offtake":10,
@@ -254,7 +289,8 @@ constexpr std::string_view kGoldenGasJson = R"({
  "gas_turbine_array":[{"uid":1,"name":"G_T_gas","generator":"G_T",
    "gas_node":"T","heat_rate":0.2}],
  "lng_terminal_array":[{"uid":1,"name":"lng1","emin":10,"emax":1000,
-   "ecost":0.6,"eini":100,"delivery":500}]})";
+   "ecost":0.6,"eini":100,"delivery":500,"delivery_cost":11,
+   "spot_cargo_max":2,"spot_cargo_volume":100,"spot_cost":12}]})";
 
 /// Multi-carrier storage / conversion + battery + allowance pool.
 constexpr std::string_view kGoldenMultiCarrierJson = R"({
@@ -275,7 +311,8 @@ constexpr std::string_view kGoldenMultiCarrierJson = R"({
    "input_efficiency":0.81,"output_efficiency":0.82,"emin":2,"emax":202,
    "ecost":0.2,"eini":2,"capacity":202}],
  "hydrogen_demand_array":[{"uid":1,"name":"h2d","hydrogen_node":11,
-   "lmax":12,"lmin":2,"price":6,"min_energy":1,"max_energy":9}],
+   "lmax":12,"lmin":2,"price":6,"min_energy":1,"max_energy":9,
+   "min_energy_cost":80}],
  "ammonia_node_array":[{"uid":22,"name":"nh3_node"}],
  "ammonia_storage_array":[{"uid":1,"name":"nh3s","ammonia_node":22,
    "input_efficiency":0.71,"output_efficiency":0.72,"emin":3,"emax":303,
@@ -283,9 +320,21 @@ constexpr std::string_view kGoldenMultiCarrierJson = R"({
  "carrier_converter_array":[{"uid":1,"name":"electrolyser",
    "from_carrier":"electric","to_carrier":"hydrogen","from_node":1,
    "to_node":11,"efficiency":0.65,"ocost":4,"capacity":50}],
+ "commodity_node_array":[{"uid":41,"name":"c_node"}],
+ "commodity_storage_array":[{"uid":1,"name":"cs","commodity_node":41,
+   "input_efficiency":0.61,"output_efficiency":0.62,"emin":6,"emax":606,
+   "ecost":0.6,"eini":6,"capacity":606}],
+ "commodity_demand_array":[{"uid":1,"name":"cd","commodity_node":41,
+   "lmax":13,"lmin":3,"price":7,"min_energy":2,"max_energy":10,
+   "min_energy_cost":70}],
+ "carrier_process_array":[{"uid":1,"name":"proc","vcost":8,
+   "capacity_factor":0.55,"capacity_to_activity":31.5,
+   "annual_fixed_cost":44,"capmin":0.5,"capacity":2,
+   "outputs":[{"node":41}]}],
  "emission_array":[{"uid":1,"name":"co2"}],
  "allowance_pool_array":[{"uid":1,"name":"pool","emission":1,"emin":5,
-   "emax":505,"ecost":0.05,"eini":50,"delivery":60}]})";
+   "emax":505,"ecost":0.05,"eini":50,"delivery":60,"auction_price":13,
+   "auction_cap":14}]})";
 
 [[nodiscard]] Simulation golden_one_block_simulation()
 {
@@ -328,7 +377,8 @@ TEST_CASE(  // NOLINT
   const auto sim = golden_one_block_simulation();
   SimulationLP simulation_lp(sim, options);
   simulation_lp.set_need_ampl_variables(/*v=*/true);
-  const auto system = daw::json::from_json<System>(kGoldenMultiCarrierJson);
+  const auto system =
+      gtopt::test_json::system_from_json(kGoldenMultiCarrierJson);
   const SystemLP system_lp(system, simulation_lp);
 
   std::vector<std::string> registered;
@@ -374,7 +424,7 @@ TEST_CASE(  // NOLINT
   {
     SimulationLP simulation_lp(sim, options);
     simulation_lp.set_need_ampl_variables(/*v=*/true);
-    const auto system = daw::json::from_json<System>(json);
+    const auto system = gtopt::test_json::system_from_json(json);
     const SystemLP system_lp(system, simulation_lp);
     const auto& sc = system_lp.system_context();
 

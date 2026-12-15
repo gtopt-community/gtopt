@@ -50,6 +50,8 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "save_per_iteration",
         "cuts_input_file",
         "sentinel_file",
+        "setup_honours_stop",
+        "hot_start_cuts_persist",
         "elastic_mode",
         "fact_eps",
         "fact_max_cycles",
@@ -59,6 +61,9 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "apertures",
         "num_apertures",
         "aperture_selection_mode",
+        "aperture_order_check",
+        "aperture_solve_order",
+        "dependent_hydrology_mode",
         "aperture_directory",
         "aperture_system_file",
         "aperture_timeout",
@@ -67,28 +72,67 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "release_backends",
         "free_solver_scratch",
         "release_after_alpha",
+        "share_cell_scales",
         "aperture_drop_fcuts",
         "aperture_chunk_mode",
         "aperture_chunk_size",
         "aperture_solve_mode",
         "aperture_screen_count",
         "aperture_seed_basis",
+        "aperture_warm_presolve",
+        "backward_update_lp",
+        "aperture_dedup",
         "aperture_infeasibility",
         "aperture_fcut_sharing",
         "aperture_fcut_after_drops",
+        "aperture_drop_weighting",
+        "aperture_failure_dump",
+        "aperture_failure_dump_max",
+        "aperture_rescue",
+        "aperture_fcut_cell_cut",
+        "aperture_failure_value",
+        "aperture_drop_floor_alpha_min",
+        "aperture_fcut_eps",
+        "aperture_fcut_max_repeats",
+        "aperture_fcut_repeat_tol",
+        "aperture_fcut_dump_after",
+        "aperture_drop_tolerance",
+        "forward_infeas_rollback_scope",
+        "infeasibility_dump_after",
+        "infeasibility_dump_iis",
+        "infeasibility_dump_factor",
+        "infeasibility_dump_keep",
+        "infeasibility_dump_max_mb",
+        "aperture_fcut_reduced_iterations",
         "basis_cross_mode",
+        "forward_param_profile",
+        "forward_crossover_with_simulation",
+        "algorithm_switch_iteration",
+        "algorithm_after_switch",
+        "simulation_state_mode",
+        "simulation_ub_check",
         "boundary_cuts_file",
         "boundary_cuts_mode",
         "boundary_cut_sharing_mode",
         "boundary_cuts_mean_shift",
         "boundary_max_iterations",
         "cut_drain_mode",
+        "stop_simulation_mode",
+        "stateless_mode",
+        "cut_dedup",
+        "api_stop_auth",
+        "api_status_mode",
         "missing_cut_var_mode",
         "max_cuts_per_phase",
         "cut_prune_interval",
         "prune_dual_threshold",
         "single_cut_storage",
         "max_stored_cuts",
+        "cut_filter_mode",
+        "cut_filter_interval",
+        "cut_filter_keep_recent_iters",
+        "cut_filter_min_cell_cuts",
+        "cut_filter_tol",
         "simulation_mode",
         "state_variable_lookup_mode",
         "stationary_tol",
@@ -96,12 +140,20 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "stationary_gap_ceiling",
         "stationary_gap_floor",
         "stationary_bound",
+        "stationary_ub_best_filter",
+        "stationary_ub_best_max_gap",
+        "stationary_window_scope",
+        "cut_audit_oracle",
+        "cut_sharing_sync",
+        "exchangeability_check",
         "terminal_failure_threshold",
         "convergence_mode",
         "convergence_confidence",
         "cut_coeff_eps",
         "scale_alpha",
         "alpha_min",
+        "alpha_floor_mode",
+        "lower_bound_mode",
         "update_lp_skip",
         "forward_sampling_mode",
         "integer_cuts_mode",
@@ -109,6 +161,27 @@ SDDP_OPTION_KEYS: frozenset[str] = frozenset(
         "forward_solver_options",
         "forward_max_fallbacks",
         "forward_fail_stop",
+        "forward_no_progress_stop",
+        "forward_snap_tol",
+        "forward_tolerance_factor",
+        "forward_roundoff_factor",
+        "fcut_inward_margin",
+        "multi_cut_projection",
+        "fcut_deepen",
+        "fcut_skip_implied",
+        "fcut_box_check",
+        "elastic_algorithm",
+        "elastic_second_pass",
+        "forward_accept_elastic",
+        "elastic_energy_alpha",
+        "elastic_base_cost",
+        "fcut_strip_edge_duals",
+        "fcut_slack_cost_factor",
+        "fcut_edge_nudge_shrink",
+        "fcut_edge_dual_mode",
+        "share_cut_own_scene",
+        "cut_coeff_rel_eps",
+        "cut_coeff_safe_drop",
         "forward_infeas_rollback",
         "backward_resolve_target",
         "aperture_cut_resolve",
@@ -135,6 +208,8 @@ CASCADE_OPTION_KEYS: frozenset[str] = frozenset(
         "level_array",
         "write_level_outputs",
         "model_options_inherit",
+        "reenter_changed_levels",
+        "lazy_base_build",
     }
 )
 
@@ -169,12 +244,15 @@ SANITY_OPTION_KEYS: frozenset[str] = frozenset(
         "line_x_min_class_size",
         "line_x_pu_max",
         "line_xr_max",
+        "transformer_xr_max",
         "max_offenders",
         "seepage_check",
         "seepage_tolerance",
         "bound_check",
         "bound_check_max_lines",
         "pampl_limits",
+        "state_bound_rule_check",
+        "validation_threads",
     }
 )
 
@@ -191,6 +269,23 @@ RESOURCE_LIMIT_OPTION_KEYS: frozenset[str] = frozenset(
         "max_lp_cols",
         "max_lp_nonzeros",
         "max_input_file_size",
+    }
+)
+
+# Keys that belong inside the ``input_options`` JSON sub-object.
+# Must match ``json_data_contract<InputOptions>``.  In the flat Excel
+# sheet they carry an ``input_options_`` prefix
+# (``input_options_csv_delimiter`` → ``input_options.csv_delimiter``).
+INPUT_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "csv_delimiter",
+        "csv_decimal",
+        "null_cells",
+        "missing_rows",
+        "missing_cuts_file",
+        "long_index_build",
+        "schedule_value_cache",
+        "uc_expression_cache",
     }
 )
 
@@ -218,6 +313,7 @@ INTEGRITY_OPTION_KEYS: frozenset[str] = frozenset(
         "hot_start_cut_state_map",
         "hot_start_cut_source_discount_rate",
         "hot_start_cut_pv_offset_hours",
+        "hot_start_cut_target_discount",
         "security_checks",
         "input_verify",
         "case_trust_dir",
@@ -269,6 +365,7 @@ PREFIXED_OPTION_SECTIONS: dict[str, str] = {
     "reserve_market_": "reserve_market_options",
     "cascade_": "cascade_options",
     "resource_limits_": "resource_limits",
+    "input_options_": "input_options",
 }
 
 # Keys that belong inside the ``monolithic_options`` JSON sub-object.
@@ -318,12 +415,14 @@ SOLVER_OPTION_KEYS: frozenset[str] = frozenset(
         "param_file",
         "advanced_basis",
         "barrier_solver",
+        "dual_pricing",
         "mip_lp_algorithm",
         "mip_heuristic_effort",
         "kappa_mode",
         "cold_solve_without_basis",
         "deterministic_parallel",
         "accept_optimal_infeas",
+        "reset_native_params",
     }
 )
 
@@ -345,14 +444,17 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "hydro_spill_cost",  # renamed from hydro_fail_cost per §11.10
         "hydro_fail_cost",  # legacy alias (gtopt-legacy dialect)
         "hydro_use_value",
+        "spill_om_cost",
         "continuous_phases",
         "pricing_mode",
+        "price_convention",
         "fast_start_max_hours",
         "risk_measure",
         "cvar_alpha",
         "cvar_weight",
         "risk_rank_by",
         "risk_tail",
+        "datacenter_priority",
         "transition_integrality",
         "transition_status_rows",  # removed 2026-11-26: parsed, ignored
         "startup_tier_integrality",
@@ -360,9 +462,13 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "units_mode",
         "kirchhoff_mode",
         "line_losses_mode",
+        "line_losses_override",
         "dc_line_reactance_threshold",
         "tiny_reactance_mode",
+        "line_impedance_units",
         "tiny_reactance_rel_threshold",
+        "tiny_reactance_rel_scope",
+        "tie_cycle_mode",
         "tie_line_losses",
         "dc_line_resistance_threshold",
         "scale_loss_link",
@@ -374,16 +480,21 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "loss_use_sos2",
         "sos2_fallback",
         "loss_segment_bound",
+        "loss_allocation_mode",
         "line_thermal_limit_mode",
+        "unlimited_line_losses",
         "line_losses_pwl",
         "line_losses_tangent_points",
         "line_direction_mode",
         "seepage_mode",
+        "seepage_mode_reservoirs",
+        "production_factor_mode",
         "network_model",
         "mva_polygon_sides",
         "mva_polygon_inscribed",
         "ldf_radiality",
         "ldf_loop_rows",
+        "ldf_qflow_bound",
         "ldf_mesh_form",
         "ldf_vmin_margin",
         "ldf_vmax_margin",
@@ -392,7 +503,9 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "ldf_boundary_pf",
         "ldf_boundary_q_cost",
         "ldf_disjunction",
+        "ldf_tie_floor",
         "ldf_big_m",
+        "ldf_isolated_bus_mode",
         "ldf_q_loss_segments",
         "ldf_q_loss_guard",
         "ldf_radiality_form",
@@ -415,11 +528,13 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "ac_check",
         "ac_check_slack",
         "ac_check_q_limits",
+        "ac_check_emit_operating_points",
         "ac_check_shunt_control",
         "ac_check_shunt_dispatch",
         "ac_check_tolerance",
         "ac_check_threads",
         "ac_check_base_mva",
+        "f_base",
         "ac_check_iterations",
         "ac_check_derate_tolerance",
         "ac_check_derate_damping",
@@ -446,6 +561,12 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "ac_check_linear_solver",
         "ac_check_lu_pivot_mode",
         "ac_check_lu_growth_limit",
+        "ac_check_tie_mode",
+        "ac_check_lindistflow",
+        "ac_check_slack_buses",
+        "ac_check_voltage_control",
+        "ac_check_pv_dispatched",
+        "ac_check_q_limits_retry",
         "ac_check_cold_start",
         "ac_check_validator",
         "ac_check_blocks",
@@ -497,15 +618,21 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "outage_reserve_mode",
         "periodic_storage",
         "auto_relax_unchargeable_close",
+        "lp_label_style",
         "theta_max",
         "auto_scale",
         "auto_scale_batteries",
         "auto_scale_storage",
-        "state_violation_cost",
+        "energy_scale_mode",
+        "elastic_cost_model",
         "demand_fail_rhs_shift",
         "objective_mode",
         "emission_slack_zone",
         "strict_storage_emin",
+        "use_water_travel_time",
+        "regulation_ponds",
+        "regulation_pond_min_mwh",
+        "emin_ramp",
         "lp_reduction",
         "allow_oversupply",
         "battery_annual_standing_loss",
@@ -519,14 +646,18 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "battery_flow_mode",
         "battery_spill_check",
         "battery_spill_tol",
+        "demand_emin_mode",
         "ramp_formula",
         "ramp_wrap",
+        "commitment_cross_stage",
         "uc_formulation",
         "storage_integration",
         "reservoir_storage_integration",
+        "reservoir_spill_mode",
         "battery_storage_integration",
         "long_transition",
         "battery_commitment_model",
+        "battery_commitment_synthetic",
         "commitment_breaks",
     }
 )
@@ -542,15 +673,25 @@ LP_MATRIX_OPTION_KEYS: frozenset[str] = frozenset(
         "ruiz_max_iterations",
         "ruiz_tolerance",
         "pin_logic_rows",
+        "drop_tiny_cut_coeffs",
         "water_dual_target",
         "water_dual_clamp",
         "kvl_row_scale",
         "kvl_row_clamp",
         "kvl_x_ref",
+        "kvl_theta_row_scale",
         "compute_stats",
         "label_meta_without_names",
         "share_label_meta",
+        "deferred_label_check",
+        "lp_build_threads",
         "drop_element_collections",
+        "output_plan",
+        "output_plan_max_cells",
+        "output_plan_storage",
+        "aperture_resident_storage",
+        "solution_cache_storage",
+        "aperture_resident_collections",
     }
 )
 
@@ -630,6 +771,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         _builtin("model_options", "use_line_losses"),
     ),
     (
+        "line_losses_override",
+        "[model] Global use_line_losses / line_losses_mode beat every per-line value "
+        "(true: use_line_losses=false turns losses off on every line; "
+        "default false: per-line values win)",
+        _builtin("model_options", "line_losses_override"),
+    ),
+    (
         "loss_segments",
         "[model] Number of piecewise-linear loss segments (1=linear only)",
         _builtin("model_options", "loss_segments"),
@@ -676,6 +824,14 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         _builtin("model_options", "pricing_mode"),
     ),
     (
+        "price_convention",
+        "[model] Market price convention preset: 'default', 'cl', 'pe', "
+        "'bo', 'pjm', 'nyiso' or 'ercot'.  Supplies pricing_mode when that "
+        "is unset (pjm / nyiso: fast_start; the others: fixed); an explicit "
+        "pricing_mode wins.  See docs/market-price-conventions.md.",
+        None,
+    ),
+    (
         "risk_measure",
         "[model] Social (planner / regulator) risk measure of the scenario "
         "costs: 'expected' (default, risk-neutral), 'cvar' (tail weighted "
@@ -709,6 +865,14 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "[model] Tail side: 'upper' (default, highest cost / index) or "
         "'lower' (lowest index; index ranking only)",
         _builtin("model_options", "risk_tail"),
+    ),
+    (
+        "datacenter_priority",
+        "[model] DataCenter load against public demand: 'below_public' "
+        "(default; token value clipped below 0.9 x demand_fail_cost, firm "
+        "rows soft at that price, so public demand is never curtailed while "
+        "a data center is served) or 'economic' (token value as given)",
+        _builtin("model_options", "datacenter_priority"),
     ),
     (
         "fast_start_max_hours",
@@ -855,7 +1019,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     # ------------------------------------------------------------------
     (
         "cut_sharing_mode",
-        "[sddp] How Benders cuts are shared: 'none', 'expected', 'accumulate', or 'max'",
+        "[sddp] How Benders cuts are shared between scenes: 'none', "
+        "'multicut' (one future-cost column per source scene), 'markov' "
+        "(experimental) or 'one_phi' (PLP one-phi: every scene's cut on "
+        "every scene's single future-cost column; needs scenes with the "
+        "same future, checked at start-up) or 'exchangeable' (the same "
+        "sharing, but only inside the groups of scenes the start-up check "
+        "proves to have the same future)",
         None,
     ),
     (
@@ -912,9 +1082,21 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "setup_honours_stop",
+        "[sddp] A stop request during the alpha / state-link setup ends the run "
+        "before any iteration (default true)",
+        None,
+    ),
+    (
+        "hot_start_cuts_persist",
+        "[sddp] Directory hot-start cuts enter the cut store: saved again and "
+        "handed to the next cascade level (default true)",
+        None,
+    ),
+    (
         "elastic_mode",
         "[sddp] Elastic filter mode: 'chinneck' (default), 'single_cut', "
-        "'multi_cut', 'state_repair' (alias 'plp'), or 'farkas_recursive'",
+        "'multi_cut', 'state_repair' (alias 'plp'), or 'elastic_recursive'",
         None,
     ),
     (
@@ -999,6 +1181,34 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         _builtin("sddp_options", "max_stored_cuts"),
     ),
     (
+        "cut_filter_mode",
+        "[sddp] Dominated-cut filter: 'off' or 'dominance' (exact box-dominance "
+        "sweep of stored optimality cuts; the lower bound does not move)",
+        _builtin("sddp_options", "cut_filter_mode"),
+    ),
+    (
+        "cut_filter_interval",
+        "[sddp] Iterations between dominance-filter sweeps [count]",
+        _builtin("sddp_options", "cut_filter_interval"),
+    ),
+    (
+        "cut_filter_keep_recent_iters",
+        "[sddp] Never filter cuts younger than this many iterations [count]",
+        _builtin("sddp_options", "cut_filter_keep_recent_iters"),
+    ),
+    (
+        "cut_filter_min_cell_cuts",
+        "[sddp] Only (scene,phase) cells with more stored optimality cuts "
+        "than this are swept [count]",
+        _builtin("sddp_options", "cut_filter_min_cell_cuts"),
+    ),
+    (
+        "cut_filter_tol",
+        "[sddp] Dominance tolerance: delete a cut when its box margin "
+        ">= -tol against a kept cut (absorbs roundoff only)",
+        _builtin("sddp_options", "cut_filter_tol"),
+    ),
+    (
         "simulation_mode",
         "[sddp] Forward-only evaluation of loaded cuts, no training (true/false)",
         None,
@@ -1018,10 +1228,59 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ),
     (
         "stationary_bound",
-        "[sddp] Signal the stationary stop watches: `ub_best` (best UB not "
+        "[sddp] Signal the stationary stop watches: `ub_best_lb` (default: "
+        "best UB not improving and LB stalled), `ub_best` (best UB not "
         "improving over the window), `ub` (pre-2026-12 |ΔUB| rule), `lb`, "
         "`either` (UB or LB), `both` or `off` (gap test only)",
         _builtin("sddp_options", "stationary_bound"),
+    ),
+    (
+        "stationary_ub_best_filter",
+        "[sddp] Iterations the best-UB stall signal ranks: `none` (raw "
+        "minimum over every iteration) or `clean` (skip iterations with a "
+        "lost scene, a gap above stationary_ub_best_max_gap or a UB below "
+        "the current LB; rank the effective UB)",
+        _builtin("sddp_options", "stationary_ub_best_filter"),
+    ),
+    (
+        "stationary_ub_best_max_gap",
+        "[sddp] Largest effective gap of a best-UB eligible iteration under "
+        "stationary_ub_best_filter = clean (<= 0 disables the clause)",
+        _builtin("sddp_options", "stationary_ub_best_max_gap"),
+    ),
+    (
+        "stationary_window_scope",
+        "[sddp] Whether a cascade level's stationary window counts the "
+        "previous levels' iterations: `cumulative` (seeded previous-level "
+        "bounds count) or `level` (own iterations only)",
+        _builtin("sddp_options", "stationary_window_scope"),
+    ),
+    (
+        "cut_audit_oracle",
+        "[sddp] Independent cut-validity oracle (diagnostic): `off`, "
+        "`sample` (each new cut vs the next-phase LPs at sampled states; "
+        "about one extra backward pass per sampled state) or `full` (exact "
+        "deterministic-equivalent check, small cases only)",
+        _builtin("sddp_options", "cut_audit_oracle"),
+    ),
+    (
+        "cut_sharing_sync",
+        "[sddp] When shared cuts reach the other scenes (cut_sharing_mode "
+        "one_phi / exchangeable): `barrier` (per-phase synchronised backward "
+        "pass) or `lagged` (no per-phase wait; cuts copied at the end of the "
+        "backward pass, one iteration late for the other scenes)",
+        _builtin("sddp_options", "cut_sharing_sync"),
+    ),
+    (
+        "exchangeability_check",
+        "[sddp] How the scenes are proven to share the same future "
+        "(cut_sharing_mode one_phi / exchangeable): `input` (default; "
+        "input-data check before the LP build, groups in "
+        "Scene.exchange_group), `full` (start-up LP check, every backward "
+        "aperture of every phase), `sample` (LP check, first / middle / last "
+        "aperture), `both` (input + LP full) or `off` (no check; one_phi "
+        "only)",
+        _builtin("sddp_options", "exchangeability_check"),
     ),
     (
         "terminal_failure_threshold",
@@ -1058,8 +1317,135 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     # ------------------------------------------------------------------
     # -- PlanningOptions ---------------------------------------------
     (
+        "output_compression_level",
+        "Level of the output codec (Parquet result streams and compressed CSV): "
+        "unset = 3 for zstd, the codec default otherwise; 0 = codec default "
+        "(the former writer)",
+        None,
+    ),
+    (
         "output_round_decimals",
         "Round written output values to this many decimals (unset = full precision)",
+        None,
+    ),
+    (
+        "output_drop_rounded_zeros",
+        "Sparse result streams (_sol, _cost) drop rows whose stored value is 0 "
+        "after rounding, not only exact zeros (default true; false = former "
+        "writer)",
+        None,
+    ),
+    (
+        "output_precision",
+        "Result value storage: 'float32' (decimals + float32, default), "
+        "'bits' (float64, mantissa rounded to output_mantissa_bits), 'full'",
+        None,
+    ),
+    (
+        "output_mantissa_bits",
+        "Significant mantissa bits with output_precision=bits (default 24 = "
+        "float32 precision; 20 -> 9.5e-7 relative error)",
+        None,
+    ),
+    (
+        "output_write_empty",
+        "Write a file for a result stream without rows (default true; false "
+        "= no footer-only files, a stale file of an earlier run is removed)",
+        None,
+    ),
+    (
+        "output_partition",
+        "Result-stream layout: 'per_scene' (default; one file per stream and "
+        "scene, one row group per phase, explicit phase column) or "
+        "'per_phase' (one file per stream, scene and phase; the former "
+        "default)",
+        None,
+    ),
+    (
+        "output_buffer_cells",
+        "per_scene layout: most (scene, phase) cells pending at once in the "
+        "write-out (bounds the queued tables and the open files); unset or "
+        "<= 0 = auto (512 cells)",
+        None,
+    ),
+    (
+        "output_row_group_rows",
+        "per_scene layout: rows of a Parquet row group (whole phases, closed "
+        "once it has this many rows; default 65536; 0 = one row group per "
+        "phase, the former writer)",
+        None,
+    ),
+    (
+        "output_key_encoding",
+        "Parquet encoding of the result-stream key columns: 'delta' "
+        "(default, DELTA_BINARY_PACKED) or 'dictionary' (the former writer)",
+        None,
+    ),
+    (
+        "output_value_encoding",
+        "Parquet encoding of the result-stream value column: 'auto' (default; "
+        "plain, byte_stream_split for float64 trimmed to <= 20 bits), 'plain' "
+        "or 'byte_stream_split' (the former writer)",
+        None,
+    ),
+    (
+        "output_probe_overlap",
+        "per_scene layout: dispatch the first cells of the write-out "
+        "together with the probe cells instead of writing the probes alone "
+        "first (default true; false = the former serial probe)",
+        None,
+    ),
+    (
+        "output_flush_parallel",
+        "per_scene layout: write the ready files in parallel, one pool task "
+        "per file, instead of the serial drain by the thread that finished "
+        "a cell (default false)",
+        None,
+    ),
+    (
+        "output_fsync",
+        "fsync policy of the output files: 'none', 'critical' (default: "
+        "solution.csv, state JSON, manifest / certificate, final cut save get "
+        "fsync(file) + fsync(dir)) or 'all' (every result stream too)",
+        None,
+    ),
+    (
+        "output_preflight",
+        "check before the LP build that the output directory is writable "
+        "(default true; an unwritable directory stops the run with exit 2)",
+        None,
+    ),
+    (
+        "output_min_free_mb",
+        "free space (MiB) below which the output pre-flight logs a WARNING "
+        "(default 1024; 0 = off); never fatal",
+        None,
+    ),
+    (
+        "keep_partial_outputs",
+        "keep a result file cut short by an interrupted write-out under its "
+        "hidden staging name .<name>.tmp (default false: removed); refused "
+        "in confidential mode",
+        None,
+    ),
+    (
+        "output_anonymous_staging",
+        "stage result files as anonymous O_TMPFILE inodes named only at "
+        "commit (default false; always on in confidential mode); a SIGKILL "
+        "leaves no trace",
+        None,
+    ),
+    (
+        "signal_handling",
+        "Signal handling of the gtopt binary: 'graceful' (default; SIGTERM / "
+        "Ctrl-C save cuts and outputs, then stop) or 'os' (operating-system "
+        "defaults)",
+        None,
+    ),
+    (
+        "time_limits_count_suspended",
+        "Whether gtopt's own time-limit budgets count time spent suspended "
+        "(Ctrl-Z); default false",
         None,
     ),
     (
@@ -1067,6 +1453,14 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "Write the per-block usage-accounting streams (Generator/usage_on, "
         "usage_ramp, Commitment/usage_pmin, usage_at_pmin) for gtopt_usage; "
         "output only (default false)",
+        None,
+    ),
+    (
+        "output_dense_integer",
+        "Write the _sol streams of integer / binary columns (commitment "
+        "status, startup, shutdown, line switching, ...) dense, with explicit "
+        "0 rows; continuous streams stay sparse (default true; false = "
+        "former all-sparse output)",
         None,
     ),
     (
@@ -1147,9 +1541,22 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "cascade_reenter_changed_levels",
+        "[cascade] Restart on a checkpoint whose done level ran with other stopping options "
+        "(max_iterations, min_iterations, convergence_tol, stationary_*, simulation_mode): "
+        "`true` (default) re-enters that level with its own cuts, `false` skips it",
+        None,
+    ),
+    (
         "cascade_model_options_inherit",
         '[cascade] How level `model_options` merge: `"cumulative"` (default; onto the '
         'previous level, warning on inherited overrides) or `"base"` (onto the cascade base)',
+        None,
+    ),
+    (
+        "cascade_lazy_base_build",
+        "[cascade] When `true` (default), the base LP of the full `case.json` system is not "
+        "built up front when the first cascade level never reuses it",
         None,
     ),
     # -- GasOptions --------------------------------------------------
@@ -1211,6 +1618,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "[lp_matrix] EXPERIMENTAL: post-equilibration factor on node-angle KVL rows",
         None,
     ),
+    (
+        "kvl_theta_row_scale",
+        "[lp_matrix] KVL rows carry row scale 1/scale_theta "
+        '(default: true only under line_impedance_units = "pu")',
+        None,
+    ),
     ("kvl_row_clamp", "[lp_matrix] Clamp `c in [1/k, k]` of the KVL row factor", None),
     (
         "kvl_x_ref",
@@ -1229,6 +1642,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "drop_tiny_cut_coeffs",
+        "[lp_matrix] Drop sub-1e-10 LP cut coefficients, relaxing the row "
+        "(default true)",
+        None,
+    ),
+    (
         "label_meta_without_names",
         "[lp_matrix] Keep the label metadata when LP names are off (default false)",
         None,
@@ -1239,8 +1658,70 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "deferred_label_check",
+        "[lp_matrix] Duplicate-label check once at flatten, not per insert (default true)",
+        None,
+    ),
+    (
+        "lp_build_threads",
+        "[lp_matrix] Threads of the flatten / Ruiz loops of one LP cell (default auto)",
+        None,
+    ),
+    (
         "drop_element_collections",
         "[lp_matrix] Drop element collections after the build under low_memory off (default true)",
+        None,
+    ),
+    (
+        "output_plan",
+        (
+            '[lp_matrix] Write-out of dropped collections: `"capture"` '
+            "(default; replay a plan recorded at the build) or "
+            '`"rebuild"` (re-flatten)'
+        ),
+        None,
+    ),
+    (
+        "output_plan_max_cells",
+        "[lp_matrix] output_plan = capture only up to this many (scene, phase) "
+        "cells, rebuild above (default 1024; 0 = no cap)",
+        None,
+    ),
+    (
+        "output_plan_storage",
+        (
+            "[lp_matrix] Where a captured output plan waits for write-out: memory, "
+            "compressed (zstd + XXH3 in RAM, default) or disk (zstd files in the "
+            "run's spill directory)"
+        ),
+        None,
+    ),
+    (
+        "aperture_resident_storage",
+        (
+            "[lp_matrix] Where the aperture state of Flow / profile elements waits "
+            "between aperture visits: memory (default), compressed (zstd + XXH3 in "
+            "RAM) or disk (zstd files in the run's spill directory)"
+        ),
+        None,
+    ),
+    (
+        "solution_cache_storage",
+        (
+            "[lp_matrix] Where a released cell's solution cache (col_sol, "
+            "reduced costs, row duals) waits under low_memory: memory "
+            "(default), compressed (zstd + XXH3 in RAM) or disk (zstd files in "
+            "the run's spill directory); restored on the first read"
+        ),
+        None,
+    ),
+    (
+        "aperture_resident_collections",
+        (
+            "[lp_matrix] Keep the aperture-updated element types (Flow, "
+            "profiles) resident: no per-visit collection rebuild in the "
+            "SDDP aperture pass (default true)"
+        ),
         None,
     ),
     # -- ModelOptions ------------------------------------------------
@@ -1265,6 +1746,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "tiny_reactance_mode",
         '[model] Lines with reactance 0 or below dc_line_reactance_threshold: "tie" '
         "(zero-impedance tie, equal bus angles) or the other modes in planning-options.md",
+        None,
+    ),
+    (
+        "line_impedance_units",
+        '[model] Declared line impedance units: "ohm_kv" (R/X in Ohm, every AC line has '
+        'voltage > 0 kV) or "pu" (R/X per unit on the system base, no line voltage); unset = '
+        "per-line rule (voltage set -> Ohm/kV, else p.u.)",
         None,
     ),
     (
@@ -1326,6 +1814,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "energy_scale_mode",
+        "[model] Storage LP energy scale: energy (one LP unit ~ 1 MWh, default), band "
+        "(size rule clamped to factor in [0.1, 100]) or magnitude (size rule)",
+        None,
+    ),
+    (
         "auto_scale_storage",
         "[model] Same energy auto-scale for ThermalStorage, HydrogenStorage, "
         "AmmoniaStorage and AllowancePool",
@@ -1344,12 +1838,23 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ),
     (
         "hydro_use_value",
-        "[model] Default benefit $/m³ for exercising hydro rights (falls back to `0.0` when unset)",
+        (
+            "[model] Default benefit $/m³ for exercising hydro rights (falls back to "
+            "`0.0` when unset)"
+        ),
         None,
     ),
     (
-        "state_violation_cost",
-        "[model] Penalty cost for state variable violations in SDDP elastic filter [$/MWh]",
+        "spill_om_cost",
+        "[model] Spill O&M cost [$/hm³] of each reservoir's own spill (drain, junction "
+        "drain, _ver arcs), default 1; capped at 0.01 $/MWh of energy equivalent; 0 = off",
+        None,
+    ),
+    (
+        "elastic_cost_model",
+        "[model] SDDP elastic slack weighting (priced as energy at demand_fail_cost): "
+        "penalty (uniform, default) or energy (per-state "
+        "demand_fail_cost x energy_equivalent_factor blend)",
         None,
     ),
     (
@@ -1373,6 +1878,29 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "strict_storage_emin",
         "[model] Enforce the per-stage emin floor as a hard bound on the reservoir's stage-end "
         "volume (default false)",
+        None,
+    ),
+    (
+        "use_water_travel_time",
+        "[model] Apply the hydro links' water travel times (lag / buffer) in "
+        "monolithic solves; never under SDDP / cascade (default false)",
+        None,
+    ),
+    (
+        "regulation_ponds",
+        "[model] Regulation ponds of the hydro plants (Turbine.regulation_*): off "
+        "(default) or cyclic (cyclic storage on the plant intake)",
+        None,
+    ),
+    (
+        "regulation_pond_min_mwh",
+        "[model] Energy threshold of regulation_ponds = cyclic [MWh] (default 0.5)",
+        None,
+    ),
+    (
+        "emin_ramp",
+        "[model] Reservoir emin ramp: none (default) or from_eini (hard floor = min(emin, "
+        "deliverable level from eini))",
         None,
     ),
     (
@@ -1446,14 +1974,36 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "demand_emin_mode",
+        "[model] Demand `emin` formulation: `served` (default, floor on the served "
+        "load, shortfall at `ecost`) or `lman` (legacy PLP extra load)",
+        None,
+    ),
+    (
         "reserve_coupling",
         "[model] How `validate_planning` treats a ReserveZone requirement coupled to dispatch",
+        None,
+    ),
+    (
+        "loss_allocation_mode",
+        "[model] Default loss allocation of every line: `receiver`, `sender` or "
+        "`split`; unset follows the losses mode (`split` for tangent_signed_flow, "
+        "`receiver` otherwise).  Per-line `Line.loss_allocation_mode` overrides",
         None,
     ),
     (
         "line_thermal_limit_mode",
         "[model] How the line thermal limit treats losses: `flow` (flow variable only, no extra "
         "row), `sending` (sending-end power `f + a·ℓ ≤ tmax`, `a` = sending-bus loss share)",
+        None,
+    ),
+    (
+        "unlimited_line_losses",
+        "[model] Loss model of an unlimited line (no `tmax`, or a cap >= the "
+        "9999 MW placeholder; no `loss_envelope`, not expandable): `none` "
+        "(default; lossless, one signed flow column), `tangent_signed_flow` "
+        "(losses over the physical range of the system) or `keep` (the line's "
+        "own loss mode; historical)",
         None,
     ),
     (
@@ -1506,6 +2056,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "ldf_qflow_bound",
+        "[model] Bounds of the `lindistflow` reactive-flow column `Line.qflow`: "
+        "`free` (default) or `rating` (|Q| bounded by the line MVA polygon)",
+        None,
+    ),
+    (
         "ldf_mesh_form",
         "[model] Form of the LinDistFlow loop rows: `angle` (default; angle "
         "columns on meshed buses) or `cycle` (one row per fundamental cycle)",
@@ -1550,6 +2106,14 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "ldf_isolated_bus_mode",
+        "[model] LinDistFlow buses whose island has no voltage source (no "
+        "reference bus, generator or DC-zone bus): `drop` (default, no "
+        "voltage rows, load unserved through demand_fail) or `keep` (legacy "
+        "full rows, infeasible with a voltage band and a shunt)",
+        None,
+    ),
+    (
         "ldf_q_loss_segments",
         "[model] Reactive series losses r*Q^2/V^2 under `lindistflow` as N "
         "secant segments of |Q| (default 0: off)",
@@ -1570,6 +2134,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "ldf_disjunction",
         "[model] Replacement alternatives under `lindistflow`: `big_m` "
         "(default) or `hull` (one exact drop row, the convex hull)",
+        None,
+    ),
+    (
+        "ldf_tie_floor",
+        "[model] LinDistFlow zero-impedance tie floor: `absolute` (default, "
+        "dc_line_reactance_threshold) or `level` (rel × median |Z|/V² per "
+        "voltage level)",
         None,
     ),
     (
@@ -1692,6 +2263,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "ac_check_emit_operating_points",
+        "[model] AC check: write the AC operating point of every checked block "
+        "(gtopt-stability hand-off, default false)",
+        None,
+    ),
+    (
         "ac_check_shunt_control",
         "[model] AC check: switch Capacitor steps within their vmin_pu/vmax_pu "
         "band (default true)",
@@ -1720,6 +2297,14 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "ac_check_base_mva",
         "[model] AC check: base [MVA] of the impedances of lines without a "
         "voltage (per-unit lines) (default 100)",
+        None,
+    ),
+    (
+        "f_base",
+        "[model] Nominal system frequency [Hz] published in the "
+        "operating-point hand-off (ac_check_op_meta f_base) so "
+        "gtopt-stability does not fall back to its built-in default; "
+        "unset/0 = not fixed",
         None,
     ),
     (
@@ -1883,6 +2468,46 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "ac_check_tie_mode",
+        "[model] AC check: the LP's zero-impedance ties: merge (default; "
+        "their buses are joined, tie flows from the bus balance) or floor "
+        "(stamped at |z| >= 1e-9 p.u., the behaviour before)",
+        None,
+    ),
+    (
+        "ac_check_lindistflow",
+        "[model] AC check under network_model = lindistflow: skip (default; "
+        "the behaviour before) or system (one AC power flow of the whole "
+        "network, DC zone and LinDistFlow feeders together)",
+        None,
+    ),
+    (
+        "ac_check_slack_buses",
+        "[model] AC check: comma-separated bus names / uids; the slack of an "
+        "island is the first of them in it (before the reference_theta bus)",
+        None,
+    ),
+    (
+        "ac_check_voltage_control",
+        "[model] AC check: units with vset are PV buses (default true); "
+        "false treats every unit as PQ",
+        None,
+    ),
+    (
+        "ac_check_pv_dispatched",
+        "[model] AC check: a unit with vset holds its bus only when "
+        "dispatched (P > 0); default false",
+        None,
+    ),
+    (
+        "ac_check_q_limits_retry",
+        "[model] AC check: with ac_check_q_limits, a power flow that fails "
+        "with every PV bus at its set point is re-solved with the PV buses "
+        "beyond their Q range at the best Newton iterate held at that limit "
+        "(default on under ac_check_lindistflow = system, else off)",
+        None,
+    ),
+    (
         "ac_check_lu_growth_limit",
         "[model] AC check: builtin LU element-growth limit max|U| / max|A| "
         "above which the dense LU takes over (default 1e8; 0 = off)",
@@ -1891,8 +2516,10 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "ac_check_cold_start",
         "[model] AC check: Newton start without a warm start: dc (DC "
-        "power-flow angles, flat magnitudes) or flat; a failed dc start is "
-        "redone flat (default dc)",
+        "power-flow angles, flat magnitudes), flat, or ldf (the DC angles on "
+        "the LP's LinDistFlow magnitudes, the default of "
+        "ac_check_lindistflow = system); a failed start is redone from the "
+        "next one (default dc)",
         None,
     ),
     (
@@ -2115,17 +2742,39 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ),
     (
         "seepage_mode",
-        "[model] Piecewise ReservoirSeepage formulation: `max_of_lines` (default; "
-        "q >= c_k + s_k*efin for every segment, the curve at the end-of-stage volume, "
-        "no per-stage floor) or `segment_at_start` (PLP: the segment selected at the "
-        "start-of-stage volume, one equality row)",
+        "[model] Piecewise ReservoirSeepage formulation: `convex_hull` (default; "
+        "convex hull of the curve over the efin range, any curve shape, LP, "
+        "SDDP-valid), `max_of_lines` (q >= c_k + s_k*efin for every segment plus "
+        "a chord cap), `segment_at_start` (PLP: the segment selected at the "
+        "start-of-stage volume, one equality row), `exact_mip` (q = curve(efin) "
+        "with one binary per piece, monolithic only) or `segment_at_start_hull` "
+        "(PLP form on the first stage of each phase, convex_hull on its later "
+        "stages)",
+        None,
+    ),
+    (
+        "seepage_mode_reservoirs",
+        "[model] Reservoirs (uid or name) that seepage_mode applies to (JSON array, "
+        'e.g. ["Lago Laja"]); unset, [] or ["all"] = every reservoir, the others '
+        "keep the default (convex_hull)",
+        None,
+    ),
+    (
+        "production_factor_mode",
+        "[model] How a ReservoirProductionFactor curve pf(V) enters the turbine "
+        "row: `fixed` (the turbine production_factor), `iterative` (default; "
+        "pf(V0) re-evaluated between solves, no head value inside the LP) or "
+        "`taylor` (first-order plane gen <= pf(V0)*q + pf'(V0)*q0*(V - V0) on "
+        "the reservoir volume, with the guard gen <= pf_max*q)",
         None,
     ),
     (
         "prev_stage_link",
         "[model] What a user-constraint `<attr>_prev` term reads at the first block of a stage "
         "whose previous stage is in the same phase: `stage` = that stage's last block, "
-        "`none` = 0, `period` = on a periodic stage its own last block (the cycle wraps)",
+        "`none` = 0, `period` = on a periodic stage its own last block (the cycle wraps), "
+        "`phase` = also chain across phase boundaries to the previous phase's terminal "
+        "value (cross-phase state link; the horizon start still reads `initial_<attr>`)",
         None,
     ),
     (
@@ -2213,9 +2862,30 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         _builtin("model_options", "auto_relax_unchargeable_close"),
     ),
     (
+        "lp_label_style",
+        "[model] LP column / row label style (issue #508): 'compact' (default; "
+        "element UID in the id segment) or 'extended' (ASCII-fied element "
+        "name).  Only rendered labels change (--lp-file, --lp-debug).",
+        _builtin("model_options", "lp_label_style"),
+    ),
+    (
         "tiny_reactance_rel_threshold",
         "[model] Relative zero-impedance tie floor on |X/V²| "
         "(default 0.01; 0 = absolute floor only)",
+        None,
+    ),
+    (
+        "tiny_reactance_rel_scope",
+        "[model] Median population of the relative tie floor: "
+        "`voltage_level` (default, one median per line voltage level) or "
+        "`global` (legacy, one median over every line)",
+        None,
+    ),
+    (
+        "tie_cycle_mode",
+        "[model] Cycles of zero-impedance ties: `split` (default, one row "
+        "per tie cycle and block; parallel ties share by rating, no free "
+        "circulation) or `keep` (legacy, warn only)",
         None,
     ),
     (
@@ -2225,7 +2895,10 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ),
     (
         "loss_flow_abs_cost",
-        "[model] tangent_signed_flow: cost on |f| pinning the flow split (needs loss_cost_eps > 0)",
+        (
+            "[model] tangent_signed_flow: cost on |f| pinning the flow split (needs "
+            "loss_cost_eps > 0)"
+        ),
         None,
     ),
     (
@@ -2244,6 +2917,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "commitment_cross_stage",
+        "[model] Commitment state carried across consecutive stages of one "
+        "phase (default true)",
+        None,
+    ),
+    (
         "uc_formulation",
         "[model] UC formulation: `energy_block` or `power_based`",
         None,
@@ -2256,6 +2935,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "reservoir_storage_integration",
         "[model] Point-stage storage integration of reservoirs (default lg4_pos)",
+        None,
+    ),
+    (
+        "reservoir_spill_mode",
+        "[model] Default Reservoir.spill_mode: free (drain at any level) or overflow "
+        "(uncontrolled overflow spillway at spill_crest; default free)",
         None,
     ),
     (
@@ -2273,6 +2958,14 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "[model] Expansion of Battery.commitment: `converter` (default, "
         "Converter u_charge) or `commitment` (two battery-mode Commitments)",
         _builtin("model_options", "battery_commitment_model"),
+    ),
+    (
+        "battery_commitment_synthetic",
+        "[model] Legacy: synthesise the LP-relaxed `uc_<bat>_gen` commitment "
+        "for EVERY battery (default false: battery UC is opt-in via "
+        "Battery.commitment or a battery-mode Commitment); ignored under "
+        "method sddp / cascade",
+        _builtin("model_options", "battery_commitment_synthetic"),
     ),
     (
         "commitment_breaks",
@@ -2316,6 +3009,7 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ),
     ("sanity_line_x_pu_max", "[sanity] Reactance ceiling [p.u., 100 MVA base]", None),
     ("sanity_line_xr_max", "[sanity] X/R ceiling", None),
+    ("sanity_transformer_xr_max", "[sanity] Transformer X/R ceiling", None),
     ("sanity_max_offenders", "[sanity] Offenders named per summary line", None),
     (
         "sanity_seepage_check",
@@ -2338,6 +3032,18 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "sanity_state_bound_rule_check",
+        "[sanity] Warn on reservoir-volume bound_rules under sddp / "
+        "cascade (cuts may be invalid; default true)",
+        None,
+    ),
+    (
+        "sanity_validation_threads",
+        "[sanity] Validation worker threads (0 = physical cores, 1 = serial; "
+        "the findings do not depend on it; default 0)",
+        None,
+    ),
+    (
         "sanity_pampl_limits",
         "[sanity] PAMPL / user-constraint parser limits, e.g. "
         '{"max_file_bytes": 268435456} (JSON value; defaults ON)',
@@ -2357,6 +3063,52 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "resource_limits_max_input_file_size",
         "[limits] Maximum size of one input data file [bytes]",
+        None,
+    ),
+    # -- InputOptions -----------------------------------------------------
+    (
+        "input_options_csv_delimiter",
+        "[input] CSV field separator: auto (default; ';' = semicolon/"
+        "decimal-comma dialect, warned), comma or semicolon",
+        None,
+    ),
+    (
+        "input_options_csv_decimal",
+        "[input] CSV decimal mark: auto (default; comma in ';' files), point or comma",
+        None,
+    ),
+    (
+        "input_options_null_cells",
+        "[input] Empty / NA / NaN input cells: error (default) or zero",
+        None,
+    ),
+    (
+        "input_options_missing_rows",
+        "[input] Element with missing rows in a long table: warn (default), "
+        "error or zero",
+        None,
+    ),
+    (
+        "input_options_missing_cuts_file",
+        "[input] Missing FutureCost cuts_file: error (default) or warn",
+        None,
+    ),
+    (
+        "input_options_long_index_build",
+        "[input] Long-table row index build: sorted (default; any row "
+        "order, index columns released) or incremental (legacy)",
+        None,
+    ),
+    (
+        "input_options_schedule_value_cache",
+        "[input] Resolve a file schedule's value column once per schedule: "
+        "true (default) or false (legacy per-access read; same LP)",
+        None,
+    ),
+    (
+        "input_options_uc_expression_cache",
+        "[input] Parse each user-constraint expression once and share it "
+        "across cells: true (default) or false (legacy per-cell parse; same LP)",
         None,
     ),
     # -- ReserveMarketOptions ----------------------------------------
@@ -2567,6 +3319,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "integrity_hot_start_cut_target_discount",
+        "[integrity] Target present-value factor of the hot-start splice: "
+        "`stage` (default: annual factor x the stage discount_factor "
+        "override) or `annual` (annual factor only, pre)",
+        None,
+    ),
+    (
         "integrity_security_checks",
         "[integrity] Security-check profile: `auto` (default: `full` for an "
         "installed gtopt, `light` in a build tree), `full` (every check incl. "
@@ -2665,8 +3424,56 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         '[sddp] Which cuts survive an iteration drain: "count", "iteration" (default) or "all"',
         None,
     ),
+    (
+        "stop_simulation_mode",
+        "[sddp] Simulation pass after a graceful stop: "
+        '"no_backtrack" (default; none after a cut-free stop, no forward backtrack '
+        'under a pending stop), "full" (legacy) or "skip"',
+        None,
+    ),
+    (
+        "stateless_mode",
+        "[sddp] Problem without state variables: "
+        '"auto" (default; no training, every phase solved once in the '
+        'simulation pass, LB = UB), "train" (iterate; an exact zero gap '
+        'stops) or "stationary" (legacy: iterate, configured rules only)',
+        None,
+    ),
+    (
+        "cut_dedup",
+        "[sddp] Skip a backward cut equal to one already installed on the "
+        'phase: "stateless" (default; constant cuts of a problem without '
+        'state variables), "all" or "off"; never under cut sharing',
+        None,
+    ),
+    (
+        "api_stop_auth",
+        "[sddp] Which stop / sentinel files stop a run: "
+        '"owner" (default; an own regular file, not a symlink, not writable '
+        "by others nor by a group other than the user's primary group) or "
+        '"any" (legacy: existence only)',
+        None,
+    ),
+    (
+        "api_status_mode",
+        "[sddp] File mode of solver_status.json: "
+        '"owner" (default, 0600), "group" (0640) or "umask" (legacy)',
+        None,
+    ),
     ("scale_alpha", "[sddp] Scale of the α / `varphi_s` columns", None),
     ("alpha_min", "[sddp] Universal lower bound for α", None),
+    (
+        "alpha_floor_mode",
+        '[sddp] α floor after a cut: "auto" (default; max(0, cut box '
+        'minimum) when the future cost is provably >= 0) or "box_min"',
+        None,
+    ),
+    (
+        "lower_bound_mode",
+        '[sddp] Reported LB: "best" (default; running maximum of the '
+        'master values) or "last"; the raw value is lower_bound_raw',
+        None,
+    ),
     (
         "apertures",
         "[sddp] Aperture UIDs (absent = from Phase, `[]` = pure Benders) (JSON value)",
@@ -2676,6 +3483,30 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "aperture_selection_mode",
         "[sddp] Which `num_apertures` entries are taken: `head` (first N, the wettest with "
         "`plp2gtopt` ordering), `stride` (evenly spaced), `tail` (last N)",
+        None,
+    ),
+    (
+        "aperture_order_check",
+        "[sddp] Wetness-order safeguard of `Phase.apertures` when `num_apertures` "
+        "sub-selects: `warn` (one warning per phase whose list is not ordered "
+        "wettest -> driest) or `off`; never changes the selection",
+        _builtin("sddp_options", "aperture_order_check"),
+    ),
+    (
+        "aperture_solve_order",
+        "[sddp] Order in which the backward pass solves the apertures of a (scene, phase),"
+        " after `num_apertures` picked them: `given` (the `Phase.apertures` order, wettest"
+        " first with `plp2gtopt`), `reverse` (default), `uid` (ascending uid, PLP's order). Only"
+        " the warm-chain pivot path changes",
+        None,
+    ),
+    (
+        "dependent_hydrology_mode",
+        "[sddp] Backward apertures of stages flagged `dependent_hydrology` (PLP `FDesh`):"
+        " `apertures` (default) re-draws only the flows marked `independent_hydrology`,"
+        " the others keep the scene's forward inflow; `persistent` also prices only the"
+        " scene's own future-cost column on a dependent phase (PLP); `off` ignores the"
+        " stage flag",
         None,
     ),
     (
@@ -2724,10 +3555,31 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         None,
     ),
     (
+        "aperture_warm_presolve",
+        "[sddp] Keep solver presolve on for the warm aperture re-solves (CPLEX crushes the"
+        " resident basis through presolve; leave false on HiGHS)",
+        None,
+    ),
+    (
+        "aperture_dedup",
+        "[sddp] Solve identical backward apertures once, with the summed weight of the"
+        " copies (same expected cut), and report phases whose aperture list repeats a"
+        " hydrology. Default true; false solves every listed aperture",
+        None,
+    ),
+    (
+        "backward_update_lp",
+        "[sddp] Re-evaluate volume-dependent coefficients (turbine production factor, seepage,"
+        " discharge limit) at the forward solution before the backward pass (legacy). Default"
+        " false: the backward / aperture LPs keep the coefficients the forward LP solved with",
+        None,
+    ),
+    (
         "aperture_infeasibility",
         '[sddp] Proven-infeasible backward aperture: `"feasibility_cut"` (default; elastic '
-        'fcut on phase s-1, next forward pass; drop fallback when no cut) or `"drop"` '
-        "(renormalise the expected cut)",
+        "fcut on phase s-1, next forward pass; drop fallback when no cut), "
+        '`"feasibility_cut_reforward"` (PLP fasedual: fcut installed at once, re-forward, '
+        're-solve) or `"drop"` (expected cut per aperture_drop_weighting)',
         None,
     ),
     (
@@ -2738,14 +3590,195 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "aperture_fcut_after_drops",
         "[sddp] Proven-infeasible drops per (scene, phase, aperture) before that aperture "
-        "switches to feasibility cuts (default 2: cut at the 3rd infeasibility; 0 = from the "
-        "first)",
+        "switches to feasibility cuts (default 0: L-shaped rule from the first "
+        "infeasibility; N > 0 drops the first N)",
+        None,
+    ),
+    (
+        "aperture_drop_weighting",
+        '[sddp] Expected cut of a cell with dropped apertures: `"lower_bound"` (default; '
+        "keeps the probability mass, dropped apertures at alpha_min, skips the cut without "
+        'alpha_min), `"skip_cut"` (no optimality cut) or `"renormalise"` (legacy, possibly '
+        "invalid: overestimates Q when the cheap apertures are dropped)",
+        None,
+    ),
+    (
+        "aperture_failure_dump",
+        "[sddp] Failed backward apertures whose LP is saved to "
+        'log_directory/aperture_failures (compressed, JSON sidecar): `"no_cut"` (default; '
+        "timed out, abandoned / non-optimal after the rescue, infeasible without a "
+        'feasibility cut), `"all"` (also infeasible apertures with a cut) or `"none"`',
+        None,
+    ),
+    (
+        "aperture_failure_dump_max",
+        "[sddp] Aperture-failure dumps per run (default 20; also caps the "
+        "infeasibility-loop dumps, counted separately)",
+        None,
+    ),
+    (
+        "aperture_rescue",
+        '[sddp] Retry of an abandoned / non-optimal aperture: `"numerics"` (default; '
+        "presolve off, numerical emphasis, the other algorithm family, within "
+        'min(timeout - elapsed, timeout / 2)) or `"none"` (legacy cold barrier retry)',
+        None,
+    ),
+    (
+        "forward_infeas_rollback_scope",
+        '[sddp] Cuts the forward-infeasibility rollback deletes: `"all"` (default) '
+        'or `"fcuts_only"` (the optimality cuts stay; they are valid whatever the '
+        "trajectory)",
+        None,
+    ),
+    (
+        "aperture_fcut_cell_cut",
+        "[sddp] Optimality cut of a cell whose infeasible apertures produced "
+        'feasibility cuts: `"lower_bound"` (default; with aperture_drop_weighting = '
+        "lower_bound, the probability-preserving cut next to the feasibility cuts: "
+        "feasible apertures at their original probabilities, failed ones at the floor) "
+        'or `"skip"` (feasibility cuts only, L-shaped)',
+        None,
+    ),
+    (
+        "aperture_failure_value",
+        '[sddp] Value of an aperture that stays failed: `"wettest"` '
+        '(default, alias `"cheapest"`: the cut of the wettest feasible aperture '
+        "of the cell at the failed aperture's own probability, next to its "
+        "feasibility cut; else stale; else drop_weighting), "
+        '`"drop_weighting"` (dropped, cell cut per aperture_drop_weighting), '
+        '`"elastic"` (elastic solve with the objective kept gives a valid value '
+        'cut; else stale; else drop_weighting) or `"stale"` (last per-aperture '
+        "cut; else drop_weighting).  A valued aperture keeps its probability and "
+        "is not counted as dropped",
+        None,
+    ),
+    (
+        "aperture_drop_floor_alpha_min",
+        "[sddp] Use alpha_min as the per-aperture floor L of the "
+        "probability-preserving cut (default false: L only from the "
+        "alpha_floor_mode = auto non-negativity proof).  Opt-in: alpha_min "
+        "must bound EVERY aperture's cost-to-go, not only the expectation",
+        None,
+    ),
+    (
+        "aperture_fcut_eps",
+        "[sddp] PLP FactEPS-style margin of repeated aperture feasibility cuts "
+        "(default 0 = off): when a new cut repeats the previous one of its "
+        "(scene, phase, aperture) (aperture_fcut_repeat_tol), its k-th "
+        "consecutive repeat raises the cut rhs by k*eps*max(1,|rhs|) + |repair "
+        "distance| (outward, as PLP's rhs + FactEPS*|rhs|)",
+        None,
+    ),
+    (
+        "aperture_fcut_max_repeats",
+        "[sddp] Feasibility cuts per (scene, phase, aperture) under "
+        "aperture_fcut_eps > 0 before the aperture is dropped (default -1 = auto "
+        "= 2·(state variables); 0 = never cut)",
+        None,
+    ),
+    (
+        "aperture_fcut_repeat_tol",
+        "[sddp] Normalised distance (coefficients and rhs, each cut scaled by "
+        "its largest coefficient) under which a new aperture feasibility cut "
+        "repeats the previous one of that aperture (default 1e-4); only a "
+        "repeat is relaxed by aperture_fcut_eps",
+        None,
+    ),
+    (
+        "aperture_fcut_dump_after",
+        "[sddp] Proven infeasibilities of a (scene, phase, aperture) from which "
+        "its LP and trial state are dumped under aperture_fcut_eps > 0, up to "
+        "the aperture_fcut_max_repeats cap (default -1 = auto = floor(state "
+        "variables / 2) + 1; 0 = off)",
+        None,
+    ),
+    (
+        "aperture_drop_tolerance",
+        "[sddp] Largest fraction of an iteration's backward aperture solves that "
+        "may be infeasible (dropped or cut) and still let a convergence stop "
+        "through (default 0 = strict; e.g. 0.001 = 0.1 %)",
+        None,
+    ),
+    (
+        "infeasibility_dump_after",
+        "[sddp] Infeasibility-loop dump threshold T: a (scene, phase[, aperture]) is "
+        "dumped to log_directory/infeasibility_loops at T, 2T, 3T, ... infeasibilities "
+        "(-1 = auto, the default: T = ceil(infeasibility_dump_factor x state variables); "
+        "0 = off)",
+        None,
+    ),
+    (
+        "infeasibility_dump_iis",
+        "[sddp] Add the conflict refiner output (CPLEX) to infeasibility-loop dumps "
+        "(default true)",
+        None,
+    ),
+    (
+        "infeasibility_dump_factor",
+        "[sddp] k of the auto infeasibility-loop threshold ceil(k x state variables) "
+        "(default 1.0)",
+        None,
+    ),
+    (
+        "infeasibility_dump_keep",
+        "[sddp] Infeasibility-loop dumps kept per key: the first plus the latest K-1 "
+        "(default 3)",
+        None,
+    ),
+    (
+        "infeasibility_dump_max_mb",
+        "[sddp] Size cap of all infeasibility-loop dumps of a run, MiB (default 2048)",
+        None,
+    ),
+    (
+        "aperture_fcut_reduced_iterations",
+        "[sddp] With feasibility_cut_reforward: iterations whose re-forward covers phases "
+        "s-1..s only (PLP DualFactIter, default 10); later ones re-forward to the last phase",
         None,
     ),
     (
         "basis_cross_mode",
         "[sddp] Cross-pass basis reuse between forward and backward solves of the same (scene, "
         "phase)",
+        None,
+    ),
+    (
+        "forward_param_profile",
+        "[sddp] Solver parameters of a seeded forward solve: `main` (default; main param_file +"
+        " typed forward options) or `warm` (dual, presolve off, warm-start sibling)",
+        None,
+    ),
+    (
+        "forward_crossover_with_simulation",
+        "[sddp] Training forward pass crosses over when a simulation pass follows (default"
+        " true; false = barrier without crossover; the simulation pass always crosses"
+        " over)",
+        None,
+    ),
+    (
+        "algorithm_switch_iteration",
+        "[sddp] Mixed LP algorithm schedule: the first N iterations (per run / cascade"
+        " level) use the configured forward/backward algorithms (e.g. barrier), then"
+        " both passes switch to algorithm_after_switch with a warm basis (0 = off)",
+        None,
+    ),
+    (
+        "algorithm_after_switch",
+        "[sddp] LP algorithm of both passes from algorithm_switch_iteration on"
+        " (default dual)",
+        None,
+    ),
+    (
+        "simulation_state_mode",
+        "[sddp] State trajectory of the simulation pass: `training` (default; the last"
+        " training forward states, when the free simulation departs from a converged"
+        " training) or `free` (re-optimised)",
+        None,
+    ),
+    (
+        "simulation_ub_check",
+        "[sddp] Simulation vs training upper bound check: `warn_and_unconverge`"
+        " (default), `warn` or `off`",
         None,
     ),
     ("low_memory_mode", "[sddp] One of `off` or `compress`", None),
@@ -2797,6 +3830,137 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "forward_fail_stop",
         "[sddp] Stop the forward pass of a scene at the first infeasible phase (default true; "
         "false = PLP-style backtracking)",
+        None,
+    ),
+    (
+        "forward_no_progress_stop",
+        "[sddp] Declare a scene infeasible when a forward backtrack makes no progress "
+        "(default true; false = loop until forward_max_attempts)",
+        None,
+    ),
+    (
+        "forward_snap_tol",
+        "[sddp] Relative state move below which a no-progress backtrack re-solves the "
+        "phase cold at the repaired state (default 1e-6; 0 = off)",
+        None,
+    ),
+    (
+        "forward_tolerance_factor",
+        "[sddp] Forward tolerance accept: an elastic repair V (unit-cut units) of at "
+        "most this many solver feasibility tolerances is accepted, no fcut, no "
+        "backtrack (default 10; 0 = off)",
+        None,
+    ),
+    (
+        "forward_roundoff_factor",
+        "[sddp] Forward tolerance accept: an elastic repair V of at most this factor "
+        "x eps x |cut rhs| is roundoff and accepted (default 1000; 0 = off)",
+        None,
+    ),
+    (
+        "fcut_inward_margin",
+        "[sddp] Inward margin of forward feasibility cuts, in solver feasibility "
+        "tolerances, so the next trial state lands strictly inside (default 0 = off)",
+        None,
+    ),
+    (
+        "fcut_deepen",
+        "[sddp] Raise each aggregated forward feasibility cut to the deepest valid "
+        "right-hand side over the infeasible phase's feasible region (default true)",
+        None,
+    ),
+    (
+        "fcut_skip_implied",
+        "[sddp] Skip forward feasibility-cut rows an installed fcut already implies; "
+        "they no longer count as backtrack progress (default true)",
+        None,
+    ),
+    (
+        "fcut_box_check",
+        "[sddp] Limit new feasibility cuts to the previous phase box: 'clip' "
+        "(default; box maximum, minimal joint shift, residual logged) or 'off'",
+        None,
+    ),
+    (
+        "elastic_algorithm",
+        "[sddp] LP algorithm of pass 1 of the forward elastic clone: 'dual' "
+        "(default), 'inherit' (the forward algorithm), 'primal', 'barrier' "
+        "or 'auto'",
+        None,
+    ),
+    (
+        "elastic_second_pass",
+        "[sddp] Second solve of the forward elastic clone, warm from pass 1: "
+        "'dual' (default), 'crossover' (warm primal) or 'none' (legacy)",
+        None,
+    ),
+    (
+        "forward_accept_elastic",
+        "[sddp] Accept the priced elastic repair of a phase at a forward "
+        "no-progress point (slacks at demand_fail_cost x energy factor, "
+        "penalty in the UB): 'box_clipped' (default), 'always' or 'never'",
+        None,
+    ),
+    (
+        "elastic_energy_alpha",
+        "[sddp] Energy share of the elastic slack price in [0, 1]: "
+        "(1 - alpha) * elastic_base_cost + alpha * energy weight (default 1)",
+        None,
+    ),
+    (
+        "elastic_base_cost",
+        "[sddp] Uniform part of the elastic slack price blended by "
+        "elastic_energy_alpha (default 1)",
+        None,
+    ),
+    (
+        "fcut_strip_edge_duals",
+        "[sddp] Evaluate elastic states parked at emin/emax just inside their box "
+        "so their degenerate duals do not enter feasibility cuts (default true)",
+        None,
+    ),
+    (
+        "fcut_slack_cost_factor",
+        "[sddp] Cost factor of the elastic slacks on installed fcut rows, relative "
+        "to the state slack (default 2; 1 = legacy tie)",
+        None,
+    ),
+    (
+        "fcut_edge_nudge_shrink",
+        "[sddp] When the box-edge nudge eats the whole elastic repair, re-solve "
+        "inside the box with the nudge scaled to this fraction of the repair "
+        "(default 0.05, in [0, 0.45]; 0 = legacy at-trial edge duals)",
+        None,
+    ),
+    (
+        "fcut_edge_dual_mode",
+        "[sddp] Box-edge dual handling of the elastic feasibility cuts: "
+        "'nudge' (default, sparse support), 'free_bound' (exact, no extra "
+        "solve), 'rc_strip' (exact post-process), 'both' or 'off' (legacy)",
+        None,
+    ),
+    (
+        "share_cut_own_scene",
+        "[sddp] Multicut broadcast also re-installs each cut on the scene that "
+        "produced it, a repeated row (default false; true = legacy, #961)",
+        None,
+    ),
+    (
+        "multi_cut_projection",
+        "[sddp] Replace each multi_cut per-state bound by the projection of the phase's "
+        "feasible region on that state; drop it when the state is substitutable (default true)",
+        None,
+    ),
+    (
+        "cut_coeff_rel_eps",
+        "[sddp] Drop a cut term when |coef| x box width is below this fraction of the row's "
+        "largest such product, relaxing the bound by its worst case (default 1e-9; 0 = off)",
+        None,
+    ),
+    (
+        "cut_coeff_safe_drop",
+        "[sddp] Relax the cut bound by the worst case over the box of every dropped "
+        "coefficient (default true; false = legacy plain drop)",
         None,
     ),
     (
@@ -2852,13 +4016,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ("markov_transition", "[sddp] Markov transition matrix (JSON value)", None),
     (
         "fact_eps",
-        "[sddp] PLP FactEPS tolerance for `state_repair` / `farkas_recursive`",
+        "[sddp] PLP FactEPS tolerance for `state_repair` / `elastic_recursive`",
         None,
     ),
     (
         "fact_max_cycles",
         "[sddp] PLP FactMXC per-(scene, phase) solve-cycle cap for `state_repair` / "
-        "`farkas_recursive`",
+        "`elastic_recursive`",
         None,
     ),
     (
@@ -2880,6 +4044,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "release_after_alpha",
         "[sddp] Release low-memory backends right after alpha registration (default true)",
+        None,
+    ),
+    (
+        "share_cell_scales",
+        "[sddp] Share the cell scale vectors across the scenes of a phase under "
+        "compress (default true)",
         None,
     ),
     # -- SolverOptions -----------------------------------------------
@@ -2907,7 +4077,10 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ),
     (
         "solver_max_fallbacks",
-        "[solver] On non-optimal exit, cycle through barrier → dual → primal up to this many times",
+        (
+            "[solver] On non-optimal exit, cycle through barrier → dual → primal up "
+            "to this many times"
+        ),
         None,
     ),
     (
@@ -2935,6 +4108,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "solver_barrier_solver",
         "[solver] HiGHS only: interior-point code used by algorithm=barrier",
+        None,
+    ),
+    (
+        "solver_dual_pricing",
+        "[solver] Dual simplex pricing: `auto`, `dantzig`, `devex` or `steepest` (CPLEX"
+        " DGradient, HiGHS dual edge weights; others ignore it; unset = solver default)",
         None,
     ),
     (
@@ -2968,6 +4147,12 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "solver_accept_optimal_infeas",
         "[solver] CPLEX: accept OPTIMAL_INFEAS as optimal (default true)",
+        None,
+    ),
+    (
+        "solver_reset_native_params",
+        "[solver] CPLEX, HiGHS: reset the solver parameters to their defaults before each"
+        " apply, so a solve never inherits an earlier bundle's settings (default true)",
         None,
     ),
 ]

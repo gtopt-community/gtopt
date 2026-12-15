@@ -25,9 +25,12 @@ namespace gtopt
 // clang-format off
 inline constexpr std::array k_cascade_default_specs {
     defaults_spec::boolean("cascade", "write-level-outputs", "Write the outputs of every cascade level"),
+    defaults_spec::boolean("cascade", "reenter-changed-levels", "Restart re-enters a done level whose stopping options changed"),
     defaults_spec::enumeration<ModelOptionsInherit>("cascade", "model-options-inherit", "What a level's model_options merge onto"),
     defaults_spec::integer("cascade", "inherit-optimality-cuts", defaults_range::any, "", "Optimality cuts a level inherits from the previous one (0 = none)"),
+    defaults_spec::integer("cascade", "inherit-feasibility-cuts", defaults_range::any, "", "Feasibility cuts a level inherits from the previous one (0 = none)"),
     defaults_spec::enumeration<CutMissingKeyMode>("cascade", "inherit-cuts-missing-key", "Inherited cut with an unresolved state key"),
+    defaults_spec::boolean("cascade", "lazy-base-build", "Build the base LP only at the first level that solves the full system"),
 };
 // clang-format on
 

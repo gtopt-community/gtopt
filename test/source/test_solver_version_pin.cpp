@@ -19,7 +19,9 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/closed_runtime.hpp>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/platform/platform.hpp>
 #include <gtopt/plugin_check_default.hpp>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -633,6 +635,67 @@ TEST_CASE("check_solver_library_identity decision")  // NOLINT
   }
 }
 
+TEST_CASE("check_solver_library_identity - Mach-O UUID")  // NOLINT
+{
+  // macOS records (PluginLinkedLibraries.cmake via otool): soname = the
+  // install name, build_id = LC_UUID; the loaded side comes from the
+  // in-memory header (find_loaded_object_dladdr).  Same semantics as ELF.
+  const std::vector<LinkedLibraryRecord> linked {
+      {
+          .soname = "/opt/homebrew/opt/highs/lib/libhighs.1.16.dylib",
+          .build_id = "00112233445566778899aabbccddeeff",
+          .path = "/opt/homebrew/Cellar/highs/1.16.1/lib/libhighs.1.16.1.dylib",
+      },
+  };
+  LoadedLibraryIdentity loaded {
+      // dyld's canonical path: another file name than the record's.
+      .path = "/opt/homebrew/Cellar/highs/1.16.1/lib/libhighs.1.16.dylib",
+      .soname = "/opt/homebrew/opt/highs/lib/libhighs.1.16.dylib",
+      .build_id = "00112233445566778899aabbccddeeff",
+  };
+  const auto check = [&linked](const LoadedLibraryIdentity& l)
+  {
+    return check_solver_library_identity(
+        "highs", &linked, l, /*statically_linked=*/false, {}, k_err);
+  };
+
+  SUBCASE("matched by install name, same UUID: verified")
+  {
+    CHECK(match_linked_library(linked, loaded) == linked.data());
+    const auto d = check(loaded);
+    CHECK(d.verdict == IntegrityVerdict::ok);
+    CHECK(d.status == "verified");
+  }
+
+  SUBCASE("same install name, other UUID: refused")
+  {
+    loaded.build_id = "ffeeddccbbaa99887766554433221100";
+    const auto d = check(loaded);
+    CHECK(d.verdict == IntegrityVerdict::refuse);
+    CHECK(d.status == "FOREIGN");
+  }
+
+  SUBCASE("image without LC_UUID: unverified, refused")
+  {
+    loaded.build_id.clear();
+    const auto d = check(loaded);
+    CHECK(d.verdict == IntegrityVerdict::refuse);
+    CHECK(d.status == "unverified");
+  }
+
+  SUBCASE("another library (other install name and file): refused")
+  {
+    const LoadedLibraryIdentity foreign {
+        .path = "/tmp/evil/libhighs.dylib",
+        .soname = "@rpath/libhighs.dylib",
+        .build_id = "00112233445566778899aabbccddeeff",
+    };
+    const auto d = check(foreign);
+    CHECK(d.verdict == IntegrityVerdict::refuse);
+    CHECK(d.status == "FOREIGN");
+  }
+}
+
 TEST_CASE("check_solver_library_identity - full-library hash")  // NOLINT
 {
   // GTOPT_SOLVER_LIB_FULL_HASH=ON: the record carries both the build-id and
@@ -735,6 +798,12 @@ TEST_CASE("SolverRegistry - solver library identity is verified")  // NOLINT
       CHECK(lib.identity_check.verdict != IntegrityVerdict::refuse);
       if (lib.statically_linked) {
         CHECK(lib.identity_check.status == "static");
+      } else if (gtopt::platform::is_windows) {
+        // Known gap of the Windows port: no table of the DLLs a plugin was
+        // linked against yet (the ELF/Mach-O check reads the build-id /
+        // UUID), so the identity is reported, not verified.  Update this
+        // when the PE check lands.
+        CHECK(lib.identity_check.status == "unchecked (no PE table)");
       } else if (!lib.library_path.empty() && lib.reported) {
         CHECK(lib.identity_check.status
               == (k_solver_lib_full_hash ? "verified, sha256 verified"

@@ -246,7 +246,8 @@ TEST_CASE("cut_audit parquet: the Python-written fixture hashes the same")
     return;
   }
   const auto c = cuts::read_cut_file(pq);
-  REQUIRE_MESSAGE(c.has_value(), c.error());
+  REQUIRE_MESSAGE(c.has_value(),
+                  (c ? std::string {} : std::string {c.error()}));
   CHECK(c->format == cuts::CutFileFormat::parquet);
   CHECK(cuts::payload_sha256(c->table) == p2_expected("basic_payload_sha256"));
 }
@@ -689,7 +690,8 @@ TEST_CASE("cut_audit splice: hot-start plan")  // NOLINT
   {
     const auto plan = cuts::plan_splice(
         *src, &same_units, tgt, {}, cuts::SpliceMode::automatic, hot);
-    REQUIRE_MESSAGE(plan.has_value(), plan.error());
+    REQUIRE_MESSAGE(plan.has_value(),
+                    (plan ? std::string {} : std::string {plan.error()}));
     CHECK(plan->identity());
     CHECK_FALSE(plan->select_phase.has_value());
     CHECK(plan->phase_time_factor.size() == 3);
@@ -852,7 +854,8 @@ TEST_CASE("cut_audit splice: hot-start parity with the Python tool")  // NOLINT
                                       ov,
                                       cuts::SpliceMode::automatic,
                                       cuts::SpliceRole::hot_start);
-  REQUIRE_MESSAGE(plan.has_value(), plan.error());
+  REQUIRE_MESSAGE(plan.has_value(),
+                  (plan ? std::string {} : std::string {plan.error()}));
   CHECK(plan->phase_time_factor.at(1) == 1.0185185185185186);
   CHECK(plan->phase_time_factor.at(2) == 0.9605370116344053);
   auto ops = p2_slurp(p2_fixtures() / p2_expected("hot_start_operations_file"));

@@ -14,12 +14,11 @@
  * an argument vector and capture the output streams instead of spawning
  * the process.
  *
- * Exit codes (shared with `gtopt_main` / `classify_error_exit_code`):
- *   0 = success (optimal solution, or an informational command)
- *   1 = non-optimal solution, CLI parse error, or a failed info command
- *   2 = input error (missing file, invalid JSON, bad options, a solver
- *       plugin refused under `--plugin-trust strict`)
- *   3 = internal error (unexpected exception, solver crash)
+ * Exit codes: the one table is `gtopt::ExitCode` (gtopt/exit_code.hpp,
+ * docs/usage.md "Exit codes"): 0 success, 1 non-optimal or a failed info
+ * command, 2 usage or input error, 3 internal error, 4 stopped on request
+ * (outputs complete), 5 stopped with outputs incomplete, 6 forced exit,
+ * 7 output failure (stdout closed early).
  */
 
 #pragma once
@@ -69,6 +68,14 @@ void print_cli_help(std::ostream& out, const cli::options_description& desc);
 /// `--json-schema [NAME]`: dump the JSON Schema of the input model.
 /// @return 0 on success, 1 for an unknown schema name.
 [[nodiscard]] int print_json_schema(std::string_view name, std::ostream& out);
+
+/// `--dump-case`: merge @p files with the merge_by_uid rule
+/// (merge_by_uid.hpp) and print `CaseMerger::report_json()` on @p out.
+/// 0 when they merge, 2 (input error) on a conflict or an unreadable
+/// file, usage error without files.
+[[nodiscard]] int dump_case(const std::vector<std::string>& files,
+                            std::ostream& out,
+                            std::ostream& err);
 
 /**
  * @brief Full command-line entry point of the gtopt binary.

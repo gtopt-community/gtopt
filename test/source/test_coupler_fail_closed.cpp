@@ -22,14 +22,14 @@
 #include <string>
 #include <string_view>
 
-#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
-#include <gtopt/json/json_system.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
+
+#include "json_parse_helpers.hpp"
 
 using namespace gtopt;
 
@@ -60,7 +60,7 @@ Simulation make_stages_simulation(int nstages)
 /// physical objective (NaN when not optimal).
 double solve_obj(std::string_view system_json, int nstages = 2)
 {
-  const auto sys = daw::json::from_json<System>(system_json);
+  const auto sys = gtopt::test_json::system_from_json(system_json);
   const auto simulation = make_stages_simulation(nstages);
   PlanningOptions popts;
   popts.model_options.demand_fail_cost = 1000.0;
@@ -88,7 +88,7 @@ ValidationResult validate_json(std::string_view system_json)
 {
   Planning planning;
   planning.simulation = make_stages_simulation(2);
-  planning.system = daw::json::from_json<System>(system_json);
+  planning.system = gtopt::test_json::system_from_json(system_json);
   return validate_planning(planning);
 }
 

@@ -46,12 +46,13 @@ compression (`.gz`, `.zst`, ...) extensions are replaced:
 
 | Model file                           | JSON sidecar                        | Parquet tables (`full`) |
 |--------------------------------------|-------------------------------------|-------------------------|
-| `model.lp` (single scene/phase)      | `model.scales.json`                 | `model.scales_cols.parquet`, `model.scales_rows.parquet` |
+| `model.lp.zst` (single scene/phase, default codec) | `model.scales.json`     | `model.scales_cols.parquet`, `model.scales_rows.parquet` |
 | `model.mps.gz` (`--lp-compression gzip`) | `model.scales.json.gz`          | `model.scales_cols.parquet`, `model.scales_rows.parquet` |
-| `model_scene_S_phase_P.lp` (several) | `model_scene_S_phase_P.scales.json` | `model_scene_S_phase_P.scales_cols.parquet`, ... |
+| `model_scene_S_phase_P.lp.zst` (several) | `model_scene_S_phase_P.scales.json` | `model_scene_S_phase_P.scales_cols.parquet`, ... |
 
-With `--lp-compression` the JSON is compressed with the same codec as the
-model file.  The Parquet tables are always zstd-compressed internally and
+The model file is compressed by default (`zstd`, see `lp_compression`); the
+JSON sidecar is compressed only when `--lp-compression` is given
+explicitly, with the same codec as the model file.  The Parquet tables are always zstd-compressed internally and
 keep their name.
 
 A failure to write the sidecar is logged as a warning; it never aborts the

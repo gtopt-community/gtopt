@@ -288,6 +288,35 @@ def failed() -> RunState:
     )
 
 
+def progress_running() -> RunState:
+    """A computation that publishes only the generic ``progress`` block
+    (a DAE integration, as gtopt-stability writes it)."""
+    return RunState(
+        case_name="ieee_9b_transient",
+        elapsed=42.0,
+        status={
+            "status": "running",
+            "elapsed_s": 42.0,
+            "progress": {
+                "kind": "dae",
+                "label": "fault bus 7",
+                "unit": "s",
+                "t_start": 0.0,
+                "t": 2.5,
+                "t_end": 10.0,
+                "steps": 1500,
+                "rejected": 12,
+                "iterations": 4200,
+                "factorizations": 37,
+                "events": 3,
+                "eta_s": 126.0,
+            },
+            "realtime": _realtime(),
+        },
+        plan=plan_from_log([]),
+    )
+
+
 #: Golden-frame scenarios: name -> builder.
 SCENARIOS = {
     "no_data": no_data,
@@ -295,6 +324,7 @@ SCENARIOS = {
     "sddp_running": sddp_running,
     "sddp_converged": sddp_converged,
     "failed": failed,
+    "progress_running": progress_running,
 }
 
 #: Extra views, rendered at 120 columns in colour only.

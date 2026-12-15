@@ -24,6 +24,8 @@
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_json_io.hpp>
 
+#include "tmp_dir_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -49,7 +51,7 @@ TEST_CASE(  // NOLINT
     "(daw_json_link #474 regression)")
 {
   const auto tmpdir =
-      std::filesystem::temp_directory_path() / "gtopt_test_parse_long_mantissa";
+      gtopt::test::unique_test_path("gtopt_test_parse_long_mantissa");
   std::filesystem::create_directories(tmpdir);
   const auto path = (tmpdir / "long_mantissa.json").string();
   std::ofstream(path) << kLongMantissaJson;

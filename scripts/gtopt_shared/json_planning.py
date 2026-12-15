@@ -31,6 +31,7 @@ def write_planning(
     output_path: str | Path,
     *,
     credential: bool = True,
+    compress_csv: str | None = None,
 ) -> Path:
     """Write a gtopt planning dict to ``output_path`` (parents created).
 
@@ -46,6 +47,9 @@ def write_planning(
     written next to the JSON per :mod:`gtopt_shared.case_credential`
     settings (``credential=False`` or ``--no-case-credential`` skip it),
     so it pins the JSON and every table already in ``input_directory``.
+    Before that the CSV tables of the input directories are stored by the
+    ``--compress-csv`` rule (:mod:`gtopt_shared.case_csv`; *compress_csv*
+    overrides the process-wide mode).
     """
     # Imported lazily so importing this module doesn't transitively pull
     # pyarrow when callers only need ``build_json_item``.
@@ -61,6 +65,10 @@ def write_planning(
         json.dump(cleaned, fh, indent=2)
         fh.write("\n")
     logger.info("wrote gtopt planning: %s", output_path)
+    # pylint: disable-next=import-outside-toplevel
+    from gtopt_shared.case_csv import compress_planning_tables
+
+    compress_planning_tables(output_path, cleaned, compress_csv)
     if credential:
         # pylint: disable-next=import-outside-toplevel
         from gtopt_shared.case_credential import emit_case_credential

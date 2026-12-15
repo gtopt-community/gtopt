@@ -39,10 +39,28 @@ def test_management_factor_emits_emin(tmp_path: Path) -> None:
     writer = DemandWriter(options={"output_dir": tmp_path, "management_factor": 0.25})
     items = [_dem(1, [1, 2]), _dem(0, [1])]
     arr = writer.to_json_array(items)
-    assert arr == [{"uid": 1, "name": "D1", "bus": 1, "lmax": "lmax", "emin": "emin"}]
+    assert arr == [
+        {
+            "uid": 1,
+            "name": "D1",
+            "bus": 1,
+            "lmax": "lmax",
+            "emin": "emin",
+            "emin_mode": "lman",
+        }
+    ]
     df, de = writer.to_dataframe([_dem(1, [1, 2])])
     assert df["uid:1"].tolist() == [7.5, 7.5]
     assert not de.empty
+
+
+def test_no_management_factor_emits_no_emin_mode(tmp_path: Path) -> None:
+    """Without a managed share there is no emin and no emin_mode."""
+    writer = DemandWriter(options={"output_dir": tmp_path})
+    arr = writer.to_json_array([_dem(1, [1, 2])])
+    assert len(arr) == 1
+    assert "emin" not in arr[0]
+    assert "emin_mode" not in arr[0]
 
 
 class _Costs:

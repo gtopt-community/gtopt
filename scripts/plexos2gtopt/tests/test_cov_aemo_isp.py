@@ -21,8 +21,10 @@ from plexos2gtopt.aemo_isp import (
     IspCase,
     IspCaseOptions,
     IspResolver,
+    MissingTraceError,
     PumpGen,
     build_dispatch_case,
+    check_missing_traces,
     write_case,
 )
 from plexos2gtopt.isp_traces import TraceLocator
@@ -90,9 +92,22 @@ def test_resolver_hourly_default_and_yearly_trace(
     assert np.allclose(res.hourly(g, "Max Energy Year", D0, 1), 3.5)
     res.filename["MEY"] = "Traces\\yearly\\nocol.csv"
     assert np.allclose(res.hourly(g, "Max Energy Year", D0, 1), 0.0)
+    assert res.missing_columns == {("Traces\\yearly\\nocol.csv", "G1")}
+    assert "has no column 'G1'" in caplog.text
     assert np.allclose(res.hourly(g, "Max Capacity", D0, 2), 0.0)
-    assert res.missing_hits == 2
+    assert res.missing_hits == 3
     assert caplog.text.count("trace for Data File 'Gone' not found") == 1
+    # default policy: the missing file and column are an error (#871)
+    with pytest.raises(MissingTraceError) as err:
+        check_missing_traces(res, "error")
+    msg = str(err.value)
+    assert "2 ISP trace(s)" in msg
+    assert "Data File 'Gone'" in msg
+    assert "no column 'G1'" in msg
+    assert "--missing-traces zero" in msg
+    check_missing_traces(res, "zero")  # opt-in: zero-fill, no error
+    with pytest.raises(ValueError, match="missing_traces must be"):
+        check_missing_traces(res, "ignore")
 
 
 # ---------------------------------------------------------------------------

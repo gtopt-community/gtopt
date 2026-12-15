@@ -9,16 +9,25 @@
 // survive canonical -> dialect -> canonical unchanged, and the dialect
 // form must parse to the same elements as the canonical form.
 
+#include <algorithm>
 #include <array>
+#include <format>
+#include <map>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <vector>
 
 #include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
+#include <gtopt/ampl_dispatch_registry.hpp>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_system.hpp>
 #include <gtopt/json_canonicalize.hpp>
 #include <gtopt/names_registry.hpp>
+#include <gtopt/planning_options_lp.hpp>
+#include <gtopt/simulation_lp.hpp>
 
 using namespace gtopt;
 
@@ -144,6 +153,120 @@ constexpr std::array<std::string_view, 8> kDialects {
     "ucjl",
 };
 
+// ── Reflection of the element JSON contracts ────────────────────────────
+//
+// The canonicaliser itself is class-blind (it rewrites keys of a raw JSON
+// text), so the completeness check reads the field names straight from
+// the daw::json contracts: every `json_array_null<"<class>_array", ...>`
+// member of the System contract is an element class, and the member
+// names of the element's own `json_member_list` are its JSON fields.
+
+template<typename T>
+struct VectorValue
+{
+  static constexpr bool value = false;
+};
+
+template<typename T, typename A>
+struct VectorValue<std::vector<T, A>>
+{
+  static constexpr bool value = true;
+  using type = T;
+};
+
+/// Class name -> JSON field / AMPL parameter names (contract order, then
+/// the AMPL-only parameters).
+using ClassFields =
+    std::map<std::string, std::vector<std::string>, std::less<>>;
+
+template<typename Member>
+[[nodiscard]] constexpr std::string_view member_name() noexcept
+{
+  return {Member::name.data(), Member::name.size()};
+}
+
+template<typename... Members>
+[[nodiscard]] std::vector<std::string> contract_member_names(
+    const daw::json::json_member_list<Members...>* /*tag*/)
+{
+  return {std::string {member_name<Members>()}...};
+}
+
+template<typename T>
+[[nodiscard]] std::vector<std::string> contract_fields()
+{
+  using List = daw::json::json_data_contract<T>::type;
+  return contract_member_names(static_cast<const List*>(nullptr));
+}
+
+template<typename Member>
+void add_element_class(ClassFields& out)
+{
+  using Parsed = Member::parse_to_t;
+  if constexpr (VectorValue<Parsed>::value) {
+    using Element = VectorValue<Parsed>::type;
+    if constexpr (std::is_class_v<Element>
+                  && !std::is_same_v<Element, std::string>)
+    {
+      constexpr std::string_view suffix {"_array"};
+      const auto name = member_name<Member>();
+      if (name.ends_with(suffix)) {
+        out.emplace(std::string {name.substr(0, name.size() - suffix.size())},
+                    contract_fields<Element>());
+      }
+    }
+  }
+}
+
+template<typename... Members>
+void add_element_classes(ClassFields& out,
+                         const daw::json::json_member_list<Members...>* /*tag*/)
+{
+  (add_element_class<Members>(out), ...);
+}
+
+/// Every element class of the System contract with its JSON fields, plus
+/// the AMPL parameters of `register_ampl_param_dispatchers` (user
+/// constraints resolve their attribute names through the same registry,
+/// `NamesRegistry::canonical_for(class, alias)`).
+[[nodiscard]] ClassFields element_classes_and_ampl_params()
+{
+  ClassFields out;
+  using SystemList = daw::json::json_data_contract<System>::type;
+  add_element_classes(out, static_cast<const SystemList*>(nullptr));
+
+  const Simulation simulation {
+      .block_array = {{.uid = Uid {1}, .duration = 1}},
+      .stage_array = {{.uid = Uid {1}, .first_block = 0, .count_block = 1}},
+      .scenario_array = {{.uid = Uid {0}}},
+  };
+  const PlanningOptionsLP options;
+  SimulationLP simulation_lp(simulation, options);
+  register_ampl_param_dispatchers(simulation_lp);
+  for (const auto& [key, fn] : simulation_lp.ampl_params()) {
+    auto& fields = out[std::string {key.class_name}];
+    if (!std::ranges::contains(fields, key.attribute)) {
+      fields.emplace_back(key.attribute);
+    }
+  }
+  return out;
+}
+
+/// Paste-ready `passthrough[]` row for the failure message.
+[[nodiscard]] std::string passthrough_row(std::string_view dialect,
+                                          std::string_view klass,
+                                          const std::vector<std::string>& f)
+{
+  std::string fields;
+  for (const auto& name : f) {
+    fields += std::format("{}\"{}\"", fields.empty() ? "" : ", ", name);
+  }
+  return std::format(R"({{"dialect": "{}", "class": "{}", "fields": [{}]}})",
+                     dialect,
+                     klass,
+                     fields);
+}
+
 }  // namespace
 }  // namespace test_naming_dialects_new_elements_detail
 
@@ -263,4 +386,133 @@ TEST_CASE(  // NOLINT
     CHECK(lng.eini.has_value());
     CHECK(lng.spillway_cost.has_value());
   }
+}
+
+TEST_CASE(  // NOLINT
+    "naming dialects — every dialect decides every element field and AMPL "
+    "parameter")
+{
+  using test_naming_dialects_new_elements_detail::
+      element_classes_and_ampl_params;
+  using test_naming_dialects_new_elements_detail::kDialects;
+  using test_naming_dialects_new_elements_detail::passthrough_row;
+
+  const auto& registry = NamesRegistry::instance();
+  const auto classes = element_classes_and_ampl_params();
+
+  // The reflection must see the element set, newer classes included.
+  for (const std::string_view klass :
+       {"generator",         "lng_terminal",      "allowance_pool",
+        "inertia_zone",      "inertia_provision", "reserve_zone",
+        "reserve_provision", "reserve_market",    "volume_right",
+        "flow_right",        "thermal_storage",   "hydrogen_demand",
+        "ammonia_node",      "commodity_storage", "carrier_converter",
+        "carrier_process",   "gas_node",          "gas_compressor",
+        "gas_turbine",       "line_commitment",   "decision_variable",
+        "emission_zone",     "emission_source",   "fuel"})
+  {
+    CAPTURE(klass);
+    CHECK(classes.contains(klass));
+  }
+  REQUIRE(classes.size() >= 50);
+  // ... with fields and AMPL-only parameters.
+  CHECK(std::ranges::contains(classes.at("battery"),
+                              std::string_view {"pmax_charge"}));
+  CHECK(
+      std::ranges::contains(classes.at("line"), std::string_view {"max_flow"}));
+
+  // The dictionary's dialect set is the documented one.
+  const auto dialects = registry.dialects();
+  CHECK(dialects.size() == kDialects.size());
+  for (const auto dialect : kDialects) {
+    CAPTURE(dialect);
+    CHECK(registry.has_dialect(dialect));
+  }
+
+  std::vector<std::string> missing;
+  std::vector<std::string> contradictions;
+  for (const auto dialect : dialects) {
+    for (const auto& [klass, fields] : classes) {
+      const auto pt = registry.passthrough().find(
+          std::make_pair(std::string {dialect}, klass));
+      const auto* declared =
+          pt != registry.passthrough().end() ? &pt->second : nullptr;
+      const bool wildcard = declared != nullptr
+          && std::ranges::contains(*declared, NamesRegistry::kPassthroughAll);
+
+      bool any_alias = false;
+      std::vector<std::string> undecided;
+      for (const auto& field : fields) {
+        const bool aliased = registry.alias_for(field, dialect).has_value()
+            || registry.has_class_alias(dialect, klass, field);
+        any_alias = any_alias || aliased;
+        const bool listed =
+            declared != nullptr && std::ranges::contains(*declared, field);
+        if (aliased && listed) {
+          contradictions.push_back(
+              std::format("{}: {}.{} is aliased and declared pass-through",
+                          dialect,
+                          klass,
+                          field));
+        }
+        if (!aliased && !registry.is_passthrough(dialect, klass, field)) {
+          undecided.push_back(field);
+        }
+      }
+      if (wildcard && any_alias) {
+        contradictions.push_back(std::format(
+            "{}: class {} is declared [\"*\"] but the dialect aliases some "
+            "of its fields — list the pass-through fields instead",
+            dialect,
+            klass));
+      }
+      if (!undecided.empty()) {
+        // A class the dialect never names is suggested as a wildcard.
+        missing.push_back(
+            passthrough_row(dialect,
+                            klass,
+                            !any_alias && declared == nullptr
+                                    && undecided.size() == fields.size()
+                                ? std::vector<std::string> {std::string {
+                                      NamesRegistry::kPassthroughAll}}
+                                : undecided));
+      }
+    }
+  }
+
+  // Declarations must name a real class / field (no stale rows after a
+  // rename or removal).
+  std::vector<std::string> stale;
+  for (const auto& [key, fields] : registry.passthrough()) {
+    const auto& [dialect, klass] = key;
+    const auto it = classes.find(klass);
+    if (it == classes.end()) {
+      stale.push_back(std::format("{}: unknown class {}", dialect, klass));
+      continue;
+    }
+    for (const auto& field : fields) {
+      if (field != NamesRegistry::kPassthroughAll
+          && !std::ranges::contains(it->second, field))
+      {
+        stale.push_back(
+            std::format("{}: unknown field {}.{}", dialect, klass, field));
+      }
+    }
+  }
+
+  for (const auto& row : missing) {
+    FAIL_CHECK(
+        "undecided dialect entries — add aliases or this "
+        "passthrough[] row to share/gtopt/naming_dialects.json: "
+        << row);
+  }
+  for (const auto& c : contradictions) {
+    FAIL_CHECK("contradictory naming_dialects.json entry: " << c);
+  }
+  for (const auto& s : stale) {
+    FAIL_CHECK("stale passthrough[] declaration: " << s);
+  }
+  CHECK(missing.empty());
+  CHECK(contradictions.empty());
+  CHECK(stale.empty());
 }

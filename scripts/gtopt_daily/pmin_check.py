@@ -162,8 +162,8 @@ def reconcile_pmin(
     smax = _scalar_upper(system)
     committed: dict[int, int] = {}
     for c in system.get("commitment_array", []):
-        g = c.get("generator")
-        if isinstance(g, int):
+        g = _gen_uid(system, c.get("generator"))
+        if g is not None:
             committed[int(c["uid"])] = g
     rep: dict[str, Any] = {
         "generator_pmin_units": [],
@@ -238,6 +238,23 @@ def reconcile_pmin(
         stages = np.array([k[0] for k in sorted(keys, key=lambda k: k[1])])
         _reconcile_commitments(system, in_dir, stages, pmax, smax, rep)
     return rep
+
+
+def _gen_uid(system: dict[str, Any], ref: Any) -> int | None:
+    """Generator uid of a ``Commitment.generator`` reference (uid or name).
+
+    The PLP base refers by uid; the PCP base (``--base pcp``) keeps the
+    PCP's name references, which must be checked just the same.
+    """
+    if isinstance(ref, bool):
+        return None
+    if isinstance(ref, int):
+        return ref
+    if isinstance(ref, str):
+        for g in system["generator_array"]:
+            if g.get("name") == ref:
+                return int(g["uid"])
+    return None
 
 
 def _gen(system: dict[str, Any], uid: int) -> dict[str, Any]:
@@ -409,8 +426,8 @@ def _reconcile_commitments(
     initial: list[dict[str, Any]] = []
     ramp: list[dict[str, Any]] = []
     for c in system.get("commitment_array", []):
-        gen = c.get("generator")
-        if not isinstance(gen, int) or gen not in gens:
+        gen = _gen_uid(system, c.get("generator"))
+        if gen is None or gen not in gens:
             continue
         cuid = int(c["uid"])
         up = _upper(gen, n_hours, pmax, smax, cap)
@@ -576,8 +593,8 @@ def _move_pmin_to_commitments(
     gens = {int(g["uid"]): g for g in system["generator_array"]}
     first: dict[int, dict[str, Any]] = {}
     for c in system.get("commitment_array", []):
-        g = c.get("generator")
-        if isinstance(g, int) and g in gens and g not in first:
+        g = _gen_uid(system, c.get("generator"))
+        if g is not None and g in gens and g not in first:
             first[g] = c
     gpath = in_dir / "Generator" / "pmin.parquet"
     cpath = in_dir / "Commitment" / "pmin.parquet"
@@ -712,8 +729,8 @@ def _fixed_off(system: dict[str, Any], in_dir: Path, n_hours: int) -> pd.DataFra
     fs = _read(in_dir / "Commitment" / "fixed_status.parquet")
     rows = []
     for c in system.get("commitment_array", []):
-        g, v = c.get("generator"), c.get("fixed_status")
-        if not isinstance(g, int):
+        g, v = _gen_uid(system, c.get("generator")), c.get("fixed_status")
+        if g is None:
             continue
         if _is_num(v) and float(v) < 0.5:
             rows.append(pd.DataFrame({"block": np.arange(1, n_hours + 1), "uid": g}))

@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <vector>
 
 namespace gtopt
@@ -109,7 +110,18 @@ public:
   using std::vector<T>::get_allocator;
   using std::vector<T>::front;
   using std::vector<T>::back;
-  using std::vector<T>::data;
+  // data(): not for T = bool (std::vector<bool> has none in libc++;
+  // libstdc++'s is an extension)
+  [[nodiscard]] constexpr auto data() noexcept
+    requires(!std::same_as<T, bool>)
+  {
+    return std::vector<T>::data();
+  }
+  [[nodiscard]] constexpr auto data() const noexcept
+    requires(!std::same_as<T, bool>)
+  {
+    return std::vector<T>::data();
+  }
   using std::vector<T>::begin;
   using std::vector<T>::cbegin;
   using std::vector<T>::end;

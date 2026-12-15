@@ -11,12 +11,14 @@
  * constraints and relationships with other system components.
  */
 
+#include <algorithm>
+
 #include <gtopt/coupler_fail_closed.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/pump_lp.hpp>
 #include <gtopt/system_context.hpp>
-#include <spdlog/spdlog.h>
 
 namespace gtopt
 {
@@ -121,7 +123,7 @@ bool PumpLP::add_to_lp(const SystemContext& sc,
     // Conversion constraint: pump_factor/efficiency × flow - load <= 0
     // Equivalently: load >= (pump_factor / efficiency) × flow
     auto rrow = SparseRow {
-        .class_name = Element::class_name.short_name(),
+        .class_name = Element::class_name.full_name(),
         .constraint_name = ConversionName,
         .variable_uid = uid(),
         .context = make_block_context(scenario.uid(), stage.uid(), block.uid()),
@@ -140,10 +142,19 @@ bool PumpLP::add_to_lp(const SystemContext& sc,
 
     rrows[buid] = lp.add_row(std::move(rrow.less_equal(0)));
 
-    if (stage_capacity) {
+    if (stage_capacity && sc.options().lp_reduction()) {
+      // ``lp_reduction``: the single-variable ``flow ≤ capacity`` row is
+      // a column bound in disguise — tighten the waterway column's upper
+      // bound instead, as TurbineLP does (same feasible set and optimum;
+      // the shadow price moves to the column reduced cost, so no
+      // ``capacity_dual`` output).  ``min`` keeps a tighter fmax or a
+      // turbine's / second pump's capacity on the same waterway.
+      auto& fc = lp.col_at(fcol);
+      fc.uppb = std::min(fc.uppb, *stage_capacity);
+    } else if (stage_capacity) {
       auto crow =
           SparseRow {
-              .class_name = Element::class_name.short_name(),
+              .class_name = Element::class_name.full_name(),
               .constraint_name = CapacityName,
               .variable_uid = uid(),
               .context =
@@ -174,7 +185,7 @@ bool PumpLP::add_to_lp(const SystemContext& sc,
  */
 bool PumpLP::add_to_output(OutputContext& out) const
 {
-  static constexpr std::string_view cname = Element::class_name.short_name();
+  static constexpr std::string_view cname = Element::class_name.full_name();
 
   out.add_row_dual(cname, ConversionName, id(), conversion_rows);
   out.add_row_dual(cname, CapacityName, id(), capacity_rows);

@@ -69,10 +69,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <format>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/bus_lp.hpp>
@@ -116,6 +118,8 @@ struct SinkCase
   std::string_view mode {"tangent_signed_flow"};
   double eps {0.1};
   double tmax {kSinkHeadroom};
+  /// No tmax / capacity at all (unlimited flow; ``tmax`` is ignored).
+  bool unlimited {false};
   double alpha {kSinkAlphaDeep};
   std::string_view layout {};
   int secant {1};
@@ -141,6 +145,12 @@ struct SinkCase
   if (c.sos2) {
     line_extra += R"(, "loss_use_sos2": true)";
   }
+  const std::string limits = c.unlimited
+      ? std::string {}
+      : std::format(R"(, "tmax_ab": {}, "tmax_ba": {}, "capacity": {})",
+                    c.tmax,
+                    c.tmax,
+                    c.tmax);
   std::string opt_extra;
   if (c.overflow_cost) {
     opt_extra = std::format(R"(, "loss_overflow_cost": {})", *c.overflow_cost);
@@ -163,8 +173,7 @@ struct SinkCase
     "line_array": [
       {{"uid": 1, "name": "l12", "bus_a": 1, "bus_b": 2, "reactance": 0.01,
         "voltage": {}, "resistance": {}, "line_losses_mode": "{}",
-        "loss_segments": 6, "loss_envelope": {},
-        "tmax_ab": {}, "tmax_ba": {}, "capacity": {}{}}}],
+        "loss_segments": 6, "loss_envelope": {}{}{}}}],
     "demand_array": [{{"uid": 1, "name": "d2", "bus": 2, "lmax": {}}}],
     "generator_array": [
       {{"uid": 1, "name": "g1", "bus": 1, "gcost": {}, "capacity": 5000}},
@@ -183,9 +192,7 @@ struct SinkCase
       kSinkR,
       c.mode,
       kSinkRating,
-      c.tmax,
-      c.tmax,
-      c.tmax,
+      limits,
       line_extra,
       c.load,
       kSinkGcost,
@@ -206,6 +213,9 @@ struct SinkResult
   double loss {0.0};  ///< reported loss columns [MW]
   double lambda1 {0.0};  ///< bus-1 price [$/MWh]
   double lambda2 {0.0};  ///< bus-2 price [$/MWh]
+  Index ncols {0};  ///< LP columns
+  Index nrows {0};  ///< LP rows
+  double obj {0.0};  ///< objective [$]
 
   /// Fictitious loss: burned MW above the physical R·f²/V².
   [[nodiscard]] double fictitious() const
@@ -254,6 +264,9 @@ struct SinkResult
   const auto& buses = sys.elements<BusLP>();
   r.lambda1 = duals[buses[0].balance_rows_at(scenario, stage).at(buid)];
   r.lambda2 = duals[buses[1].balance_rows_at(scenario, stage).at(buid)];
+  r.ncols = li.get_numcols();
+  r.nrows = li.get_numrows();
+  r.obj = li.get_obj_value();
   return r;
 }
 
@@ -641,4 +654,346 @@ TEST_CASE(
   const auto sink = sink_solve({.fail_cost = 467.19});
   CHECK(sink.burned == doctest::Approx(kSinkCapEnv).epsilon(1e-4));
   CHECK(sink.lambda1 == doctest::Approx(-kSinkIncentive));
+}
+
+// ── Unlimited line (no tmax / capacity) with a loss_envelope ─────────
+//
+// Before the fix the overflow tier needed a finite tmax: on an unlimited
+// line the flow past the envelope rode an unbounded last segment / an
+// unbounded loss column priced only at ε (tangent_signed_flow: the |f|
+// ladder stopped at the envelope, so the envelope even capped the flow).
+// Now every PWL / tangent mode adds one unbounded overflow column past
+// the envelope, priced at loss_overflow_cost per MWh of loss.
+
+namespace
+{
+namespace penalty_sink_test
+{
+
+struct ModeRow
+{
+  std::string_view mode;
+  std::string_view layout {};
+  int secant {1};
+};
+
+struct FinitePin
+{
+  std::string_view mode;
+  std::string_view layout;
+  double tmax;
+  int secant;
+  Index ncols;
+  Index nrows;
+  double obj;
+};
+
+/// LP size and optimum of the finite-tmax fixture (deep requirement,
+/// default ε and overflow price), measured with CPLEX on master BEFORE
+/// the unlimited-line overflow tier (GTOPT_TEST_DUMP_PINS=1 re-prints
+/// them).
+[[nodiscard]] std::vector<FinitePin> finite_pins()
+{
+  return {
+      FinitePin {
+          .mode = "tangent_signed_flow",
+          .layout = "",
+          .tmax = kSinkHeadroom,
+          .secant = 1,
+          .ncols = 19,
+          .nrows = 32,
+          .obj = 139012.2999999998,
+      },
+      FinitePin {
+          .mode = "tangent_signed_flow",
+          .layout = "",
+          .tmax = kSinkHeadroom,
+          .secant = 4,
+          .ncols = 22,
+          .nrows = 32,
+          .obj = 139012.30000000168,
+      },
+      FinitePin {
+          .mode = "bidirectional",
+          .layout = "",
+          .tmax = kSinkHeadroom,
+          .secant = 1,
+          .ncols = 39,
+          .nrows = 11,
+          .obj = 138925.01622222178,
+      },
+      FinitePin {
+          .mode = "piecewise",
+          .layout = "uniform",
+          .tmax = kSinkHeadroom,
+          .secant = 1,
+          .ncols = 39,
+          .nrows = 11,
+          .obj = 138925.01622222178,
+      },
+      FinitePin {
+          .mode = "piecewise",
+          .layout = "midpoint",
+          .tmax = kSinkHeadroom,
+          .secant = 1,
+          .ncols = 39,
+          .nrows = 11,
+          .obj = 138925.01622222178,
+      },
+      FinitePin {
+          .mode = "piecewise",
+          .layout = "tangent",
+          .tmax = kSinkHeadroom,
+          .secant = 1,
+          .ncols = 13,
+          .nrows = 22,
+          .obj = 139012.2000000002,
+      },
+      FinitePin {
+          .mode = "piecewise_direct",
+          .layout = "",
+          .tmax = kSinkHeadroom,
+          .secant = 1,
+          .ncols = 35,
+          .nrows = 7,
+          .obj = 138924.75111111067,
+      },
+      FinitePin {
+          .mode = "linear",
+          .layout = "",
+          .tmax = kSinkHeadroom,
+          .secant = 1,
+          .ncols = 11,
+          .nrows = 7,
+          .obj = 93184.0,
+      },
+      FinitePin {
+          .mode = "tangent_signed_flow",
+          .layout = "",
+          .tmax = kSinkRating,
+          .secant = 1,
+          .ncols = 12,
+          .nrows = 16,
+          .obj = 139012.2999999998,
+      },
+      FinitePin {
+          .mode = "tangent_signed_flow",
+          .layout = "",
+          .tmax = kSinkRating,
+          .secant = 4,
+          .ncols = 15,
+          .nrows = 16,
+          .obj = 139012.30000000168,
+      },
+      FinitePin {
+          .mode = "bidirectional",
+          .layout = "",
+          .tmax = kSinkRating,
+          .secant = 1,
+          .ncols = 25,
+          .nrows = 11,
+          .obj = 138925.01622222178,
+      },
+      FinitePin {
+          .mode = "piecewise",
+          .layout = "uniform",
+          .tmax = kSinkRating,
+          .secant = 1,
+          .ncols = 25,
+          .nrows = 11,
+          .obj = 138925.01622222178,
+      },
+      FinitePin {
+          .mode = "piecewise",
+          .layout = "midpoint",
+          .tmax = kSinkRating,
+          .secant = 1,
+          .ncols = 25,
+          .nrows = 11,
+          .obj = 138925.0162222227,
+      },
+      FinitePin {
+          .mode = "piecewise",
+          .layout = "tangent",
+          .tmax = kSinkRating,
+          .secant = 1,
+          .ncols = 12,
+          .nrows = 13,
+          .obj = 139012.2000000002,
+      },
+      FinitePin {
+          .mode = "piecewise_direct",
+          .layout = "",
+          .tmax = kSinkRating,
+          .secant = 1,
+          .ncols = 21,
+          .nrows = 7,
+          .obj = 138924.75111111067,
+      },
+      FinitePin {
+          .mode = "linear",
+          .layout = "",
+          .tmax = kSinkRating,
+          .secant = 1,
+          .ncols = 11,
+          .nrows = 7,
+          .obj = 138963.75999999978,
+      },
+  };
+}
+
+[[nodiscard]] std::vector<ModeRow> unlimited_modes()
+{
+  return {
+      ModeRow {.mode = "tangent_signed_flow"},
+      ModeRow {.mode = "tangent_signed_flow", .secant = 4},
+      ModeRow {.mode = "bidirectional"},
+      ModeRow {.mode = "piecewise", .layout = "uniform"},
+      ModeRow {.mode = "piecewise", .layout = "midpoint"},
+      ModeRow {.mode = "piecewise", .layout = "tangent"},
+      ModeRow {.mode = "piecewise_direct"},
+  };
+}
+
+}  // namespace penalty_sink_test
+}  // namespace
+
+TEST_CASE(
+    "penalty sink unlimited line: the overflow price closes the sink of a "
+    "line with no tmax in every loss-column mode")  // NOLINT
+{
+  using namespace penalty_sink_test;
+  for (const auto& row : unlimited_modes()) {
+    CAPTURE(row.mode);
+    CAPTURE(row.layout);
+    CAPTURE(row.secant);
+    for (const double alpha : {kSinkAlphaDeep, kSinkAlphaKink}) {
+      CAPTURE(alpha);
+      // REGRESSION GUARD: only the in-envelope residual (≤ c·env², the
+      // ε-governed part) is burned; the bus keeps its true price.
+      const auto r = sink_solve({.mode = row.mode,
+                                 .unlimited = true,
+                                 .alpha = alpha,
+                                 .layout = row.layout,
+                                 .secant = row.secant});
+      const double sent = r.load + r.burned;
+      CHECK(r.load == doctest::Approx(kSinkLoad));
+      CHECK(r.burned <= (kSinkC * sent * sent) + kSinkCapEnv + 1e-6);
+      CHECK(r.burned <= 2.7);
+      CHECK(r.lambda1 == doctest::Approx(-kSinkIncentive));
+    }
+    // Guard disabled: the unbounded overflow column is a free sink — the
+    // LP burns until the requirement is cured (100 MW).
+    const auto off = sink_solve({.mode = row.mode,
+                                 .unlimited = true,
+                                 .alpha = kSinkAlphaKink,
+                                 .layout = row.layout,
+                                 .secant = row.secant,
+                                 .overflow_cost = 0.0});
+    CHECK(off.burned > 90.0);
+  }
+}
+
+TEST_CASE(
+    "penalty sink unlimited line SOS2: the lambda form gets an unbounded "
+    "overflow pair and stays bracketed")  // NOLINT
+{
+  using namespace penalty_sink_test;
+  if (!sos2_available()) {
+    MESSAGE("SOS2-capable solver (cplex) not loaded; skipping");
+    return;
+  }
+  for (const double alpha : {kSinkAlphaDeep, kSinkAlphaKink}) {
+    CAPTURE(alpha);
+    const auto r = sink_solve(
+        {.unlimited = true, .alpha = alpha, .secant = 4, .sos2 = true});
+    CHECK(r.fictitious() >= -0.05);
+    CHECK(r.fictitious() <= (kSinkC * 25.0 * 25.0 / 4.0) + 1e-6);
+    CHECK(r.lambda1 == doctest::Approx(-kSinkIncentive));
+  }
+  // Genuine overload past the envelope is feasible (|f| = 150 > 100).
+  const auto over = sink_solve({.unlimited = true,
+                                .secant = 4,
+                                .sos2 = true,
+                                .load_term = "exogenous",
+                                .load = 150.0,
+                                .overflow_cost = 1000.0});
+  CHECK(over.load == doctest::Approx(150.0));
+  CHECK(over.flow > 150.0);
+  CHECK(over.lambda2 > 40.0);
+}
+
+TEST_CASE(
+    "penalty sink unlimited line genuine overload: flow above the envelope "
+    "is served and pays the overflow price")  // NOLINT
+{
+  using namespace penalty_sink_test;
+  // No incentive (exogenous term), load 150 MW > 100 MW envelope, no
+  // tmax.  The flow is NOT capped at the envelope (tangent_signed_flow
+  // capped it before the fix) and the receiving price carries the
+  // overflow price on the marginal loss (≈ E·c·2·env = 40 $/MWh for
+  // E = 1000 $/MWh), against ≈ 10–11 $/MWh with the guard off.
+  for (const auto& row : unlimited_modes()) {
+    CAPTURE(row.mode);
+    CAPTURE(row.layout);
+    CAPTURE(row.secant);
+    const SinkCase base {
+        .mode = row.mode,
+        .unlimited = true,
+        .layout = row.layout,
+        .secant = row.secant,
+        .load_term = "exogenous",
+        .load = 150.0,
+        .overflow_cost = 1000.0,
+    };
+    const auto on = sink_solve(base);
+    CHECK(on.load == doctest::Approx(150.0));
+    if (row.mode != "piecewise_direct") {
+      // piecewise_direct has no flow column (segments only); the served
+      // load is the flow there.
+      CHECK(on.flow > 150.0);
+    }
+    CHECK(on.lambda2 > 40.0);
+    auto free_case = base;
+    free_case.overflow_cost = 0.0;
+    const auto off = sink_solve(free_case);
+    CHECK(off.load == doctest::Approx(150.0));
+    CHECK(off.lambda2 < 15.0);
+    // The overflow price only adds cost: same served load, dearer.
+    CHECK(on.obj > off.obj);
+  }
+}
+
+TEST_CASE(
+    "penalty sink finite tmax: LP size and optimum are unchanged by the "
+    "unlimited-line overflow tier")  // NOLINT
+{
+  using namespace penalty_sink_test;
+  // Pinned on master before the unlimited-line fix (same fixture, deep
+  // requirement, default ε and overflow price): a finite tmax (with and
+  // without headroom past the envelope) must build the same LP.
+  for (const auto& pin : finite_pins()) {
+    CAPTURE(pin.mode);
+    CAPTURE(pin.layout);
+    CAPTURE(pin.tmax);
+    CAPTURE(pin.secant);
+    const auto r = sink_solve({.mode = pin.mode,
+                               .tmax = pin.tmax,
+                               .layout = pin.layout,
+                               .secant = pin.secant});
+    if (std::getenv("GTOPT_TEST_DUMP_PINS") != nullptr) {
+      MESSAGE(std::format("PIN {} {} {} {} {} {} {:.17g}",
+                          pin.mode,
+                          pin.layout,
+                          pin.tmax,
+                          pin.secant,
+                          r.ncols,
+                          r.nrows,
+                          r.obj));
+      continue;
+    }
+    CHECK(r.ncols == pin.ncols);
+    CHECK(r.nrows == pin.nrows);
+    CHECK(r.obj == doctest::Approx(pin.obj).epsilon(1e-7));
+  }
 }

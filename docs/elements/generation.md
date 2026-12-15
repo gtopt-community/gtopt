@@ -62,13 +62,13 @@ input reference: [input data §3.2](../input-data.md#32-generator).
 | `gcost` | number \| array \| filename | \$/MWh | — | Variable generation cost [\$/MWh] per (stage, block); a [scenario][stage][block] array makes it scenario-indexed |
 | `pmin_fcost` | number \| array \| filename | \$/MWh | — | Optional penalty cost [\$/MWh] |
 | `fuel` | integer or string (uid or name) | — | — | Optional FK to a Fuel element. When set with heat_rate, per-MWh fuel cost = Fuel.price × heat_rate. |
-| `fuel_per_block` | number \| array \| filename | — | — | Optional per-(stage, block) override of `fuel`. |
+| `fuel_per_block` | number \| array \| filename | fuel uid | — | Optional per-(stage, block) override of `fuel` [fuel uid]. |
 | `heat_rate` | number \| array \| filename | <fuel_unit>/MWh | — | Per-(stage, block) heat-rate slope [<fuel_unit>/MWh]; combines with Fuel.price to produce a per-MWh generation cost. |
 | `pmax_segments` | JSON array | MW | — | Piecewise-linear cumulative power breakpoints [MW] for convex heat-rate functions. Mutually exclusive with heat_rate. |
 | `heat_rate_segments` | JSON array | <fuel_unit>/MWh | — | Piecewise-linear heat-rate per segment [<fuel_unit>/MWh]. |
 | `capacity` | number \| array \| filename | MW | — | Initial installed capacity [MW] |
 | `expcap` | number \| array \| filename | MW/module | — | Capacity per expansion module [MW/module] |
-| `expmod` | number \| array \| filename | — | — | Maximum number of expansion modules |
+| `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count] |
 | `capmax` | number \| array \| filename | MW | — | Absolute maximum capacity after expansion [MW] |
 | `annual_capcost` | number \| array \| filename | \$/MW-year | — | Annualized investment cost [\$/MW-year] |
 | `annual_derating` | number \| array \| filename | p.u./year | — | Annual capacity derating factor [p.u./year] |
@@ -77,16 +77,16 @@ input reference: [input data §3.2](../input-data.md#32-generator).
 | `economic_life` | number \| array \| filename | years | — | Economic life for the annuity [years] |
 | `wacc` | number \| array \| filename | p.u./year | — | Private rate (WACC) of this element for the annuity [p.u./year]; default: simulation.annual_discount_rate |
 | `fixed_om_cost` | number \| array \| filename | \$/MW-year | — | Fixed O&M of the expansion capacity [\$/MW-year], charged with the annuity on the capacity built |
-| `uini` | number | — | — | Initial number of units online at t = 0. |
+| `uini` | number | count | — | Initial number of units online at t = 0 [count]. |
 | `initial_generation` | number | MW | — | Initial generation [MW] at t = 0- (generation_prev at the horizon start). |
 | `cogen_mode` | string | — | — | Cogeneration mode tag. |
 | `emission_rate` | number \| array \| filename | tCO2/MWh | — | Direct CO2 emission rate [tCO2/MWh] per-(stage, block); additive with fuel-derived combustion+upstream emissions. |
 | `emissions` | JSON array | — | — | Inline list of EmissionSource rows scoped to this generator (each with zone + emission FKs and per-MWh rate / upstream_rate). |
 | `emission_captures` | JSON array | — | — | Inline list of EmissionCapture (CCS / abatement) rows scoped to this generator. |
-| `outage_fraction` | number \| array \| filename | p.u. | no outage | Maintenance outage fraction of the unit in [0, 1] per (stage, block): output bounds scale by 1 - f (default: no outage) |
+| `outage_fraction` | number \| array \| filename | p.u. | no outage | Maintenance outage fraction of the unit in [0, 1] per (stage, block): output bounds scale by 1 - f (default: no outage) [p.u.] |
 | `qmin` | number | MVAr | — | LinDistFlow minimum reactive output [MVAr] |
 | `qmax` | number | MVAr | — | LinDistFlow maximum reactive output [MVAr] |
-| `power_factor` | number | p.u. | — | LinDistFlow fixed signed power factor (Q = sign·tan(acos\|pf\|)·P; negative = absorbing); ignored when qmin/qmax are set |
+| `power_factor` | number | p.u. | — | LinDistFlow fixed signed power factor (Q = sign·tan(acos\|pf\|)·P; negative = absorbing); ignored when qmin/qmax are set [p.u.] |
 | `q_capability_pu` | number | p.u. | — | LinDistFlow inverter reactive capability \|Q\| <= q * capacity (installed + expansion) [p.u.] |
 | `s_rating_pu` | number | p.u. | — | LinDistFlow inverter apparent-power rating sqrt(P^2+Q^2) <= s * capacity (polygon) [p.u.] |
 | `volt_var` | JSON object | p.u. V | — | LinDistFlow volt-var droop {v_ref, slope [p.u. of capacity per p.u. V], deadband [p.u. V]}: Q = -slope*C*(w - v_ref^2)/(2 v_ref) |
@@ -94,6 +94,10 @@ input reference: [input data §3.2](../input-data.md#32-generator).
 | `smax` | number | MVA | — | AC: apparent-power capability [MVA] (Q range sqrt(smax^2 - P^2) without qmin/qmax; LinDistFlow polygon with ldf_use_smax) |
 | `vmin_pu` | number | p.u. | — | AC: minimum terminal voltage [p.u.] (ac_check report) |
 | `vmax_pu` | number | p.u. | — | AC: maximum terminal voltage [p.u.] (ac_check report) |
+| `inertia_constant` | number | s | — | Stability: machine inertia constant H [s] on the rated_power base; an InertiaProvision of this unit inherits it when its own field is unset |
+| `rated_power` | number | MVA | — | Stability: rated apparent power S [MVA], the machine base of inertia_constant; inherited by an InertiaProvision like H |
+| `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
 
 <!-- END generated-fields generator_array -->
 
@@ -136,6 +140,44 @@ See also:
 [§5.11](../formulation/mathematical-formulation.md#511-capacity-expansion-constraints),
 the [unit commitment guide](../unit-commitment.md) (piecewise heat
 rates) and the [expansion guide](../methods/expansion.md).
+
+**Output**
+
+Files in `<output_directory>/Generator/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `generation_sol` | MW | Output | default |
+| `generation_cost` | \$/MWh | Reduced cost of the output column (marginal-unit signal) | default (reduced costs) |
+| `srmc_sol` | \$/MWh | Short-run marginal cost of the active segment (`gcost` + fuel) | default |
+| `qgen_sol` | MVAr | Reactive output | LinDistFlow only |
+| `outage_fraction_sol` | p.u. | Applied maintenance outage fraction | `outage_fraction` set |
+| `fuel_sol` | uid | Fuel burnt per block | per-block fuel choice |
+| `usage_on_sol`, `usage_ramp_sol` | 0/1, MW | Generating flag and ramp mileage | `output_usage_metrics = true` |
+| `capacity_dual` | \$/MWh | Dual of `generation ≤ capainst` | extras |
+| `heat_rate_slack_sol` (+ `_cost`) | MW | Output in each piecewise heat-rate segment | extras; piecewise heat rate |
+| `vom_cost_sol`, `fuel_cost_sol` | \$/MWh | `srmc` split into its `gcost` and fuel parts | extras |
+| `capainst_sol` | MW | Installed capacity per stage | only when expandable |
+| `capacost_sol` | \$/h | Hourly annuity of the capacity built so far | only when expandable |
+| `expmod_sol` | count | Expansion modules built | only when expandable |
+| `capainst_dual`, `capacost_dual` | \$/MW, — | Duals of the capacity and annuity rows | only when expandable |
+| `capainst_cost`, `capacost_cost`, `expmod_cost` | — | Reduced costs of those columns | reduced costs, expandable only |
+
+**PAMPL attributes**
+
+Variables `generation`, `capainst`, `capacost`, `expmod`;
+parameters `pmin`, `pmax`, `gcost`, `heat_rate`, `lossfactor`,
+`emission_rate`, `initial_generation`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `generator("g1").generation`.
+
+**Cases**
+
+[c0](../../cases/c0/),
+[ieee_9b](../../cases/ieee_9b/),
+[ieee_14b](../../cases/ieee_14b/).
 
 ## Generator profile (`generator_profile_array`)
 
@@ -197,6 +239,29 @@ $`c^{\text{spill}}_g\, \omega_{s,t,b}`$.
 See also:
 [formulation §5.3](../formulation/mathematical-formulation.md#53-generator-profile-constraints).
 
+**Output**
+
+Files in `<output_directory>/GeneratorProfile/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `spillover_sol` | MW | Curtailed availability, `A − p` | default |
+| `spillover_dual` | \$/MWh | Dual of the profile row | default |
+| `spillover_cost` | \$/MWh | Reduced cost of the spillover (`−dual` when no column) | reduced costs |
+
+**PAMPL attributes**
+
+Not referenceable from PAMPL: the class has no LP variable or
+parameter in the
+[user-constraint tables](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+[ieee_9b](../../cases/ieee_9b/),
+[bat_4b_24](../../cases/bat_4b_24/).
+
 ## Capacity profile (`capacity_profile_array`)
 
 The kind-tagged form of the generator and demand profiles: one element
@@ -255,6 +320,36 @@ See also:
 and
 [§5.4 bis](../formulation/mathematical-formulation.md#54-bis-demand-profile-constraints).
 
+**Output**
+
+Written under the owner's legacy class, so a capacity profile and
+the generator or demand profile it replaces write the same files:
+`<output_directory>/GeneratorProfile/` for `owner_kind = "generator"`,
+`<output_directory>/DemandProfile/` for `"demand"` (selected with
+[`--write-out`](../usage.md#command-line-reference)).
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `spillover_sol` | MW | Curtailed availability, `A − p` | default |
+| `spillover_dual` | \$/MWh | Dual of the profile row | default |
+| `spillover_cost` | \$/MWh | Reduced cost of the spillover (`−dual` when no column) | reduced costs |
+| `unserved_sol` | MW | Profile load not served | default |
+| `unserved_dual` | \$/MWh | Dual of the profile row | default |
+| `unserved_cost` | \$/MWh | Reduced cost of the unserved column | reduced costs |
+
+**PAMPL attributes**
+
+Not referenceable from PAMPL: the class has no LP variable or
+parameter in the
+[user-constraint tables](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+No case in `cases/` uses the array directly; the
+`generator_profile_array` of [ieee_9b](../../cases/ieee_9b/) is
+folded into it.  See also
+[test_capacity_profile.cpp](../../test/source/test_capacity_profile.cpp).
+
 ## Commitment (`commitment_array`)
 
 Unit-commitment data of one generator (or of a dispatchable demand, or
@@ -312,7 +407,7 @@ input reference: [input data §3.23](../input-data.md#323-commitment).
 | `ramp_down` | number \| array \| filename | MW/h | — | Ramp-down limit while online [MW/h]. |
 | `startup_ramp` | number \| array \| filename | MW | — | Max output in startup block [MW]. |
 | `shutdown_ramp` | number \| array \| filename | MW | — | Max output in shutdown block [MW]. |
-| `initial_status` | number | — | — | Initial on/off status (1.0 = online, 0.0 = offline). |
+| `initial_status` | number | 0/1 | — | Initial on/off status (1.0 = online, 0.0 = offline) [0/1]. |
 | `initial_hours` | number | h | — | Hours in current state at t=0 [h]. |
 | `ini_hours_up` | number | h | — | Raw PLEXOS ``Gen_IniHoursUp.csv`` value [h] |
 | `ini_hours_down` | number | h | — | Raw PLEXOS ``Gen_IniHoursDown.csv`` value [h] |
@@ -323,7 +418,7 @@ input reference: [input data §3.23](../input-data.md#323-commitment).
 | `transition_integrality` | string | — | auto | Startup/shutdown integrality: auto (continuous with the transition status rows, binary without), continuous or binary. Unset = model_options.transition_integrality (default auto). |
 | `transition_status_rows` | integer or string | — | — | REMOVED 2026-11-26 (the rows v <= u, w <= 1 - u no longer exist): still parsed so old inputs load, ignored with a warning. Leave empty. |
 | `startup_tier_integrality` | string | — | continuous | Hot/warm/cold start selector integrality: continuous or integer. Unset = model_options.startup_tier_integrality (default continuous). |
-| `fixed_status` | number \| array \| filename | 0/1 | — | Per-(stage, block) forced commitment status: 1.0 = committed, 0.0 = not committed. Pins the u variable. |
+| `fixed_status` | number \| array \| filename | 0/1 | — | Per-(stage, block) forced commitment status: 1.0 = committed, 0.0 = not committed. Pins the u variable [0/1]. |
 | `commitment_period` | integer or string | h | — | Binary variable period [h] (number) or ``auto`` (max(block resolution, 0.5*min(min_up_time, min_down_time))). When set, u/v/w live at a coarser time resolution than the generation blocks; periods are unions of whole cells (blocks or point quadrature cells). |
 | `commitment_grid` | string | — | — | ``block`` (one status per block/cell) or ``overlay`` (status per commitment_period laid over the blocks). Default: block without commitment_period, overlay with it. Point stages: default = uniform grid of max(commitment_period, 1 h) by node time; ``block`` / ``cells`` keep the previous per-node / quadrature-cell grids. |
 | `ramp_allowance` | string | — | — | Start-up / shut-down ramp allowance: ``boundary`` (default, only on ramp rows crossing a commitment-period boundary) or ``period`` (every block of the commitment period). |
@@ -337,7 +432,7 @@ input reference: [input data §3.23](../input-data.md#323-commitment).
 | `hot_start_time` | number | h | — | Max offline hours for hot start [h]. |
 | `cold_start_time` | number | h | — | Min offline hours for cold start [h]. |
 | `max_starts` | integer | starts | — | @name Startup-count bounds (PLEXOS ``Max Starts {Hour\|Day\|Week\|...}`` + symmetric ``Min Starts`` floor for forced-commitment). |
-| `min_starts` | number | starts | — | Min starts |
+| `min_starts` | number | count | — | Min starts [count] |
 | `starts_scope` | integer or string | — | — | Window-scope for ``max_starts``. |
 | `uc_formulation` | string | — | — | Per-unit UC formulation: ``energy_block`` or ``power_based`` (overrides ``model_options.uc_formulation``). |
 | `startup_trajectory` | JSON array | MW | — | Power-based UC: start-up power trajectory [MW] at successive ``trajectory_step`` instants before pmin is reached. |
@@ -396,6 +491,36 @@ See also:
 [§5.16](../formulation/mathematical-formulation.md#516-commitment-on-non-chronological-stages-block-formulation)
 and the [unit commitment guide](../unit-commitment.md).
 
+**Output**
+
+Files in `<output_directory>/Commitment/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `status_sol`, `startup_sol`, `shutdown_sol` | 0/1 | Status, start-up and shut-down (rounded unless `relax`) | default |
+| `power_sol` | MW | Output above the committed minimum | default; `power_based` formulation |
+| `hot_start_sol`, `warm_start_sol`, `cold_start_sol` | 0/1 | Start tier chosen | default; start tiers only |
+| `gen_upper_dual`, `gen_lower_dual` | \$/MWh | Duals of the status-gated output range | default |
+| `ramp_up_dual`, `ramp_down_dual` | \$/MWh | Duals of the ramp rows | default; ramp limits set |
+| `logic_dual`, `exclusion_dual`, `min_up_time_dual`, `min_down_time_dual`, `max_starts_dual`, `startup_type_dual`, `hot_start_dual`, `warm_start_dual` | — | Duals of the logic, minimum-time, start-cap and tier rows | default; when the row exists |
+| `startup_wear_cost_sol`, `operation_wear_cost_sol` | \$, \$/h | Wear cost of each start and of operation | wear costs set |
+| `usage_pmin_sol`, `usage_at_pmin_sol` | MW, 0/1 | Committed floor and at-floor flag | `output_usage_metrics = true` |
+| `status_cost`, `startup_cost`, `shutdown_cost`, `*_start_cost` | — | Reduced costs of those columns | reduced costs |
+
+**PAMPL attributes**
+
+Variables `status`, `startup`, `shutdown`, `power`; no parameters
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `commitment("uc_g1").status`.
+
+**Cases**
+
+[uc_power_based](../../cases/uc_power_based/),
+[uc_pricing_lit_hb1_fixed](../../cases/uc_pricing_lit_hb1_fixed/),
+[cheby_small](../../cases/cheby_small/).
+
 ## Simple commitment (`simple_commitment_array`)
 
 Deprecated: the legacy simplified commitment (a status-dependent
@@ -447,6 +572,23 @@ where $`\underline{P}^d_g`$ is `dispatch_pmin`.
 See also:
 [formulation §5.16](../formulation/mathematical-formulation.md#516-commitment-on-non-chronological-stages-block-formulation).
 
+**Output**
+
+None of its own: each entry is folded into a `Commitment` with the
+same uid and name, which writes the `Commitment/` files above.
+
+**PAMPL attributes**
+
+The class name `simple_commitment` is an alias of `commitment`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)):
+`status`, `startup`, `shutdown`,
+`power`.  Example term: `simple_commitment("sc1").status`.
+
+**Cases**
+
+No case in `cases/` uses it yet; see the JSON example above and
+[test_simple_commitment_reserve.cpp](../../test/source/test_simple_commitment_reserve.cpp).
+
 ## Plant (`plant_array`)
 
 A group of generators that model the operating configurations of one
@@ -482,7 +624,7 @@ input reference: [input data §3.30](../input-data.md#330-plant).
 | `name` | string | — | required | Human-readable element name |
 | `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
 | `generator_names` | JSON array | — | — | Member generators (configuration variants of one physical plant). |
-| `pmax` | number | MW | — | Total dispatchable capacity envelope of the physical plant. |
+| `pmax` | number | MW | — | Total dispatchable capacity envelope of the physical plant [MW]. |
 | `n_units` | integer | — | — | Number of physical units the plant can commit. |
 | `commit_coeffs` | JSON array | — | — | Per-variant commitment coefficients (same length as ``generator_names``). |
 | `uniq_mutex` | boolean (true/false) | — | off | When true, at most one configuration is committed: one ``Σ status ≤ 1`` row per commitment period (default off). |
@@ -507,6 +649,22 @@ commitment period.  No cost term.
 
 See also:
 [formulation §5.20](../formulation/mathematical-formulation.md#520-plant-configuration-groups).
+
+**Output**
+
+None: a plant writes no file (the duals of its rows are not
+exported).  Read the members' `Generator/` and `Commitment/` files.
+
+**PAMPL attributes**
+
+Not referenceable from PAMPL: the class has no LP variable or
+parameter in the
+[user-constraint tables](../user-constraints.md#3-element-types-and-attributes).
+
+**Cases**
+
+No case in `cases/` uses it yet; see the JSON example above and
+[test_plant_commit_rows.cpp](../../test/source/test_plant_commit_rows.cpp).
 
 ## Fuel (`fuel_array`)
 
@@ -586,3 +744,31 @@ See also:
 [formulation, Fuel Offtake Limits](../formulation/mathematical-formulation.md#fuel-offtake-limits-take-or-pay),
 the [emissions guide](../emissions.md) and the
 [unit commitment guide](../unit-commitment.md).
+
+**Output**
+
+Files in `<output_directory>/Fuel/` (`_sol` value, `_dual` row
+dual, `_cost` reduced cost of the column; selected with
+[`--write-out`](../usage.md#command-line-reference)):
+
+| File | Units | Meaning | Written |
+|------|-------|---------|---------|
+| `max_offtake_dual`, `min_offtake_dual` | \$/fuel unit | Duals of the offtake cap and floor | default; limit set |
+| `max_offtake_slack_sol`, `min_offtake_slack_sol` | fuel unit | Burn above the cap / below the floor | default; `*_offtake_cost` set |
+| `max_offtake_slack_cost`, `min_offtake_slack_cost` | \$/fuel unit | Reduced costs of the slacks | reduced costs |
+
+Stage and per-block (`*_per_block`) rows write to the same files.
+
+**PAMPL attributes**
+
+Variable `offtake` (no LP column: the weighted burn of the linked
+generators); parameters `price`, `heat_content`,
+`combustion_emission_factor`, `upstream_emission_factor`,
+`max_offtake`, `max_offtake_cost`, `min_offtake`, `min_offtake_cost`
+([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).
+Example term: `fuel("gas").offtake`.
+
+**Cases**
+
+[uc_pricing_lit_pjm1_fixed](../../cases/uc_pricing_lit_pjm1_fixed/),
+[matpower_case30_reserves](../../cases/matpower_case30_reserves/).
