@@ -169,11 +169,16 @@ jobs:
             # A subset cannot reach the repo-wide fail_under (95 % of
             # every package): the per-package gate step judges it.
             # shellcheck disable=SC2086  # word-split the target list
+            drc=0
             pytest "${COMMON[@]}" -p no:testmon --cov --cov-branch \
               --cov-fail-under=0 \
               --cov-report=json:coverage.json \
               --cov-report=xml:coverage.xml \
-              --cov-report=term-missing $PYTEST_DIRECT || rc=1
+              --cov-report=term-missing $PYTEST_DIRECT || drc=$?
+            # Exit 5 = the selection matched no runnable tests (e.g. only
+            # wheel-marked files changed; the wheel step below covers
+            # them).  Same tolerance as the dependents run.
+            if [ "$drc" -ne 0 ] && [ "$drc" -ne 5 ]; then rc=1; fi
             echo "::endgroup::"
           fi
           if [ "$PY_DEPS" != "none" ]; then
