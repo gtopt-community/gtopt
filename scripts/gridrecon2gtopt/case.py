@@ -454,7 +454,7 @@ def _planning(
             # the same unit voltage control as the mixed check: an
             # undispatched unit holds no voltage, and a PV unit that cannot
             # hold its bus (end of a resistive line) is released at its Q
-            # limit 
+            # limit
             model["ac_check_pv_dispatched"] = True
             model["ac_check_q_limits_retry"] = True
     return {

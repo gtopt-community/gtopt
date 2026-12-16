@@ -1581,7 +1581,7 @@ def convert(  # pylint: disable=too-many-arguments
 
     write_planning(data, output_path)
     print(f"Written: {output_path}")
-    # network fingerprint rows of the source network 
+    # network fingerprint rows of the source network
     branch_keys: list[GenKey] = []
     _build_lines(net, _BASE_MVA, False, branch_keys)
     write_source_network_rows(output_path, net, branch_keys)

@@ -516,7 +516,7 @@ def test_resolve_gtopt_bin_fallbacks(tmp_path: Path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# project_results over the hive layouts 
+# project_results over the hive layouts
 # ---------------------------------------------------------------------------
 
 

@@ -9,7 +9,7 @@ Subcommands:
 * ``project-investment``   map per-cluster expansion deltas back to nodal
 * ``cascade-run``          orchestrate reduce → run gtopt → project
 * ``loop-shifts``          calibrate per-stage loop shifts of a solved
-  reduced case against the full network 
+  reduced case against the full network
 * ``leaf-eliminate``       exact leaf elimination of a radial LinDistFlow
   network (``leaf_elimination`` pass; kept rows as user constraints)
 * ``recover-leaves``       leaf voltages / flows + loss certificate from a
