@@ -18,7 +18,7 @@ build-backend = "setuptools.build_meta"
 name = "gtopt-scripts"
 version = "1.5.0.dev0"
 description = "gtopt conversion, diagram and utility scripts (gtopt_compare, cvs2parquet, gtopt_diagram, gtopt_check_lp, gtopt_check_json, gtopt_check_fingerprint, gtopt2pp, igtopt, plp2gtopt, pp2gtopt, ts2gtopt)"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 # Runtime dependencies.  This list is AUTHORITATIVE; requirements.txt
 # mirrors it for `pip install -r` users and must be kept in sync
 # (gtopt_shared/tests/test_requirements_sync.py checks it).
