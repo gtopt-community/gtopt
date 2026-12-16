@@ -418,20 +418,16 @@ jobs:
       # CTestTestfile.cmake, the doctest-discovered test list and the
       # RUNPATHs into build/ resolve unchanged.  tar keeps the exec bits
       # and symlinks that upload-artifact would drop.
+      #
+      # The HiGHS plugin's DT_NEEDED libhighs.so.1 lives in the pinned
+      # prefix ($HOME/opt/highs-*, install-highs, restored by every shard):
+      # the shards must NOT get a copy inside build/plugins — $ORIGIN is
+      # first in the plugin's RUNPATH, so a sibling copy would shadow the
+      # pinned library, and ldd-based plugin checks (gtopt.plugin_runpath)
+      # would resolve the transport copy instead of the linked library.
       - name: package build tree for test shards
         if: env.ENABLE_COVERAGE != 'true'
         run: |
-          # The HiGHS plugin's DT_NEEDED libhighs.so.1 lives in the pinned
-          # prefix ($HOME/opt/highs-*, install-highs), which the test shards
-          # do not have.  Ship it next to the plugin: the plugin's RUNPATH
-          # starts with $ORIGIN (cmake_local/InstallRpath.cmake), so a
-          # sibling copy resolves without installing HiGHS in every shard.
-          highs_so=$(find "$HOME"/opt/highs-*/lib -name 'libhighs.so.1' 2>/dev/null | head -n1)
-          if [ -z "$highs_so" ]; then
-            echo "::error::pinned libhighs.so.1 not found under \$HOME/opt/highs-*/lib"
-            exit 1
-          fi
-          cp -L "$highs_so" build/plugins/libhighs.so.1
           tar -cf - \
             --exclude='*.o' --exclude='*.gch' --exclude='*.pch' \
             --exclude='*.a' --exclude='*.d' \
@@ -595,6 +591,16 @@ jobs:
       # interpreter path recorded at configure time.
       - name: Set up Python with uv
         uses: ./.github/actions/setup-python-uv
+
+      # Pinned HiGHS, restored from the same cache the `build` job saved:
+      # the shipped build tree has no libhighs (a sibling copy in
+      # build/plugins would shadow the pinned one via the plugin's $ORIGIN
+      # RUNPATH and break the ldd-based plugin checks), so every shard
+      # resolves the plugin's DT_NEEDED libhighs.so.1 from the same
+      # $HOME/opt/highs-* prefix the build job linked against.  A cache
+      # hit costs seconds.
+      - name: install HiGHS (pinned)
+        uses: ./.github/actions/install-highs
 
       - name: Pre-install scripts dependencies
         run: uv pip install --system -q -e "./scripts[dev]" graphviz
