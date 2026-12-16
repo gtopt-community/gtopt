@@ -141,7 +141,7 @@ def test_floor_reactance() -> None:
 
 def test_rating_to_tmax() -> None:
     assert rating_to_tmax(438.21) == pytest.approx(438.21)
-    # 0 = unrated: no tmax at all, never a placeholder 
+    # 0 = unrated: no tmax at all, never a placeholder
     assert rating_to_tmax(0.0) is None
 
 

@@ -457,7 +457,7 @@ class TestConvertLines:
 
     def test_tmax_positive_or_absent(self, ieee30b_json):
         # case_ieee30 has no line ratings: no tmax (unlimited), never a
-        # placeholder number 
+        # placeholder number
         for line in ieee30b_json["system"]["line_array"]:
             for key in ("tmax_ab", "tmax_ba"):
                 if key in line:

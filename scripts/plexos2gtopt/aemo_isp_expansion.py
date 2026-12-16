@@ -652,7 +652,7 @@ class ExpansionOptions:
     constraints: bool = True
     demand_fail_cost: float | None = None
     #: missing Data File traces: "error" (default) or "zero" (zero-fill);
-    #: see:class:`plexos2gtopt.aemo_isp.IspCaseOptions` 
+    #: see:class:`plexos2gtopt.aemo_isp.IspCaseOptions`
     missing_traces: str = "error"
     #: ``model_options.spill_om_cost`` [USD/hm3] (``--spill-om-cost``;
     #: ``None`` = the converter default 0.1, 0 = off)
@@ -1906,7 +1906,7 @@ def _build_expansion_case(  # pylint: disable=too-many-locals,too-many-branches,
         }
     )
     # the expansion's own resolver (candidate traces) follows the policy
-    # of the per-month dispatch cases 
+    # of the per-month dispatch cases
     check_missing_traces(res, opts.missing_traces)
     return IspCase(planning=planning, schedules=dict(sched), stats=dict(stats))
 

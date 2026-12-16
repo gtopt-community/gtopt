@@ -604,7 +604,7 @@ def build(
     lost = np.zeros(shape)
     gen_bus: dict[int, int] = {}  # case generator uid -> network bus
     dem_bus: dict[int, int] = {}  # case demand uid -> network bus
-    # an absent stream would read as zero dispatch 
+    # an absent stream would read as zero dispatch
     needed = [("Generator", "generation_sol")]
     if case.elements("demand_array"):
         needed.append(("Demand", "load_sol"))

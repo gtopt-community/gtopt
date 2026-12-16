@@ -393,7 +393,7 @@ def test_hydro_mapping(isp_case: tuple[Path, Path]) -> None:
         IspCaseOptions(
             xml=xml,
             # the demand traces sit next to the XML: without that root they
-            # were silently zero-filled before 
+            # were silently zero-filled before
             trace_roots=[xml.parent, traces],
             start=date(2027, 1, 18),
             days=1,

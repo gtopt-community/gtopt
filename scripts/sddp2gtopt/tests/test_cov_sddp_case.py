@@ -490,7 +490,7 @@ def test_minimal_case_without_optional_files(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# demand inputs that used to vanish silently 
+# demand inputs that used to vanish silently
 # ---------------------------------------------------------------------------
 
 
