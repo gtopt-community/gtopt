@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -153,6 +154,13 @@ def test_installed_wheel_reads_data_files(built_wheel: Path, tmp_path: Path) -> 
     (venv_site / "_gtopt_host_deps.pth").write_text(
         "\n".join(sorted(host_paths)) + "\n", encoding="utf-8"
     )
+    # The scripts conftest exports PYTHONPATH=<this checkout> so
+    # subprocess-based tests exercise the checkout under test; the
+    # editable install's gtopt_scripts.egg-info then sits on sys.path and
+    # this inner pip mistakes gtopt-scripts for already installed (same
+    # version) and silently installs nothing.  The venv must see only the
+    # wheel, so drop PYTHONPATH for the install.
+    env = {key: val for key, val in os.environ.items() if key != "PYTHONPATH"}
     subprocess.run(
         [
             sys.executable,
@@ -168,6 +176,7 @@ def test_installed_wheel_reads_data_files(built_wheel: Path, tmp_path: Path) -> 
         ],
         check=True,
         cwd=tmp_path,
+        env=env,
     )
     proc = subprocess.run(
         [str(py), "-I", "-c", _CHECK_SCRIPT],
