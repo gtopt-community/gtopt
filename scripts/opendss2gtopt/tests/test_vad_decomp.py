@@ -489,6 +489,12 @@ def test_main_write_only_and_errors(
     assert vr.main(["nope.dss", "-w", str(tmp_path / "w")]) == 2
     monkeypatch.delenv("GTOPT_BIN", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path))
+    # The CI installs scripts editable next to the checkout, where binary
+    # discovery also finds the build tree (gtopt_shared._standard_build_paths):
+    # force every discovery source off so "not found" is exercised.
+    monkeypatch.setattr(
+        "gtopt_shared.testing.roundtrip.gtopt_binary", lambda: None
+    )
     assert vr.main(["synth10", "-w", str(tmp_path / "w")]) == 2
     assert "not found" in capsys.readouterr().err
 
