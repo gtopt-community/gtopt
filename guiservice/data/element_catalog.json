@@ -1047,6 +1047,13 @@
      "unit": "MVAr"
     },
     {
+     "name": "shunt_p",
+     "type": "number",
+     "required": false,
+     "description": "AC shunt active injection at 1 p.u. [MW] (the power flow consumes shunt_p·|V|²; a constant-conductance load; ignored by the DC LP)",
+     "unit": "MW"
+    },
+    {
      "name": "ldf_radial",
      "type": "boolean",
      "required": false,
@@ -2977,6 +2984,14 @@
      "unit": "MVAr"
     },
     {
+     "name": "zip",
+     "type": "json",
+     "required": false,
+     "description": "ZIP voltage-dependency of the load {pz, pi, pp, qz, qi, qp} [p.u. each]: P = (pz|V|² + pi|V| + pp)P0, Q likewise; all-zero (or unset) = fixed PQ load; stability hand-off data, the LP keeps the demand as fixed P",
+     "unit": "p.u. each",
+     "item_type": "ZipLoad"
+    },
+    {
      "name": "sink_price",
      "type": "number_or_file",
      "required": false,
@@ -4720,6 +4735,20 @@
      "required": false,
      "description": "AC: maximum terminal voltage [p.u.] (ac_check report)",
      "unit": "p.u."
+    },
+    {
+     "name": "inertia_constant",
+     "type": "number",
+     "required": false,
+     "description": "Stability: machine inertia constant H [s] on the rated_power base; an InertiaProvision of this unit inherits it when its own field is unset",
+     "unit": "s"
+    },
+    {
+     "name": "rated_power",
+     "type": "number",
+     "required": false,
+     "description": "Stability: rated apparent power S [MVA], the machine base of inertia_constant; inherited by an InertiaProvision like H",
+     "unit": "MVA"
     },
     {
      "name": "lat",
@@ -9114,6 +9143,14 @@
    "v_ref",
    "slope",
    "deadband"
+  ],
+  "ZipLoad": [
+   "pz",
+   "pi",
+   "pp",
+   "qz",
+   "qi",
+   "qp"
   ]
  },
  "options": [
@@ -10459,6 +10496,11 @@
      "description": "AC check: base [MVA] of the impedances of lines without a voltage (per-unit lines) (default 100)"
     },
     {
+     "name": "f_base",
+     "type": "number",
+     "description": "Nominal system frequency [Hz] published in the operating-point hand-off (ac_check_op_meta f_base) so gtopt-stability does not fall back to its built-in default; unset/0 = not fixed"
+    },
+    {
      "name": "ac_check_iterations",
      "type": "number",
      "description": "AC check: max LP re-solves of `ac_check = derate` (default 5)"
@@ -11327,6 +11369,12 @@
      "description": "Which `num_apertures` entries are taken: `head` (first N, the wettest with `plp2gtopt` ordering), `stride` (evenly spaced), `tail` (last N)"
     },
     {
+     "name": "aperture_order_check",
+     "type": "string",
+     "description": "Wetness-order safeguard of `Phase.apertures` when `num_apertures` sub-selects: `warn` (one warning per phase whose list is not ordered wettest -> driest) or `off`; never changes the selection",
+     "default": "warn"
+    },
+    {
      "name": "aperture_solve_order",
      "type": "string",
      "description": "Order in which the backward pass solves the apertures of a (scene, phase), after `num_apertures` picked them: `given` (the `Phase.apertures` order, wettest first with `plp2gtopt`), `reverse` (default), `uid` (ascending uid, PLP's order). Only the warm-chain pivot path changes"
@@ -11549,6 +11597,36 @@
      "type": "number",
      "description": "Max stored cuts per scene (0=unlimited; oldest dropped first)",
      "default": 0
+    },
+    {
+     "name": "cut_filter_mode",
+     "type": "string",
+     "description": "Dominated-cut filter: 'off' or 'dominance' (exact box-dominance sweep of stored optimality cuts; the lower bound does not move)",
+     "default": "off"
+    },
+    {
+     "name": "cut_filter_interval",
+     "type": "number",
+     "description": "Iterations between dominance-filter sweeps [count]",
+     "default": 10
+    },
+    {
+     "name": "cut_filter_keep_recent_iters",
+     "type": "number",
+     "description": "Never filter cuts younger than this many iterations [count]",
+     "default": 10
+    },
+    {
+     "name": "cut_filter_min_cell_cuts",
+     "type": "number",
+     "description": "Only (scene,phase) cells with more stored optimality cuts than this are swept [count]",
+     "default": 50
+    },
+    {
+     "name": "cut_filter_tol",
+     "type": "number",
+     "description": "Dominance tolerance: delete a cut when its box margin >= -tol against a kept cut (absorbs roundoff only)",
+     "default": 1e-07
     },
     {
      "name": "simulation_mode",

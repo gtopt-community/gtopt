@@ -7,6 +7,10 @@ pandas>=2.2.3
 # incompatible libarrow_substrait/libarrow_flight shared objects.
 # pyarrow>=26,<27
 requests>=2.33.0
+# Uploads with .csv.zst members (gtopt compressed CSV): the zip parser
+# decompresses them when zstandard is importable, same floor as the
+# scripts stack (scripts/requirements.txt).
+zstandard>=0.22.0
 # Topology view (gtopt_diagram layout helpers) and map layout checks.
 networkx>=3.2
 # Map view: Google Earth KMZ export.
