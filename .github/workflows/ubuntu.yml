@@ -683,6 +683,10 @@ jobs:
         run: |
           set -o pipefail
           ulimit -c unlimited
+          # Cores of crashed tests go here; the failure step prints their
+          # stacks (a crash that does not repeat leaves nothing else).
+          mkdir -p "$RUNNER_TEMP/cores"
+          sudo sysctl -q -w "kernel.core_pattern=$RUNNER_TEMP/cores/core.%e.%p"
           cd build
           # GTOPT_SOLVER=highs comes from the workflow env (golden files
           # are per solver; see the coverage path of the `build` job).
@@ -701,6 +705,16 @@ jobs:
       - name: report failed tests
         if: failure()
         run: |
+          if compgen -G "$RUNNER_TEMP/cores/core.*" > /dev/null; then
+            command -v gdb > /dev/null \
+              || sudo apt-get install -y --no-install-recommends gdb || true
+            for core in "$RUNNER_TEMP"/cores/core.*; do
+              exe=$(file -b "$core" | sed -nE "s/.*execfn: '([^']+)'.*/\1/p")
+              echo "=== stack of $core ($exe)"
+              gdb -batch -ex bt -ex "thread apply all bt 30" "$exe" "$core" \
+                2>&1 | head -400 || true
+            done
+          fi
           [ -f build/ctest_output.log ] || exit 0
           BLOCK=$(sed -n '/The following tests FAILED:/,$p' build/ctest_output.log | head -40)
           [ -n "$BLOCK" ] || exit 0

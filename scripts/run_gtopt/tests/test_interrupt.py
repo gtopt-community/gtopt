@@ -393,6 +393,8 @@ class _Harness:
         self.stop_self: Callable[[], None] | None = None
         #: the fake gtopt's signal log (``_py_gtopt``), when used
         self.child_log: Path | None = None
+        #: file that a shell ``_fake_gtopt`` writes once its trap is set
+        self.child_ready: Path | None = None
 
     def _wait_for(self, cond: Callable[[], bool]) -> bool:
         deadline = time.monotonic() + _HARNESS_WAIT_S
@@ -415,6 +417,7 @@ class _Harness:
             and self.ctls[0].interrupts == k
             and signal.getsignal(signal.SIGINT) is not self.base_handler
             and self._child_saw(k)
+            and (self.child_ready is None or self.child_ready.is_file())
         )
 
     def ctrl_c(self, times: int) -> threading.Thread:
@@ -588,9 +591,14 @@ def test_batch_ctrl_c_escalates_to_kill(
     err = io.StringIO()
     monkeypatch.setattr(_runner.sys, "stderr", err)
     monkeypatch.setattr(_runner.sys, "stdout", io.StringIO())
+    ready = tmp_path / "ready"
     gtopt = _fake_gtopt(
-        tmp_path, "trap '' TERM; while parent_alive; do sleep 0.05; done"
+        tmp_path,
+        f"trap '' TERM; echo ready > '{ready}'\n"
+        "while parent_alive; do sleep 0.05; done",
     )
+    # No Ctrl-C before the trap is set: SIGTERM would end the shell.
+    harness.child_ready = ready
     t = harness.ctrl_c(4)
     rc = _runner._run_batch([gtopt], {}, tmp_path, tmp_path / "out")  # pylint: disable=protected-access
     harness.done.set()

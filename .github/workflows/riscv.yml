@@ -67,7 +67,7 @@ jobs:
       # (FindHiGHS.cmake default) — no prebuilt riscv64 HiGHS exists.
       # GTOPT_BUILD_TESTS=OFF: the ~300 MB test binary under emulation
       # would dominate the job; the smoke case covers solver + CSV I/O.
-      # cycle_close_1b writes CSV outputs (output_format: csv), so the
+      # cycle_close_1b_le writes CSV outputs (output_format: csv), so the
       # smoke run exercises the native CSV writer end to end — the exact
       # backend this configuration exists for.  Under QEMU even the solve
       # is emulated; this case is one bus / one gen / 2 stages.
@@ -94,7 +94,7 @@ jobs:
               cmake --build build --target gtoptStandalone -j"$(nproc)"
               file build/standalone/gtopt
               build/standalone/gtopt \
-                integration_test/cases/cycle_close_1b/cycle_close_1b.json \
+                integration_test/cases/cycle_close_1b/cycle_close_1b_le.json \
                 -d /tmp/riscv_smoke --solver highs
               grep -q "\"status\": \"done\"" /tmp/riscv_smoke/solver_status.json
               test -s /tmp/riscv_smoke/Generator/generation_sol_s0.csv
