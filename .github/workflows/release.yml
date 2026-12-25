@@ -226,15 +226,10 @@ jobs:
             --cc gcc-15 --cxx g++-15 -j "$(nproc)"
           cp "$RUNNER_TEMP/HiGHS-work/HiGHS/LICENSE.txt" "$RUNNER_TEMP/highs/LICENSE.txt"
           # OpenBLAS (BSD-3-Clause) is shipped linked into
-          # libhighs_extras.so: keep its licence for the tarball (HiGHS
-          # fetches its source into the build tree).
-          lic=$(find "$RUNNER_TEMP/HiGHS-work/build" -ipath '*openblas*' \
-                  \( -name LICENSE -o -name LICENSE.txt \) -print | sort | head -n1)
-          if [ -z "$lic" ]; then
-            echo "::error::OpenBLAS LICENSE not found in the HiGHS build tree"
-            exit 1
-          fi
-          cp "$lic" "$RUNNER_TEMP/highs/OpenBLAS.LICENSE"
+          # libhighs_extras.so: keep its licence for the tarball
+          # (build_highs_hipo.sh clones its pinned source into --work).
+          cp "$RUNNER_TEMP/HiGHS-work/OpenBLAS/LICENSE" \
+            "$RUNNER_TEMP/highs/OpenBLAS.LICENSE"
           ls -l "$RUNNER_TEMP/highs/lib"
 
       - name: save HiGHS cache
