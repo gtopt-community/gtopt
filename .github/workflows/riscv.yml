@@ -14,36 +14,17 @@
 
 name: RISC-V
 
+# Only what tells that gtopt works on this architecture: it builds and
+# solves one small case.  All other tests run on x86_64.  The emulated
+# build takes over an hour, so it does not run on every push.
 on:
   push:
+    tags:
+      - 'v*'
     branches:
       - master
-      - main
     paths:
       - '.github/workflows/riscv.yml'
-      - 'CMakeLists.txt'
-      - 'all/**'
-      - 'source/**'
-      - 'include/**'
-      - 'standalone/**'
-      - 'cmake/**'
-      - 'cmake_local/**'
-      - 'plugins/**'
-      - 'integration_test/cases/cycle_close_1b/**'
-  pull_request:
-    branches:
-      - master
-      - main
-    paths:
-      - '.github/workflows/riscv.yml'
-      - 'CMakeLists.txt'
-      - 'all/**'
-      - 'source/**'
-      - 'include/**'
-      - 'standalone/**'
-      - 'cmake/**'
-      - 'cmake_local/**'
-      - 'plugins/**'
   workflow_dispatch:
 
 concurrency:
