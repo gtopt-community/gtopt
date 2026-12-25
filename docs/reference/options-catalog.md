@@ -4644,7 +4644,7 @@ Documented but not in the code: 7.  Doc/code default conflicts: 3.  Enums: 196.
 | plp2gtopt | `--trafo-xpu-min` | real |  | DEFAULT_TRAFO_XPU_MIN | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--trafo-xpu-target` | real |  | DEFAULT_TRAFO_XPU_TARGET | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--travel-time-table` | string |  |  | scripts/plp2gtopt/_parsers.py | yes |
-| plp2gtopt | `--typical-day-volume` | enum | off, last, first_last | off | scripts/plp2gtopt/_parsers.py | yes |
+| plp2gtopt | `--typical-day-volume` | enum | off, last, first_last | last | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--use-kirchhoff` | bool |  | True | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--use-line-losses` | bool |  |  | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--use-single-bus` | bool |  |  | scripts/plp2gtopt/_parsers.py | yes |

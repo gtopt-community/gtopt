@@ -151,6 +151,12 @@ PLP_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             ("--pasada-mode", "--pasada-hydro", "--no-pasada-hydro"),
         ),
         LegacyToggle(
+            "typical_day_volume",
+            "off",
+            "the blocks of a month as one long sequence in the volume balance",
+            ("--typical-day-volume",),
+        ),
+        LegacyToggle(
             "soft_storage_bounds",
             False,
             "hard EmbVMin / EmbVFin as in PLP",
@@ -2129,12 +2135,13 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         "--typical-day-volume",
         dest="typical_day_volume",
         choices=("off", "last", "first_last"),
-        default="off",
+        default="last",
         help=(
             "Volume of the storages with a state variable inside a monthly "
             "stage, whose blocks are one typical day repeated over the "
-            "month: 'off' (default) = the blocks as one long sequence, as "
-            "PLP; 'last' = the path of the typical day, volume limits on "
+            "month: 'off' = the blocks as one long sequence, as "
+            "PLP (--legacy-profile cen); 'last' (default) = the path of "
+            "the typical day, volume limits on "
             "the last day; 'first_last' = limits on the first and the last "
             "day.  Writes Stage.period_hours = 24, "
             "model_options.periodic_storage and reservoir_periodic_bounds"

@@ -94,7 +94,8 @@ each default that moved.
   **`plp2gtopt --typical-day-volume`** (`off`, `last`, `first_last`): the
   volume of a reservoir follows the path of the typical day that a monthly
   stage repeats, with its limits on the last day or on the first and the
-  last (internal #1257).  Off by default.
+  last (internal #1257).  `plp2gtopt` writes `last` by default;
+  `--legacy-profile cen` keeps the balance of PLP.
 - **PEHUENCHE without a volume state between stages** in `plp2gtopt`,
   `plexos2gtopt` and `gtopt_daily` (`--daily-cycle-reservoirs`, default
   now `PANGUE,PEHUENCHE`).

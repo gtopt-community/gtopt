@@ -404,6 +404,7 @@ def _apply_plp_legacy_bundle(
       | seepage_mode        | unset (→convex_hull)   | segment_at_start   |
       | seepage_hull_res... | CIPRESES               | none               |
       | daily_cycle_reser.. | PANGUE, PEHUENCHE      | none               |
+      | typical_day_volume  | last                   | off                |
       | irrigation_model    | agreement              | plp                |
       | expand_water_rights | false                  | true               |
       | snowmelt_apertures  | rebuild                | keep               |

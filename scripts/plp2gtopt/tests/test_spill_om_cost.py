@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from plp2gtopt._parsers import PLP_LEGACY_PROFILES
 from plp2gtopt.main import build_options, make_parser
 from plp2gtopt.plp2gtopt import convert_plp_case
 
@@ -80,11 +81,13 @@ def test_spill_profile_written_only_when_given() -> None:
 
 def test_typical_day_volume(tmp_path: Path) -> None:
     """``--typical-day-volume``: 24 h period on the stages longer than
-    one day, periodic storage and the bounds rule; nothing by default."""
+    one day, periodic storage and the bounds rule; off under the cen profile."""
     parser = make_parser()
     keys = ("periodic_storage", "reservoir_periodic_bounds")
-    off = build_options(parser.parse_args(["x"]))
-    assert not any(k in off["model_options"] for k in keys)
+    default = build_options(parser.parse_args(["x"]))["model_options"]
+    assert [default[k] for k in keys] == [True, "last"]
+    cen = {t.dest: t.value for t in PLP_LEGACY_PROFILES["cen"]}
+    assert cen["typical_day_volume"] == "off"
     for given, period in (("last", 24.0), ("off", None)):
         out = tmp_path / given
         out.mkdir()
