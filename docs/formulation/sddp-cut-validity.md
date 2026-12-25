@@ -1135,7 +1135,7 @@ differ per column even on identical dynamics, and the strip biased
 $(w\sum_s \varphi_s - \varphi_0)\cdot \text{scale\_alpha}$ per cell
 (either sign).  Confirmed via the offset-0 semantics of
 `find_alpha_state_var` (`sddp_method.cpp:57-74`).  The fix strips
-$`w \sum_s \varphi_s\,\text{scale\_alpha}`$ by enumerating the cell's α
+$`w \sum_s \varphi_s\,\text{scale_alpha}`$ by enumerating the cell's α
 registry (same contiguous-uid walk as `alpha_cols_on_cell`) and reading
 the weight from the SAME shared `alpha_unit_cost` helper that priced
 the columns, so pricing and strip can never diverge again.  Single-α
@@ -1559,7 +1559,7 @@ statements):
 Open defects / follow-ups (all documented, none fixed here by design):
 
 1. ~~**UB strip under multicut** (§8)~~ — **FIXED 2026-07-08**: the
-   strip now removes $`w\sum_s \varphi_s\,\text{scale\_alpha}`$ using the
+   strip now removes $`w\sum_s \varphi_s\,\text{scale_alpha}`$ using the
    shared `alpha_unit_cost` weight (see the §8 UB-strip note); gated by
    the identical-dynamics UB-parity test in
    `test_sddp_bounds_sanity.cpp`.
@@ -1600,7 +1600,7 @@ builder and the oracle err in the same way.
 deterministic equivalent of the backward tree: the chain of the
 scene's own phases without apertures; with apertures every phase
 $k \ge 1$ branches into its effective apertures with weights
-$`\text{count}_a \times \text{probability\_factor}_a`$ normalised over
+$`\text{count}_a \times \text{probability_factor}_a`$ normalised over
 **all** of them — an infeasible aperture makes $Q = +\infty$ at that
 state and is never renormalised away, so the measure changes of §6
 (caveats 2–3) show up as violations.  Non-terminal nodes keep their

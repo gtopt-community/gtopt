@@ -1500,7 +1500,7 @@ $`q^{\text{fail}}_{o,s,t}`$.  Ledger balance and stage demand:
 
 ```math
 \sum_{b \in \mathcal{B}_t} \alpha_o \Delta_b\, \xi^{\text{in}}_{o,s,t,b}
-\le \max(B_o(x), 0) \qquad \text{(rule\_cap, one row per stage)}
+\le \max(B_o(x), 0) \qquad \text{(rule_cap, one row per stage)}
 ```
 
 With a `reservoir`, the extraction enters that reservoir's balance with

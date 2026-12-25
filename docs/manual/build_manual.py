@@ -421,8 +421,13 @@ def size_table(table: dict[str, Any]) -> None:
         spec[1] = {"t": "ColWidth", "c": round(w * scale, 4)}
 
 
+TEXT_ARG = re.compile(r"\\text\{[^{}$]*\}")
+
+
 def fix_math(tex: str) -> str:
-    """MathJax accepts ``x_\\min``; LaTeX needs ``x_{\\min}``."""
+    """MathJax accepts ``x_\\min`` and a bare ``_`` in ``\\text{}``; LaTeX
+    needs ``x_{\\min}`` and ``\\_``."""
+    tex = TEXT_ARG.sub(lambda m: re.sub(r"(?<!\\)_", r"\\_", m[0]), tex)
     return re.sub(r"([_^])\s*(\\[A-Za-z]+)", r"\1{\2}", tex)
 
 
