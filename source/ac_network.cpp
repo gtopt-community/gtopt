@@ -404,16 +404,16 @@ std::vector<double> merged_tie_flows(std::span<const int> bus_map,
   }
   // the planning end buses as positions (non-negative: merged branches
   // join planning buses)
-  const auto ends = merged
+  const auto ends = std::ranges::to<std::vector>(
+      merged
       | std::views::transform(
-                        [](const LineBranch& lb)
-                        {
-                          return BranchEnds {
-                              .from = static_cast<std::size_t>(lb.orig_from),
-                              .to = static_cast<std::size_t>(lb.orig_to),
-                          };
-                        })
-      | std::ranges::to<std::vector>();
+          [](const LineBranch& lb)
+          {
+            return BranchEnds {
+                .from = static_cast<std::size_t>(lb.orig_from),
+                .to = static_cast<std::size_t>(lb.orig_to),
+            };
+          }));
   // spanning forest of the merged branches, rooted at each group's
   // representative bus (BFS); adj[u] = (neighbour bus, merged branch)
   std::vector<std::vector<std::pair<std::size_t, std::size_t>>> adj(n);

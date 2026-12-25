@@ -46,6 +46,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
@@ -1215,8 +1216,11 @@ std::expected<void, Error> CorrectiveBuilder::build_block(
         terms.emplace_back(col, 1.0);
         add_coupling_row("gen_dn", gen_uid, 0.0, SparseRow::DblMax, terms);
       } else {
-        add_coupling_row(
-            "gen_dn", gen_uid, 0.0, SparseRow::DblMax, {{col, 1.0}});
+        add_coupling_row("gen_dn",
+                         gen_uid,
+                         0.0,
+                         SparseRow::DblMax,
+                         std::array {std::pair {col, 1.0}});
       }
       if (ramp_up) {
         std::vector<std::pair<ColIndex, double>> terms {{col, 1.0}};
@@ -1234,7 +1238,7 @@ std::expected<void, Error> CorrectiveBuilder::build_block(
                          gen_uid,
                          -*ramp_dn * ramp_h,
                          SparseRow::DblMax,
-                         {{col, 1.0}});
+                         std::array {std::pair {col, 1.0}});
       }
       m_redispatch_.push_back(RedispatchRecord {
           .scenario = &sc,
@@ -1273,16 +1277,22 @@ std::expected<void, Error> CorrectiveBuilder::build_block(
         terms.emplace_back(col, -1.0);
         add_coupling_row("load_up", dem_uid, -SparseRow::DblMax, 0.0, terms);
       } else {
-        add_coupling_row(
-            "load_up", dem_uid, -SparseRow::DblMax, 0.0, {{col, -1.0}});
+        add_coupling_row("load_up",
+                         dem_uid,
+                         -SparseRow::DblMax,
+                         0.0,
+                         std::array {std::pair {col, -1.0}});
       }
       if (!dc.dn.empty()) {
         auto terms = sum_cols(dc.dn, -1.0);
         terms.emplace_back(col, 1.0);
         add_coupling_row("load_dn", dem_uid, -SparseRow::DblMax, 0.0, terms);
       } else {
-        add_coupling_row(
-            "load_dn", dem_uid, -SparseRow::DblMax, 0.0, {{col, 1.0}});
+        add_coupling_row("load_dn",
+                         dem_uid,
+                         -SparseRow::DblMax,
+                         0.0,
+                         std::array {std::pair {col, 1.0}});
       }
       m_redispatch_.push_back(RedispatchRecord {
           .scenario = &sc,
