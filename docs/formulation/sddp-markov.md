@@ -203,7 +203,7 @@ setup).  A Markov-aware conditional draw is future work (§7).
   scene→state routing at load time.
 - **Forward UB strip**: the realized-opex strip removes the full
   priced future term
-  $`\sum_{m} w_{s,m}\, \varphi_m \cdot \text{scale_alpha}`$ (same shape as the multicut
+  $`\sum_{m} w_{s,m}\, \varphi_m \cdot \text{scale\_alpha}`$ (same shape as the multicut
   $\sum_r w_r \varphi_r$ strip).  Both the strip and the column
   pricing read the weights from the single mode-aware accessor
   `alpha_col_weights` (which delegates to `markov_alpha_weights` for

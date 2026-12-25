@@ -8782,7 +8782,7 @@ positive, one column per (scenario, stage) buys optional cargoes:
 
 ```math
 0 \le n_{\tau,s,t} \le \overline{n}_{\tau,t}
-  \quad (n \in \mathbb{Z} \text{ when spot_integer}),
+  \quad (n \in \mathbb{Z} \text{ when spot\_integer}),
 \qquad
 \text{cost } \pi_s\delta_t\, c^{\text{sp}}_{\tau,t}\, V^{\text{sp}}_\tau\, n_{\tau,s,t}
 ```
@@ -10044,7 +10044,7 @@ conversion factor
 
 ```math
 \Phi_{p,t} \;=\; \begin{cases}
-\text{provision_factor}_{p,t} & \text{(explicit schedule)} \\[2pt]
+\text{provision\_factor}_{p,t} & \text{(explicit schedule)} \\[2pt]
 H_p \cdot S_p / \underline{P}^{c}_{g,t,b} & \text{if } H_p,\,S_p \text{ set and } \underline{P}^{c}_{g,t,b} > 0 \\[2pt]
 H_p \cdot S_p / \overline{P}_{g,t,b} & \text{if } H_p,\,S_p \text{ set and } \underline{P}^{c}_{g,t,b} = 0 \\[2pt]
 1 & \text{otherwise}
@@ -10311,7 +10311,7 @@ priced at the cargo price (default the supply cost); outside the windows
 the usual bounds apply with $\bar{f}$ defaulting to 0.
 
 **Multi-fuel units** (`Generator.fuel_schedule`).  The declared fuel
-$`\phi_{g,t,b} \in \{\text{coal}, \text{diesel}, \text{fuel_oil}, \text{firewood}\}`$ is input data; the
+$`\phi_{g,t,b} \in \{\text{coal}, \text{diesel}, \text{fuel\_oil}, \text{firewood}\}`$ is input data; the
 generator link of carrier $c$ contributes its legs in block $b$ only when
 $\phi_{g,t,b} = c$.
 
@@ -11359,7 +11359,7 @@ plateau and declares convergence when the gap has not changed significantly
 over a look-back window:
 
 ```math
-\text{gap_change}^{(k)} =
+\text{gap\_change}^{(k)} =
 \frac{\lvert \text{gap}^{(k)} - \text{gap}^{(k - w)} \rvert}
      {\max\bigl(10^{-10},\; \text{gap}^{(k - w)}\bigr)}
 < \varepsilon_s

@@ -68,7 +68,7 @@ skipped unless `--force`).
 | `--i-know-this-is-big` | off | Bypass safety prompt for runs estimated to exceed 100 000 cell-fetches. |
 | `--cmg-source {real,online,best_real}` | `best_real` | CMG source policy (default: best_real) |
 | `--output OUTPUT` | required | Output dataset root directory |
-| `--workers WORKERS` | `6` | Process-pool size (default: min(6, ncpu)) |
+| `--workers WORKERS` | min(6, ncpu) | Process-pool size |
 | `--force` | off | Re-process days even if their parquet exists |
 | `--dry-run` | off | Print plan and exit (no fetch, no write) |
 | `--max-failures MAX_FAILURES` | `20` | Abort if more than N days fail (default: 20) |
