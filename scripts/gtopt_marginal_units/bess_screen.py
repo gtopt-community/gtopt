@@ -287,7 +287,7 @@ def _combine(
     scores: Mapping[str, pd.Series], weights: Mapping[str, float]
 ) -> pd.Series:
     num = sum(weights[k] * s.fillna(0.0) for k, s in scores.items())
-    den = sum(weights[k] * s.notna().astype(float) for k, s in scores.items())
+    den: Any = sum(weights[k] * s.notna().astype(float) for k, s in scores.items())
     return num / den.replace(0.0, np.nan)
 
 

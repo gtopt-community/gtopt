@@ -54,7 +54,8 @@ class NodeGrid:
 
 
 def _x(t: np.ndarray, window: float) -> np.ndarray:
-    return 2.0 * np.asarray(t, dtype=float) / window - 1.0
+    out: np.ndarray = 2.0 * np.asarray(t, dtype=float) / window - 1.0
+    return out
 
 
 def node_polynomial(values: np.ndarray, grid: NodeGrid) -> np.ndarray:
@@ -143,7 +144,8 @@ def rebuild_point(values: np.ndarray, grid: NodeGrid, step: float = 1.0) -> np.n
     if not grid.polynomial:
         starts = np.concatenate(([0.0], np.cumsum(grid.durations)[:-1]))
         k = np.clip(np.searchsorted(starts, mid, side="right") - 1, 0, len(vals) - 1)
-        return vals[k]
+        out: np.ndarray = vals[k]
+        return out
     return np.asarray(
         cheb.chebval(_x(mid, grid.window), node_polynomial(vals, grid)), dtype=float
     )
@@ -312,7 +314,8 @@ def price_coefficients(
     if periodic:
         b = periodic_basis(v.shape[1])
         z = np.linalg.solve(b.T @ g @ b, b.T @ (v.T @ lam))
-        return b @ z
+        out: np.ndarray = b @ z
+        return out
     return np.linalg.solve(g, v.T @ lam)
 
 
@@ -484,7 +487,8 @@ def cumulative_integration_matrix(grid: NodeGrid) -> np.ndarray:
         e[j] = 1.0
         cols.append(cheb.chebval(x, cheb.chebint(e, lbnd=-1.0)))
     jmat = np.column_stack(cols) * grid.window / 2.0  # nodes × coefficients
-    return jmat @ np.linalg.inv(v)
+    out: np.ndarray = jmat @ np.linalg.inv(v)
+    return out
 
 
 @dataclass
