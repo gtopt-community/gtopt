@@ -83,7 +83,10 @@ jobs:
               # Ubuntu 24.04 ships CMake 3.28; gtopt needs >= 3.31.6 and
               # PyPI has riscv64 wheels.
               python3 -m venv /opt/cmake
-              /opt/cmake/bin/pip install -q "cmake==4.5.1"
+              # pip 24.0 of the distro does not know the manylinux riscv64 tag
+              # and would build CMake from source.
+              /opt/cmake/bin/pip install -q --upgrade pip
+              /opt/cmake/bin/pip install -q --only-binary=:all: "cmake==4.5.1"
               export PATH=/opt/cmake/bin:$PATH
               cmake -S all -B build -G Ninja -DCMAKE_BUILD_TYPE=CIFast \
                 -DGTOPT_USE_ARROW=OFF \
