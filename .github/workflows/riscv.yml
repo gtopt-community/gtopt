@@ -75,19 +75,15 @@ jobs:
         run: |
           docker run --rm --platform linux/riscv64 \
             -v "$GITHUB_WORKSPACE:/src" -w /src \
-            riscv64/ubuntu:24.04 bash -euxc '
+            riscv64/ubuntu:26.04 bash -euxc '
               apt-get update -q
+              # 26.04: its g++ 15 and CMake are new enough (24.04 has
+              # g++ 13 and CMake 3.28; gtopt needs g++ 14 and 3.31.6).
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                build-essential ninja-build git ca-certificates curl file \
-                python3-venv
-              # Ubuntu 24.04 ships CMake 3.28; gtopt needs >= 3.31.6 and
-              # PyPI has riscv64 wheels.
-              python3 -m venv /opt/cmake
-              # pip 24.0 of the distro does not know the manylinux riscv64 tag
-              # and would build CMake from source.
-              /opt/cmake/bin/pip install -q --upgrade pip
-              /opt/cmake/bin/pip install -q --only-binary=:all: "cmake==4.5.1"
-              export PATH=/opt/cmake/bin:$PATH
+                build-essential ninja-build cmake git ca-certificates curl \
+                file python3 pkg-config libboost-container-dev \
+                libspdlog-dev liblapack-dev libblas-dev zlib1g-dev \
+                libzstd-dev liblz4-dev libsodium-dev
               cmake -S all -B build -G Ninja -DCMAKE_BUILD_TYPE=CIFast \
                 -DGTOPT_USE_ARROW=OFF \
                 -DGTOPT_BUILD_TESTS=OFF \
