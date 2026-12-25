@@ -22,9 +22,7 @@
 
 #if GTOPT_USE_ARROW
 #  include <arrow/api.h>
-#endif
-#include <arrow/csv/api.h>
-#if GTOPT_USE_ARROW
+#  include <arrow/csv/api.h>
 #  include <arrow/io/api.h>
 #endif
 #include <gtopt/basis.hpp>

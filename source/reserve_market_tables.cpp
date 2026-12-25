@@ -25,11 +25,9 @@
 
 #if GTOPT_USE_ARROW
 #  include <arrow/api.h>
-#endif
-#if GTOPT_USE_ARROW
 #  include <arrow/csv/api.h>
+#  include <arrow/io/memory.h>
 #endif
-#include <arrow/io/memory.h>
 #include <gtopt/array_index_traits.hpp>
 #include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
