@@ -90,6 +90,14 @@ each default that moved.
 
 ### Added
 
+- **`model_options.reservoir_periodic_bounds`** (`first_last`, `last`) and
+  **`plp2gtopt --typical-day-volume`** (`off`, `last`, `first_last`): the
+  volume of a reservoir follows the path of the typical day that a monthly
+  stage repeats, with its limits on the last day or on the first and the
+  last (internal #1257).  Off by default.
+- **PEHUENCHE without a volume state between stages** in `plp2gtopt`,
+  `plexos2gtopt` and `gtopt_daily` (`--daily-cycle-reservoirs`, default
+  now `PANGUE,PEHUENCHE`).
 - **`install.sh --all`**: downloads, builds and installs every repository of
   the project from source, in order: gtopt-lu, HiGHS-dse, gtopt with its
   Python tools, gtopt-dynamics and gtopt-cases.  `--with-dynamics` and
@@ -1932,6 +1940,14 @@ each default that moved.
   the block already existed (a case file, an earlier `--set`), a second one
   lost its `algorithm`, `crossover`, `presolve`, `threads`, `log_level` and
   `max_fallbacks`; `max_fallbacks = 0` was ignored, for example.
+- **MIP start: a loose relaxation no longer reaches the published
+  solution.**  The verify, polish and elastic LPs of the start took
+  `barrier_eps`, `optimal_eps` and `feasible_eps` from
+  `mip_start.relax.solver_options`; they now use the tolerances of
+  `solver_options`.  `reuse_verify_solution` also compares the verify LP's
+  objective with the MIP incumbent's and solves the final LP when they
+  differ by more than 1e-4 (relative): a week was published 0.84 % above
+  the MIP's own solution.
 - **MIP start: the barrier LPs of the dive start cold**, as documented
   (`dive.polish_algorithm = barrier`, the verify, and the re-solves with
   crossover).  CPLEX skipped presolve and barrier and crossed over from the

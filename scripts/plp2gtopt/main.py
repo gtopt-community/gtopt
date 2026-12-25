@@ -403,7 +403,7 @@ def _apply_plp_legacy_bundle(
       | coupler_mode        | tie                    | raw                |
       | seepage_mode        | unset (→convex_hull)   | segment_at_start   |
       | seepage_hull_res... | CIPRESES               | none               |
-      | daily_cycle_reser.. | PANGUE                 | none               |
+      | daily_cycle_reser.. | PANGUE, PEHUENCHE      | none               |
       | irrigation_model    | agreement              | plp                |
       | expand_water_rights | false                  | true               |
       | snowmelt_apertures  | rebuild                | keep               |
@@ -632,6 +632,10 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     }
     if getattr(args, "spill_profile", None) is not None:
         model_opts["reservoir_spill_profile"] = args.spill_profile
+    typical_day = getattr(args, "typical_day_volume", None) or "off"
+    if typical_day != "off":
+        model_opts["periodic_storage"] = True
+        model_opts["reservoir_periodic_bounds"] = typical_day
     if getattr(args, "storage_cap_margin", None) is not None:
         model_opts["storage_cap_margin"] = args.storage_cap_margin
     if args.scale_theta is not None:
@@ -841,6 +845,7 @@ def build_options(args: argparse.Namespace) -> dict[str, Any]:
     opts["spillway_capacity"] = getattr(args, "spillway_capacity", "source")
     opts["pehuenche_spill_route"] = getattr(args, "pehuenche_spill_route", "direct")
     opts["cipreses_outlet"] = getattr(args, "cipreses_outlet", "river")
+    opts["typical_day_volume"] = getattr(args, "typical_day_volume", None) or "off"
     opts["daily_cycle_reservoirs"] = _names_text(
         getattr(args, "daily_cycle_reservoirs", None)
     )

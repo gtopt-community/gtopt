@@ -16,7 +16,7 @@ from gtopt_shared.cyclic_reservoirs import (
 @pytest.mark.parametrize(
     ("text", "names"),
     [
-        (None, {"PANGUE"}),
+        (None, {"PANGUE", "PEHUENCHE"}),
         ("none", set()),
         ("", set()),
         ("cl_pangue, Ralco", {"PANGUE", "RALCO"}),
@@ -41,4 +41,4 @@ def test_drop_volume_state(daily: bool) -> None:
 def test_argument_default() -> None:
     parser = argparse.ArgumentParser()
     add_daily_cycle_argument(parser, "help")
-    assert parser.parse_args([]).daily_cycle_reservoirs == "PANGUE"
+    assert parser.parse_args([]).daily_cycle_reservoirs == "PANGUE,PEHUENCHE"

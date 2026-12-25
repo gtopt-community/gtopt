@@ -30,6 +30,10 @@ _MONTH_NAMES = [
 ]
 
 
+#: Length [h] of the typical day a monthly stage repeats.
+_DAY_HOURS = 24.0
+
+
 class _StageRequired(TypedDict):
     """Required fields of a stage (always present)."""
 
@@ -45,6 +49,7 @@ class Stage(_StageRequired, total=False):
     """Represents a stage in the system."""
 
     dependent_hydrology: bool
+    period_hours: float
 
 
 class StageWriter(BaseWriter):
@@ -94,6 +99,14 @@ class StageWriter(BaseWriter):
             # Hid_Indep inflows (plp2gtopt.snowmelt).
             if keeps_plp_snowmelt(self.options) and stage.get("dependent_hydrology"):
                 jstage["dependent_hydrology"] = True
+            # ``--typical-day-volume``: the blocks of a monthly stage are one
+            # typical day repeated over the month.
+            if (
+                (self.options or {}).get("typical_day_volume", "off") != "off"
+                and jstage["count_block"] > 1
+                and stage["duration"] > _DAY_HOURS
+            ):
+                jstage["period_hours"] = _DAY_HOURS
             total_time += stage["duration"]
 
             json_stages.append(jstage)

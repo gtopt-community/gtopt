@@ -4607,6 +4607,18 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
       return std::nullopt;
     }
     auto& rep = *m_last_mip_start_report_;
+    if (const auto start_obj = rep.start_obj.value_or(incumbent_obj);
+        !detail::start_matches_incumbent(start_obj, incumbent_obj))
+    {
+      SPDLOG_INFO(
+          "SystemLP::resolve [scene={} phase={}]: the verify LP's objective {} "
+          "is not the incumbent's {}: its solution is not reused",
+          scene().uid(),
+          phase().uid(),
+          confidential_value(start_obj, 10),
+          confidential_value(incumbent_obj, 10));
+      return std::nullopt;
+    }
     const bool interior = !rep.start_basis.has_value();
     if (interior && solver_options.mip_polish_crossover != CrossoverMode::none)
     {

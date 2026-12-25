@@ -14,6 +14,7 @@ from typing import Any
 
 from gtopt_shared.cyclic_reservoirs import (
     DEFAULT_DAILY_CYCLE_RESERVOIRS,
+    SPILL_RIVER_JUNCTIONS,
     daily_cycle_names,
     drop_volume_state,
     reservoir_key,
@@ -36,6 +37,27 @@ def _river_arc(system: dict[str, Any], name: str) -> str | None:
     return None
 
 
+def _add_river_arc(system: dict[str, Any], res: dict[str, Any]) -> str | None:
+    """``Vert_`` arc of a pond that PLEXOS spills to the ocean, or ``None``."""
+    river = SPILL_RIVER_JUNCTIONS.get(reservoir_key(str(res["name"])))
+    if river not in {j["name"] for j in system.get("junction_array", [])}:
+        return None
+    arcs = system.setdefault("waterway_array", [])
+    name = f"Vert_{res['name']}"
+    arc: dict[str, Any] = {
+        "uid": max((int(a.get("uid", 0)) for a in arcs), default=0) + 1,
+        "name": name,
+        "junction_a": res.get("junction", res["name"]),
+        "junction_b": river,
+        "type": "waterway",
+        "description": "spill of a cyclic reservoir to its river; fcost [USD/(m3/s)/h]",
+    }
+    if "spillway_cost" in res:
+        arc["fcost"] = res["spillway_cost"]
+    arcs.append(arc)
+    return name
+
+
 def apply_cyclic_reservoirs(
     system: dict[str, Any], names: str | None
 ) -> dict[str, str | None]:
@@ -44,7 +66,8 @@ def apply_cyclic_reservoirs(
     A cyclic pond spills into its own river, not to the sink: with a
     ``Vert_`` arc to the reservoir below, the sink drain is closed and the
     arc (which PLEXOS constraints may name) is the only spill.  Without
-    one the drain stays, with a warning.  Returns ``{reservoir: arc}``.
+    one the arc is made to the junction of ``SPILL_RIVER_JUNCTIONS``, at
+    the cost of the drain; else the drain stays, with a warning.  Returns ``{reservoir: arc}``.
     """
     wanted = daily_cycle_names(names)
     done: dict[str, str | None] = {}
@@ -53,7 +76,7 @@ def apply_cyclic_reservoirs(
         if reservoir_key(name) not in wanted:
             continue
         drop_volume_state(res, daily_cycle=False)
-        arc = _river_arc(system, name)
+        arc = _river_arc(system, name) or _add_river_arc(system, res)
         if arc is not None:
             res.pop("spillway_cost", None)
             res["spillway_capacity"] = 0.0

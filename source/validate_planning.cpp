@@ -4859,6 +4859,14 @@ void check_ranges(ValidationResult& result, const Planning& planning)
                      mo.reservoir_spill_mode);
     check_spill_profile("model_options.reservoir_spill_profile",
                         mo.reservoir_spill_profile);
+    if (const auto& value = mo.reservoir_periodic_bounds;
+        value && !enum_from_name<PeriodicBounds>(*value))
+    {
+      result.errors.push_back(
+          std::format("model_options.reservoir_periodic_bounds '{}' must be "
+                      "'first_last' or 'last'",
+                      *value));
+    }
     for (const auto& rsv : planning.system.reservoir_array) {
       check_spill_mode(std::format("Reservoir '{}': spill_mode", rsv.name),
                        rsv.spill_mode);

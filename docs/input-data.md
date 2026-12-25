@@ -521,6 +521,7 @@ The table lists the commonly used ones; the full list is in
 | `reservoir_storage_integration` | string | `"lg4_pos"` | -- | Point-stage rule of reservoirs (see `storage_integration`) |
 | `reservoir_spill_mode` | string | `"free"` | -- | Default `Reservoir.spill_mode`: `free`, `overflow` or `overflow_mip` |
 | `reservoir_spill_profile` | string | `"auto"` | -- | Default `Reservoir.spill_profile`: `auto`, `uniform` or `free` |
+| `reservoir_periodic_bounds` | string | `"first_last"` | -- | Cycles of a periodic stage that hold the volume limits of a state reservoir under `periodic_storage`: `first_last` or `last` |
 | `storage_cap_margin` | number | `0` | hm³ | Margin over the volume cap of reservoirs and water rights inside a stage (at most 0.1 % of the cap; the stage-end cap of a reservoir stays exact), so that a full storage has one water value; `0` = off |
 | `battery_storage_integration` | string | `"block"` | -- | Point-stage rule of batteries and the other energy storages (see `storage_integration`) |
 | `commitment_breaks` | number[] | unset | -- | Planning default of the daily commitment grid (cell boundaries in hours of the day, e.g. `[3.5, 7.5, 10.5, 14.5, 17.5, 23.5]`) for units without their own `commitment_breaks` / `commitment_period` / `commitment_grid` `"block"` / `"cells"`; `Stage.commitment_breaks` overrides it per stage. See `Commitment.commitment_breaks` |

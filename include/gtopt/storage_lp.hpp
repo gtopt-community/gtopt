@@ -178,6 +178,18 @@ struct StorageOptions
   /// (no state variable) and its blocks are chronological.
   double cycle_window_hours {0.0};
 
+  /// State storage on a periodic stage (`periodic_storage`): its limits
+  /// hold on the last cycle only (`PeriodicBounds::last`).  The one-cycle
+  /// levels (the first cycle) are then free columns.
+  bool last_cycle_bounds {false};
+
+  /// Account of a volume over the stage (`VolumeRight`), not a store that
+  /// repeats a typical day: `periodic_storage` keeps its balance over the
+  /// whole stage.  On one cycle a balance near zero limits the use of the
+  /// first cycle, which all n repetitions copy: one more unit at the start
+  /// would be worth n units, times n again at each earlier stage.
+  bool stage_account {false};
+
   /// `model_options.storage_cap_margin` [energy unit]: the blocks inside
   /// the stage may exceed their cap by this much, never by more than
   /// `cap_margin_max_share` of it.  A full start level then binds no
@@ -589,6 +601,20 @@ public:
     return sini_cols.at(key);
   }
 
+  /// Row that bounds block @p buid on the last cycle of a periodic stage
+  /// (`cycle_shift`); nullopt when the stage has none.
+  [[nodiscard]] std::optional<RowIndex> find_cycle_shift_row(
+      const ScenarioLP& scenario, const StageLP& stage, BlockUid buid) const
+  {
+    const auto it = cycle_shift_rows.find({scenario.uid(), stage.uid()});
+    if (it == cycle_shift_rows.end()) {
+      return std::nullopt;
+    }
+    const auto bit = it->second.find(buid);
+    return bit == it->second.end() ? std::nullopt
+                                   : std::optional<RowIndex> {bit->second};
+  }
+
   /// Non-throwing `efin_col_at`: nullopt when (scenario, stage) was not
   /// built (storage inactive in the stage).  See `active_ref.hpp`.
   [[nodiscard]] constexpr std::optional<ColIndex> find_efin_col(
@@ -955,12 +981,16 @@ public:
     //  * A daily_cycle storage wraps within the period: its start level
     //    is free per stage (no chain to the previous stage, no `eini` /
     //    `efin`), except inside a weighted cycle group.
-    const bool periodic_mode =
-        sc.options().periodic_storage() && stage.is_periodic();
+    const bool periodic_mode = !opts.stage_account
+        && sc.options().periodic_storage() && stage.is_periodic();
     const double n_rep = stage.repetitions();
     const bool cycle_scaled = periodic_mode && !opts.daily_cycle
         && period_hours.has_value() && std::abs(n_rep - 1.0) > 1e-12;
     const bool free_cycle_start = periodic_mode && opts.daily_cycle;
+    // The `cycle_shift` rows carry the limits; without a second cycle
+    // there are none and the columns keep them.
+    const bool free_first_cycle =
+        cycle_scaled && opts.last_cycle_bounds && n_rep > 1.0;
     const double dc_stage_scale = use_daily_cycle
         ? (period_hours ? stage.time_scale() : 24.0 / stage.duration())
         : (cycle_scaled ? stage.time_scale() : 1.0);
@@ -1553,7 +1583,8 @@ public:
       // SDDP iter-0 feasibility).  Under strict mode the last block uses the
       // efin handoff floor (`efin_block_lowb`) and the intra-stage blocks use
       // their own per-(stage, block) `block_emin` schedule value.
-      const double block_lowb = opts.free_level ? level_floor
+      const double block_lowb = free_first_cycle ? -LinearProblem::DblMax
+          : opts.free_level                      ? level_floor
           : strict_volume
           ? (emin_block ? efin_block_lowb : std::min(block_emin, ramp_cap(k)))
           : 0.0;
@@ -1570,8 +1601,8 @@ public:
                 scenario, stage, ecost.at(stage.uid(), buid).value_or(0.0))
               / stage.duration()
           : 0.0;
-      const double block_cap =
-          (emin_block && !cycle_scaled && !opts.cap_margin_at_end)
+      const double block_cap = free_first_cycle ? LinearProblem::DblMax
+          : (emin_block && !cycle_scaled && !opts.cap_margin_at_end)
           ? block_emax
           : storage_cap_with_margin(block_emax, opts.cap_margin);
       const auto ec = lp.add_col({
@@ -1672,7 +1703,8 @@ public:
 
       // Capacity constraint: capacity_col >= ec (both physical).
       // flatten() applies col_scale to matrix coefficients automatically.
-      if (capacity_col) {
+      // A free first cycle leaves it to the `cycle_shift` capacity rows.
+      if (capacity_col && !free_first_cycle) {
         auto crow =
             SparseRow {
                 .class_name = cname,
@@ -1821,6 +1853,11 @@ public:
         const auto [block_emax, block_emin] =
             sc.block_maxmin_at(stage, block, emax, emin, stage_capacity);
         const bool last_blk = (buid == blocks.back().uid());
+        // `cap_margin` as in the block columns: a storage that stays full
+        // binds no inner row.  The stage end keeps the exact cap (efin).
+        const double block_cap = opts.last_cycle_bounds && !last_blk
+            ? storage_cap_with_margin(block_emax, opts.cap_margin)
+            : block_emax;
         const double lowb = opts.free_level ? level_floor
             : strict_volume
             ? (last_blk ? efin_block_lowb : std::min(block_emin, ramp_cap(sk)))
@@ -1834,7 +1871,7 @@ public:
                 .context =
                     make_block_context(scenario.uid(), stage.uid(), buid),
             }
-                .bound(lowb, block_emax);
+                .bound(lowb, block_cap);
         shift_row[ecols.at(buid)] += 1.0;
         shift_row[end_col] += shift;
         shift_row[start_col] += -shift;
@@ -1892,7 +1929,10 @@ public:
       cycle_scale_rows[stg_ctx] = lp.add_row(std::move(scale_row));
       const double reps = std::ceil(n_rep - 1e-9);
       if (reps > 1.0) {
-        cycle_shift_rows[stg_ctx] = add_shift_rows(reps - 1.0, eicol, last_x);
+        // `last_cycle_bounds`: the cycle that ENDS at efin, with n =
+        // stage hours / period hours (never rounded).
+        cycle_shift_rows[stg_ctx] = add_shift_rows(
+            opts.last_cycle_bounds ? n_rep - 1.0 : reps - 1.0, eicol, last_x);
       }
       prev_vc = efc;
     }

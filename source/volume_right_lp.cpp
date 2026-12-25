@@ -301,6 +301,7 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
       // volume (genpdmaule.f:529); `per_block` keeps the legacy charge.
       .ecost_mode =
           volume_right().ecost_mode.value_or(StorageEcostMode::per_stage),
+      .stage_account = true,
       .cap_margin = sc.options().storage_cap_margin(),
       // Without savings the stock only falls inside the stage.
       .cap_margin_at_end = saving_cols.empty(),

@@ -589,7 +589,7 @@ output directory (the **PCP week**) of the same day.
    `efin_week <= eini_week` (feasible for a battery that cannot charge or
    starts full); the PLP phases keep the daily close.  Reservoirs carry
    their state, except the cyclic ones (`--daily-cycle-reservoirs`,
-   default PANGUE), which close the week as the batteries do.  `none` / `le` apply one value to every PCP day, `equal`
+   default PANGUE and PEHUENCHE), which close the week as the batteries do.  `none` / `le` apply one value to every PCP day, `equal`
    restores the daily close.  Batteries whose daily close could not hold
    are listed in `pmin_check.battery_close_conflicts`;
    `--battery-no-loss-when-unchargeable` is a provisional stop-gap for
@@ -995,7 +995,7 @@ missing one (what was fetched stays).
 | `--no-emissions` | off | No emission sources (default: accounting from the PCP fuels) |
 | `--emission-price USD_PER_TCO2E` | — | Carbon price of the `global_ghg` zone; also the price of `--carbon-price-schedule constant` (default 35) |
 | `--phase0-cycle-close {week,none,le,equal}` | `week` | `Battery.cycle_close` on the PCP-week stages (see 7c above) |
-| `--daily-cycle-reservoirs NAMES\|none` | `PANGUE` | Reservoirs without a volume state between stages, whatever the base has: circular over the PCP week (`cycle_close`, free start), daily cycle after it.  `none` (set by `--legacy-profile cen`) keeps the base |
+| `--daily-cycle-reservoirs NAMES\|none` | `PANGUE,PEHUENCHE` | Reservoirs without a volume state between stages, whatever the base has: circular over the PCP week (`cycle_close`, free start), daily cycle after it.  `none` (set by `--legacy-profile cen`) keeps the base |
 | `--cascade-exclude-agreements` / `--no-cascade-exclude-agreements` | on | The uninodal cascade levels (`warmup`, `uninodal`) solve without the irrigation agreements (`exclude_files`); the network levels keep them |
 | `--boundary-cuts-mode MODE` | the base's | `FutureCost.mode` of the base boundary cuts (`average`, `phi_expectation`, ...).  With `run_gtopt --stage mip --mip-boundary-mode case` the UC week's imported SDDP cuts use the same mode |
 | `--boundary-cut-filter FILTER` | the base's | `FutureCost.cut_filter` of the base boundary cuts (`dominated`: drop the cuts dominated on the reservoir box).  `run_gtopt --stage mip --mip-cut-filter case` applies it to the UC week's cuts too |

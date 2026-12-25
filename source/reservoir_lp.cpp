@@ -521,6 +521,8 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
                             to_size(stage.stage_index()) - 1)
               == CycleClose::none,
       .cycle_window_hours = reservoir().cycle_window.value_or(0.0),
+      .last_cycle_bounds =
+          sc.options().reservoir_periodic_bounds() == PeriodicBounds::last,
       .cap_margin = sc.options().storage_cap_margin(),
       .class_name = Element::class_name.full_name(),
       .variable_uid = uid(),
@@ -677,6 +679,19 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
   return true;
 }
 
+std::optional<RowIndex> ReservoirLP::last_cycle_level_row(
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    const LinearProblem& lp,
+    BlockUid buid,
+    ColIndex ecol) const
+{
+  if (lp.get_col_uppb(ecol) < LinearProblem::DblMax) {
+    return std::nullopt;  // the column carries the limits
+  }
+  return find_cycle_shift_row(scenario, stage, buid);
+}
+
 /**
  * Overflow-only spill (`spill_mode = "overflow"`).
  *
@@ -694,6 +709,10 @@ bool ReservoirLP::add_to_lp(SystemContext& sc,
  * empty (`e_b = L_b`, no spill) and the full (`e_b = crest_b`, spill up to
  * Q) reservoir: every physical overflow schedule stays feasible, and the
  * drain vanishes as the storage approaches its floor.
+ *
+ * On a periodic stage with `PeriodicBounds::last` the law reads the level
+ * of the last cycle, `x_b + (n − 1)·(x_{N−1} − s)`: `level` below is the
+ * expression of its `cycle_shift` row in place of the column `e_b`.
  */
 void ReservoirLP::add_overflow_spill(const ScenarioLP& scenario,
                                      const StageLP& stage,
@@ -720,14 +739,33 @@ void ReservoirLP::add_overflow_spill(const ScenarioLP& scenario,
 
     // Crest: the overflow level, never above emax.  Water above a crest
     // below emax would spill, so the storage is capped there.
-    const double emax_b = lp.get_col_uppb(ecol);
+    const auto level_row =
+        last_cycle_level_row(scenario, stage, lp, buid, ecol);
+    const double emax_b =
+        level_row ? lp.row_at(*level_row).uppb : lp.get_col_uppb(ecol);
     const double crest_b = std::min(crest.value_or(emax_b), emax_b);
     if (crest_b < emax_b) {
-      lp.set_col_uppb(ecol, crest_b);
+      if (level_row) {
+        lp.row_at(*level_row).uppb = crest_b;
+      } else {
+        lp.set_col_uppb(ecol, crest_b);
+      }
     }
 
     const double q_cap = lp.get_col_uppb(dcol);
-    const double low_b = lp.get_col_lowb(ecol);
+    const double low_b =
+        level_row ? lp.row_at(*level_row).lowb : lp.get_col_lowb(ecol);
+    // row += factor · level
+    const auto add_level = [&](SparseRow& target, double factor)
+    {
+      if (!level_row) {
+        target[ecol] += factor;
+        return;
+      }
+      for (const auto& [col, coeff] : lp.row_at(*level_row).cmap) {
+        target[col] += factor * coeff;
+      }
+    };
     const double span = crest_b - low_b;
     if (q_cap >= LinearProblem::DblMax || crest_b >= LinearProblem::DblMax
         || span <= 0.0)
@@ -778,7 +816,7 @@ void ReservoirLP::add_overflow_spill(const ScenarioLP& scenario,
               .context = block_ctx,
           }
               .greater_equal(low_b);
-      lvl_row[ecol] = 1.0;
+      add_level(lvl_row, 1.0);
       lvl_row[ycol] = -span;
       [[maybe_unused]] const auto lr = lp.add_row(std::move(lvl_row));
       continue;
@@ -793,7 +831,7 @@ void ReservoirLP::add_overflow_spill(const ScenarioLP& scenario,
         }
             .less_equal(-q_cap * low_b / span);
     row[dcol] = 1.0;
-    row[ecol] = -q_cap / span;
+    add_level(row, -q_cap / span);
     rows[buid] = lp.add_row(std::move(row));
   }
 }
@@ -854,7 +892,10 @@ bool ReservoirLP::add_to_output(OutputContext& out) const
  * A block that does not spill satisfies the row whenever Σ_in ≥ 0.  So
  * the row is emitted only when every other balance term is sign-definite
  * (lower bound ≥ 0) and the previous storage column cannot exceed the
- * crest (`uppb(e_{b−1}) ≤ C_b`); otherwise the block is skipped.
+ * crest (`uppb(e_{b−1}) ≤ C_b`); otherwise the block is skipped.  With
+ * `PeriodicBounds::last` the same holds on the last cycle: its first
+ * block starts from `s + (n − 1)·Δ`, between the stage start and end, so
+ * under the larger of their two caps.
  */
 void ReservoirLP::add_overflow_inflow_cap(const SystemContext& sc,
                                           const ScenarioLP& scenario,
@@ -884,21 +925,33 @@ void ReservoirLP::add_overflow_inflow_cap(const SystemContext& sc,
     }
   }
 
-  std::optional<ColIndex> prev_ecol = find_eini_col(scenario, stage);
+  // Cap of the level before the block.
+  auto prev_cap =
+      find_eini_col(scenario, stage)
+          .transform([&](ColIndex c) { return lp.get_col_uppb(c); });
+  const auto efin_col = find_efin_col(scenario, stage);
+  bool first = true;
   for (auto&& block : stage.blocks()) {
     const auto buid = block.uid();
     const auto dit = dcols->find(buid);
     const auto eit = ecols.find(buid);
     const auto bit = brows->find(buid);
     if (dit == dcols->end() || eit == ecols.end() || bit == brows->end()) {
-      prev_ecol.reset();
+      prev_cap.reset();
       continue;
     }
     const auto ecol = eit->second;
-    const double crest_b = lp.get_col_uppb(ecol);
-    const bool prev_ok =
-        prev_ecol.has_value() && lp.get_col_uppb(*prev_ecol) <= crest_b;
-    prev_ecol = ecol;
+    const auto level_row =
+        last_cycle_level_row(scenario, stage, lp, buid, ecol);
+    const double crest_b =
+        level_row ? lp.row_at(*level_row).uppb : lp.get_col_uppb(ecol);
+    if (level_row && first && prev_cap && efin_col) {
+      // the last cycle starts between the stage start and the stage end
+      prev_cap = std::max(*prev_cap, lp.get_col_uppb(*efin_col));
+    }
+    first = false;
+    const bool prev_ok = prev_cap.has_value() && *prev_cap <= crest_b;
+    prev_cap = crest_b;
     if (!prev_ok) {
       continue;
     }

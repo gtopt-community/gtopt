@@ -179,6 +179,21 @@ struct FloorMultiplierCheck
     double obj_raw,
     double max_obj_coeff,
     double tol);
+
+/// @p relax_opts with the optimality, feasibility and barrier tolerances of
+/// @p solve_opts (the options of the MIP solve; unset = backend default).
+/// A loose `mip_start.relax.solver_options.barrier_eps` is fine for a
+/// relaxation that only guides the rounding, not for the fixed-integer LPs
+/// of the start, whose solution can be the published one.
+[[nodiscard]] SolverOptions with_solve_tolerances(
+    SolverOptions relax_opts, const SolverOptions& solve_opts);
+
+/// Whether the objective of the start's verify LP is the objective of the
+/// MIP incumbent with the same integers, within 1e-4 x max(1, |incumbent|)
+/// (an interior solution is that far from the vertex at most).  If not, one
+/// of the two solutions is not optimal for the fixed-integer LP.
+[[nodiscard]] bool start_matches_incumbent(double start_obj,
+                                           double incumbent_obj) noexcept;
 }  // namespace detail
 
 /// Tolerance of `detail::check_floor_multipliers` in the pipeline.

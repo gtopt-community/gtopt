@@ -1533,6 +1533,9 @@ class GTOptWriter(
             model_opts["production_factor_mode"] = src_model["production_factor_mode"]
         if "reservoir_spill_profile" in src_model:
             model_opts["reservoir_spill_profile"] = src_model["reservoir_spill_profile"]
+        for key in ("periodic_storage", "reservoir_periodic_bounds"):
+            if key in src_model:
+                model_opts[key] = src_model[key]
         if "storage_cap_margin" in src_model:
             model_opts["storage_cap_margin"] = src_model["storage_cap_margin"]
         # Reservoir-gate spill O&M tie-break [USD/hm3]: the --spill-om-cost

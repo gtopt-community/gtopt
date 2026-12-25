@@ -78,6 +78,36 @@ def test_spill_profile_written_only_when_given() -> None:
     assert build_options(args)["model_options"][key] == "free"
 
 
+def test_typical_day_volume(tmp_path: Path) -> None:
+    """``--typical-day-volume``: 24 h period on the stages longer than
+    one day, periodic storage and the bounds rule; nothing by default."""
+    parser = make_parser()
+    keys = ("periodic_storage", "reservoir_periodic_bounds")
+    off = build_options(parser.parse_args(["x"]))
+    assert not any(k in off["model_options"] for k in keys)
+    for given, period in (("last", 24.0), ("off", None)):
+        out = tmp_path / given
+        out.mkdir()
+        args = parser.parse_args(["x", "--typical-day-volume", given])
+        opts = build_options(args) | {
+            "input_dir": _PLP_MIN_1BUS,
+            "output_dir": out,
+            "output_file": out / "c.json",
+            "hydrologies": "1",
+        }
+        convert_plp_case(opts)
+        case = json.loads((out / "c.json").read_text())
+        model = case["options"]["model_options"]
+        assert model.get(keys[0]) == (True if period else None)
+        assert model.get(keys[1]) == (given if period else None)
+        blocks = case["simulation"]["block_array"]
+        for stage in case["simulation"]["stage_array"]:
+            first = stage["first_block"]
+            hours = [b["duration"] for b in blocks[first:][: stage["count_block"]]]
+            monthly = len(hours) > 1 and sum(hours) > 24.0
+            assert stage.get("period_hours") == (period if monthly else None)
+
+
 def test_storage_cap_margin_written_only_when_given() -> None:
     """``--storage-cap-margin`` sets the option; 0 is written, unset is not."""
     parser = make_parser()

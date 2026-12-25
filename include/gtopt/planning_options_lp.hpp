@@ -667,6 +667,13 @@ public:
       "model",
       "reservoir-spill-profile",
   };
+  /** @brief Default `model_options.reservoir_periodic_bounds`
+   *  ("first_last" = the volume limits hold on the first and on the last
+   *  cycle of a periodic stage). */
+  static constexpr DefaultRef<Name> default_reservoir_periodic_bounds {
+      "model",
+      "reservoir-periodic-bounds",
+  };
   static constexpr DefaultRef<Name> default_battery_storage_integration {
       "model",
       "battery-storage-integration",
@@ -1753,6 +1760,17 @@ public:
     }
     return enum_from_name<SpillProfile>(default_reservoir_spill_profile.value())
         .value_or(SpillProfile::automatic);
+  }
+
+  /// @brief `model_options.reservoir_periodic_bounds` → built-in default
+  /// (`first_last`).  An unknown name (rejected by validate_planning)
+  /// falls back to `first_last`.
+  [[nodiscard]] PeriodicBounds reservoir_periodic_bounds() const
+  {
+    const auto& mo = m_options_.model_options.reservoir_periodic_bounds;
+    return enum_from_name<PeriodicBounds>(
+               mo ? *mo : Name {default_reservoir_periodic_bounds.value()})
+        .value_or(PeriodicBounds::first_last);
   }
 
   /// @brief Planning default of `Commitment.commitment_breaks` (the

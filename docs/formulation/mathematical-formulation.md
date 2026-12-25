@@ -5260,7 +5260,29 @@ last one, $`m_t = \lceil n_t \rceil`$ (rows `cycle_shift`),
 \qquad \underline{E} \le e^{\text{fin}}_t \le \overline{E},
 ```
 
-bounds every repetition (conservatively for a fractional $n_t$).  The
+bounds every repetition (conservatively for a fractional $n_t$).
+
+With `reservoir_periodic_bounds = "last"` a reservoir keeps only the
+`cycle_shift` rows and the limits of $`e^{\text{fin}}_t`$; the one-cycle
+levels $`x_{t,b}`$ (the first repetition) are free.  The limited
+repetition is the one that ends at $`e^{\text{fin}}_t`$: the rows use
+$n_t - 1$ in place of $m_t - 1$, so the level of its last block is
+$`e^{\text{fin}}_t`$ also for a fractional $n_t$.  When $s = \overline{E}$
+the first repetition can hold its limits only through a release that all
+$n_t$ repetitions copy, so one more unit at the start costs about $n_t$
+units and the water value turns negative.  Without those bounds the first
+repetition leaves the range by at most its own swing,
+$`\max_b (x_{t,b} - s)`$.  When $m_t = 1$ the column bounds stay.  The
+overflow spill law then reads the level of that last repetition in place
+of $`x_{t,b}`$.
+
+A `VolumeRight` is an account of the stage volume, not a store with a
+typical day: `periodic_storage` keeps its balance over the whole stage.
+On one cycle a balance near zero would limit the use of the first
+repetition, which all $n_t$ copy, so one more unit at the start would be
+worth $n_t$ units, and $n_t$ times more at each earlier stage.
+
+The
 stage-end column $`e^{\text{fin}}_t`$ — not $`x_{t,b_{last}}`$ — is the next
 stage's start, the SDDP state variable, the `efin` output, the target of
 the global `efin` row and the anchor of seepage / discharge-limit rows;

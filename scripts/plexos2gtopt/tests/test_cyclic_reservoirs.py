@@ -49,6 +49,34 @@ def test_pangue_closes_over_the_week_and_spills_to_its_river() -> None:
     assert ralco["eini"] == 8.0 and "use_state_variable" not in ralco
 
 
+@pytest.mark.parametrize("river", [True, False])
+def test_pehuenche_spills_to_colbun(river: bool) -> None:
+    """PLEXOS sends its spill to the ocean: same arc as PANGUE, to COLBUN."""
+    names = ["PEHUENCHE"] + (["COLBUN"] if river else [])
+    system: dict[str, Any] = {
+        "junction_array": [{"name": n} for n in names],
+        "reservoir_array": [
+            {"name": "PEHUENCHE", "eini": 5.0, "efin": 5.0, "spillway_cost": 3.6}
+        ],
+        "waterway_array": [{"uid": 7, "name": "other"}],
+    }
+    arc = "Vert_PEHUENCHE" if river else None
+    assert apply_cyclic_reservoirs(system, None) == {"PEHUENCHE": arc}
+    expected: dict[str, Any] = {
+        "name": "PEHUENCHE",
+        "daily_cycle": False,
+        "use_state_variable": False,
+    }
+    expected |= {"spillway_capacity": 0.0} if river else {"spillway_cost": 3.6}
+    assert system["reservoir_array"] == [expected]
+    added = system["waterway_array"][1:]
+    assert len(added) == int(river)
+    if river:
+        assert added[0]["uid"] == 8 and added[0]["fcost"] == 3.6
+        assert added[0]["junction_a"] == "PEHUENCHE"
+        assert added[0]["junction_b"] == "COLBUN" and "fmax" not in added[0]
+
+
 @pytest.mark.parametrize("arc", [{"junction_b": "PANGUE_ocean"}, {"fmax": 10.0}])
 def test_drain_stays_without_a_free_river_arc(
     arc: dict[str, Any], caplog: pytest.LogCaptureFixture
@@ -78,6 +106,6 @@ def test_none_and_unknown_names(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_cli_default_and_legacy() -> None:
-    assert make_parser().parse_args(["x"]).daily_cycle_reservoirs == "PANGUE"
+    assert make_parser().parse_args(["x"]).daily_cycle_reservoirs == "PANGUE,PEHUENCHE"
     cen = {t.dest: t.value for t in PLEXOS_LEGACY_PROFILES["cen"]}
     assert cen["daily_cycle_reservoirs"] == "none"

@@ -697,6 +697,7 @@ MODEL_OPTION_KEYS: frozenset[str] = frozenset(
         "reservoir_storage_integration",
         "reservoir_spill_mode",
         "reservoir_spill_profile",
+        "reservoir_periodic_bounds",
         "storage_cap_margin",
         "battery_storage_integration",
         "long_transition",
@@ -3115,7 +3116,8 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "periodic_storage",
         "[model] Storages on periodic stages: `true` = a `daily_cycle` storage starts each "
         "periodic stage free and closes on itself, a state storage runs one real cycle and "
-        "ends at `s + n (x_last - s)`; unset / `false` = the legacy chained rules",
+        "ends at `s + n (x_last - s)`, a VolumeRight keeps the balance of the whole stage; "
+        "unset / `false` = the legacy chained rules",
         None,
     ),
     (
@@ -3219,6 +3221,13 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "[model] Default Reservoir.spill_profile: auto (one spill flow per "
         "non-chronological stage, free by block on chronological stages; default), "
         "uniform or free",
+        None,
+    ),
+    (
+        "reservoir_periodic_bounds",
+        "[model] Cycles of a periodic stage that hold the volume limits of a "
+        "reservoir with a state variable, under periodic_storage: first_last "
+        "(default) or last (the last cycle only)",
         None,
     ),
     (

@@ -135,6 +135,22 @@ std::size_t adapt_basis_to_values(Basis& basis,
   return changed;
 }
 
+SolverOptions with_solve_tolerances(SolverOptions relax_opts,
+                                    const SolverOptions& solve_opts)
+{
+  relax_opts.optimal_eps = solve_opts.optimal_eps;
+  relax_opts.feasible_eps = solve_opts.feasible_eps;
+  relax_opts.barrier_eps = solve_opts.barrier_eps;
+  return relax_opts;
+}
+
+bool start_matches_incumbent(double start_obj, double incumbent_obj) noexcept
+{
+  constexpr double tol = 1e-4;
+  return std::abs(start_obj - incumbent_obj)
+      <= tol * std::max(1.0, std::abs(incumbent_obj));
+}
+
 FloorMultiplierCheck check_floor_multipliers(std::span<const int> cols,
                                              std::span<const double> old_low,
                                              std::span<const double> floor,
@@ -1232,6 +1248,10 @@ std::expected<MipStartReport, Error> apply_mip_start(
   if (abandon_on_stop("LP relaxation")) {
     return report;
   }
+  // The relaxation only guides the rounding, so its tolerances may be loose.
+  // The LPs of the start (verify, polish, elastic) are not guidance: their
+  // solution can be the published one.
+  relax_opts = detail::with_solve_tolerances(std::move(relax_opts), base_opts);
   const bool feasible = rr.has_value() && li.is_optimal();
   report.relaxation_feasible = feasible;
   if (feasible) {

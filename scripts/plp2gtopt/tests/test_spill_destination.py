@@ -311,17 +311,28 @@ def test_cli_defaults_and_flags() -> None:
 def test_default_head_pond_spill_is_not_turbinable_downstream() -> None:
     """Owner rule 2026-12-23: no reservoir spill reaches a downstream plant.
 
-    A head pond (``PEHUENCHE``) spilling (``ser_ver``) into a turbined
+    A head pond with a volume state (``RALCO``) spilling (``ser_ver``) into a turbined
     reservoir (``COLBUN``) keeps its drain, but on the sink: no
     ``spill_junction``, no ``_ver`` arc into COLBUN.
     """
-    up = _embalse_in_network("PEHUENCHE", 1, ser_hid=2, ser_ver=2)
+    up = _embalse_in_network("RALCO", 1, ser_hid=2, ser_ver=2)
     down = _embalse_in_network("COLBUN", 2, ser_hid=0, ser_ver=0)
     system = _run([up, down], {"spill_downstream": ""})
-    res = _rsv(system, "PEHUENCHE")
+    res = _rsv(system, "RALCO")
     assert res["spillway_cost"] == 0.0
     assert "spill_junction" not in res
     assert not [w for w in system["waterway_array"] if "_ver" in w["name"]]
+
+
+def test_default_pehuenche_spills_to_colbun_as_a_cyclic_pond() -> None:
+    """PEHUENCHE has no volume state by default: overflow to COLBUN."""
+    up = _embalse_in_network("PEHUENCHE", 1, ser_hid=2, ser_ver=2)
+    down = _embalse_in_network("COLBUN", 2, ser_hid=0, ser_ver=0)
+    res = _rsv(_run([up, down], {"spill_downstream": ""}), "PEHUENCHE")
+    assert res["spill_junction"] == "COLBUN"
+    assert res["spill_mode"] == "overflow"
+    assert res["daily_cycle"] is True
+    assert res["use_state_variable"] is False
 
 
 def test_legacy_profile_cen_keeps_the_head_pond_routing(
@@ -472,8 +483,8 @@ def test_cyclic_reservoir_spills_into_its_river() -> None:
 
 
 def test_daily_cycle_reservoirs_cli() -> None:
-    """Default PANGUE; the cen profile keeps the PLP state."""
-    assert make_parser().parse_args(["x"]).daily_cycle_reservoirs == "PANGUE"
+    """Default PANGUE and PEHUENCHE; the cen profile keeps the PLP state."""
+    assert make_parser().parse_args(["x"]).daily_cycle_reservoirs == "PANGUE,PEHUENCHE"
     cen = {t.dest: t.value for t in PLP_LEGACY_PROFILES["cen"]}
     assert cen["daily_cycle_reservoirs"] == "none"
 

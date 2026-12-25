@@ -137,7 +137,7 @@ def test_cli() -> None:
     args = build_parser().parse_args(
         ["build", "--date", "2026-01-05", "--plp-case", "b", "-o", "o"]
     )
-    assert args.daily_cycle_reservoirs == "PANGUE"
+    assert args.daily_cycle_reservoirs == "PANGUE,PEHUENCHE"
     assert args.cascade_exclude_agreements is True
     cen = {t.dest: t.value for t in DAILY_LEGACY_PROFILES["cen"]}
     assert cen["daily_cycle_reservoirs"] == "none"

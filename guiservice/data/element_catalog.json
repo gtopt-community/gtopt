@@ -13523,6 +13523,11 @@
      "description": "Default Reservoir.spill_profile: auto (one spill flow per non-chronological stage, free by block on chronological stages; default), uniform or free"
     },
     {
+     "name": "reservoir_periodic_bounds",
+     "type": "string",
+     "description": "Cycles of a periodic stage that hold the volume limits of a reservoir with a state variable, under periodic_storage: first_last (default) or last (the last cycle only)"
+    },
+    {
      "name": "storage_cap_margin",
      "type": "number",
      "description": "Margin [hm³] over the volume cap of reservoirs and water rights inside a stage (at most 0.1 % of the cap), so that a full storage has one water value; the stage-end cap of a reservoir stays exact; default 0 = off"
@@ -14363,7 +14368,7 @@
     {
      "name": "periodic_storage",
      "type": "boolean",
-     "description": "Storages on periodic stages: `true` = a `daily_cycle` storage starts each periodic stage free and closes on itself, a state storage runs one real cycle and ends at `s + n (x_last - s)`; unset / `false` = the legacy chained rules"
+     "description": "Storages on periodic stages: `true` = a `daily_cycle` storage starts each periodic stage free and closes on itself, a state storage runs one real cycle and ends at `s + n (x_last - s)`, a VolumeRight keeps the balance of the whole stage; unset / `false` = the legacy chained rules"
     },
     {
      "name": "auto_relax_unchargeable_close",

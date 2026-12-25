@@ -16,11 +16,14 @@
  * last (⌈n⌉-th) repetition.  No closure row ties its end to its start.
  */
 
+#include <algorithm>
+#include <cmath>
 #include <format>
 #include <string>
 #include <string_view>
 
 #include <doctest/doctest.h>
+#include <gtopt/validate_planning.hpp>
 
 #include "typical_period_storage_cases.hpp"
 
@@ -216,4 +219,174 @@ TEST_CASE(  // NOLINT
       check_sddp_matches<LngTerminalLP>(lng_json(sddp, ""), m, "LngTerminal");
     }
   }
+}
+
+namespace typical_period_state_test
+{
+namespace
+{
+
+/// One stage of n = 10 cycles of 2 h.  The reservoir (emax 100) starts at
+/// `eini`; inflow 10 /h in the first hour of the cycle only, turbine up
+/// to 5 /h, load 100 MW, thermal 100 $/MWh, spill to the sink at 0.1 $.
+[[nodiscard]] std::string full_start_json(double eini,
+                                          std::string_view bounds,
+                                          std::string_view spill = "")
+{
+  return std::format(
+      R"({{ {},
+  "simulation": {{
+    "block_array": [{{"uid": 1, "duration": 10}}, {{"uid": 2, "duration": 10}}],
+    "stage_array": [{{"uid": 1, "first_block": 0, "count_block": 2,
+                      "period_hours": 2}}],
+    "scenario_array": [{{"uid": 1, "probability_factor": 1}}]}},
+  "system": {{
+    "name": "tp_full_start",
+    "bus_array": [{{"uid": 1, "name": "b1"}}],
+    "demand_array": [{{"uid": 1, "name": "d1", "bus": "b1", "lmax": 100}}],
+    "generator_array": [
+      {{"uid": 9, "name": "thermal", "bus": "b1", "gcost": 100,
+        "capacity": 1000}},
+      {{"uid": 1, "name": "hyd", "bus": "b1", "gcost": 0,
+        "capacity": 1000}}],
+    "junction_array": [{{"uid": 1, "name": "j1"}},
+                       {{"uid": 2, "name": "j2", "drain": true}}],
+    "waterway_array": [{{"uid": 1, "name": "ww1", "junction_a": 1,
+                         "junction_b": 2, "fmin": 0, "fmax": 5}}],
+    "flow_array": [{{"uid": 1, "name": "q_in", "direction": 1,
+                     "junction": 1, "discharge": [[[10, 0]]]}}],
+    "reservoir_array": [{{"uid": 1, "name": "rsv", "junction": 1,
+                          "flow_conversion_rate": 1, "capacity": 100,
+                          "spillway_cost": 0.1, "spill_profile": "uniform",
+                          "emin": 0, "emax": 100, "eini": {} {}}}],
+    "turbine_array": [{{"uid": 1, "name": "tur", "waterway": 1,
+                        "generator": 1, "production_factor": 1.0}}]}}
+}})",
+      typical_period_test::options(std::format(
+          R"(, "periodic_storage": true, "spill_om_cost": 0,
+              "reservoir_periodic_bounds": "{}")",
+          bounds)),
+      eini,
+      spill);
+}
+
+}  // namespace
+}  // namespace typical_period_state_test
+
+TEST_CASE(  // NOLINT
+    "Typical period - last-cycle bounds keep a full start from spilling")
+{
+  using namespace typical_period_test;
+  using namespace typical_period_state_test;
+  // The turbine takes the whole inflow, 5 /h over 2 h, so the cycle closes
+  // on itself: thermal 95 MW x 20 h x 100 $ = 190000 $.  The level is 5
+  // above the start after the first hour.  Only the spill cost is compared
+  // (the total would hide it in the relative tolerance).
+  const auto spill_cost = [](double eini, std::string_view bounds)
+  { return solve_obj(full_start_json(eini, bounds)) - 190'000.0; };
+  // Full start, both cycles bounded: one spill flow w must keep the first
+  // hour at 100, so 10 - 5 - w <= 0: w = 5 /h in both hours, on all ten
+  // cycles: 5 x 20 h x 0.1 $.
+  CHECK(spill_cost(100.0, "first_last") == doctest::Approx(10.0));
+  // Last cycle only: nine cycles lower the level by 2 w each, so
+  // (5 - w) - 9 x 2 w <= 0: w = 5/19 /h.
+  CHECK(spill_cost(100.0, "last") == doctest::Approx(10.0 / 19.0));
+  // 5 below the maximum nothing binds: both forms agree.
+  CHECK(std::abs(spill_cost(95.0, "first_last")) < 1e-6);
+  CHECK(std::abs(spill_cost(95.0, "last")) < 1e-6);
+}
+
+TEST_CASE(  // NOLINT
+    "Typical period - overflow spill reads the level of the last cycle")
+{
+  using namespace typical_period_test;
+  using namespace typical_period_state_test;
+  constexpr std::string_view kOverflow =
+      R"(, "spill_mode": "overflow", "spillway_capacity": 50)";
+  const auto spill_cost = [&](double eini, std::string_view spill)
+  { return solve_obj(full_start_json(eini, "last", spill)) - 190'000.0; };
+  // Start level 95: no spill, with or without the law.
+  CHECK(std::abs(spill_cost(95.0, kOverflow)) < 1e-6);
+  // Full start: the water that does not fit still leaves by the spillway.
+  // The spill is free by block under the law, so the cheapest one is the
+  // spill w of one hour: it lowers each cycle by w, and the peak after the
+  // first hour of the last cycle must be <= 100.
+  //   first hour:  5 - w - 9 w <= 0  ->  w = 1/2 /h, 10 h x 0.1 $.
+  CHECK(spill_cost(100.0, kOverflow) == doctest::Approx(0.5));
+}
+
+TEST_CASE(  // NOLINT
+    "Typical period - a water right keeps the account of the whole stage")
+{
+  using namespace typical_period_test;
+  // Demand 100 in stage 1, used in block 1 only; the deposits of block 2
+  // come after it.  Only the start balance serves the demand, so one more
+  // unit is worth one unit of `fail_cost` (1 $), not n = 10 of them.
+  const auto right = [](double eini, bool periodic)
+  {
+    return solve_obj(two_stage_json(
+        {
+            .periodic_storage = periodic,
+        },
+        10.0,
+        "",
+        std::format(R"("volume_right_array": [{{"uid": 1, "name": "vr",
+          "emin": 0, "emax": 1000, "eini": {}, "flow_conversion_rate": 1,
+          "demand": [100, 0], "fail_cost": 1,
+          "fmax": [[100, 0], [0, 0]],
+          "saving_rate": [[0, 10], [0, 0]]}}])",
+                    eini)));
+  };
+  CHECK(right(5.0, true) == doctest::Approx(right(5.0, false)));
+  CHECK(right(5.0, true) - right(6.0, true) == doctest::Approx(1.0));
+}
+
+TEST_CASE(  // NOLINT
+    "Typical period - last-cycle bounds hold on the last cycle and stage end")
+{
+  using namespace typical_period_test;
+  for (const double n : {10.0, 4.35}) {
+    CAPTURE(n);
+    const TwoStageCase c {.n = n, .bounds = "last"};
+    const auto s = solve_two_stage<ReservoirLP>(reservoir_json(c, ""));
+    REQUIRE(s.stages.size() == 2);
+    // the last cycle ends exactly at the stage end
+    const double last_rep = n - 1.0;
+    for (const auto& lv : s.stages) {
+      REQUIRE_FALSE(lv.x.empty());
+      const double delta = lv.x.back() - lv.eini;
+      CHECK(lv.efin == doctest::Approx(lv.eini + (n * delta)));
+      CHECK(lv.x.back() + (last_rep * delta) == doctest::Approx(lv.efin));
+      CHECK(lv.efin >= -1e-6);
+      CHECK(lv.efin <= 150.0 + 1e-6);
+      for (const double x : lv.x) {
+        CHECK(x + (last_rep * delta) >= -1e-6);
+        CHECK(x + (last_rep * delta) <= 150.0 + 1e-6);
+      }
+    }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "Typical period - one cycle per stage keeps its limits with last bounds")
+{
+  using namespace typical_period_test;
+  // n = 1: no cycle_shift rows exist, the columns carry the limits.
+  const TwoStageCase both {.n = 1.0};
+  const TwoStageCase last {.n = 1.0, .bounds = "last"};
+  CHECK(solve_obj(reservoir_json(last, ""))
+        == doctest::Approx(solve_obj(reservoir_json(both, ""))));
+}
+
+TEST_CASE("reservoir_periodic_bounds rejects an unknown name")  // NOLINT
+{
+  using namespace typical_period_test;
+  const TwoStageCase c {.bounds = "middle"};
+  Planning planning;
+  planning.merge(parse_planning_json(reservoir_json(c, "")));
+  const auto result = validate_planning(planning);
+  CHECK(std::ranges::any_of(
+      result.errors,
+      [](const std::string& e)
+      { return e.contains("reservoir_periodic_bounds 'middle'"); }));
 }

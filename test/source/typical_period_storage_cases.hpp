@@ -41,12 +41,18 @@ struct TwoStageCase
   std::string_view method {"monolithic"};
   /// `model_options.periodic_storage` (off: the legacy rules)
   bool periodic_storage {true};
+  /// `model_options.reservoir_periodic_bounds` ("" = unset)
+  std::string_view bounds {};
 };
 
 /// Extra `model_options` members of a case.
-[[nodiscard]] inline std::string_view model_extra(const TwoStageCase& c)
+[[nodiscard]] inline std::string model_extra(const TwoStageCase& c)
 {
-  return c.periodic_storage ? R"(, "periodic_storage": true)" : "";
+  std::string out = c.periodic_storage ? R"(, "periodic_storage": true)" : "";
+  if (!c.bounds.empty()) {
+    out += std::format(R"(, "reservoir_periodic_bounds": "{}")", c.bounds);
+  }
+  return out;
 }
 
 /// Planning JSON: `system_body` holds the element arrays (after the bus

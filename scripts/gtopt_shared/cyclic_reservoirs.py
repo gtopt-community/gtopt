@@ -16,8 +16,15 @@ from typing import Any
 #: PANGUE holds 14.4 hm3 of usable volume, about 0.3 days at full turbine
 #: flow, so a volume state between stages has no meaning.  Its spill is
 #: free by block (``spill_profile`` auto): the one spill flow per stage is
-#: for reservoirs with a state variable.
-DEFAULT_DAILY_CYCLE_RESERVOIRS = "PANGUE"
+#: for reservoirs with a state variable.  PEHUENCHE (owner decision
+#: 2026-12-25) holds 27.1 hm3, 24.6 h at full turbine flow; its spill goes
+#: to COLBUN.
+DEFAULT_DAILY_CYCLE_RESERVOIRS = "PANGUE,PEHUENCHE"
+
+#: River of a cyclic reservoir whose source model gives its spill no way to
+#: the reservoir below: the PEHUENCHE spill goes to COLBUN (owner decision
+#: 2026-12-06; ``plp2gtopt --pehuenche-spill-route direct``).
+SPILL_RIVER_JUNCTIONS = {"PEHUENCHE": "COLBUN"}
 
 #: Fields that only have a meaning with a volume state.
 STATE_FIELDS = ("eini", "efin", "efin_cost")

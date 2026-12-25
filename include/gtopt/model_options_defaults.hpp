@@ -113,6 +113,7 @@ inline constexpr std::array k_model_default_specs {
     defaults_spec::string("model", "reservoir-storage-integration", "Storage integration rule of reservoirs when no rule is set"),
     defaults_spec::string("model", "reservoir-spill-mode", "Reservoir drain use: free (any level) or overflow (crest only)"),
     defaults_spec::string("model", "reservoir-spill-profile", "Reservoir spill by block: auto (uniform on non-chronological stages), uniform or free"),
+    defaults_spec::string("model", "reservoir-periodic-bounds", "Cycles of a periodic stage that hold the volume limits of a state reservoir: first_last or last"),
     defaults_spec::real("model", "storage-cap-margin", defaults_range::non_negative, "hm³", "Volume cap margin of reservoirs and water rights inside a stage; 0 = off"),
     defaults_spec::string("model", "battery-storage-integration", "Storage integration rule of batteries when no rule is set"),
     defaults_spec::string("model", "battery-commitment-model", "Battery commitment model: converter or commitment"),

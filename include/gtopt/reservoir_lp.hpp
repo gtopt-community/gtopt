@@ -226,6 +226,16 @@ private:
   /// Add the overflow-only spill rows of (scenario, stage): cap the
   /// storage at the crest and bound the drain by the convex hull of
   /// "no spill below the crest".
+  /// Row of the block level on the last cycle of a periodic stage when it,
+  /// and not the block column, carries the volume limits
+  /// (`PeriodicBounds::last`); else none.
+  [[nodiscard]] std::optional<RowIndex> last_cycle_level_row(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      const LinearProblem& lp,
+      BlockUid buid,
+      ColIndex ecol) const;
+
   void add_overflow_spill(const ScenarioLP& scenario,
                           const StageLP& stage,
                           LinearProblem& lp,

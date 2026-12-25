@@ -902,6 +902,12 @@ struct ModelOptions
   /// `SpillProfile`.
   OptName reservoir_spill_profile {};
 
+  /// Cycles of a periodic stage that hold the volume limits of the
+  /// reservoirs with a state variable, under `periodic_storage`:
+  /// `"first_last"` (default) or `"last"` (the last cycle only).  See
+  /// `PeriodicBounds`.
+  OptName reservoir_periodic_bounds {};
+
   /// Margin [hm³] over the volume cap of reservoirs and water rights
   /// inside a stage (at most 0.1 % of the cap); the stage-end cap of a
   /// reservoir stays exact.  A full storage has two valid water values at
@@ -1811,7 +1817,8 @@ struct ModelOptions
   /// applied); a state storage runs ONE real cycle and its stage-end
   /// state is `efin = s + n·(x_{N−1} − s)` (`cycle_scale` row), with the
   /// bounds checked on the first and the ⌈n⌉-th repetition
-  /// (`cycle_shift` rows).
+  /// (`cycle_shift` rows).  A `VolumeRight` is an account of the stage and
+  /// keeps the balance over the whole stage.
   OptBool periodic_storage {};
   /// Batteries without a state variable whose stage cannot meet the
   /// `efin == eini` close for lack of charging (no charge capability —
@@ -2124,6 +2131,7 @@ struct ModelOptions
               opts.reservoir_storage_integration);
     merge_opt(reservoir_spill_mode, opts.reservoir_spill_mode);
     merge_opt(reservoir_spill_profile, opts.reservoir_spill_profile);
+    merge_opt(reservoir_periodic_bounds, opts.reservoir_periodic_bounds);
     merge_opt(storage_cap_margin, opts.storage_cap_margin);
     merge_opt(battery_storage_integration, opts.battery_storage_integration);
     merge_opt(long_transition, opts.long_transition);
@@ -2228,8 +2236,9 @@ struct ModelOptions
         || ac_check_derate_tolerance.has_value() || ldf_use_smax.has_value()
         || ldf_use_vset.has_value() || reservoir_storage_integration.has_value()
         || reservoir_spill_mode.has_value()
-        || reservoir_spill_profile.has_value() || storage_cap_margin.has_value()
-        || ac_check_derate_damping.has_value()
+        || reservoir_spill_profile.has_value()
+        || reservoir_periodic_bounds.has_value()
+        || storage_cap_margin.has_value() || ac_check_derate_damping.has_value()
         || ac_check_derate_strategy.has_value()
         || ac_check_derate_freeze_after.has_value()
         || ac_check_reactive_candidates.has_value()
@@ -2572,6 +2581,8 @@ struct ModelOptions
                       other.reservoir_storage_integration)
         && covers_opt(reservoir_spill_mode, other.reservoir_spill_mode)
         && covers_opt(reservoir_spill_profile, other.reservoir_spill_profile)
+        && covers_opt(reservoir_periodic_bounds,
+                      other.reservoir_periodic_bounds)
         && covers_opt(storage_cap_margin, other.storage_cap_margin)
         && covers_opt(battery_storage_integration,
                       other.battery_storage_integration)

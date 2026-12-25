@@ -15,12 +15,12 @@ is stale.
 | `gtopt-cli` | 114 | 0 |
 | `gtopt-conf` | 56 | 47 |
 | `gtopt-env` | 77 | 13 |
-| `gtopt-json` | 1671 | 0 |
-| `py-cli` | 3116 | 1239 |
+| `gtopt-json` | 1674 | 0 |
+| `py-cli` | 3117 | 1239 |
 | `py-conf` | 70 | 21 |
 | `py-env` | 62 | 16 |
 
-Documented but not in the code: 7.  Doc/code default conflicts: 3.  Enums: 195.
+Documented but not in the code: 7.  Doc/code default conflicts: 3.  Enums: 196.
 
 ## `gtopt-cli`
 
@@ -507,6 +507,7 @@ Documented but not in the code: 7.  Doc/code default conflicts: 3.  Enums: 195.
 | gtopt | `cascade_options.level_array.N.model_options.reliability_upstream_form` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.level_array.N.model_options.reserve_coupling` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.level_array.N.model_options.reserve_shortage_cost` | real |  |  | include/gtopt/json/json_model_options.hpp | yes |
+| gtopt | `cascade_options.level_array.N.model_options.reservoir_periodic_bounds` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.level_array.N.model_options.reservoir_spill_mode` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.level_array.N.model_options.reservoir_spill_profile` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.level_array.N.model_options.reservoir_storage_integration` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
@@ -878,6 +879,7 @@ Documented but not in the code: 7.  Doc/code default conflicts: 3.  Enums: 195.
 | gtopt | `cascade_options.model_options.reliability_upstream_form` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.model_options.reserve_coupling` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.model_options.reserve_shortage_cost` | real |  |  | include/gtopt/json/json_model_options.hpp | yes |
+| gtopt | `cascade_options.model_options.reservoir_periodic_bounds` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.model_options.reservoir_spill_mode` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.model_options.reservoir_spill_profile` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `cascade_options.model_options.reservoir_storage_integration` | string |  |  | include/gtopt/json/json_model_options.hpp | yes |
@@ -1470,6 +1472,7 @@ Documented but not in the code: 7.  Doc/code default conflicts: 3.  Enums: 195.
 | gtopt | `model_options.reliability_upstream_form` | string |  | feeder_label | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `model_options.reserve_coupling` | string |  | warn | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `model_options.reserve_shortage_cost` | real |  |  | include/gtopt/json/json_model_options.hpp | yes |
+| gtopt | `model_options.reservoir_periodic_bounds` | string |  | first_last | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `model_options.reservoir_spill_mode` | string |  | free | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `model_options.reservoir_spill_profile` | string |  | auto | include/gtopt/json/json_model_options.hpp | yes |
 | gtopt | `model_options.reservoir_storage_integration` | string |  | lg4_pos | include/gtopt/json/json_model_options.hpp | yes |
@@ -4641,6 +4644,7 @@ Documented but not in the code: 7.  Doc/code default conflicts: 3.  Enums: 195.
 | plp2gtopt | `--trafo-xpu-min` | real |  | DEFAULT_TRAFO_XPU_MIN | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--trafo-xpu-target` | real |  | DEFAULT_TRAFO_XPU_TARGET | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--travel-time-table` | string |  |  | scripts/plp2gtopt/_parsers.py | yes |
+| plp2gtopt | `--typical-day-volume` | enum | off, last, first_last | off | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--use-kirchhoff` | bool |  | True | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--use-line-losses` | bool |  |  | scripts/plp2gtopt/_parsers.py | yes |
 | plp2gtopt | `--use-single-bus` | bool |  |  | scripts/plp2gtopt/_parsers.py | yes |
@@ -5231,7 +5235,7 @@ Documented but not in the code: 7.  Doc/code default conflicts: 3.  Enums: 195.
 | env | `GTOPT_NIGHTLY_DEPS_PROPOSE_DAY` | tools/README.md:447 |
 | env | `GTOPT_NIGHTLY_PROF_CASES` | tools/README.md:355 |
 | env | `GTOPT_NIGHTLY_REPORTS` | tools/README.md:413 |
-| gtopt-json | `monolithic_options.mip_start.relax.check` | docs/planning-options.md:943 |
-| gtopt-json | `monolithic_options.mip_start.relax.on_infeasible` | docs/planning-options.md:945 |
-| gtopt-json | `monolithic_options.mip_start.relax.report_saturated` | docs/planning-options.md:944 |
+| gtopt-json | `monolithic_options.mip_start.relax.check` | docs/planning-options.md:944 |
+| gtopt-json | `monolithic_options.mip_start.relax.on_infeasible` | docs/planning-options.md:946 |
+| gtopt-json | `monolithic_options.mip_start.relax.report_saturated` | docs/planning-options.md:945 |
 

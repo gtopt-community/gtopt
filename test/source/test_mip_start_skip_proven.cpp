@@ -749,6 +749,51 @@ TEST_CASE("check_floor_multipliers: verify solution without the floors")
   }
 }
 
+TEST_CASE("MIP start: the LPs of the start keep the solve's tolerances")
+// NOLINT
+{
+  const SolverOptions base {
+      .optimal_eps = 1e-6,
+      .feasible_eps = 1e-7,
+      .barrier_eps = 1e-8,
+  };
+  SolverOptions relax = base;
+  relax.algorithm = LPAlgo::barrier;
+  relax.threads = 6;
+  relax.optimal_eps = 1e-3;
+  relax.feasible_eps = 1e-3;
+  relax.barrier_eps = 1e-5;
+
+  const auto o = detail::with_solve_tolerances(relax, base);
+  CHECK(o.optimal_eps.value_or(-1.0) == doctest::Approx(1e-6));
+  CHECK(o.feasible_eps.value_or(-1.0) == doctest::Approx(1e-7));
+  CHECK(o.barrier_eps.value_or(-1.0) == doctest::Approx(1e-8));
+  // the rest of the relaxation's options stays
+  CHECK(o.algorithm == LPAlgo::barrier);
+  CHECK(o.threads == 6);
+
+  // unset in the solve: the backend's default, not the relaxation's value
+  const auto unset = detail::with_solve_tolerances(relax, SolverOptions {});
+  CHECK_FALSE(unset.barrier_eps.has_value());
+}
+
+TEST_CASE("start_matches_incumbent: verify LP against the MIP incumbent")
+// NOLINT
+{
+  using detail::start_matches_incumbent;
+  // interior solution of a converged verify LP
+  CHECK(start_matches_incumbent(15194650.19, 15194897.8));
+  // verify LP stopped early: 0.84 % above the incumbent
+  CHECK_FALSE(start_matches_incumbent(15336802.12, 15209250.7));
+  CHECK_FALSE(start_matches_incumbent(15209250.7, 15336802.12));
+  // small and negative objectives
+  CHECK(start_matches_incumbent(0.0, 5e-5));
+  CHECK_FALSE(start_matches_incumbent(0.0, 1.0));
+  CHECK(start_matches_incumbent(-1000.0, -1000.05));
+  // not finite: never reused
+  CHECK_FALSE(start_matches_incumbent(std::nan(""), 1.0));
+}
+
 TEST_CASE("publish_fixed_solution: getters, polish record, rejects")
 // NOLINT
 {

@@ -2126,6 +2126,21 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         ),
     )
     parser.add_argument(
+        "--typical-day-volume",
+        dest="typical_day_volume",
+        choices=("off", "last", "first_last"),
+        default="off",
+        help=(
+            "Volume of the storages with a state variable inside a monthly "
+            "stage, whose blocks are one typical day repeated over the "
+            "month: 'off' (default) = the blocks as one long sequence, as "
+            "PLP; 'last' = the path of the typical day, volume limits on "
+            "the last day; 'first_last' = limits on the first and the last "
+            "day.  Writes Stage.period_hours = 24, "
+            "model_options.periodic_storage and reservoir_periodic_bounds"
+        ),
+    )
+    parser.add_argument(
         "--storage-cap-margin",
         dest="storage_cap_margin",
         type=float,
